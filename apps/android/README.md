@@ -17,7 +17,9 @@ Gradle, NDK or cargo-ndk on the machine. The first build may need small fixes.
   off, tell the member's allies first. It asks for no device policies.
 - `EnrollActivity` (a `faro://enroll?...` link, or an address and a code) and `SetupActivity`
   (notifications, Accessibility, device protection, battery) enroll the phone and switch on what it needs.
-- `StatusActivity` shows state only, like the desktop status menu. `NoticeActivity` shows a notice
+- `StatusActivity` shows state only, like the desktop status menu, plus a **Reach out** button for an
+  enrolled, approved phone: after a confirmation it tells the member's allies (once, never retried;
+  `ReachOutAnswer.kt` maps the core's answer to its text). `NoticeActivity` shows a notice
   from Faro as a full-screen window with an OK button.
 
 Nothing in the app can stop, pause or hide monitoring. No screenshot, title or address is written to

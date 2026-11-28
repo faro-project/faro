@@ -6,8 +6,9 @@ use crate::platform::{map_tamper, mono_clock, MonoClock, Shared, ACCESSIBILITY};
 use crate::status::{android_status, Seen};
 use crate::types::{
     AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, EnrollPreview, EnrolledDevice,
-    FaroAndroidError, SessionEvent,
+    FaroAndroidError, ReachOutResult, SessionEvent,
 };
+use faro_client::reach_out::{web_reach_out_url, ReachOutOutcome};
 use faro_core::clock::{Clock, SystemClock};
 use faro_core::Outbox;
 use faro_detect::Classifier;
@@ -364,6 +365,45 @@ impl FaroAndroid {
             }
             Err(e) => Err(enroll_err(e)),
         }
+    }
+
+    /// Tell the member's allies they're struggling (one tap): a
+    /// content-free urgent alert the phone sends signed with its own key
+    /// (`POST /v1/devices/self/reach-out`). Sent **once**, never retried: a
+    /// lost answer must not alert everyone twice, so the member is told and
+    /// taps again. Blocks for up to the request timeout; call it off the
+    /// main thread. Fails only when the phone isn't enrolled or its
+    /// credentials can't be read; every answer of the instance, and a
+    /// network failure, is a [`ReachOutResult`].
+    pub fn reach_out(&self) -> Result<ReachOutResult, FaroAndroidError> {
+        let i = &self.inner;
+        let e = i.dir.enrollment().map_err(state_err)?;
+        if i.retired.load(Ordering::SeqCst) {
+            return Ok(ReachOutResult::NotAllowed);
+        }
+        let key = Arc::new(state::load_device_key(&i.dir).map_err(state_err)?);
+        let client = enroll::device_client(&e, key, i.opts.clock.clone(), &i.opts.client, None)
+            .map_err(enroll_err)?;
+        let result = i.block_on(client.reach_out())?;
+        let outcome = ReachOutOutcome::from_result(&result);
+        if let Err(e) = &result {
+            if e.retired().is_some() {
+                i.retired.store(true, Ordering::SeqCst);
+            }
+        }
+        tracing::info!(sent = outcome.is_sent(), "reach out");
+        Ok(outcome.into())
+    }
+
+    /// The web app's Reach out dialog on this phone's instance
+    /// (`{instance}/?reach-out`), where the member chooses who to tell and
+    /// can write a message. Open it in the browser; nothing is sent.
+    pub fn web_reach_out_link(&self) -> Result<String, FaroAndroidError> {
+        let e = self.inner.dir.enrollment().map_err(state_err)?;
+        let base = url::Url::parse(&e.instance_url).map_err(|e| {
+            FaroAndroidError::State(format!("the instance address is invalid: {e}"))
+        })?;
+        Ok(web_reach_out_url(&base).to_string())
     }
 
     /// Start the embedded runtime on Faro's own threads. Idempotent.

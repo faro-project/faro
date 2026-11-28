@@ -3,7 +3,9 @@
 
 mod support;
 
-use faro_android::{AndroidTamper, ApprovalState, FaroAndroidError, PermissionState};
+use faro_android::{
+    AndroidTamper, ApprovalState, FaroAndroidError, PermissionState, ReachOutResult,
+};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
 use std::sync::Arc;
@@ -396,4 +398,64 @@ async fn a_packaged_model_that_is_missing_is_an_urgent_integrity_failure() {
         tamper.3
     );
     core.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reaching_out_tells_the_allies_once_per_tap_and_stops_at_three_an_hour() {
+    support::init_logging();
+    let w = World::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let phone = FakePhone::new();
+
+    // Not enrolled: an error, nothing to open.
+    let core = phone_core(tmp.path(), phone.clone(), None);
+    let c = core.clone();
+    assert!(matches!(
+        blocking(move || c.reach_out()).await,
+        Err(FaroAndroidError::State(_))
+    ));
+    assert!(matches!(
+        core.web_reach_out_link(),
+        Err(FaroAndroidError::State(_))
+    ));
+
+    // Enrolled, not yet approved: the instance says so, and sends nothing.
+    let link = w.link(Some(&w.member_key_id())).await;
+    let c = core.clone();
+    let enrolled = blocking(move || {
+        c.preview_enrollment(link.clone())?;
+        c.enroll(link, DEVICE_NAME.into())
+    })
+    .await
+    .unwrap();
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.reach_out()).await.unwrap(),
+        ReachOutResult::NotApproved
+    );
+    assert_eq!(
+        core.web_reach_out_link().unwrap(),
+        format!("{}?reach-out", w.url())
+    );
+
+    // Approved: each tap is one request, three in an hour, then TooMany.
+    w.endorse(&enrolled.device_id, &enrolled.device_fingerprint)
+        .await;
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.poll_approval()).await.unwrap(),
+        ApprovalState::Active
+    );
+    for _ in 0..3 {
+        let c = core.clone();
+        assert_eq!(
+            blocking(move || c.reach_out()).await.unwrap(),
+            ReachOutResult::Sent { recipients: 1 }
+        );
+    }
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.reach_out()).await.unwrap(),
+        ReachOutResult::TooMany
+    );
 }

@@ -45,6 +45,11 @@ class Screen(private val activity: Activity) {
 
     fun title(text: CharSequence): TextView = text(text, 24f, bold = true, top = 0)
 
+    /** A heading TalkBack can jump to. */
+    fun section(text: CharSequence): TextView = text(text, 18f, bold = true, top = 24).apply {
+        isAccessibilityHeading = true
+    }
+
     fun body(text: CharSequence): TextView = text(text, 16f, bold = false, top = 12)
 
     fun small(text: CharSequence): TextView = text(text, 13f, bold = false, top = 16)
