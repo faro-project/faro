@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
 	import { ago } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
@@ -18,16 +16,21 @@
 	let reachOutVersion = $state(0);
 
 	// `/?reach-out` opens the Reach out dialog: Faro's apps link here for
-	// "Choose who, or write a message" (PROTOCOL.md §11.5). Taken once
-	// someone is signed in, then dropped from the address so a reload
-	// doesn't open it again.
+	// "Choose who, or write a message" (PROTOCOL.md §11.5). Read once when
+	// the page loads and dropped from the address at once (as the invite
+	// pages drop their tokens), so a reload doesn't open it again; the
+	// dialog opens as soon as someone is signed in.
+	//
+	// Not SvelteKit's `replaceState` inside an effect: a shallow replace
+	// leaves `page.url` as it was and sets a new `page.state`, so an effect
+	// reading either ran again on every replace, forever.
+	let wantsReachOut = $state(false);
 	let reachOutNow = $state(false);
 	$effect(() => {
-		if (!session.user || !page.url.searchParams.has('reach-out')) return;
-		reachOutNow = true;
-		const url = new URL(page.url.href);
-		url.searchParams.delete('reach-out');
-		replaceState(url, page.state);
+		if (wantsReachOut && session.user) {
+			wantsReachOut = false;
+			reachOutNow = true;
+		}
 	});
 
 	let needsSetup = $state<boolean | null>(null);
@@ -39,6 +42,13 @@
 	let loadedFor = '';
 
 	onMount(async () => {
+		const params = new URLSearchParams(location.search);
+		if (params.has('reach-out')) {
+			wantsReachOut = true;
+			params.delete('reach-out');
+			const query = params.size ? `?${params}` : '';
+			history.replaceState(history.state, '', location.pathname + query + location.hash);
+		}
 		hasInvite = !!pendingInvite();
 		hasGroupInvite = !!pendingGroupInvite();
 		try {
