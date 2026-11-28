@@ -24,11 +24,36 @@
 //!   [`EventRequest`]s, the `settings_change` events to sign and send, in
 //!   an outbox that several processes can share
 //!   ([`claim_events`](PendingState::claim_events)).
+//! * A [`DelayClock`] ([`delay_clock`]) measures the delay on a clock the
+//!   member can't set, for computers and Android.
+//!
+//! # Two clocks
+//!
+//! Each step runs at a [`Now`], which says which clock decides what is due:
+//!
+//! * **The wall clock** ([`Now::Wall`]; `submit`, `apply_due` and `cancel`
+//!   take it as `now_ms`): a loosening applies at its `takes_effect_at`.
+//!   The iPhone keeps this until Phase C (IOS.md §9).
+//! * **Time waited** ([`Now::Waited`], from [`DelayClock::observe`];
+//!   [`submit_at`](PendingState::submit_at),
+//!   [`apply_due_at`](PendingState::apply_due_at),
+//!   [`cancel_at`](PendingState::cancel_at)): each waiting change keeps
+//!   `waited_ms`, each step adds the time credited since the last, and a
+//!   change applies when `waited_ms` reaches its delay (BLOCKING.md §7
+//!   "Clock"). The wall clock only dates the events. The request event's
+//!   `takes_effect_at` is the estimate when it was asked for, and the
+//!   applied event carries the time it really applied. How the service
+//!   observes, saves and feeds in the instance's time is in [`delay_clock`].
+//!
+//! A change keeps the clock it was asked for under.
 //!
 //! What it guarantees:
 //!
-//! * A loosening never applies before its `takes_effect_at` by the device
-//!   clock. Setting the clock back keeps it waiting.
+//! * On the wall clock, a loosening never applies before its
+//!   `takes_effect_at` by the device clock. Setting the clock back keeps it
+//!   waiting. On the waited clock, it never applies before its delay has
+//!   really passed, unless the wall clock and the instance's time both lie
+//!   in the same direction.
 //! * The delay is the one in force *before* the change, so shortening the
 //!   delay is itself a loosening that waits out the old delay.
 //! * A delay of 0 applies at once and is still announced.
@@ -41,6 +66,10 @@ use faro_proto::body::{EventBody, SettingChange};
 use faro_proto::Urgency;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub mod delay_clock;
+
+pub use delay_clock::{DelayClock, InstanceTime, Observation};
 
 /// The most entries a `settings_change` carries (`MAX_SETTING_CHANGES` in
 /// `faro-mobile`). Longer lists are split over several events.
@@ -576,11 +605,97 @@ pub fn chunks(changes: &[Change]) -> impl Iterator<Item = &[Change]> {
 pub struct PendingChange {
     pub id: String,
     pub requested_at_ms: i64,
+    /// On the wall clock, when it applies. On the waited clock, only the
+    /// estimate made when it was asked for (`requested_at_ms` plus the
+    /// delay), which the request event carries.
     pub takes_effect_at_ms: i64,
     /// The delay in force when it was asked for, in seconds.
     pub delay_secs: u64,
     /// At most [`MAX_CHANGES_PER_EVENT`].
     pub changes: Vec<Change>,
+    /// How long it has waited, in ms, when it is on the waited clock
+    /// ([`Now::Waited`]; computers and Android, BLOCKING.md §7): it applies
+    /// when this reaches the delay, whatever the wall clock says. `None` on
+    /// the wall clock ([`Now::Wall`]; the iPhone until Phase C): it applies
+    /// at `takes_effect_at_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
+    /// Asked for while the [`DelayClock`] waited for the instance's time
+    /// after a restart. The credit that ends that wait covers time from
+    /// before it was asked for, so it gets none of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_while_uncertain: bool,
+}
+
+impl PendingChange {
+    /// The delay in ms.
+    pub fn delay_ms(&self) -> u64 {
+        self.delay_secs.saturating_mul(1000)
+    }
+
+    /// Whether its time has come at wall time `wall_ms`. On the waited
+    /// clock the wall time plays no part.
+    pub fn is_due(&self, wall_ms: i64) -> bool {
+        match self.waited_ms {
+            Some(waited) => waited >= self.delay_ms(),
+            None => self.takes_effect_at_ms <= wall_ms,
+        }
+    }
+
+    /// How much longer it waits, in ms, for the screen: on the waited
+    /// clock the delay less the time waited, on the wall clock the time
+    /// until `takes_effect_at_ms`. 0 when it is due.
+    pub fn remaining_ms(&self, wall_ms: i64) -> u64 {
+        match self.waited_ms {
+            Some(waited) => self.delay_ms().saturating_sub(waited),
+            None => u64::try_from(
+                i128::from(self.takes_effect_at_ms)
+                    .saturating_sub(i128::from(wall_ms))
+                    .max(0),
+            )
+            .unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// The time a step of [`PendingState`] runs at, and which clock decides
+/// what is due (BLOCKING.md §7 "Clock").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Now {
+    /// The wall clock, Unix ms (the iPhone until Phase C, IOS.md §9): a
+    /// waiting change applies once this reaches its `takes_effect_at_ms`.
+    /// Setting the clock back keeps it waiting; setting it forward is for
+    /// the clock-skew checks to catch.
+    Wall(i64),
+    /// Time waited (computers and Android), as [`DelayClock::observe`]
+    /// returns it. `credit_ms` is added to every change already waiting,
+    /// and a change applies once its `waited_ms` reaches its delay.
+    /// `wall_ms` only dates the events, so setting the clock either way
+    /// changes nothing. `uncertain` is [`DelayClock::is_uncertain`]: a
+    /// change asked for then gets none of the credit that ends the wait.
+    Waited {
+        wall_ms: i64,
+        credit_ms: u64,
+        uncertain: bool,
+    },
+}
+
+impl Now {
+    /// The wall time the events carry.
+    pub fn wall_ms(self) -> i64 {
+        match self {
+            Now::Wall(ms) | Now::Waited { wall_ms: ms, .. } => ms,
+        }
+    }
+
+    /// What a change asked for at this moment starts with: `None` on the
+    /// wall clock, `Some(0)` on the waited clock.
+    fn start(self) -> (Option<u64>, bool) {
+        match self {
+            Now::Wall(_) => (None, false),
+            Now::Waited { uncertain, .. } => (Some(0), uncertain),
+        }
+    }
 }
 
 /// Which step of the delay an [`EventRequest`] announces.
@@ -768,6 +883,9 @@ impl PendingState {
     /// changes in another way is cancelled, with an event; on
     /// [`Basis::Intended`] so is one the draft no longer asks for. Asking
     /// again for what is already waiting does nothing.
+    ///
+    /// On the wall clock: [`submit_at`](Self::submit_at) with
+    /// [`Now::Wall`].
     pub fn submit(
         &mut self,
         schema: &Schema,
@@ -777,8 +895,25 @@ impl PendingState {
         now_ms: i64,
         new_id: &mut impl FnMut() -> String,
     ) -> SubmitResult {
+        self.submit_at(schema, basis, draft, settings, Now::Wall(now_ms), new_id)
+    }
+
+    /// [`submit`](Self::submit) on either clock. On [`Now::Waited`] the
+    /// credit goes to what was already waiting, first, and a new loosening
+    /// starts at `waited_ms` 0.
+    pub fn submit_at(
+        &mut self,
+        schema: &Schema,
+        basis: Basis,
+        draft: &Choices,
+        settings: &mut Choices,
+        now: Now,
+        new_id: &mut impl FnMut() -> String,
+    ) -> SubmitResult {
         let mut result = SubmitResult::default();
-        self.apply_due(settings, now_ms, new_id);
+        let now_ms = now.wall_ms();
+        self.credit(now);
+        self.apply_due_now(settings, now_ms, new_id);
         let delay_secs = settings.delay_secs();
         let mut diff = Diff::between(schema, settings, draft);
 
@@ -884,6 +1019,8 @@ impl PendingState {
                     takes_effect_at_ms,
                     delay_secs,
                     changes: chunk.to_vec(),
+                    waited_ms: now.start().0,
+                    asked_while_uncertain: now.start().1,
                 };
                 self.events.push(EventRequest {
                     id: new_id(),
@@ -909,7 +1046,61 @@ impl PendingState {
     /// exactly, or later. A clock set back leaves them waiting. Returns
     /// whether the choices changed. Calling it again right away does
     /// nothing, so every process can call it.
+    ///
+    /// On the wall clock: [`apply_due_at`](Self::apply_due_at) with
+    /// [`Now::Wall`].
     pub fn apply_due(
+        &mut self,
+        settings: &mut Choices,
+        now_ms: i64,
+        new_id: &mut impl FnMut() -> String,
+    ) -> bool {
+        self.apply_due_at(settings, Now::Wall(now_ms), new_id)
+    }
+
+    /// [`apply_due`](Self::apply_due) on either clock. On [`Now::Waited`]
+    /// the credit is added first, and what has waited its delay applies.
+    /// Only one process may credit a device's waiting changes (the
+    /// service), or the same time would count twice.
+    pub fn apply_due_at(
+        &mut self,
+        settings: &mut Choices,
+        now: Now,
+        new_id: &mut impl FnMut() -> String,
+    ) -> bool {
+        self.credit(now);
+        self.apply_due_now(settings, now.wall_ms(), new_id)
+    }
+
+    /// Adds the credit of a [`Now::Waited`] to every change waiting on the
+    /// waited clock, except one asked for while the clock was uncertain:
+    /// the first credit once it isn't covers time from before that change,
+    /// so the change skips it.
+    fn credit(&mut self, now: Now) {
+        let Now::Waited {
+            credit_ms,
+            uncertain,
+            ..
+        } = now
+        else {
+            return;
+        };
+        for item in &mut self.items {
+            let Some(waited) = &mut item.waited_ms else {
+                continue;
+            };
+            if item.asked_while_uncertain {
+                item.asked_while_uncertain = uncertain;
+            } else {
+                *waited = waited.saturating_add(credit_ms);
+            }
+        }
+    }
+
+    /// Applies what is due, crediting nothing. A change on the wall clock
+    /// is announced with the `takes_effect_at_ms` it was asked for, one on
+    /// the waited clock with the time it really applied (BLOCKING.md §7).
+    fn apply_due_now(
         &mut self,
         settings: &mut Choices,
         now_ms: i64,
@@ -918,7 +1109,7 @@ impl PendingState {
         let (mut due, waiting): (Vec<PendingChange>, Vec<PendingChange>) =
             std::mem::take(&mut self.items)
                 .into_iter()
-                .partition(|i| i.takes_effect_at_ms <= now_ms);
+                .partition(|i| i.is_due(now_ms));
         self.items = waiting;
         if due.is_empty() {
             return false;
@@ -933,7 +1124,11 @@ impl PendingState {
                 kind: RequestKind::LoosenApplied,
                 changes: item.changes.iter().map(Change::setting_change).collect(),
                 requested_at_ms: Some(item.requested_at_ms),
-                takes_effect_at_ms: Some(item.takes_effect_at_ms),
+                takes_effect_at_ms: Some(if item.waited_ms.is_some() {
+                    now_ms
+                } else {
+                    item.takes_effect_at_ms
+                }),
                 cancelled_at_ms: None,
                 delay_secs: Some(item.delay_secs),
                 claimed_at_ms: None,
@@ -946,6 +1141,9 @@ impl PendingState {
     /// Cancels a waiting loosening, if its time hasn't come. One that is
     /// due is applied first, so cancelling can't undo a change after the
     /// fact: it reports [`CancelResult::AlreadyApplied`].
+    ///
+    /// On the wall clock: [`cancel_at`](Self::cancel_at) with
+    /// [`Now::Wall`].
     pub fn cancel(
         &mut self,
         id: &str,
@@ -953,12 +1151,27 @@ impl PendingState {
         now_ms: i64,
         new_id: &mut impl FnMut() -> String,
     ) -> CancelResult {
+        self.cancel_at(id, settings, Now::Wall(now_ms), new_id)
+    }
+
+    /// [`cancel`](Self::cancel) on either clock. On [`Now::Waited`] the
+    /// credit is added first, so a change that has now waited its delay is
+    /// [`CancelResult::AlreadyApplied`].
+    pub fn cancel_at(
+        &mut self,
+        id: &str,
+        settings: &mut Choices,
+        now: Now,
+        new_id: &mut impl FnMut() -> String,
+    ) -> CancelResult {
+        let now_ms = now.wall_ms();
+        self.credit(now);
         let was_due = self
             .items
             .iter()
             .find(|i| i.id == id)
-            .is_some_and(|i| i.takes_effect_at_ms <= now_ms);
-        self.apply_due(settings, now_ms, new_id);
+            .is_some_and(|i| i.is_due(now_ms));
+        self.apply_due_now(settings, now_ms, new_id);
         let Some(i) = self.items.iter().position(|i| i.id == id) else {
             return if was_due {
                 CancelResult::AlreadyApplied

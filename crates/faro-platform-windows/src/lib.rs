@@ -13,6 +13,7 @@
 //! | SCM integration | [`scm`]: service dispatcher, install with recovery actions and a protective DACL | service |
 //! | File ACLs | [`acl`]: SYSTEM-only `%ProgramData%\Faro` | service |
 //! | Code signing | [`authenticode`]: `WinVerifyTrust` + signer check of a file or a process image | service |
+//! | `BootClock` | [`boot_clock`]: `QueryInterruptTime`, a boot id per process | service |
 //! | Tray / notices / enrolling | [`ui`] | agent |
 //!
 //! On every other OS this crate compiles to an empty library, so the
@@ -31,6 +32,8 @@
 pub mod acl;
 #[cfg(windows)]
 pub mod authenticode;
+#[cfg(windows)]
+pub mod boot_clock;
 #[cfg(windows)]
 pub mod browser;
 #[cfg(windows)]
@@ -51,6 +54,8 @@ pub mod ui;
 
 #[cfg(windows)]
 pub use authenticode::{AuthenticodeError, SignerInfo, SignerRequirement};
+#[cfg(windows)]
+pub use boot_clock::WinBootClock;
 #[cfg(windows)]
 pub use scm::{ServiceContext, ServiceControl};
 #[cfg(windows)]

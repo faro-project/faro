@@ -1299,3 +1299,241 @@ proptest! {
         }
     }
 }
+
+// MARK: The waited clock (BLOCKING.md §7 "Clock")
+
+fn waited(wall_ms: i64, credit_ms: i64) -> Now {
+    Now::Waited {
+        wall_ms,
+        credit_ms: u64::try_from(credit_ms).unwrap(),
+        uncertain: false,
+    }
+}
+
+/// A 24-hour delay and `a.example` unblocked on the waited clock at `T0`.
+fn waiting_on_the_waited_clock(id: &mut impl FnMut() -> String) -> (Choices, PendingState) {
+    let schema = block_schema();
+    let mut s = list(&["a.example"], &[], &[], 24);
+    let mut p = PendingState::new();
+    let r = p.submit_at(
+        &schema,
+        Basis::Intended,
+        &list(&[], &[], &[], 24),
+        &mut s,
+        waited(T0, 0),
+        id,
+    );
+    assert_eq!(r.waiting.len(), 1);
+    assert_eq!(r.waiting[0].waited_ms, Some(0));
+    (s, p)
+}
+
+#[test]
+fn on_the_waited_clock_it_applies_when_it_has_waited_its_delay() {
+    let mut id = ids();
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    for _ in 0..23 {
+        assert!(!p.apply_due_at(&mut s, waited(T0, HOUR), &mut id));
+    }
+    assert_eq!(p.items[0].waited_ms, Some(23 * 3_600_000));
+    assert!(!p.apply_due_at(&mut s, waited(T0, HOUR - 1), &mut id));
+    assert!(p.apply_due_at(&mut s, waited(T0, 1), &mut id));
+    assert!(s.set(B_SITE).is_empty());
+    assert!(p.items.is_empty());
+}
+
+/// The case in #326: on the wall clock, setting the clock back a day,
+/// asking, and putting it right applies at once. On the waited clock it
+/// waits the whole delay.
+#[test]
+fn setting_the_clock_back_to_ask_skips_the_delay_only_on_the_wall_clock() {
+    let schema = block_schema();
+    let draft = list(&[], &[], &[], 24);
+    let mut id = ids();
+
+    let mut s = list(&["a.example"], &[], &[], 24);
+    let mut p = PendingState::new();
+    p.submit(
+        &schema,
+        Basis::Intended,
+        &draft,
+        &mut s,
+        T0 - 24 * HOUR,
+        &mut id,
+    );
+    assert!(p.apply_due(&mut s, T0, &mut id));
+
+    let mut s = list(&["a.example"], &[], &[], 24);
+    let mut p = PendingState::new();
+    let back = waited(T0 - 24 * HOUR, 0);
+    p.submit_at(&schema, Basis::Intended, &draft, &mut s, back, &mut id);
+    assert!(!p.apply_due_at(&mut s, waited(T0, 1000), &mut id));
+    assert!(!p.apply_due_at(&mut s, waited(i64::MAX, 0), &mut id));
+    assert_eq!(names(&s, B_SITE), ["a.example"]);
+}
+
+#[test]
+fn on_the_waited_clock_the_events_carry_the_estimate_and_the_time_it_applied() {
+    let mut id = ids();
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    let asked = p.events[0].clone();
+    assert_eq!(asked.kind, RequestKind::LoosenRequested);
+    assert_eq!(asked.requested_at_ms, Some(T0));
+    assert_eq!(asked.takes_effect_at_ms, Some(T0 + 24 * HOUR));
+    // The device was off for a while: it applies later than estimated.
+    let late = T0 + 30 * HOUR;
+    assert!(p.apply_due_at(&mut s, waited(late, 24 * HOUR), &mut id));
+    let applied = p.events.last().unwrap();
+    assert_eq!(applied.kind, RequestKind::LoosenApplied);
+    assert_eq!(applied.requested_at_ms, Some(T0));
+    assert_eq!(applied.takes_effect_at_ms, Some(late));
+    assert_eq!(applied.delay_secs, Some(24 * 3600));
+}
+
+#[test]
+fn credit_goes_only_to_what_was_already_waiting() {
+    let schema = block_schema();
+    let mut id = ids();
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    s = s.with_set(B_CAT, ["adult"]);
+    // Ten hours credited as a second unblock is asked for.
+    p.submit_at(
+        &schema,
+        Basis::Intended,
+        &list(&[], &[], &[], 24),
+        &mut s,
+        waited(T0, 10 * HOUR),
+        &mut id,
+    );
+    let waited_ms: Vec<Option<u64>> = p.items.iter().map(|i| i.waited_ms).collect();
+    assert_eq!(waited_ms, [Some(10 * 3_600_000), Some(0)]);
+    assert!(p.apply_due_at(&mut s, waited(T0, 14 * HOUR), &mut id));
+    assert!(s.set(B_SITE).is_empty());
+    assert_eq!(names(&s, B_CAT), ["adult"]);
+}
+
+#[test]
+fn on_the_waited_clock_a_cancel_before_the_delay_wins_and_after_is_too_late() {
+    let mut id = ids();
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    let item = p.items[0].id.clone();
+    // The wall clock far ahead changes nothing.
+    let ahead = waited(i64::MAX, 24 * HOUR - 1);
+    assert_eq!(
+        p.cancel_at(&item, &mut s, ahead, &mut id),
+        CancelResult::Cancelled
+    );
+    assert_eq!(names(&s, B_SITE), ["a.example"]);
+    assert_eq!(p.events.last().unwrap().cancelled_at_ms, Some(i64::MAX));
+
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    let item = p.items[0].id.clone();
+    // The credit that comes with the cancel counts first.
+    let behind = waited(T0 - 48 * HOUR, 24 * HOUR);
+    assert_eq!(
+        p.cancel_at(&item, &mut s, behind, &mut id),
+        CancelResult::AlreadyApplied
+    );
+    assert!(s.set(B_SITE).is_empty());
+}
+
+#[test]
+fn a_change_asked_for_while_the_clock_is_uncertain_skips_the_credit_that_ends_it() {
+    let schema = block_schema();
+    let mut id = ids();
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    s = s.with_set(B_CAT, ["adult"]);
+    // After a restart, before the instance's time is seen.
+    let uncertain = Now::Waited {
+        wall_ms: T0,
+        credit_ms: 0,
+        uncertain: true,
+    };
+    let draft = list(&[], &[], &[], 24);
+    p.submit_at(&schema, Basis::Intended, &draft, &mut s, uncertain, &mut id);
+    assert!(p.items[1].asked_while_uncertain);
+    // The restart's credit covers time from before the second was asked
+    // for: only the first gets it.
+    assert!(p.apply_due_at(&mut s, waited(T0, 24 * HOUR), &mut id));
+    assert!(s.set(B_SITE).is_empty());
+    assert_eq!(p.items.len(), 1);
+    assert_eq!(p.items[0].waited_ms, Some(0));
+    assert!(!p.items[0].asked_while_uncertain);
+    // From then on it is credited as usual.
+    assert!(p.apply_due_at(&mut s, waited(T0, 24 * HOUR), &mut id));
+    assert!(s.set(B_CAT).is_empty());
+}
+
+#[test]
+fn wall_clock_steps_leave_a_waited_change_alone_and_the_reverse() {
+    let mut id = ids();
+    let (mut s, mut p) = waiting_on_the_waited_clock(&mut id);
+    assert!(!p.apply_due(&mut s, i64::MAX, &mut id));
+    assert_eq!(p.items[0].waited_ms, Some(0));
+
+    let (mut s, mut p) = waiting_gambling(&mut id);
+    assert!(!p.apply_due_at(&mut s, waited(T0, 1000 * HOUR), &mut id));
+    assert!(p.apply_due_at(&mut s, waited(T0 + 24 * HOUR, 0), &mut id));
+}
+
+#[test]
+fn remaining_time_on_either_clock() {
+    let mut id = ids();
+    let (_, mut p) = waiting_on_the_waited_clock(&mut id);
+    p.credit(waited(0, 4 * HOUR));
+    assert_eq!(p.items[0].remaining_ms(i64::MIN), 20 * 3_600_000);
+    let (_, p) = waiting_gambling(&mut id);
+    assert_eq!(p.items[0].remaining_ms(T0), 24 * 3_600_000);
+    assert_eq!(p.items[0].remaining_ms(i64::MAX), 0);
+    let until_due = i128::from(T0 + 24 * HOUR) - i128::from(i64::MIN);
+    assert_eq!(i128::from(p.items[0].remaining_ms(i64::MIN)), until_due);
+}
+
+#[test]
+fn a_waited_state_round_trips_and_a_wall_clock_state_is_unchanged() {
+    let mut id = ids();
+    let (_, p) = waiting_on_the_waited_clock(&mut id);
+    let json = serde_json::to_string(&p).unwrap();
+    assert!(json.contains(r#""waited_ms":0"#));
+    assert!(!json.contains("asked_while_uncertain"));
+    assert_eq!(serde_json::from_str::<PendingState>(&json).unwrap(), p);
+    // A state saved before the waited clock existed is on the wall clock.
+    let (_, p) = waiting_gambling(&mut id);
+    let json = serde_json::to_string(&p).unwrap();
+    assert!(!json.contains("waited_ms"));
+    let read: PendingState = serde_json::from_str(&json).unwrap();
+    assert_eq!(read.items[0].waited_ms, None);
+}
+
+proptest! {
+    /// On the waited clock no wall-clock reading matters: a loosening
+    /// applies exactly when the credit since it was asked for reaches its
+    /// delay, once, and its event carries the time it applied.
+    #[test]
+    fn on_the_waited_clock_only_the_credit_counts(
+        delay in 1u32..=72,
+        steps in proptest::collection::vec(
+            (prop_oneof![any_time(), any::<i64>()], 0i64..=30 * HOUR),
+            1..30,
+        ),
+    ) {
+        let schema = block_schema();
+        let mut id = ids();
+        let mut s = list(&[], &["gambling"], &[], delay);
+        let mut p = PendingState::new();
+        let draft = list(&[], &[], &[], delay);
+        p.submit_at(&schema, Basis::InForce, &draft, &mut s, waited(T0, 0), &mut id);
+        let delay_ms = i64::from(delay) * HOUR;
+        let (mut total, mut applied) = (0i64, false);
+        for (wall, credit) in steps {
+            total += credit;
+            let changed = p.apply_due_at(&mut s, waited(wall, credit), &mut id);
+            prop_assert_eq!(changed, !applied && total >= delay_ms);
+            applied |= changed;
+            prop_assert_eq!(s.set(B_CAT).is_empty(), applied);
+            if changed {
+                prop_assert_eq!(p.events.last().unwrap().takes_effect_at_ms, Some(wall));
+            }
+        }
+    }
+}

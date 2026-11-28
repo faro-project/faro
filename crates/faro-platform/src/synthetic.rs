@@ -6,8 +6,9 @@
 //! signals, all from one handle.
 
 use crate::{
-    AgentPlatform, AppInfo, BrowserContext, ForegroundInfo, Frame, PermissionState, PixelFormat,
-    PlatformError, Result, ScreenCapture, SessionChange, SessionState, TamperSignal, TamperSignals,
+    AgentPlatform, AppInfo, BootClock, BootClockReading, BrowserContext, ForegroundInfo, Frame,
+    PermissionState, PixelFormat, PlatformError, Result, ScreenCapture, SessionChange,
+    SessionState, TamperSignal, TamperSignals,
 };
 use std::sync::{Arc, Mutex};
 
@@ -196,9 +197,61 @@ impl TamperSignals for SyntheticTamper {
     }
 }
 
+/// A hand-driven [`BootClock`]. Clones share state.
+#[derive(Debug, Clone)]
+pub struct ManualBootClock(Arc<Mutex<BootClockReading>>);
+
+impl ManualBootClock {
+    /// Boot `boot-0`, `boot_ms` since it started.
+    pub fn new(boot_ms: u64) -> ManualBootClock {
+        ManualBootClock(Arc::new(Mutex::new(BootClockReading {
+            boot_id: Some("boot-0".into()),
+            boot_ms,
+        })))
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut BootClockReading) -> T) -> T {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Lets `ms` pass, asleep or awake.
+    pub fn advance(&self, ms: u64) {
+        self.with(|r| r.boot_ms = r.boot_ms.saturating_add(ms));
+    }
+
+    /// A new boot, with that id, `boot_ms` since it started.
+    pub fn reboot(&self, boot_id: Option<String>, boot_ms: u64) {
+        self.with(|r| *r = BootClockReading { boot_id, boot_ms });
+    }
+}
+
+impl BootClock for ManualBootClock {
+    fn read(&self) -> BootClockReading {
+        self.with(|r| r.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_manual_boot_clock_advances_and_reboots() {
+        let c = ManualBootClock::new(5);
+        let shared = c.clone();
+        shared.advance(10);
+        assert_eq!(
+            c.read(),
+            BootClockReading {
+                boot_id: Some("boot-0".into()),
+                boot_ms: 15
+            }
+        );
+        shared.reboot(None, 1);
+        assert_eq!(c.read().boot_id, None);
+        assert_eq!(c.read().boot_ms, 1);
+    }
 
     #[test]
     fn script_drives_capture() {
