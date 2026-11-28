@@ -245,7 +245,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 | Hosts-file entry for a blocked name | Service | `HostsOverride` (new, context) | none | Listed in the report |
 | Known encrypted-DNS connections dropped | Service, Android VPN | `DohDropped` (exists) | none | Listed in the report |
 
-`FilterOffCause` gains `dns_changed`, `encrypted_dns` and `resolver_down`; `FilterBypassed` and `HostsOverride` are new `TamperSignal` variants. These are additive, which is fine because only the web app reads event bodies (PROTOCOL.md §12 governs signed structures, and none changes encoding). One cause, one signal (ARCHITECTURE.md §3.7): a layer reported off isn't reported again until it has been seen on.
+`FilterOffCause` gains `dns_changed`, `encrypted_dns` and `resolver_down`; `FilterBypassed` and `HostsOverride` are new `TamperSignal` variants. These are additive, which is fine because only the web app reads event bodies (PROTOCOL.md §13 governs signed structures, and none changes encoding). One cause, one signal (ARCHITECTURE.md §3.7): a layer reported off isn't reported again until it has been seen on.
 
 ---
 

@@ -1,14 +1,16 @@
-// The member-signed structures (docs/PROTOCOL.md §5) and encryption AADs
-// (§4.1): ports of `faro_proto::keys` and the `body_aad` helpers.
+// The member-signed structures (docs/PROTOCOL.md §5), block lists and device
+// inbox keys (§12) and encryption AADs (§4.1): ports of `faro_proto::keys`,
+// `faro_proto::block` and the `body_aad` helpers.
 //
 // JSON is transport only; every signature is over `signingBytes`, built
 // field by field. On the wire a signed structure is its fields flattened
 // together with `sig` (`Signed<T>`).
 
 import { blake3 } from '@noble/hashes/blake3.js';
-import { b64, unb64Fixed, utf8, type Bytes } from './bytes.ts';
+import { b64, fromUtf8, unb64Fixed, utf8, type Bytes } from './bytes.ts';
 import { Canonical, hash, hashFromString, hashToString } from './canonical.ts';
 import { isWeakX25519, sign, verify } from './keys.ts';
+import { openItem, sealItem, type EncryptedItem, type SealRecipient } from './seal.ts';
 
 export type Signed<T> = T & { sig: string };
 
@@ -405,6 +407,377 @@ export function nextManifest(
 			.sort((a, b) => compareIds(a.ally_id, b.ally_id))
 	};
 }
+
+// ---- Block lists (docs/PROTOCOL.md §12, docs/BLOCKING.md §6) --------------
+
+/**
+ * `faro_proto::block::DeviceInboxKey`: an X25519 key a device made for
+ * itself, signed with its own device key (not the member's). Trust it only
+ * through `checkInboxKey`.
+ */
+export interface DeviceInboxKey {
+	instance_id: string;
+	member_id: string;
+	device_id: string;
+	/** base64url X25519 key */
+	inbox_pubkey: string;
+	created_at_ms: number;
+}
+
+export function deviceInboxKeySigningBytes(k: DeviceInboxKey): Bytes {
+	return new Canonical('faro/device-inbox-key/v1')
+		.str(k.instance_id)
+		.str(k.member_id)
+		.str(k.device_id)
+		.fixed(key32(k.inbox_pubkey, 'inbox_pubkey'))
+		.i64(k.created_at_ms)
+		.finish();
+}
+
+/**
+ * `faro_crypto::verify_inbox_key`: whether the browser may seal a block list
+ * to this inbox key. The device's endorsement must verify under the member
+ * key, and the inbox key must name the same instance, member and device,
+ * verify under the endorsed device key and not be a small-order point. The
+ * instance holds neither key, so it can't put a key of its own here.
+ * Returns the reason it fails, or null.
+ */
+export function checkInboxKey(
+	memberSignPk: Uint8Array,
+	endorsement: Signed<DeviceEndorsement>,
+	inboxKey: Signed<DeviceInboxKey>
+): string | null {
+	if (
+		!isWellFormedId(inboxKey.instance_id, 'inst_') ||
+		!isWellFormedId(inboxKey.member_id, 'usr_') ||
+		!isWellFormedId(inboxKey.device_id, 'dev_')
+	) {
+		return 'malformed id';
+	}
+	if (!verifySigned(memberSignPk, endorsement, deviceEndorsementSigningBytes)) {
+		return 'the device endorsement does not verify';
+	}
+	if (
+		inboxKey.instance_id !== endorsement.instance_id ||
+		inboxKey.member_id !== endorsement.member_id ||
+		inboxKey.device_id !== endorsement.device_id
+	) {
+		return 'it names another instance, member or device';
+	}
+	let devicePk: Bytes;
+	try {
+		devicePk = key32(endorsement.device_sign_pubkey, 'device_sign_pubkey');
+	} catch {
+		return 'the device endorsement has a malformed key';
+	}
+	if (!verifySigned(devicePk, inboxKey, deviceInboxKeySigningBytes)) {
+		return 'it is not signed by the device';
+	}
+	try {
+		if (isWeakX25519(key32(inboxKey.inbox_pubkey, 'inbox_pubkey'))) return 'it is an unusable key';
+	} catch {
+		return 'it is a malformed key';
+	}
+	return null;
+}
+
+/** Most sites a list may block (BLOCKING.md §5). */
+export const MAX_BLOCK_SITES = 2000;
+/** Most allowed sites a list may carry. */
+export const MAX_ALLOWED_SITES = 2000;
+/** Most categories a list may name. */
+export const MAX_BLOCK_CATEGORIES = 64;
+/** The longest unblock delay: 72 hours. */
+export const MAX_BLOCK_DELAY_SECS = 72 * 3600;
+/** The delay the web app offers first: 24 hours. */
+export const DEFAULT_BLOCK_DELAY_SECS = 24 * 3600;
+/** Most envelopes on a sealed list (the member and their devices). */
+export const MAX_BLOCK_LIST_RECIPIENTS = 64;
+/** Most bytes of ciphertext in a sealed list. */
+export const MAX_BLOCK_LIST_CIPHERTEXT = 1152 * 1024;
+
+/** `prev_hash` of version 1: 32 zero bytes. */
+export const NO_PREV_BLOCK_LIST = hashToString(new Uint8Array(32));
+
+/**
+ * `faro_proto::block::BlockList`: what the member chose to block, signed
+ * with the member key. `categories`, `sites` and `allowed` are each sorted
+ * ascending with no duplicates (`nextBlockList` does it).
+ */
+export interface BlockList {
+	instance_id: string;
+	member_id: string;
+	version: number;
+	/** `b3:<hex>` of version `version - 1`; `NO_PREV_BLOCK_LIST` at 1. */
+	prev_hash: string;
+	issued_at_ms: number;
+	/** 0 to `MAX_BLOCK_DELAY_SECS`. */
+	delay_secs: number;
+	categories: string[];
+	sites: string[];
+	allowed: string[];
+}
+
+/** What the member picks; `nextBlockList` turns it into the next version. */
+export interface BlockChoice {
+	delay_secs: number;
+	categories: string[];
+	sites: string[];
+	allowed: string[];
+}
+
+/**
+ * `faro_proto::block::is_valid_host`: a host as a list carries it. Labels of
+ * 1 to 63 bytes of `a-z`, `0-9`, `-` and `_`, at most 253 bytes, no trailing
+ * dot, no upper case; internationalized names as IDNA A-labels.
+ */
+export function isValidHost(host: string): boolean {
+	return (
+		host.length >= 1 &&
+		host.length <= 253 &&
+		host.split('.').every((l) => l.length >= 1 && l.length <= 63 && /^[a-z0-9_-]+$/.test(l))
+	);
+}
+
+/** `faro_proto::block::is_valid_category`: `adult`, `proxy_vpn`, `custom_3`. */
+export function isValidCategory(name: string): boolean {
+	return /^[a-z][a-z0-9_]{0,31}$/.test(name);
+}
+
+/**
+ * The host a list should carry for what the member typed or pasted: a name
+ * or a link, with or without a scheme, `*.` or a trailing dot. Returns the
+ * host lower-cased, as IDNA A-labels (`bücher.example` is
+ * `xn--bcher-kva.example`), or null if it isn't one.
+ */
+export function normalizeHost(input: string): string | null {
+	let s = input.trim();
+	if (s === '') return null;
+	if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `http://${s.replace(/^\*\./, '')}`;
+	let host: string;
+	try {
+		const u = new URL(s);
+		if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+		host = u.hostname;
+	} catch {
+		return null;
+	}
+	host = host.replace(/\.$/, '');
+	return isValidHost(host) ? host : null;
+}
+
+function checkEntries(
+	what: string,
+	entries: unknown,
+	max: number,
+	valid: (s: string) => boolean
+): string | null {
+	if (!Array.isArray(entries)) return `${what} is not a list`;
+	if (entries.length > max) return `too many ${what}`;
+	for (let i = 0; i < entries.length; i++) {
+		const e = entries[i];
+		if (typeof e !== 'string' || !valid(e)) return `${what} has an invalid entry`;
+		if (i > 0 && compareIds(entries[i - 1], e) >= 0) return `${what} are not sorted or not unique`;
+	}
+	return null;
+}
+
+function checkLink(version: unknown, prevHash: unknown): string | null {
+	if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
+		return 'version must be at least 1';
+	}
+	if (typeof prevHash !== 'string') return 'it has no prev_hash';
+	try {
+		hashFromString(prevHash);
+	} catch {
+		return 'it carries a malformed prev_hash';
+	}
+	if (version === 1 && prevHash !== NO_PREV_BLOCK_LIST) return 'version 1 follows nothing';
+	if (version > 1 && prevHash === NO_PREV_BLOCK_LIST) {
+		return 'it does not name the version it follows';
+	}
+	return null;
+}
+
+/** `BlockList::validate`: the structural checks that need no keys. */
+export function validateBlockList(l: BlockList): string | null {
+	if (typeof l !== 'object' || l === null) return 'not a block list';
+	if (typeof l.instance_id !== 'string' || !isWellFormedId(l.instance_id, 'inst_')) {
+		return 'malformed instance id';
+	}
+	if (typeof l.member_id !== 'string' || !isWellFormedId(l.member_id, 'usr_')) {
+		return 'malformed member id';
+	}
+	const link = checkLink(l.version, l.prev_hash);
+	if (link) return link;
+	if (!Number.isSafeInteger(l.issued_at_ms)) return 'malformed issued_at_ms';
+	if (!Number.isInteger(l.delay_secs) || l.delay_secs < 0 || l.delay_secs > MAX_BLOCK_DELAY_SECS) {
+		return 'the delay is out of range';
+	}
+	return (
+		checkEntries('categories', l.categories, MAX_BLOCK_CATEGORIES, isValidCategory) ??
+		checkEntries('sites', l.sites, MAX_BLOCK_SITES, isValidHost) ??
+		checkEntries('allowed', l.allowed, MAX_ALLOWED_SITES, isValidHost)
+	);
+}
+
+/**
+ * Tag `faro/block-list/v1`: the fixed fields (`delay_secs` as a u64), then
+ * each of `categories`, `sites` and `allowed` as a count and its entries.
+ */
+export function blockListSigningBytes(l: BlockList): Bytes {
+	const c = new Canonical('faro/block-list/v1')
+		.str(l.instance_id)
+		.str(l.member_id)
+		.u64(l.version)
+		.fixed(hashFromString(l.prev_hash))
+		.i64(l.issued_at_ms)
+		.u64(l.delay_secs);
+	for (const list of [l.categories, l.sites, l.allowed]) {
+		c.u64(list.length);
+		for (const e of list) c.str(e);
+	}
+	return c.finish();
+}
+
+/** `BlockList::reference`: its version and `b3:` hash. */
+export function blockListRef(l: BlockList): { version: number; hash: string } {
+	return { version: l.version, hash: hashToString(hash(blockListSigningBytes(l))) };
+}
+
+const sortedUnique = (xs: string[]) => [...new Set(xs)].sort(compareIds);
+
+/**
+ * The next list: version 1 (after nothing, `prev` null, for `instanceId` and
+ * `memberId`) or `prev.version + 1` linked to `prev` by its hash, with the
+ * entries of `choice` sorted and deduplicated. It doesn't check them:
+ * `validateBlockList` before signing.
+ */
+export function nextBlockList(
+	prev: BlockList | null,
+	choice: BlockChoice,
+	ids: { instance_id: string; member_id: string },
+	now = Date.now()
+): BlockList {
+	return {
+		instance_id: ids.instance_id,
+		member_id: ids.member_id,
+		version: prev ? prev.version + 1 : 1,
+		prev_hash: prev ? blockListRef(prev).hash : NO_PREV_BLOCK_LIST,
+		// Never go backwards, even with a skewed clock.
+		issued_at_ms: prev ? Math.max(now, prev.issued_at_ms + 1) : now,
+		delay_secs: choice.delay_secs,
+		categories: sortedUnique(choice.categories),
+		sites: sortedUnique(choice.sites),
+		allowed: sortedUnique(choice.allowed)
+	};
+}
+
+/** `faro_proto::block::block_list_aad`. */
+export function blockListAad(instanceId: string, memberId: string, version: number): Bytes {
+	return new Canonical('faro/block-list-body/v1')
+		.str(instanceId)
+		.str(memberId)
+		.u64(version)
+		.finish();
+}
+
+/** `faro_proto::block::SealedBlockList`: what the instance stores and serves. */
+export interface SealedBlockList {
+	version: number;
+	prev_hash: string;
+	hash: string;
+	item: EncryptedItem;
+}
+
+/**
+ * `faro_crypto::seal_block_list`: seal a signed list to every approved
+ * device's inbox key (recipient: the device's `dev_…` id, checked with
+ * `checkInboxKey`) and to the member's own encryption key (recipient: the
+ * member's id), so the web app can read it back.
+ */
+export function sealBlockList(
+	list: Signed<BlockList>,
+	recipients: SealRecipient[]
+): SealedBlockList {
+	const { sig: _sig, ...body } = list;
+	const bad = validateBlockList(body);
+	if (bad) throw new Error(`not a valid block list: ${bad}`);
+	if (recipients.length === 0 || recipients.length > MAX_BLOCK_LIST_RECIPIENTS) {
+		throw new Error('a block list goes to 1 to 64 readers');
+	}
+	const ref = blockListRef(body);
+	return {
+		version: body.version,
+		prev_hash: body.prev_hash,
+		hash: ref.hash,
+		item: sealItem(
+			utf8(JSON.stringify(list)),
+			blockListAad(body.instance_id, body.member_id, body.version),
+			recipients
+		)
+	};
+}
+
+/**
+ * `faro_crypto::open_block_list`: open a sealed list as `me` with the X25519
+ * `secret`, and return it once it is a valid list, signed by the member key,
+ * for this instance and member, and exactly the version, `prev_hash` and
+ * hash the instance labelled it with. Throws with the reason otherwise.
+ * Whether it is newer than what the reader already holds is the caller's
+ * check.
+ */
+export function openBlockList(
+	sealed: SealedBlockList,
+	instanceId: string,
+	memberId: string,
+	memberSignPk: Uint8Array,
+	me: string,
+	secret: Uint8Array
+): Signed<BlockList> {
+	const link = checkLink(sealed.version, sealed.prev_hash);
+	if (link) throw new Error(link);
+	const n = sealed.item?.envelopes?.length ?? 0;
+	if (n === 0 || n > MAX_BLOCK_LIST_RECIPIENTS) throw new Error('it has the wrong envelopes');
+	const plaintext = openItem(
+		sealed.item,
+		blockListAad(instanceId, memberId, sealed.version),
+		me,
+		secret
+	);
+	let list: Signed<BlockList>;
+	try {
+		list = JSON.parse(fromUtf8(plaintext));
+	} catch {
+		throw new Error('it is not a block list');
+	}
+	const { sig: _sig, ...body } = list;
+	const bad = validateBlockList(body);
+	if (bad) throw new Error(bad);
+	if (typeof list.sig !== 'string' || !verifySigned(memberSignPk, list, blockListSigningBytes)) {
+		throw new Error('its signature does not verify');
+	}
+	if (body.instance_id !== instanceId || body.member_id !== memberId) {
+		throw new Error('it names another instance or member');
+	}
+	const ref = blockListRef(body);
+	if (
+		ref.version !== sealed.version ||
+		ref.hash !== sealed.hash ||
+		body.prev_hash !== sealed.prev_hash
+	) {
+		throw new Error('it is not the version the server labelled it');
+	}
+	return list;
+}
+
+/** `faro_proto::block::setting`: the `block.*` setting keys (BLOCKING.md §7). */
+export const BLOCK_SETTING = {
+	site: 'block.site',
+	allowed: 'block.allowed',
+	categoryPrefix: 'block.category.',
+	delayHours: 'block.delay_hours'
+} as const;
 
 // ---- AADs ----------------------------------------------------------------
 

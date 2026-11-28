@@ -614,6 +614,8 @@ mod compat {
                 T::BatteryOptimizationOn | T::UsbDebuggingOn => {
                     return Err("Android-only tamper signal")
                 }
+                // The service raises these itself (docs/BLOCKING.md §11).
+                T::FilterBypassed | T::HostsOverride => return Err("service-only tamper signal"),
             })
         }
     }

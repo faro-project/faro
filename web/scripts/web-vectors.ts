@@ -15,14 +15,17 @@ import { sign, signPublicKey } from '../src/lib/crypto/keys.ts';
 import { deriveWrapKey, wrapSecret, wrapWithKey } from '../src/lib/crypto/passphrase.ts';
 import {
 	allyEndorsementSigningBytes,
+	blockListSigningBytes,
 	deviceEndorsementSigningBytes,
 	keyRewrapSigningBytes,
 	MANIFEST_FORMAT_V2,
 	manifestRef,
 	manifestSigningBytes,
 	memberBindingSigningBytes,
+	nextBlockList,
 	nextManifest,
 	proveAllyKeyRewrap,
+	sealBlockList,
 	signWith
 } from '../src/lib/crypto/proto.ts';
 import {
@@ -145,6 +148,44 @@ const reply = sealGroupMessage(
 	},
 	replyText
 );
+// A member's first block list and the next one, as the Blocking page signs
+// them, and the second sealed to the Rust device's inbox key and to the
+// member.
+const blockIds = { instance_id: ids.instance, member_id: ids.member };
+const blockList = signWith(
+	seed,
+	nextBlockList(
+		null,
+		{
+			delay_secs: 86_400,
+			categories: ['adult'],
+			sites: ['xn--bcher-kva.example', 'example.com'],
+			allowed: []
+		},
+		blockIds,
+		1_790_001_100_000
+	),
+	blockListSigningBytes
+);
+const blockListV2 = signWith(
+	seed,
+	nextBlockList(
+		blockList,
+		{
+			delay_secs: 0,
+			categories: ['gambling', 'adult'],
+			sites: ['example.com'],
+			allowed: ['work.example.org']
+		},
+		blockIds,
+		1_790_001_200_000
+	),
+	blockListSigningBytes
+);
+const blockListSealed = sealBlockList(blockListV2, [
+	{ user_id: ids.device, pubkey: unb64(v.keys.device_inbox_pubkey) },
+	{ user_id: ids.member, pubkey: unb64(memberEnc) }
+]);
 // What an ally's browser opens from the instance's sealed challenge.
 const challenge = new Uint8Array(32).fill(0x44);
 v.from_web = {
@@ -237,7 +278,10 @@ v.from_web = {
 	group_message_reply: {
 		sealed: reply,
 		plaintext: JSON.stringify({ text: replyText })
-	}
+	},
+	block_list: blockList,
+	block_list_v2: blockListV2,
+	block_list_sealed: blockListSealed
 };
 // A roster log signed by the web app: its creator (the web seed) and ally A
 // join, then ally B joins and ally A leaves, then a pure rotation; its

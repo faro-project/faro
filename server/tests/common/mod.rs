@@ -894,6 +894,7 @@ impl TestApp {
             state,
             last_seq: None,
             last_hash: None,
+            block_list_applied: None,
         });
         self.device_post(dev, "/v1/heartbeat", &hb).await
     }

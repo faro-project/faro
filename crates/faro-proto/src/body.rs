@@ -198,14 +198,23 @@ pub enum TamperSignal {
     /// shields and `denyAppRemoval` are gone and Faro can be deleted
     /// (docs/IOS.md §10.2).
     ScreenTimeRevoked,
-    /// iPhone: the DNS filter is off. `cause` says how, as far as the phone
-    /// could tell.
+    /// The DNS filter is off: the iPhone's tunnel, a computer's resolver
+    /// (docs/BLOCKING.md §11) or Android's DNS-only VPN (§10). `cause` says
+    /// how, as far as the device could tell.
     FilterOff {
         cause: FilterOffCause,
     },
     /// iPhone: Faro's ManagedSettings store was found cleared or changed
     /// while authorization still stands.
     SettingsCleared,
+    /// A computer or Android: a blocked site reached the screen without
+    /// going through the DNS filter. The block screen saw a blocked host,
+    /// and the filter hadn't blocked a lookup for it in the last 5 minutes
+    /// (outside the 2 minutes after a list change), so something got around
+    /// it: a browser's own secure DNS, a cached name, a proxy
+    /// (docs/BLOCKING.md §11). Active tamper, so a `tamper` event. It names
+    /// no site.
+    FilterBypassed,
     // Context-only (reported in the daily report, never paged):
     BrowserWithoutExtension {
         browser: String,
@@ -224,15 +233,22 @@ pub enum TamperSignal {
     BatteryOptimizationOn,
     /// Android: USB debugging is on (docs/ANDROID.md §8).
     UsbDebuggingOn,
+    /// A computer: the hosts file has an entry for a name the block list or
+    /// a blocked category covers (docs/BLOCKING.md §11). It names no site.
+    HostsOverride,
 }
 
-/// Why an iPhone's DNS filter is off.
+/// Why a device's DNS filter is off. The first five came with the iPhone;
+/// computers and Android add the rest (docs/BLOCKING.md §10, §11), and
+/// Android also uses `vpn_disconnected`, `on_demand_off` (Always-on VPN off)
+/// and `other_vpn`, and a computer `other_vpn` (a VPN took over DNS).
+/// Readers that don't know a cause show the signal without it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterOffCause {
     /// The VPN was switched off.
     VpnDisconnected,
-    /// Connect On Demand was turned off.
+    /// Connect On Demand (iPhone) or Always-on VPN (Android) was turned off.
     OnDemandOff,
     /// Another VPN took over.
     OtherVpn,
@@ -240,6 +256,16 @@ pub enum FilterOffCause {
     ProfileRemoved,
     /// The tunnel stopped reporting and nothing says why.
     Unknown,
+    /// A computer: its DNS no longer points at Faro's resolver after a
+    /// re-apply.
+    DnsChanged,
+    /// Encrypted DNS was turned on for the whole computer, or Android's
+    /// Private DNS was set to a provider's host name, so lookups go around
+    /// the filter.
+    EncryptedDns,
+    /// A computer: the resolver can't bind port 53, because another program
+    /// holds it.
+    ResolverDown,
 }
 
 /// One host in a [`EventBody::BlockedSummary`].
@@ -270,6 +296,7 @@ impl TamperSignal {
                 | TamperSignal::JailbreakSuspected
                 | TamperSignal::BatteryOptimizationOn
                 | TamperSignal::UsbDebuggingOn
+                | TamperSignal::HostsOverride
         )
     }
 }
@@ -348,6 +375,17 @@ pub enum EventBody {
         shown: u32,
         closed: u32,
     },
+    /// A computer or Android: how often the block screen was shown, and how
+    /// often its **Go back** button was used, in one bucket (10 minutes,
+    /// docs/BLOCKING.md §9). Counts only, never a site. The computer's
+    /// `shield_summary`, and `capture`-class like it.
+    BlockScreenSummary {
+        /// Start of the bucket, ms since the epoch.
+        bucket_start: i64,
+        bucket_secs: u64,
+        shown: u32,
+        went_back: u32,
+    },
     AgentRestarted {
         count_last_hour: u32,
     },
@@ -393,7 +431,8 @@ impl EventBody {
         match self {
             EventBody::Capture { .. }
             | EventBody::BlockedSummary { .. }
-            | EventBody::ShieldSummary { .. } => K::Capture,
+            | EventBody::ShieldSummary { .. }
+            | EventBody::BlockScreenSummary { .. } => K::Capture,
             EventBody::Flag(_) => K::Flag,
             EventBody::Tamper { .. } => K::Tamper,
             EventBody::SettingsChange { .. } => K::SettingsChange,
@@ -659,6 +698,71 @@ mod tests {
         })
         .unwrap();
         assert_eq!(j["type"], "shield_summary");
+    }
+
+    #[test]
+    fn blocking_signals_and_causes() {
+        // The computer's and Android's causes, by name.
+        for (cause, name) in [
+            (FilterOffCause::DnsChanged, "dns_changed"),
+            (FilterOffCause::EncryptedDns, "encrypted_dns"),
+            (FilterOffCause::ResolverDown, "resolver_down"),
+        ] {
+            let s = TamperSignal::FilterOff { cause };
+            assert!(!s.is_context_only());
+            assert_eq!(
+                serde_json::to_value(&s).unwrap(),
+                serde_json::json!({"signal": "filter_off", "cause": name})
+            );
+        }
+        // A bypass is active tamper: a `tamper` event, floored urgent.
+        let b = EventBody::tamper(TamperSignal::FilterBypassed);
+        assert!(!TamperSignal::FilterBypassed.is_context_only());
+        assert_eq!(
+            serde_json::to_value(&b).unwrap(),
+            serde_json::json!({"type": "tamper", "signal": {"signal": "filter_bypassed"}})
+        );
+        assert_eq!(b.kind().min_urgency(), crate::event::Urgency::Urgent);
+        // A hosts-file entry is context, for the daily report.
+        assert!(TamperSignal::HostsOverride.is_context_only());
+        assert_eq!(
+            serde_json::to_value(TamperSignal::HostsOverride).unwrap(),
+            serde_json::json!({"signal": "hosts_override"})
+        );
+        // Every existing cause keeps its name.
+        for (cause, name) in [
+            (FilterOffCause::VpnDisconnected, "vpn_disconnected"),
+            (FilterOffCause::OnDemandOff, "on_demand_off"),
+            (FilterOffCause::OtherVpn, "other_vpn"),
+            (FilterOffCause::ProfileRemoved, "profile_removed"),
+            (FilterOffCause::Unknown, "unknown"),
+        ] {
+            assert_eq!(serde_json::to_value(cause).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn block_screen_summary_is_capture_class() {
+        let b = EventBody::BlockScreenSummary {
+            bucket_start: 1_700_000_000_000,
+            bucket_secs: 600,
+            shown: 3,
+            went_back: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(&b).unwrap(),
+            serde_json::json!({
+                "type": "block_screen_summary",
+                "bucket_start": 1_700_000_000_000i64,
+                "bucket_secs": 600,
+                "shown": 3,
+                "went_back": 2,
+            })
+        );
+        let back: EventBody = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b);
+        assert_eq!(b.kind(), crate::event::EventKind::Capture);
+        assert_eq!(b.kind().min_urgency(), crate::event::Urgency::None);
     }
 
     #[test]
