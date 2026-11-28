@@ -18,6 +18,11 @@
 //!   ([`status_menu`]): the service's `Status` view of this session while
 //!   connected, and the enroll socket's answer (not enrolled, waiting for
 //!   approval) while not;
+//! * shows the block screen over the browser while the service says the
+//!   front tab's host is blocked ([`Agent::with_block_screen`], docs/BLOCKING.md
+//!   §9), and reads the address bar every 500 ms while a browser is in
+//!   front. The agent never holds the block list: the service decides from
+//!   the host the agent reports (`ServiceMsg::Blocked`);
 //! * asks the service, once per confirmed tap, to tell the member's allies
 //!   they're reaching out ("Reach out to my allies…", [`reach_out`]), and
 //!   tells the person what happened. It is the one thing the menu asks the

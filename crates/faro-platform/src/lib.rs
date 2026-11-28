@@ -9,10 +9,12 @@
 //! tamper polling run in the per-user **agent**; [`ServiceHost`] runs in the
 //! privileged **service**.
 
+pub mod block_screen;
 pub mod frame;
 pub mod logfile;
 pub mod synthetic;
 
+pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 pub use frame::{Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
 
@@ -56,6 +58,13 @@ pub trait ForegroundInfo: Send {
     /// tab can't be read. Implementations reduce the URL before returning
     /// it (see `faro_platform_macos::browser`). Sensitive: never log it.
     fn browser(&self) -> Option<BrowserContext> {
+        None
+    }
+    /// The window of the browser in front, for the block screen
+    /// (docs/BLOCKING.md §9): its process and where it is. `None` when no
+    /// browser the platform can read is in front, or the window can't be
+    /// found. Read together with [`Self::browser`].
+    fn browser_window(&self) -> Option<BrowserWindow> {
         None
     }
 }

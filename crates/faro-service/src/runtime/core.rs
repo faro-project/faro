@@ -392,6 +392,10 @@ pub enum Control {
         Vec<faro_core::EventRequest>,
         oneshot::Sender<BTreeSet<String>>,
     ),
+    /// A closed `block_screen_summary` bucket (runtime/screen.rs): commit it
+    /// and add it to the day's report. A capture-class event: if it can't
+    /// be committed it is dropped, not retried.
+    Summary(EventBody),
 }
 
 struct MemberPause {
@@ -1017,6 +1021,25 @@ impl Core {
             }
         }
         committed
+    }
+
+    /// Commit a `block_screen_summary` and count it in today's report.
+    async fn block_screen_summary(&mut self, body: EventBody) {
+        let EventBody::BlockScreenSummary {
+            bucket_start,
+            shown,
+            went_back,
+            ..
+        } = &body
+        else {
+            tracing::error!("not a block screen summary; dropped");
+            return;
+        };
+        let (start, shown, went_back) = (*bucket_start, *shown, *went_back);
+        if let Some((seq, _)) = self.emit(body).await {
+            self.journal.seq(seq);
+        }
+        self.journal.block_screen(start, shown, went_back);
     }
 
     fn persist_settings(&self, new: &MemberSettings) {
@@ -2347,6 +2370,7 @@ impl Core {
                 let committed = self.block_events(events).await;
                 let _ = done.send(committed);
             }
+            Control::Summary(body) => self.block_screen_summary(body).await,
             Control::ClockChanged => {
                 if let Some(sig) = self.guard.observe_clock(&*self.clock) {
                     self.signal(sig).await;

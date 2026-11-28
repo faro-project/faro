@@ -6,6 +6,7 @@
 //! faro-agent open-url "<faro: link>"                           # Windows: the `faro:` scheme's command
 //! faro-agent run [--socket PATH | env FARO_AGENT_SOCKET] [--session ID] [--user NAME]
 //!                [--synthetic] [--trust-same-uid-service] [--no-ui]   # `dev` builds only
+//!                [--block-screen-whole-screen] [--no-fast-browser-poll]   # `dev` builds only
 //! ```
 
 use clap::{Parser, Subcommand};
@@ -63,6 +64,18 @@ pub struct RunArgs {
     #[cfg(feature = "dev")]
     #[arg(long)]
     pub no_ui: bool,
+
+    /// Cover the whole display with the block screen instead of the
+    /// browser window (spike K6's fallback). Development builds only.
+    #[cfg(feature = "dev")]
+    #[arg(long)]
+    pub block_screen_whole_screen: bool,
+
+    /// Read the browser's address bar only at the normal poll interval,
+    /// not every 500 ms (spike K5's switch). Development builds only.
+    #[cfg(feature = "dev")]
+    #[arg(long)]
+    pub no_fast_browser_poll: bool,
 }
 
 #[cfg(test)]

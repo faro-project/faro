@@ -12,6 +12,9 @@
 //! | `ServiceHost` | [`MacServiceHost`]: launchd plists, `SMAppService`, console sessions | service |
 //! | `BootClock` | [`MacBootClock`]: `mach_continuous_time`, `kern.bootsessionuuid` ([`boot_clock`]) | service |
 //!
+//! [`block_screen`] draws the block screen over the browser window
+//! (`faro_platform::BlockScreen`, BLOCKING.md §9) on the main thread.
+//!
 //! [`ui`] is the agent's menu-bar icon, monitoring notice (§12) and
 //! enrollment screens; it has no `faro-platform` trait because only the
 //! macOS agent binary drives it. [`authorization`] is how an administrator
@@ -43,6 +46,8 @@
 #[cfg(target_os = "macos")]
 pub mod authorization;
 #[cfg(target_os = "macos")]
+pub mod block_screen;
+#[cfg(target_os = "macos")]
 pub mod boot_clock;
 #[cfg(target_os = "macos")]
 mod bridge;
@@ -69,6 +74,8 @@ pub mod ui;
 #[cfg(target_os = "macos")]
 pub mod update_job;
 
+#[cfg(target_os = "macos")]
+pub use block_screen::MacBlockScreen;
 #[cfg(target_os = "macos")]
 pub use boot_clock::MacBootClock;
 #[cfg(target_os = "macos")]

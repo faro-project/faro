@@ -150,6 +150,37 @@ pub struct Swap<T> {
 pub struct Swaps {
     model: Mutex<Option<Swap<Box<dyn Classifier>>>>,
     blocklist: Mutex<Option<Swap<DomainCategorizer>>>,
+    bundle: Bundle,
+}
+
+/// The domain bundle in force, shared: the detector takes its own copy
+/// through [`Swaps::take_blocklist`], and this one is what the block screen
+/// decides with (`runtime::screen`). It follows every switch.
+#[derive(Default)]
+pub struct Bundle {
+    value: Mutex<Option<Arc<DomainCategorizer>>>,
+    changed: tokio::sync::Notify,
+}
+
+impl Bundle {
+    /// The bundle in force, `None` if there is none.
+    pub fn get(&self) -> Option<Arc<DomainCategorizer>> {
+        self.value.lock().ok()?.clone()
+    }
+
+    /// A new bundle is in force.
+    pub fn set(&self, c: DomainCategorizer) {
+        if let Ok(mut v) = self.value.lock() {
+            *v = Some(Arc::new(c));
+        }
+        self.changed.notify_one();
+    }
+
+    /// Completes when [`Self::set`] was called since the last time it
+    /// completed.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
+    }
 }
 
 impl std::fmt::Debug for Swaps {
@@ -159,6 +190,11 @@ impl std::fmt::Debug for Swaps {
 }
 
 impl Swaps {
+    /// The domain bundle in force, for the block screen.
+    pub fn bundle(&self) -> &Bundle {
+        &self.bundle
+    }
+
     pub fn take_model(&self) -> Option<Swap<Box<dyn Classifier>>> {
         self.model.lock().ok()?.take()
     }
@@ -174,6 +210,7 @@ impl Swaps {
     }
 
     fn put_blocklist(&self, s: Swap<DomainCategorizer>) {
+        self.bundle.set(s.value.clone());
         if let Ok(mut m) = self.blocklist.lock() {
             *m = Some(s);
         }

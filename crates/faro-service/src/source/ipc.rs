@@ -96,8 +96,8 @@ use super::agent_tamper::TamperGate;
 use super::codesign;
 use super::sessions::{self, SessionEntry, SessionLister};
 use super::{
-    BoxFuture, CaptureTarget, FrameSource, ReachOut, SessionStatus, SourceCommand, SourceEvent,
-    SourceIo,
+    BlockScreenHost, BoxFuture, CaptureTarget, FrameSource, ReachOut, SessionStatus, SourceCommand,
+    SourceEvent, SourceIo,
 };
 use faro_core::clock::{Clock, SystemClock};
 use faro_ipc::{
@@ -596,6 +596,11 @@ struct Agent {
     tamper: TamperGate,
     /// Its reach out is being sent: another is ignored until the answer.
     reaching_out: bool,
+    /// The host this agent was last sent `Blocked` for, until `Unblocked`.
+    blocked: Option<String>,
+    /// The host of its latest `Browser`, kept to decide again when the
+    /// block list changes. Dropped with the agent; never logged.
+    host: Option<String>,
 }
 
 /// The instance's answer to a connection's reach out.
@@ -708,6 +713,8 @@ struct Run {
     reach_out: Option<ReachOut>,
     /// Where the reach-out tasks bring the instance's answers.
     reach_done_tx: mpsc::Sender<ReachOutDone>,
+    /// Decides the block screen ([`SourceIo::block_screen`]).
+    block_screen: Option<Arc<dyn BlockScreenHost>>,
 }
 
 /// The core is gone: stop.
@@ -1118,6 +1125,8 @@ impl Run {
                 status_sent: None,
                 tamper: TamperGate::new(Instant::now()),
                 reaching_out: false,
+                blocked: None,
+                host: None,
             },
         );
         self.offer_status(&hello.session);
@@ -1158,7 +1167,31 @@ impl Run {
         let Some(a) = self.agents.get_mut(&session) else {
             return Ok(());
         };
-        match handle_msg(a, msg, window, target) {
+        // The block screen's own messages, and the front tab's host.
+        let tab = match &msg {
+            AgentMsg::BlockScreenShown | AgentMsg::BlockScreenWentBack => {
+                // Only an agent that was told to draw it can have drawn it.
+                if a.blocked.is_some() {
+                    if let Some(h) = &self.block_screen {
+                        if matches!(msg, AgentMsg::BlockScreenShown) {
+                            h.shown();
+                        } else {
+                            h.went_back();
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            AgentMsg::Browser(b) => Some(block_host(b)),
+            _ => None,
+        };
+        let handled = handle_msg(a, msg, window, target);
+        if let Some(host) = &tab {
+            if let Some(a) = self.agents.get_mut(&session) {
+                a.host = host.clone();
+            }
+        }
+        let step = match handled {
             Handled::Forward(ev) => self.emit(ev).await,
             Handled::Nothing => Ok(()),
             Handled::Violation(why) => {
@@ -1166,7 +1199,54 @@ impl Run {
                     .await
             }
             Handled::ReachOut => self.start_reach_out(&session).await,
+        };
+        step?;
+        if tab.is_some() {
+            self.sync_block(&session).await?;
         }
+        Ok(())
+    }
+
+    /// Tell `session`'s agent whether its front tab is on a blocked host,
+    /// when that has changed: `Blocked` for a blocked one, `Unblocked` when
+    /// it no longer is. Nothing is sent for an allowed host that was
+    /// allowed before.
+    async fn sync_block(&mut self, session: &str) -> Step {
+        let Some(hook) = self.block_screen.clone() else {
+            return Ok(());
+        };
+        let Some(a) = self.agents.get_mut(session) else {
+            return Ok(());
+        };
+        let decision = a
+            .host
+            .as_deref()
+            .and_then(|h| hook.decide(h).map(|c| (h.to_owned(), c)));
+        let msg = match (decision, a.blocked.as_deref()) {
+            (Some((host, category)), now) if now != Some(host.as_str()) => {
+                a.blocked = Some(host.clone());
+                ServiceMsg::Blocked { host, category }
+            }
+            (None, Some(_)) => {
+                a.blocked = None;
+                ServiceMsg::Unblocked
+            }
+            _ => return Ok(()),
+        };
+        self.send_to(session, msg).await
+    }
+
+    /// Decide again for every agent: the block list or the bundle may have
+    /// changed under a tab that stays open.
+    async fn resync_blocks(&mut self) -> Step {
+        if self.block_screen.is_none() {
+            return Ok(());
+        }
+        let sessions: Vec<String> = self.agents.keys().cloned().collect();
+        for s in sessions {
+            self.sync_block(&s).await?;
+        }
+        Ok(())
     }
 
     /// `session`'s agent asked to reach out: send it once, on a task of its
@@ -1302,7 +1382,7 @@ impl Run {
                 .await?;
             }
         }
-        Ok(())
+        self.resync_blocks().await
     }
 
     async fn on_ping(&mut self) -> Step {
@@ -1403,6 +1483,7 @@ impl IpcFrameSource {
             events,
             status,
             reach_out,
+            block_screen,
         } = io;
         let policy = self.peer_policy();
         if let Err(why) = &policy {
@@ -1445,6 +1526,7 @@ impl IpcFrameSource {
             status_open: true,
             reach_out,
             reach_done_tx,
+            block_screen,
         };
         run.refresh_sessions();
         run.sync_listeners();
@@ -1479,6 +1561,16 @@ impl IpcFrameSource {
         }
         run.shutdown().await;
     }
+}
+
+/// The host of the front tab, for the block screen: `http` and `https`
+/// only, lowercase. The agent already reduced the URL to `scheme://host/`.
+fn block_host(b: &faro_platform::BrowserContext) -> Option<String> {
+    let u = url::Url::parse(b.url.as_deref()?).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    u.host_str().map(|h| h.to_ascii_lowercase())
 }
 
 fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> Handled {
@@ -1677,6 +1769,9 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
         }
         // From any session's agent, not only the one at the screen.
         AgentMsg::ReachOut => Handled::ReachOut,
+        // Counted in `on_inbound`, which knows whether this agent was told
+        // to draw the block screen.
+        AgentMsg::BlockScreenShown | AgentMsg::BlockScreenWentBack => Handled::Nothing,
     }
 }
 
@@ -1792,12 +1887,24 @@ mod tests {
             capture_window: Duration,
             configure: impl FnOnce(IpcFrameSource) -> IpcFrameSource,
         ) -> Harness {
-            Self::start_full(logins, capture_window, configure, None).await
+            Self::start_full(logins, capture_window, configure, None, None).await
+        }
+
+        /// As [`start`](Self::start), with `host` deciding the block screen.
+        async fn start_blocking(logins: &Logins, host: Arc<dyn BlockScreenHost>) -> Harness {
+            Self::start_full(logins, Duration::from_secs(30), |s| s, None, Some(host)).await
         }
 
         /// As [`start`](Self::start), sending reach outs with `reach_out`.
         async fn start_reaching(logins: &Logins, reach_out: ReachOut) -> Harness {
-            Self::start_full(logins, Duration::from_secs(30), |s| s, Some(reach_out)).await
+            Self::start_full(
+                logins,
+                Duration::from_secs(30),
+                |s| s,
+                Some(reach_out),
+                None,
+            )
+            .await
         }
 
         async fn start_full(
@@ -1805,6 +1912,7 @@ mod tests {
             capture_window: Duration,
             configure: impl FnOnce(IpcFrameSource) -> IpcFrameSource,
             reach_out: Option<ReachOut>,
+            block_screen: Option<Arc<dyn BlockScreenHost>>,
         ) -> Harness {
             // Private, whatever the umask: the socket checks refuse a group-writable
             // directory, and tempfile leaves the mode to the umask (002 on many Linux
@@ -1847,6 +1955,7 @@ mod tests {
                 events: ev_tx,
                 status: status_rx,
                 reach_out,
+                block_screen,
             }));
             assert!(matches!(ev.recv().await, Some(SourceEvent::Sessions(_))));
             // The listeners are bound before the first `Sessions` report.
@@ -2793,6 +2902,203 @@ mod tests {
         assert_eq!(
             next_reach_out(&mut agent).await,
             WireReachOutOutcome::Unreachable
+        );
+        h.stop().await;
+    }
+
+    /// A block screen host that blocks `blocked.example` and the hosts under
+    /// it, and counts.
+    #[derive(Default)]
+    struct FakeScreen {
+        decided: Mutex<Vec<String>>,
+        shown: std::sync::atomic::AtomicU32,
+        went_back: std::sync::atomic::AtomicU32,
+        /// Stop blocking: the member removed the site.
+        off: std::sync::atomic::AtomicBool,
+    }
+
+    impl BlockScreenHost for FakeScreen {
+        fn decide(&self, host: &str) -> Option<String> {
+            self.decided.lock().unwrap().push(host.to_owned());
+            let blocked = host == "blocked.example" || host.ends_with(".blocked.example");
+            (blocked && !self.off.load(std::sync::atomic::Ordering::SeqCst))
+                .then(|| "member_list".to_owned())
+        }
+        fn shown(&self) {
+            self.shown.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn went_back(&self) {
+            self.went_back
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn tab(url: &str) -> AgentMsg {
+        AgentMsg::Browser(faro_platform::BrowserContext {
+            url: (!url.is_empty()).then(|| url.to_owned()),
+            title: None,
+            incognito: false,
+        })
+    }
+
+    /// The `Blocked` and `Unblocked` the agent is sent in `d`, answering pings.
+    async fn block_messages(
+        agent: &mut AgentConnection<faro_ipc::ClientStream>,
+        d: Duration,
+    ) -> Vec<ServiceMsg> {
+        let mut got = Vec::new();
+        let _ = tokio::time::timeout(d, async {
+            loop {
+                match agent.recv().await.unwrap() {
+                    ServiceMsg::Ping { nonce } => {
+                        agent.send(&AgentMsg::Pong { nonce }).await.unwrap()
+                    }
+                    m @ (ServiceMsg::Blocked { .. } | ServiceMsg::Unblocked) => got.push(m),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        })
+        .await;
+        got
+    }
+
+    fn blocked(host: &str) -> ServiceMsg {
+        ServiceMsg::Blocked {
+            host: host.into(),
+            category: "member_list".into(),
+        }
+    }
+
+    /// A blocked front tab gets `Blocked` once (not again on every resend),
+    /// an allowed one gets nothing, and moving on gets `Unblocked`.
+    #[tokio::test]
+    async fn a_blocked_tab_is_told_once_and_an_allowed_one_never() {
+        let logins = Logins::with(&[("s1", true)]);
+        let screen = Arc::new(FakeScreen::default());
+        let mut h = Harness::start_blocking(&logins, screen.clone()).await;
+        let mut agent = h.connect("s1").await;
+
+        agent.send(&tab("https://fine.example/")).await.unwrap();
+        agent.send(&tab("https://fine.example/")).await.unwrap();
+        assert!(block_messages(&mut agent, Duration::from_millis(200))
+            .await
+            .is_empty());
+
+        agent
+            .send(&tab("https://www.blocked.example/"))
+            .await
+            .unwrap();
+        agent
+            .send(&tab("https://www.blocked.example/"))
+            .await
+            .unwrap();
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(300)).await,
+            vec![blocked("www.blocked.example")]
+        );
+
+        // Another blocked host replaces it.
+        agent.send(&tab("https://blocked.example/")).await.unwrap();
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(200)).await,
+            vec![blocked("blocked.example")]
+        );
+
+        agent.send(&tab("https://fine.example/")).await.unwrap();
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(200)).await,
+            vec![ServiceMsg::Unblocked]
+        );
+        // Nothing more for an allowed host that stays allowed.
+        agent.send(&tab("")).await.unwrap();
+        assert!(block_messages(&mut agent, Duration::from_millis(150))
+            .await
+            .is_empty());
+        h.stop().await;
+    }
+
+    /// A tab that isn't a web page (no URL, another scheme) is never decided.
+    #[tokio::test]
+    async fn only_web_pages_are_decided() {
+        let logins = Logins::with(&[("s1", true)]);
+        let screen = Arc::new(FakeScreen::default());
+        let mut h = Harness::start_blocking(&logins, screen.clone()).await;
+        let mut agent = h.connect("s1").await;
+        agent.send(&tab("")).await.unwrap();
+        agent.send(&tab("file://blocked.example/")).await.unwrap();
+        assert!(block_messages(&mut agent, Duration::from_millis(200))
+            .await
+            .is_empty());
+        assert!(screen.decided.lock().unwrap().is_empty());
+        h.stop().await;
+    }
+
+    /// Only the agent whose tab is blocked is told, never another session's.
+    #[tokio::test]
+    async fn only_that_agent_is_told() {
+        let logins = Logins::with(&[("s1", true), ("s2", false)]);
+        let screen = Arc::new(FakeScreen::default());
+        let mut h = Harness::start_blocking(&logins, screen).await;
+        let mut a1 = h.connect("s1").await;
+        let mut a2 = h.connect("s2").await;
+        a2.send(&tab("https://blocked.example/")).await.unwrap();
+        assert_eq!(
+            block_messages(&mut a2, Duration::from_millis(200)).await,
+            vec![blocked("blocked.example")]
+        );
+        assert!(block_messages(&mut a1, Duration::from_millis(100))
+            .await
+            .is_empty());
+        h.stop().await;
+    }
+
+    /// A tab that stays open is decided again when the list changes.
+    #[tokio::test]
+    async fn a_list_change_reaches_a_tab_that_stays_open() {
+        let logins = Logins::with(&[("s1", true)]);
+        let screen = Arc::new(FakeScreen::default());
+        let mut h = Harness::start_blocking(&logins, screen.clone()).await;
+        let mut agent = h.connect("s1").await;
+        agent.send(&tab("https://blocked.example/")).await.unwrap();
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(200)).await,
+            vec![blocked("blocked.example")]
+        );
+        screen.off.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![ServiceMsg::Unblocked]
+        );
+        screen.off.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![blocked("blocked.example")]
+        );
+        h.stop().await;
+    }
+
+    /// The agent's counts are taken only while it was told to draw the
+    /// block screen.
+    #[tokio::test]
+    async fn the_block_screen_is_counted_only_while_blocked() {
+        let logins = Logins::with(&[("s1", true)]);
+        let screen = Arc::new(FakeScreen::default());
+        let mut h = Harness::start_blocking(&logins, screen.clone()).await;
+        let mut agent = h.connect("s1").await;
+        agent.send(&AgentMsg::BlockScreenShown).await.unwrap();
+        agent.send(&AgentMsg::BlockScreenWentBack).await.unwrap();
+        serve_for(&mut agent, Duration::from_millis(150)).await;
+        assert_eq!(screen.shown.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        agent.send(&tab("https://blocked.example/")).await.unwrap();
+        let _ = block_messages(&mut agent, Duration::from_millis(150)).await;
+        agent.send(&AgentMsg::BlockScreenShown).await.unwrap();
+        agent.send(&AgentMsg::BlockScreenWentBack).await.unwrap();
+        serve_for(&mut agent, Duration::from_millis(150)).await;
+        assert_eq!(screen.shown.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            screen.went_back.load(std::sync::atomic::Ordering::SeqCst),
+            1
         );
         h.stop().await;
     }

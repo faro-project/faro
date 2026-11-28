@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use faro_platform::{AppInfo, BrowserContext, ForegroundInfo};
+use faro_platform::{AppInfo, BrowserContext, BrowserWindow, ForegroundInfo};
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows::Win32::Storage::FileSystem::{
@@ -39,7 +39,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    EnumChildWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
 };
 
 use crate::browser::{self, Browser};
@@ -298,6 +298,25 @@ impl ForegroundInfo for WinForeground {
             url: Some(url),
             title: None,
             incognito: false,
+        })
+    }
+
+    /// The foreground browser's window, for the block screen (BLOCKING.md
+    /// §9): its process, handle and visible frame (`DwmGetWindowAttribute`
+    /// with `DWMWA_EXTENDED_FRAME_BOUNDS`). Nothing for a minimized window.
+    fn browser_window(&self) -> Option<BrowserWindow> {
+        let _desktop = follow_input_desktop()?;
+        let hwnd = foreground_window()?;
+        let (pid, path) = window_process(hwnd)?;
+        Browser::from_exe_name(&exe_id(&path)?)?;
+        // SAFETY: a plain query on a window handle; a stale one answers no.
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            return None;
+        }
+        Some(BrowserWindow {
+            pid,
+            handle: hwnd.0 as usize as u64,
+            frame: crate::block_screen::visible_frame(hwnd)?,
         })
     }
 }
