@@ -47,8 +47,8 @@ pub mod writer;
 
 pub use clock::{Clock, ClockGuard, ClockGuardConfig, ClockObservation, ManualClock, SystemClock};
 pub use loosening::{
-    Basis, CancelResult, Choices, Diff, Direction, EventRequest, PendingState, RequestKind, Rule,
-    Schema,
+    Basis, CancelResult, Choices, DelayClock, Diff, Direction, EventRequest, PendingState,
+    RequestKind, Rule, Schema,
 };
 pub use outbox::{ManifestAnchor, Outbox, OutboxError, PruneOutcome, PrunePolicy, PrunedRange};
 pub use recipients::{ManifestDecision, RecipientError, RecipientSet};

@@ -31,7 +31,7 @@ cargo deny check                                        # licenses, bans, source
 | `faro-detect` | dHash, classifier, domain categories, fusion, blurred thumbnails | `faro-platform`, `faro-proto` |
 | `faro-dnsfilter` | The iOS on-device DNS filter engine (IOS.md §7): parses DNS queries from raw IP packets, decides with the domain bundle, builds `NXDOMAIN` replies, counts blocked lookups and detects bursts. No I/O, no unsafe code | `faro-detect` |
 | `faro-ipc` | Agent ↔ service protocol and transport (Unix sockets on macOS, named pipes on Windows) | `faro-platform`, `faro-proto` |
-| `faro-core` | Scheduler, urgency, recipients, event writer, outbox, reports, the unblock delay (`loosening`, BLOCKING.md §7) | `faro-proto`, `faro-crypto` |
+| `faro-core` | Scheduler, urgency, recipients, event writer, outbox, reports, the unblock delay and the clock it runs on (`loosening`, `loosening::delay_clock`, BLOCKING.md §7) | `faro-proto`, `faro-crypto` |
 | `faro-update` | TUF-style signed update verification | `faro-proto`, `faro-crypto` |
 | `faro-client` | The device side of the instance API, shared by every client platform: the signed HTTP client, enrollment links, discovery, registration and endorsement checks, uploads and heartbeats, the update mirror's metadata walk, unpacking data bundles | `faro-proto`, `faro-crypto`, `faro-core`, `faro-update` |
 | `faro-service` / `faro-agent` | Client binaries | most of the above |
@@ -213,6 +213,8 @@ On macOS the agent binary shows a menu-bar icon, the status menu and the service
 Browser tab URLs (`faro_platform_macos::browser`) need Accessibility and a real browser, so their live path has no automated test either. `cargo run -p faro-platform-macos --example browser_probe` prints what the agent would send every 2 seconds: the frontmost app and the reduced URL (`scheme://host/`). Run it from a terminal that has Accessibility and switch between browsers. `--pid PID --as safari|chrome|…` reads one process instead, which works for any app with a web view.
 
 Windows hidden from screen capture (`faro_platform_macos::hidden_windows`) have unit tests for the decision, but reading other apps' capture state needs Screen Recording. `cargo run -p faro-platform-macos --example hidden_window_probe` lists every on-screen window's sharing state, layer, size and owner (never its title), marks the macOS processes that are allowed, and prints the reading and the signal the agent would send. `--hide` first opens a window of its own with `sharingType = .none` and reads the probe's own windows without skipping them, which works without the permission (a process always reads its own windows' real state). To check other apps, run it from a terminal that has Screen Recording.
+
+The boot clock the unblock delay runs on (`faro_platform_macos::boot_clock`, BLOCKING.md §7) has unit tests, and `cargo run -p faro-platform-macos --example boot_clock_probe` prints what it reads: the boot id, the time since boot with sleep (`mach_continuous_time`) and without it (`mach_absolute_time`), and the boot time from the wall clock next to `kern.boottime`. On a Mac that has slept, the first is ahead of the second by the time it slept.
 
 ## The image model
 
