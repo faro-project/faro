@@ -864,3 +864,81 @@ async fn a_lasting_absence_is_raised_again() {
         .all(|s| matches!(s, TamperSignal::UnmonitoredUserSession { user } if user == "alex")));
     dev.shutdown().await;
 }
+
+/// The reach-out answers an agent was told.
+type Answers = Arc<Mutex<Vec<faro_agent::reach_out::Answer>>>;
+
+struct AnswerSink(Answers);
+
+impl faro_agent::NoticeSink for AnswerSink {
+    fn show(&mut self, _title: &str, _body: &str) {}
+
+    fn reach_out_result(&mut self, answer: faro_agent::reach_out::Answer) {
+        self.0.lock().unwrap().push(answer);
+    }
+}
+
+/// "Reach out to my allies…" end to end: the real agent asks once, the
+/// service sends it to the real instance once, the ally gets the urgent
+/// mail, and the agent is told how many allies were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reach_out_from_the_menu_reaches_the_ally() {
+    use faro_agent::reach_out::Answer;
+    use faro_ipc::WireReachOutOutcome;
+    let Setup {
+        w,
+        mut dev,
+        logins: _logins,
+        socket,
+        _sock_dir,
+    } = setup().await;
+    let mut cfg = AgentConfig::new(&socket);
+    cfg.session = session_of("alex");
+    cfg.service_trust = ServiceTrust::SameUid;
+    cfg.poll_interval = Duration::from_millis(50);
+    let (ask, requests) = tokio::sync::mpsc::channel(1);
+    let answers: Answers = Arc::default();
+    let agent = Agent::new(cfg, dev.script.platform())
+        .with_notice_sink(AnswerSink(answers.clone()))
+        .with_reach_out_requests(requests);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(agent.run(async move {
+        let _ = stopped.await;
+    }));
+    dev.wait("agent connected", |s| s.agent_connected).await;
+
+    ask.send(()).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let told = loop {
+        let got = answers.lock().unwrap().clone();
+        if !got.is_empty() {
+            break got;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no answer");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        told,
+        vec![Answer::Outcome(WireReachOutOutcome::Sent { recipients: 1 })]
+    );
+    let mail = |w: &World| {
+        w.t.mail_to(ALLY_EMAIL)
+            .into_iter()
+            .filter(|m| m.subject.contains("is reaching out"))
+            .count()
+    };
+    // Sent once: one urgent mail to the ally, however long we wait.
+    w.t.notify_now().await;
+    assert_eq!(mail(&w), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    w.t.notify_now().await;
+    assert_eq!(mail(&w), 1);
+
+    let _ = stop.send(());
+    let exit = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("agent stops in time")
+        .expect("agent task");
+    assert!(matches!(exit, Ok(ExitReason::Stopped)), "{exit:?}");
+    dev.shutdown().await;
+}

@@ -43,4 +43,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+# Only to check that the reach-out web link is the one every app opens.
+faro-client.workspace = true
 tempfile.workspace = true
+url = "2.5"

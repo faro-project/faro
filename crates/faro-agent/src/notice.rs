@@ -73,6 +73,14 @@ pub trait NoticeSink: Send {
     fn status(&mut self, seen: &crate::status_menu::Seen) {
         tracing::debug!(?seen, "service status");
     }
+
+    /// What happened to the reach out the person asked for
+    /// ([`crate::reach_out`]): exactly one call per request the agent
+    /// took. A UI tells the person ([`crate::reach_out::told`]); by default
+    /// it is only logged.
+    fn reach_out_result(&mut self, answer: crate::reach_out::Answer) {
+        tracing::info!(?answer, "reach out answered (no UI to tell the person)");
+    }
 }
 
 /// Logs notices. The title goes to `info` so it is visible in the unified

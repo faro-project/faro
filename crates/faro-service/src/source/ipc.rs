@@ -78,18 +78,32 @@
 //!   of the service's latest report (`SourceIo::status`), so one account's
 //!   agent never hears another's name, session or permissions. Only the
 //!   service sends it; nothing an agent sends changes it.
+//! * **Reach out.** An agent's `ReachOut` (the person at the screen chose
+//!   "Reach out to my allies…" and confirmed) is sent to the instance by
+//!   [`SourceIo::reach_out`], the runtime's device client: once, never
+//!   retried, on a task of its own, so captures, pings and the rest of
+//!   this loop never wait for the instance. The answer
+//!   (`ReachOutResult`) goes back to the connection that asked, and only
+//!   to it: if that agent left meanwhile, the answer is logged and
+//!   dropped. One reach out per connection is in flight at a time; another
+//!   `ReachOut` before the answer is ignored (the agent sends one per
+//!   confirmed tap and waits). Every session's agent may ask: the computer
+//!   has one enrollment, so it reaches that member's allies, and the log
+//!   names the account it came from. Without a `reach_out` (a source
+//!   driven without a service) the answer is `Unreachable` at once.
 
 use super::agent_tamper::TamperGate;
 use super::codesign;
 use super::sessions::{self, SessionEntry, SessionLister};
 use super::{
-    BoxFuture, CaptureTarget, FrameSource, SessionStatus, SourceCommand, SourceEvent, SourceIo,
+    BoxFuture, CaptureTarget, FrameSource, ReachOut, SessionStatus, SourceCommand, SourceEvent,
+    SourceIo,
 };
 use faro_core::clock::{Clock, SystemClock};
 use faro_ipc::{
     limits, read_agent_hello, welcome_agent, AccountId, AgentHello, AgentMsg, BindOptions,
     IpcError, IpcServer, MemberStatus, PeerInfo, ServerStream, ServiceConnection, ServiceMsg,
-    ShutdownReason, StatusReport, HELLO_TIMEOUT,
+    ShutdownReason, StatusReport, WireReachOutOutcome, HELLO_TIMEOUT,
 };
 use faro_proto::body::account_label;
 use std::collections::{BTreeMap, BTreeSet};
@@ -580,6 +594,14 @@ struct Agent {
     status_sent: Option<MemberStatus>,
     /// Which of its tamper signals are taken, and how many.
     tamper: TamperGate,
+    /// Its reach out is being sent: another is ignored until the answer.
+    reaching_out: bool,
+}
+
+/// The instance's answer to a connection's reach out.
+struct ReachOutDone {
+    conn_id: u64,
+    outcome: WireReachOutOutcome,
 }
 
 /// An outstanding `CaptureNow`.
@@ -653,6 +675,8 @@ enum Handled {
     Forward(SourceEvent),
     Nothing,
     Violation(String),
+    /// The agent asked to reach out.
+    ReachOut,
 }
 
 /// The running source. See the module docs.
@@ -680,6 +704,10 @@ struct Run {
     status: watch::Receiver<Option<Arc<StatusReport>>>,
     /// The feed's sender is still there (a closed feed is not polled).
     status_open: bool,
+    /// Sends a reach out ([`SourceIo::reach_out`]).
+    reach_out: Option<ReachOut>,
+    /// Where the reach-out tasks bring the instance's answers.
+    reach_done_tx: mpsc::Sender<ReachOutDone>,
 }
 
 /// The core is gone: stop.
@@ -1089,6 +1117,7 @@ impl Run {
                 cached: Cached::default(),
                 status_sent: None,
                 tamper: TamperGate::new(Instant::now()),
+                reaching_out: false,
             },
         );
         self.offer_status(&hello.session);
@@ -1136,7 +1165,54 @@ impl Run {
                 self.drop_agent(&session, ShutdownReason::ProtocolViolation, why)
                     .await
             }
+            Handled::ReachOut => self.start_reach_out(&session).await,
         }
+    }
+
+    /// `session`'s agent asked to reach out: send it once, on a task of its
+    /// own so nothing here waits for the instance, and answer that
+    /// connection when the instance has ([`Run::on_reach_out_done`]).
+    async fn start_reach_out(&mut self, session: &str) -> Step {
+        let Some(a) = self.agents.get_mut(session) else {
+            return Ok(());
+        };
+        if a.reaching_out {
+            tracing::info!(account = %a.account, "this agent's reach out is still being sent; ignoring another");
+            return Ok(());
+        }
+        let Some(send) = self.reach_out.clone() else {
+            tracing::warn!(account = %a.account, "this service can't send a reach out; answering unreachable");
+            return self
+                .send_to(
+                    session,
+                    ServiceMsg::ReachOutResult(WireReachOutOutcome::Unreachable),
+                )
+                .await;
+        };
+        a.reaching_out = true;
+        tracing::info!(account = %a.account, "reaching out to the member's allies");
+        let conn_id = a.conn_id;
+        let done = self.reach_done_tx.clone();
+        tokio::spawn(async move {
+            let outcome = send().await;
+            let _ = done.send(ReachOutDone { conn_id, outcome }).await;
+        });
+        Ok(())
+    }
+
+    /// The instance answered a reach out: tell the connection that asked,
+    /// if it is still there.
+    async fn on_reach_out_done(&mut self, d: ReachOutDone) -> Step {
+        let Some(session) = self.session_of(d.conn_id) else {
+            tracing::warn!(outcome = ?d.outcome, "the agent that reached out left before the answer came; it isn't told");
+            return Ok(());
+        };
+        if let Some(a) = self.agents.get_mut(&session) {
+            a.reaching_out = false;
+            tracing::info!(account = %a.account, outcome = ?d.outcome, "reach out answered");
+        }
+        self.send_to(&session, ServiceMsg::ReachOutResult(d.outcome))
+            .await
     }
 
     async fn on_command(&mut self, cmd: SourceCommand) -> Step {
@@ -1326,6 +1402,7 @@ impl IpcFrameSource {
             mut commands,
             events,
             status,
+            reach_out,
         } = io;
         let policy = self.peer_policy();
         if let Err(why) = &policy {
@@ -1335,6 +1412,7 @@ impl IpcFrameSource {
         }
         let (arrivals_tx, mut arrivals) = mpsc::channel(8);
         let (inbox_tx, mut inbox) = mpsc::channel(32);
+        let (reach_done_tx, mut reach_done) = mpsc::channel(8);
         let mut ping_tick = tokio::time::interval(self.ping_every);
         ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut session_feed = session_change_feed();
@@ -1365,6 +1443,8 @@ impl IpcFrameSource {
             nonce: 0,
             status,
             status_open: true,
+            reach_out,
+            reach_done_tx,
         };
         run.refresh_sessions();
         run.sync_listeners();
@@ -1380,6 +1460,7 @@ impl IpcFrameSource {
                 },
                 Some(a) = arrivals.recv() => run.on_arrival(a).await,
                 Some(m) = inbox.recv() => run.on_inbound(m).await,
+                Some(d) = reach_done.recv() => run.on_reach_out_done(d).await,
                 _ = ping_tick.tick() => run.on_ping().await,
                 _ = deadlines.tick() => run.on_deadlines().await,
                 _ = recheck.tick() => run.on_recheck().await,
@@ -1594,6 +1675,8 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
             a.goodbye = true;
             Handled::Nothing
         }
+        // From any session's agent, not only the one at the screen.
+        AgentMsg::ReachOut => Handled::ReachOut,
     }
 }
 
@@ -1709,6 +1792,20 @@ mod tests {
             capture_window: Duration,
             configure: impl FnOnce(IpcFrameSource) -> IpcFrameSource,
         ) -> Harness {
+            Self::start_full(logins, capture_window, configure, None).await
+        }
+
+        /// As [`start`](Self::start), sending reach outs with `reach_out`.
+        async fn start_reaching(logins: &Logins, reach_out: ReachOut) -> Harness {
+            Self::start_full(logins, Duration::from_secs(30), |s| s, Some(reach_out)).await
+        }
+
+        async fn start_full(
+            logins: &Logins,
+            capture_window: Duration,
+            configure: impl FnOnce(IpcFrameSource) -> IpcFrameSource,
+            reach_out: Option<ReachOut>,
+        ) -> Harness {
             // Private, whatever the umask: the socket checks refuse a group-writable
             // directory, and tempfile leaves the mode to the umask (002 on many Linux
             // accounts).
@@ -1749,6 +1846,7 @@ mod tests {
                 commands: cmd_rx,
                 events: ev_tx,
                 status: status_rx,
+                reach_out,
             }));
             assert!(matches!(ev.recv().await, Some(SourceEvent::Sessions(_))));
             // The listeners are bound before the first `Sessions` report.
@@ -2563,6 +2661,138 @@ mod tests {
         assert_eq!(
             next_status(&mut a2).await.capture,
             Some(CaptureState::Active)
+        );
+        h.stop().await;
+    }
+
+    /// A reach out that answers `outcome` once the test adds a permit to
+    /// the returned gate, and counts how often it was sent.
+    fn gated_reach_out(
+        outcome: WireReachOutOutcome,
+    ) -> (
+        ReachOut,
+        Arc<std::sync::atomic::AtomicU32>,
+        Arc<tokio::sync::Semaphore>,
+    ) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let sent = Arc::new(AtomicU32::new(0));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (s, g) = (sent.clone(), gate.clone());
+        let f: ReachOut = Arc::new(move || {
+            let (s, g) = (s.clone(), g.clone());
+            Box::pin(async move {
+                s.fetch_add(1, Ordering::SeqCst);
+                g.acquire().await.unwrap().forget();
+                outcome
+            })
+        });
+        (f, sent, gate)
+    }
+
+    fn sent(n: &std::sync::atomic::AtomicU32) -> u32 {
+        n.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Answer pings until the reach out's answer arrives.
+    async fn next_reach_out(
+        agent: &mut AgentConnection<faro_ipc::ClientStream>,
+    ) -> WireReachOutOutcome {
+        match serve_until(agent, |m| matches!(m, ServiceMsg::ReachOutResult(_))).await {
+            ServiceMsg::ReachOutResult(o) => o,
+            _ => unreachable!(),
+        }
+    }
+
+    /// One tap, one request: a second `ReachOut` before the answer is not
+    /// sent again. The answer goes to the agent that asked (any session's,
+    /// not only the one at the screen), and captures go on meanwhile.
+    #[tokio::test]
+    async fn a_reach_out_is_sent_once_and_answered_to_its_agent() {
+        let logins = Logins::with(&[("s1", true), ("s2", false)]);
+        let (reach_out, count, gate) = gated_reach_out(WireReachOutOutcome::Sent { recipients: 2 });
+        let mut h = Harness::start_reaching(&logins, reach_out).await;
+        let mut a1 = h.connect("s1").await;
+        h.until(|e| target_is(e, Some("s1"))).await;
+        let mut a2 = h.connect("s2").await;
+
+        a2.send(&AgentMsg::ReachOut).await.unwrap();
+        a2.send(&AgentMsg::ReachOut).await.unwrap();
+        serve_for(&mut a2, Duration::from_millis(200)).await;
+        assert_eq!(sent(&count), 1, "the second ReachOut is not sent");
+
+        // The instance hasn't answered: the screen's agent still captures.
+        request(&h, &mut a1).await;
+        a1.send(&AgentMsg::Frames {
+            captured_at_mono_ms: 1,
+            frames: vec![wire_frame()],
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            h.until(|e| !matches!(e, SourceEvent::Sessions(_))).await,
+            SourceEvent::Frames(_)
+        ));
+
+        gate.add_permits(1);
+        assert_eq!(
+            next_reach_out(&mut a2).await,
+            WireReachOutOutcome::Sent { recipients: 2 }
+        );
+        // The other agent hears nothing of it (`serve_for` fails on any
+        // message but a ping).
+        serve_for(&mut a1, Duration::from_millis(200)).await;
+
+        // Answered, so the next tap is sent again.
+        a2.send(&AgentMsg::ReachOut).await.unwrap();
+        gate.add_permits(1);
+        assert_eq!(
+            next_reach_out(&mut a2).await,
+            WireReachOutOutcome::Sent { recipients: 2 }
+        );
+        assert_eq!(sent(&count), 2);
+        h.stop().await;
+    }
+
+    /// An agent that left before the answer isn't told, and neither is the
+    /// agent that replaced it: the answer was the old connection's.
+    #[tokio::test]
+    async fn an_answer_for_an_agent_that_left_is_dropped() {
+        let logins = Logins::with(&[("s1", true)]);
+        let (reach_out, count, gate) = gated_reach_out(WireReachOutOutcome::TooMany);
+        let mut h = Harness::start_reaching(&logins, reach_out).await;
+        let mut agent = h.connect("s1").await;
+        agent.send(&AgentMsg::ReachOut).await.unwrap();
+        serve_for(&mut agent, Duration::from_millis(200)).await;
+        assert_eq!(sent(&count), 1);
+        drop(agent);
+        h.until(|e| matches!(e, SourceEvent::AgentDisconnected { .. }))
+            .await;
+
+        let mut again = h.connect("s1").await;
+        gate.add_permits(1);
+        serve_for(&mut again, Duration::from_millis(300)).await;
+        // The new connection has a reach out of its own.
+        again.send(&AgentMsg::ReachOut).await.unwrap();
+        gate.add_permits(1);
+        assert_eq!(
+            next_reach_out(&mut again).await,
+            WireReachOutOutcome::TooMany
+        );
+        assert_eq!(sent(&count), 2);
+        h.stop().await;
+    }
+
+    /// A source with no way to send (no service) says so at once, and
+    /// sends nothing.
+    #[tokio::test]
+    async fn without_a_sender_a_reach_out_is_unreachable() {
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut agent = h.connect("s1").await;
+        agent.send(&AgentMsg::ReachOut).await.unwrap();
+        assert_eq!(
+            next_reach_out(&mut agent).await,
+            WireReachOutOutcome::Unreachable
         );
         h.stop().await;
     }

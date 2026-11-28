@@ -84,7 +84,7 @@ pub use handshake::{
 };
 pub use messages::{
     AgentMsg, CaptureReason, ServiceMsg, ShutdownReason, WireMessage, WirePermissionState,
-    WireSessionChange,
+    WireReachOutOutcome, WireSessionChange,
 };
 #[cfg(windows)]
 pub use named_pipe::{BindOptions, IpcClient, IpcServer, PendingConnection};

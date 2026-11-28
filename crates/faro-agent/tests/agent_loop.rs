@@ -808,3 +808,183 @@ async fn the_status_menu_follows_the_service() {
     assert!(matches!(exit, Ok(ExitReason::Stopped)), "{exit:?}");
     enroll.abort();
 }
+
+type Answers = Arc<Mutex<Vec<faro_agent::reach_out::Answer>>>;
+
+/// Records the reach-out answers the person would be told.
+struct AnswerSink(Answers);
+
+impl faro_agent::NoticeSink for AnswerSink {
+    fn show(&mut self, _title: &str, _body: &str) {}
+
+    fn reach_out_result(&mut self, answer: faro_agent::reach_out::Answer) {
+        self.0.lock().unwrap().push(answer);
+    }
+}
+
+/// An agent whose UI can ask it to reach out: the requests' sender, the
+/// answers it was told, and the stop switch.
+struct Reaching {
+    ask: tokio::sync::mpsc::Sender<()>,
+    answers: Answers,
+    stop: Option<oneshot::Sender<()>>,
+    agent: JoinHandle<Result<ExitReason, AgentError>>,
+}
+
+impl Reaching {
+    fn start(cfg: AgentConfig) -> Reaching {
+        let (ask, requests) = tokio::sync::mpsc::channel(1);
+        let answers: Answers = Arc::default();
+        let agent = Agent::new(cfg, Script::new().platform())
+            .with_notice_sink(AnswerSink(answers.clone()))
+            .with_reach_out_requests(requests);
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let agent = tokio::spawn(agent.run(async move {
+            let _ = stop_rx.await;
+        }));
+        Reaching {
+            ask,
+            answers,
+            stop: Some(stop_tx),
+            agent,
+        }
+    }
+
+    /// Wait until `n` answers were told, and return them.
+    async fn answers(&self, n: usize) -> Vec<faro_agent::reach_out::Answer> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let got = self.answers.lock().unwrap().clone();
+            if got.len() >= n {
+                return got;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "answers: {got:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn stop(mut self) {
+        let _ = self.stop.take().unwrap().send(());
+        let exit = tokio::time::timeout(WAIT, self.agent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(exit, Ok(ExitReason::Stopped)), "{exit:?}");
+    }
+}
+
+/// Nothing but pings and state reports for `d`: no `ReachOut` among them.
+async fn no_reach_out_for(conn: &mut Conn, d: Duration) {
+    let deadline = tokio::time::Instant::now() + d;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if let Ok(m) = conn.recv_timeout(left, "anything").await {
+            assert_ne!(m, AgentMsg::ReachOut, "sent again");
+        }
+    }
+}
+
+/// One confirmed tap, one `ReachOut`: another tap before the answer sends
+/// nothing, and the service's answer is what the person is told.
+#[tokio::test]
+async fn a_reach_out_is_asked_for_once_and_its_answer_told() {
+    use faro_agent::reach_out::Answer;
+    use faro_ipc::WireReachOutOutcome as O;
+    let dir = private_dir();
+    let path = agent_endpoint(&dir);
+    let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
+    let r = Reaching::start(config(&path));
+    let (mut conn, _) = accept(&server).await;
+
+    r.ask.send(()).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::ReachOut).await;
+    r.ask.send(()).await.unwrap();
+    no_reach_out_for(&mut conn, Duration::from_millis(300)).await;
+    assert!(r.answers.lock().unwrap().is_empty());
+
+    conn.send(&ServiceMsg::ReachOutResult(O::Sent { recipients: 2 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.answers(1).await,
+        vec![Answer::Outcome(O::Sent { recipients: 2 })]
+    );
+    // An answer nobody waits for is not told.
+    conn.send(&ServiceMsg::ReachOutResult(O::TooMany))
+        .await
+        .unwrap();
+    conn.send(&ServiceMsg::Ping { nonce: 3 }).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::Pong { nonce: 3 }).await;
+    assert_eq!(r.answers.lock().unwrap().len(), 1);
+    // Answered, so the next tap goes out.
+    r.ask.send(()).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::ReachOut).await;
+    conn.send(&ServiceMsg::ReachOutResult(O::NoAllies))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.answers(2).await,
+        vec![
+            Answer::Outcome(O::Sent { recipients: 2 }),
+            Answer::Outcome(O::NoAllies)
+        ]
+    );
+    r.stop().await;
+}
+
+/// A connection lost before the answer is `Lost` (it may have been sent),
+/// never "nothing was sent"; asked while not connected, it is
+/// `Unreachable` (nothing could be).
+#[tokio::test]
+async fn a_lost_service_is_never_told_as_nothing_sent() {
+    use faro_agent::reach_out::Answer;
+    use faro_ipc::WireReachOutOutcome as O;
+    let dir = private_dir();
+    let path = agent_endpoint(&dir);
+    let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
+    let r = Reaching::start(config(&path));
+    let (mut conn, _) = accept(&server).await;
+
+    r.ask.send(()).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::ReachOut).await;
+    drop(conn);
+    drop(server);
+    assert_eq!(r.answers(1).await, vec![Answer::Lost]);
+
+    // Not connected now (the agent retries with backoff).
+    r.ask.send(()).await.unwrap();
+    assert_eq!(
+        r.answers(2).await,
+        vec![Answer::Lost, Answer::Outcome(O::Unreachable)]
+    );
+    r.stop().await;
+}
+
+/// A service that never answers: after `reach_out_wait` the person is told
+/// it can't be known, and a late answer isn't told on top.
+#[tokio::test]
+async fn an_answer_that_never_comes_is_lost() {
+    use faro_agent::reach_out::Answer;
+    use faro_ipc::WireReachOutOutcome as O;
+    let dir = private_dir();
+    let path = agent_endpoint(&dir);
+    let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
+    let mut cfg = config(&path);
+    cfg.reach_out_wait = Duration::from_millis(300);
+    let r = Reaching::start(cfg);
+    let (mut conn, _) = accept(&server).await;
+
+    r.ask.send(()).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::ReachOut).await;
+    assert_eq!(r.answers(1).await, vec![Answer::Lost]);
+    conn.send(&ServiceMsg::ReachOutResult(O::Sent { recipients: 1 }))
+        .await
+        .unwrap();
+    conn.send(&ServiceMsg::Ping { nonce: 5 }).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::Pong { nonce: 5 }).await;
+    assert_eq!(r.answers.lock().unwrap().clone(), vec![Answer::Lost]);
+    r.stop().await;
+}
