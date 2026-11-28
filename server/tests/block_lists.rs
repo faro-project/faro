@@ -602,3 +602,83 @@ fn device_recipients_are_device_ids() {
     let d = faro_proto::DeviceId::new("dev_abc");
     assert_eq!(device_recipient(&d).as_str(), "dev_abc");
 }
+
+async fn heartbeat_applied(t: &TestApp, d: &TestDevice, applied: Option<u64>) -> Resp {
+    let hb = d.key.sign_heartbeat(faro_proto::api::Heartbeat {
+        instance_id: t.instance_id(),
+        device_id: d.id.clone(),
+        ts_ms: t.clock_ms(),
+        mono_ms: 1,
+        boot_id: "boot-1".into(),
+        state: DeviceState::Active,
+        last_seq: None,
+        last_hash: None,
+        block_list_applied: applied,
+    });
+    t.device_post(d, "/v1/heartbeat", &hb).await
+}
+
+#[tokio::test]
+async fn the_applied_version_is_stored_and_shown_to_the_member_and_allies() {
+    let t = TestApp::new().await;
+    let (m, s, keys, dev) = t.active_device().await;
+    let pat = t.link_ally(&m, &keys, &s, "pat@elsewhere.net").await;
+
+    // No list and nothing reported: neither field, and no ally block.
+    let d = devices_of(&t.get("/v1/me/devices", Some(&s)).await);
+    assert!(d[0].get("block_list_applied").is_none());
+    assert!(d[0].get("block_list_version").is_none());
+    assert!(t
+        .feed(&m, &pat.session)
+        .await
+        .body
+        .get("block_lists")
+        .is_none());
+
+    let v1 = sealed(&t, &m, &keys, 1, Hash32::ZERO);
+    put_list(&t, &s, &v1).await;
+    let v2 = sealed(&t, &m, &keys, 2, v1.hash);
+    put_list(&t, &s, &v2).await;
+
+    // A heartbeat that doesn't carry it stores nothing.
+    assert_eq!(
+        heartbeat_applied(&t, &dev, None).await.status,
+        StatusCode::OK
+    );
+    let d = devices_of(&t.get("/v1/me/devices", Some(&s)).await);
+    assert!(d[0].get("block_list_applied").is_none());
+    assert_eq!(d[0]["block_list_version"], 2);
+
+    // It is stored, a higher one replaces it, a lower or absent one doesn't.
+    for (sent, want) in [(Some(1), 1), (Some(2), 2), (Some(1), 2), (None, 2)] {
+        let r = heartbeat_applied(&t, &dev, sent).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let d = devices_of(&t.get("/v1/me/devices", Some(&s)).await);
+        assert_eq!(d[0]["block_list_applied"], want, "after {sent:?}");
+        assert_eq!(d[0]["block_list_version"], 2);
+    }
+
+    // An ally sees the same in the feed.
+    let f = t.feed(&m, &pat.session).await;
+    assert_eq!(f.status, StatusCode::OK);
+    let b = &f.body["block_lists"];
+    assert_eq!(b["latest_version"], 2);
+    assert_eq!(b["devices"][0]["device_id"], dev.id.as_str());
+    assert_eq!(b["devices"][0]["name"], "Sam's MacBook");
+    assert_eq!(b["devices"][0]["applied_version"], 2);
+    // And so does the member.
+    assert_eq!(
+        t.feed(&m, &s).await.body["block_lists"]["latest_version"],
+        2
+    );
+
+    // A newer list leaves the device behind: the lag warning's inputs.
+    put_list(&t, &s, &sealed(&t, &m, &keys, 3, v2.hash)).await;
+    let f = t.feed(&m, &pat.session).await;
+    assert_eq!(f.body["block_lists"]["latest_version"], 3);
+    assert_eq!(f.body["block_lists"]["devices"][0]["applied_version"], 2);
+
+    // Someone who isn't the member or an ally gets no feed at all.
+    let (_k, ks, _kk, _kd) = other_member(&t).await;
+    assert_eq!(t.feed(&m, &ks).await.status, StatusCode::NOT_FOUND);
+}

@@ -18,11 +18,12 @@
 //!    every minute, so the hourly cadence survives restarts (a fixed hourly
 //!    timer would never fire on an instance restarted more often than that).
 //!
-//! **Merged urgent alerts.** An urgent alert that is not tamper-class waits up
-//! to [`URGENT_MERGE_WINDOW_MS`] so that urgent alerts for the same member from
-//! other devices can join its email (a block list change reaches every
-//! device, and each announces it). The email names each device and counts
-//! the alerts, and adds nothing else. Tamper-class alerts are never held.
+//! **Merged urgent alerts.** The first urgent alert about a member is sent at
+//! once. Further urgent, non-tamper alerts within [`URGENT_MERGE_WINDOW_MS`] of
+//! that email wait and go out together when the window ends (a block list
+//! change reaches every device, and each announces it). The merged email
+//! names each device and counts the alerts, and adds nothing else.
+//! Tamper-class alerts are never held.
 //!
 //! **Content-free text.** Messages name only the member, the device and an
 //! urgency word, e.g. *"Urgent: new alert for Sam on Laptop-X. Open Faro to
@@ -92,16 +93,16 @@ const SEND_BATCH: i64 = 100;
 /// Digest items considered per pass (all recipients together).
 const DIGEST_BATCH: i64 = 5000;
 
-/// How long an urgent alert waits for others about the same member before it
-/// goes out (docs/BLOCKING.md §12, "One email for several devices"). A block
-/// list change reaches every device, and each announces it, so the alerts
-/// arrive within a few minutes of one another. Urgent alerts for one member
-/// whose notifications were queued within this window of the oldest one are
-/// sent as a single email naming each device.
+/// After an urgent alert about a member is emailed, further urgent alerts
+/// about that member (for the same recipient) wait up to this long and then go
+/// out as one email naming each device (docs/BLOCKING.md §12, "One email for
+/// several devices"). A block list change reaches every device and each
+/// announces it, so the alerts arrive within a few minutes of one another.
+/// The first alert is never held.
 ///
-/// Tamper-class alerts ([`policy::is_tamper_class`]) are never held: they go
-/// out as soon as they are due, as before, and are never counted toward or
-/// delayed by a merge. Like all combining, merging is off when
+/// Tamper-class alerts ([`policy::is_tamper_class`]) are never held or merged,
+/// and one does not start a window: they go out as soon as they are due, as
+/// before. Like all combining, merging is off when
 /// `device_limits.email_interval_secs` is 0.
 pub const URGENT_MERGE_WINDOW_MS: i64 = 2 * 60 * 1000;
 
@@ -851,8 +852,8 @@ pub struct SendSummary {
     pub dropped: usize,
     /// Rows postponed, uncharged, because the mail setup itself failed.
     pub paused: usize,
-    /// Urgent alerts left pending for up to [`URGENT_MERGE_WINDOW_MS`] so
-    /// that others about the same member can join their email.
+    /// Urgent follow-up alerts left pending until the end of the window that
+    /// the last urgent email opened ([`URGENT_MERGE_WINDOW_MS`]).
     pub held: usize,
 }
 
@@ -912,7 +913,7 @@ fn coalescible(n: &DueNotification) -> bool {
         && account_status(n).is_none()
 }
 
-/// Whether an immediate notification waits for others to merge with
+/// Whether an immediate notification may be held for merging
 /// ([`URGENT_MERGE_WINDOW_MS`]): an urgent alert that is not tamper-class.
 fn mergeable(n: &DueNotification) -> bool {
     n.urgency == Urgency::Urgent
@@ -921,36 +922,44 @@ fn mergeable(n: &DueNotification) -> bool {
             .is_some_and(|(source, kind)| !policy::is_tamper_class(source, kind, n.urgency))
 }
 
-/// Apply the merge window to one (recipient, member) group: hold the
-/// mergeable alerts until the oldest has waited the whole window, then send
-/// those queued within the window of it together. Everything else in the
-/// group (tamper-class alerts, normal ones, reports) is untouched. Returns
-/// the notifications to send now; the held ones stay pending.
-fn apply_merge_window(
+/// Apply the merge window to one (recipient, member) group. The first urgent
+/// non-tamper alert goes out at once, as it always has. While the last such
+/// email sent to this recipient about this member is less than
+/// [`URGENT_MERGE_WINDOW_MS`] old, further ones are held, and when the window
+/// ends they go out together as one email. Everything else in the group
+/// (tamper-class alerts, normal ones, reports) is untouched, so nothing is
+/// ever later than it was before merging existed, apart from those
+/// follow-ups. Returns the notifications to send now; held ones stay pending.
+async fn apply_merge_window(
+    state: &AppState,
     group: Vec<DueNotification>,
     now: i64,
     held: &mut usize,
-) -> Vec<DueNotification> {
-    let Some(oldest) = group
-        .iter()
-        .filter(|n| mergeable(n))
-        .map(|n| n.created_at_ms)
-        .min()
-    else {
-        return group;
-    };
-    let ripe = oldest.saturating_add(URGENT_MERGE_WINDOW_MS) <= now;
-    let limit = oldest.saturating_add(URGENT_MERGE_WINDOW_MS);
-    group
+) -> Result<Vec<DueNotification>, AppError> {
+    if !group.iter().any(mergeable) {
+        return Ok(group);
+    }
+    let (recipient, member) = (&group[0].recipient_id, &group[0].member_id);
+    let since = now.saturating_sub(URGENT_MERGE_WINDOW_MS);
+    let last = notif::urgent_sent_since(state.db().pool(), recipient, member, since)
+        .await?
+        .into_iter()
+        .filter(|(source, kind, _)| !policy::is_tamper_class(source, kind, Urgency::Urgent))
+        .map(|(_, _, sent_at)| sent_at)
+        .max();
+    if last.is_none_or(|t| t.saturating_add(URGENT_MERGE_WINDOW_MS) <= now) {
+        return Ok(group);
+    }
+    Ok(group
         .into_iter()
         .filter(|n| {
-            let keep = !mergeable(n) || (ripe && n.created_at_ms <= limit);
+            let keep = !mergeable(n);
             if !keep {
                 *held += 1;
             }
             keep
         })
-        .collect()
+        .collect())
 }
 
 /// One unit of immediate sending: a single notification, or everything due
@@ -1005,7 +1014,7 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
         }
     }
     for g in groups.into_values() {
-        let g = apply_merge_window(g, now, &mut s.held);
+        let g = apply_merge_window(state, g, now, &mut s.held).await?;
         if g.is_empty() {
             continue;
         }

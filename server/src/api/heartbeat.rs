@@ -148,6 +148,7 @@ pub async fn post(
             boot_id: &hb.boot_id,
             reported_last_seq,
             reported_last_hash: hb.last_hash.map(|h| h.to_prefixed_hex()),
+            block_list_applied: hb.block_list_applied.and_then(to_i64),
         },
     )
     .await?;

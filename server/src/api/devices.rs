@@ -27,7 +27,7 @@ use crate::db::repo::alerts::{self, AlertSource, NewAlert};
 use crate::db::repo::devices::{self, DeviceRow, DeviceStatus};
 use crate::db::repo::liveness as liveness_repo;
 use crate::db::repo::{
-    device_inbox_keys, enroll_codes, is_unique_violation, manifests, member_keys,
+    block_lists, device_inbox_keys, enroll_codes, is_unique_violation, manifests, member_keys,
 };
 use crate::device_auth::DeviceRequest;
 use crate::error::{AppError, AppResult};
@@ -237,12 +237,22 @@ pub struct DeviceSummary {
     /// before sealing to it (`faro_crypto::verify_inbox_key`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_key: Option<Signed<DeviceInboxKey>>,
+    /// The highest block list version this device has reported applying in
+    /// its heartbeats (absent until it reports one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_list_applied: Option<u64>,
+    /// The member's latest block list version, the same on every device
+    /// (absent when there is no list): the lag warning compares the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_list_version: Option<u64>,
 }
 
 impl From<&DeviceRow> for DeviceSummary {
     fn from(d: &DeviceRow) -> Self {
         DeviceSummary {
             inbox_key: None,
+            block_list_applied: d.block_list_applied,
+            block_list_version: None,
             device_id: d.id.clone(),
             name: d.name.clone(),
             platform: d.platform,
@@ -263,10 +273,14 @@ pub async fn list_my_devices(
     let rows = devices::list_for_owner(state.db().pool(), &s.user.id).await?;
     // The member's own devices only: the query is by the session's user.
     let mut keys = device_inbox_keys::for_owner(state.db().pool(), &s.user.id).await?;
+    let latest = block_lists::latest_ref(state.db().pool(), &s.user.id)
+        .await?
+        .map(|l| l.version);
     Ok(Json(
         rows.iter()
             .map(|d| DeviceSummary {
                 inbox_key: keys.remove(&d.id),
+                block_list_version: latest,
                 ..DeviceSummary::from(d)
             })
             .collect(),

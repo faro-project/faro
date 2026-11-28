@@ -12,4 +12,10 @@ CREATE TABLE device_inbox_keys (
     created_at     BIGINT NOT NULL,                   -- the key's own created_at_ms
     received_at    BIGINT NOT NULL
 );
+-- The block list version a device reports in its signed heartbeats (the
+-- highest it has reported). A version number the instance already sees in
+-- plaintext in the heartbeat; it is shown to the member and their allies as
+-- "New-Mac has block list 4; the latest is 5" (BLOCKING.md 6.3).
+ALTER TABLE devices ADD COLUMN block_list_applied BIGINT;
+
 CREATE INDEX device_inbox_keys_member ON device_inbox_keys(member_id);

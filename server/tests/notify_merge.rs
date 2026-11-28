@@ -1,7 +1,7 @@
 //! Merged urgent alerts (docs/BLOCKING.md §12, "One email for several
-//! devices"): urgent alerts for one member within
-//! [`URGENT_MERGE_WINDOW_MS`] go out as one email naming each device, and
-//! tamper-class alerts are never held or merged.
+//! devices"): the first urgent alert goes out at once, further urgent ones
+//! within [`URGENT_MERGE_WINDOW_MS`] of that email go out together as one
+//! email naming each device, and tamper-class alerts are never held.
 
 mod common;
 
@@ -51,38 +51,40 @@ fn merging() -> impl FnOnce(&mut faro_server::config::Config) {
 }
 
 #[tokio::test]
-async fn urgent_alerts_within_the_window_go_out_as_one_email_naming_each_device() {
+async fn the_first_urgent_alert_is_immediate_and_follow_ups_merge() {
     let t = TestApp::with_config(merging()).await;
     let (_member, mut devs) = sam_with_devices(&t, &["Mac-A", "Mac-B", "Mac-C"]).await;
     t.mailer.clear();
 
-    // Three devices announce the same change within 90 seconds.
+    // The first goes at once, as it always did.
     urgent(&t, &mut devs[0], EventKind::Flag).await;
     t.notify_now().await;
+    let mails = t.alert_mail_to(SAM);
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert_eq!(mails[0].subject, "Urgent: new alert for sam");
+    assert!(mails[0].text.contains("on Mac-A"));
+
+    // Two more devices announce within the window: held.
     t.clock.advance_ms(30_000);
     urgent(&t, &mut devs[1], EventKind::Flag).await;
     t.notify_now().await;
-    t.clock.advance_ms(60_000);
+    t.clock.advance_ms(30_000);
     urgent(&t, &mut devs[2], EventKind::Flag).await;
     t.notify_now().await;
-    assert!(
-        t.mail_to(SAM).is_empty(),
-        "nothing goes out before the oldest has waited the window"
-    );
+    assert_eq!(t.mail_to(SAM).len(), 1, "follow-ups wait for the window");
 
-    // Once the oldest has waited the whole window, all three go together.
-    t.clock.advance_ms(WINDOW - 90_000 + 1_000);
+    // When the window that the first email opened ends, they go together.
+    t.clock.advance_ms(WINDOW - 60_000 + 1_000);
     t.notify_now().await;
     let mails = t.mail_to(SAM);
-    assert_eq!(mails.len(), 1, "{mails:?}");
-    assert_eq!(mails[0].subject, "Urgent: 3 new alerts for sam");
-    for name in ["Mac-A", "Mac-B", "Mac-C"] {
-        assert!(mails[0].text.contains(name), "{}", mails[0].text);
-    }
+    assert_eq!(mails.len(), 2, "{mails:?}");
+    assert_eq!(mails[1].subject, "Urgent: 2 new alerts for sam");
+    assert!(mails[1].text.contains("Mac-B") && mails[1].text.contains("Mac-C"));
+    assert!(!mails[1].text.contains("Mac-A"));
     // The merged email adds no content: only names and counts.
-    assert_content_free(&mails[0].subject);
+    assert_content_free(&mails[1].subject);
     assert_content_free(
-        &mails[0]
+        &mails[1]
             .text
             .replace("Faro notifications never contain details.", ""),
     );
@@ -95,58 +97,61 @@ async fn urgent_alerts_within_the_window_go_out_as_one_email_naming_each_device(
 }
 
 #[tokio::test]
-async fn an_alert_after_the_window_starts_the_next_one_and_a_lone_alert_keeps_its_wording() {
+async fn lone_urgent_alerts_are_not_delayed() {
     let t = TestApp::with_config(merging()).await;
     let (_member, mut devs) = sam_with_devices(&t, &["Mac-A", "Mac-B"]).await;
     t.mailer.clear();
-
     urgent(&t, &mut devs[0], EventKind::Flag).await;
     t.notify_now().await;
-    // A second one just after the first window closes is not folded in.
+    assert_eq!(t.alert_mail_to(SAM).len(), 1);
+    // Well after the window: immediate again, with the single wording.
     t.clock.advance_ms(WINDOW + 5_000);
     urgent(&t, &mut devs[1], EventKind::Flag).await;
     t.notify_now().await;
     let mails = t.alert_mail_to(SAM);
-    assert_eq!(mails.len(), 1, "{mails:?}");
-    assert_eq!(mails[0].subject, "Urgent: new alert for sam");
-    assert!(mails[0].text.contains("on Mac-A"), "{}", mails[0].text);
-    assert!(!mails[0].text.contains("Mac-B"));
-
-    // The second waits for its own window, then goes alone.
-    t.clock.advance_ms(WINDOW + 1_000);
-    t.notify_now().await;
-    let mails = t.alert_mail_to(SAM);
     assert_eq!(mails.len(), 2, "{mails:?}");
+    assert_eq!(mails[1].subject, "Urgent: new alert for sam");
     assert!(mails[1].text.contains("on Mac-B"), "{}", mails[1].text);
 }
 
 #[tokio::test]
-async fn tamper_class_alerts_are_never_held_or_merged() {
+async fn tamper_class_alerts_are_never_held_and_do_not_open_a_window() {
     let t = TestApp::with_config(merging()).await;
-    let (_member, mut devs) = sam_with_devices(&t, &["Mac-A", "Mac-B"]).await;
+    let (_member, mut devs) = sam_with_devices(&t, &["Mac-A", "Mac-B", "Mac-C"]).await;
     t.mailer.clear();
 
-    // An ordinary urgent alert is held for others to join ...
-    urgent(&t, &mut devs[0], EventKind::Flag).await;
+    // A tamper alert goes out at once ...
+    urgent(&t, &mut devs[0], EventKind::Tamper).await;
     t.notify_now().await;
-    assert!(t.mail_to(SAM).is_empty());
-    // ... but a tamper alert arriving meanwhile goes out in the same pass,
-    // on its own, without waiting and without the held alert.
-    t.clock.advance_ms(5_000);
-    urgent(&t, &mut devs[1], EventKind::Tamper).await;
-    t.notify_now().await;
-    let mails = t.alert_mail_to(SAM);
-    assert_eq!(mails.len(), 1, "{mails:?}");
-    assert_eq!(mails[0].subject, "Urgent: new alert for sam");
-    assert!(mails[0].text.contains("on Mac-B"), "{}", mails[0].text);
-    assert!(!mails[0].text.contains("Mac-A"));
-
-    // The held alert still goes out once its window has passed.
-    t.clock.advance_ms(WINDOW);
+    assert_eq!(t.alert_mail_to(SAM).len(), 1);
+    // ... and does not hold the next ordinary urgent alert, which is a first.
+    t.clock.advance_ms(61_000);
+    urgent(&t, &mut devs[1], EventKind::Flag).await;
     t.notify_now().await;
     let mails = t.alert_mail_to(SAM);
     assert_eq!(mails.len(), 2, "{mails:?}");
-    assert!(mails[1].text.contains("on Mac-A"), "{}", mails[1].text);
+    assert!(mails[1].text.contains("on Mac-B"));
+
+    // A flag follow-up is held, but a tamper alert arriving meanwhile is not,
+    // and does not carry the held alert with it.
+    t.clock.advance_ms(1_000);
+    urgent(&t, &mut devs[2], EventKind::Flag).await;
+    t.notify_now().await;
+    assert_eq!(t.mail_to(SAM).len(), 2);
+    t.clock.advance_ms(60_000);
+    urgent(&t, &mut devs[0], EventKind::Tamper).await;
+    t.notify_now().await;
+    let mails = t.mail_to(SAM);
+    assert_eq!(mails.len(), 3, "{mails:?}");
+    assert!(mails[2].text.contains("on Mac-A"), "{}", mails[2].text);
+    assert!(!mails[2].text.contains("Mac-C"));
+
+    // The held flag goes once its window is over.
+    t.clock.advance_ms(WINDOW);
+    t.notify_now().await;
+    let mails = t.mail_to(SAM);
+    assert_eq!(mails.len(), 4, "{mails:?}");
+    assert!(mails[3].text.contains("on Mac-C"), "{}", mails[3].text);
 }
 
 #[tokio::test]
@@ -156,6 +161,7 @@ async fn merging_is_off_when_combining_is_off() {
     let (_member, mut devs) = sam_with_devices(&t, &["Mac-A", "Mac-B"]).await;
     t.mailer.clear();
     urgent(&t, &mut devs[0], EventKind::Flag).await;
+    t.notify_now().await;
     urgent(&t, &mut devs[1], EventKind::Flag).await;
     t.notify_now().await;
     assert_eq!(t.alert_mail_to(SAM).len(), 2);

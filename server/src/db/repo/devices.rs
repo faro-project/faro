@@ -54,6 +54,8 @@ pub struct DeviceRow {
     /// Verified chain head (highest stored seq and its chain hash).
     pub last_seq: Option<u64>,
     pub last_hash: Option<Hash32>,
+    /// The highest block list version the device has reported applying.
+    pub block_list_applied: Option<u64>,
 }
 
 /// The column list every device read selects, as a macro so that queries
@@ -62,7 +64,7 @@ pub struct DeviceRow {
 macro_rules! columns {
     () => {
         "id, owner_user_id, platform, name, sign_pubkey, status, member_sig,
-         enrolled_at, last_seen_at, last_seq, last_hash"
+         enrolled_at, last_seen_at, last_seq, last_hash, block_list_applied"
     };
 }
 
@@ -82,6 +84,10 @@ fn from_row(row: &AnyRow) -> Result<DeviceRow, sqlx::Error> {
             .map(to_u64)
             .transpose()?,
         last_hash: parse_opt_col(row, "last_hash", Hash32::from_prefixed_hex)?,
+        block_list_applied: row
+            .try_get::<Option<i64>, _>("block_list_applied")?
+            .map(to_u64)
+            .transpose()?,
     })
 }
 
@@ -239,6 +245,8 @@ pub struct HeartbeatUpdate<'a> {
     pub boot_id: &'a str,
     pub reported_last_seq: Option<i64>,
     pub reported_last_hash: Option<String>,
+    /// From the signed heartbeat; only a higher value replaces the stored one.
+    pub block_list_applied: Option<i64>,
 }
 
 /// Record a heartbeat. A device heard from is no longer "gone" after a
@@ -254,7 +262,11 @@ pub async fn record_heartbeat<'e>(
                             reported_last_seq = $4, reported_last_hash = $5, goodbye_at = NULL,
                             upload_behind_since =
                                 CASE WHEN $4 IS NOT NULL AND (last_seq IS NULL OR $4 > last_seq)
-                                     THEN COALESCE(upload_behind_since, $1) ELSE NULL END
+                                     THEN COALESCE(upload_behind_since, $1) ELSE NULL END,
+                            block_list_applied =
+                                CASE WHEN $7 IS NULL THEN block_list_applied
+                                     WHEN block_list_applied IS NULL OR block_list_applied < $7 THEN $7
+                                     ELSE block_list_applied END
          WHERE id = $6",
     )
     .bind(hb.now_ms)
@@ -263,6 +275,7 @@ pub async fn record_heartbeat<'e>(
     .bind(hb.reported_last_seq)
     .bind(hb.reported_last_hash.clone())
     .bind(id.as_str())
+    .bind(hb.block_list_applied)
     .execute(e)
     .await?;
     Ok(())
