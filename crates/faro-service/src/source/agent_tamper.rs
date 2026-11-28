@@ -79,7 +79,11 @@ pub fn from_agent(sig: TamperSignal) -> Option<TamperSignal> {
         | T::OtherVpn
         | T::JailbreakSuspected
         | T::BatteryOptimizationOn
-        | T::UsbDebuggingOn => return None,
+        | T::UsbDebuggingOn
+        // The service raises these itself, from its DNS filter and the
+        // hosts file (docs/BLOCKING.md §11).
+        | T::FilterBypassed
+        | T::HostsOverride => return None,
     })
 }
 

@@ -163,6 +163,7 @@ impl UrgencyPolicy {
             EventBody::Capture { .. }
             | EventBody::BlockedSummary { .. }
             | EventBody::ShieldSummary { .. }
+            | EventBody::BlockScreenSummary { .. }
             | EventBody::AgentRestarted { .. }
             | EventBody::Boot { .. }
             | EventBody::Shutdown => Urgency::None,
