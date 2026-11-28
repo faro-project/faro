@@ -36,11 +36,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FwpmEngineClose0, FwpmEngineGetOption0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFreeMemory0,
-    FwpmNetEventSubscribe0, FwpmNetEventUnsubscribe0, FwpmSubLayerAdd0, FwpmTransactionAbort0,
-    FwpmTransactionBegin0, FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_IP_PROTOCOL,
-    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
-    FWPM_ENGINE_COLLECT_NET_EVENTS, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
+    FwpmEngineClose0, FwpmEngineGetOption0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterGetById0,
+    FwpmFreeMemory0, FwpmNetEventSubscribe0, FwpmNetEventUnsubscribe0, FwpmSubLayerAdd0,
+    FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0, FWPM_ACTION0,
+    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
+    FWPM_DISPLAY_DATA0, FWPM_ENGINE_COLLECT_NET_EVENTS, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_NET_EVENT1,
     FWPM_NET_EVENT_ENUM_TEMPLATE0, FWPM_NET_EVENT_SUBSCRIPTION0, FWPM_NET_EVENT_TYPE_CLASSIFY_DROP,
     FWPM_SESSION0, FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_BYTE_ARRAY16,
@@ -49,7 +49,8 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
-use super::firewall::FirewallSpec;
+use super::firewall::{FirewallSpec, PROTOCOLS};
+use faro_platform::dns::{DnsError, DohFirewall, FirewallState};
 
 /// Faro's WFP sublayer.
 pub const FARO_SUBLAYER: GUID = GUID::from_u128(0x463d7ddb_7122_43c5_84a8_619912dc646e);
@@ -416,6 +417,88 @@ impl EncryptedDnsFirewall {
     pub fn filter_count(&self) -> usize {
         self.filters
     }
+
+    /// Whether every filter is still there (an administrator can delete
+    /// another session's filters).
+    pub fn present(&self) -> bool {
+        if self.counter.is_null() {
+            return true;
+        }
+        // SAFETY: the counter lives as long as `self`.
+        let ids = unsafe { &(*self.counter).ids };
+        ids.iter().all(|id| {
+            let mut f: *mut FWPM_FILTER0 = std::ptr::null_mut();
+            // SAFETY: `f` receives memory freed below.
+            let r = unsafe { FwpmFilterGetById0(self.engine, *id, &mut f) };
+            if !f.is_null() {
+                // SAFETY: memory the engine allocated.
+                unsafe { FwpmFreeMemory0((&raw mut f).cast()) };
+            }
+            r == 0
+        })
+    }
+}
+
+/// [`DohFirewall`] with WFP: [`EncryptedDnsFirewall`] held until removed.
+///
+/// The filters live in this process's dynamic WFP session, so they go when
+/// the service stops, however it stops; nothing survives for a later run to
+/// clean up. [`FirewallState`] is therefore empty, and
+/// [`DohFirewall::remove`] with an earlier run's state has nothing to do.
+#[derive(Debug, Default)]
+pub struct WfpFirewall {
+    installed: std::sync::Mutex<Option<EncryptedDnsFirewall>>,
+}
+
+impl WfpFirewall {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<EncryptedDnsFirewall>> {
+        self.installed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn dns_err(e: io::Error) -> DnsError {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => DnsError::NotPermitted(e.to_string()),
+        _ => DnsError::Os(e.to_string()),
+    }
+}
+
+impl DohFirewall for WfpFirewall {
+    fn install(
+        &self,
+        addrs: &[std::net::IpAddr],
+        ports: &[u16],
+    ) -> Result<FirewallState, DnsError> {
+        let spec = FirewallSpec::new(addrs, ports, &PROTOCOLS);
+        let mut slot = self.slot();
+        // The old session goes first: the new one adds the same sublayer.
+        drop(slot.take());
+        let fw = EncryptedDnsFirewall::install(&spec).map_err(dns_err)?;
+        tracing::info!(
+            filters = fw.filter_count(),
+            counting = fw.drops().is_some(),
+            "dns: encrypted-DNS firewall in place"
+        );
+        *slot = Some(fw);
+        Ok(FirewallState::default())
+    }
+
+    fn remove(&self, _state: Option<&FirewallState>) -> Result<(), DnsError> {
+        drop(self.slot().take());
+        Ok(())
+    }
+
+    fn dropped(&self) -> Result<Option<u64>, DnsError> {
+        let slot = self.slot();
+        Ok(match slot.as_ref() {
+            Some(fw) if fw.present() => Some(fw.drops().unwrap_or(0)),
+            _ => None,
+        })
+    }
 }
 
 impl Drop for EncryptedDnsFirewall {
@@ -439,6 +522,7 @@ impl Drop for EncryptedDnsFirewall {
 mod tests {
     use super::*;
     use crate::dns::firewall::PROTO_TCP;
+    use faro_platform::dns::{DohFirewall, FirewallState};
     use std::net::{IpAddr, SocketAddr, TcpStream};
     use std::time::{Duration, Instant};
 
@@ -500,6 +584,30 @@ mod tests {
         let r = TcpStream::connect_timeout(&SocketAddr::new(ip, 443), Duration::from_secs(2));
         eprintln!("unfiltered connect: {r:?} after {:?}", started.elapsed());
         assert!(r.is_err());
+    }
+
+    /// The trait over it: install, count, gone after remove.
+    #[test]
+    fn the_trait() {
+        if !crate::acl::running_elevated() {
+            return;
+        }
+        // The real sublayer: no service runs on CI. One test at a time
+        // uses it.
+        let fw = WfpFirewall::new();
+        assert_eq!(fw.dropped().unwrap(), None);
+        let st = fw
+            .install(&["192.0.2.54".parse().unwrap()], &[443])
+            .unwrap();
+        assert_eq!(st, FirewallState::default());
+        assert_eq!(fw.dropped().unwrap(), Some(0));
+        // Installing again replaces it.
+        fw.install(&["192.0.2.54".parse().unwrap()], &[443])
+            .unwrap();
+        assert!(fw.dropped().unwrap().is_some());
+        fw.remove(Some(&st)).unwrap();
+        assert_eq!(fw.dropped().unwrap(), None);
+        fw.remove(None).unwrap();
     }
 
     #[test]

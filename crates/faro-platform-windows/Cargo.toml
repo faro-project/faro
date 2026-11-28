@@ -10,15 +10,15 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-# The DNS filter's pure logic (`dns`) logs on every OS, so its tests run
-# anywhere.
+# The DNS filter's logic (`dns`) implements `faro_platform::dns` over a
+# small OS trait and logs, on every OS, so its tests run anywhere.
 [dependencies]
+faro-platform.workspace = true
 tracing.workspace = true
 
 # Everything else is Windows-only; on other targets this crate is only
 # `layout` and the pure half of `dns`.
 [target.'cfg(windows)'.dependencies]
-faro-platform.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 # Reduces browser tab URLs to scheme and host (`browser`).

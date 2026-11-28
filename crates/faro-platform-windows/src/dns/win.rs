@@ -8,13 +8,13 @@
 
 use std::io;
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use faro_platform::dns::{DnsChanged, DnsWatch};
 use windows::core::{BOOL, GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
-    ERROR_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
+    ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
 };
 use windows::Win32::NetworkManagement::Dns::{
     DnsFree, DnsFreeRecordList, DnsQuery_W, DNS_QUERY_BYPASS_CACHE, DNS_QUERY_NO_HOSTS_FILE,
@@ -41,9 +41,8 @@ use windows::Win32::System::Registry::{
     RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
-use super::backup::{normalize_guid, AdapterBackup};
 use super::nrpt::{self, NrptRule};
-use super::{Adapter, DnsOs, Family, Method, SystemDns};
+use super::{normalize_guid, Adapter, DnsOs, Family, Method, WinSystemDns};
 use crate::tamper::{is_vpn_adapter, sockaddr_ip, AdapterInfo, IF_TYPE_TUNNEL, TRANSITION_TUNNELS};
 
 /// `IF_TYPE_SOFTWARE_LOOPBACK`.
@@ -56,32 +55,17 @@ const DOH_POLICY_REQUIRE: u32 = 3;
 const TCPIP_INTERFACES: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
 const TCPIP6_INTERFACES: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces";
 
-/// The service's [`SystemDns`]: the real OS, the backup in the state
-/// directory ([`crate::layout::DNS_BACKUP`]).
-pub fn system_dns(method: Method) -> SystemDns<WinDnsOs> {
-    SystemDns::new(
-        WinDnsOs::new(PathBuf::from(crate::layout::DNS_BACKUP)),
-        method,
-    )
+/// The service's [`faro_platform::dns::SystemDns`] on this computer.
+pub fn system_dns(method: Method) -> WinSystemDns<WinDnsOs> {
+    WinSystemDns::new(WinDnsOs, method)
 }
 
 /// [`DnsOs`] on Windows. Needs SYSTEM or an elevated administrator for
 /// everything that writes.
-#[derive(Debug, Clone)]
-pub struct WinDnsOs {
-    backup_path: PathBuf,
-}
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WinDnsOs;
 
-impl WinDnsOs {
-    /// Keep the adapter backup at `backup_path`.
-    pub fn new(backup_path: PathBuf) -> Self {
-        Self { backup_path }
-    }
-
-    pub fn backup_path(&self) -> &std::path::Path {
-        &self.backup_path
-    }
-}
+impl DnsWatch for super::watch::DnsWatcher {}
 
 impl DnsOs for WinDnsOs {
     fn nrpt_rules(&self) -> io::Result<Vec<NrptRule>> {
@@ -124,31 +108,16 @@ impl DnsOs for WinDnsOs {
         flush_resolver_cache()
     }
 
-    fn load_backup(&self) -> io::Result<Option<AdapterBackup>> {
-        let text = match std::fs::read_to_string(&self.backup_path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let b = AdapterBackup::from_text(&text);
-        if b.is_none() {
-            tracing::warn!(path = %self.backup_path.display(), "dns: the adapter backup isn't one this version reads; ignoring it");
-        }
-        Ok(b)
+    fn watch(&self, changed: DnsChanged) -> io::Result<Box<dyn DnsWatch>> {
+        let w = super::watch::DnsWatcher::start(move |_| changed())?;
+        Ok(Box::new(w))
     }
 
-    fn save_backup(&self, backup: &AdapterBackup) -> io::Result<()> {
-        let tmp = self.backup_path.with_extension("tmp");
-        std::fs::write(&tmp, backup.to_text())?;
-        // MoveFileEx with MOVEFILE_REPLACE_EXISTING: the old file or the
-        // new one, never half of either.
-        std::fs::rename(&tmp, &self.backup_path)
-    }
-
-    fn remove_backup(&self) -> io::Result<()> {
-        match std::fs::remove_file(&self.backup_path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+    fn hosts_file(&self) -> io::Result<Option<String>> {
+        match super::hosts::read() {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
     }
 }
@@ -159,6 +128,12 @@ impl DnsOs for WinDnsOs {
 
 /// A Win32 error as `io::Error`, with the "not there" codes as `NotFound`.
 pub(crate) fn win32(err: WIN32_ERROR) -> io::Error {
+    if err == ERROR_ACCESS_DENIED {
+        return io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            io::Error::from_raw_os_error(err.0 as i32),
+        );
+    }
     if err == ERROR_FILE_NOT_FOUND || err == ERROR_NOT_FOUND {
         return io::Error::new(
             io::ErrorKind::NotFound,
@@ -678,9 +653,20 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                 }
             }
         }
+        let friendly = if a.FriendlyName.is_null() {
+            String::new()
+        } else {
+            // SAFETY: a NUL-terminated string inside `buf`.
+            unsafe { a.FriendlyName.to_string() }.unwrap_or_default()
+        };
+        // The metric the stack uses to prefer an interface: IPv4's, or
+        // IPv6's on an IPv6-only one.
+        let metric = if ipv4 { a.Ipv4Metric } else { a.Ipv6Metric };
         out.push(Adapter {
             dhcp_servers: dhcp_servers(&guid),
             guid,
+            name: friendly,
+            metric,
             connected,
             loopback,
             transition_tunnel: a.IfType == IF_TYPE_TUNNEL
@@ -813,11 +799,18 @@ mod tests {
                 a.guid, a.connected, a.loopback, a.transition_tunnel, a.vpn, a.ipv4, a.ipv6, a.servers, a.dhcp_servers, a.encrypted, v4, v6
             );
         }
-        let os = WinDnsOs::new(std::env::temp_dir().join("faro-dns-test-backup.txt"));
-        let _ = os.doh_required().unwrap();
-        let ups = super::super::upstreams(&list, None);
-        eprintln!("upstreams: {ups:?}");
-        assert!(ups.iter().all(|ip| !ip.is_loopback()));
+        let _ = WinDnsOs.doh_required().unwrap();
+        // The trait's view, read-only, both ways.
+        use faro_platform::dns::SystemDns as _;
+        for m in [Method::Nrpt, Method::AdapterDns] {
+            let snap = system_dns(m).snapshot().expect("a snapshot");
+            eprintln!("{m:?}: {snap:?}");
+            assert!(!snap.targets.is_empty());
+        }
+        let snap = system_dns(Method::Nrpt).snapshot().unwrap();
+        assert_eq!(snap.targets[0].id, "nrpt");
+        assert!(snap.targets[0].automatic.iter().all(|ip| !ip.is_loopback()));
+        assert!(system_dns(Method::Nrpt).hosts_file().unwrap().is_some());
     }
 
     #[test]
@@ -877,21 +870,10 @@ mod tests {
     }
 
     #[test]
-    fn backup_file_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let os = WinDnsOs::new(dir.path().join("dns-backup.txt"));
-        assert_eq!(os.load_backup().unwrap(), None);
-        let mut b = AdapterBackup::new();
-        b.insert(
-            "{11111111-1111-1111-1111-111111111111}",
-            Family::V4,
-            "1.1.1.1",
+    fn access_denied_is_not_permitted() {
+        assert_eq!(
+            win32(ERROR_ACCESS_DENIED).kind(),
+            io::ErrorKind::PermissionDenied
         );
-        os.save_backup(&b).unwrap();
-        os.save_backup(&b).unwrap();
-        assert_eq!(os.load_backup().unwrap(), Some(b));
-        os.remove_backup().unwrap();
-        os.remove_backup().unwrap();
-        assert_eq!(os.load_backup().unwrap(), None);
     }
 }
