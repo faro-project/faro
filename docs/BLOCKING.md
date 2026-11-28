@@ -245,7 +245,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 | Encrypted DNS for the whole computer | Service, 60 s check | `FilterOff { cause: encrypted_dns }` | urgent | "Faro's web filter is off on Mac-X" |
 | A VPN took over DNS | Service | `FilterOff { cause: other_vpn }` | urgent | "Faro's web filter is off on Mac-X" |
 | The resolver can't bind port 53 (another program has it) | Service, at start and every minute | `FilterOff { cause: resolver_down }` | urgent | "Faro's web filter is off on Mac-X" |
-| **A blocked site reached the screen:** layer 2 saw a blocked host, and layer 1 hadn't blocked a lookup for it in the last 5 minutes (outside the 2 minutes after a list change, for browser caches) | Service, from both layers | `FilterBypassed` (new, PROTOCOL.md) | normal (§18 O1) | "A blocked site was opened on Mac-X without going through Faro's web filter" |
+| **A blocked site reached the screen:** layer 2 saw a blocked host, and layer 1 hadn't blocked a lookup for it in the last 5 minutes (outside the 2 minutes after a list change, for browser caches) | Service, from both layers | `FilterBypassed` (new, PROTOCOL.md) | urgent (§18 D5) | "A blocked site was opened on Mac-X without going through Faro's web filter" |
 | Block screen can't work: the agent lost Accessibility on a Mac | Agent, as today | `PermissionRevoked { permission: "accessibility" }` | urgent | As today |
 | Hosts-file entry for a blocked name | Service | `HostsOverride` (new, context) | none | Listed in the report |
 | Known encrypted-DNS connections dropped | Service, Android VPN | `DohDropped` (exists) | none | Listed in the report |
@@ -324,7 +324,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 | K5 | Which browsers send accessibility (Mac) and UI Automation (Windows) value-changed events for the address bar, and how fast can we read it without hurting battery? | Keep the 500 ms poll in front browsers only |
 | K6 | Can the block screen follow the browser window smoothly (moves, full screen, Spaces, Stage Manager, Windows snap) without flicker, and stay above it without being above everything? | Cover the whole screen while a blocked tab is in front |
 | K7 | Android: with a DNS-only VPN, what does Private DNS do in automatic and in strict (hostname) mode? Does "Block connections without VPN" break anything when only DNS is routed? | Ask the member to set Private DNS to Off at setup, and report the strict setting |
-| K8 | How many false `FilterBypassed` signals in a week of normal use (prefetch, cached names, sites open before a list change)? | Widen the window, or keep it as context only (§18 O1) |
+| K8 | How many false `FilterBypassed` signals in a week of normal use (prefetch, cached names, sites open before a list change)? | Widen the window or tighten the check, since a false one is an urgent alert (§18 D5) |
 
 ---
 
@@ -350,6 +350,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 - **D2. Mechanism:** a DNS filter plus a block screen, two layers that watch each other.
 - **D3. Where the list is edited:** the web app, member-signed and sealed to devices.
 - **D4. The delay is measured on a clock the member can't set** on computers and Android (§7), not the wall clock (2026-11-28).
+- **D5. `FilterBypassed` is urgent** (2026-11-28), like every `tamper` event: the urgency floor (PROTOCOL.md §3.3) applies and the instance can't tell signals apart. K8 decides how strict the check must be to keep false alerts rare.
 
 ### Proposed (need the maintainer's sign-off)
 
@@ -361,7 +362,6 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 
 ### Open
 
-- **O1.** `FilterBypassed`: urgent, normal, or context only? It depends on K8's false positive rate. Proposed: normal until K8 says otherwise.
 - **O2.** Should a hosts-file entry for a blocked name be urgent? It is a deliberate act, but rare.
 - **O3.** Fail-closed DNS (K2): is losing all DNS while the service is down acceptable, or must the computer fall back to its original DNS?
 - **O4.** Do we want `min_block_list` in a `DeviceEndorsement` v3, so a new device can't be handed an old list? It changes a signed structure (sign-off).
