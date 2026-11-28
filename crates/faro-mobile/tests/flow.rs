@@ -95,6 +95,8 @@ async fn enrolls_waits_for_approval_then_records_and_uploads() {
                     takes_effect_at_ms: Some(86_401_000),
                     cancelled_at_ms: None,
                     delay_secs: Some(86_400),
+                    // The app's request event (BLOCKING.md §18 P1).
+                    announces_request: Some(true),
                 }),
             )
             .unwrap();
@@ -136,7 +138,8 @@ async fn enrolls_waits_for_approval_then_records_and_uploads() {
         shape,
         vec![
             (EventKind::Tamper, U::Urgent),
-            (EventKind::SettingsChange, U::Normal),
+            // An unblock asked for (proposal P1).
+            (EventKind::SettingsChange, U::Urgent),
             (EventKind::Capture, U::None),
             (EventKind::Capture, U::None),
         ]

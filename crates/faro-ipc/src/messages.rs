@@ -21,7 +21,7 @@ use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 
 use crate::codec::MAX_FRAMES_PER_MESSAGE;
 use crate::error::{IpcError, Result};
-use crate::status::{MemberStatus, MAX_MEMBER_TEXT};
+use crate::status::{MemberStatus, MAX_MEMBER_TEXT, MAX_MEMBER_UNBLOCKS};
 use crate::wire_frame::WireFrame;
 
 /// Messages the agent sends to the service.
@@ -440,6 +440,13 @@ impl WireMessage for ServiceMsg {
                         max: MAX_MEMBER_TEXT,
                     });
                 }
+            }
+            if s.unblocks_waiting_ms.len() > MAX_MEMBER_UNBLOCKS {
+                return Err(IpcError::FieldTooLong {
+                    field: "unblocks_waiting_ms",
+                    len: s.unblocks_waiting_ms.len(),
+                    max: MAX_MEMBER_UNBLOCKS,
+                });
             }
         }
         Ok(())

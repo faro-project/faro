@@ -14,8 +14,8 @@
 use crate::state::{StateDir, StateError};
 use faro_core::clock::Clock;
 use faro_ipc::status::{
-    ArtifactReport, ArtifactSource, CaptureReport, CaptureState, DetectionReport, HealthReport,
-    PermissionsReport, ServicePhase, SessionReport, StatusReport, UpdatesReport,
+    ArtifactReport, ArtifactSource, BlockingReport, CaptureReport, CaptureState, DetectionReport,
+    HealthReport, PermissionsReport, ServicePhase, SessionReport, StatusReport, UpdatesReport,
     STATUS_REFRESH_SECS, STATUS_SCHEMA,
 };
 use faro_proto::api::DeviceState;
@@ -126,6 +126,9 @@ pub struct ServiceStatus {
     pub last_contact_ms: Option<i64>,
     /// Since when heartbeats fail because the instance can't be reached.
     pub unreachable_since_ms: Option<i64>,
+    /// Website blocking: the list in force, the unblocks waiting and
+    /// whether the delay clock is paused (runtime/blocking.rs).
+    pub blocking: BlockingReport,
 }
 
 impl ServiceStatus {
@@ -169,6 +172,7 @@ impl ServiceStatus {
             log_file: crate::logging::log_file().map(str::to_owned),
             instance_name: self.instance_name.clone(),
             instance_url: self.instance_url.clone(),
+            blocking: self.blocking.clone(),
         }
     }
 }

@@ -8,6 +8,9 @@
 //! | `settings.json` | the member settings last announced to allies; in effect when `service.toml` sets none ([`settings_in_effect`]) | 0600 |
 //! | `outbox.sqlite3` | `faro_core::Outbox` (ciphertext only) | 0600 |
 //! | `service.lock` | empty; [`StateDir::try_lock`] holds an exclusive lock on it | 0600 |
+//! | `inbox.key` | 32-byte X25519 secret of the device's inbox key, which block lists are sealed to (BLOCKING.md §6.1) | 0600 |
+//! | `inbox_key.json` | the `DeviceInboxKey` for it, signed with the device key, as published | 0600 |
+//! | `blocking.json` | `faro_core::blocklist::BlockState`: the delay clock, the waiting unblocks and their unsent events, the choices in force, and the member-signed block list the checkpoint names, in one document written at once | 0600 |
 //!
 //! The directory is 0700 and must be owned by the service's user. Secrets
 //! are written atomically (temp file created 0600, fsync, rename, fsync of
@@ -42,8 +45,18 @@ pub const PERMISSIONS_FILE: &str = "permissions.json";
 /// does not lose it (runtime/journal.rs `SavedTimeline`).
 pub const TIMELINE_FILE: &str = "timeline.json";
 
+/// The inbox key's secret ([`DEVICE_KEY_FILE`]'s neighbour).
+pub const INBOX_KEY_FILE: &str = "inbox.key";
+/// The signed inbox key, as published.
+pub const INBOX_KEY_DOC_FILE: &str = "inbox_key.json";
+/// The block list state (runtime/blocking.rs).
+pub const BLOCK_STATE_FILE: &str = "blocking.json";
+
 /// Largest state file read back (they are all tiny).
 const MAX_STATE_FILE: u64 = 1024 * 1024;
+/// Largest [`BLOCK_STATE_FILE`] read back: a list at every limit, with the
+/// same names again in the choices in force and in waiting unblocks.
+pub const MAX_BLOCK_STATE_FILE: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -145,6 +158,15 @@ impl StateDir {
     /// Read `name`, or `None` if it does not exist. Loose permissions are
     /// tightened to 0600.
     pub fn read_secret(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StateError> {
+        self.read_secret_within(name, MAX_STATE_FILE)
+    }
+
+    /// [`Self::read_secret`] for a file that may be up to `max` bytes.
+    pub fn read_secret_within(
+        &self,
+        name: &str,
+        max: u64,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StateError> {
         let path = self.file(name);
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
@@ -157,7 +179,7 @@ impl StateDir {
                 reason: "not a regular file".into(),
             });
         }
-        if meta.len() > MAX_STATE_FILE {
+        if meta.len() > max {
             return Err(StateError::Corrupt {
                 path,
                 reason: "file is too large".into(),
@@ -194,7 +216,16 @@ impl StateDir {
     }
 
     pub fn read_json<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, StateError> {
-        let Some(bytes) = self.read_secret(name)? else {
+        self.read_json_within(name, MAX_STATE_FILE)
+    }
+
+    /// [`Self::read_json`] for a file that may be up to `max` bytes.
+    pub fn read_json_within<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        max: u64,
+    ) -> Result<Option<T>, StateError> {
+        let Some(bytes) = self.read_secret_within(name, max)? else {
             return Ok(None);
         };
         serde_json::from_slice(&bytes)

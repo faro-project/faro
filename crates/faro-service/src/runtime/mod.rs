@@ -21,6 +21,7 @@
 //! the endorsement; it seals nothing until the outbox is bootstrapped from
 //! the endorsement's manifest anchor (PROTOCOL.md §5.1).
 
+pub mod blocking;
 mod core;
 mod goodbye;
 pub mod journal;
@@ -34,6 +35,7 @@ pub use self::core::{
     capture_stall_ms, PauseRequest, ABSENCE_RERAISE_MS, ABSENT_IN_WINDOW_MS, AGENT_ABSENT_MS,
     SCREEN_RECORDING,
 };
+pub use blocking::{EffectiveFilter, BLOCK_TICK};
 pub use goodbye::{say_goodbye, GoodbyeError, GoodbyeOptions, GoodbyeOutcome};
 pub use spawn::AgentSpawn;
 pub use status::{Phase, ServiceStatus};
@@ -50,6 +52,7 @@ use crate::update::artifacts::{self, ArtifactConfig, Artifacts, Swaps};
 use crate::update::fetch::{FetchError, UpdateFetcher};
 use crate::update::install::{platform_installer, Installer};
 use crate::update::{CheckError, ClientSpec, ClientUpdater};
+use blocking::{BlockLinks, Blocker, BlockerParts};
 use faro_core::clock::{Clock, SystemClock};
 use faro_core::{
     EventWriter, MemberSettings, OutboxError, PrunePolicy, Scheduler, SchedulerConfig,
@@ -57,6 +60,7 @@ use faro_core::{
 };
 use faro_crypto::SigningKey;
 use faro_detect::{Classifier, DetectError, Detector, DomainCategorizer};
+use faro_platform::BootClock;
 use faro_proto::api::DeviceState;
 use faro_proto::body::TamperSignal;
 use net::{
@@ -168,6 +172,8 @@ pub struct ServiceBuilder {
     tick: Duration,
     spawn_agent: Option<AgentSpawn>,
     updates: UpdateOverrides,
+    boot_clock: Option<Arc<dyn BootClock>>,
+    block_tick: Duration,
 }
 
 impl ServiceBuilder {
@@ -185,6 +191,8 @@ impl ServiceBuilder {
             tick: Duration::from_secs(1),
             spawn_agent: None,
             updates: UpdateOverrides::default(),
+            boot_clock: None,
+            block_tick: BLOCK_TICK,
         }
     }
 
@@ -258,6 +266,21 @@ impl ServiceBuilder {
     /// 1 s). Tests driving a `ManualClock` use a short tick.
     pub fn tick_interval(mut self, tick: Duration) -> Self {
         self.tick = tick.max(Duration::from_millis(1));
+        self
+    }
+
+    /// The boot clock the unblock delay runs on (BLOCKING.md §7). Default:
+    /// the platform's ([`blocking::platform_boot_clock`]). Android's comes
+    /// from Kotlin (#322); tests use a manual one.
+    pub fn boot_clock(mut self, clock: Arc<dyn BootClock>) -> Self {
+        self.boot_clock = Some(clock);
+        self
+    }
+
+    /// How often the block list's delay clock ticks (default
+    /// [`BLOCK_TICK`], a minute). Tests use a short one.
+    pub fn block_tick(mut self, tick: Duration) -> Self {
+        self.block_tick = tick.max(Duration::from_millis(1));
         self
     }
 
@@ -420,6 +443,22 @@ impl ServiceBuilder {
             s.instance_url = Some(enrollment.instance_url.clone());
         });
         let (control_tx, control_rx) = mpsc::channel(64);
+        let gate = IdentityGate::new_open();
+        let boot = self
+            .boot_clock
+            .unwrap_or_else(blocking::platform_boot_clock);
+        let (blocker, block_links) = Blocker::load(BlockerParts {
+            dir: dir.clone(),
+            enrollment: enrollment.clone(),
+            device_key: key_for_net.clone(),
+            client: client.clone(),
+            clock: clock.clone(),
+            boot: boot.clone(),
+            status: status.clone(),
+            gate: gate.clone(),
+            control: control_tx.clone(),
+            tick: self.block_tick,
+        })?;
         Ok(Service {
             config: self.config,
             dir,
@@ -445,6 +484,10 @@ impl ServiceBuilder {
             model_tamper,
             artifacts,
             lock,
+            gate,
+            boot,
+            blocker,
+            block_links,
         })
     }
 }
@@ -563,6 +606,12 @@ pub struct Service {
     artifacts: Artifacts,
     /// Held until `run` returns ([`StateDir::try_lock`]).
     lock: state::StateLock,
+    /// Shared by the network tasks.
+    gate: IdentityGate,
+    boot: Arc<dyn BootClock>,
+    /// The block list task (runtime/blocking.rs), and what it publishes.
+    blocker: Blocker,
+    block_links: BlockLinks,
 }
 
 impl Service {
@@ -572,6 +621,15 @@ impl Service {
 
     pub fn enrollment(&self) -> &Enrollment {
         &self.enrollment
+    }
+
+    /// The block list in force, as the resolver (#317, #318) and the block
+    /// screen (#319) enforce it. It changes only after the block list state
+    /// is saved, and never to a loosening that still waits. The status
+    /// ([`ServiceStatus::blocking`], `faro_ipc::status::BlockingReport`)
+    /// says what waits.
+    pub fn filter(&self) -> watch::Receiver<EffectiveFilter> {
+        self.block_links.filter.clone()
     }
 
     /// A handle for reporting things the OS tells the service about
@@ -612,11 +670,14 @@ impl Service {
             model_tamper,
             artifacts,
             lock: _lock,
+            gate,
+            boot,
+            blocker,
+            block_links,
         } = self;
         let swaps: Arc<Swaps> = artifacts.swaps();
         tokio::pin!(shutdown);
         let (stop_tx, stop_rx) = watch::channel(false);
-        let gate = IdentityGate::new_open();
         let (hb_state_tx, hb_state_rx) = watch::channel(DeviceState::Active);
         let heartbeater = Arc::new(Heartbeater {
             client: client.clone(),
@@ -626,6 +687,8 @@ impl Service {
             enrollment: enrollment.clone(),
             status: status.clone(),
             gate: gate.clone(),
+            boot,
+            blocking: block_links,
         });
         let uploader = Arc::new(Uploader {
             client: client.clone(),
@@ -680,6 +743,9 @@ impl Service {
                 stop_rx.clone(),
             ));
         }
+        // Before the first heartbeat, whose answer it observes. It runs
+        // before activation too: a pending device publishes its inbox key.
+        tasks.spawn(blocker.run(stop_rx.clone()));
         tasks.spawn(heartbeat_loop(
             heartbeater.clone(),
             hb_state_rx,
@@ -888,6 +954,7 @@ impl Service {
     pub fn spawn(self) -> ServiceHandle {
         let control = self.control_tx.clone();
         let status = self.status_rx.clone();
+        let filter = self.filter();
         let pokes = self.pokes.clone();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let join = tokio::spawn(self.run(async move {
@@ -899,6 +966,7 @@ impl Service {
             join,
             status,
             pokes,
+            filter,
         }
     }
 }
@@ -1084,9 +1152,15 @@ pub struct ServiceHandle {
     join: tokio::task::JoinHandle<Result<(), ServiceError>>,
     status: watch::Receiver<ServiceStatus>,
     pokes: Pokes,
+    filter: watch::Receiver<EffectiveFilter>,
 }
 
 impl ServiceHandle {
+    /// [`Service::filter`].
+    pub fn filter(&self) -> watch::Receiver<EffectiveFilter> {
+        self.filter.clone()
+    }
+
     /// The latest status.
     pub fn status(&self) -> ServiceStatus {
         self.status.borrow().clone()

@@ -35,6 +35,9 @@ faro-proto.workspace = true
 faro-crypto.workspace = true
 faro-core.workspace = true
 faro-detect.workspace = true
+# The effective block list, as the resolver and the block screen take it
+# (runtime/blocking.rs).
+faro-dnsfilter.workspace = true
 faro-ipc.workspace = true
 faro-platform.workspace = true
 faro-update.workspace = true

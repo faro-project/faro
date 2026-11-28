@@ -455,7 +455,9 @@ impl FaroCore {
             takes_effect_at_ms: None,
             cancelled_at_ms: None,
             delay_secs: None,
+            announces_request: None,
         });
+        let urgency = settings_change_urgency(&p);
         let logged = pending.map(|_| changes.clone());
         let body = EventBody::SettingsChange {
             changes,
@@ -464,7 +466,7 @@ impl FaroCore {
             cancelled_at: p.cancelled_at_ms,
             delay_secs: p.delay_secs,
         };
-        let seq = self.append(&body, Urgency::Normal)?;
+        let seq = self.append(&body, urgency)?;
         if let Some(changes) = logged {
             self.log_loosening(&changes, &p);
         }
@@ -540,6 +542,8 @@ impl FaroCore {
             &e,
             self.clock.as_ref(),
             state.into(),
+            // The iPhone takes no block list yet (Phase C).
+            None,
         ))?;
         self.observe_server_clock(self.clock.wall_ms(), resp.server_time_ms, true);
         Ok(HeartbeatAnswer {
@@ -1012,5 +1016,49 @@ impl OutboxAccess for Access<'_> {
     }
     fn ack_report(&self, id: i64) -> impl Future<Output = Result<bool, OutboxError>> + Send {
         std::future::ready(self.core.with_outbox_raw(self.e, |o| o.ack_report(id)))
+    }
+}
+
+/// The urgency of a `settings_change` from the iPhone.
+///
+/// **BLOCKING.md §18 P1, a proposal awaiting the maintainer's sign-off:** an
+/// unblock asked for is `urgent` on every platform, so allies hear about it
+/// at the start of the delay rather than in the next digest. Taking effect,
+/// cancelling and every tightening stay `normal`. To revert P1 on the
+/// iPhone, return `Urgency::Normal` here.
+fn settings_change_urgency(p: &PendingLoosening) -> Urgency {
+    if p.announces_request == Some(true) && p.cancelled_at_ms.is_none() {
+        Urgency::Urgent
+    } else {
+        Urgency::Normal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unblock_asked_for_is_urgent_and_nothing_else_is() {
+        let p = |announces: Option<bool>, cancelled: Option<i64>| PendingLoosening {
+            requested_at_ms: Some(1),
+            takes_effect_at_ms: Some(2),
+            cancelled_at_ms: cancelled,
+            delay_secs: Some(1),
+            announces_request: announces,
+        };
+        assert_eq!(
+            settings_change_urgency(&p(Some(true), None)),
+            Urgency::Urgent
+        );
+        assert_eq!(
+            settings_change_urgency(&p(Some(false), None)),
+            Urgency::Normal
+        );
+        assert_eq!(settings_change_urgency(&p(None, None)), Urgency::Normal);
+        assert_eq!(
+            settings_change_urgency(&p(Some(true), Some(3))),
+            Urgency::Normal
+        );
     }
 }

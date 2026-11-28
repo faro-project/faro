@@ -385,6 +385,13 @@ pub enum Control {
     /// `SERVICE_CONTROL_TIMECHANGE`): compare wall and monotonic time now
     /// instead of at the next tick.
     ClockChanged,
+    /// `settings_change` events from the block list (runtime/blocking.rs),
+    /// oldest first: seal and commit them in order, and answer with the ids
+    /// of those now in the outbox (stopping at the first that can't be).
+    BlockEvents(
+        Vec<faro_core::EventRequest>,
+        oneshot::Sender<BTreeSet<String>>,
+    ),
 }
 
 struct MemberPause {
@@ -984,6 +991,32 @@ impl Core {
         }
         self.persist_settings(new);
         true
+    }
+
+    /// Commit the block list's `settings_change` events in order, at the
+    /// urgency [`super::blocking::event_urgency`] gives each. Returns the
+    /// ids committed; the rest stay with the blocker for the next try.
+    async fn block_events(&mut self, events: Vec<faro_core::EventRequest>) -> BTreeSet<String> {
+        let mut committed = BTreeSet::new();
+        for e in events {
+            let urgency = super::blocking::event_urgency(&e);
+            let r = self.try_commit(&e.body(), urgency).await;
+            self.note_commit_result(&r);
+            match r {
+                Ok((seq, _)) => {
+                    self.journal.seq(seq);
+                    committed.insert(e.id);
+                }
+                Err(CommitFail::Permanent) => {
+                    // It can never be built; keeping it would block the
+                    // ones behind it.
+                    tracing::error!(kind = ?e.kind, "dropped a block list event that cannot be built");
+                    committed.insert(e.id);
+                }
+                Err(CommitFail::Transient) => break,
+            }
+        }
+        committed
     }
 
     fn persist_settings(&self, new: &MemberSettings) {
@@ -2310,6 +2343,10 @@ impl Core {
                 }
             }
             Control::Tamper(sig) => self.signal(sig).await,
+            Control::BlockEvents(events, done) => {
+                let committed = self.block_events(events).await;
+                let _ = done.send(committed);
+            }
             Control::ClockChanged => {
                 if let Some(sig) = self.guard.observe_clock(&*self.clock) {
                     self.signal(sig).await;

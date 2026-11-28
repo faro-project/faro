@@ -343,6 +343,21 @@ impl InstanceClient {
         authed: bool,
         limit: usize,
     ) -> Result<T, ClientError> {
+        let answer = self.exchange(method, path, body, authed, limit).await?;
+        serde_json::from_slice(&answer.body).map_err(ClientError::Json)
+    }
+
+    /// One request, returning the raw body of a successful answer (at most
+    /// `limit` bytes) with its status and `Date` header. An error status is
+    /// a [`ClientError::Api`].
+    pub(crate) async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        authed: bool,
+        limit: usize,
+    ) -> Result<Answer, ClientError> {
         let url = self.url(path)?;
         let body = body.unwrap_or_default();
         let mut req = self.http.request(method.clone(), url.clone());
@@ -373,7 +388,8 @@ impl InstanceClient {
             .send()
             .await
             .map_err(ClientError::Transport)?;
-        self.observe_date(&resp);
+        let date_ms = response_date_ms(&resp);
+        self.observe_date(date_ms);
         let status = resp.status();
         if !status.is_success() {
             let retry_after = resp
@@ -395,23 +411,18 @@ impl InstanceClient {
                 retry_after,
             });
         }
-        let raw = read_limited(resp, limit).await?;
-        serde_json::from_slice(&raw).map_err(ClientError::Json)
+        let body = read_limited(resp, limit).await?;
+        Ok(Answer {
+            status,
+            body,
+            date_ms,
+        })
     }
 
-    fn observe_date(&self, resp: &reqwest::Response) {
-        let Some(date) = resp
-            .headers()
-            .get(reqwest::header::DATE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| httpdate::parse_http_date(s).ok())
-        else {
+    fn observe_date(&self, date_ms: Option<i64>) {
+        let Some(server_ms) = date_ms else {
             return;
         };
-        let Ok(d) = date.duration_since(std::time::UNIX_EPOCH) else {
-            return;
-        };
-        let server_ms = i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
         let offset = server_ms.saturating_sub(self.clock.wall_ms());
         let applied = if offset.abs() > CORRECT_OFFSET_ABOVE_MS {
             offset
@@ -540,6 +551,27 @@ impl InstanceClient {
         )
         .await
     }
+}
+
+/// A successful answer, read within its limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub status: StatusCode,
+    pub body: Vec<u8>,
+    /// The `Date` header, Unix ms, if it had a usable one.
+    pub date_ms: Option<i64>,
+}
+
+/// The answer's `Date` header as Unix ms: the instance's time, cut to the
+/// second (`faro_core::loosening::InstanceTime`).
+fn response_date_ms(resp: &reqwest::Response) -> Option<i64> {
+    let date = resp
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| httpdate::parse_http_date(s).ok())?;
+    let d = date.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Read a response body, refusing anything over `limit` bytes. The
