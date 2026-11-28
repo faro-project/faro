@@ -209,6 +209,10 @@ An Android phone appears in the member's reports next to their computers, with t
 
 The instance's view is unchanged: ciphertext, signed headers with urgency, and heartbeats.
 
+### Reach out from the phone
+
+Once the phone is enrolled and approved, the status screen has a **Struggling?** section with a **Reach out** button: one tap (after a confirmation, so a stray tap sends nothing) tells the member's allies they're reaching out. The phone sends `POST /v1/devices/self/reach-out` (PROTOCOL.md §11.5) signed with its own device key, through `FaroAndroid.reach_out()` on a worker thread. The alert carries no message, because the phone holds no member keys; the confirmation's "Choose who, or write a message" opens the web app's Reach out dialog (`{instance}/?reach-out`, `web_reach_out_link()`) instead, and sends nothing itself. The request is sent **once** and never retried, so a lost answer can't alert everyone twice. The result (sent to N allies, no allies, 3 an hour reached, phone not approved, not allowed, instance unreachable) is shown under the button and announced for TalkBack. It is the same limit, quiet hours and answers as in the web app (GROUPS.md §8.3).
+
 ---
 
 ## 10. Enrollment, keys and state

@@ -6,9 +6,13 @@ import SwiftUI
 /// The screen after setup: what is on, what isn't, and a way to fix it.
 struct StatusView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openURL) private var openURL
+    @State private var confirmingReachOut = false
 
     var body: some View {
         List {
+            if reachOutAvailable { reachOutSection }
+
             Section {
                 row("Screen Time", on: model.screenTimeOn,
                     onText: "On", offText: "Off. Faro can be deleted and settings aren't applied.")
@@ -85,6 +89,68 @@ struct StatusView: View {
         .navigationTitle("Faro")
         .refreshable { await model.watch() }
         .task { await model.refreshStatus() }
+    }
+
+    private var reachOutAvailable: Bool {
+        ReachOutText.isAvailable(
+            enrolled: model.status?.enrolled ?? false,
+            approved: model.status?.approved ?? false,
+            leaving: model.status?.leaving ?? false)
+    }
+
+    private var webReachOutURL: URL? {
+        model.status?.reachOutWebUrl.flatMap { URL(string: $0) }
+    }
+
+    private var webAppURL: URL? {
+        model.status?.instanceUrl.flatMap { URL(string: $0) }
+    }
+
+    /// One tap to tell the allies, behind a confirmation: an urgent alert
+    /// must not go out on a stray tap.
+    private var reachOutSection: some View {
+        Section {
+            Text(ReachOutText.explanation)
+                .font(.footnote).foregroundStyle(Theme.muted)
+            Button {
+                confirmingReachOut = true
+            } label: {
+                if model.reachingOut {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(ReachOutText.sendingTitle)
+                    }
+                } else {
+                    Text(ReachOutText.buttonTitle)
+                }
+            }
+            .buttonStyle(.faroPrimary)
+            .disabled(model.reachingOut)
+            .confirmationDialog(ReachOutText.confirmTitle, isPresented: $confirmingReachOut, titleVisibility: .visible) {
+                Button(ReachOutText.confirmSend) { Task { await model.reachOut() } }
+                if let url = webReachOutURL {
+                    Button(ReachOutText.confirmChoose) { openURL(url) }
+                }
+                Button(ReachOutText.confirmCancel, role: .cancel) {}
+            } message: {
+                Text(ReachOutText.confirmMessage)
+            }
+            if let outcome = model.reachOutOutcome {
+                Notice(kind: ReachOutText.isSuccess(outcome) ? .ok : .warn,
+                       text: ReachOutText.announcement(for: outcome))
+                if let url = webAppURL {
+                    Link(destination: url) {
+                        Label(ReachOutText.openWebApp, systemImage: "arrow.up.right")
+                            .labelStyle(TrailingIconLabelStyle())
+                    }
+                    .font(.mono(14, .medium))
+                    .foregroundStyle(Theme.accent)
+                }
+            }
+        } header: {
+            Eyebrow(ReachOutText.sectionTitle)
+        }
+        .faroRows()
     }
 
     private var vpnIsOn: Bool {

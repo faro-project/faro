@@ -736,6 +736,8 @@ impl Service {
             commands: src_cmd_rx,
             events: src_ev_tx,
             status: feed_rx,
+            // An agent's reach out goes out on the device client, once.
+            reach_out: Some(net::reach_out(client.clone(), gate.clone())),
         }));
         if let Some(spec) = spawn_agent {
             #[cfg(not(target_os = "android"))]

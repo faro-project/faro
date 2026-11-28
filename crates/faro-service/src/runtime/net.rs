@@ -4,17 +4,23 @@
 //! All three work offline: the outbox keeps queueing (it is the durable
 //! state), and each loop retries with jittered backoff until the instance is
 //! reachable again.
+//!
+//! A reach out from an agent's status menu ([`reach_out`]) is the
+//! exception: it is sent once, when asked, and never retried.
 
 use super::core::Control;
 use super::status::StatusTx;
 use crate::backoff::Backoff;
 use crate::client::{ClientError, InstanceClient};
+use crate::source::ReachOut;
 use crate::state::Enrollment;
 use faro_client::uplink::{self, EventsDrained, OutboxAccess, RefusedEvent, UplinkError};
+use faro_client::ReachOutOutcome;
 use faro_core::clock::Clock;
 use faro_core::outbox::PendingReport;
 use faro_core::{ManifestDecision, Outbox, OutboxError, PrunePolicy, RecipientSet};
 use faro_crypto::{ChainHead, SigningKey};
+use faro_ipc::WireReachOutOutcome;
 use faro_proto::api::{DeviceState, HeartbeatResponse};
 use faro_proto::body::TamperSignal;
 use faro_proto::SignedEvent;
@@ -449,9 +455,80 @@ pub async fn periodic<F, Fut>(
     }
 }
 
+/// How the IPC source sends an agent's reach out (GROUPS.md §8.3): one
+/// `POST /v1/devices/self/reach-out` per call, never retried (a retry after
+/// a lost answer would alert every ally twice), and not at all while the
+/// instance's identity doesn't match the pin.
+pub fn reach_out(client: InstanceClient, gate: IdentityGate) -> ReachOut {
+    Arc::new(move || {
+        let (client, gate) = (client.clone(), gate.clone());
+        Box::pin(async move {
+            if !gate.is_open() {
+                tracing::warn!("not reaching out: the instance's identity doesn't match the pin");
+                return WireReachOutOutcome::Unreachable;
+            }
+            let r = client.reach_out().await;
+            if let Err(e) = &r {
+                tracing::warn!(error = %e, "the reach out wasn't sent");
+            }
+            wire_outcome(ReachOutOutcome::from_result(&r))
+        })
+    })
+}
+
+/// [`ReachOutOutcome`] as the agent protocol carries it.
+pub fn wire_outcome(o: ReachOutOutcome) -> WireReachOutOutcome {
+    match o {
+        ReachOutOutcome::Sent { recipients } => WireReachOutOutcome::Sent { recipients },
+        ReachOutOutcome::NoAllies => WireReachOutOutcome::NoAllies,
+        ReachOutOutcome::TooMany => WireReachOutOutcome::TooMany,
+        ReachOutOutcome::NotApproved => WireReachOutOutcome::NotApproved,
+        ReachOutOutcome::NotAllowed => WireReachOutOutcome::NotAllowed,
+        ReachOutOutcome::Unreachable => WireReachOutOutcome::Unreachable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_reach_out_outcome_crosses_to_the_agent() {
+        use ReachOutOutcome as O;
+        use WireReachOutOutcome as W;
+        for (o, w) in [
+            (O::Sent { recipients: 3 }, W::Sent { recipients: 3 }),
+            (O::NoAllies, W::NoAllies),
+            (O::TooMany, W::TooMany),
+            (O::NotApproved, W::NotApproved),
+            (O::NotAllowed, W::NotAllowed),
+            (O::Unreachable, W::Unreachable),
+        ] {
+            assert_eq!(wire_outcome(o), w);
+        }
+    }
+
+    /// While the identity doesn't match the pin, nothing is sent: the
+    /// answer is `Unreachable`, and the instance never hears from us.
+    #[tokio::test]
+    async fn a_closed_gate_sends_nothing() {
+        let instance = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = instance.local_addr().unwrap();
+        let client = InstanceClient::new(
+            url::Url::parse(&format!("http://{addr}/")).unwrap(),
+            Arc::new(faro_core::clock::SystemClock::new()),
+            &crate::client::ClientOptions::default(),
+        )
+        .unwrap();
+        let gate = IdentityGate::default();
+        assert!(!gate.is_open());
+        assert_eq!(
+            reach_out(client, gate)().await,
+            WireReachOutOutcome::Unreachable
+        );
+        let connected = tokio::time::timeout(Duration::from_millis(200), instance.accept()).await;
+        assert!(connected.is_err(), "the instance was contacted");
+    }
 
     fn api(status: u16, retry_after: Option<Duration>) -> ClientError {
         ClientError::Api {

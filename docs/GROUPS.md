@@ -223,6 +223,8 @@ Recipients get an **urgent**, content-free notification: *"Sam is reaching out. 
 
 Reach out is not tamper-class: recipients can move it to the digest or switch it off for a given person, like any normal alert. It is rate-limited to 3 per sender per hour. It is also available outside any group, to a member's own allies.
 
+**From the Faro apps.** A member can reach out from the Faro app on their phone or computer too (iPhone, Android, the Mac menu bar and the Windows tray), with one tap and without signing in. The app's own enrolled device sends a content-free reach out to the member's allies (PROTOCOL.md §11.5). Its **Choose who, or write a message** opens the web app's Reach out dialog for the rest. Answers are seen in the web app.
+
 ### 8.4 Meetings
 
 Facilitators can set a meeting schedule: a weekly or fortnightly weekday, a time with a fixed UTC offset (the server has no time-zone database, as with quiet hours), and an optional free-text place ("Room 104" or "Zoom, see group chat"). Participants get a reminder before each meeting (default: 2 hours before, switchable per person). The reminder email doesn't name the group (principle 7): *"Your group on faro.example.org meets at 7:00 pm today."* In groups of more than 32 participants, reminders default to in-app and Web Push only, and each person can turn email on (§10.5).
@@ -571,6 +573,7 @@ DELETE /v1/proposals/{id}                          withdraw
 PUT|DELETE /v1/me/proposal-blocks/{user_id}
 
 POST   /v1/me/reach-outs                           {recipients[] | audience, group_id?, sig, ciphertext?, envelopes?}
+POST   /v1/devices/self/reach-out                  {} device-signed: content-free, to the member's allies
 POST   /v1/reach-outs/{id}/answer                  {answer}
 PUT|DELETE /v1/me/quiet-hours-bypass/{user_id}
 GET    /v1/me/reach-outs                           incoming (others' answer counts) and outgoing (who answered)
@@ -616,7 +619,7 @@ Authorization is checked on every route against `group_participants` (state `act
 - **Find a group:** search and a list of listings. Each listing has **Ask to join**, or shows "Requested" or "Full".
 - **Group page:** the meeting card; "Waiting for you" (proposals, suggestions, safety codes to compare); the roster with search and each person's action menu (*Ask to be my ally*, *Offer to be their ally*, *Partner up*, *Don't let them send me proposals*); the group history; **"What this group can see about me"**; and for facilitators, a **Manage** tab (details, meeting, listing, join requests, invites, facilitators, participant limit).
 - **Allies page:** proposals appear next to email invites, with the origin group as a label ("From Tuesday group").
-- **Reach out:** a button on the home page and on every group page.
+- **Reach out:** a button on the home page and on every group page. `/?reach-out` opens it, which is where the native apps send people to choose who or write a message.
 - **Language:** plain and warm, never "compliance", "violations" or "reporting on". The ally and member guides get a "Groups" section each.
 
 ---

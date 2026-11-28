@@ -1133,6 +1133,7 @@ name = "faro-agent"
 version = "0.1.0-beta.1"
 dependencies = [
  "clap",
+ "faro-client",
  "faro-ipc",
  "faro-platform",
  "faro-platform-macos",
@@ -1143,6 +1144,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "windows",
 ]
 

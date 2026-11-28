@@ -173,6 +173,40 @@ pub enum ApprovalState {
     Refused,
 }
 
+/// What happened when the member tapped Reach out
+/// ([`crate::FaroAndroid::reach_out`]); the words are the app's. Mirrors
+/// `faro_client::ReachOutOutcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ReachOutResult {
+    /// Sent: this many allies were told.
+    Sent { recipients: u32 },
+    /// No allies yet, so nobody to tell.
+    NoAllies,
+    /// Already 3 reach outs in the last hour.
+    TooMany,
+    /// The member hasn't approved this phone yet.
+    NotApproved,
+    /// The instance won't send for this account or phone.
+    NotAllowed,
+    /// The instance couldn't be reached. Nothing was sent, as far as the
+    /// phone knows.
+    Unreachable,
+}
+
+impl From<faro_client::ReachOutOutcome> for ReachOutResult {
+    fn from(o: faro_client::ReachOutOutcome) -> Self {
+        use faro_client::ReachOutOutcome as O;
+        match o {
+            O::Sent { recipients } => ReachOutResult::Sent { recipients },
+            O::NoAllies => ReachOutResult::NoAllies,
+            O::TooMany => ReachOutResult::TooMany,
+            O::NotApproved => ReachOutResult::NotApproved,
+            O::NotAllowed => ReachOutResult::NotAllowed,
+            O::Unreachable => ReachOutResult::Unreachable,
+        }
+    }
+}
+
 /// For the status screen and the notification text. State only: nothing
 /// here changes monitoring.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

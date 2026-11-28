@@ -11,8 +11,9 @@
 //! The notice appears after a second (`FARO_SAMPLE_NOTICE=0` skips it); the
 //! process exits after SECONDS (default 30) or when the session ends. The
 //! menu shows a sample status (a problem with its fix;
-//! `FARO_SAMPLE_STATUS=ok` for "Monitoring"), "Open Faro", "Report a
-//! problem…" and "About Faro…". "Enroll this computer…", or a link sent
+//! `FARO_SAMPLE_STATUS=ok` for "Monitoring"), "Open Faro", "Reach out to
+//! my allies…" (which asks, then shows a sample answer; nothing is sent),
+//! "Report a problem…" and "About Faro…". "Enroll this computer…", or a link sent
 //! with `open-url` from a second process, shows the enrollment windows
 //! with sample text (nothing is enrolled).
 //!
@@ -138,6 +139,36 @@ fn main() {
             copy: "Copy Command".into(),
             command: "\"C:\\Program Files\\Faro\\faro-service.exe\" diagnose".into(),
         }),
+        reach_out: Some(ui::ReachOutMenu {
+            label: "Reach out to my allies\u{2026}".into(),
+            enabled: true,
+            title: "Reach out to your allies?".into(),
+            body: "They'll get an urgent alert right away that you're reaching out. It carries \
+                   no message. They can answer in the Faro web app."
+                .into(),
+            send: "Reach out".into(),
+            choose: "Choose who, or write a message\u{2026}".into(),
+            cancel: "Cancel".into(),
+            choose_url: Some("https://faro.example.org/?reach-out".into()),
+        }),
+    });
+    // "Reach out to my allies…" asks, then after a second shows a sample
+    // answer (nothing is sent).
+    ui.on_reach_out(move || {
+        eprintln!("reach out confirmed (sample: nothing is sent)");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            handle.show_reach_out_result(ui::ReachOutResult {
+                title: "Sent. Your 2 allies were told you're reaching out.".into(),
+                body: "You'll see who answers in the web app. (Sample: nothing was sent.)".into(),
+                warning: false,
+                ok: "OK".into(),
+                open: Some(ui::StatusFix {
+                    label: "Open the web app".into(),
+                    url: "https://faro.example.org/".into(),
+                }),
+            });
+        });
     });
     let notice = std::env::var("FARO_SAMPLE_NOTICE").as_deref() != Ok("0");
     std::thread::spawn(move || {

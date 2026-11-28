@@ -897,3 +897,162 @@ async fn join_request_notes_go_to_the_facilitators() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+/// Sam's phone, enrolled and approved.
+async fn sams_device(t: &TestApp, sam: &P) -> TestDevice {
+    let code = t.enroll_code(&sam.s).await;
+    let dev = t
+        .enroll_as(&code, &sam.mk().enc, "ios", "Sam's iPhone")
+        .await;
+    let r = t.endorse(&dev, sam.mk(), &sam.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    dev
+}
+
+async fn device_reach_out(t: &TestApp, dev: &TestDevice) -> Resp {
+    t.device_post(dev, "/v1/devices/self/reach-out", &json!({}))
+        .await
+}
+
+#[tokio::test]
+async fn a_device_reaches_out_to_its_members_allies_with_one_tap() {
+    let w = world().await;
+    let t = &w.t;
+    let phone = sams_device(t, &w.sam).await;
+    let r = device_reach_out(t, &phone).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["recipients"], 2);
+    let id = r.body["reach_out_id"].as_str().unwrap().to_owned();
+
+    // Both allies see it, content-free, as the web app's unsigned kind.
+    for s in [&w.jo.session, &w.kim.session] {
+        let inc = mine(t, s).await;
+        let ro = &inc["incoming"][0];
+        assert_eq!(ro["id"], id.as_str());
+        assert_eq!(ro["from"]["user_id"], w.sam.id.as_str());
+        assert_eq!(ro["audience"], "allies");
+        assert_eq!(ro["signed"], false);
+        assert!(ro["message_id"].is_null());
+        assert!(ro["group_id"].is_null());
+    }
+    // Sam sees it among their own, in the web app.
+    let out = mine(t, &w.sam.s).await;
+    assert_eq!(out["outgoing"][0]["id"], id.as_str());
+    assert_eq!(
+        out["outgoing"][0]["recipients"].as_array().unwrap().len(),
+        2
+    );
+    // And the urgent notice went out as for any reach out.
+    t.notify_now().await;
+    assert_eq!(reach_mail(t, "jo@example.org").len(), 1);
+    assert_eq!(reach_mail(t, "kim@example.org").len(), 1);
+
+    // An answer from the web app reaches Sam as usual.
+    let r = t
+        .post(
+            &format!("/v1/reach-outs/{id}/answer"),
+            json!({ "answer": "call" }),
+            Some(&w.jo.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let out = mine(t, &w.sam.s).await;
+    let answered: Vec<_> = out["outgoing"][0]["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["answer"] == "call")
+        .collect();
+    assert_eq!(answered.len(), 1);
+}
+
+#[tokio::test]
+async fn a_devices_reach_outs_share_the_three_an_hour_limit_with_the_web_app() {
+    let w = world().await;
+    let t = &w.t;
+    let phone = sams_device(t, &w.sam).await;
+    for _ in 0..2 {
+        let r = reach_out(t, &w.sam.s, json!({})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+        t.clock.advance_ms(60_000);
+    }
+    let r = device_reach_out(t, &phone).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    t.clock.advance_ms(60_000);
+    let r = device_reach_out(t, &phone).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{:?}", r.body);
+    let retry: u64 = r.headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!(retry > 3000 && retry <= 3600, "{retry}");
+    let r = reach_out(t, &w.sam.s, json!({})).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn a_device_reach_out_needs_an_approved_device_allies_and_a_usable_account() {
+    let w = world().await;
+    let t = &w.t;
+
+    // A device the member hasn't approved can't speak for them.
+    let code = t.enroll_code(&w.sam.s).await;
+    let pending = t.enroll(&code, &w.sam.mk().enc).await;
+    let r = device_reach_out(t, &pending).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    assert_eq!(r.error_code(), "device_pending_endorsement");
+
+    // Unsigned or tampered requests are refused before anything is sent.
+    let phone = sams_device(t, &w.sam).await;
+    let mut req = phone.request(
+        Method::POST,
+        "/v1/devices/self/reach-out",
+        b"{}",
+        t.clock_ms(),
+    );
+    *req.body_mut() = axum::body::Body::from(&b"{ }"[..]);
+    let r = t.send(req).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{:?}", r.body);
+    let r = t
+        .post("/v1/devices/self/reach-out", json!({}), Some(&w.sam.s))
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{:?}", r.body);
+    // Nothing but `{}` is accepted.
+    let r = t
+        .device_post(
+            &phone,
+            "/v1/devices/self/reach-out",
+            &json!({ "audience": "people" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    t.notify_now().await;
+    assert!(reach_mail(t, "jo@example.org").is_empty());
+
+    // A member without allies has nobody to tell.
+    let lee = person(t, "lee", true).await;
+    let code = t.enroll_code(&lee.s).await;
+    let lees = t.enroll(&code, &lee.mk().enc).await;
+    let r = t.endorse(&lees, lee.mk(), &lee.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = device_reach_out(t, &lees).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+    assert_eq!(r.error_code(), "no_recipients");
+
+    // An account being deleted, or one an admin disabled, can't.
+    sqlx::query("UPDATE users SET deletion_requested_at = $1 WHERE id = $2")
+        .bind(t.clock_ms())
+        .bind(w.sam.id.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    let r = device_reach_out(t, &phone).await;
+    assert_eq!(r.error_code(), "account_deleting", "{:?}", r.body);
+    sqlx::query("UPDATE users SET deletion_requested_at = NULL, disabled = 1 WHERE id = $1")
+        .bind(w.sam.id.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    let r = device_reach_out(t, &phone).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    assert_eq!(r.error_code(), "account_disabled");
+    t.notify_now().await;
+    assert!(reach_mail(t, "jo@example.org").is_empty());
+}

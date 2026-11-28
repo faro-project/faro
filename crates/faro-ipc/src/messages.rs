@@ -83,6 +83,13 @@ pub enum AgentMsg {
     Pong { nonce: u64 },
     /// The agent is exiting deliberately (logout, shutdown request).
     Goodbye,
+    /// The person at the screen asked, from the status menu and after
+    /// confirming, to tell the member's allies they're reaching out
+    /// (GROUPS.md §8.3). The service sends it to the instance once, never
+    /// retried, and answers with [`ServiceMsg::ReachOutResult`]. It carries
+    /// nothing: the reach out is content-free. At most one is answered at
+    /// a time per connection; another sent before the answer is ignored.
+    ReachOut,
 }
 
 /// Messages the service sends to the agent.
@@ -109,6 +116,30 @@ pub enum ServiceMsg {
     /// whenever it changes. The agent only shows it: no message changes
     /// any of it. See [`MemberStatus`] for what it may hold.
     Status(MemberStatus),
+    /// The answer to [`AgentMsg::ReachOut`], sent only to the connection
+    /// that asked.
+    ReachOutResult(WireReachOutOutcome),
+}
+
+/// What happened to a reach out ([`AgentMsg::ReachOut`]): the wire mirror
+/// of `faro_client::ReachOutOutcome`, which the service maps from the
+/// instance's answer. Order is part of the wire format: append only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WireReachOutOutcome {
+    /// Sent: this many allies were told.
+    Sent { recipients: u32 },
+    /// The member has no allies yet, so there is nobody to tell.
+    NoAllies,
+    /// Already 3 reach outs in the last hour (from a device or the web app).
+    TooMany,
+    /// The member hasn't approved this computer yet.
+    NotApproved,
+    /// The instance won't send for this account (disabled, being deleted,
+    /// or this computer was removed).
+    NotAllowed,
+    /// The instance couldn't be reached, or failed, or the service can't
+    /// send at all right now: nothing was sent, as far as the service knows.
+    Unreachable,
 }
 
 /// Why the service asked for a capture (§3.4). Carried so the agent can make
@@ -234,6 +265,7 @@ impl AgentMsg {
             AgentMsg::CaptureFailed { .. } => "CaptureFailed",
             AgentMsg::Pong { .. } => "Pong",
             AgentMsg::Goodbye => "Goodbye",
+            AgentMsg::ReachOut => "ReachOut",
         }
     }
 
@@ -266,6 +298,7 @@ impl ServiceMsg {
             ServiceMsg::ShowNotice { .. } => "ShowNotice",
             ServiceMsg::Shutdown { .. } => "Shutdown",
             ServiceMsg::Status(_) => "Status",
+            ServiceMsg::ReachOutResult(_) => "ReachOutResult",
         }
     }
 }
@@ -706,6 +739,41 @@ mod tests {
         ] {
             assert_eq!(SessionChange::from(WireSessionChange::from(c)), c);
         }
+    }
+
+    /// Variants are appended, never inserted: the ones added since protocol
+    /// version 1 keep the indices after every older variant, so an older
+    /// peer still decodes every message it knows the same way (no version
+    /// bump, see the module docs).
+    #[test]
+    fn appended_variants_keep_their_indices() {
+        let index = |bytes: Vec<u8>| bytes[0];
+        assert_eq!(
+            index(postcard::to_allocvec(&AgentMsg::Goodbye).unwrap()),
+            10
+        );
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::ReachOut).unwrap(),
+            vec![11]
+        );
+        assert_eq!(
+            index(postcard::to_allocvec(&ServiceMsg::Status(MemberStatus::default())).unwrap()),
+            5
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::ReachOutResult(WireReachOutOutcome::Sent {
+                recipients: 2
+            }))
+            .unwrap(),
+            vec![6, 0, 2]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::ReachOutResult(
+                WireReachOutOutcome::Unreachable
+            ))
+            .unwrap(),
+            vec![6, 5]
+        );
     }
 
     /// An agent can't claim a permission was never granted: the service

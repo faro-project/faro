@@ -36,6 +36,18 @@
 //! `/Library/Faro/notices`). Nothing on the menu stops monitoring, pauses
 //! it or hides anything.
 //!
+//! # Reaching out
+//!
+//! Next to "Open Faro", "Reach out to my allies…" (GROUPS.md §8.3; the
+//! words come from `faro_agent::reach_out`) is enabled while the agent is
+//! connected to the service and no reach out is on its way. Choosing it
+//! asks first, in an alert whose default button sends it: an urgent alert
+//! must not go out on a stray click. The second button opens the web app's
+//! Reach out dialog and sends nothing; Cancel (also Esc) does nothing.
+//! Confirming calls the handler set with [`SessionUi::on_reach_out`], on
+//! the main thread, and the item stays disabled until the agent shows the
+//! answer with [`UiHandle::show_reach_out_result`].
+//!
 //! # Enrolling
 //!
 //! The agent can also enroll the computer (issue #62). The bundle registers
@@ -134,6 +146,8 @@ struct StatusItems {
     status: Retained<NSMenuItem>,
     fix: Retained<NSMenuItem>,
     open: Retained<NSMenuItem>,
+    /// "Reach out to my allies…", when [`SessionUi::on_reach_out`] was set.
+    reach_out: Option<Retained<NSMenuItem>>,
     report: Retained<NSMenuItem>,
 }
 
@@ -155,6 +169,10 @@ struct Ivars {
     settings_showing: Cell<bool>,
     on_quit: Box<dyn Fn()>,
     on_enroll: OnceCell<EnrollHandler>,
+    /// Called when the person confirms a reach out.
+    on_reach_out: OnceCell<Box<dyn Fn()>>,
+    /// A reach out was confirmed and its answer isn't shown yet.
+    reaching_out: Cell<bool>,
     status_item: OnceCell<Retained<NSStatusItem>>,
     /// The latest status ([`UiHandle::set_status`]).
     status: RefCell<StatusMenu>,
@@ -247,6 +265,12 @@ define_class!(
         }
 
         // SAFETY: an action method: one object argument, no return value.
+        #[unsafe(method(reachOut:))]
+        fn reach_out_action(&self, _sender: Option<&AnyObject>) {
+            self.present_reach_out();
+        }
+
+        // SAFETY: an action method: one object argument, no return value.
         #[unsafe(method(reportProblem:))]
         fn report_action(&self, _sender: Option<&AnyObject>) {
             self.present_report();
@@ -269,6 +293,8 @@ impl Delegate {
             settings_showing: Cell::new(false),
             on_quit,
             on_enroll: OnceCell::new(),
+            on_reach_out: OnceCell::new(),
+            reaching_out: Cell::new(false),
             status_item: OnceCell::new(),
             status: RefCell::new(StatusMenu::starting()),
             items: OnceCell::new(),
@@ -311,6 +337,12 @@ impl Delegate {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let open = targeted(OPEN_FARO, sel!(openFaro:));
         menu.addItem(&open);
+        let reach_out = self.ivars().on_reach_out.get().map(|_| {
+            // Titled from the status; hidden until the first one.
+            let i = targeted("", sel!(reachOut:));
+            menu.addItem(&i);
+            i
+        });
         menu.addItem(&targeted(SHOW_NOTICE, sel!(showNotice:)));
         if self.ivars().on_enroll.get().is_some() {
             menu.addItem(&targeted(ENROLL, sel!(enroll:)));
@@ -326,6 +358,7 @@ impl Delegate {
             status,
             fix,
             open,
+            reach_out,
             report,
         });
         self.refresh_status();
@@ -355,7 +388,74 @@ impl Delegate {
             None => items.fix.setHidden(true),
         }
         items.open.setHidden(s.web_app.is_none());
+        if let Some(item) = &items.reach_out {
+            match &s.reach_out {
+                Some(r) => {
+                    item.setTitle(&NSString::from_str(&r.label));
+                    item.setEnabled(r.enabled && !iv.reaching_out.get());
+                    item.setHidden(false);
+                }
+                None => item.setHidden(true),
+            }
+        }
         items.report.setHidden(s.report.is_none());
+    }
+
+    /// Ask before reaching out; send it only on the default button. The
+    /// second button opens the web app's Reach out dialog instead.
+    fn present_reach_out(&self) {
+        let iv = self.ivars();
+        let Some(r) = iv.status.borrow().reach_out.clone() else {
+            return;
+        };
+        let Some(send) = iv.on_reach_out.get() else {
+            return;
+        };
+        if !r.enabled || iv.reaching_out.get() {
+            return;
+        }
+        let mtm = self.mtm();
+        let a = alert(mtm, &r.title, &r.body, false);
+        // The first button is the default (Return); one titled "Cancel"
+        // also answers Esc.
+        a.addButtonWithTitle(&NSString::from_str(&r.send));
+        if r.choose_url.is_some() {
+            a.addButtonWithTitle(&NSString::from_str(&r.choose));
+        }
+        a.addButtonWithTitle(&NSString::from_str(&r.cancel));
+        let pressed = run_modal_in_front(mtm, &a);
+        if pressed == NSAlertFirstButtonReturn {
+            // Another confirmation may have finished while this one was
+            // open (a second menu click queues behind the modal alert).
+            if iv.reaching_out.replace(true) {
+                return;
+            }
+            self.refresh_status();
+            send();
+        } else if pressed == NSAlertSecondButtonReturn {
+            // Without a web address the second button is Cancel.
+            if let Some(url) = &r.choose_url {
+                open_url(url);
+            }
+        }
+        // Cancel, or Esc: nothing.
+    }
+
+    /// What happened to the reach out; the item can be chosen again.
+    fn present_reach_out_result(&self, r: &ReachOutResult) {
+        self.ivars().reaching_out.set(false);
+        self.refresh_status();
+        let mtm = self.mtm();
+        let a = alert(mtm, &r.title, &r.body, r.warning);
+        a.addButtonWithTitle(&NSString::from_str(&r.ok));
+        if let Some(open) = &r.open {
+            a.addButtonWithTitle(&NSString::from_str(&open.label));
+        }
+        if run_modal_in_front(mtm, &a) == NSAlertSecondButtonReturn {
+            if let Some(open) = &r.open {
+                open_url(&open.url);
+            }
+        }
     }
 
     /// How to make a problem report, with a button that copies the
@@ -593,6 +693,41 @@ pub struct StatusMenu {
     pub about_body: String,
     /// "Report a problem…"; hidden without one.
     pub report: Option<ReportProblem>,
+    /// "Reach out to my allies…"; hidden without one (and without
+    /// [`SessionUi::on_reach_out`]).
+    pub reach_out: Option<ReachOutMenu>,
+}
+
+/// The words and state of "Reach out to my allies…" and the question it
+/// asks (see the module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachOutMenu {
+    /// The menu item.
+    pub label: String,
+    /// It can be chosen (the service is connected).
+    pub enabled: bool,
+    /// The question.
+    pub title: String,
+    pub body: String,
+    /// The default button: reach out.
+    pub send: String,
+    /// The second button: opens `choose_url`, sends nothing. Not offered
+    /// without one.
+    pub choose: String,
+    pub cancel: String,
+    pub choose_url: Option<String>,
+}
+
+/// What happened to a reach out (see [`UiHandle::show_reach_out_result`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachOutResult {
+    pub title: String,
+    pub body: String,
+    pub warning: bool,
+    /// The first button: only closes it.
+    pub ok: String,
+    /// The second button, which opens the web app, if any.
+    pub open: Option<StatusFix>,
 }
 
 /// The words of "Report a problem…": how to make a report, and the
@@ -617,6 +752,7 @@ impl StatusMenu {
             about_title: "About Faro".to_owned(),
             about_body: String::new(),
             report: None,
+            reach_out: None,
         }
     }
 }
@@ -733,6 +869,18 @@ impl SessionUi {
         });
     }
 
+    /// Offer "Reach out to my allies…" (see the module docs): `handler` is
+    /// called on the main thread each time the person confirms one, and
+    /// the item stays disabled until [`UiHandle::show_reach_out_result`].
+    /// Call before [`run`](Self::run); later calls are ignored.
+    pub fn on_reach_out(&self, handler: impl Fn() + 'static) {
+        UI.with(|ui| {
+            if let Some(ui) = ui.get() {
+                let _ = ui.ivars().on_reach_out.set(Box::new(handler));
+            }
+        });
+    }
+
     /// Run AppKit's event loop. It does not return in normal operation: the
     /// agent thread ends the process.
     pub fn run(self) {
@@ -796,6 +944,18 @@ impl UiHandle {
             UI.with(|ui| {
                 if let Some(ui) = ui.get() {
                     ui.set_status(status);
+                }
+            });
+        });
+    }
+
+    /// Show what happened to the reach out the person confirmed, and enable
+    /// "Reach out to my allies…" again. Doesn't block.
+    pub fn show_reach_out_result(&self, result: ReachOutResult) {
+        DispatchQueue::main().exec_async(move || {
+            UI.with(|ui| {
+                if let Some(ui) = ui.get() {
+                    ui.present_reach_out_result(&result);
                 }
             });
         });

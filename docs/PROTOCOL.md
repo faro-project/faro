@@ -685,6 +685,19 @@ For a check-in or a reply, the instance also checks the group: the author is an 
 
 People without a member signing key (ally-only participants) can't write messages. They can still send a **content-free reach out**, which is not a group message at all: no signature and no body. Readers mark it *"Sent through the server. Can't be verified."* A member who hasn't unlocked their keys can send the same kind.
 
+### 11.5 Reaching out from a device
+
+A member can also reach out from a phone or computer running Faro, with one tap and without signing in: `POST /v1/devices/self/reach-out` with the body `{}`, device-signed (§6). Only an **active** device can send it (`403 device_pending_endorsement` otherwise). It is a content-free reach out to the member's allies, exactly as if the member had sent `{}` to `POST /v1/me/reach-outs`: the same 3-an-hour limit (shared with the web app), quiet hours, per-person settings and answers. The device holds no member keys, so it can't sign or seal a message, and readers mark it *"Sent through the server. Can't be verified."*
+
+| Response | Meaning |
+|---|---|
+| `201 {reach_out_id, recipients}` | Sent. `recipients` is how many allies were told. |
+| `409 no_recipients` | The member has no active allies. |
+| `429 rate_limited` + `Retry-After` | Already 3 reach outs in the last hour. |
+| `403 account_disabled`, `409 account_deleting` | An admin disabled the account, or it is being deleted. |
+
+Devices send it **once per tap and never retry it**: a retry after a lost answer would alert everyone twice. To choose other people or write a message, the apps open the web app at `{instance}/?reach-out`, which opens its Reach out dialog once the member is signed in (`faro_client::reach_out`).
+
 ## 12. Format changes
 
 Signed structures change by getting a new format and a new domain-separation tag, never by changing an existing encoding.

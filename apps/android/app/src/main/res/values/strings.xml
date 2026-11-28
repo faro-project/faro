@@ -25,6 +25,29 @@
     <string name="status_read_notice">Read the notice</string>
     <string name="status_about">About Faro</string>
     <string name="status_enroll">Enroll this phone…</string>
+    <!-- Reach out (status screen) -->
+    <string name="reach_out_heading">Struggling?</string>
+    <string name="reach_out_intro">Tell your allies you\'re reaching out. They\'re told right away, without any details.</string>
+    <string name="reach_out_button">Reach out</string>
+    <string name="reach_out_sending">Reaching out…</string>
+    <string name="reach_out_confirm_title">Reach out to your allies?</string>
+    <string name="reach_out_confirm_message">They\'ll get an urgent alert right away that you\'re reaching out. It carries no message. They can answer in the Faro web app.</string>
+    <string name="reach_out_confirm_send">Reach out</string>
+    <string name="reach_out_confirm_choose">Choose who, or write a message</string>
+    <string name="reach_out_confirm_cancel">Cancel</string>
+    <plurals name="reach_out_sent">
+        <item quantity="one">Sent. Your ally was told you\'re reaching out.</item>
+        <item quantity="other">Sent. Your %d allies were told you\'re reaching out.</item>
+    </plurals>
+    <string name="reach_out_sent_more">You\'ll see who answers in the web app.</string>
+    <string name="reach_out_open_web">Open the web app</string>
+    <string name="reach_out_no_allies">You don\'t have any allies yet, so there\'s nobody to tell. You can reach out to a group in the web app.</string>
+    <string name="reach_out_too_many">You\'ve reached out 3 times in the last hour, the most Faro sends at once. Try again later, or open the web app to see who answered.</string>
+    <string name="reach_out_not_approved">This phone isn\'t approved yet, so it can\'t reach out for you. Reach out from the web app instead.</string>
+    <string name="reach_out_not_allowed">Faro can\'t reach out for your account from this phone. Open the web app to see why.</string>
+    <string name="reach_out_unreachable">Couldn\'t reach your Faro instance. Nothing was sent. Try again, or reach out from the web app.</string>
+    <string name="reach_out_no_browser">There is no app on this phone that can open the web link.</string>
+
     <string name="status_state_only">This screen only shows what Faro is doing. Nothing here can stop, pause or hide monitoring.</string>
 
     <string name="fix_notifications">Allow notifications…</string>

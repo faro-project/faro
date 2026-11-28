@@ -44,7 +44,7 @@ pub mod win_agents;
 
 pub use in_process::InProcessFrameSource;
 
-use faro_ipc::{CaptureReason, StatusReport};
+use faro_ipc::{CaptureReason, StatusReport, WireReachOutOutcome};
 use faro_platform::{Frame, PermissionState, SessionChange};
 use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 use std::fmt;
@@ -230,6 +230,13 @@ impl fmt::Debug for SourceEvent {
     }
 }
 
+/// Sends the member's reach out to the instance (`faro_client::reach_out`):
+/// one request per call, never retried, answered with what happened. The
+/// runtime makes it from its device client; a source with agents calls it
+/// when one asks (`AgentMsg::ReachOut`), off its own loop.
+pub type ReachOut =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = WireReachOutOutcome> + Send>> + Send + Sync>;
+
 /// The channels a running source uses.
 pub struct SourceIo {
     /// Closed (returns `None`) when the service is gone: the source must
@@ -241,6 +248,10 @@ pub struct SourceIo {
     /// [`MemberStatus`](faro_ipc::MemberStatus) view of it
     /// (`ServiceMsg::Status`); others ignore it.
     pub status: watch::Receiver<Option<Arc<StatusReport>>>,
+    /// How an agent's reach out is sent. `None` (tests, sources driven
+    /// without a service): every reach out is answered `Unreachable`, and
+    /// nothing is sent.
+    pub reach_out: Option<ReachOut>,
 }
 
 impl SourceIo {
@@ -252,6 +263,7 @@ impl SourceIo {
             commands,
             events,
             status,
+            reach_out: None,
         }
     }
 }

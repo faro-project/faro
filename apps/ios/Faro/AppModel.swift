@@ -31,6 +31,10 @@ final class AppModel: ObservableObject {
     /// Whether events (a loosening asked for or cancelled, say) still wait
     /// in the outbox, so the allies have not been told yet.
     @Published private(set) var eventsQueued = false
+    /// A Reach out is on its way; the button waits.
+    @Published private(set) var reachingOut = false
+    /// How the last Reach out ended, shown under the button.
+    @Published private(set) var reachOutOutcome: ReachOutOutcome?
 
     let notices = NoticeTapHandler()
     private var group: AppGroup?
@@ -444,6 +448,40 @@ final class AppModel: ObservableObject {
         }.value
         eventsQueued = left
         return !left
+    }
+
+    /// One tap on Reach out: tells the allies once, without a message
+    /// (PROTOCOL.md §11.5). Never retried here or in the core: a lost answer
+    /// must not alert everyone twice, so the member taps again themselves.
+    /// The core blocks on the network, so it runs off the main thread.
+    func reachOut() async {
+        guard !reachingOut else { return }
+        reachingOut = true
+        reachOutOutcome = nil
+        defer { reachingOut = false }
+        guard let core = try? openCore() else {
+            reachOutOutcome = .unreachable
+            return
+        }
+        let outcome = await Task.detached { () -> ReachOutOutcome in
+            do {
+                switch try core.reachOut() {
+                case .sent(let n): return .sent(recipients: Int(n))
+                case .noAllies: return .noAllies
+                case .tooMany: return .tooMany
+                case .notApproved: return .notApproved
+                case .notAllowed: return .notAllowed
+                case .unreachable: return .unreachable
+                }
+            } catch FaroError.NotApproved {
+                return .notApproved
+            } catch {
+                // Nothing was sent (the core refused before the request).
+                return .unreachable
+            }
+        }.value
+        reachOutOutcome = outcome
+        UIAccessibility.post(notification: .announcement, argument: ReachOutText.announcement(for: outcome))
     }
 
     /// The member saved their choices. Tightening applies at once; loosening

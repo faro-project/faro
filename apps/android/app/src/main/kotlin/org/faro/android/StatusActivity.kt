@@ -1,8 +1,14 @@
 package org.faro.android
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import android.widget.Toast
+import org.faro.core.ReachOutResult
 import java.util.concurrent.Executors
 
 /**
@@ -17,9 +23,16 @@ class StatusActivity : Activity() {
         val headline: String,
         val detail: String?,
         val enrolled: Boolean,
+        /** Approved by the member: the phone can reach out for them. */
+        val approved: Boolean,
         val coreProblem: String?,
         val setup: SetupState,
     )
+
+    /** A reach out request is in flight (one tap, one request: it is never retried). */
+    private var sending = false
+    private var reachOutAnswer: ReachOutAnswer? = null
+    private var confirm: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +47,7 @@ class StatusActivity : Activity() {
     }
 
     override fun onDestroy() {
+        confirm?.dismiss()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -42,7 +56,7 @@ class StatusActivity : Activity() {
         worker.execute {
             val snapshot = try {
                 val s = FaroCore.get(this).status()
-                Snapshot(s.headline, s.detail, s.enrolled, s.problem, Permissions.state(this))
+                Snapshot(s.headline, s.detail, s.enrolled, s.active, s.problem, Permissions.state(this))
             } catch (e: Exception) {
                 null
             }
@@ -59,6 +73,7 @@ class StatusActivity : Activity() {
             return
         }
         screen.title(s.headline)
+        if (s.enrolled && s.approved) addReachOut()
         val fix = FixChooser.fixFor(s.enrolled, s.setup)
         screen.body(s.detail ?: s.coreProblem ?: getString(R.string.status_nothing_to_do))
         if (s.enrolled && s.coreProblem != null && s.detail != null) screen.body(s.coreProblem)
@@ -81,6 +96,98 @@ class StatusActivity : Activity() {
             }
         }
         addFooter()
+    }
+
+    private fun addReachOut() {
+        screen.section(getString(R.string.reach_out_heading))
+        screen.body(getString(R.string.reach_out_intro))
+        val button = screen.button(getString(if (sending) R.string.reach_out_sending else R.string.reach_out_button)) {
+            confirmReachOut()
+        }
+        button.isEnabled = !sending
+        reachOutAnswer?.let { answer ->
+            val message = ReachOutMessages.of(answer)
+            val text = if (message.quantity) {
+                resources.getQuantityString(message.resId, message.count, message.count)
+            } else {
+                getString(message.resId)
+            }
+            val result = screen.body(text)
+            result.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            if (message.offerWebApp) {
+                screen.body(getString(R.string.reach_out_sent_more))
+                screen.button(getString(R.string.reach_out_open_web)) { openWebReachOut() }
+            }
+        }
+    }
+
+    /** An urgent alert must not go out on a stray tap: ask first. */
+    private fun confirmReachOut() {
+        if (sending) return
+        confirm?.dismiss()
+        confirm = AlertDialog.Builder(this)
+            .setTitle(R.string.reach_out_confirm_title)
+            .setMessage(R.string.reach_out_confirm_message)
+            .setPositiveButton(R.string.reach_out_confirm_send) { _, _ -> sendReachOut() }
+            .setNeutralButton(R.string.reach_out_confirm_choose) { _, _ -> openWebReachOut() }
+            .setNegativeButton(R.string.reach_out_confirm_cancel, null)
+            .show()
+    }
+
+    private fun sendReachOut() {
+        if (sending) return
+        sending = true
+        reachOutAnswer = null
+        refresh()
+        worker.execute {
+            // Once: no retry here or in the core, so a lost answer can't alert everyone twice.
+            val answer = try {
+                when (val r = FaroCore.get(this).reachOut()) {
+                    is ReachOutResult.Sent -> ReachOutAnswer.Sent(r.recipients.toInt())
+                    ReachOutResult.NoAllies -> ReachOutAnswer.NoAllies
+                    ReachOutResult.TooMany -> ReachOutAnswer.TooMany
+                    ReachOutResult.NotApproved -> ReachOutAnswer.NotApproved
+                    ReachOutResult.NotAllowed -> ReachOutAnswer.NotAllowed
+                    ReachOutResult.Unreachable -> ReachOutAnswer.Unreachable
+                }
+            } catch (e: Exception) {
+                ReachOutAnswer.Unreachable
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                sending = false
+                reachOutAnswer = answer
+                refresh()
+                val message = ReachOutMessages.of(answer)
+                val text = if (message.quantity) {
+                    resources.getQuantityString(message.resId, message.count, message.count)
+                } else {
+                    getString(message.resId)
+                }
+                // TalkBack: say the result even though focus stays on the button.
+                window.decorView.announceForAccessibility(text)
+            }
+        }
+    }
+
+    /** The web app's Reach out dialog (choose who, write a message). Sends nothing from here. */
+    private fun openWebReachOut() {
+        worker.execute {
+            val link = try {
+                FaroCore.get(this).webReachOutLink()
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                try {
+                    if (link == null) throw ActivityNotFoundException()
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                } catch (e: ActivityNotFoundException) {
+                    Toast.makeText(this, R.string.reach_out_no_browser, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun addFooter() {

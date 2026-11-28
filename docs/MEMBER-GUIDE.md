@@ -132,7 +132,9 @@ Click the Faro icon in the menu bar (the tray icon in the notification area on W
 | **Status: Faro stopped sending to** *your instance* | Your instance no longer has the identity this Mac was enrolled with. Tell whoever runs your instance. |
 | **Status: The Faro service isn't running** | Restart the Mac. If it still says so, tell whoever runs your instance. |
 
-The menu also has **Open Faro** (your Faro web app), **Report a problem…** ([Reporting a problem](#reporting-a-problem)) and **About Faro…** (the versions, your instance, and the licences of the software Faro includes). Nothing on the menu turns Faro off, pauses it or hides anything. On Windows there is no Exit item either.
+The menu also has **Open Faro** (your Faro web app), **Reach out to my allies…**, **Report a problem…** ([Reporting a problem](#reporting-a-problem)) and **About Faro…** (the versions, your instance, and the licences of the software Faro includes). Nothing on the menu turns Faro off, pauses it or hides anything. On Windows there is no Exit item either.
+
+**Reach out to my allies…** is for when you're struggling: once you confirm, your allies get an urgent alert that you're reaching out (with no message), and you see who answers in the web app. To choose who or write a message, pick **Choose who, or write a message…** in the same window, which opens the web app. It works once this computer is enrolled and approved, at most 3 times an hour, counting the web app's.
 
 For more detail, someone who knows an administrator password can check in Terminal:
 
@@ -307,6 +309,12 @@ After setup, the **Faro** screen shows what is on and what isn't. Your allies ar
 | **Website filter: Off** or **Not set up** | Tap **Turn the filter back on**. |
 | **Starts by itself: Connect On Demand is off** | Tap **Turn the filter back on**. |
 | **Waiting to send** | Nothing. Faro keeps what it records and sends it once your instance answers. |
+
+Near the top, under **Struggling?**, the **Reach out** button tells your allies you're reaching out. It appears once the phone is approved.
+
+- Tap **Reach out**, then confirm with **Reach out**. Your allies get an urgent alert right away. It carries no message and no details. You see who answers in the web app.
+- **Choose who, or write a message** opens the web app's Reach out page instead, and sends nothing from the phone.
+- Faro sends at most 3 reach outs an hour, counting the ones from the web app. If you have no allies yet, or the phone can't reach your instance, Faro says so and nothing is sent.
 
 Under **Never out of sight**, **Who Faro reports to** lists your allies. It shows each ally by the name you signed and a safety code, and says how many there are. Your web app shows the same code next to each ally's name. **Next monthly notice** shows when the next reminder is due. If notifications for Faro are off, the reminder can't appear. You can still open the same list from this screen.
 

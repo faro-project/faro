@@ -271,6 +271,29 @@ pub struct HeartbeatResponse {
     pub acked_through: Option<u64>,
 }
 
+/// `POST /v1/devices/self/reach-out` path: a member's own device tells
+/// their allies they're struggling (GROUPS.md §8.3).
+pub const DEVICE_REACH_OUT_PATH: &str = "/v1/devices/self/reach-out";
+
+/// `POST /v1/devices/self/reach-out` body: the member reaches out to their
+/// allies from an enrolled device, with one tap. It carries nothing: the
+/// device holds no member keys, so it can't sign or seal a message. The
+/// allies get the same content-free reach out the web app sends without
+/// member keys ("Sent through the server. Can't be verified."). Choosing
+/// who, or writing a message, is done in the web app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceReachOut {}
+
+/// `POST /v1/devices/self/reach-out` response (`201`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceReachOutResponse {
+    /// The reach out's id, as `GET /v1/me/reach-outs` lists it.
+    pub reach_out_id: String,
+    /// How many allies were told.
+    pub recipients: u32,
+}
+
 /// Alerts the **instance** raises on its own (it can see only metadata).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

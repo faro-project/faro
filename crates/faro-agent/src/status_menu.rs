@@ -15,12 +15,15 @@
 //! functions, so the text is tested here; the menu itself is AppKit
 //! (`faro_platform_macos::ui`). Nothing here, and nothing on the menu,
 //! changes what the service does: the menu has no way to stop monitoring,
-//! pause or hide anything.
+//! pause or hide anything. The one thing it can ask the service for is a
+//! reach out to the member's allies ([`crate::reach_out`]), enabled only
+//! while the service is connected.
 
 use faro_ipc::status::{CaptureState, ServicePhase};
 use faro_ipc::{EnrollStatus, MemberStatus, WirePermissionState};
 
 use crate::notice::SCREEN_RECORDING_OFF;
+use crate::reach_out::{self, ReachOutItem};
 
 /// What the agent knows of the service.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -84,6 +87,8 @@ pub struct StatusMenu {
     pub web_app: Option<String>,
     /// The line is a problem (shown as a warning).
     pub problem: bool,
+    /// "Reach out to my allies…" ([`crate::reach_out`]).
+    pub reach_out: ReachOutItem,
 }
 
 /// What the computer is called in the menu's words.
@@ -126,11 +131,13 @@ pub const FAILING_AFTER: u32 = 3;
 /// The status menu for `seen`. `now_ms` and `utc_offset_secs` (local time
 /// minus UTC) only format a pause's end.
 pub fn status_menu(seen: &Seen, now_ms: i64, utc_offset_secs: i64) -> StatusMenu {
-    match seen {
+    let mut menu = match seen {
         Seen::Starting => plain("Connecting to the Faro service\u{2026}", None),
         Seen::Connected(m) => connected(m, now_ms, utc_offset_secs),
         Seen::NotConnected(e) => not_connected(e),
-    }
+    };
+    menu.reach_out = reach_out::item(seen);
+    menu
 }
 
 fn plain(line: &str, hint: Option<String>) -> StatusMenu {
@@ -140,6 +147,7 @@ fn plain(line: &str, hint: Option<String>) -> StatusMenu {
         fix: None,
         web_app: None,
         problem: false,
+        reach_out: ReachOutItem::default(),
     }
 }
 
@@ -150,6 +158,7 @@ fn problem(line: impl Into<String>, hint: impl Into<String>) -> StatusMenu {
         fix: None,
         web_app: None,
         problem: true,
+        reach_out: ReachOutItem::default(),
     }
 }
 
@@ -563,6 +572,11 @@ mod tests {
         assert_eq!(s.fix, None);
         assert!(!s.problem);
         assert_eq!(s.web_app.as_deref(), Some("https://faro.example.org/"));
+        assert!(s.reach_out.enabled);
+        assert_eq!(
+            s.reach_out.choose_url.as_deref(),
+            Some("https://faro.example.org/?reach-out")
+        );
         // Idle, locked or another session at the screen: still monitoring.
         for capture in [
             Some(CaptureState::Idle),
@@ -764,6 +778,8 @@ mod tests {
         let s = e(Ok(&enroll(true, true)));
         assert_eq!(s.line, "Connecting to the Faro service\u{2026}");
         assert!(!s.problem);
+        // Approved, but no service to ask: nothing to reach out with.
+        assert!(!s.reach_out.enabled);
 
         let s = e(Err("connection refused"));
         assert_eq!(s.line, "The Faro service isn't running");
@@ -951,6 +967,9 @@ mod tests {
             texts.push(m.line);
             texts.extend(m.fix.map(|f| f.label));
         }
+        texts.push(reach_out::MENU_ITEM.to_owned());
+        texts.push(reach_out::CONFIRM.send.to_owned());
+        texts.push(reach_out::CONFIRM.choose.to_owned());
         for t in texts {
             let lower = t.to_lowercase();
             for word in ["pause", "stop", "quit", "hide", "turn off", "disable"] {

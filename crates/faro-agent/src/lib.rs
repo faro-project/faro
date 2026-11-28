@@ -17,7 +17,11 @@
 //! * hands what it knows of the service to the menu-bar status menu
 //!   ([`status_menu`]): the service's `Status` view of this session while
 //!   connected, and the enroll socket's answer (not enrolled, waiting for
-//!   approval) while not.
+//!   approval) while not;
+//! * asks the service, once per confirmed tap, to tell the member's allies
+//!   they're reaching out ("Reach out to my allies…", [`reach_out`]), and
+//!   tells the person what happened. It is the one thing the menu asks the
+//!   service for.
 //!
 //! On macOS it also opens `faro://enroll` links ([`enroll`]): it shows
 //! the instance to confirm and asks the service to enroll the computer,
@@ -82,6 +86,7 @@ pub mod notice;
 #[cfg(any(unix, windows))]
 mod pending;
 pub mod platform;
+pub mod reach_out;
 #[cfg(any(unix, windows))]
 mod run;
 pub mod status_menu;

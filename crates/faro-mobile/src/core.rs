@@ -6,11 +6,12 @@ use crate::store::{self, Store, BUSY_TIMEOUT, CLOCK_SKEW, ENDORSEMENT, ENROLLMEN
 use crate::types::{
     AllyRecord, Approval, BlockedSummaryRecord, Context, CoreStatus, EnrolledDevice,
     GoodbyeOutcome, HeartbeatAnswer, HeartbeatState, InstancePreview, PendingLoosening,
-    RecipientsInfo, SettingChangeRecord, ShieldSummaryRecord, Tamper, UploadOutcome,
-    MAX_SETTING_CHANGES, PLATFORM,
+    ReachOutResult, RecipientsInfo, SettingChangeRecord, ShieldSummaryRecord, Tamper,
+    UploadOutcome, MAX_SETTING_CHANGES, PLATFORM,
 };
 use faro_client::enroll::{self as shared, EndorsementPoll, Enrollment, Registration};
 use faro_client::link::parse_enroll_link;
+use faro_client::reach_out::ReachOutOutcome;
 use faro_client::uplink::{self, EventsDrained, OutboxAccess};
 use faro_client::{ClientOptions, InstanceClient};
 use faro_core::outbox::PendingReport;
@@ -249,6 +250,7 @@ impl FaroCore {
                 manifest_version: None,
                 leaving: false,
                 goodbye_delivered: false,
+                reach_out_web_url: None,
             });
         };
         let leaving = self.leaving()?;
@@ -268,6 +270,9 @@ impl FaroCore {
             manifest_version: manifest.map(|m| m.version),
             leaving: leaving.is_some(),
             goodbye_delivered: leaving.is_some_and(|l| l.delivered),
+            reach_out_web_url: url::Url::parse(&e.instance_url)
+                .ok()
+                .map(|u| faro_client::reach_out::web_reach_out_url(&u).to_string()),
         })
     }
 
@@ -541,6 +546,39 @@ impl FaroCore {
             server_time_ms: resp.server_time_ms,
             next_in_secs: resp.next_in_secs,
             acked_through: resp.acked_through,
+        })
+    }
+
+    /// Tell the member's allies they are reaching out (one tap, no message;
+    /// PROTOCOL.md §11.5). Sent once and never retried: a lost answer must
+    /// not alert everyone twice, so [`ReachOutResult::Unreachable`] means
+    /// "may not have been sent" and the member decides whether to tap again.
+    /// Refused with [`FaroError::Left`] once the member started Leave Faro,
+    /// and [`FaroError::NotApproved`] before the endorsement is in.
+    pub fn reach_out(&self) -> Result<ReachOutResult, FaroError> {
+        if self.leaving()?.is_some() {
+            return Err(FaroError::Left);
+        }
+        let e = self.enrollment()?;
+        if !self.is_approved(&e)? {
+            return Err(FaroError::NotApproved);
+        }
+        let key = Arc::new(self.device_key()?);
+        let client = self.device_client(&e, key)?;
+        match self.check_identity(&client, &e) {
+            Ok(()) => {}
+            // Nothing was sent.
+            Err(FaroError::Network { .. }) => return Ok(ReachOutResult::Unreachable),
+            Err(err) => return Err(err),
+        }
+        let answer = self.rt.block_on(client.reach_out());
+        Ok(match ReachOutOutcome::from_result(&answer) {
+            ReachOutOutcome::Sent { recipients } => ReachOutResult::Sent { recipients },
+            ReachOutOutcome::NoAllies => ReachOutResult::NoAllies,
+            ReachOutOutcome::TooMany => ReachOutResult::TooMany,
+            ReachOutOutcome::NotApproved => ReachOutResult::NotApproved,
+            ReachOutOutcome::NotAllowed => ReachOutResult::NotAllowed,
+            ReachOutOutcome::Unreachable => ReachOutResult::Unreachable,
         })
     }
 

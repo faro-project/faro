@@ -42,6 +42,7 @@ tracing.workspace = true
 tokio = { workspace = true }
 zeroize.workspace = true
 hex.workspace = true
+url = "2.5"
 
 [dev-dependencies]
 blake3.workspace = true
@@ -49,7 +50,6 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 faro-update = { workspace = true, features = ["testing"] }
 axum.workspace = true
-url = "2.5"
 # The tests run the real instance in-process and reuse its integration-test
 # harness (server/tests/common/mod.rs), as faro-service's end-to-end tests do.
 faro-server = { path = "../../server", version = "0.1.0-beta.1" }
