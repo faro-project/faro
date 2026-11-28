@@ -71,7 +71,7 @@ function rating(r: string | undefined): string {
 }
 
 /** A name becoming blocked or unblocked, in the tense that fits. */
-function state(
+export function state(
 	subject: string,
 	plural: boolean,
 	device: string,
@@ -95,7 +95,7 @@ function state(
 }
 
 /** A number or limit changing from one value to another. */
-function moved(subject: string, device: string, from: string, to: string, t: Tense): string {
+export function moved(subject: string, device: string, from: string, to: string, t: Tense): string {
 	switch (t.when) {
 		case 'done':
 			return `${subject} on ${device} changed from ${from} to ${to}.`;

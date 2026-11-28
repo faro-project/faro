@@ -16,9 +16,10 @@
 	import { instance } from '../instance.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { verifiedKey } from '../keys/verified.ts';
-	import type { ChainLink, FeedEntry, Platform, User } from '../types.ts';
+	import type { BlockListStatus, ChainLink, FeedEntry, Platform, User } from '../types.ts';
 	import Icon from '../ui/Icon.svelte';
 	import UnlockKeys from '../ui/UnlockKeys.svelte';
+	import { lagWarnings } from './block-settings.ts';
 	import {
 		bodyTitle,
 		describeBody,
@@ -96,6 +97,7 @@
 	let learnedIos = $state<Record<string, true>>({});
 	let endorsements = $state<Record<string, Signed<DeviceEndorsement>>>({});
 	let loadedSince = $state(0);
+	let blockLists = $state<BlockListStatus | undefined>(undefined);
 	type Chain =
 		| { range: string; status: 'loading' | 'error' }
 		| { range: string; status: 'ok'; links: ChainLink[]; complete: boolean };
@@ -112,6 +114,7 @@
 			truncated = r.truncated;
 			serverPlatforms = r.platforms;
 			endorsements = r.endorsements;
+			blockLists = r.blockLists;
 			loadedSince = since;
 			// A history that failed to load is fetched again.
 			for (const [d, c] of Object.entries(chains)) if (c.status === 'error') delete chains[d];
@@ -286,6 +289,9 @@
 		return out;
 	});
 
+	/** Computers behind the member's latest block list (BLOCKING.md §6.3). */
+	let lagging = $derived(lagWarnings(blockLists));
+
 	let chainsPending = $derived(Object.values(chains).some((c) => c.status === 'loading'));
 	let chainErrors = $derived(
 		Object.entries(chains)
@@ -441,6 +447,15 @@
 				<strong>This person's key has changed</strong> since you compared safety codes. Items are checked
 				against the key you compared, so anything signed with the new one shows as not verified until
 				you compare the new code.
+			</p>
+		</div>
+	{/if}
+	{#if lagging.length}
+		<div class="notice warn">
+			{#each lagging as w (w)}<p>{w}</p>{/each}
+			<p class="muted small">
+				A computer takes up a new list within a few minutes of reaching its server. Until it does,
+				the older list is what it blocks.
 			</p>
 		</div>
 	{/if}

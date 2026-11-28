@@ -20,7 +20,8 @@ import type {
 	ChainResponse,
 	FeedEntry,
 	FeedResponse,
-	Platform
+	Platform,
+	BlockListStatus
 } from '../types.ts';
 
 export type { OpenFailure, Opened };
@@ -38,6 +39,8 @@ export interface Loaded {
 	platforms: Record<string, Platform>;
 	/** The member-signed endorsement of each device in `items`. */
 	endorsements: Record<string, Signed<DeviceEndorsement>>;
+	/** Which block list each device has, for the lag warning; absent until there is a list. */
+	blockLists?: BlockListStatus;
 }
 
 /** Everything received since `sinceMs`, newest first. */
@@ -45,6 +48,7 @@ export async function loadFeed(memberId: string, sinceMs: number): Promise<Loade
 	const items: FeedEntry[] = [];
 	const platforms: Record<string, Platform> = {};
 	const endorsements: Record<string, Signed<DeviceEndorsement>> = {};
+	let blockLists: BlockListStatus | undefined;
 	let cursor: string | null = null;
 	for (let page = 0; page < MAX_PAGES; page++) {
 		const q = new URLSearchParams({ member_id: memberId, limit: String(PAGE) });
@@ -54,11 +58,13 @@ export async function loadFeed(memberId: string, sinceMs: number): Promise<Loade
 		items.push(...r.items);
 		Object.assign(platforms, r.device_platforms);
 		Object.assign(endorsements, r.device_endorsements);
+		// The status is the same on every page; keep the first (the newest).
+		blockLists ??= r.block_lists;
 		if (!r.has_more || !r.next_cursor)
-			return { items: items.reverse(), truncated: false, platforms, endorsements };
+			return { items: items.reverse(), truncated: false, platforms, endorsements, blockLists };
 		cursor = r.next_cursor;
 	}
-	return { items: items.reverse(), truncated: true, platforms, endorsements };
+	return { items: items.reverse(), truncated: true, platforms, endorsements, blockLists };
 }
 
 export const CHAIN_PAGE = 1000;

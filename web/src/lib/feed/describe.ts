@@ -18,6 +18,7 @@ import type {
 	TamperSignal
 } from '../types.ts';
 import { date } from '../format.ts';
+import { describeBlockSetting, unblockTitle } from './block-settings.ts';
 import { describeIosSetting, type Tense } from './ios-settings.ts';
 
 export type Tone = 'urgent' | 'normal' | 'info' | 'good';
@@ -419,6 +420,8 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 	if (b.type === 'blocked_summary') return `Websites were blocked on ${device}`;
 	if (b.type === 'shield_summary') return `Blocked apps were opened on ${device}`;
 	if (b.type === 'block_screen_summary') return `Blocked sites were opened on ${device}`;
+	const unblock = unblockTitle(b, device);
+	if (unblock) return unblock;
 	if (b.type === 'settings_change' && b.requested_at !== undefined)
 		return b.cancelled_at !== undefined
 			? `A change to ${device} was cancelled`
@@ -553,6 +556,15 @@ export function whenText(ms: number, now: number): string {
 	return `${date(ms)} at ${t}`;
 }
 
+/** An iPhone's or a computer's setting change in words, if the key is one of theirs. */
+function wordsFor(
+	c: { key: string; old?: string; new?: string },
+	device: string,
+	t: Tense = { when: 'done' }
+): string | undefined {
+	return describeIosSetting(c, device, t) ?? describeBlockSetting(c, device, t);
+}
+
 function settingChange(c: { key: string; old?: string; new?: string }): string {
 	return `${c.key.replaceAll('_', ' ')}: ${c.old ?? 'unset'} → ${c.new ?? 'unset'}`;
 }
@@ -600,14 +612,14 @@ export function describeBody(
 			];
 		case 'settings_change': {
 			const words = (tense: Tense) =>
-				b.changes.map((c) => describeIosSetting(c, device, tense) ?? settingChange(c));
+				b.changes.map((c) => wordsFor(c, device, tense) ?? settingChange(c));
 			if (b.requested_at === undefined && b.takes_effect_at === undefined)
 				return words({ when: 'done' });
 			const asked =
 				b.requested_at !== undefined ? ` (asked for ${whenText(b.requested_at, now)})` : '';
 			// iPhone settings read as sentences with the time in them; the
 			// plain "key: old → new" lines still need a sentence to say when.
-			const allWords = b.changes.every((c) => describeIosSetting(c, device) !== undefined);
+			const allWords = b.changes.every((c) => wordsFor(c, device) !== undefined);
 			if (b.cancelled_at !== undefined) {
 				const lead = `The member cancelled this before it took effect, on ${whenText(b.cancelled_at, now)}. Nothing changed on ${device}.${asked}`;
 				return [lead, ...words({ when: 'cancelled' })];
