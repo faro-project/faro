@@ -74,6 +74,29 @@ pub struct CoreStatus {
     /// phone, so its allies know. What is left is local: lifting the
     /// protection and removing the VPN configuration.
     pub goodbye_delivered: bool,
+    /// The web app's Reach out dialog (`{instance}/?reach-out`), where the
+    /// member chooses who to tell or writes a message.
+    pub reach_out_web_url: Option<String>,
+}
+
+/// How [`crate::FaroCore::reach_out`] ended; mirrors
+/// `faro_client::reach_out::ReachOutOutcome`. Nothing is sent but for
+/// [`ReachOutResult::Sent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ReachOutResult {
+    /// The instance told this many allies.
+    Sent { recipients: u32 },
+    /// The member has no allies to tell.
+    NoAllies,
+    /// Three reach outs in the last hour already.
+    TooMany,
+    /// This phone's endorsement is not in yet.
+    NotApproved,
+    /// The account or this device may not reach out.
+    NotAllowed,
+    /// The instance could not be reached, or answered in an unexpected way.
+    /// Nothing is retried: the request may or may not have arrived.
+    Unreachable,
 }
 
 /// How [`crate::FaroCore::goodbye`] ended. In every case but

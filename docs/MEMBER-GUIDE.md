@@ -308,6 +308,12 @@ After setup, the **Faro** screen shows what is on and what isn't. Your allies ar
 | **Starts by itself: Connect On Demand is off** | Tap **Turn the filter back on**. |
 | **Waiting to send** | Nothing. Faro keeps what it records and sends it once your instance answers. |
 
+Near the top, under **Struggling?**, the **Reach out** button tells your allies you're reaching out. It appears once the phone is approved.
+
+- Tap **Reach out**, then confirm with **Reach out**. Your allies get an urgent alert right away. It carries no message and no details. You see who answers in the web app.
+- **Choose who, or write a message** opens the web app's Reach out page instead, and sends nothing from the phone.
+- Faro sends at most 3 reach outs an hour, counting the ones from the web app. If you have no allies yet, or the phone can't reach your instance, Faro says so and nothing is sent.
+
 Under **Never out of sight**, **Who Faro reports to** lists your allies. It shows each ally by the name you signed and a safety code, and says how many there are. Your web app shows the same code next to each ally's name. **Next monthly notice** shows when the next reminder is due. If notifications for Faro are off, the reminder can't appear. You can still open the same list from this screen.
 
 ### 8. Choose what is blocked
