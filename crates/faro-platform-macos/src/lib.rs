@@ -10,6 +10,7 @@
 //! | `SessionState` | [`MacSession`]: CGEventSource idle, CGSession lock, display/system sleep | agent |
 //! | `TamperSignals` | [`MacTamper`]: permission revocation, VM, VPN, windows hidden from capture ([`hidden_windows`]) (edge-triggered) | agent |
 //! | `ServiceHost` | [`MacServiceHost`]: launchd plists, `SMAppService`, console sessions | service |
+//! | `BootClock` | [`MacBootClock`]: `mach_continuous_time`, `kern.bootsessionuuid` ([`boot_clock`]) | service |
 //!
 //! [`ui`] is the agent's menu-bar icon, monitoring notice (§12) and
 //! enrollment screens; it has no `faro-platform` trait because only the
@@ -42,6 +43,8 @@
 #[cfg(target_os = "macos")]
 pub mod authorization;
 #[cfg(target_os = "macos")]
+pub mod boot_clock;
+#[cfg(target_os = "macos")]
 mod bridge;
 #[cfg(target_os = "macos")]
 pub mod browser;
@@ -66,6 +69,8 @@ pub mod ui;
 #[cfg(target_os = "macos")]
 pub mod update_job;
 
+#[cfg(target_os = "macos")]
+pub use boot_clock::MacBootClock;
 #[cfg(target_os = "macos")]
 pub use bridge::{BridgeError, DEFAULT_TIMEOUT as CAPTURE_TIMEOUT};
 #[cfg(target_os = "macos")]
@@ -123,6 +128,7 @@ mod tests {
         assert_send::<MacSession>();
         assert_send::<MacTamper>();
         assert_send::<MacServiceHost>();
+        assert_send::<MacBootClock>();
     }
 
     #[test]
