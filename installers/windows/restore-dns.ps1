@@ -72,24 +72,29 @@ try {
                     Say 'skipping a line that does not parse'
                     continue
                 }
-                $adapter = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceGuid -eq $guid })
-                if ($adapter.Count -ne 1) { Say "adapter $guid is gone"; continue }
-                $index = $adapter[0].ifIndex
-                $af = if ($family -eq '4') { 'IPv4' } else { 'IPv6' }
-                $faro = if ($family -eq '4') { '127.0.0.1' } else { '::1' }
-                $now = @((Get-DnsClientServerAddress -InterfaceIndex $index -AddressFamily $af -ErrorAction SilentlyContinue).ServerAddresses)
-                if ($now.Count -ne 1 -or $now[0] -ne $faro) { Say "adapter $guid IPv${family}: changed since, left alone"; continue }
-                $ipv = "ipv$family"
-                $list = @($servers -split '[,; ]+' | Where-Object { $_ -ne '' })
-                if ($list.Count -eq 0) {
-                    & $netsh interface $ipv set dnsservers "name=$index" source=dhcp | Out-Null
-                } else {
-                    & $netsh interface $ipv set dnsservers "name=$index" source=static "address=$($list[0])" register=primary validate=no | Out-Null
-                    for ($i = 1; $i -lt $list.Count; $i++) {
-                        & $netsh interface $ipv add dnsservers "name=$index" "address=$($list[$i])" "index=$($i + 1)" validate=no | Out-Null
+                try {
+                    $adapter = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceGuid -eq $guid })
+                    if ($adapter.Count -ne 1) { Say "adapter $guid is gone"; continue }
+                    $index = $adapter[0].ifIndex
+                    $af = if ($family -eq '4') { 'IPv4' } else { 'IPv6' }
+                    $faro = if ($family -eq '4') { '127.0.0.1' } else { '::1' }
+                    $dns = @(Get-DnsClientServerAddress -InterfaceIndex $index -AddressFamily $af -ErrorAction SilentlyContinue)
+                    $now = @($dns | ForEach-Object { $_.ServerAddresses })
+                    if ($now.Count -ne 1 -or $now[0] -ne $faro) { Say "adapter $guid IPv${family}: not Faro's ($($now -join ', ')), left alone"; continue }
+                    $ipv = "ipv$family"
+                    $list = @($servers -split '[,; ]+' | Where-Object { $_ -ne '' })
+                    if ($list.Count -eq 0) {
+                        & $netsh interface $ipv set dnsservers "name=$index" source=dhcp | Out-Null
+                    } else {
+                        & $netsh interface $ipv set dnsservers "name=$index" source=static "address=$($list[0])" register=primary validate=no | Out-Null
+                        for ($i = 1; $i -lt $list.Count; $i++) {
+                            & $netsh interface $ipv add dnsservers "name=$index" "address=$($list[$i])" "index=$($i + 1)" validate=no | Out-Null
+                        }
                     }
+                    Say "adapter $guid IPv${family}: restored to $(if ($list.Count) { $list -join ', ' } else { 'automatic' }) (netsh exit $LASTEXITCODE)"
+                } catch {
+                    Say "adapter $guid IPv${family}: $_"
                 }
-                Say "adapter $guid IPv${family}: restored to $(if ($list.Count) { $list -join ', ' } else { 'automatic' }) (netsh exit $LASTEXITCODE)"
             }
         }
     } else {

@@ -450,15 +450,21 @@ try {
             New-ItemProperty -Force -Path $NrptRule -Name ConfigOptions -PropertyType DWord -Value 8 | Out-Null
             New-ItemProperty -Force -Path $NrptRule -Name Version -PropertyType DWord -Value 2 | Out-Null
             $dnsAdapter = $null
-            $backupLines = @('faro-dns-backup 1', '{0BAD0BAD-0000-4000-8000-000000000001}' + "`t4`t1.1.1.1")
+            # An adapter that doesn't exist: skipped.
+            $backupLines = @('faro-dns-backup 1', ('{0BAD0BAD-0000-4000-8000-000000000001}' + "`t4`t1.1.1.1"))
             if ($env:GITHUB_ACTIONS -eq 'true') {
-                $dnsAdapter = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
+                # The interface the default route uses (Azure VMs also show an
+                # accelerated-networking adapter with no IP stack of its own).
+                $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+                $dnsAdapter = if ($route) { Get-NetAdapter -InterfaceIndex $route.InterfaceIndex -ErrorAction SilentlyContinue } else { $null }
                 if ($dnsAdapter) {
                     $tcpip = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($dnsAdapter.InterfaceGuid)"
                     $dnsOriginal = (Get-ItemProperty -LiteralPath $tcpip -ErrorAction SilentlyContinue).PSObject.Properties['NameServer']
                     $dnsOriginal = if ($dnsOriginal) { [string]$dnsOriginal.Value } else { '' }
                     Exec { & netsh.exe interface ipv4 set dnsservers "name=$($dnsAdapter.ifIndex)" source=static address=127.0.0.1 register=none validate=no } | Out-Null
                     $backupLines += "$($dnsAdapter.InterfaceGuid)`t4`t$dnsOriginal"
+                    $set = @(Get-DnsClientServerAddress -InterfaceIndex $dnsAdapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses })
+                    if ($set.Count -ne 1 -or $set[0] -ne '127.0.0.1') { Fail "could not point $($dnsAdapter.Name) at 127.0.0.1 for the check: $($set -join ', ')" }
                     Say "pointed $($dnsAdapter.Name) at 127.0.0.1 (was '$dnsOriginal')"
                 }
             }
@@ -479,7 +485,7 @@ try {
         if ($dnsAdapter) {
             $now = (Get-ItemProperty -LiteralPath $tcpip -ErrorAction SilentlyContinue).PSObject.Properties['NameServer']
             $now = if ($now) { [string]$now.Value } else { '' }
-            $servers = @((Get-DnsClientServerAddress -InterfaceIndex $dnsAdapter.ifIndex -AddressFamily IPv4).ServerAddresses)
+            $servers = @(Get-DnsClientServerAddress -InterfaceIndex $dnsAdapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses })
             if ($now -ne $dnsOriginal -or $servers -contains '127.0.0.1') {
                 Exec { & netsh.exe interface ipv4 set dnsservers "name=$($dnsAdapter.ifIndex)" source=dhcp } | Out-Null
                 Fail "the uninstall did not restore $($dnsAdapter.Name)'s DNS: NameServer '$now' (want '$dnsOriginal'), servers $($servers -join ', ')"
