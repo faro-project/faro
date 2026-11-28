@@ -122,12 +122,28 @@ pub const MAX_MESSAGE_REPLY: usize = packet::MAX_PAYLOAD_V4;
 /// `C` is the caller's token for the client a reply goes to.
 pub struct MessageFramer<C> {
     client: PhantomData<fn() -> C>,
+    /// [`MessageFramer::with_loopback_upstreams`].
+    loopback: bool,
 }
 
 impl<C> Default for MessageFramer<C> {
     fn default() -> Self {
         MessageFramer {
             client: PhantomData,
+            loopback: false,
+        }
+    }
+}
+
+impl<C> MessageFramer<C> {
+    /// A framer that also takes loopback upstreams (`127.0.0.1:5300`), for
+    /// a test or a tool whose upstream runs on the same computer on another
+    /// port. A resolver the computer's DNS points at must never use it: it
+    /// could forward to itself.
+    pub fn with_loopback_upstreams() -> Self {
+        MessageFramer {
+            client: PhantomData,
+            loopback: true,
         }
     }
 }
@@ -163,8 +179,12 @@ impl<C: Clone + fmt::Debug> Framer for MessageFramer<C> {
     type ReplyTo = (C, crate::MessageReplyTo);
     type Reply = MessageReply<C>;
 
-    /// [`message_upstream_addr`].
+    /// [`message_upstream_addr`], or with
+    /// [`MessageFramer::with_loopback_upstreams`] a loopback address too.
     fn upstream_addr(&self, addr: SocketAddr) -> Option<SocketAddr> {
+        if self.loopback && addr.ip().is_loopback() && addr.port() != 0 {
+            return Some(addr);
+        }
         message_upstream_addr(addr)
     }
 

@@ -6,6 +6,7 @@
 //! faro-service [--config FILE] [--state-dir DIR] status [--json]
 //! faro-service [--config FILE] [--state-dir DIR] diagnose [--lines N] [--output DIR] [--yes | --print]
 //! faro-service [--config FILE] [--state-dir DIR] goodbye [--reason uninstalled|account-deleted | --moved-to HOST] [--within SECS]
+//! faro-service [--config FILE] [--state-dir DIR] restore-dns           (the uninstaller: the computer's own DNS back)
 //! faro-service model-check [--manifest PATH] [--runs N]
 //! faro-service domains-check [--manifest PATH]
 //! faro-service run-service                          (Windows: the SCM entry point)
@@ -161,6 +162,11 @@ pub enum Command {
         #[arg(long, default_value_t = 60, value_name = "SECS")]
         within: u64,
     },
+    /// Put the computer's DNS back as it was before Faro's web filter, and
+    /// remove its firewall rules (the uninstaller runs this after stopping
+    /// the service). The service does this itself when it stops cleanly.
+    #[command(name = "restore-dns")]
+    RestoreDns,
     /// Windows: run as the Windows service (what the Service Control
     /// Manager starts). From a console it runs in the foreground like `run`.
     #[cfg(windows)]
@@ -415,6 +421,7 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
             opts.deliver_within = Duration::from_secs(within);
             cmd_goodbye(&config, opts).await
         }
+        Command::RestoreDns => cmd_restore_dns(&config),
         #[cfg(windows)]
         Command::RunService
         | Command::InstallService
@@ -424,6 +431,27 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
             unreachable!("handled above")
         }
     }
+}
+
+/// `restore-dns`: what [`crate::runtime::dns::restore_saved`] does, with
+/// the state lock held so the service can't be running.
+fn cmd_restore_dns(config: &Config) -> Result<(), CliError> {
+    let dir = StateDir::open(&config.state_dir)?;
+    let _lock = dir.try_lock()?;
+    let Some((dns, firewall)) = crate::runtime::DnsSetup::platform_restore() else {
+        println!("This computer's DNS isn't managed by Faro here; nothing to restore.");
+        return Ok(());
+    };
+    match crate::runtime::dns::restore_saved(&dir, &*dns, firewall.as_deref()) {
+        Ok(true) => println!("The computer's DNS is back on its own servers."),
+        Ok(false) => println!("Faro hadn't changed this computer's DNS."),
+        Err(e) => {
+            return Err(CliError::Usage(format!(
+                "cannot restore the computer's DNS: {e}"
+            )))
+        }
+    }
+    Ok(())
 }
 
 fn cmd_domains_check(manifest: Option<PathBuf>) -> Result<(), CliError> {
@@ -691,6 +719,10 @@ async fn cmd_run_until(
         CaptureMode::Ipc => {}
         CaptureMode::InProcess => b = b.boxed_frame_source(in_process_source()?),
     }
+    // The web filter (BLOCKING.md §8): the installed, root service only.
+    if let Some(dns) = crate::runtime::DnsSetup::platform() {
+        b = b.dns(dns);
+    }
     let service = b.build()?;
     tracing::info!(device = %service.enrollment().device_id, instance = %service.enrollment().instance_url, "starting");
     if let Some(tx) = signals {
@@ -808,6 +840,7 @@ mod windows {
             Command::Enroll { .. } => "enroll",
             Command::Goodbye { .. } => "goodbye",
             Command::Diagnose { .. } => "diagnose",
+            Command::RestoreDns => "restore-dns",
             _ => return Ok(()),
         };
         if cli.state_dir.is_some() || faro_platform_windows::acl::running_elevated() {
@@ -1328,6 +1361,12 @@ mod tests {
             }
         ));
         assert!(Cli::try_parse_from(["faro-service", "diagnose", "--print", "--yes"]).is_err());
+    }
+
+    #[test]
+    fn parses_restore_dns() {
+        let c = Cli::try_parse_from(["faro-service", "restore-dns"]).unwrap();
+        assert!(matches!(c.command, Command::RestoreDns));
     }
 
     #[test]

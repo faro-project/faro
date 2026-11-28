@@ -14,7 +14,9 @@
 //!    the bundle lists wrongly, never an always-blocked one. The block list
 //!    comes first, so when the two lists overlap the stricter one wins.
 //! 5. **The bundle:** blocked if the name or a parent is in a category the
-//!    member blocks. `adult` is always one of them.
+//!    member blocks. On the iPhone `adult` is always one of them
+//!    ([`Filter::new`]); a computer blocks exactly the categories its list
+//!    names ([`Filter::with_options`], BLOCKING.md §18 P3).
 //!
 //! The filter keeps no state about queries. It never records a name, so
 //! deciding about an allowed name leaves nothing behind.
@@ -181,7 +183,8 @@ pub const MAX_LIST_ENTRIES: usize = 10_000;
 /// to the tunnel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterConfig {
-    /// Categories to block on top of `adult`, which is always blocked.
+    /// Categories to block. On the iPhone `adult` is blocked as well,
+    /// always ([`FilterOptions`]).
     #[serde(default)]
     pub categories: BTreeSet<Category>,
     /// Names to block, with their subdomains.
@@ -271,6 +274,35 @@ pub fn always_blocked(name: &str) -> Option<AlwaysBlockedKind> {
     })
 }
 
+/// How a [`Filter`] treats what the member didn't choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterOptions {
+    /// Block `adult` whatever [`FilterConfig::categories`] says. True on
+    /// the iPhone (IOS.md §9, [`Filter::new`]). False on a computer and on
+    /// Android, which block exactly what the member's list names, and
+    /// nothing but the always-blocked names until there is a list
+    /// (BLOCKING.md §5, §18 P3).
+    pub always_block_adult: bool,
+}
+
+impl FilterOptions {
+    /// The iPhone's: `adult` always blocked.
+    pub const IPHONE: FilterOptions = FilterOptions {
+        always_block_adult: true,
+    };
+    /// A computer's and Android's: exactly what the list says.
+    pub const EXACT: FilterOptions = FilterOptions {
+        always_block_adult: false,
+    };
+}
+
+impl Default for FilterOptions {
+    /// [`FilterOptions::IPHONE`], so [`Filter::new`] keeps its meaning.
+    fn default() -> Self {
+        FilterOptions::IPHONE
+    }
+}
+
 /// The block decision for one member's choices and one bundle.
 #[derive(Clone)]
 pub struct Filter {
@@ -298,12 +330,27 @@ impl fmt::Debug for Filter {
 }
 
 impl Filter {
-    /// A filter over `categorizer` with the member's `config`.
+    /// A filter over `categorizer` with the member's `config`, `adult`
+    /// always blocked: the iPhone's ([`FilterOptions::IPHONE`]).
     pub fn new(
         categorizer: impl Into<Arc<DomainCategorizer>>,
         config: &FilterConfig,
     ) -> Result<Self, ConfigError> {
-        let mut blocked_mask = 1u64 << Category::Adult.bit().unwrap_or(0);
+        Filter::with_options(categorizer, config, FilterOptions::IPHONE)
+    }
+
+    /// A filter over `categorizer` with the member's `config` and these
+    /// options. A computer uses [`FilterOptions::EXACT`].
+    pub fn with_options(
+        categorizer: impl Into<Arc<DomainCategorizer>>,
+        config: &FilterConfig,
+        options: FilterOptions,
+    ) -> Result<Self, ConfigError> {
+        let mut blocked_mask = if options.always_block_adult {
+            1u64 << Category::Adult.bit().unwrap_or(0)
+        } else {
+            0
+        };
         for &c in &config.categories {
             let bit = c.bit().ok_or(ConfigError::BadCategory(c))?;
             blocked_mask |= 1u64 << bit;
@@ -333,7 +380,7 @@ impl Filter {
         self.instance_host.as_deref() == Some(name)
     }
 
-    /// Categories this filter blocks, `adult` among them.
+    /// Categories this filter blocks (`adult` among them on the iPhone).
     pub fn blocked_categories(&self) -> Vec<Category> {
         Category::from_mask(self.blocked_mask)
     }

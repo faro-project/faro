@@ -109,8 +109,8 @@ pub use burst::{BurstCandidate, BurstDetector, BurstThresholds};
 pub use counters::{BlockedSummary, Counters, HostCount};
 pub use dns::{DnsError, DnsName, DnsQuery};
 pub use filter::{
-    BlockCategory, BlockReason, ConfigError, Filter, FilterConfig, Verdict, ALWAYS_BLOCKED,
-    ALWAYS_BLOCKED_VERSION,
+    BlockCategory, BlockReason, ConfigError, Filter, FilterConfig, FilterOptions, Verdict,
+    ALWAYS_BLOCKED, ALWAYS_BLOCKED_VERSION,
 };
 pub use framer::{IpFramer, MessageFramer, MessageReply};
 pub use packet::{BuildError, PacketError};

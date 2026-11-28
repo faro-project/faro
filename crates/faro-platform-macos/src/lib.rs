@@ -11,6 +11,8 @@
 //! | `TamperSignals` | [`MacTamper`]: permission revocation, VM, VPN, windows hidden from capture ([`hidden_windows`]) (edge-triggered) | agent |
 //! | `ServiceHost` | [`MacServiceHost`]: launchd plists, `SMAppService`, console sessions | service |
 //! | `BootClock` | [`MacBootClock`]: `mach_continuous_time`, `kern.bootsessionuuid` ([`boot_clock`]) | service |
+//! | `dns::SystemDns` | [`dns::MacSystemDns`]: network services' DNS in `SCPreferences`, the dynamic store, `dscacheutil` | service |
+//! | `dns::DohFirewall` | [`pf::PfFirewall`]: a `pf` anchor under `com.apple/faro` with its own enable token | service |
 //!
 //! [`block_screen`] draws the block screen over the browser window
 //! (`faro_platform::BlockScreen`, BLOCKING.md §9) on the main thread.
@@ -58,11 +60,17 @@ pub mod capture;
 #[cfg(target_os = "macos")]
 mod cf;
 #[cfg(target_os = "macos")]
+pub mod command;
+#[cfg(target_os = "macos")]
 pub mod convert;
+#[cfg(target_os = "macos")]
+pub mod dns;
 #[cfg(target_os = "macos")]
 pub mod foreground;
 #[cfg(target_os = "macos")]
 pub mod hidden_windows;
+#[cfg(target_os = "macos")]
+pub mod pf;
 #[cfg(target_os = "macos")]
 pub mod service;
 #[cfg(target_os = "macos")]

@@ -392,6 +392,11 @@ pub enum Control {
         Vec<faro_core::EventRequest>,
         oneshot::Sender<BTreeSet<String>>,
     ),
+    /// `blocked_summary` events and `dns` burst flags from the resolver
+    /// (runtime/dns), oldest first: commit them in order, and answer with
+    /// how many are done (committed, or dropped as unbuildable), stopping at
+    /// the first that can't be committed yet.
+    DnsEvents(Vec<EventBody>, oneshot::Sender<usize>),
     /// A closed `block_screen_summary` bucket (runtime/screen.rs): commit it
     /// and add it to the day's report. A capture-class event: if it can't
     /// be committed it is dropped, not retried.
@@ -1021,6 +1026,30 @@ impl Core {
             }
         }
         committed
+    }
+
+    async fn dns_events(&mut self, bodies: Vec<EventBody>) -> usize {
+        let mut done = 0;
+        for body in bodies {
+            let urgency = self.settings.urgency().urgency_for(&body);
+            let r = self.try_commit(&body, urgency).await;
+            self.note_commit_result(&r);
+            match r {
+                Ok((seq, ts)) => match &body {
+                    EventBody::Flag(flag) => {
+                        self.journal.flag(seq, ts, flag);
+                        self.status.update(|s| s.flags += 1);
+                    }
+                    _ => self.journal.seq(seq),
+                },
+                Err(CommitFail::Permanent) => {
+                    tracing::error!(kind = ?body.kind(), "dropped a DNS filter event that cannot be built");
+                }
+                Err(CommitFail::Transient) => break,
+            }
+            done += 1;
+        }
+        done
     }
 
     /// Commit a `block_screen_summary` and count it in today's report.
@@ -2369,6 +2398,10 @@ impl Core {
             Control::BlockEvents(events, done) => {
                 let committed = self.block_events(events).await;
                 let _ = done.send(committed);
+            }
+            Control::DnsEvents(bodies, done) => {
+                let n = self.dns_events(bodies).await;
+                let _ = done.send(n);
             }
             Control::Summary(body) => self.block_screen_summary(body).await,
             Control::ClockChanged => {

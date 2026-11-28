@@ -70,6 +70,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
     "CFArray",
     "CFBase",
     "CFCGTypes",
+    "CFData",
     "CFDictionary",
     "CFNumber",
     "CFString",
@@ -110,11 +111,16 @@ objc2-application-services = { version = "0.3.2", default-features = false, feat
     "AXUIElement",
     "AXValue",
 ] }
+# The console user (`service`), and system DNS (`dns`): network services
+# in SCPreferences, DNS state and change notifications in the dynamic store.
 objc2-system-configuration = { version = "0.3.2", default-features = false, features = [
     "std",
     "libc",
+    "dispatch2",
     "SCDynamicStore",
     "SCDynamicStoreCopySpecific",
+    "SCNetworkConfiguration",
+    "SCPreferences",
 ] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = [
     "std",

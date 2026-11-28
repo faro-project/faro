@@ -16,7 +16,9 @@
 #      instead of the goodbye. If the instance already retired this
 #      computer (its member removed it, or the account was deleted), allies
 #      were told then: goodbye says so and the uninstall goes ahead.
-#   3. Stop the agent in every account's session, then remove the programs,
+#   3. Put the computer's DNS back on its own servers and remove the web
+#      filter's firewall rules (`faro-service restore-dns`), stop the agent
+#      in every account's session, then remove the programs,
 #      the launchd jobs, the state directory (device key and outbox), the
 #      logs (/Library/Logs/Faro and each account's ~/Library/Logs/Faro) and
 #      the package receipt.
@@ -110,6 +112,29 @@ else
 fi
 
 # ---- 3. remove --------------------------------------------------------------
+# The web filter: put the computer's DNS back on its own servers and take
+# the encrypted-DNS firewall rules out (docs/BLOCKING.md 8.2). The stopped
+# service did this already unless it crashed; this does it from the saved
+# originals. Without the program, or if it fails, every network service
+# still pointing at Faro's resolver goes back to automatic DNS, so the
+# computer is never left without DNS.
+restore_dns_fallback() {
+    local svc servers
+    networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | sed 's/^\*//' | while IFS= read -r svc; do
+        [[ -n "$svc" ]] || continue
+        servers="$(networksetup -getdnsservers "$svc" 2>/dev/null | sort | tr '\n' ' ')"
+        if [[ "$servers" == "127.0.0.1 ::1 " || "$servers" == "127.0.0.1 " ]]; then
+            networksetup -setdnsservers "$svc" Empty || true
+        fi
+    done
+    pfctl -a com.apple/faro -F all >/dev/null 2>&1 || true
+    dscacheutil -flushcache >/dev/null 2>&1 || true
+    killall -HUP mDNSResponder >/dev/null 2>&1 || true
+}
+say "restoring the computer's own DNS"
+if [[ ! -x "$SERVICE" ]] || ! "$SERVICE" restore-dns; then
+    restore_dns_fallback
+fi
 # An update install job left from an earlier update (its plist is in the
 # state directory, removed below).
 if launchctl print "system/org.faro.update" >/dev/null 2>&1; then
