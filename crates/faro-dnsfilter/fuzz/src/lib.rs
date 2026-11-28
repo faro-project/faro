@@ -8,9 +8,11 @@
 //! shows.
 
 use faro_detect::{Category, DomainCategorizerBuilder};
+use faro_dnsfilter::framer::MAX_MESSAGE_REPLY;
+use faro_dnsfilter::session::{Skipped, MAX_QUERY};
 use faro_dnsfilter::{
-    dns, parse_packet, tunnel, Action, Counters, Engine, Filter, FilterConfig, Session, Step,
-    Verdict, WrapError,
+    dns, parse_packet, tunnel, Action, Counters, Engine, Filter, FilterConfig, FramedStep,
+    MessageSession, Session, Step, Verdict, WrapError,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
@@ -119,17 +121,7 @@ pub fn packet(data: &[u8]) -> bool {
                 filter().decide(q.dns.name.as_str(), q.dns.qtype),
                 Verdict::Block { .. }
             ));
-            let msg = q.upstream_payload();
-            // The question on the wire: the name's length bytes and labels
-            // (its dotted length plus two, or one for the root), type, class.
-            let n = q.dns.name.len();
-            let question = if n == 0 { 1 } else { n + 2 } + 4;
-            let flags = u16::from_be_bytes([msg[2], msg[3]]);
-            let reply_flags = 0x8000 | (flags & 0x0110) | 0x0080 | 3;
-            let mut expect = msg[..2].to_vec();
-            expect.extend_from_slice(&reply_flags.to_be_bytes());
-            expect.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
-            expect.extend_from_slice(&msg[12..12 + question]);
+            let expect = expected_nxdomain(q.upstream_payload(), q.dns.name.len());
             check_built(&r, q.server, q.client, &expect);
             assert!(!e.counters().is_empty(), "a blocked lookup is counted");
             true
@@ -160,6 +152,186 @@ pub fn packet(data: &[u8]) -> bool {
         }
         (action, parsed) => panic!("{action:?} for {parsed:?}"),
     }
+}
+
+/// The `NXDOMAIN` for the query `msg` whose name is `name_len` bytes with
+/// dots, by this file's own reading: the id, `QR`, `RA` and rcode 3 with
+/// `RD` and `CD` copied, one question, and the question echoed.
+fn expected_nxdomain(msg: &[u8], name_len: usize) -> Vec<u8> {
+    // The question on the wire: the name's length bytes and labels (its
+    // dotted length plus two, or one for the root), type, class.
+    let question = if name_len == 0 { 1 } else { name_len + 2 } + 4;
+    let flags = u16::from_be_bytes([msg[2], msg[3]]);
+    let reply_flags = 0x8000 | (flags & 0x0110) | 0x0080 | 3;
+    let mut expect = msg[..2].to_vec();
+    expect.extend_from_slice(&reply_flags.to_be_bytes());
+    expect.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+    expect.extend_from_slice(&msg[12..12 + question]);
+    expect
+}
+
+/// The `dns` target: one bare DNS message, as a computer's resolver reads
+/// it from a UDP socket or (without its length) a TCP connection. Returns
+/// whether it was answered or forwarded.
+///
+/// Through `Engine::handle_dns`, it must get the decision, the reply and
+/// the counts it gets as a packet through `Engine::handle_packet`; a
+/// blocked name gets exactly the `NXDOMAIN` by this file's reading, an
+/// allowed one is forwarded unchanged and never counted. Through a
+/// `MessageSession`, a forwarded query goes upstream with only its id
+/// changed, and its answer (the query echoed back) comes back to the same
+/// client with the client's id: unchanged, or as `NXDOMAIN` only for a
+/// blocked alias by this file's parser, and refetched over TCP when
+/// truncated.
+pub fn dns(data: &[u8]) -> bool {
+    let now = 1_800_000_000_000;
+    let mut e = Engine::new(filter().clone());
+    let h = e.handle_dns(data, now, true);
+    let parsed = dns::parse_query(data);
+
+    // The same message as a packet to the tunnel.
+    let client: SocketAddr = "10.0.0.2:53000".parse().expect("addr");
+    let server: SocketAddr = "198.18.0.53:53".parse().expect("addr");
+    if let Ok(packet) = faro_dnsfilter::packet::build_udp(client, server, data) {
+        let mut by_packet = Engine::new(filter().clone());
+        let hp = by_packet.handle_packet(&packet, now, true);
+        assert_eq!(hp.burst, h.burst);
+        assert_eq!(by_packet.counters(), e.counters(), "the same counts");
+        match (&hp.action, &h.action) {
+            (Action::Reply(p), Action::Reply(m)) => {
+                check_built(p, server, client, m);
+            }
+            (
+                Action::Forward {
+                    payload: a,
+                    reply_to: ra,
+                },
+                Action::Forward {
+                    payload: b,
+                    reply_to: rb,
+                },
+            ) => {
+                assert_eq!(a, b);
+                assert_eq!(ra.id(), rb.id());
+            }
+            (Action::Drop(a), Action::Drop(b)) => assert_eq!(a, b),
+            (p, m) => panic!("{p:?} as a packet, {m:?} as a message"),
+        }
+    }
+
+    let reached = match (h.action, &parsed) {
+        (Action::Reply(r), Ok(q)) => {
+            check_name(q.name.as_str());
+            assert!(filter().decide(q.name.as_str(), q.qtype).is_blocked());
+            assert_eq!(r, expected_nxdomain(data, q.name.len()));
+            assert!(!e.counters().is_empty(), "a blocked lookup is counted");
+            true
+        }
+        (Action::Forward { payload, reply_to }, Ok(q)) => {
+            check_name(q.name.as_str());
+            assert_eq!(filter().decide(q.name.as_str(), q.qtype), Verdict::Allow);
+            assert_eq!(payload, data, "forwarded byte for byte");
+            assert!(
+                e.counters().is_empty(),
+                "an allowed lookup is never counted"
+            );
+            assert!(h.burst.is_none());
+            assert_eq!(reply_to.id(), q.id);
+            let mut answer = data.to_vec();
+            answer[2] |= 0x80;
+            if answer.len() <= MAX_MESSAGE_REPLY {
+                assert_eq!(reply_to.wrap(&answer), Ok(answer));
+            }
+            true
+        }
+        (Action::Drop(_), Err(_)) => {
+            assert!(e.counters().is_empty());
+            false
+        }
+        (action, parsed) => panic!("{action:?} for {parsed:?}"),
+    };
+
+    // Through the resolver's session, from client 9.
+    let upstream: SocketAddr = "192.168.1.1:53".parse().expect("addr");
+    let mut s: MessageSession<u32> = MessageSession::new(Engine::new(filter().clone()), 0x5eed);
+    s.set_upstreams([upstream]);
+    let is_error_reply = |m: &[u8], q: &dns::DnsQuery<'_>| {
+        m.len() > 12 && m[..2] == data[..2] && &m[12..] == q.question_bytes()
+    };
+    match s.query(9, data, now, true) {
+        FramedStep::Reply(r) => {
+            let q = parsed.as_ref().expect("only a query gets a reply");
+            assert_eq!(r.client, 9);
+            assert!(is_error_reply(&r.message, q), "the question only");
+            match r.message[3] & 0x0f {
+                3 => assert!(filter().decide(q.name.as_str(), q.qtype).is_blocked()),
+                2 => assert!(data.len() > MAX_QUERY, "SERVFAIL for a query too large"),
+                other => panic!("rcode {other}"),
+            }
+            assert_eq!(s.pending(), 0);
+        }
+        FramedStep::Send { server, payload } => {
+            assert!(reached);
+            assert_eq!(server, upstream);
+            assert_eq!(&payload[2..], &data[2..], "only the id changes");
+            assert_eq!(s.pending(), 1);
+            let mut answer = payload.clone();
+            answer[2] |= 0x80;
+            let step = s.answer(upstream, &answer, false, now, true);
+            let counted: Vec<String> = s
+                .engine()
+                .counters()
+                .summaries()
+                .into_iter()
+                .flat_map(|b| b.hosts.into_iter().map(|h| h.host))
+                .collect();
+            for h in &counted {
+                assert!(filter().decide(h, 5).is_blocked(), "{h} counted");
+            }
+            let blocked_target =
+                targets(&answer).map(|t| t.iter().any(|n| filter().decide(n, 5).is_blocked()));
+            match step {
+                FramedStep::Reply(r) => {
+                    let q = parsed.as_ref().expect("forwarded, so parsed");
+                    assert_eq!(r.client, 9);
+                    assert_eq!(&r.message[..2], &data[..2], "the client's id");
+                    if r.message[2..] == answer[2..] {
+                        assert!(!dns::is_truncated(&answer), "a truncated answer passed");
+                        // Answers for the instance host are not checked.
+                        if !filter().is_instance_host(q.name.as_str()) {
+                            assert_ne!(blocked_target, Some(true), "a blocked alias passed");
+                        }
+                        assert!(counted.is_empty());
+                    } else {
+                        assert!(is_error_reply(&r.message, q));
+                        match r.message[3] & 0x0f {
+                            3 => {
+                                assert_ne!(blocked_target, Some(false), "NXDOMAIN, no alias");
+                                assert!(!counted.is_empty());
+                            }
+                            2 => assert!(counted.is_empty()),
+                            other => panic!("rcode {other}"),
+                        }
+                    }
+                    assert_eq!(s.pending(), 0);
+                }
+                FramedStep::SendTcp {
+                    server: to,
+                    payload: again,
+                    ..
+                } => {
+                    assert!(dns::is_truncated(&answer));
+                    assert_eq!(to, upstream);
+                    assert_eq!(again, payload);
+                    assert!(counted.is_empty());
+                }
+                other => panic!("{other:?} for an echoed answer"),
+            }
+        }
+        FramedStep::Nothing(Skipped::Dropped(_)) => assert!(parsed.is_err()),
+        other => panic!("{other:?} for a query"),
+    }
+    reached
 }
 
 /// The `response` target: an arbitrary upstream answer wrapped for one of
@@ -562,6 +734,7 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
     ] {
         add("packet", &format!("v4-{name}"), v4(&query(n, 1)));
         add("packet", &format!("v6-{name}"), v6(&query(n, 28)));
+        add("dns", &format!("dns-{name}"), query(n, 1));
     }
     let mut pointer = query("", 1);
     pointer.truncate(12);
@@ -573,6 +746,34 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
     let mut tcp = hex(V4_QUERY);
     tcp[9] = 6;
     add("packet", "tcp", tcp);
+
+    // Bare messages, as the resolver reads them.
+    add("dns", "dns-v4-fixture", hex(V4_QUERY)[28..].to_vec());
+    add("dns", "dns-v6-fixture", hex(V6_QUERY)[48..].to_vec());
+    add("dns", "pointer-loop", pointer);
+    add("dns", "two-questions", two);
+    let mut response = query("www.wikipedia.org", 1);
+    response[2] |= 0x80;
+    add("dns", "a-response", response);
+    let allowed = query("www.wikipedia.org", 1);
+    let framed = [&(allowed.len() as u16).to_be_bytes()[..], &allowed].concat();
+    add("dns", "tcp-length-left-on", framed);
+    let mut tc = allowed.clone();
+    tc[2] |= 0x02;
+    add("dns", "dns-truncated", tc);
+    // An allowed query carrying a CNAME to a blocked name after its
+    // question: echoed back as its answer, it must get NXDOMAIN.
+    let mut alias = allowed.clone();
+    alias[7] = 1;
+    alias.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 15]);
+    alias.extend_from_slice(b"\x03cdn\x04porn\x04test\x00");
+    add("dns", "dns-blocked-alias", alias);
+    // The same for the instance host, whose answers pass unchecked.
+    let mut instance = query("faro.example.org", 1);
+    instance[7] = 1;
+    instance.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 5]);
+    instance.extend_from_slice(b"\x03xxx\x00");
+    add("dns", "dns-instance-alias", instance);
 
     let answer = hex("abcd8180 00010001 00000000
          03777777 07457861 6d706c65 03636f6d 00 0001 0001
@@ -684,9 +885,17 @@ mod tests {
                 "response" => response(&bytes),
                 "answer" => answer(&bytes),
                 "state" => state(&bytes),
+                "dns" => dns(&bytes),
                 _ => unreachable!(),
             };
-            let expect_drop = ["pointer-loop", "two-questions", "tcp"].contains(&name.as_str());
+            let expect_drop = [
+                "pointer-loop",
+                "two-questions",
+                "tcp",
+                "a-response",
+                "tcp-length-left-on",
+            ]
+            .contains(&name.as_str());
             assert_eq!(reached, !expect_drop, "{target}/{name}");
         }
     }
@@ -728,6 +937,7 @@ mod tests {
                 "packet" => packet(&b),
                 "response" => response(&b),
                 "answer" => answer(&b),
+                "dns" => dns(&b),
                 _ => state(&b),
             };
             total += 1;
@@ -756,6 +966,10 @@ mod tests {
                         "answer" => {
                             answer(&b);
                             answer(&b[..i]);
+                        }
+                        "dns" => {
+                            dns(&b);
+                            dns(&b[..i]);
                         }
                         _ => {
                             state(&b);

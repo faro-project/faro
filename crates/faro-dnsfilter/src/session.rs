@@ -1,13 +1,26 @@
-//! Forwarding, as the tunnel runs it: [`Session`] wraps the [`Engine`]
-//! with the queries in flight, so the tunnel only moves bytes between the
-//! packet flow and its sockets.
+//! Forwarding, as the tunnel or the resolver runs it: a [`FramedSession`]
+//! wraps the [`Engine`] with the queries in flight, so the caller only
+//! moves bytes between its clients and its sockets.
 //!
 //! ```text
-//! packet ─▶ Session::packet ─┬▶ Reply: write the packets back (NXDOMAIN, or SERVFAIL without an upstream)
-//!                            └▶ Send: UDP to the upstream resolver ─▶ Session::answer ─┬▶ Reply: the checked answer
-//!                                                                                      ├▶ SendTcp: fetch it again over TCP
-//!                                                                                      └▶ Nothing
+//! packet  ─▶ Session::packet ───────┬▶ Reply: send it back (NXDOMAIN, or SERVFAIL without an upstream)
+//! message ─▶ MessageSession::query ─┤
+//!                                   └▶ Send: UDP to the upstream resolver ─▶ answer ─┬▶ Reply: the checked answer
+//!                                                                                    ├▶ SendTcp: fetch it again over TCP
+//!                                                                                    └▶ Nothing
 //! ```
+//!
+//! The session is generic over a [`Framer`], which says how queries
+//! arrive and replies leave ([`framer`](crate::framer) has the table):
+//!
+//! * [`Session`] (an [`IpFramer`]) takes raw IP packets from a packet
+//!   tunnel and gives packets back: the iPhone, and Android.
+//! * [`MessageSession`] (a [`MessageFramer`]) takes bare DNS messages from
+//!   a resolver's UDP and TCP sockets, each with the caller's token for the
+//!   client, and gives each reply back with that token: a computer. A TCP
+//!   query comes without its two-byte length; the caller strips it.
+//!
+//! Everything below is the same for both.
 //!
 //! * **Ids.** Each forwarded query gets a random id of the session's own,
 //!   unused by any other query in flight, so two clients that picked the
@@ -19,8 +32,10 @@
 //! * **Truncated answers.** One with `TC` set is never passed on, because
 //!   the client would retry over TCP and the tunnel answers no TCP. The
 //!   session asks for the whole answer from the same resolver over TCP
-//!   ([`Step::SendTcp`]) and sends that back over UDP, in fragments when it
-//!   is larger than [`tunnel::MTU`].
+//!   ([`FramedStep::SendTcp`]) and sends that back over UDP, in fragments
+//!   when it is larger than [`tunnel::MTU`](crate::tunnel::MTU). A [`MessageSession`] does the
+//!   same, and sends the whole answer as one message (one datagram to a
+//!   UDP client).
 //! * **Every answer is checked** ([`Engine::check_answer`]) before it goes
 //!   back: a blocked alias target gets `NXDOMAIN`, an answer that can't be
 //!   read gets `SERVFAIL`.
@@ -30,6 +45,9 @@
 //!   its own choosing.
 //! * **Failover.** When a query sent to the preferred resolver times out,
 //!   the next one becomes preferred. The client retries on its own.
+//! * **Upstreams that would loop** are refused ([`Framer::upstream_addr`]):
+//!   loopback (where a computer's resolver itself listens) and the
+//!   tunnel's own addresses, among others.
 //!
 //! **Privacy.** The session holds a forwarded query (and so its name) only
 //! while it is in flight: until its answer comes back, it fails, or it
@@ -38,8 +56,8 @@
 //! more than 2 MiB of them. Its `Debug` output never shows one.
 
 use crate::dns::{self, DnsQuery};
-use crate::packet::build_udp_fragments;
-use crate::{tunnel, Action, AnswerCheck, BurstCandidate, Engine, Reject, ReplyTo};
+use crate::framer::{Framer, IpFramer, MessageFramer, MessageReply};
+use crate::{Action, AnswerCheck, BurstCandidate, Engine, Reject};
 use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
@@ -55,13 +73,13 @@ pub const UDP_TIMEOUT_MS: i64 = 4_000;
 pub const TCP_TIMEOUT_MS: i64 = 10_000;
 /// Most upstream resolvers kept.
 pub const MAX_UPSTREAMS: usize = 8;
-/// Most burst candidates held until [`Session::take_bursts`].
+/// Most burst candidates held until [`FramedSession::take_bursts`].
 pub const MAX_BURSTS: usize = 16;
 
 /// Why a step does nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skipped {
-    /// The packet was dropped ([`Action::Drop`]).
+    /// The packet or message was dropped ([`Action::Drop`]).
     Dropped(Reject),
     /// An answer to no query in flight: late, a duplicate, or forged.
     NotPending,
@@ -75,20 +93,32 @@ pub enum Skipped {
     Unbuildable,
 }
 
-/// What the tunnel should do next.
+/// What the tunnel should do next: a [`FramedStep`] whose replies are
+/// packets.
+pub type Step = FramedStep<Vec<Vec<u8>>>;
+
+/// What the resolver should do next: a [`FramedStep`] whose replies are
+/// DNS messages, each for one of its clients.
+pub type MessageStep<C> = FramedStep<MessageReply<C>>;
+
+/// What the caller should do next. `R` is the framer's reply
+/// ([`Framer::Reply`]).
 #[derive(Clone, PartialEq, Eq)]
-pub enum Step {
-    /// Write these packets back to the tunnel, in order.
-    Reply(Vec<Vec<u8>>),
+pub enum FramedStep<R> {
+    /// Send this back: for a [`Session`], packets to write to the tunnel,
+    /// in order; for a [`MessageSession`], one message and the client it
+    /// goes to.
+    Reply(R),
     /// Send `payload` to `server` over UDP, and the answer to
-    /// [`Session::answer`].
+    /// [`FramedSession::answer`].
     Send {
         server: SocketAddr,
         payload: Vec<u8>,
     },
     /// Send `payload` to `server` over TCP (with the two-byte length in
-    /// front), and the answer, without its length, to [`Session::answer`]
-    /// with `tcp` set. If that fails, call [`Session::failed`] with `id`.
+    /// front), and the answer, without its length, to
+    /// [`FramedSession::answer`] with `tcp` set. If that fails, call
+    /// [`FramedSession::failed`] with `id`.
     SendTcp {
         server: SocketAddr,
         id: u16,
@@ -98,27 +128,46 @@ pub enum Step {
     Nothing(Skipped),
 }
 
-impl fmt::Debug for Step {
-    /// Sizes only: a forwarded payload holds an allowed name.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl<R> FramedStep<R> {
+    /// Sizes only: a forwarded payload holds an allowed name, and so may
+    /// a reply.
+    fn fmt_with(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        reply: impl FnOnce(&R, &mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> fmt::Result {
         match self {
-            Step::Reply(p) => write!(f, "Reply({} packets)", p.len()),
-            Step::Send { server, payload } => {
+            FramedStep::Reply(r) => reply(r, f),
+            FramedStep::Send { server, payload } => {
                 write!(f, "Send({server}, {} bytes)", payload.len())
             }
-            Step::SendTcp {
+            FramedStep::SendTcp {
                 server,
                 id,
                 payload,
             } => write!(f, "SendTcp({server}, id {id}, {} bytes)", payload.len()),
-            Step::Nothing(why) => write!(f, "Nothing({why:?})"),
+            FramedStep::Nothing(why) => write!(f, "Nothing({why:?})"),
         }
     }
 }
 
-/// A query in flight.
-struct Pending {
-    reply_to: ReplyTo,
+impl fmt::Debug for Step {
+    /// Sizes only: a forwarded payload holds an allowed name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with(f, |p, f| write!(f, "Reply({} packets)", p.len()))
+    }
+}
+
+impl<C: fmt::Debug> fmt::Debug for MessageStep<C> {
+    /// Sizes only: a forwarded payload or a reply holds an allowed name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with(f, |r, f| write!(f, "Reply({r:?})"))
+    }
+}
+
+/// A query in flight. `R` is the framer's [`Framer::ReplyTo`].
+struct Pending<R> {
+    reply_to: R,
     /// The client's query, with the client's id.
     query: Vec<u8>,
     server: SocketAddr,
@@ -126,7 +175,7 @@ struct Pending {
     tcp: bool,
 }
 
-impl Pending {
+impl<R> Pending<R> {
     fn expired(&self, now_ms: i64) -> bool {
         let limit = if self.tcp {
             TCP_TIMEOUT_MS
@@ -153,7 +202,7 @@ impl Pending {
     }
 }
 
-impl fmt::Debug for Pending {
+impl<R: fmt::Debug> fmt::Debug for Pending<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pending")
             .field("reply_to", &self.reply_to)
@@ -165,20 +214,29 @@ impl fmt::Debug for Pending {
     }
 }
 
-/// The engine with the queries in flight, for one tunnel.
-pub struct Session {
+/// The session of a packet tunnel (the iPhone, Android): IP packets in,
+/// IP packets out.
+pub type Session = FramedSession<IpFramer>;
+
+/// The session of a resolver on the computer itself: DNS messages in,
+/// each with the caller's token `C` for its client, and messages out to
+/// that client.
+pub type MessageSession<C> = FramedSession<MessageFramer<C>>;
+
+/// The engine with the queries in flight, for one tunnel or resolver.
+pub struct FramedSession<F: Framer> {
     engine: Engine,
+    framer: F,
     upstreams: Vec<SocketAddr>,
     preferred: usize,
-    pending: HashMap<u16, Pending>,
+    pending: HashMap<u16, Pending<F::ReplyTo>>,
     rng: u64,
-    frag_ident: u32,
     bursts: Vec<BurstCandidate>,
 }
 
-impl fmt::Debug for Session {
+impl<F: Framer> fmt::Debug for FramedSession<F> {
     /// Leaves out the id generator's state, from which the next ids could
-    /// be guessed.
+    /// be guessed, and the framer's.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
             .field("engine", &self.engine)
@@ -190,20 +248,75 @@ impl fmt::Debug for Session {
     }
 }
 
-impl Session {
-    /// A session over `engine`. `seed` seeds the query ids: pass random
-    /// bytes from the OS, so an off-path attacker can't guess them.
+impl FramedSession<IpFramer> {
+    /// A tunnel's session over `engine`. `seed` seeds the query ids: pass
+    /// random bytes from the OS, so an off-path attacker can't guess them.
     pub fn new(engine: Engine, seed: u64) -> Self {
-        let mut s = Session {
+        FramedSession::with_framer(engine, IpFramer::default(), seed)
+    }
+
+    /// One packet from the tunnel.
+    pub fn packet(&mut self, packet: &[u8], now_ms: i64, screen_on: bool) -> Step {
+        self.expire(now_ms);
+        let h = self.engine.handle_packet(packet, now_ms, screen_on);
+        self.note_burst(h.burst);
+        match h.action {
+            Action::Reply(p) => FramedStep::Reply(vec![p]),
+            Action::Drop(r) => FramedStep::Nothing(Skipped::Dropped(r)),
+            Action::Forward { payload, reply_to } => self.forward(payload, reply_to, now_ms),
+        }
+    }
+}
+
+impl<C: Clone + fmt::Debug> FramedSession<MessageFramer<C>> {
+    /// A resolver's session over `engine`. `seed` seeds the query ids: pass
+    /// random bytes from the OS, so an off-path attacker can't guess them.
+    pub fn new(engine: Engine, seed: u64) -> Self {
+        FramedSession::with_framer(engine, MessageFramer::default(), seed)
+    }
+
+    /// One DNS query from `client`: a UDP datagram's payload, or one
+    /// message read from a TCP connection **without** its two-byte length
+    /// (the caller strips it, and puts one in front of the reply).
+    /// `client` is the caller's own token, handed back with the reply; it
+    /// must hold no name, since the session's `Debug` output shows it.
+    pub fn query(
+        &mut self,
+        client: C,
+        message: &[u8],
+        now_ms: i64,
+        screen_on: bool,
+    ) -> MessageStep<C> {
+        self.expire(now_ms);
+        let h = self.engine.handle_dns(message, now_ms, screen_on);
+        self.note_burst(h.burst);
+        match h.action {
+            Action::Reply(message) => FramedStep::Reply(MessageReply { client, message }),
+            Action::Drop(r) => FramedStep::Nothing(Skipped::Dropped(r)),
+            Action::Forward { payload, reply_to } => {
+                self.forward(payload, (client, reply_to), now_ms)
+            }
+        }
+    }
+}
+
+impl<F: Framer> FramedSession<F> {
+    /// A session over `engine` with this framer. `seed` seeds the query
+    /// ids: pass random bytes from the OS, so an off-path attacker can't
+    /// guess them. [`Session::new`] and [`MessageSession::new`] are this
+    /// with Faro's two framers.
+    pub fn with_framer(engine: Engine, framer: F, seed: u64) -> Self {
+        let mut s = FramedSession {
             engine,
+            framer,
             upstreams: Vec::new(),
             preferred: 0,
             pending: HashMap::new(),
             rng: seed,
-            frag_ident: 0,
             bursts: Vec::new(),
         };
-        s.frag_ident = s.next_random() as u32;
+        let r = s.next_random();
+        s.framer.seed(r);
         s
     }
 
@@ -216,14 +329,20 @@ impl Session {
     }
 
     /// Use these resolvers, the network's own, in order of preference.
-    /// Unusable addresses ([`tunnel::upstream_addr`]) and duplicates are left
-    /// out, and at most [`MAX_UPSTREAMS`] kept. Returns the ones kept.
+    /// Unusable addresses ([`Framer::upstream_addr`]:
+    /// [`tunnel::upstream_addr`](crate::tunnel::upstream_addr) for a tunnel,
+    /// [`message_upstream_addr`](crate::framer::message_upstream_addr) for
+    /// a resolver) and duplicates are left out, and at most
+    /// [`MAX_UPSTREAMS`] kept. Returns the ones kept.
     pub fn set_upstreams(
         &mut self,
         servers: impl IntoIterator<Item = SocketAddr>,
     ) -> &[SocketAddr] {
         let mut kept: Vec<SocketAddr> = Vec::new();
-        for s in servers.into_iter().filter_map(tunnel::upstream_addr) {
+        for s in servers
+            .into_iter()
+            .filter_map(|a| self.framer.upstream_addr(a))
+        {
             if !kept.contains(&s) && kept.len() < MAX_UPSTREAMS {
                 kept.push(s);
             }
@@ -265,22 +384,15 @@ impl Session {
         std::mem::take(&mut self.bursts)
     }
 
-    /// One packet from the tunnel.
-    pub fn packet(&mut self, packet: &[u8], now_ms: i64, screen_on: bool) -> Step {
-        self.expire(now_ms);
-        let h = self.engine.handle_packet(packet, now_ms, screen_on);
-        self.note_burst(h.burst);
-        match h.action {
-            Action::Reply(p) => Step::Reply(vec![p]),
-            Action::Drop(r) => Step::Nothing(Skipped::Dropped(r)),
-            Action::Forward { payload, reply_to } => self.forward(payload, reply_to, now_ms),
-        }
-    }
-
-    fn forward(&mut self, payload: &[u8], reply_to: ReplyTo, now_ms: i64) -> Step {
+    fn forward(
+        &mut self,
+        payload: &[u8],
+        reply_to: F::ReplyTo,
+        now_ms: i64,
+    ) -> FramedStep<F::Reply> {
         let server = match self.preferred_upstream() {
             Some(s) if payload.len() <= MAX_QUERY => s,
-            _ => return error_reply(&reply_to, payload, Rcode::ServFail),
+            _ => return self.error_reply(&reply_to, payload, Rcode::ServFail),
         };
         let pending = Pending {
             reply_to,
@@ -300,7 +412,7 @@ impl Session {
             }
         }
         let id = self.free_id();
-        let step = Step::Send {
+        let step = FramedStep::Send {
             server: pending.server,
             payload: pending.upstream(id),
         };
@@ -309,7 +421,7 @@ impl Session {
     }
 
     /// An answer from `server` over UDP, or over TCP (`tcp`, without the
-    /// length in front) after [`Step::SendTcp`].
+    /// length in front) after [`FramedStep::SendTcp`].
     pub fn answer(
         &mut self,
         server: SocketAddr,
@@ -317,23 +429,23 @@ impl Session {
         tcp: bool,
         now_ms: i64,
         screen_on: bool,
-    ) -> Step {
+    ) -> FramedStep<F::Reply> {
         self.expire(now_ms);
         let Some(&[hi, lo]) = answer.get(..2) else {
-            return Step::Nothing(Skipped::NotPending);
+            return FramedStep::Nothing(Skipped::NotPending);
         };
         let id = u16::from_be_bytes([hi, lo]);
         let Some(p) = self.pending.get_mut(&id) else {
-            return Step::Nothing(Skipped::NotPending);
+            return FramedStep::Nothing(Skipped::NotPending);
         };
         if p.server != server {
-            return Step::Nothing(Skipped::WrongServer);
+            return FramedStep::Nothing(Skipped::WrongServer);
         }
         if !dns::is_response_to(answer, id) {
-            return Step::Nothing(Skipped::NotPending);
+            return FramedStep::Nothing(Skipped::NotPending);
         }
         if p.tcp && !tcp {
-            return Step::Nothing(Skipped::AwaitingTcp);
+            return FramedStep::Nothing(Skipped::AwaitingTcp);
         }
         let question = p.parsed().map(|q| q.question_bytes().to_vec());
         let one_question = answer.get(4..6) == Some(&[0u8, 1][..]);
@@ -341,62 +453,55 @@ impl Session {
             .as_deref()
             .is_some_and(|q| one_question && answer.get(12..12 + q.len()) == Some(q));
         if !same {
-            return Step::Nothing(Skipped::WrongQuestion);
+            return FramedStep::Nothing(Skipped::WrongQuestion);
         }
         if !tcp && dns::is_truncated(answer) {
             p.tcp = true;
             p.sent_ms = now_ms;
-            return Step::SendTcp {
+            return FramedStep::SendTcp {
                 server,
                 id,
                 payload: p.upstream(id),
             };
         }
         let Some(p) = self.pending.remove(&id) else {
-            return Step::Nothing(Skipped::NotPending);
+            return FramedStep::Nothing(Skipped::NotPending);
         };
         let Some(q) = p.parsed() else {
-            return Step::Nothing(Skipped::NotPending);
+            return FramedStep::Nothing(Skipped::NotPending);
         };
         match self.engine.check_answer(&q.name, answer, now_ms, screen_on) {
             AnswerCheck::Pass => {
                 let mut out = answer.to_vec();
                 if let Some(head) = out.get_mut(..2) {
-                    head.copy_from_slice(&p.reply_to.id().to_be_bytes());
+                    head.copy_from_slice(&self.framer.client_id(&p.reply_to).to_be_bytes());
                 }
-                self.frag_ident = self.frag_ident.wrapping_add(1);
-                match build_udp_fragments(
-                    p.reply_to.server(),
-                    p.reply_to.client(),
-                    &out,
-                    tunnel::MTU,
-                    self.frag_ident,
-                ) {
-                    Ok(packets) => Step::Reply(packets),
-                    Err(_) => error_reply(&p.reply_to, &p.query, Rcode::ServFail),
+                match self.framer.answer(&p.reply_to, &out) {
+                    Ok(reply) => FramedStep::Reply(reply),
+                    Err(_) => self.error_reply(&p.reply_to, &p.query, Rcode::ServFail),
                 }
             }
             AnswerCheck::Blocked { burst, .. } => {
                 self.note_burst(burst);
-                error_reply(&p.reply_to, &p.query, Rcode::NxDomain)
+                self.error_reply(&p.reply_to, &p.query, Rcode::NxDomain)
             }
-            AnswerCheck::Unreadable(_) => error_reply(&p.reply_to, &p.query, Rcode::ServFail),
+            AnswerCheck::Unreadable(_) => self.error_reply(&p.reply_to, &p.query, Rcode::ServFail),
         }
     }
 
     /// Sending the query with `id` failed (the TCP fetch, or the socket):
     /// the client gets `SERVFAIL` now rather than waiting.
-    pub fn failed(&mut self, id: u16, now_ms: i64) -> Step {
+    pub fn failed(&mut self, id: u16, now_ms: i64) -> FramedStep<F::Reply> {
         self.expire(now_ms);
         match self.pending.remove(&id) {
-            Some(p) => error_reply(&p.reply_to, &p.query, Rcode::ServFail),
-            None => Step::Nothing(Skipped::NotPending),
+            Some(p) => self.error_reply(&p.reply_to, &p.query, Rcode::ServFail),
+            None => FramedStep::Nothing(Skipped::NotPending),
         }
     }
 
     /// Give up on queries whose answer is overdue, and move on from the
     /// preferred resolver if one of them went there. Every other call does
-    /// this first; the tunnel needs no timer for it. Returns how many were
+    /// this first; the caller needs no timer for it. Returns how many were
     /// given up.
     pub fn expire(&mut self, now_ms: i64) -> usize {
         let before = self.pending.len();
@@ -444,25 +549,30 @@ impl Session {
             }
         }
     }
+
+    /// An `NXDOMAIN` or `SERVFAIL` for the client's query, to the client.
+    fn error_reply(
+        &mut self,
+        reply_to: &F::ReplyTo,
+        query: &[u8],
+        rcode: Rcode,
+    ) -> FramedStep<F::Reply> {
+        let Ok(q) = dns::parse_query(query) else {
+            return FramedStep::Nothing(Skipped::Unbuildable);
+        };
+        let msg = match rcode {
+            Rcode::NxDomain => q.nxdomain(),
+            Rcode::ServFail => q.servfail(),
+        };
+        match self.framer.error(reply_to, &msg) {
+            Ok(reply) => FramedStep::Reply(reply),
+            Err(_) => FramedStep::Nothing(Skipped::Unbuildable),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Rcode {
     NxDomain,
     ServFail,
-}
-
-/// An `NXDOMAIN` or `SERVFAIL` for the client's query, to the client.
-fn error_reply(reply_to: &ReplyTo, query: &[u8], rcode: Rcode) -> Step {
-    let Ok(q) = dns::parse_query(query) else {
-        return Step::Nothing(Skipped::Unbuildable);
-    };
-    let msg = match rcode {
-        Rcode::NxDomain => q.nxdomain(),
-        Rcode::ServFail => q.servfail(),
-    };
-    match reply_to.wrap(&msg) {
-        Ok(p) => Step::Reply(vec![p]),
-        Err(_) => Step::Nothing(Skipped::Unbuildable),
-    }
 }

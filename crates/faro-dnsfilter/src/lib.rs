@@ -1,28 +1,48 @@
 //! # faro-dnsfilter
 //!
-//! The on-device DNS filter engine for iOS (IOS.md §7): everything the
-//! packet tunnel extension does with a DNS packet except the I/O. The
-//! extension reads packets from `NEPacketTunnelFlow`, hands each to
-//! [`Engine::handle_packet`] and does what the [`Action`] says:
+//! The on-device DNS filter engine: everything Faro does with a DNS query
+//! except the I/O. It has two entry points, which make the same decision
+//! and count the same way:
+//!
+//! * [`Engine::handle_packet`] takes a raw IP packet, for a packet tunnel:
+//!   the iPhone's (IOS.md §7), which reads packets from
+//!   `NEPacketTunnelFlow`, and Android's `VpnService` (BLOCKING.md §10).
+//! * [`Engine::handle_dns`] takes a bare DNS message, with no IP or UDP
+//!   header, for a resolver on the computer itself (BLOCKING.md §8.1),
+//!   which reads them from its UDP and TCP sockets on `127.0.0.1:53` and
+//!   `[::1]:53`. A message read over TCP comes without its two-byte
+//!   length: the caller strips it ([`framer`] says why).
+//!
+//! The caller does what the [`Action`] says:
 //!
 //! ```text
-//! packet ─▶ parse (IP, UDP, DNS question) ─▶ Filter::decide ─┬▶ Block: NXDOMAIN packet, counted
-//!                │                                          └▶ Allow: DNS payload to send upstream,
-//!                └▶ anything else: drop                               then ReplyTo::wrap the answer
+//! packet ─▶ parse (IP, UDP) ─┬▶ DNS question ─▶ Filter::decide ─┬▶ Block: NXDOMAIN, counted
+//! message ───────────────────┘        │                          └▶ Allow: the message to send upstream,
+//!                                     └▶ anything else: drop               then wrap the answer
 //! ```
+//!
+//! For a packet the `NXDOMAIN` is a packet back to the sender and the
+//! answer goes back through [`ReplyTo::wrap`]. For a message the
+//! `NXDOMAIN` is a message, and the answer goes back through
+//! [`MessageReplyTo::wrap`], unchanged.
 //!
 //! No I/O, no threads and no clock: the caller passes the time and whether
 //! the screen is on. The crate has no unsafe code.
 //!
-//! [`Session`] puts the pieces together the way the tunnel runs them: it
+//! A [`FramedSession`] puts the pieces together the way they run: it
 //! forwards allowed queries under ids of its own, checks every answer with
 //! [`Engine::check_answer`] before it goes back, and says when an answer
-//! needs fetching again over TCP. The tunnel only moves bytes.
+//! needs fetching again over TCP. The caller only moves bytes. A
+//! [`Framer`](framer::Framer) says how queries arrive and replies leave:
+//! [`Session`] for a packet tunnel, [`MessageSession`] for a resolver
+//! (see [`framer`]).
 //!
 //! ## What gets an answer
 //!
-//! Only UDP to port 53 is handled. Everything else that enters the tunnel
-//! is dropped without an answer ([`Action::Drop`]):
+//! A resolver's message is dropped only when it is malformed (the last
+//! case below). In a packet tunnel, only UDP to port 53 is handled.
+//! Everything else that enters the tunnel is dropped without an answer
+//! ([`Action::Drop`]):
 //!
 //! * **TCP**, including DNS over TCP to the tunnel's DNS address. Clients
 //!   retry over UDP. Faro's own `NXDOMAIN` replies are small and never
@@ -45,8 +65,9 @@
 //! * **Allowed names are never recorded.** The [`Counters`] and the
 //!   [`BurstDetector`] only take a [`BlockCategory`], which only a blocked
 //!   verdict has. The tests check it, as `faro-detect`'s privacy tests do
-//!   for frames. A forwarded query is held in memory only until its answer
-//!   comes back or it times out ([`session`]).
+//!   for frames, through both entry points. A forwarded query is held in
+//!   memory only until its answer comes back or it times out
+//!   ([`session`]).
 //!
 //! ## Aliases
 //!
@@ -60,7 +81,7 @@
 //! of the target (never of the allowed name it was asked under). An answer
 //! that can't be read that far gets `SERVFAIL`: one the filter can't check
 //! never reaches the client. Answers for the instance host are not
-//! checked, so the phone can always reach its instance.
+//! checked, so the device can always reach its instance.
 
 #![forbid(unsafe_code)]
 
@@ -69,6 +90,7 @@ pub mod counters;
 pub mod dev;
 pub mod dns;
 pub mod filter;
+pub mod framer;
 pub mod packet;
 pub mod resolvers;
 pub mod session;
@@ -76,6 +98,8 @@ pub mod tunnel;
 
 #[cfg(test)]
 mod answer_tests;
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod privacy_tests;
 #[cfg(test)]
@@ -88,16 +112,18 @@ pub use filter::{
     BlockCategory, BlockReason, ConfigError, Filter, FilterConfig, Verdict, ALWAYS_BLOCKED,
     ALWAYS_BLOCKED_VERSION,
 };
+pub use framer::{IpFramer, MessageFramer, MessageReply};
 pub use packet::{BuildError, PacketError};
 pub use resolvers::{is_resolver_addr, RESOLVER_ADDRS, RESOLVER_LIST_VERSION};
-pub use session::{Session, Skipped, Step};
+pub use session::{FramedSession, FramedStep, MessageSession, MessageStep, Session, Skipped, Step};
 
 use std::net::SocketAddr;
 
 /// The DNS port.
 pub const DNS_PORT: u16 = 53;
 
-/// Why a packet was dropped.
+/// Why a packet or message was dropped. A message (no IP or UDP header)
+/// is only ever dropped for [`Reject::Dns`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Reject {
     #[error("packet: {0}")]
@@ -198,28 +224,72 @@ impl ReplyTo {
     }
 }
 
-/// What to do with a packet.
+/// What a forwarded DNS message ([`Engine::handle_dns`]) keeps until its
+/// answer comes back: its id. Where the answer goes is the caller's to
+/// know. Holds no name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MessageReplyTo {
+    id: u16,
+}
+
+impl MessageReplyTo {
+    /// The query's DNS id, to match the upstream answer by.
+    pub fn id(&self) -> u16 {
+        self.id
+    }
+
+    /// The upstream answer, unchanged, to send back to the client. Refuses
+    /// anything that is not a DNS response with the query's id, or larger
+    /// than one UDP datagram ([`framer::MAX_MESSAGE_REPLY`]).
+    pub fn wrap(&self, response: &[u8]) -> Result<Vec<u8>, WrapError> {
+        if !dns::is_response_to(response, self.id) {
+            return Err(WrapError::NotTheResponse);
+        }
+        if response.len() > framer::MAX_MESSAGE_REPLY {
+            return Err(WrapError::Build(BuildError::TooLarge));
+        }
+        Ok(response.to_vec())
+    }
+}
+
+/// What to do with a packet or a message. `R` is what a forwarded query
+/// keeps to address its answer: a [`ReplyTo`] for a packet
+/// ([`Engine::handle_packet`]), a [`MessageReplyTo`] for a message
+/// ([`Engine::handle_dns`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action<'a> {
-    /// Write this packet back to the tunnel: the `NXDOMAIN` for a blocked
-    /// name.
+pub enum Action<'a, R = ReplyTo> {
+    /// Send this back to the client: the `NXDOMAIN` for a blocked name, as
+    /// a packet to write to the tunnel, or as a message.
     Reply(Vec<u8>),
     /// Send `payload` to the upstream resolver, and the answer back through
-    /// [`ReplyTo::wrap`].
-    Forward {
-        payload: &'a [u8],
-        reply_to: ReplyTo,
-    },
-    /// Write nothing back.
+    /// [`ReplyTo::wrap`] or [`MessageReplyTo::wrap`].
+    Forward { payload: &'a [u8], reply_to: R },
+    /// Send nothing back.
     Drop(Reject),
 }
 
-/// The result of [`Engine::handle_packet`].
+/// The result of [`Engine::handle_packet`] or [`Engine::handle_dns`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Handled<'a> {
-    pub action: Action<'a>,
+pub struct Handled<'a, R = ReplyTo> {
+    pub action: Action<'a, R>,
     /// Set when this lookup completed a burst.
     pub burst: Option<BurstCandidate>,
+}
+
+impl<R> Handled<'_, R> {
+    fn dropped(r: Reject) -> Self {
+        Handled {
+            action: Action::Drop(r),
+            burst: None,
+        }
+    }
+}
+
+/// The decision about one query, already counted.
+enum Judged {
+    Allow,
+    /// Blocked, counted, and seen by the burst detector.
+    Block(Option<BurstCandidate>),
 }
 
 /// What [`Engine::check_answer`] found in an upstream answer.
@@ -237,7 +307,8 @@ pub enum AnswerCheck {
     Unreadable(DnsError),
 }
 
-/// The filter, the counters and the burst detector, for one tunnel.
+/// The filter, the counters and the burst detector, for one tunnel or
+/// resolver.
 #[derive(Debug, Clone)]
 pub struct Engine {
     filter: Filter,
@@ -309,25 +380,17 @@ impl Engine {
     ) -> Handled<'a> {
         let query = match parse_packet(packet) {
             Ok(q) => q,
-            Err(e) => {
-                return Handled {
-                    action: Action::Drop(e),
-                    burst: None,
-                }
-            }
+            Err(e) => return Handled::dropped(e),
         };
-        match self.filter.decide(query.dns.name.as_str(), query.dns.qtype) {
-            Verdict::Allow => Handled {
+        match self.judge(&query.dns, now_ms, screen_on) {
+            Judged::Allow => Handled {
                 action: Action::Forward {
                     payload: query.upstream_payload(),
                     reply_to: query.reply_to(),
                 },
                 burst: None,
             },
-            Verdict::Block { category, .. } => {
-                let name = query.dns.name.as_str();
-                self.counters.record(now_ms, name, category);
-                let burst = self.burst.observe(now_ms, name, category, screen_on);
+            Judged::Block(burst) => {
                 let action = match query.nxdomain_packet() {
                     Ok(p) => Action::Reply(p),
                     Err(e) => Action::Drop(Reject::Build(e)),
@@ -335,6 +398,64 @@ impl Engine {
                 Handled { action, burst }
             }
         }
+    }
+
+    /// Decide about one bare DNS message (no IP or UDP header): a query a
+    /// resolver read from a UDP socket, or from a TCP connection with its
+    /// two-byte length already stripped. Decided, counted and fed to the
+    /// burst detector exactly as [`Engine::handle_packet`] does. A blocked
+    /// name gets the `NXDOMAIN` message ([`DnsQuery::nxdomain`]); an
+    /// allowed one is forwarded byte for byte. `now_ms` is the wall clock
+    /// in Unix milliseconds, `screen_on` whether the screen is on.
+    pub fn handle_dns<'a>(
+        &mut self,
+        payload: &'a [u8],
+        now_ms: i64,
+        screen_on: bool,
+    ) -> Handled<'a, MessageReplyTo> {
+        let query = match dns::parse_query(payload) {
+            Ok(q) => q,
+            Err(e) => return Handled::dropped(Reject::Dns(e)),
+        };
+        match self.judge(&query, now_ms, screen_on) {
+            Judged::Allow => Handled {
+                action: Action::Forward {
+                    payload: query.message(),
+                    reply_to: MessageReplyTo { id: query.id },
+                },
+                burst: None,
+            },
+            Judged::Block(burst) => Handled {
+                action: Action::Reply(query.nxdomain()),
+                burst,
+            },
+        }
+    }
+
+    /// The decision about a parsed query, for both entry points. A blocked
+    /// one is counted and seen by the burst detector; an allowed one is
+    /// never recorded anywhere.
+    fn judge(&mut self, query: &DnsQuery<'_>, now_ms: i64, screen_on: bool) -> Judged {
+        let name = query.name.as_str();
+        match self.filter.decide(name, query.qtype) {
+            Verdict::Allow => Judged::Allow,
+            Verdict::Block { category, .. } => {
+                Judged::Block(self.record_block(name, category, now_ms, screen_on))
+            }
+        }
+    }
+
+    /// Count a blocked lookup of `name` and show it to the burst detector.
+    /// The only place either is written.
+    fn record_block(
+        &mut self,
+        name: &str,
+        category: BlockCategory,
+        now_ms: i64,
+        screen_on: bool,
+    ) -> Option<BurstCandidate> {
+        self.counters.record(now_ms, name, category);
+        self.burst.observe(now_ms, name, category, screen_on)
     }
 
     /// Check an upstream answer to an allowed query for `question` (the
@@ -362,9 +483,7 @@ impl Engine {
         match found {
             Ok(None) => AnswerCheck::Pass,
             Ok(Some((target, category))) => {
-                let name = target.as_str();
-                self.counters.record(now_ms, name, category);
-                let burst = self.burst.observe(now_ms, name, category, screen_on);
+                let burst = self.record_block(target.as_str(), category, now_ms, screen_on);
                 AnswerCheck::Blocked { category, burst }
             }
             Err(e) => AnswerCheck::Unreadable(e),
