@@ -188,6 +188,10 @@ pub fn all_service_msgs() -> Vec<ServiceMsg> {
         unreachable_since_ms: Some(-1),
         identity_mismatch: true,
         updates_failing: true,
+        block_list_version: Some(4),
+        sites_blocked: 12,
+        unblocks_waiting_ms: vec![0, 3_600_000],
+        unblock_clock_paused: true,
     }));
     for o in all_reach_out_outcomes() {
         v.push(ServiceMsg::ReachOutResult(o));
@@ -255,18 +259,32 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
         any::<bool>(),
         any::<bool>(),
     )
+        .prop_flat_map(|first| {
+            (
+                Just(first),
+                (
+                    proptest::option::of(any::<u64>()),
+                    any::<u32>(),
+                    proptest::collection::vec(any::<u64>(), 0..4),
+                    any::<bool>(),
+                ),
+            )
+        })
         .prop_map(
             |(
-                (service_version, instance_name, instance_url),
-                phase,
-                capture,
-                paused_until_ms,
-                screen_recording,
-                accessibility,
-                consecutive_failures,
-                unreachable_since_ms,
-                identity_mismatch,
-                updates_failing,
+                (
+                    (service_version, instance_name, instance_url),
+                    phase,
+                    capture,
+                    paused_until_ms,
+                    screen_recording,
+                    accessibility,
+                    consecutive_failures,
+                    unreachable_since_ms,
+                    identity_mismatch,
+                    updates_failing,
+                ),
+                (block_list_version, sites_blocked, unblocks_waiting_ms, unblock_clock_paused),
             )| MemberStatus {
                 service_version,
                 phase,
@@ -280,6 +298,10 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
                 unreachable_since_ms,
                 identity_mismatch,
                 updates_failing,
+                block_list_version,
+                sites_blocked,
+                unblocks_waiting_ms,
+                unblock_clock_paused,
             },
         )
 }

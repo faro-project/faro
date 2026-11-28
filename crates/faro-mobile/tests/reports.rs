@@ -434,6 +434,7 @@ async fn the_daily_report_carries_the_iphone_section_and_uploads() {
                 takes_effect_at_ms: Some(now_real + DAY),
                 cancelled_at_ms: None,
                 delay_secs: Some(86_400),
+                announces_request: None,
             }),
         )
         .unwrap();

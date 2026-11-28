@@ -322,6 +322,14 @@ pub struct PendingLoosening {
     pub cancelled_at_ms: Option<i64>,
     /// The delay in force, in seconds.
     pub delay_secs: Option<u64>,
+    /// This event tells allies an unblock was asked for: a loosening that
+    /// now waits, or one applied at once because the delay is 0
+    /// (`faro_core::loosening::EventRequest::announces_request`). It is
+    /// sent `urgent` (docs/BLOCKING.md §12, proposal P1; see
+    /// `settings_change_urgency` in `core.rs`). Optional, so an app that
+    /// doesn't say keeps today's `normal`.
+    #[uniffi(default = None)]
+    pub announces_request: Option<bool>,
 }
 
 /// Bounds on a summary.

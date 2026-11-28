@@ -44,7 +44,7 @@
 use faro_core::ManualClock as DeviceClock;
 use faro_crypto::{open_item, CryptoError, EncryptionKeypair, Zeroizing};
 use faro_detect::{Classifier, ImageScores, ScriptedClassifier};
-use faro_platform::synthetic::Script;
+use faro_platform::synthetic::{ManualBootClock, Script};
 use faro_proto::api::FeedItem;
 use faro_proto::api::SignedRecipientManifest;
 use faro_proto::keys::{DeviceEndorsement, ManifestRef};
@@ -391,6 +391,7 @@ impl World {
             dir,
             enrollment,
             clock,
+            boot: ManualBootClock::new(3_600_000),
             script: Script::new(),
             utc_offset_minutes: 0,
             updates: faro_service::UpdateOverrides::default(),
@@ -412,6 +413,7 @@ impl World {
             dir,
             enrollment,
             clock: DeviceClock::new(self.t.clock_ms(), 10_000_000),
+            boot: ManualBootClock::new(3_600_000),
             script: Script::new(),
             utc_offset_minutes: 0,
             updates: faro_service::UpdateOverrides::default(),
@@ -621,6 +623,8 @@ pub struct Device {
     pub dir: StateDir,
     pub enrollment: Enrollment,
     pub clock: DeviceClock,
+    /// The boot clock the unblock delay runs on (BLOCKING.md §7).
+    pub boot: ManualBootClock,
     pub script: Script,
     /// `report.utc_offset_minutes` for the next [`Device::start`].
     pub utc_offset_minutes: i32,
@@ -676,6 +680,8 @@ impl Device {
         };
         let service = builder
             .clock(Arc::new(self.clock.clone()))
+            .boot_clock(Arc::new(self.boot.clone()))
+            .block_tick(Duration::from_millis(200))
             .boxed_frame_source(source)
             .tick_interval(Duration::from_millis(10))
             .scheduler_seed(7)

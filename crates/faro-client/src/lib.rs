@@ -11,6 +11,7 @@
 //! | [`client`] | the signed, size-bounded instance API client |
 //! | [`enroll`] | discovery, registration, endorsement verification, manifest bootstrap |
 //! | [`uplink`] | uploading the outbox and sending heartbeats |
+//! | [`block`] | publishing the inbox key and fetching the sealed block list |
 //! | [`reach_out`] | reaching out to the member's allies from the device |
 //! | [`fetch`] | the instance's update mirror, and verifying its metadata |
 //! | [`bundle`] | unpacking a verified data bundle |
@@ -29,6 +30,7 @@
 //!   store, which build for macOS, Windows, Linux and iOS alike.
 
 pub mod backoff;
+pub mod block;
 pub mod bundle;
 pub mod client;
 pub mod enroll;

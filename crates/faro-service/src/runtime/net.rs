@@ -8,6 +8,7 @@
 //! A reach out from an agent's status menu ([`reach_out`]) is the
 //! exception: it is sent once, when asked, and never retried.
 
+use super::blocking::{BlockLinks, BlockMsg};
 use super::core::Control;
 use super::status::StatusTx;
 use crate::backoff::Backoff;
@@ -21,6 +22,7 @@ use faro_core::outbox::PendingReport;
 use faro_core::{ManifestDecision, Outbox, OutboxError, PrunePolicy, RecipientSet};
 use faro_crypto::{ChainHead, SigningKey};
 use faro_ipc::WireReachOutOutcome;
+use faro_platform::BootClock;
 use faro_proto::api::{DeviceState, HeartbeatResponse};
 use faro_proto::body::TamperSignal;
 use faro_proto::SignedEvent;
@@ -285,6 +287,10 @@ pub struct Heartbeater {
     pub enrollment: Arc<Enrollment>,
     pub status: StatusTx,
     pub gate: IdentityGate,
+    /// Read before each heartbeat, for the delay clock.
+    pub boot: Arc<dyn BootClock>,
+    /// The block list: what to report, and where the answer goes.
+    pub blocking: BlockLinks,
 }
 
 impl Heartbeater {
@@ -302,6 +308,9 @@ impl Heartbeater {
             );
             return Err(UploadStop::Gated);
         }
+        // Only once the device holds a list (docs/BLOCKING.md §6.3).
+        let applied = *self.blocking.applied.borrow();
+        let sent_boot_ms = self.boot.read().boot_ms;
         let answer = uplink::send_heartbeat(
             &self.client,
             &self.outbox,
@@ -309,8 +318,17 @@ impl Heartbeater {
             &self.enrollment,
             self.clock.as_ref(),
             state,
+            applied,
         )
         .await;
+        if let Ok(resp) = &answer {
+            // The instance's time for the delay clock, and the list hint.
+            let _ = self.blocking.tx.try_send(BlockMsg::Heartbeat {
+                sent_boot_ms,
+                server_time_ms: resp.server_time_ms,
+                block_list_version: resp.block_list_version,
+            });
+        }
         let now = self.clock.wall_ms();
         match &answer {
             Err(UplinkError::Client(e)) if unreachable(e) => self.status.update_if(|s| {

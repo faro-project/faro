@@ -15,6 +15,7 @@
 //! | [`report`] | on-device daily reports, sealed to member and allies (§6) |
 //! | [`request`] | per-request device signatures (§4.5) |
 //! | [`settings`] | member settings and the change events allies see |
+//! | [`blocklist`] | the member's block list on a device: checkpoint, verification, applying it on the delay clock (BLOCKING.md §6.3, §7) |
 //! | [`loosening`] | the unblock delay: tightenings apply at once, loosenings wait (BLOCKING.md §7) |
 //!
 //! ## Privacy invariants enforced here
@@ -34,6 +35,7 @@
 //!   as fresh as its [`ManifestAnchor`].
 //! * Every header's urgency is at least its kind's floor.
 
+pub mod blocklist;
 pub mod clock;
 pub mod loosening;
 pub mod outbox;
