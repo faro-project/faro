@@ -158,6 +158,8 @@ pub async fn post(
         server_time_ms: now,
         next_in_secs: HEARTBEAT_INTERVAL_SECS,
         acked_through: device.row().last_seq,
+        // The instance stores no block lists yet.
+        block_list_version: None,
     }))
 }
 

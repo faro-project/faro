@@ -319,6 +319,8 @@ pub fn heartbeat(
         state,
         last_seq,
         last_hash,
+        // Sent once the device enforces a block list (docs/BLOCKING.md §6.3).
+        block_list_applied: None,
     }
 }
 

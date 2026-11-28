@@ -653,11 +653,27 @@ export type TamperSignal =
 	// `permission_revoked` (`accessibility_service`, `device_admin`) and
 	// `window_hidden_from_capture`.
 	| { signal: 'battery_optimization_on' }
-	| { signal: 'usb_debugging_on' };
+	| { signal: 'usb_debugging_on' }
+	// Computers and Android blocking websites (docs/BLOCKING.md §11): a
+	// blocked site reached the screen around the DNS filter (a tamper event),
+	// and a hosts-file entry for a blocked name (context only).
+	| { signal: 'filter_bypassed' }
+	| { signal: 'hosts_override' };
 
-/** Why an iPhone's DNS filter is off, as far as the phone could tell. */
+/**
+ * Why a device's DNS filter is off, as far as it could tell. The first five
+ * came with the iPhone; the last three are a computer's (and Android's
+ * `encrypted_dns`, its Private DNS).
+ */
 export type FilterOffCause =
-	'vpn_disconnected' | 'on_demand_off' | 'other_vpn' | 'profile_removed' | 'unknown';
+	| 'vpn_disconnected'
+	| 'on_demand_off'
+	| 'other_vpn'
+	| 'profile_removed'
+	| 'unknown'
+	| 'dns_changed'
+	| 'encrypted_dns'
+	| 'resolver_down';
 
 /** One host in a `blocked_summary`: the host only, never a path or query. */
 export interface BlockedHost {
@@ -704,6 +720,15 @@ export type EventBody =
 			bucket_secs: number;
 			shown: number;
 			closed: number;
+	  }
+	| {
+			// A computer's or Android's block screen (docs/BLOCKING.md §9):
+			// counts only, never a site.
+			type: 'block_screen_summary';
+			bucket_start: number;
+			bucket_secs: number;
+			shown: number;
+			went_back: number;
 	  }
 	| { type: 'agent_restarted'; count_last_hour: number }
 	| { type: 'paused'; reason?: string; until_ms?: number }

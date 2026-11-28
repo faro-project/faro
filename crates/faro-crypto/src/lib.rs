@@ -16,6 +16,7 @@
 //! pure JS, since the page CSP has no `'wasm-unsafe-eval'`), held to this
 //! crate by the shared vectors in `tests/data/web-vectors.json`.
 
+mod block;
 pub mod chain;
 mod group;
 mod keycheck;
@@ -24,6 +25,7 @@ pub mod roster;
 mod seal;
 mod sign;
 
+pub use block::{open_block_list, seal_block_list, verify_inbox_key};
 pub use chain::{verify_chain, verify_next, ChainError, ChainHead, Link};
 pub use group::{
     open_group_message, open_group_message_with_epoch, seal_group_message,

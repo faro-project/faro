@@ -9,6 +9,7 @@
 //! signed directly.
 
 pub mod api;
+pub mod block;
 pub mod body;
 pub mod encoding;
 pub mod event;

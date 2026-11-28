@@ -238,11 +238,22 @@ pub struct Heartbeat {
     /// device holds events it has not uploaded.
     pub last_seq: Option<u64>,
     pub last_hash: Option<Hash32>,
+    /// The version of the member's block list this device enforces
+    /// (docs/BLOCKING.md §6.3), so the web app can say when a device lags.
+    /// Left out of the JSON, and out of the signed bytes, when the device
+    /// holds no list. A device sends it only once it holds a list, which it
+    /// can only have fetched from an instance that knows the field: an
+    /// instance that predates it would ignore it and refuse the signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_list_applied: Option<u64>,
 }
 
 impl Heartbeat {
+    /// `Canonical("faro/heartbeat/v1")` over the fields in order, then,
+    /// **only when present**, `.str("block_list_applied").u64(version)`. A
+    /// heartbeat without it signs exactly the bytes it always did.
     pub fn signing_bytes(&self) -> Vec<u8> {
-        Canonical::new("faro/heartbeat/v1")
+        let c = Canonical::new("faro/heartbeat/v1")
             .str(self.instance_id.as_str())
             .str(self.device_id.as_str())
             .i64(self.ts_ms)
@@ -250,8 +261,12 @@ impl Heartbeat {
             .str(&self.boot_id)
             .str(self.state.as_str())
             .u64(self.last_seq.map(|s| s.wrapping_add(1)).unwrap_or(0))
-            .fixed(self.last_hash.unwrap_or(Hash32::ZERO).as_bytes())
-            .finish()
+            .fixed(self.last_hash.unwrap_or(Hash32::ZERO).as_bytes());
+        match self.block_list_applied {
+            Some(v) => c.str("block_list_applied").u64(v),
+            None => c,
+        }
+        .finish()
     }
 }
 
@@ -269,7 +284,28 @@ pub struct HeartbeatResponse {
     pub next_in_secs: u64,
     /// Latest contiguous seq held, so the device can resend anything missing.
     pub acked_through: Option<u64>,
+    /// The latest version of the member's block list the instance holds
+    /// (docs/BLOCKING.md §6.3). A device holding a lower one fetches
+    /// [`DEVICE_BLOCK_LIST_PATH`]. Left out when there is none, and by
+    /// instances that predate block lists; devices that predate them ignore
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_list_version: Option<u64>,
 }
+
+/// `PUT /v1/devices/self/inbox-key` path: a device publishes its
+/// [`DeviceInboxKey`](crate::block::DeviceInboxKey), signed with its own
+/// key ([`DeviceInboxKeyUpload`]), as a signed device request.
+pub const DEVICE_INBOX_KEY_PATH: &str = "/v1/devices/self/inbox-key";
+
+/// `PUT /v1/devices/self/inbox-key` body.
+pub type DeviceInboxKeyUpload = Signed<crate::block::DeviceInboxKey>;
+
+/// `GET /v1/devices/self/block-list` path: the latest
+/// [`SealedBlockList`](crate::block::SealedBlockList) of the device's
+/// member. Clients read at most
+/// [`MAX_BLOCK_LIST_FETCH_BYTES`](crate::block::MAX_BLOCK_LIST_FETCH_BYTES).
+pub const DEVICE_BLOCK_LIST_PATH: &str = "/v1/devices/self/block-list";
 
 /// `POST /v1/devices/self/reach-out` path: a member's own device tells
 /// their allies they're struggling (GROUPS.md §8.3).
@@ -541,6 +577,80 @@ mod tests {
             a,
             request_signing_bytes("POST", "/v1/events:batch", &d, 1, b"{}")
         );
+    }
+
+    fn heartbeat() -> Heartbeat {
+        Heartbeat {
+            instance_id: InstanceId::new("inst_a"),
+            device_id: DeviceId::new("dev_a"),
+            ts_ms: 5,
+            mono_ms: 6,
+            boot_id: "boot".into(),
+            state: DeviceState::Idle,
+            last_seq: Some(3),
+            last_hash: Some(Hash32([4; 32])),
+            block_list_applied: None,
+        }
+    }
+
+    #[test]
+    fn heartbeat_keeps_its_bytes_and_json_without_a_block_list() {
+        // The exact encoding signed before block lists existed.
+        let hb = heartbeat();
+        let old = Canonical::new("faro/heartbeat/v1")
+            .str("inst_a")
+            .str("dev_a")
+            .i64(5)
+            .u64(6)
+            .str("boot")
+            .str("idle")
+            .u64(4)
+            .fixed(&[4; 32])
+            .finish();
+        assert_eq!(hb.signing_bytes(), old);
+        let v = serde_json::to_value(&hb).unwrap();
+        assert!(v.get("block_list_applied").is_none(), "{v}");
+        let back: Heartbeat = serde_json::from_value(v).unwrap();
+        assert_eq!(back, hb);
+
+        // With a list, the version is appended under its own label, so it
+        // is signed and can't be confused with anything before it.
+        let hb = Heartbeat {
+            block_list_applied: Some(0),
+            ..heartbeat()
+        };
+        let mut want = old.clone();
+        want.extend(
+            Canonical::new("x")
+                .str("block_list_applied")
+                .u64(0)
+                .finish()
+                .split_off(2),
+        );
+        assert_eq!(hb.signing_bytes(), want);
+        let v = serde_json::to_value(&hb).unwrap();
+        assert_eq!(v["block_list_applied"], 0);
+        assert_eq!(serde_json::from_value::<Heartbeat>(v).unwrap(), hb);
+        let five = Heartbeat {
+            block_list_applied: Some(5),
+            ..heartbeat()
+        };
+        assert_ne!(five.signing_bytes(), hb.signing_bytes());
+    }
+
+    #[test]
+    fn heartbeat_response_block_list_version_is_optional() {
+        let old = r#"{"server_time_ms":1,"next_in_secs":300,"acked_through":null}"#;
+        let r: HeartbeatResponse = serde_json::from_str(old).unwrap();
+        assert_eq!(r.block_list_version, None);
+        assert_eq!(serde_json::to_string(&r).unwrap(), old);
+        let r = HeartbeatResponse {
+            block_list_version: Some(4),
+            ..r
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["block_list_version"], 4);
+        assert_eq!(serde_json::from_value::<HeartbeatResponse>(v).unwrap(), r);
     }
 
     #[test]

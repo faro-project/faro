@@ -13,6 +13,7 @@ use faro_proto::api::{
     Heartbeat, HeartbeatResponse, MemberKeysResponse, Platform, ServerAlertKind, SignedHeartbeat,
     SignedRecipientManifest, UpdatesInfo, WellKnown,
 };
+use faro_proto::block::{BlockList, DeviceInboxKey, SealedBlockList};
 use faro_proto::body::{
     account_label, AppInfo, BlurredThumbnail, BrowserContext, EventBody, FlagBody, GoodbyeReason,
     Rating, Reason, ReasonSource, SettingChange, TamperSignal, MAX_ACCOUNT_LABEL,
@@ -320,6 +321,9 @@ pub const API_TYPES: &[&str] = &[
     "ApiError",
     "AllyKeyUpload",
     "ProvenAllyKeyRewrap",
+    "Signed<DeviceInboxKey>",
+    "SealedBlockList",
+    "Signed<BlockList>",
 ];
 
 /// `api`: the first byte picks one of [`API_TYPES`], the rest is its JSON.
@@ -370,13 +374,37 @@ pub fn api(data: &[u8]) -> bool {
         12 => roundtrip::<FeedItem>(json).is_some(),
         13 => roundtrip::<ApiError>(json).is_some(),
         14 => roundtrip::<AllyKeyUpload>(json).is_some(),
-        _ => roundtrip::<ProvenAllyKeyRewrap>(json)
+        15 => roundtrip::<ProvenAllyKeyRewrap>(json)
             .inspect(|r| {
                 assert!(r
                     .body
                     .proof_bytes()
                     .starts_with(b"faro/ally-key-rewrap/v1\0"));
                 let _ = r.body.proof(&[0; 32]);
+            })
+            .is_some(),
+        16 => roundtrip::<Signed<DeviceInboxKey>>(json)
+            .inspect(|k| {
+                let _ = k.body.validate();
+                assert!(k
+                    .body
+                    .signing_bytes()
+                    .starts_with(b"faro/device-inbox-key/v1\0"));
+            })
+            .is_some(),
+        17 => roundtrip::<SealedBlockList>(json)
+            .inspect(|s| {
+                let _ = s.validate();
+            })
+            .is_some(),
+        _ => roundtrip::<Signed<BlockList>>(json)
+            .inspect(|l| {
+                // Only a list that validates is hashed, as readers do.
+                if l.body.validate().is_ok() {
+                    let r = l.body.reference();
+                    assert_eq!(r.version, l.body.version);
+                    assert!(l.body.signing_bytes().starts_with(b"faro/block-list/v1\0"));
+                }
             })
             .is_some(),
     }
@@ -542,6 +570,17 @@ fn bodies() -> Vec<EventBody> {
             shown: 1,
             closed: 1,
         },
+        EventBody::BlockScreenSummary {
+            bucket_start: 0,
+            bucket_secs: 600,
+            shown: 2,
+            went_back: 1,
+        },
+        EventBody::tamper(TamperSignal::FilterOff {
+            cause: faro_proto::body::FilterOffCause::DnsChanged,
+        }),
+        EventBody::tamper(TamperSignal::FilterBypassed),
+        EventBody::tamper(TamperSignal::HostsOverride),
         EventBody::AgentRestarted { count_last_hour: 3 },
         EventBody::Paused {
             reason: Some("meeting".into()),
@@ -910,6 +949,7 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
                     state: DeviceState::Active,
                     last_seq: Some(9),
                     last_hash: Some(Hash32::of(b"head")),
+                    block_list_applied: Some(4),
                 },
                 sig: Signature([6; 64]),
             },
@@ -920,6 +960,7 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
                 server_time_ms: T0,
                 next_in_secs: 300,
                 acked_through: None,
+                block_list_version: Some(5),
             },
         ),
         api(
@@ -987,7 +1028,54 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
         "SignedRecipientManifest-v3",
         with_selector("SignedRecipientManifest", &signed(manifest_v3())),
     );
+    add(
+        "api",
+        "DeviceInboxKey",
+        with_selector(
+            "Signed<DeviceInboxKey>",
+            &signed(DeviceInboxKey {
+                instance_id: inst(),
+                member_id: member(),
+                device_id: dev(),
+                inbox_pubkey: EncPublicKey([8; 32]),
+                created_at_ms: T0,
+            }),
+        ),
+    );
+    let list = block_list();
+    add(
+        "api",
+        "BlockList",
+        with_selector("Signed<BlockList>", &signed(list.clone())),
+    );
+    add(
+        "api",
+        "SealedBlockList",
+        with_selector(
+            "SealedBlockList",
+            &SealedBlockList {
+                version: list.version,
+                prev_hash: list.prev_hash,
+                hash: list.hash(),
+                item: item(64),
+            },
+        ),
+    );
     out
+}
+
+fn block_list() -> BlockList {
+    BlockList {
+        instance_id: inst(),
+        member_id: member(),
+        version: 2,
+        prev_hash: Hash32::of(b"version 1"),
+        issued_at_ms: T0,
+        delay_secs: 86_400,
+        categories: vec!["adult".into(), "gambling".into()],
+        sites: vec!["example.com".into(), "xn--bcher-kva.example".into()],
+        allowed: vec!["work.example.org".into()],
+    }
 }
 
 /// Object-safe JSON encoding for the sample table.

@@ -322,6 +322,7 @@ async fn enroll_then_endorse() {
         state: DeviceState::Active,
         last_seq: None,
         last_hash: None,
+        block_list_applied: None,
     });
     assert_eq!(
         t.device_post(&dev, "/v1/heartbeat", &hb).await.status,
