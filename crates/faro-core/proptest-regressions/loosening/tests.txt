@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 66f0b706e12755124fbba439487533d6f0485b8019825fab31500e8df1aa8396 # shrinks to start = Choices { delay_hours: 0, sets: {}, toggles: {}, limits: {}, generation: 0 }, steps = [(Submit(false, Choices { delay_hours: 24, sets: {}, toggles: {}, limits: {}, generation: 0 }), 1800000000000), (Submit(false, Choices { delay_hours: 0, sets: {}, toggles: {}, limits: {}, generation: 0 }), 0), (Submit(false, Choices { delay_hours: 1, sets: {}, toggles: {}, limits: {}, generation: 0 }), 1800000000000)]

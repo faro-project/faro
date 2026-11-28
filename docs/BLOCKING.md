@@ -61,7 +61,7 @@ These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPM
 
 1. **Filtering never leaves the device.** Every decision is made on the device, from the member's signed list and the project-signed domain bundle.
 2. **Allowed names are never recorded.** Only blocked lookups are counted or named, as `faro-dnsfilter` already guarantees (its privacy tests). The block screen sends nothing for a host that isn't blocked.
-3. **The device is the clock for unblocking.** The delay runs on the device, from when the device receives the change. Nothing the web app or the instance sends can make an unblock take effect sooner.
+3. **The device is the clock for unblocking.** The delay runs on the device, from when the device receives the change, and is measured on a clock the member can't set (§7). Neither setting the device's clock nor anything the web app or the instance sends can make an unblock take effect sooner.
 4. **Loosening is never silent.** Anything that blocks less (a site removed, a category off, an allowed site added, the delay shortened) is a pending `settings_change` that allies see when it is asked for and again when it applies or is cancelled.
 5. **The instance can delay a list, never forge or roll it back.** Lists are member-signed and versioned, and a device refuses a lower version. A device that falls behind says which version it has, and the web app shows that.
 6. **Every layer is watched by another** (IOS.md §4 principle 2). Turning either layer off is reported (§11).
@@ -142,7 +142,12 @@ The device compares the new list with what it enforces now:
 - **Tightenings apply at once.** A normal-urgency `settings_change`.
 - **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. A delay of 0 applies at once and is still announced.
 - **Cancelling is re-adding.** If a later list restores something that is waiting (the site is back), the waiting change is cancelled and announced with `cancelled_at`. A list that arrives after the time is too late: the change has already applied.
-- **Clock.** Setting the clock back keeps a change waiting. Setting it forward is for the existing clock-skew checks (ARCHITECTURE.md §3.6) to catch.
+- **Clock.** On a computer and on Android the delay is measured as time waited, not against the wall clock, so setting the clock either way changes nothing. Each waiting change keeps how long it has waited (`waited_ms`) and applies when that reaches its delay.
+  - **Within one boot**, waiting time comes from the system's boot clock, which can't be set and keeps counting during sleep: `mach_continuous_time` on a Mac, `QueryInterruptTime` on Windows, `SystemClock.elapsedRealtime` on Android. A service restart within the same boot loses nothing.
+  - **Across a restart** the boot clock starts again, so the time the device was off counts only as far as both the wall clock and the instance's clock agree that it passed: the smaller of the wall-clock gap and the gap between the instance times (`Date` headers) seen before and after, less any of that gap already counted on the boot clock. It is credited when the device first reaches its instance after starting, and nothing is credited before then. So neither the member (through the clock) nor the instance (through its `Date` header) can make an unblock sooner on its own.
+  - **The cost:** a device that restarts while offline waits longer than the delay, never shorter. The waited times are saved at least every minute, and anything uncertain (an unreadable boot id, a boot clock that went backwards) counts as a restart.
+  - `takes_effect_at` in the request event is the wall-clock estimate when it was asked for. The event that applies it carries the time it really applied.
+  - The iPhone keeps the wall clock until Phase C (IOS.md §9), where setting the clock back keeps a change waiting and setting it forward is for the clock-skew checks (ARCHITECTURE.md §3.6) to catch.
 - **Several devices.** Each device runs its own delay from when it received the list, so a Mac and a phone may unblock a few minutes apart. Each announces it under its own name.
 
 This is the iPhone's state machine (`PendingState` and `ChoiceDiff`, about 250 lines of pure Swift). It moves to Rust as **`faro_core::loosening`**, generic over a list of `(key, old, new)` settings with a tighten/loosen rule per key, with property tests for the clock and cancel cases. Computers and Android use it from the start. The iPhone moves onto it in Phase C.
@@ -344,6 +349,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 - **D1. Platforms:** Mac, Windows and Android. The iPhone keeps its own blocking and joins the shared list in Phase C.
 - **D2. Mechanism:** a DNS filter plus a block screen, two layers that watch each other.
 - **D3. Where the list is edited:** the web app, member-signed and sealed to devices.
+- **D4. The delay is measured on a clock the member can't set** on computers and Android (§7), not the wall clock (2026-11-28).
 
 ### Proposed (need the maintainer's sign-off)
 
