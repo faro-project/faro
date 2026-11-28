@@ -36,10 +36,33 @@
 //! [`INSTANCE_TIME_RESOLUTION_MS`]) to the earliest the later one can, so a
 //! slow response credits less, never more.
 //!
+//! That round trip is measured on the boot clock, and a boot clock that
+//! goes back during the request makes it shorter than the real one (#334):
+//!
+//! * **Seen going back**, below where it was when the request was sent, or
+//!   (while certain) below the last point: the instance's time is ignored
+//!   and it counts as a restart. Below where it was when sent, the mark
+//!   goes too, since it may have gone back before an observation made
+//!   meanwhile that didn't see it: the next restart would make the lost
+//!   time up to an unblock asked then.
+//! * **Unseen**, it also credits that much less than really passed, which
+//!   makes up for the shorter round trip. Except at the first observation,
+//!   where credit starts and nothing earlier makes up for it: so the first
+//!   observation sets no mark, and the first comes from a later request.
+//!
 //! Each boot clock counts from zero at boot, so a boot id that wrongly
-//! repeats across a reboot can only credit less: the new boot's clock is
-//! below where the old one stopped (which counts as a restart), or above it
-//! by less than the time that really passed.
+//! repeats across a reboot credits less at that reboot: the new boot's
+//! clock is below where the old one stopped (which counts as a restart), or
+//! above it by less than the time that really passed.
+//!
+//! What it can't see: a boot clock that goes back unseen, one whose
+//! sighting a restart from the last save loses, and a new boot whose
+//! repeated id hides it are no different from a boot clock that runs slow.
+//! It credits less than really passed, and the next restart makes that up
+//! from the instance's gap, which is right for an unblock asked before and
+//! too much for one asked after. An honest wall clock bounds it, so only a
+//! boot clock running slow (or a repeated boot id) together with a lying
+//! wall clock can shorten an unblock, by as much as the boot clock lost.
 //!
 //! # Using it (the service, #316)
 //!
@@ -108,8 +131,9 @@ pub struct InstanceTime {
     /// Unix ms: the `Date` header (or a heartbeat's `server_time_ms`).
     pub instance_ms: i64,
     /// The boot clock read just before the request was sent, in the same
-    /// boot as the observation. Later than the observation's `boot_ms`, it
-    /// makes no sense and the instance's time is ignored.
+    /// boot as the observation. Later than the observation's `boot_ms`, the
+    /// boot clock went back during the request: the instance's time is
+    /// ignored, and it counts as a restart.
     pub sent_boot_ms: u64,
 }
 
@@ -217,17 +241,52 @@ impl DelayClock {
     /// [module docs](self), and returns it as the [`Now`] for the next step
     /// of the pending state.
     pub fn observe(&mut self, obs: &Observation) -> Now {
-        let instance = obs.instance.filter(|i| i.sent_boot_ms <= obs.boot_ms);
+        let same_boot = |last: &Point| obs.boot_id.is_some() && obs.boot_id == last.boot_id;
+        // The instance's time, and the request's round trip on the boot
+        // clock (`None` when the clock reads less than when it was sent).
+        let heard = obs
+            .instance
+            .map(|i| (i.instance_ms, obs.boot_ms.checked_sub(i.sent_boot_ms)));
+        // The boot clock seen going back at this observation: below where
+        // it was when the request was sent, or, while certain, below the
+        // last point in this boot (which may have been read while the
+        // request was out). Either way it may have gone back during the
+        // request, and then the round trip it measured is shorter than the
+        // real one: the instance's time is ignored, and like any boot clock
+        // that went back it counts as a restart.
+        let back_since_sent = matches!(heard, Some((_, None)));
+        let went_back = back_since_sent
+            || self.last.as_ref().is_some_and(|last| {
+                !self.uncertain && same_boot(last) && obs.boot_ms < last.boot_ms
+            });
+        let instance = heard
+            .and_then(|(instance_ms, round_trip)| Some((instance_ms, round_trip?)))
+            .filter(|_| !went_back);
+        if back_since_sent {
+            // It went back at some moment since the request was sent, which
+            // may be before an observation made meanwhile that didn't see
+            // it. The time it lost is missing from what the mark has seen
+            // credited, so the next restart would make it up, also to an
+            // unblock asked at that observation, which didn't wait through
+            // it. The mark goes; the next request sets a new one.
+            self.mark = None;
+        }
         let credit = match self.last.clone() {
             None => {
                 self.last = Some(Point::of(obs));
-                self.uncertain = obs.boot_id.is_none();
-                0
+                self.uncertain = obs.boot_id.is_none() || went_back;
+                // Credit counts from this moment, and nothing bounds how
+                // long ago the instance's time was: the round trip on the
+                // boot clock is shorter than the real one if the clock went
+                // back during it, and no earlier credit on that clock makes
+                // up for it. So no mark yet; the first comes from a later
+                // request.
+                return self.waited(obs, 0);
             }
             Some(last)
                 if !self.uncertain
-                    && obs.boot_id.is_some()
-                    && obs.boot_id == last.boot_id
+                    && !went_back
+                    && same_boot(&last)
                     && obs.boot_ms >= last.boot_ms =>
             {
                 self.last = Some(Point::of(obs));
@@ -237,8 +296,8 @@ impl DelayClock {
                 self.uncertain = true;
                 match instance {
                     None => 0,
-                    Some(i) => {
-                        let credit = self.restart_credit(&last, obs.wall_ms, i.instance_ms);
+                    Some((instance_ms, _)) => {
+                        let credit = self.restart_credit(&last, obs.wall_ms, instance_ms);
                         self.last = Some(Point::of(obs));
                         self.uncertain = obs.boot_id.is_none();
                         credit
@@ -249,18 +308,22 @@ impl DelayClock {
         if let Some(mark) = &mut self.mark {
             mark.credited_since_ms = mark.credited_since_ms.saturating_add(credit);
         }
-        if let Some(i) = instance {
-            let latest = i128::from(i.instance_ms)
-                + i128::from(obs.boot_ms - i.sent_boot_ms)
+        if let Some((instance_ms, round_trip)) = instance {
+            let latest = i128::from(instance_ms)
+                + i128::from(round_trip)
                 + i128::from(INSTANCE_TIME_RESOLUTION_MS);
             self.mark = Some(Mark {
                 latest_ms: i64::try_from(latest).unwrap_or(i64::MAX),
                 credited_since_ms: 0,
             });
         }
+        self.waited(obs, credit)
+    }
+
+    fn waited(&self, obs: &Observation, credit_ms: u64) -> Now {
         Now::Waited {
             wall_ms: obs.wall_ms,
-            credit_ms: credit,
+            credit_ms,
             uncertain: self.uncertain,
         }
     }
