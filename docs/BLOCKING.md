@@ -216,6 +216,14 @@ Faro doesn't write browser policies (Chrome's `DnsOverHttpsMode` and the like): 
 
 **Its limits.** Only the browsers the agent can read (Firefox on a Mac, for one, can't be read today). It acts after the address bar changes, so a page that layer 1 didn't stop may show for under a second.
 
+**As built** (`crates/faro-service/src/runtime/screen.rs`, `bypass.rs`; `faro-platform::block_screen`; `faro-platform-macos::block_screen`; `faro-platform-windows::block_screen`):
+
+- With no block list yet, nothing is blocked, so the `adult` default of `Filter` (§7) does not reach a browser of a member who never turned blocking on. The always-blocked encrypted-DNS and Private Relay names are about lookups, not pages the member chose, so layer 2 ignores them.
+- The agent reads the address bar every 500 ms (`AgentConfig::browser_poll_interval`; `None` is the K5 switch) with a light probe that never drains tamper signals, and the block screen goes at once, without waiting for `Unblocked`, when the tab, the app or the window changes. The "value changed" events of K5 are not built: they need a real check on each browser first.
+- The window is a non-activating panel on a Mac and a `WS_EX_NOACTIVATE` popup on Windows, at the floating (Mac) or topmost (Windows) level, which is "one level above" the browser's window while it is shown. `Placement::WholeScreen` (K6's fallback) covers the display instead (`--block-screen-whole-screen` in `dev` builds).
+- **Go back** with nothing to go back to (a new tab, the first page) does nothing, and the block screen stays; the browser's own window shortcuts (⌘W, Ctrl+W) are not covered. Counting: shown once each time it goes from hidden to shown (so switching away and back counts again); went back once per press.
+- The bypass check (`runtime::bypass`) raises nothing until layer 1 says it is running (`LayerTwo::set_layer1_running`), nor in the 2 minutes after that or a list change, and not for the same host within an hour. The core also folds repeated `filter_bypassed` signals within a minute into one.
+
 ---
 
 ## 10. On Android

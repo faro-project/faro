@@ -16,9 +16,9 @@ use faro_crypto::{open_item, seal_item, verify_item, CryptoError, EncryptionKeyp
 use faro_proto::body::{AppInfo, BlockedHost, FlagBody, Rating, TamperSignal};
 use faro_proto::keys::ManifestRef;
 use faro_proto::report::{
-    ActivityState, BlockedDay, CountedItem, DailyReport, FlaggedMoment, HealthSummary, IosReport,
-    LooseningRecord, ProtectionSpan, RatingCounts, ReportHeader, ReportUpload, ShieldDay,
-    TamperRecord, TimelineSpan,
+    ActivityState, BlockScreenDay, BlockedDay, CountedItem, DailyReport, FlaggedMoment,
+    HealthSummary, IosReport, LooseningRecord, ProtectionSpan, RatingCounts, ReportHeader,
+    ReportUpload, ShieldDay, TamperRecord, TimelineSpan,
 };
 use faro_proto::{DeviceId, EncryptedItem, Hash32, InstanceId, SignPublicKey, UserId};
 use std::collections::{BTreeMap, HashMap};
@@ -93,6 +93,8 @@ pub struct ReportBuilder {
     domains: HashMap<String, u32>,
     apps: HashMap<String, u32>,
     ios: Option<IosReport>,
+    /// Block screen buckets by day: `(shown, went_back)`.
+    block_screens: BTreeMap<i64, (u32, u32)>,
 }
 
 impl ReportBuilder {
@@ -128,6 +130,7 @@ impl ReportBuilder {
             domains: HashMap::new(),
             apps: HashMap::new(),
             ios: None,
+            block_screens: BTreeMap::new(),
         })
     }
 
@@ -135,6 +138,20 @@ impl ReportBuilder {
     /// [`IosReportBuilder`] for the same period.
     pub fn set_ios(&mut self, ios: IosReport) {
         self.ios = Some(ios);
+    }
+
+    /// Add one block screen bucket (a `block_screen_summary` body), filed
+    /// under the day its bucket starts in. Returns whether it is in the
+    /// period.
+    pub fn record_block_screen(&mut self, bucket_start: i64, shown: u32, went_back: u32) -> bool {
+        if bucket_start < self.start_ms || bucket_start >= self.end_ms {
+            return false;
+        }
+        let day = self.start_ms + (bucket_start - self.start_ms).div_euclid(DAY_MS) * DAY_MS;
+        let e = self.block_screens.entry(day).or_default();
+        e.0 = e.0.saturating_add(shown);
+        e.1 = e.1.saturating_add(went_back);
+        true
     }
 
     pub fn period(&self) -> (i64, i64) {
@@ -352,6 +369,16 @@ impl ReportBuilder {
             top_domains: self.opts.share_top_domains.then(|| top_n(self.domains)),
             top_apps: self.opts.share_top_apps.then(|| top_n(self.apps)),
             ios: self.ios,
+            block_screens: self
+                .block_screens
+                .into_iter()
+                .filter(|(_, (shown, went_back))| *shown > 0 || *went_back > 0)
+                .map(|(day_start_ms, (shown, went_back))| BlockScreenDay {
+                    day_start_ms,
+                    shown,
+                    went_back,
+                })
+                .collect(),
             health: HealthSummary {
                 tamper: self.tamper,
                 context: self.context,
@@ -738,6 +765,61 @@ mod tests {
 
     fn builder(opts: ReportOptions) -> ReportBuilder {
         ReportBuilder::new(DeviceId::new("dev_test"), "Laptop-X", T0, T0 + DAY, opts).unwrap()
+    }
+
+    #[test]
+    fn block_screen_buckets_add_up_per_day_and_stay_in_the_period() {
+        let mut b = ReportBuilder::new(
+            DeviceId::new("dev_test"),
+            "Laptop-X",
+            T0,
+            T0 + 2 * DAY,
+            ReportOptions::default(),
+        )
+        .unwrap();
+        assert!(b.record_block_screen(T0 + 5, 2, 1));
+        assert!(b.record_block_screen(T0 + 600_000, 1, 0));
+        assert!(b.record_block_screen(T0 + DAY + 1, 4, 3));
+        assert!(b.record_block_screen(T0 + DAY + 2, u32::MAX, 0));
+        assert!(!b.record_block_screen(T0 - 1, 9, 9));
+        assert!(!b.record_block_screen(T0 + 2 * DAY, 9, 9));
+        assert!(b.record_block_screen(T0 + 3 * DAY / 2, 0, 0));
+        let r = b.finish();
+        assert_eq!(
+            r.block_screens,
+            vec![
+                BlockScreenDay {
+                    day_start_ms: T0,
+                    shown: 3,
+                    went_back: 1
+                },
+                BlockScreenDay {
+                    day_start_ms: T0 + DAY,
+                    shown: u32::MAX,
+                    went_back: 3
+                },
+            ]
+        );
+    }
+
+    /// The web app reads these names (`web/src/lib/types.ts`).
+    #[test]
+    fn block_screen_days_serialize_as_the_web_app_reads_them() {
+        let mut b = builder(ReportOptions::default());
+        b.record_block_screen(T0 + 5, 2, 1);
+        let json = serde_json::to_value(b.finish()).unwrap();
+        assert_eq!(
+            json["block_screens"],
+            serde_json::json!([{"day_start_ms": T0, "shown": 2, "went_back": 1}])
+        );
+    }
+
+    #[test]
+    fn a_report_without_block_screens_is_unchanged() {
+        let r = builder(ReportOptions::default()).finish();
+        assert!(r.block_screens.is_empty());
+        let json = serde_json::to_value(&r).unwrap();
+        assert!(json.get("block_screens").is_none());
     }
 
     fn flag(r: Rating, thumb: bool) -> FlagBody {

@@ -22,10 +22,12 @@
 //! the endorsement's manifest anchor (PROTOCOL.md §5.1).
 
 pub mod blocking;
+pub mod bypass;
 mod core;
 mod goodbye;
 pub mod journal;
 mod net;
+pub mod screen;
 pub mod spawn;
 pub mod status;
 pub mod supervisor;
@@ -395,6 +397,7 @@ impl ServiceBuilder {
             packaged_model,
             packaged_domains,
         );
+        let bundle_in_force = start.domains.clone();
         let mut detection = start_detection(&start, domains_tamper.as_ref());
         let mut model_tamper = start.tamper;
         model_tamper.extend(domains_tamper);
@@ -407,6 +410,10 @@ impl ServiceBuilder {
             start.domains,
         )?;
         let artifacts = start.artifacts;
+        if let Some(bundle) = bundle_in_force {
+            // The block screen decides with the same bundle.
+            artifacts.swaps().bundle().set(bundle);
+        }
         let settings = state::settings_in_effect(&dir, self.config.member_settings.as_ref());
         let rng = match self.seed {
             Some(s) => rand::rngs::StdRng::seed_from_u64(s),
@@ -678,6 +685,13 @@ impl Service {
         let swaps: Arc<Swaps> = artifacts.swaps();
         tokio::pin!(shutdown);
         let (stop_tx, stop_rx) = watch::channel(false);
+        // Layer 2: the block screen's decisions, counts and bypass check.
+        let layer_two = screen::LayerTwo::new(
+            block_links.filter.clone(),
+            swaps.clone(),
+            clock.clone(),
+            control_tx.clone(),
+        );
         let (hb_state_tx, hb_state_rx) = watch::channel(DeviceState::Active);
         let heartbeater = Arc::new(Heartbeater {
             client: client.clone(),
@@ -709,6 +723,7 @@ impl Service {
             gate: gate.clone(),
         });
         let mut tasks = JoinSet::new();
+        tasks.spawn(layer_two.clone().run(stop_rx.clone()));
         let started_ms = clock.wall_ms();
         tasks.spawn(status::write_loop(
             dir.clone(),
@@ -804,6 +819,7 @@ impl Service {
             status: feed_rx,
             // An agent's reach out goes out on the device client, once.
             reach_out: Some(net::reach_out(client.clone(), gate.clone())),
+            block_screen: Some(layer_two.clone()),
         }));
         if let Some(spec) = spawn_agent {
             #[cfg(not(target_os = "android"))]

@@ -20,8 +20,8 @@ use std::thread::JoinHandle;
 
 use faro_ipc::{WireFrame, WireFrameError};
 use faro_platform::{
-    AgentPlatform, AppInfo, BrowserContext, PermissionState, PlatformError, SessionChange,
-    TamperSignal,
+    AgentPlatform, AppInfo, BrowserContext, BrowserWindow, PermissionState, PlatformError,
+    SessionChange, TamperSignal,
 };
 use tokio::sync::oneshot;
 
@@ -41,6 +41,8 @@ pub struct Observation {
     /// The active browser tab, already reduced by the platform. Sensitive:
     /// not printed by `Debug`.
     pub browser: Option<BrowserContext>,
+    /// The window of that browser, for the block screen.
+    pub window: Option<BrowserWindow>,
     pub idle_secs: u64,
     pub locked: bool,
     pub display_asleep: bool,
@@ -59,6 +61,7 @@ impl std::fmt::Debug for Observation {
             .field("app", &self.app)
             .field("title", &self.title.as_ref().map(|_| "<redacted>"))
             .field("browser", &self.browser.as_ref().map(|_| "<redacted>"))
+            .field("window", &self.window.is_some())
             .field("idle_secs", &self.idle_secs)
             .field("locked", &self.locked)
             .field("display_asleep", &self.display_asleep)
@@ -66,6 +69,26 @@ impl std::fmt::Debug for Observation {
             .field("tamper", &self.tamper)
             .field("permission", &self.permission)
             .field("accessibility", &self.accessibility)
+            .finish()
+    }
+}
+
+/// A quick look at the front browser, between observations: what the block
+/// screen needs to react within half a second (docs/BLOCKING.md §9). It
+/// never drains session edges or tamper signals.
+pub struct Probe {
+    pub app: Option<AppInfo>,
+    /// Sensitive; not printed by `Debug`.
+    pub browser: Option<BrowserContext>,
+    pub window: Option<BrowserWindow>,
+}
+
+impl std::fmt::Debug for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Probe")
+            .field("app", &self.app)
+            .field("browser", &self.browser.as_ref().map(|_| "<redacted>"))
+            .field("window", &self.window.is_some())
             .finish()
     }
 }
@@ -112,6 +135,7 @@ pub struct CaptureOutcome {
 enum Request {
     Capture(oneshot::Sender<CaptureOutcome>),
     Observe(oneshot::Sender<Observation>),
+    Probe(oneshot::Sender<Probe>),
 }
 
 /// The platform thread has exited (it panicked inside a platform call).
@@ -153,6 +177,13 @@ impl PlatformWorker {
         Ok(rx)
     }
 
+    /// Ask for a quick look at the front browser ([`Probe`]).
+    pub fn probe(&self) -> Result<oneshot::Receiver<Probe>, WorkerGone> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Request::Probe(tx)).map_err(|_| WorkerGone)?;
+        Ok(rx)
+    }
+
     /// Ask for a state observation.
     pub fn observe(&self) -> Result<oneshot::Receiver<Observation>, WorkerGone> {
         let (tx, rx) = oneshot::channel();
@@ -180,11 +211,26 @@ fn serve(
                 // here, zeroizing any frames.
                 let _ = reply.send(outcome);
             }
+            Request::Probe(reply) => {
+                let app = p.foreground.active_app();
+                // Only a browser has a tab; reading one costs Accessibility
+                // requests, so don't, for any other app.
+                let browser = p.foreground.browser();
+                let window = browser.as_ref().and_then(|_| p.foreground.browser_window());
+                let _ = reply.send(Probe {
+                    app,
+                    browser,
+                    window,
+                });
+            }
             Request::Observe(reply) => {
+                let browser = p.foreground.browser();
+                let window = browser.as_ref().and_then(|_| p.foreground.browser_window());
                 let obs = Observation {
                     app: p.foreground.active_app(),
                     title: p.foreground.window_title(),
-                    browser: p.foreground.browser(),
+                    browser,
+                    window,
                     idle_secs: p.session.idle_secs(),
                     locked: p.session.is_locked(),
                     display_asleep: p.session.display_asleep(),

@@ -584,6 +584,19 @@ fn run_agent(
         tracing::warn!("development mode: trusting a service that runs as our own uid");
         config.service_trust = faro_agent::ServiceTrust::SameUid;
     }
+    #[cfg(feature = "dev")]
+    {
+        if args.block_screen_whole_screen {
+            tracing::warn!("development mode: the block screen covers the whole display");
+            config.block_screen_placement = faro_platform::Placement::WholeScreen;
+        }
+        if args.no_fast_browser_poll {
+            tracing::warn!("development mode: the address bar is read at the normal interval");
+            config.browser_poll_interval = None;
+        }
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    let placement = config.block_screen_placement;
 
     let (platform, accessibility) = match select_platform(&args) {
         Ok(p) => p,
@@ -598,6 +611,19 @@ fn run_agent(
     }
     if let Some(requests) = reach_outs {
         agent = agent.with_reach_out_requests(requests);
+    }
+    // The block screen is a window of the agent's own, so it needs the UI's
+    // main-thread loop: `quit` is only given when that runs.
+    #[cfg(target_os = "macos")]
+    if quit.is_some() {
+        agent = agent.with_block_screen(faro_platform_macos::MacBlockScreen::new(placement));
+    }
+    #[cfg(windows)]
+    if quit.is_some() {
+        match faro_platform_windows::WinBlockScreen::new(placement) {
+            Ok(screen) => agent = agent.with_block_screen(screen),
+            Err(e) => tracing::error!(error = %e, "the block screen is unavailable"),
+        }
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()

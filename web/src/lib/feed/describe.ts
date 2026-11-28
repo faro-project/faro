@@ -710,6 +710,8 @@ export function reportSummary(r: DailyReport): string {
 		parts.push(`${total} screen check${total === 1 ? '' : 's'}`);
 		const flagged = r.counts.medium + r.counts.high;
 		parts.push(flagged ? `${flagged} flagged` : 'nothing flagged');
+		const opened = (r.block_screens ?? []).reduce((n, d) => n + d.shown, 0);
+		if (opened) parts.push(`${opened} blocked site${opened === 1 ? '' : 's'} opened`);
 	}
 	if (r.health.tamper.length)
 		parts.push(`${r.health.tamper.length} tamper signal${r.health.tamper.length === 1 ? '' : 's'}`);

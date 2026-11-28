@@ -237,6 +237,20 @@ impl fmt::Debug for SourceEvent {
 pub type ReachOut =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = WireReachOutOutcome> + Send>> + Send + Sync>;
 
+/// What a source with agents asks of the service's block screen side
+/// (docs/BLOCKING.md §9; `runtime::screen::LayerTwo`). The agent never holds
+/// the block list: the service decides, here.
+pub trait BlockScreenHost: Send + Sync {
+    /// Whether `host` (the front tab's) is blocked: the category it is
+    /// blocked under, or `None` for an allowed host. Nothing is kept for
+    /// an allowed host.
+    fn decide(&self, host: &str) -> Option<String>;
+    /// An agent drew the block screen.
+    fn shown(&self);
+    /// The person used **Go back**.
+    fn went_back(&self);
+}
+
 /// The channels a running source uses.
 pub struct SourceIo {
     /// Closed (returns `None`) when the service is gone: the source must
@@ -252,6 +266,10 @@ pub struct SourceIo {
     /// without a service): every reach out is answered `Unreachable`, and
     /// nothing is sent.
     pub reach_out: Option<ReachOut>,
+    /// Decides which front-tab hosts get a block screen, and counts it.
+    /// `None` (tests, sources driven without a service): no agent is ever
+    /// sent `Blocked`.
+    pub block_screen: Option<Arc<dyn BlockScreenHost>>,
 }
 
 impl SourceIo {
@@ -264,6 +282,7 @@ impl SourceIo {
             events,
             status,
             reach_out: None,
+            block_screen: None,
         }
     }
 }

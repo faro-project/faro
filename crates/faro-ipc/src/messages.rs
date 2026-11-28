@@ -90,6 +90,13 @@ pub enum AgentMsg {
     /// nothing: the reach out is content-free. At most one is answered at
     /// a time per connection; another sent before the answer is ignored.
     ReachOut,
+    /// The agent drew the block screen (docs/BLOCKING.md §9): once each
+    /// time it goes from hidden to shown. The service counts it into
+    /// `block_screen_summary`; it carries no site.
+    BlockScreenShown,
+    /// The person used **Go back** on the block screen. Counted like
+    /// [`AgentMsg::BlockScreenShown`].
+    BlockScreenWentBack,
 }
 
 /// Messages the service sends to the agent.
@@ -119,6 +126,17 @@ pub enum ServiceMsg {
     /// The answer to [`AgentMsg::ReachOut`], sent only to the connection
     /// that asked.
     ReachOutResult(WireReachOutOutcome),
+    /// The front browser's host is on the member's block list
+    /// (docs/BLOCKING.md §9): draw the block screen over it. The service
+    /// decides, from the `Browser` host the agent sent, with the same
+    /// `Filter` as layer 1, and sends this only to that agent, only for a
+    /// blocked host, and again only when the host changes. `category` is
+    /// the category it is blocked under (`member_list`, `adult`…); the
+    /// block screen doesn't show it.
+    Blocked { host: String, category: String },
+    /// The front tab is no longer on the host named by the last
+    /// [`ServiceMsg::Blocked`]: take the block screen away.
+    Unblocked,
 }
 
 /// What happened to a reach out ([`AgentMsg::ReachOut`]): the wire mirror
@@ -266,6 +284,8 @@ impl AgentMsg {
             AgentMsg::Pong { .. } => "Pong",
             AgentMsg::Goodbye => "Goodbye",
             AgentMsg::ReachOut => "ReachOut",
+            AgentMsg::BlockScreenShown => "BlockScreenShown",
+            AgentMsg::BlockScreenWentBack => "BlockScreenWentBack",
         }
     }
 
@@ -299,6 +319,8 @@ impl ServiceMsg {
             ServiceMsg::Shutdown { .. } => "Shutdown",
             ServiceMsg::Status(_) => "Status",
             ServiceMsg::ReachOutResult(_) => "ReachOutResult",
+            ServiceMsg::Blocked { .. } => "Blocked",
+            ServiceMsg::Unblocked => "Unblocked",
         }
     }
 }
@@ -782,6 +804,26 @@ mod tests {
             ))
             .unwrap(),
             vec![6, 5]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::BlockScreenShown).unwrap(),
+            vec![12]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::BlockScreenWentBack).unwrap(),
+            vec![13]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::Blocked {
+                host: "a.b".into(),
+                category: "adult".into()
+            })
+            .unwrap(),
+            vec![7, 3, b'a', b'.', b'b', 5, b'a', b'd', b'u', b'l', b't']
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::Unblocked).unwrap(),
+            vec![8]
         );
     }
 

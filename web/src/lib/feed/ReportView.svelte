@@ -173,6 +173,19 @@
 		</ul>
 	{/if}
 
+	{#if report.block_screens?.length}
+		<h4>Blocked sites opened</h4>
+		<ul class="small plain">
+			{#each report.block_screens as b, i (i)}
+				<li>
+					<span class="t">{date(b.day_start_ms)}</span>: {b.shown} time{b.shown === 1 ? '' : 's'},
+					went back {b.went_back}.
+				</li>
+			{/each}
+		</ul>
+		<p class="muted small">Faro counts these but never records which sites.</p>
+	{/if}
+
 	{#if report.flagged.length}
 		<h4>{report.ios ? 'Flagged bursts' : 'Flagged moments'}</h4>
 		<ul class="flagged">

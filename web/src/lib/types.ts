@@ -797,6 +797,17 @@ export interface IosReport {
 	loosenings?: { ts_ms: number; text: string }[];
 }
 
+/**
+ * How often a computer's or Android phone's block screen was shown, and how
+ * often its Go back button was used, on one day (docs/BLOCKING.md §9).
+ * Counts only, never a site (`faro_proto::report::BlockScreenDay`).
+ */
+export interface BlockScreenDay {
+	day_start_ms: number;
+	shown: number;
+	went_back: number;
+}
+
 export interface DailyReport {
 	v: number;
 	device_id: string;
@@ -820,6 +831,8 @@ export interface DailyReport {
 	top_domains?: { name: string; count: number }[];
 	top_apps?: { name: string; count: number }[];
 	ios?: IosReport;
+	/** Computers and Android: the block screen's counts, one entry per day with any. */
+	block_screens?: BlockScreenDay[];
 	health: {
 		tamper: TamperRecord[];
 		context: TamperRecord[];

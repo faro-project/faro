@@ -148,6 +148,17 @@ pub struct ShieldDay {
     pub closed: u32,
 }
 
+/// How often a computer's or Android phone's block screen was shown, and
+/// how often its **Go back** button was used, on one day (docs/BLOCKING.md
+/// §9). Counts only, never a site. The computer's counterpart of
+/// [`ShieldDay`], built from the `block_screen_summary` events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockScreenDay {
+    pub day_start_ms: i64,
+    pub shown: u32,
+    pub went_back: u32,
+}
+
 /// A loosening that was asked for, applied or cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LooseningRecord {
@@ -195,6 +206,11 @@ pub struct DailyReport {
     /// leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ios: Option<IosReport>,
+    /// Computers and Android: the block screen's counts, one entry per day
+    /// with any (docs/BLOCKING.md §9). Older reports, and devices that
+    /// never showed one, leave it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_screens: Vec<BlockScreenDay>,
     pub health: HealthSummary,
 }
 
