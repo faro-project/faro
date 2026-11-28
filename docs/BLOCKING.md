@@ -1,0 +1,362 @@
+# Faro: blocking websites on computers and Android
+
+**Status:** Proposal, draft v0.1 (2026-11-28). Not built. Would be built on a `blocking` integration branch.
+**Changes a v1 non-goal:** content **blocking** ([ARCHITECTURE.md §1](ARCHITECTURE.md#non-goals-for-v1)) on the Mac, Windows and Android clients, and the "watch, don't block" decision in [ANDROID.md](ANDROID.md) (§1, §17, §18). Computers and Android phones would **watch and block**: capture and classification are unchanged.
+**Builds on:** the iPhone's blocking ([IOS.md](IOS.md) §7 and §9): `faro-dnsfilter`, the loosening delay and the `settings_change` pending fields ([PROTOCOL.md §3.4](PROTOCOL.md#34-iphone-additions)). It also depends on the member-signed recipient manifest (§5.1) as the pattern for a signed, versioned document, and on the domain category bundle ([DEVELOPMENT.md](DEVELOPMENT.md#the-domain-category-bundle)).
+
+---
+
+## 1. Summary
+
+A member chooses websites to block **for themselves**, in the web app. The list is signed with their member key and end-to-end encrypted to each of their devices, so the instance can't read it, forge it or roll it back. Each computer and Android phone enforces it with **two layers that watch each other**:
+
+1. **A DNS filter on the device.** The privileged service (on a computer) or a DNS-only VPN (on Android) answers every lookup, and blocked names get `NXDOMAIN`. It reuses `faro-dnsfilter`, the iPhone's engine, so the matching, alias checks and privacy rules are the same code.
+2. **A block screen over the browser.** The agent (on a computer) or the accessibility service (on Android) already reads the address bar of the browser in front. When that shows a blocked site, it covers the page with **"Blocked by Faro. You chose to block example.com."**
+
+Blocking more takes effect at once. **Unblocking waits**, 24 hours by default (the member chooses 0 to 72 hours), and allies get an **urgent** alert when an unblock is asked for, so there is time to talk before it takes effect. They are told again when it takes effect or is cancelled. This is the iPhone's loosening delay (IOS.md §9), moved into shared Rust so every platform runs one implementation.
+
+Nothing about browsing leaves the device except the encrypted report to allies, as on the iPhone.
+
+---
+
+## 2. What exists, and what is missing
+
+| Piece | iPhone | Computers | Android |
+|---|---|---|---|
+| DNS filter engine (`faro-dnsfilter`) | Used by the packet tunnel through `faro-mobile` | Not used. No payload-level entry point (§8.1) | Not used. `faro-android` has no binding |
+| Member-chosen sites | The Choices screen, on the phone | None | None |
+| Loosening delay | Swift (`FaroKit` `PendingState`, `ChoiceDiff`) | None | None |
+| Address bar reading | n/a | Agent, every 2 s poll: Safari, Chrome, Edge, Brave, Arc (Mac); Edge, Chrome, Brave, Firefox and its forks (Windows). `scheme://host/` only | Accessibility service, on demand: the Chromium family, the Firefox family, Samsung Internet, Opera, DuckDuckGo |
+| Custom windows over other apps | n/a (Screen Time shields) | None: every notice is a stock `NSAlert` or Win32 dialog | None |
+| Web app → device channel | None | None | None |
+| Device encryption key | None: a device has only an Ed25519 signing key | None | None |
+
+The last two rows are the real new work. Today nothing the member does in the web app reaches a device. The only signed document a device fetches is the recipient manifest, and nothing can be encrypted *to* a device. §6 adds both.
+
+---
+
+## 3. Goals and non-goals
+
+### Goals
+
+1. **A member can block sites for themselves** on every computer and Android phone they have, from one list in the web app.
+2. **Unblocking is slow and never silent.** An unblock waits for the member's delay, and allies hear about it when it is asked for, so they can talk before it happens.
+3. **Tamper-evident, not tamper-proof,** as everywhere else in Faro. A member who owns the computer can always get around a block. Allies find out.
+4. **Filtering never leaves the device** (IOS.md §4 principle 1). No lookup is sent anywhere to decide whether to block it.
+5. **The instance can't read, forge or roll back the list.** It stores ciphertext.
+
+### Non-goals
+
+- **Allies or admins choosing what is blocked** (ARCHITECTURE.md §12, IOS.md §4 principle 5). They see it. They can't change it.
+- **Full-URL or page-content blocking.** The filter sees host names only, as on the iPhone. Detection already covers what is on the screen.
+- **Blocking apps** on computers or Android. Only websites.
+- **A kernel driver, a system extension or a browser extension** for this release (§17).
+- **Changing the iPhone** in the first release. It keeps its Choices screen. Phase C (§15) has it take the web list too.
+
+---
+
+## 4. Principles (invariants)
+
+These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPMENT.md's list when Phase A ships.
+
+1. **Filtering never leaves the device.** Every decision is made on the device, from the member's signed list and the project-signed domain bundle.
+2. **Allowed names are never recorded.** Only blocked lookups are counted or named, as `faro-dnsfilter` already guarantees (its privacy tests). The block screen sends nothing for a host that isn't blocked.
+3. **The device is the clock for unblocking.** The delay runs on the device, from when the device receives the change. Nothing the web app or the instance sends can make an unblock take effect sooner.
+4. **Loosening is never silent.** Anything that blocks less (a site removed, a category off, an allowed site added, the delay shortened) is a pending `settings_change` that allies see when it is asked for and again when it applies or is cancelled.
+5. **The instance can delay a list, never forge or roll it back.** Lists are member-signed and versioned, and a device refuses a lower version. A device that falls behind says which version it has, and the web app shows that.
+6. **Every layer is watched by another** (IOS.md §4 principle 2). Turning either layer off is reported (§11).
+7. **Never invisible.** The person at the computer always sees what is blocked and why (§9, §13).
+
+---
+
+## 5. What a member can block
+
+| Choice | Values | Default |
+|---|---|---|
+| **Sites** | Domains. A domain also blocks its subdomains (`example.com` blocks `www.example.com`). Entered as a name or a pasted link; the web app keeps the host only, lower-cased, as IDNA A-labels. At most 2,000 | None |
+| **Categories** | From the signed domain bundle: `adult`, `gambling` (the categories the bundle lists with hosts) | None on existing devices; the web app offers `adult` first and recommends it (§18, P3) |
+| **Allowed sites** | Domains that a category would block but the member needs (a work site the bundle gets wrong) | None |
+| **Unblock delay** | 0 to 72 hours | 24 hours |
+
+`faro-dnsfilter`'s `Filter::new` already takes exactly this shape (`FilterConfig { categories, block, allow, instance_host }`), and its order of checks applies unchanged: the always-blocked names (DoH bootstrap names), the instance host, the block list, the allow list, then the categories.
+
+**What counts as loosening:** removing a site, turning a category off, adding an allowed site, and shortening the delay. Lengthening the delay, adding a site, turning a category on and removing an allowed site are tightenings. (The iPhone doesn't gate allowed sites today, `ChoiceDiff` skips `allowedDomains`. The shared version fixes that, §7.)
+
+---
+
+## 6. The block list document
+
+### 6.1 Device inbox keys
+
+Each device makes an X25519 **inbox key** and publishes it signed with its device signing key:
+
+```
+DeviceInboxKey { instance_id, member_id, device_id, inbox_pubkey: [u8; 32], created_at_ms }
+signed by the device's Ed25519 key, tag faro/device-inbox-key/v1
+```
+
+The browser trusts an inbox key only if it verifies against `device_sign_pubkey` in that device's member-signed `DeviceEndorsement`, which the browser checks against the member key. The operator can't substitute a key of its own, because it doesn't hold the device's signing key. This needs **no change to `DeviceEndorsement`** and no new approval for devices already enrolled: an enrolled device makes its inbox key the first time it runs a version with blocking.
+
+The secret stays with the device signing key: the protected state directory on a computer (`/Library/Application Support/Faro`, `%ProgramData%\Faro`), Keystore-wrapped app storage on Android.
+
+`PUT /v1/devices/self/inbox-key` (a signed device request) stores it; the member's device list returns it.
+
+### 6.2 The list
+
+```
+BlockList {
+  instance_id, member_id,
+  version: u64,            // exactly previous + 1
+  prev_hash: [u8; 32],     // BLAKE3 of the previous signed list's canonical bytes; zeros for version 1
+  issued_at_ms,
+  delay_secs: u32,         // 0 to 259200
+  categories: [String],
+  sites: [String],
+  allowed: [String],
+}
+signed by the member key, tag faro/block-list/v1, canonical encoding (PROTOCOL.md §2)
+```
+
+The browser signs it, then seals the signed bytes as one item (`seal_item`, PROTOCOL.md §4.1) to **every approved device's inbox key and the member's own encryption key**, so the web app can read back the current list.
+
+**Server storage** (migration `0019_block_lists.sql`): `block_lists(member_id, version, prev_hash, ciphertext, received_at)`, primary key `(member_id, version)`. Like `manifests::store`, the server refuses anything but `version = latest + 1` and a `prev_hash` that matches the latest stored row. It sees how many times the list changed, and when. It never sees what is in it.
+
+### 6.3 Reaching the device
+
+- `HeartbeatResponse` gains `block_list_version` (additive). A device that sees a higher version than it holds fetches `GET /v1/devices/self/block-list`. A tightening reaches a computer within about 5 minutes (the heartbeat interval), sooner on the manifest refresh.
+- The device opens the item with its inbox key, verifies the member signature against the member key pinned at enrollment, and refuses a version lower than or equal to its checkpoint. It stores the signed list and its checkpoint atomically, as `accept_manifest` does for the manifest (`crates/faro-core/src/outbox.rs`).
+- Every heartbeat carries the version the device has applied (`block_list_applied`, additive and signed). The web app shows **"New-Mac has block list 4; the latest is 5"** when a device lags, to the member and to allies.
+
+### 6.4 New devices and concurrent edits
+
+- **Approving a device re-issues the list.** Approval already needs the member key unlocked. The web app then signs version n+1 with the same contents, sealed to the new device too. Devices that already hold it see no difference.
+- **A new device starts with nothing blocked.** The instance could hand it an old version. The lag warning (§6.3) shows that, and an anchor in a future `DeviceEndorsement` v3 could prevent it (§18, O4).
+- **Two tabs editing at once:** the second save fails the `prev_hash` check, and the web app reloads the list and asks again.
+
+---
+
+## 7. Applying a list on the device
+
+The device compares the new list with what it enforces now:
+
+- **Tightenings apply at once.** A normal-urgency `settings_change`.
+- **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. A delay of 0 applies at once and is still announced.
+- **Cancelling is re-adding.** If a later list restores something that is waiting (the site is back), the waiting change is cancelled and announced with `cancelled_at`. A list that arrives after the time is too late: the change has already applied.
+- **Clock.** Setting the clock back keeps a change waiting. Setting it forward is for the existing clock-skew checks (ARCHITECTURE.md §3.6) to catch.
+- **Several devices.** Each device runs its own delay from when it received the list, so a Mac and a phone may unblock a few minutes apart. Each announces it under its own name.
+
+This is the iPhone's state machine (`PendingState` and `ChoiceDiff`, about 250 lines of pure Swift). It moves to Rust as **`faro_core::loosening`**, generic over a list of `(key, old, new)` settings with a tighten/loosen rule per key, with property tests for the clock and cancel cases. Computers and Android use it from the start. The iPhone moves onto it in Phase C.
+
+**Setting keys.** A new `block.*` vocabulary, rendered in words by the web app (a new `web/src/lib/feed/block-settings.ts`, alongside `ios-settings.ts`):
+
+| Key | Values |
+|---|---|
+| `block.site` | `old` is the domain when it was unblocked, `new` when it was blocked |
+| `block.allowed` | `new` is the domain when it was allowed, `old` when it no longer is |
+| `block.category.<name>` | `blocked` or `allowed` |
+| `block.delay_hours` | `0` to `72` |
+
+---
+
+## 8. Layer 1 on a computer: the DNS filter
+
+### 8.1 The resolver
+
+The service runs a resolver on `127.0.0.1:53` and `[::1]:53`, UDP and TCP, as a new task in `Service::run` started **before activation**, so blocking holds while a device waits for approval. It uses `faro-dnsfilter`:
+
+- **A new payload-level entry point**, `Engine::handle_dns(payload, now_ms, screen_on) -> Reply | Forward | Drop`, next to `handle_packet`. It does the counting and burst detection that `handle_packet` does today. `Session`'s id remapping, question matching and TCP refetch are generalised over a framer, so the iPhone and Android keep raw IP packets and the computer uses plain DNS messages.
+- **Allowed names are forwarded** to the resolvers the system had before Faro (§8.2), from a socket of the service's own that never goes back through `127.0.0.1`. Answers are checked with `check_answer`, as on the iPhone, so a CNAME to a blocked name is blocked.
+- **The same `DomainCategorizer`** the detector already loads (`/Library/Faro/domains`, its Windows equivalent) is shared by `Arc`, and bundle updates swap both at once.
+- **Counts and bursts** go out as the existing `blocked_summary` body and `dns` flags (PROTOCOL.md §3.4).
+
+### 8.2 Pointing the computer at it
+
+| | Mac | Windows |
+|---|---|---|
+| **How** | Set every network service's DNS servers to `127.0.0.1` and `::1` through `SCPreferences`, the way `networksetup -setdnsservers` does. The DHCP-supplied servers stay readable in the dynamic store and become the upstreams | A Name Resolution Policy Table rule for the namespace `.` pointing at `127.0.0.1`, under `HKLM\…\DNSClient\DnsPolicyConfig` (spike K3). Adapter DNS settings are left alone and are the upstreams. Fallback if NRPT fails K3: set each adapter's DNS with `SetInterfaceDnsSettings` |
+| **Kept up** | An `SCDynamicStore` notification on DNS changes, plus the 60 s check: the service re-applies once, and reports if it was changed again within 10 minutes (§11) | `RegNotifyChangeKeyValue` on the NRPT key and `NotifyIpInterfaceChange`, plus the 60 s check |
+| **Cache** | Flush (`dscacheutil -flushcache`, `killall -HUP mDNSResponder`) after every list change | `DnsFlushResolverCache` after every list change |
+| **Restored** | On Leave Faro, on uninstall, and when the service stops cleanly. The originals are kept in the state directory | The same |
+
+### 8.3 Encrypted DNS around it
+
+The service adds firewall rules that drop TCP and UDP to ports 443 and 853 on the addresses in `faro_dnsfilter::RESOLVER_ADDRS` (Google, Cloudflare, Quad9 and the rest, the list the iPhone routes into its tunnel). Browsers using DNS over HTTPS to those fall back to system DNS, and so to Faro. The drops are counted as the existing `DohDropped` context signal.
+
+- **Mac:** a `pf` anchor loaded under `com.apple/faro` so `pf.conf` isn't edited, with its own enable token (spike K4).
+- **Windows:** WFP filters in a Faro sublayer, added from the service in a dynamic session so they vanish if the service stops (no driver: WFP's user-mode API filters by address).
+
+Faro doesn't write browser policies (Chrome's `DnsOverHttpsMode` and the like): on Windows that makes browsers say they are "managed by your organization", which reads as surveillance (§17).
+
+### 8.4 What gets around it
+
+| Bypass | Response |
+|---|---|
+| DNS over HTTPS to an unknown resolver, or Firefox with a custom one | Not caught by layer 1. Layer 2 covers it in the supported browsers, and its bypass check reports it (§11) |
+| Encrypted DNS set for the whole computer (a DNS configuration profile on a Mac, Windows 11's DoH per adapter) | Detected on the 60 s check: `FilterOff { cause: encrypted_dns }` |
+| A VPN that pushes its own DNS | The system's resolver is no longer Faro: `FilterOff { cause: other_vpn }`, plus the existing `VpnActive` context. Layer 2 still works. Members who need a work VPN are told at setup |
+| Changing the DNS settings by hand, or removing the NRPT rule | Re-applied once, then reported (§11) |
+| An entry for a blocked name in `/etc/hosts` or Windows' `hosts` file | The 60 s check reads the hosts file and reports any line for a blocked name (`HostsOverride`, context in the report; urgent on the second within a day, §18 O2) |
+| IP-literal links, brand-new domains | Not covered by DNS. Layer 2 sees an IP address, not a name, and doesn't catch it either. Detection still watches the screen |
+| Stopping or deleting the service | As today: the service-stopped tamper events and missed check-ins |
+
+---
+
+## 9. Layer 2 on a computer: the block screen
+
+- **Deciding.** The agent already sends the front browser's `scheme://host/` to the service (`AgentMsg::Browser`). The service runs it through the same `Filter`. For a blocked host it sends a new `ServiceMsg::Blocked { host, category }` to that agent, and `Unblocked` when the front tab moves on. Nothing is sent for an allowed host. Decisions stay in the service, so the agent never holds the list.
+- **Faster when it matters.** While a browser is in front, the agent reads its address bar every 500 ms instead of every 2 s, and on the accessibility or UI Automation "value changed" events where the browser sends them (spike K5).
+- **Drawing.** A borderless window over the browser window's frame (`AXPosition`/`AXSize` of the focused window on a Mac, `DwmGetWindowAttribute` on Windows), one level above it, opaque. It reads **"Blocked by Faro. You chose to block example.com."** with one button, **Go back**, which sends the browser's own Back shortcut (`⌘[`, `Alt+←`). It moves and resizes with the window, and goes when the tab's host is no longer blocked. It is an ordinary shareable window, so the hidden-window check (ARCHITECTURE.md §3.7) doesn't report it, and captures see the block screen, not the page.
+- **The first custom windows.** Every notice today is a stock alert, so this is new UI code in `faro-platform-macos` (AppKit through objc2) and `faro-platform-windows` (Win32), behind a small `BlockScreen` trait in `faro-platform`.
+- **Counted.** `block_screen_summary`: how many times it was shown and how many times **Go back** was used, per 10-minute bucket, counts only. It is the computer's `shield_summary`.
+
+**Its limits.** Only the browsers the agent can read (Firefox on a Mac, for one, can't be read today). It acts after the address bar changes, so a page that layer 1 didn't stop may show for under a second.
+
+---
+
+## 10. On Android
+
+Android gets both layers, as the iPhone's tunnel and the computer's block screen:
+
+- **Layer 1: a DNS-only VPN.** A `VpnService` with the iPhone tunnel's addresses (`faro_dnsfilter::tunnel`: interface `198.18.0.1`, DNS `198.18.0.53` and `2001:2::53`) and routes for only those and `RESOLVER_ADDRS`, so no other traffic enters it. Packets go through `faro-dnsfilter`'s `Session` exactly as on the iPhone, through a new UniFFI wrapper in `faro-android` (the iPhone's wrapper lives in `faro-mobile`, which is iOS-only). Upstream sockets are `protect()`ed. Setup asks the member to turn on **Always-on VPN**.
+- **Layer 2: a block screen.** The accessibility service already reads the address bar of the browsers in `BrowserAddressBars.kt`. It starts reading on `TYPE_WINDOW_CONTENT_CHANGED` for those packages (debounced), not only when the core asks. On a blocked host it shows a `TYPE_ACCESSIBILITY_OVERLAY` window with the same words, and **Go back** is `performGlobalAction(GLOBAL_ACTION_BACK)`.
+- **Distribution is unchanged:** a project-signed APK. Play's VpnService and accessibility policies matter only if Play is ever pursued (ANDROID.md §11); §2 of ANDROID.md gains a VpnService row.
+
+**Tamper signals added to ANDROID.md §8:**
+
+| Signal | Detected by | Reported as | Urgency | Ally sees |
+|---|---|---|---|---|
+| The VPN switched off, or another VPN took over | `onRevoke()`; the accessibility service checks the active network every minute | `FilterOff { cause: vpn_disconnected \| other_vpn }` | urgent | "Faro's web filter is off on Phone-X" |
+| Always-on VPN turned off | The app and the accessibility service, every minute | `FilterOff { cause: on_demand_off }` | urgent | "Faro's web filter is off on Phone-X" |
+| Private DNS set to a provider hostname | `LinkProperties.getPrivateDnsServerName()` (spike K7) | `FilterOff { cause: encrypted_dns }` | urgent | "Faro's web filter is off on Phone-X" |
+| The accessibility service off | As today | `PermissionRevoked { permission: "accessibility_service" }` | urgent | As today. The block screen goes with it |
+
+---
+
+## 11. How the layers watch each other
+
+| Signal | Detected by | Reported as | Urgency | Ally sees |
+|---|---|---|---|---|
+| The computer's DNS no longer points at Faro after a re-apply | Service (§8.2) | `FilterOff { cause: dns_changed }` | urgent | "Faro's web filter is off on Mac-X" |
+| Encrypted DNS for the whole computer | Service, 60 s check | `FilterOff { cause: encrypted_dns }` | urgent | "Faro's web filter is off on Mac-X" |
+| A VPN took over DNS | Service | `FilterOff { cause: other_vpn }` | urgent | "Faro's web filter is off on Mac-X" |
+| The resolver can't bind port 53 (another program has it) | Service, at start and every minute | `FilterOff { cause: resolver_down }` | urgent | "Faro's web filter is off on Mac-X" |
+| **A blocked site reached the screen:** layer 2 saw a blocked host, and layer 1 hadn't blocked a lookup for it in the last 5 minutes (outside the 2 minutes after a list change, for browser caches) | Service, from both layers | `FilterBypassed` (new, PROTOCOL.md) | normal (§18 O1) | "A blocked site was opened on Mac-X without going through Faro's web filter" |
+| Block screen can't work: the agent lost Accessibility on a Mac | Agent, as today | `PermissionRevoked { permission: "accessibility" }` | urgent | As today |
+| Hosts-file entry for a blocked name | Service | `HostsOverride` (new, context) | none | Listed in the report |
+| Known encrypted-DNS connections dropped | Service, Android VPN | `DohDropped` (exists) | none | Listed in the report |
+
+`FilterOffCause` gains `dns_changed`, `encrypted_dns` and `resolver_down`; `FilterBypassed` and `HostsOverride` are new `TamperSignal` variants. These are additive, which is fine because only the web app reads event bodies (PROTOCOL.md §12 governs signed structures, and none changes encoding). One cause, one signal (ARCHITECTURE.md §3.7): a layer reported off isn't reported again until it has been seen on.
+
+---
+
+## 12. Alerts, and what allies see
+
+- **An unblock asked for is urgent.** Allies get the content-free email within about a minute, at the start of the delay rather than in the next hourly digest. This changes the iPhone too: `faro-mobile` hard-codes `normal` for every `settings_change` today, and with this change a loosening request would be urgent there as well. Taking effect, cancelling and every tightening stay `normal`. Allies can still choose to get urgent alerts as a digest (`notify::policy`); loosenings aren't tamper-class, so they can also turn them off.
+- **One email for several devices.** A list change reaches every device, and each one announces it. The notifier merges urgent alerts for the same member within 2 minutes into one email naming each device (a small change in `server/src/notify`). The instance can't tell what the events say. It only merges what it already sends.
+- **In the web app**, the feed already renders the pending fields ("…will take effect tomorrow at 21:04. The member can still cancel it", `web/src/lib/feed/describe.ts`). It gains the `block.*` words (§7), "Blocked by Faro" counts in the daily report, and a lag warning per device (§6.3).
+- **Allies don't see the list itself,** only the changes to it, as on the iPhone: each change names the site in a `settings_change` they can already read. The current list is sealed only to the member and their devices.
+
+**Ally guide wording**, alongside the iPhone rows:
+
+| What it says | What it means | What to say |
+|---|---|---|
+| **The member asked to unblock example.com on *Mac-X*** (urgent) | It takes effect after the delay, unless the member cancels it | "You asked to unblock a site. Can we talk about it before it takes effect?" |
+| **Faro's web filter is off on *Mac-X*** | The computer's DNS no longer goes through Faro. The alert says why | "Faro's web filter stopped on your computer. Do you know why?" |
+| **A blocked site was opened on *Mac-X* without going through Faro's web filter** | Something got around the DNS filter: a browser's own secure DNS, a cached name, a proxy | "A site you blocked opened anyway. What happened?" |
+
+---
+
+## 13. The web app
+
+- **A Blocking page for the member** (`web/src/routes/blocking/+page.svelte`), linked from the member's devices page. It needs the member key unlocked, as approving a device does.
+  - Sites, categories, allowed sites and the delay, with **Save**. Saving signs and seals version n+1 (§6.2).
+  - For each site that is waiting: **"Unblocks on Mac-X tomorrow at 21:04"**, rebuilt from the devices' own `settings_change` events in the member's feed (the device is the clock, §4 principle 3), with **Keep it blocked**, which saves a list that puts it back.
+  - For each device: the version it has, and a warning if it lags.
+  - It explains plainly: "Blocking more works within a few minutes. Unblocking waits 24 hours, and your allies are told when you ask."
+- **Approving a device** re-issues the list to it (§6.4).
+- Normalising input (a pasted link to a host, IDNA, refusing an IP address or a bare TLD) is shared TypeScript with tests, and the device checks it again.
+
+---
+
+## 14. Code layout
+
+| Where | What |
+|---|---|
+| `crates/faro-proto` | `DeviceInboxKey`, `BlockList` (signed, canonical, test vectors in `web-vectors.json`), `block.*` keys, new `TamperSignal`/`FilterOffCause` variants, `block_screen_summary`, heartbeat fields |
+| `crates/faro-core` | `loosening` (the shared state machine, §7); block list checkpoint and apply, next to the manifest's |
+| `crates/faro-dnsfilter` | `Engine::handle_dns`; `Session` over a framer |
+| `crates/faro-client` | Inbox key upload, block list fetch |
+| `crates/faro-service` | The resolver task; the list applier; `platform::dns` per OS (§8.2) and the firewall rules (§8.3); the watchers; restore on stop, Leave and uninstall |
+| `crates/faro-platform-macos`, `-windows` | System DNS, `pf`/WFP, the block screen window |
+| `crates/faro-ipc` | `ServiceMsg::Blocked`, `Unblocked` (append-only variants) |
+| `crates/faro-agent` | Faster address-bar reads while a browser is in front; the block screen; status menu lines ("Web filter: on, 12 sites"; "1 unblock waiting") |
+| `crates/faro-android`, `apps/android` | The UniFFI DNS filter wrapper, `FaroVpnService`, the overlay, the watchers |
+| `server/` | `0019_block_lists.sql`, `0020_device_inbox_keys.sql`; the inbox key and block list routes; heartbeat hint; alert merging |
+| `web/` | The Blocking page, sealing, re-issue on approval, `block-settings.ts`, lag warnings, report counts |
+| `installers/` | The Mac uninstaller and the MSI restore DNS and remove the firewall rules |
+
+---
+
+## 15. Rollout
+
+| Phase | Contents | Exit |
+|---|---|---|
+| **0: Spikes** | K1 to K8 (§16), on a real Mac, a Windows 11 PC and two Android phones | Every spike answered, this doc at v0.2 |
+| **A: Computers** | §6 to §9, §11 to §13: the list, layer 1 and layer 2 on Mac and Windows, the alerts | Beta on the pilot instances (BETA.md) |
+| **B: Android** | §10 | Android beta |
+| **C: iPhone joins** | The iPhone takes the web list for sites and categories (alongside its own Screen Time choices) and moves its loosening onto `faro_core::loosening` | One list for every device |
+
+---
+
+## 16. Spikes: what to confirm on a device first
+
+| # | Question | If the answer is bad |
+|---|---|---|
+| K1 | Mac: with every network service's DNS set to `127.0.0.1`, do Safari, Chrome, Edge, Firefox and Arc all resolve through it, including Chrome's "secure DNS" in automatic mode? Do VPN clients (WireGuard, Tailscale, a corporate client) override it, and is that visible in the dynamic store? | Firewall known resolvers harder; lean on layer 2 and the bypass signal |
+| K2 | Mac: what happens to lookups while the service restarts (launchd throttle is 10 s), and after a crash loop? Is fail-closed (no DNS at all) acceptable, or do we need a watchdog that restores the originals? | Add a small launchd-run watchdog that restores DNS when the service is down for over a minute, and report it |
+| K3 | Windows: does an NRPT rule for `.` send every lookup to `127.0.0.1`, for the DNS Client and for Chrome's and Firefox's own resolvers? | Set adapter DNS with `SetInterfaceDnsSettings` instead |
+| K4 | Mac: can a `pf` anchor under `com.apple/faro` with its own enable token coexist with the macOS firewall and with other `pf` users, and survive sleep and network changes? | Drop the DoH firewall on the Mac; rely on layer 2 and report bypasses |
+| K5 | Which browsers send accessibility (Mac) and UI Automation (Windows) value-changed events for the address bar, and how fast can we read it without hurting battery? | Keep the 500 ms poll in front browsers only |
+| K6 | Can the block screen follow the browser window smoothly (moves, full screen, Spaces, Stage Manager, Windows snap) without flicker, and stay above it without being above everything? | Cover the whole screen while a blocked tab is in front |
+| K7 | Android: with a DNS-only VPN, what does Private DNS do in automatic and in strict (hostname) mode? Does "Block connections without VPN" break anything when only DNS is routed? | Ask the member to set Private DNS to Off at setup, and report the strict setting |
+| K8 | How many false `FilterBypassed` signals in a week of normal use (prefetch, cached names, sites open before a list change)? | Widen the window, or keep it as context only (§18 O1) |
+
+---
+
+## 17. Considered and left out
+
+| Option | Why not |
+|---|---|
+| **The hosts file** | No subdomain matching, so `example.com` doesn't block `www.example.com`; categories of thousands of names don't fit; trivial to edit. |
+| **Per-domain resolvers** (`/etc/resolver/<domain>` on a Mac, one NRPT rule per domain) | The service would never see allowed names, which is attractive. But categories don't fit, the files list the member's blocked sites in plain text for every account on the computer, and Chrome's handling of scoped resolvers is uncertain. |
+| **A network system extension (Mac) or a WFP callout driver (Windows)** | Strongest, but needs a new Apple entitlement and system extension approval, and kernel driver signing. Months of work and blocked on the signing and stewardship question (ARCHITECTURE.md §14). Revisit if K1 or K3 go badly. |
+| **A browser extension** | Planned for other reasons (ARCHITECTURE.md §13). It would make layer 2 exact and instant, but members could remove it, and it covers one browser at a time. Layer 2 would use it when it exists. |
+| **Writing browser policies** (Chrome/Edge `DnsOverHttpsMode`, Firefox `policies.json`) | Browsers then say they are managed by an organization, which looks like surveillance. The firewall rules do the same job for known resolvers. |
+| **Blocking by default** on devices already enrolled | Changing what someone's computer does without them choosing it isn't consent-forward. The web app recommends `adult` instead. |
+| **Allies approving an unblock** | Allies can't change anything (§3). The delay plus the urgent alert gives them time to talk, which is the point. |
+
+---
+
+## 18. Decisions and open questions
+
+### Decisions (2026-11-28, from the maintainer)
+
+- **D1. Platforms:** Mac, Windows and Android. The iPhone keeps its own blocking and joins the shared list in Phase C.
+- **D2. Mechanism:** a DNS filter plus a block screen, two layers that watch each other.
+- **D3. Where the list is edited:** the web app, member-signed and sealed to devices.
+
+### Proposed (need the maintainer's sign-off)
+
+- **P1.** An unblock asked for is **urgent**, on every platform including the iPhone (§12).
+- **P2.** Device inbox keys signed by the device key, not a new `DeviceEndorsement` (§6.1).
+- **P3.** Nothing is blocked on an existing device until the member saves a list; `adult` is recommended, not on by default (§5).
+- **P4.** The delay is shared by all of a member's devices and runs on each device from when it receives the change (§7).
+- **P5.** Blocking applies to **every account on the computer**, since system DNS is shared. Layer 2 acts only in the member's own sessions. Setup and the Blocking page say so.
+
+### Open
+
+- **O1.** `FilterBypassed`: urgent, normal, or context only? It depends on K8's false positive rate. Proposed: normal until K8 says otherwise.
+- **O2.** Should a hosts-file entry for a blocked name be urgent? It is a deliberate act, but rare.
+- **O3.** Fail-closed DNS (K2): is losing all DNS while the service is down acceptable, or must the computer fall back to its original DNS?
+- **O4.** Do we want `min_block_list` in a `DeviceEndorsement` v3, so a new device can't be handed an old list? It changes a signed structure (sign-off).
+- **O5.** Should an unblock be cancellable from the device (the status menu) as well as the web app? Cancelling only ever blocks more, so it is safe, but it means the device writes the list, which it doesn't today.
