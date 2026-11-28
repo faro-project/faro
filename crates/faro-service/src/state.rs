@@ -11,6 +11,7 @@
 //! | `inbox.key` | 32-byte X25519 secret of the device's inbox key, which block lists are sealed to (BLOCKING.md §6.1) | 0600 |
 //! | `inbox_key.json` | the `DeviceInboxKey` for it, signed with the device key, as published | 0600 |
 //! | `blocking.json` | `faro_core::blocklist::BlockState`: the delay clock, the waiting unblocks and their unsent events, the choices in force, and the member-signed block list the checkpoint names, in one document written at once | 0600 |
+//! | `dns.json` | `runtime::dns::SavedDns`: each network service's DNS servers from before Faro pointed the computer at its resolver, and the encrypted-DNS firewall's token, written before anything is changed and removed once they are restored (BLOCKING.md §8.2) | 0600 |
 //!
 //! The directory is 0700 and must be owned by the service's user. Secrets
 //! are written atomically (temp file created 0600, fsync, rename, fsync of
@@ -51,6 +52,8 @@ pub const INBOX_KEY_FILE: &str = "inbox.key";
 pub const INBOX_KEY_DOC_FILE: &str = "inbox_key.json";
 /// The block list state (runtime/blocking.rs).
 pub const BLOCK_STATE_FILE: &str = "blocking.json";
+/// The system DNS settings to restore (runtime/dns).
+pub const DNS_STATE_FILE: &str = "dns.json";
 
 /// Largest state file read back (they are all tiny).
 const MAX_STATE_FILE: u64 = 1024 * 1024;

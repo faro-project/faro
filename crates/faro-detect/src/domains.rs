@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// Number of built-in category bits; custom categories start after these.
 const BUILTIN_BITS: u8 = 4;
@@ -329,7 +330,8 @@ impl DomainCategorizerBuilder {
         let bytes = b
             .into_inner()
             .map_err(|e| DetectError::DomainBundle(e.to_string()))?;
-        let map = fst::Map::new(bytes).map_err(|e| DetectError::DomainBundle(e.to_string()))?;
+        let map = fst::Map::new(SharedBytes(Arc::new(bytes)))
+            .map_err(|e| DetectError::DomainBundle(e.to_string()))?;
         Ok(DomainCategorizer {
             map,
             names: self.names,
@@ -337,10 +339,24 @@ impl DomainCategorizerBuilder {
     }
 }
 
+/// The index's bytes, shared by every clone of a [`DomainCategorizer`].
+#[derive(Clone)]
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// A compiled, immutable domain → categories index.
+///
+/// Cloning is cheap: the index is shared, not copied, so the detector and
+/// a computer's DNS resolver (BLOCKING.md §8.1) hold one bundle between
+/// them.
 #[derive(Clone)]
 pub struct DomainCategorizer {
-    map: fst::Map<Vec<u8>>,
+    map: fst::Map<SharedBytes>,
     names: BTreeMap<u8, String>,
 }
 
@@ -455,7 +471,7 @@ impl DomainCategorizer {
         if !r.0.is_empty() {
             return Err(err("trailing bytes"));
         }
-        let map = fst::Map::new(fst_bytes.to_vec())
+        let map = fst::Map::new(SharedBytes(Arc::new(fst_bytes.to_vec())))
             .map_err(|e| DetectError::DomainBundle(e.to_string()))?;
         map.as_fst()
             .verify()
@@ -491,6 +507,18 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn clones_share_the_index() {
+        let a = sample();
+        let b = a.clone();
+        assert!(Arc::ptr_eq(
+            &a.map.as_fst().as_inner().0,
+            &b.map.as_fst().as_inner().0
+        ));
+        let c = DomainCategorizer::from_bytes(&a.to_bytes()).unwrap();
+        assert_eq!(c.clone().len(), a.len());
+    }
 
     fn sample() -> DomainCategorizer {
         let mut b = DomainCategorizerBuilder::new();

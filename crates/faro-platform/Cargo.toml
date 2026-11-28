@@ -12,6 +12,9 @@ workspace = true
 
 [dependencies]
 faro-proto.workspace = true
+# The DNS filter's saved settings (`dns`), kept in the service's state
+# directory.
+serde.workspace = true
 zeroize.workspace = true
 thiserror.workspace = true
 

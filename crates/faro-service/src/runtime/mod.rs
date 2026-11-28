@@ -24,6 +24,7 @@
 pub mod blocking;
 pub mod bypass;
 mod core;
+pub mod dns;
 mod goodbye;
 pub mod journal;
 mod net;
@@ -38,6 +39,7 @@ pub use self::core::{
     SCREEN_RECORDING,
 };
 pub use blocking::{EffectiveFilter, BLOCK_TICK};
+pub use dns::{DnsSetup, StandaloneResolver};
 pub use goodbye::{say_goodbye, GoodbyeError, GoodbyeOptions, GoodbyeOutcome};
 pub use spawn::AgentSpawn;
 pub use status::{Phase, ServiceStatus};
@@ -176,6 +178,7 @@ pub struct ServiceBuilder {
     updates: UpdateOverrides,
     boot_clock: Option<Arc<dyn BootClock>>,
     block_tick: Duration,
+    dns: Option<DnsSetup>,
 }
 
 impl ServiceBuilder {
@@ -195,7 +198,17 @@ impl ServiceBuilder {
             updates: UpdateOverrides::default(),
             boot_clock: None,
             block_tick: BLOCK_TICK,
+            dns: None,
         }
+    }
+
+    /// Run the DNS filter (BLOCKING.md §8): the resolver, and with
+    /// [`DnsSetup::system`] the computer pointed at it. Without this the
+    /// service runs no resolver, so tests never touch the computer's DNS;
+    /// `faro-service run` passes [`DnsSetup::platform`].
+    pub fn dns(mut self, setup: DnsSetup) -> Self {
+        self.dns = Some(setup);
+        self
     }
 
     /// Override `config.state_dir` (`--state-dir`).
@@ -495,6 +508,7 @@ impl ServiceBuilder {
             boot,
             blocker,
             block_links,
+            dns: self.dns,
         })
     }
 }
@@ -619,6 +633,8 @@ pub struct Service {
     /// The block list task (runtime/blocking.rs), and what it publishes.
     blocker: Blocker,
     block_links: BlockLinks,
+    /// The DNS filter (runtime/dns), if it runs.
+    dns: Option<DnsSetup>,
 }
 
 impl Service {
@@ -681,8 +697,10 @@ impl Service {
             boot,
             blocker,
             block_links,
+            dns,
         } = self;
         let swaps: Arc<Swaps> = artifacts.swaps();
+        let dns_filter = block_links.filter.clone();
         tokio::pin!(shutdown);
         let (stop_tx, stop_rx) = watch::channel(false);
         // Layer 2: the block screen's decisions, counts and bypass check.
@@ -761,6 +779,23 @@ impl Service {
         // Before the first heartbeat, whose answer it observes. It runs
         // before activation too: a pending device publishes its inbox key.
         tasks.spawn(blocker.run(stop_rx.clone()));
+        // The DNS filter runs before activation too, so blocking holds
+        // while a device waits for approval (BLOCKING.md §8.1).
+        if let Some(setup) = dns {
+            dns::spawn(
+                dns::DnsParts {
+                    setup,
+                    dir: dir.clone(),
+                    clock: clock.clone(),
+                    filter: dns_filter,
+                    swaps: swaps.clone(),
+                    control: control_tx.clone(),
+                    sink: layer_two.clone(),
+                },
+                &mut tasks,
+                stop_rx.clone(),
+            );
+        }
         tasks.spawn(heartbeat_loop(
             heartbeater.clone(),
             hb_state_rx,

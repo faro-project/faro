@@ -80,8 +80,8 @@ pub use faro_client::{backoff, client, link};
 
 pub use config::Config;
 pub use runtime::{
-    say_goodbye, AgentSpawn, EffectiveFilter, GoodbyeError, GoodbyeOptions, GoodbyeOutcome,
-    PauseRequest, Phase, Service, ServiceBuilder, ServiceError, ServiceHandle, ServiceSignals,
-    ServiceStatus, UpdateOverrides,
+    say_goodbye, AgentSpawn, DnsSetup, EffectiveFilter, GoodbyeError, GoodbyeOptions,
+    GoodbyeOutcome, PauseRequest, Phase, Service, ServiceBuilder, ServiceError, ServiceHandle,
+    ServiceSignals, ServiceStatus, StandaloneResolver, UpdateOverrides,
 };
 pub use source::{FrameSource, InProcessFrameSource, SourceCommand, SourceEvent, SourceIo};

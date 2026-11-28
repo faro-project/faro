@@ -10,6 +10,7 @@
 //! privileged **service**.
 
 pub mod block_screen;
+pub mod dns;
 pub mod frame;
 pub mod logfile;
 pub mod synthetic;

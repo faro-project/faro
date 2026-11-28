@@ -16,7 +16,9 @@
 //!   ([`EffectiveFilter`], from `Service::filter`) and the domain bundle
 //!   ([`Bundle`]), and rebuilt when either changes. With no block list yet
 //!   nothing is blocked: a member who never turned blocking on must not get
-//!   the filter's built-in `adult` default on their browser. The filter's
+//!   the filter's built-in `adult` default on their browser. With one, the
+//!   filter blocks exactly what it says (`FilterOptions::EXACT`, as layer 1
+//!   does), so `adult` only when the list names it. The filter's
 //!   always-blocked names (encrypted-DNS and Private Relay hosts) are about
 //!   lookups, not pages the member chose, so layer 2 ignores them.
 //! * **Nothing about allowed hosts** is kept, sent or logged
@@ -33,7 +35,7 @@ use std::time::Duration;
 
 use faro_core::clock::Clock;
 use faro_detect::{DomainCategorizer, DomainCategorizerBuilder};
-use faro_dnsfilter::{BlockReason, Filter, Verdict};
+use faro_dnsfilter::{BlockReason, Filter, FilterOptions, Verdict};
 use faro_proto::body::{EventBody, TamperSignal};
 use tokio::sync::{mpsc, watch};
 
@@ -164,7 +166,14 @@ impl LayerTwo {
                         .expect("an empty bundle builds"),
                 )
             });
-            match Filter::new(Arc::<DomainCategorizer>::clone(&bundle), &config) {
+            // Exactly what the list says, as layer 1 decides (runtime/dns):
+            // `adult` only when the list names it, so a site the resolver lets
+            // through is never a block screen, nor a bypass.
+            match Filter::with_options(
+                Arc::<DomainCategorizer>::clone(&bundle),
+                &config,
+                FilterOptions::EXACT,
+            ) {
                 Ok(f) => Some(Arc::new(f)),
                 Err(e) => {
                     tracing::error!(error = %e, "the block screen can't use the block list");
@@ -183,8 +192,8 @@ impl LayerTwo {
     /// Feeds the bypass check from layer 1 (#317, #318): a lookup it
     /// blocked.
     ///
-    /// TODO(#317): call this from the resolver for every blocked lookup,
-    /// with the name asked for.
+    /// The resolver calls it (runtime/dns, `Layer1Sink::blocked`) for every
+    /// lookup the filter blocked, with the name asked for.
     pub fn layer1_blocked(&self, name: &str) {
         if let Ok(mut i) = self.inner.lock() {
             i.check.layer1_blocked(name, self.clock.mono_ms());
@@ -194,8 +203,10 @@ impl LayerTwo {
     /// Feeds the bypass check from layer 1: whether the DNS filter is
     /// running now.
     ///
-    /// TODO(#317): call this from the resolver's state (on, and `filter_off`
-    /// causes). Until it says `true`, the bypass check never raises.
+    /// The DNS keeper calls it (runtime/dns, `Layer1Sink::running`): `true`
+    /// while the computer points at the resolver and the filter hasn't been
+    /// reported off, `false` otherwise. Until it says `true`, the bypass
+    /// check never raises.
     pub fn set_layer1_running(&self, running: bool) {
         if let Ok(mut i) = self.inner.lock() {
             i.check.set_layer1_running(running, self.clock.mono_ms());
@@ -376,6 +387,28 @@ mod tests {
             Some("member_list")
         );
         assert_eq!(f.layer.decide("fine.example"), None);
+    }
+
+    #[test]
+    fn adult_is_blocked_only_when_the_list_names_it_as_layer_1_does() {
+        let swaps = Arc::new(Swaps::default());
+        let mut b = DomainCategorizerBuilder::new();
+        b.add_domain("porn.test", faro_detect::Category::Adult)
+            .unwrap();
+        swaps.bundle().set(b.build().unwrap());
+        let (list_tx, rx) = watch::channel(list(1, &["blocked.example"]));
+        let clock = Arc::new(ManualClock::new(1_800_000_000_000, 10_000_000));
+        let (tx, _control) = mpsc::channel(16);
+        let layer = LayerTwo::new(rx, swaps, clock, tx);
+        assert_eq!(layer.decide("porn.test"), None);
+        let mut with_adult = list(2, &["blocked.example"]);
+        with_adult
+            .config
+            .categories
+            .insert(faro_detect::Category::Adult);
+        list_tx.send_replace(with_adult);
+        layer.rebuild(true);
+        assert_eq!(layer.decide("porn.test").as_deref(), Some("adult"));
     }
 
     #[test]
