@@ -313,6 +313,19 @@ mod tests {
             }
         }
         assert!(seen, "a Policy event for the deleted rule");
+        // Re-arming doesn't signal itself: once the changes are over, the
+        // events stop.
+        std::thread::sleep(Duration::from_secs(1));
+        while rx.try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_secs(2));
+        let mut later = 0;
+        while let Ok(e) = rx.try_recv() {
+            if e != DnsEvent::Interface {
+                later += 1;
+            }
+        }
+        eprintln!("registry events in a quiet 2 s: {later}");
+        assert!(later < 5, "the watcher keeps waking up ({later} events)");
         drop(w);
     }
 }
