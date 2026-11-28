@@ -132,7 +132,9 @@ Click the Faro icon in the menu bar (the tray icon in the notification area on W
 | **Status: Faro stopped sending to** *your instance* | Your instance no longer has the identity this Mac was enrolled with. Tell whoever runs your instance. |
 | **Status: The Faro service isn't running** | Restart the Mac. If it still says so, tell whoever runs your instance. |
 
-The menu also has **Open Faro** (your Faro web app), **Report a problem…** ([Reporting a problem](#reporting-a-problem)) and **About Faro…** (the versions, your instance, and the licences of the software Faro includes). Nothing on the menu turns Faro off, pauses it or hides anything. On Windows there is no Exit item either.
+The menu also has **Open Faro** (your Faro web app), **Reach out to my allies…**, **Report a problem…** ([Reporting a problem](#reporting-a-problem)) and **About Faro…** (the versions, your instance, and the licences of the software Faro includes). Nothing on the menu turns Faro off, pauses it or hides anything. On Windows there is no Exit item either.
+
+**Reach out to my allies…** is for when you're struggling: once you confirm, your allies get an urgent alert that you're reaching out (with no message), and you see who answers in the web app. To choose who or write a message, pick **Choose who, or write a message…** in the same window, which opens the web app. It works once this computer is enrolled and approved, at most 3 times an hour, counting the web app's.
 
 For more detail, someone who knows an administrator password can check in Terminal:
 
