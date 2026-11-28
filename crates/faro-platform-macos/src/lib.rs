@@ -11,6 +11,11 @@
 //! | `TamperSignals` | [`MacTamper`]: permission revocation, VM, VPN, windows hidden from capture ([`hidden_windows`]) (edge-triggered) | agent |
 //! | `ServiceHost` | [`MacServiceHost`]: launchd plists, `SMAppService`, console sessions | service |
 //! | `BootClock` | [`MacBootClock`]: `mach_continuous_time`, `kern.bootsessionuuid` ([`boot_clock`]) | service |
+//! | `dns::SystemDns` | [`dns::MacSystemDns`]: network services' DNS in `SCPreferences`, the dynamic store, `dscacheutil` | service |
+//! | `dns::DohFirewall` | [`pf::PfFirewall`]: a `pf` anchor under `com.apple/faro` with its own enable token | service |
+//!
+//! [`block_screen`] draws the block screen over the browser window
+//! (`faro_platform::BlockScreen`, BLOCKING.md §9) on the main thread.
 //!
 //! [`ui`] is the agent's menu-bar icon, monitoring notice (§12) and
 //! enrollment screens; it has no `faro-platform` trait because only the
@@ -43,6 +48,8 @@
 #[cfg(target_os = "macos")]
 pub mod authorization;
 #[cfg(target_os = "macos")]
+pub mod block_screen;
+#[cfg(target_os = "macos")]
 pub mod boot_clock;
 #[cfg(target_os = "macos")]
 mod bridge;
@@ -53,11 +60,17 @@ pub mod capture;
 #[cfg(target_os = "macos")]
 mod cf;
 #[cfg(target_os = "macos")]
+pub mod command;
+#[cfg(target_os = "macos")]
 pub mod convert;
+#[cfg(target_os = "macos")]
+pub mod dns;
 #[cfg(target_os = "macos")]
 pub mod foreground;
 #[cfg(target_os = "macos")]
 pub mod hidden_windows;
+#[cfg(target_os = "macos")]
+pub mod pf;
 #[cfg(target_os = "macos")]
 pub mod service;
 #[cfg(target_os = "macos")]
@@ -69,6 +82,8 @@ pub mod ui;
 #[cfg(target_os = "macos")]
 pub mod update_job;
 
+#[cfg(target_os = "macos")]
+pub use block_screen::MacBlockScreen;
 #[cfg(target_os = "macos")]
 pub use boot_clock::MacBootClock;
 #[cfg(target_os = "macos")]

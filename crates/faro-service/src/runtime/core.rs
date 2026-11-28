@@ -392,6 +392,15 @@ pub enum Control {
         Vec<faro_core::EventRequest>,
         oneshot::Sender<BTreeSet<String>>,
     ),
+    /// `blocked_summary` events and `dns` burst flags from the resolver
+    /// (runtime/dns), oldest first: commit them in order, and answer with
+    /// how many are done (committed, or dropped as unbuildable), stopping at
+    /// the first that can't be committed yet.
+    DnsEvents(Vec<EventBody>, oneshot::Sender<usize>),
+    /// A closed `block_screen_summary` bucket (runtime/screen.rs): commit it
+    /// and add it to the day's report. A capture-class event: if it can't
+    /// be committed it is dropped, not retried.
+    Summary(EventBody),
 }
 
 struct MemberPause {
@@ -1017,6 +1026,49 @@ impl Core {
             }
         }
         committed
+    }
+
+    async fn dns_events(&mut self, bodies: Vec<EventBody>) -> usize {
+        let mut done = 0;
+        for body in bodies {
+            let urgency = self.settings.urgency().urgency_for(&body);
+            let r = self.try_commit(&body, urgency).await;
+            self.note_commit_result(&r);
+            match r {
+                Ok((seq, ts)) => match &body {
+                    EventBody::Flag(flag) => {
+                        self.journal.flag(seq, ts, flag);
+                        self.status.update(|s| s.flags += 1);
+                    }
+                    _ => self.journal.seq(seq),
+                },
+                Err(CommitFail::Permanent) => {
+                    tracing::error!(kind = ?body.kind(), "dropped a DNS filter event that cannot be built");
+                }
+                Err(CommitFail::Transient) => break,
+            }
+            done += 1;
+        }
+        done
+    }
+
+    /// Commit a `block_screen_summary` and count it in today's report.
+    async fn block_screen_summary(&mut self, body: EventBody) {
+        let EventBody::BlockScreenSummary {
+            bucket_start,
+            shown,
+            went_back,
+            ..
+        } = &body
+        else {
+            tracing::error!("not a block screen summary; dropped");
+            return;
+        };
+        let (start, shown, went_back) = (*bucket_start, *shown, *went_back);
+        if let Some((seq, _)) = self.emit(body).await {
+            self.journal.seq(seq);
+        }
+        self.journal.block_screen(start, shown, went_back);
     }
 
     fn persist_settings(&self, new: &MemberSettings) {
@@ -2347,6 +2399,11 @@ impl Core {
                 let committed = self.block_events(events).await;
                 let _ = done.send(committed);
             }
+            Control::DnsEvents(bodies, done) => {
+                let n = self.dns_events(bodies).await;
+                let _ = done.send(n);
+            }
+            Control::Summary(body) => self.block_screen_summary(body).await,
             Control::ClockChanged => {
                 if let Some(sig) = self.guard.observe_clock(&*self.clock) {
                     self.signal(sig).await;

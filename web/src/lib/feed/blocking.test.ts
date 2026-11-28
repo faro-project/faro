@@ -3,8 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bodyTitle, describeBody, describeTamper, isIosBody } from './describe.ts';
-import type { EventBody, FilterOffCause } from '../types.ts';
+import { bodyTitle, describeBody, describeTamper, isIosBody, reportSummary } from './describe.ts';
+import type { DailyReport, EventBody, FilterOffCause } from '../types.ts';
 
 const MAC = 'Mac-X';
 
@@ -62,4 +62,35 @@ test('the block screen summary is counts only', () => {
 		"Faro's block screen was shown 1 time, and Go back was used 2 times. Which sites is never recorded."
 	]);
 	assert.equal(isIosBody(b), false);
+});
+
+test("a computer's report summary counts the blocked sites opened, when there were any", () => {
+	const base: DailyReport = {
+		v: 1,
+		device_id: 'dev_x',
+		device_name: MAC,
+		period_start_ms: 0,
+		period_end_ms: 86_400_000,
+		first_seq: null,
+		last_seq: null,
+		timeline: [],
+		counts: { clean: 4, low: 0, medium: 0, high: 0 },
+		flagged: [],
+		health: { tamper: [], context: [], agent_restarts: 0, capture_failures: 0, unmonitored_secs: 0 }
+	};
+	assert.equal(reportSummary(base), '4 screen checks · nothing flagged');
+	assert.equal(
+		reportSummary({
+			...base,
+			block_screens: [
+				{ day_start_ms: 0, shown: 1, went_back: 1 },
+				{ day_start_ms: 86_400_000, shown: 2, went_back: 0 }
+			]
+		}),
+		'4 screen checks · nothing flagged · 3 blocked sites opened'
+	);
+	assert.equal(
+		reportSummary({ ...base, block_screens: [{ day_start_ms: 0, shown: 1, went_back: 0 }] }),
+		'4 screen checks · nothing flagged · 1 blocked site opened'
+	);
 });

@@ -55,6 +55,8 @@ enum Op {
     CaptureFailure,
     Domain(String),
     App(AppInfo),
+    /// A closed block screen bucket: `(bucket_start, shown, went_back)`.
+    BlockScreen(i64, u32, u32),
 }
 
 /// Timeline entries saved at most (the most recent are kept). A day has a
@@ -244,6 +246,11 @@ impl ReportJournal {
         self.push(Op::CaptureFailure);
     }
 
+    /// One `block_screen_summary` bucket (counts only).
+    pub fn block_screen(&mut self, bucket_start: i64, shown: u32, went_back: u32) {
+        self.push(Op::BlockScreen(bucket_start, shown, went_back));
+    }
+
     pub fn domain(&mut self, domain: &str) {
         if self.opts.share_top_domains {
             self.push(Op::Domain(domain.to_owned()));
@@ -307,6 +314,9 @@ impl ReportJournal {
                 Op::CaptureFailure => b.record_capture_failure(),
                 Op::Domain(d) => b.record_domain(d),
                 Op::App(a) => b.record_app(a),
+                Op::BlockScreen(start, shown, went_back) => {
+                    b.record_block_screen(*start, *shown, *went_back);
+                }
             }
         }
         Ok(b.finish())

@@ -540,3 +540,16 @@ fn the_message_session_shows_no_name() {
     assert!(!shown.contains("secretmarker"), "{shown}");
     assert!(shown.contains("bytes"), "{shown}");
 }
+
+#[test]
+fn loopback_upstreams_only_when_asked_for() {
+    let lo = addr("127.0.0.1:5300");
+    let mut s: MessageSession<Client> = MessageSession::new(engine(config()), 7);
+    assert!(s.set_upstreams([lo]).is_empty(), "never by default");
+    let mut t: MessageSession<Client> = MessageSession::with_framer(
+        engine(config()),
+        MessageFramer::with_loopback_upstreams(),
+        7,
+    );
+    assert_eq!(t.set_upstreams([lo, addr("127.0.0.1:0")]), &[lo]);
+}

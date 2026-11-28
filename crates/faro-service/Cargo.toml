@@ -53,6 +53,8 @@ tokio.workspace = true
 rand.workspace = true
 zeroize.workspace = true
 hex.workspace = true
+# The resolver's sockets (runtime/dns): buffer sizes and IPv6-only.
+socket2 = "0.6"
 crc32fast = "1"
 url = "2.5"
 httpdate = "1.0"

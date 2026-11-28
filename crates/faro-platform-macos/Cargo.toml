@@ -38,6 +38,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "libc",
     "NSAlert",
     "NSApplication",
+    "NSColor",
+    "NSFont",
+    "NSGraphics",
+    "NSPanel",
+    "NSScreen",
     "NSBitmapImageRep",
     "NSButton",
     "NSControl",
@@ -65,6 +70,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
     "CFArray",
     "CFBase",
     "CFCGTypes",
+    "CFData",
     "CFDictionary",
     "CFNumber",
     "CFString",
@@ -78,8 +84,10 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "CGContext",
     "CGDirectDisplay",
     "CGDisplayConfiguration",
+    "CGEvent",
     "CGEventSource",
     "CGEventTypes",
+    "CGRemoteOperation",
     "CGError",
     "CGImage",
     "CGSession",
@@ -101,12 +109,18 @@ objc2-application-services = { version = "0.3.2", default-features = false, feat
     "HIServices",
     "AXError",
     "AXUIElement",
+    "AXValue",
 ] }
+# The console user (`service`), and system DNS (`dns`): network services
+# in SCPreferences, DNS state and change notifications in the dynamic store.
 objc2-system-configuration = { version = "0.3.2", default-features = false, features = [
     "std",
     "libc",
+    "dispatch2",
     "SCDynamicStore",
     "SCDynamicStoreCopySpecific",
+    "SCNetworkConfiguration",
+    "SCPreferences",
 ] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = [
     "std",

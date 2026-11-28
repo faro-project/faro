@@ -111,6 +111,14 @@ impl Harness {
         Self::start_with(script, ServiceTrust::SameUid).await
     }
 
+    /// Stop the agent and wait for it.
+    async fn exit_after_stop(mut self) -> Result<ExitReason, AgentError> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.exit().await
+    }
+
     async fn exit(self) -> Result<ExitReason, AgentError> {
         tokio::time::timeout(WAIT, self.agent)
             .await
@@ -987,4 +995,217 @@ async fn an_answer_that_never_comes_is_lost() {
     recv_until(&mut conn, |m| *m == AgentMsg::Pong { nonce: 5 }).await;
     assert_eq!(r.answers.lock().unwrap().clone(), vec![Answer::Lost]);
     r.stop().await;
+}
+
+// ---- the block screen ------------------------------------------------------
+
+use faro_platform::synthetic::SyntheticBlockScreen;
+use faro_platform::{BrowserWindow, ScreenRect};
+
+fn tab(host: &str) -> BrowserContext {
+    BrowserContext {
+        url: Some(format!("https://{host}/")),
+        title: None,
+        incognito: false,
+    }
+}
+
+fn window(x: f64) -> BrowserWindow {
+    BrowserWindow {
+        pid: 42,
+        handle: 0,
+        frame: ScreenRect::new(x, 30.0, 800.0, 600.0),
+    }
+}
+
+fn blocked(host: &str) -> ServiceMsg {
+    ServiceMsg::Blocked {
+        host: host.into(),
+        category: "member_list".into(),
+    }
+}
+
+/// An agent with a recording block screen, a slow full poll and the given
+/// fast poll, in front of `host`.
+async fn start_blocking(
+    fast: Option<Duration>,
+    host: &str,
+) -> (Harness, IpcServer, SyntheticBlockScreen) {
+    let script = Script::new();
+    script.with(|s| {
+        s.app = Some(AppInfo {
+            id: "com.apple.Safari".into(),
+            name: None,
+        });
+        s.browser = Some(tab(host));
+        s.browser_window = Some(window(100.0));
+    });
+    let dir = private_dir();
+    let path = agent_endpoint(&dir);
+    let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
+    let mut cfg = config(&path);
+    cfg.poll_interval = Duration::from_secs(3600);
+    cfg.browser_poll_interval = fast;
+    let screen = SyntheticBlockScreen::default();
+    let agent = Agent::new(cfg, script.platform()).with_block_screen(screen.clone());
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let agent = tokio::spawn(agent.run(async move {
+        let _ = stop_rx.await;
+    }));
+    (
+        Harness {
+            _dir: dir,
+            path,
+            script,
+            notices: Arc::default(),
+            stop: Some(stop_tx),
+            agent,
+        },
+        server,
+        screen,
+    )
+}
+
+async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !ok() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// The screen covers the window while the service says the host is blocked,
+/// follows it, counts what happened, and goes when the tab moves on.
+#[tokio::test]
+async fn the_block_screen_covers_follows_and_goes() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Browser(tab("blocked.example"))
+    })
+    .await;
+    assert_eq!(screen.log().shown, None, "nothing until the service says");
+
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert_eq!(
+        screen.log().shown,
+        Some(("blocked.example".into(), window(100.0))),
+        "it covers the browser window"
+    );
+
+    // The window moves: the screen follows, without another `Shown`.
+    h.script.with(|s| s.browser_window = Some(window(300.0)));
+    until("the screen to follow the window", || {
+        screen.log().shown.map(|(_, w)| w) == Some(window(300.0))
+    })
+    .await;
+    assert_eq!(screen.log().times_shown, 1);
+
+    // Go back is counted once per press.
+    screen.press_go_back(1);
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenWentBack).await;
+
+    // The tab moves on: the screen goes at once, before `Unblocked`.
+    h.script.with(|s| s.browser = Some(tab("fine.example")));
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    recv_until(&mut conn, |m| *m == AgentMsg::Browser(tab("fine.example"))).await;
+
+    // Back on the blocked host: the service says so again, and it is shown
+    // (and counted) again.
+    h.script.with(|s| s.browser = Some(tab("blocked.example")));
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Browser(tab("blocked.example"))
+    })
+    .await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert_eq!(screen.log().times_shown, 2);
+
+    conn.send(&ServiceMsg::Unblocked).await.unwrap();
+    until("the screen to go on Unblocked", || {
+        screen.log().shown.is_none()
+    })
+    .await;
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// The screen is never drawn for a host other than the one the service
+/// named, nor without a browser window to cover.
+#[tokio::test]
+async fn the_block_screen_needs_the_named_host_and_a_window() {
+    let (h, server, screen) = start_blocking(Some(Duration::from_millis(10)), "fine.example").await;
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, |m| *m == AgentMsg::Browser(tab("fine.example"))).await;
+    // The service names another host than the front tab's.
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(screen.log().times_shown, 0);
+
+    // The tab gets there, but no window can be found.
+    h.script.with(|s| {
+        s.browser = Some(tab("blocked.example"));
+        s.browser_window = None;
+    });
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Browser(tab("blocked.example"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(screen.log().times_shown, 0, "no window, no screen");
+
+    h.script.with(|s| s.browser_window = Some(window(0.0)));
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// A lost service takes the screen away: nothing says the site is still
+/// blocked.
+#[tokio::test]
+async fn losing_the_service_removes_the_block_screen() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    drop(conn);
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    let _ = h.exit_after_stop().await;
+}
+
+/// The address bar is read at the fast rate while a browser is in front,
+/// and only at the slow one with the switch off (spike K5).
+#[tokio::test]
+async fn the_address_bar_is_read_fast_while_a_browser_is_in_front() {
+    // The first full observation is at once; after it the full poll is an
+    // hour away, so only the probe can notice the next change.
+    let (h, server, _screen) = start_blocking(Some(Duration::from_millis(10)), "a.example").await;
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, |m| *m == AgentMsg::Browser(tab("a.example"))).await;
+    h.script.with(|s| s.browser = Some(tab("b.example")));
+    recv_until(&mut conn, |m| *m == AgentMsg::Browser(tab("b.example"))).await;
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+
+    let (h, server, _screen) = start_blocking(None, "a.example").await;
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, |m| *m == AgentMsg::Browser(tab("a.example"))).await;
+    h.script.with(|s| s.browser = Some(tab("b.example")));
+    let seen = tokio::time::timeout(
+        Duration::from_millis(300),
+        recv_until(&mut conn, |m| *m == AgentMsg::Browser(tab("b.example"))),
+    )
+    .await;
+    assert!(
+        seen.is_err(),
+        "with the fast poll off it waits for the slow one"
+    );
+    drop(conn);
+    let _ = h.exit_after_stop().await;
 }

@@ -51,11 +51,11 @@
 //! [`autoreleasepool`], which drains those objects before returning (the
 //! values we return are plain Rust data).
 
-use faro_platform::{AppInfo, BrowserContext, ForegroundInfo};
+use faro_platform::{AppInfo, BrowserContext, BrowserWindow, ForegroundInfo, ScreenRect};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
-use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
-use objc2_core_foundation::{CFRetained, CFString, CFType};
+use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
+use objc2_core_foundation::{CFRetained, CFString, CFType, CGPoint, CGSize};
 use objc2_core_graphics::{
     kCGNullWindowID, kCGWindowLayer, kCGWindowOwnerPID, CGWindowListCopyWindowInfo,
     CGWindowListOption,
@@ -159,6 +159,55 @@ impl ForegroundInfo for MacForeground {
             })
         })
     }
+
+    /// The front browser's focused window, for the block screen
+    /// (BLOCKING.md §9): its process and its frame from Accessibility.
+    fn browser_window(&self) -> Option<BrowserWindow> {
+        autoreleasepool(|_| {
+            if !accessibility_trusted() {
+                return None;
+            }
+            let pid = frontmost_pid_now()?;
+            let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+            Browser::from_bundle_id(&app.bundleIdentifier()?.to_string())?;
+            Some(BrowserWindow {
+                pid: u32::try_from(pid).ok()?,
+                handle: 0,
+                frame: focused_window_frame(pid)?,
+            })
+        })
+    }
+}
+
+/// `AXFocusedWindow`'s `AXPosition` and `AXSize`: the window's frame in
+/// screen points, origin at the top-left of the primary display.
+fn focused_window_frame(pid: i32) -> Option<ScreenRect> {
+    if pid <= 0 {
+        return None;
+    }
+    // SAFETY: as in `focused_window_title`.
+    let app = unsafe { AXUIElement::new_application(pid) };
+    // SAFETY: plain setter on a valid element.
+    let _ = unsafe { app.set_messaging_timeout(AX_TIMEOUT_SECS) };
+    let window = ax_copy(&app, "AXFocusedWindow")?
+        .downcast::<AXUIElement>()
+        .ok()?;
+    // SAFETY: as above, on the derived window element.
+    let _ = unsafe { window.set_messaging_timeout(AX_TIMEOUT_SECS) };
+    let origin: CGPoint = ax_value(&window, "AXPosition", AXValueType::CGPoint)?;
+    let size: CGSize = ax_value(&window, "AXSize", AXValueType::CGSize)?;
+    let frame = ScreenRect::new(origin.x, origin.y, size.width, size.height);
+    frame.is_usable().then_some(frame)
+}
+
+/// An `AXValue` attribute decoded as a `T` (`CGPoint` or `CGSize`).
+fn ax_value<T: Default>(element: &AXUIElement, attribute: &str, kind: AXValueType) -> Option<T> {
+    let value = ax_copy(element, attribute)?.downcast::<AXValue>().ok()?;
+    let mut out = T::default();
+    // SAFETY: `out` is a valid, properly aligned `T`, which the caller
+    // picks to match `kind`; AXValueGetValue writes at most that size.
+    let ok = unsafe { value.value(kind, NonNull::from(&mut out).cast()) };
+    ok.then_some(out)
 }
 
 /// `isActive` on a freshly created `NSRunningApplication` (see module docs).

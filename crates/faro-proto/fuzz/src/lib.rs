@@ -27,7 +27,7 @@ use faro_proto::keys::{
     MAX_MANIFEST_ALLIES,
 };
 use faro_proto::report::{
-    ActivityState, CountedItem, DailyReport, FlaggedMoment, HealthSummary, RatingCounts,
+    ActivityState, BlockScreenDay, CountedItem, DailyReport, FlaggedMoment, HealthSummary, RatingCounts,
     ReportHeader, ReportUpload, TamperRecord, TimelineSpan,
 };
 use faro_proto::{
@@ -654,6 +654,11 @@ fn daily_report() -> DailyReport {
         }]),
         top_apps: None,
         ios: None,
+        block_screens: vec![BlockScreenDay {
+            day_start_ms: T0,
+            shown: 3,
+            went_back: 1,
+        }],
         health: HealthSummary {
             tamper: vec![tamper],
             context: vec![TamperRecord {

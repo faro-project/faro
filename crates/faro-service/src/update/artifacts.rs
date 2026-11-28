@@ -145,11 +145,64 @@ pub struct Swap<T> {
     pub label: String,
 }
 
-/// Handed from the update task to the core. The newest one wins.
+/// Handed from the update task to the core. The newest one wins. A new
+/// domain list is also in force at once in [`Self::bundle`], for the block
+/// screen and the DNS resolver, sharing the index with the detector's copy
+/// (cloning a [`DomainCategorizer`] doesn't copy it).
 #[derive(Default)]
 pub struct Swaps {
     model: Mutex<Option<Swap<Box<dyn Classifier>>>>,
     blocklist: Mutex<Option<Swap<DomainCategorizer>>>,
+    bundle: Bundle,
+}
+
+/// The domain bundle in force, shared: the detector takes its own copy
+/// through [`Swaps::take_blocklist`], and this one is what the block screen
+/// decides with (`runtime::screen`). It follows every switch.
+pub struct Bundle {
+    value: Mutex<Option<Arc<DomainCategorizer>>>,
+    changed: tokio::sync::Notify,
+    /// Counts [`Self::set`], for every other follower ([`Self::subscribe`]):
+    /// the DNS resolver (runtime/dns).
+    generation: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Bundle {
+    fn default() -> Self {
+        Bundle {
+            value: Mutex::default(),
+            changed: tokio::sync::Notify::new(),
+            generation: tokio::sync::watch::Sender::new(0),
+        }
+    }
+}
+
+impl Bundle {
+    /// The bundle in force, `None` if there is none.
+    pub fn get(&self) -> Option<Arc<DomainCategorizer>> {
+        self.value.lock().ok()?.clone()
+    }
+
+    /// A new bundle is in force.
+    pub fn set(&self, c: DomainCategorizer) {
+        if let Ok(mut v) = self.value.lock() {
+            *v = Some(Arc::new(c));
+        }
+        self.changed.notify_one();
+        self.generation.send_modify(|g| *g += 1);
+    }
+
+    /// Changes whenever [`Self::set`] is called. Unlike [`Self::changed`],
+    /// any number of followers can each have one.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+
+    /// Completes when [`Self::set`] was called since the last time it
+    /// completed.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
+    }
 }
 
 impl std::fmt::Debug for Swaps {
@@ -159,6 +212,11 @@ impl std::fmt::Debug for Swaps {
 }
 
 impl Swaps {
+    /// The domain bundle in force, for the block screen.
+    pub fn bundle(&self) -> &Bundle {
+        &self.bundle
+    }
+
     pub fn take_model(&self) -> Option<Swap<Box<dyn Classifier>>> {
         self.model.lock().ok()?.take()
     }
@@ -174,6 +232,7 @@ impl Swaps {
     }
 
     fn put_blocklist(&self, s: Swap<DomainCategorizer>) {
+        self.bundle.set(s.value.clone());
         if let Ok(mut m) = self.blocklist.lock() {
             *m = Some(s);
         }
