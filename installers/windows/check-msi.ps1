@@ -23,6 +23,10 @@ Static checks (any account; nothing is installed). From the MSI's tables
     Administrators start, stop, change or delete it;
   - %ProgramData%\Faro and its logs with SYSTEM/Administrators-only DACLs;
   - the faro:// handler under HKLM\Software\Classes;
+  - the uninstall's DNS restore: restore-dns.ps1 (the web filter's NRPT rule
+    and adapter DNS), deferred, as SYSTEM, never failing the uninstall, on a
+    real uninstall only, after the service and agents are stopped and before
+    the goodbye (which needs DNS) and the state directory's removal;
   - the uninstall's goodbye: `faro-service.exe goodbye --reason uninstalled`,
     deferred, as SYSTEM, never failing the uninstall, on a real uninstall
     only (not an upgrade), after the service is stopped and before it is
@@ -44,7 +48,11 @@ FARO_CHECK_MSI_INSTALL=1 is set or -RequireInstall is given, since they install
 and remove a service as an administrator; skipped otherwise): install
 quietly, then check the files, the service's configuration, recovery actions
 and DACL (sc.exe), that it runs, the URL handler, the ProgramData ACLs and the
-Apps & features entry; uninstall quietly, check the log shows the goodbye
+Apps & features entry; plant a web-filter NRPT rule (for a namespace
+nothing uses) and an adapter backup (on GitHub's runners, with one adapter
+really pointed at 127.0.0.1); uninstall quietly, check the log shows the DNS
+restore and the goodbye ran, that the rule is gone and the adapter's DNS is
+back to what it was, and the goodbye
 ran, and check the service, the files, the state directory and the registry
 keys are gone. It refuses to run where Faro is already installed: the
 uninstall would remove it and tell its allies.
@@ -60,6 +68,8 @@ Set-StrictMode -Version Latest
 
 $UpgradeCode = '{07FB4D24-3048-4FE8-AFCF-2C9549BC9982}'
 $ServiceName = 'FaroService'
+# faro_platform_windows::dns::nrpt::{POLICY_KEY, FARO_RULE}.
+$NrptRule = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig\FaroWebFilter'
 $ProgramDir = 'C:\Program Files\Faro'
 $DataDir = Join-Path $env:ProgramData 'Faro'
 # Equal to faro_platform_windows::scm::SERVICE_SDDL and the PermissionEx in
@@ -168,6 +178,7 @@ $want = @(
     "$ProgramDir\faro-service.exe"
     "$ProgramDir\faro-agent.exe"
     "$ProgramDir\service.toml.default"
+    "$ProgramDir\restore-dns.ps1"
     "$ProgramDir\domains\domains.manifest.json"
     "$ProgramDir\domains\domains.bin"
     "$ProgramDir\notices\domains.txt"
@@ -247,20 +258,20 @@ if (Get-Rows 'SELECT `Root` FROM `Registry` WHERE `Root` = 1' 1 | Where-Object {
 # The goodbye and the agents, in the execute sequence.
 $seq = @{}
 foreach ($r in (Get-Rows 'SELECT `Action`, `Condition`, `Sequence` FROM `InstallExecuteSequence`' 3)) { $seq[$r[0]] = $r }
-foreach ($a in 'StopServices', 'FaroStopAgents', 'FaroGoodbye', 'FaroRemoveState', 'DeleteServices', 'RemoveFiles', 'InstallFiles') {
+foreach ($a in 'StopServices', 'FaroStopAgents', 'FaroRestoreDns', 'FaroGoodbye', 'FaroRemoveState', 'DeleteServices', 'RemoveFiles', 'InstallFiles') {
     if (-not $seq.ContainsKey($a)) { Fail "the execute sequence has no $a" }
 }
-$order = 'StopServices', 'FaroStopAgents', 'FaroGoodbye', 'FaroRemoveState', 'DeleteServices', 'RemoveFiles'
+$order = 'StopServices', 'FaroStopAgents', 'FaroRestoreDns', 'FaroGoodbye', 'FaroRemoveState', 'DeleteServices', 'RemoveFiles'
 for ($i = 1; $i -lt $order.Count; $i++) {
     if ([int]$seq[$order[$i - 1]][2] -ge [int]$seq[$order[$i]][2]) { Fail "$($order[$i - 1]) must come before $($order[$i])" }
 }
-foreach ($a in 'FaroGoodbye', 'FaroRemoveState') {
+foreach ($a in 'FaroRestoreDns', 'FaroGoodbye', 'FaroRemoveState') {
     $cond = $seq[$a][1]
     if ($cond -notmatch 'REMOVE~="ALL"' -or $cond -notmatch 'NOT UPGRADINGPRODUCTCODE') { Fail "$a runs on '$cond' (want a real uninstall only)" }
 }
 $cas = @{}
 foreach ($r in (Get-Rows 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' 4)) { $cas[$r[0]] = $r }
-foreach ($a in 'FaroGoodbye', 'FaroStopAgents', 'FaroRemoveState') {
+foreach ($a in 'FaroGoodbye', 'FaroStopAgents', 'FaroRestoreDns', 'FaroRemoveState') {
     $t = [int]$cas[$a][1]
     # Deferred (0x400), no impersonation (0x800), return ignored (0x40).
     if (($t -band 0x400) -eq 0 -or ($t -band 0x800) -eq 0 -or ($t -band 0x40) -eq 0) { Fail "$a is not deferred as SYSTEM with its exit status ignored (type $t)" }
@@ -269,6 +280,9 @@ foreach ($a in 'FaroGoodbye', 'FaroStopAgents', 'FaroRemoveState') {
 $data = @($cas.Values | Where-Object { ((([int]$_[1]) -band 0x3F) -eq 0x33) -and $_[2] -eq 'FaroGoodbye' })
 if ($data.Count -ne 1) { Fail 'no command line for FaroGoodbye' }
 if ($data[0][3] -ne '"[FaroProgramDir]faro-service.exe" goodbye --reason uninstalled --within 30') { Fail "the goodbye runs $($data[0][3])" }
+$data = @($cas.Values | Where-Object { ((([int]$_[1]) -band 0x3F) -eq 0x33) -and $_[2] -eq 'FaroRestoreDns' })
+$wantRestore = '"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "[FaroProgramDir]restore-dns.ps1"'
+if ($data.Count -ne 1 -or $data[0][3] -ne $wantRestore) { Fail "the DNS restore runs $(if ($data.Count) { $data[0][3] })" }
 $data = @($cas.Values | Where-Object { ((([int]$_[1]) -band 0x3F) -eq 0x33) -and $_[2] -eq 'FaroRemoveState' })
 if ($data.Count -ne 1 -or $data[0][3] -ne '"[System64Folder]cmd.exe" /d /c rmdir /s /q "[FaroDataDir]"') { Fail "the state directory is removed with $($data[0][3])" }
 $remove = Get-Rows 'SELECT `Component_`, `Property`, `InstallMode` FROM `Wix4RemoveFolderEx`' 3
@@ -424,6 +438,31 @@ try {
             if (@($arp).Count -ne 1) { Fail 'Faro is not listed once in Apps & features' }
             if ($arp.DisplayVersion -ne $productVersion -or $arp.NoModify -ne 1) { Fail "the Apps & features entry: $($arp | Out-String)" }
             Say 'install: ok'
+
+            # What the web filter leaves while it runs, for the uninstall's
+            # DNS restore to undo: its NRPT rule (here for a namespace
+            # nothing uses, so this machine's lookups are untouched) and,
+            # on GitHub's throwaway runners, one adapter really pointed at
+            # 127.0.0.1 with its original in the backup.
+            New-Item -Force -Path $NrptRule | Out-Null
+            New-ItemProperty -Force -Path $NrptRule -Name Name -PropertyType MultiString -Value @('.faro-msi-check.invalid') | Out-Null
+            New-ItemProperty -Force -Path $NrptRule -Name GenericDNSServers -PropertyType String -Value '127.0.0.1;::1' | Out-Null
+            New-ItemProperty -Force -Path $NrptRule -Name ConfigOptions -PropertyType DWord -Value 8 | Out-Null
+            New-ItemProperty -Force -Path $NrptRule -Name Version -PropertyType DWord -Value 2 | Out-Null
+            $dnsAdapter = $null
+            $backupLines = @('faro-dns-backup 1', '{0BAD0BAD-0000-4000-8000-000000000001}' + "`t4`t1.1.1.1")
+            if ($env:GITHUB_ACTIONS -eq 'true') {
+                $dnsAdapter = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Sort-Object ifIndex | Select-Object -First 1
+                if ($dnsAdapter) {
+                    $tcpip = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($dnsAdapter.InterfaceGuid)"
+                    $dnsOriginal = (Get-ItemProperty -LiteralPath $tcpip -ErrorAction SilentlyContinue).PSObject.Properties['NameServer']
+                    $dnsOriginal = if ($dnsOriginal) { [string]$dnsOriginal.Value } else { '' }
+                    Exec { & netsh.exe interface ipv4 set dnsservers "name=$($dnsAdapter.ifIndex)" source=static address=127.0.0.1 register=none validate=no } | Out-Null
+                    $backupLines += "$($dnsAdapter.InterfaceGuid)`t4`t$dnsOriginal"
+                    Say "pointed $($dnsAdapter.Name) at 127.0.0.1 (was '$dnsOriginal')"
+                }
+            }
+            [IO.File]::WriteAllText("$DataDir\dns-backup.txt", (($backupLines -join "`r`n") + "`r`n"))
         } finally {
             $ulog = Join-Path $work 'uninstall.log'
             $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -PassThru `
@@ -434,6 +473,19 @@ try {
         $u = Get-Content -Raw -Encoding Unicode $ulog
         if ($u -notmatch 'Doing action: FaroGoodbye') { Fail "the uninstall did not run the goodbye; log: $ulog" }
         if ($u -notmatch 'faro-service\.exe" goodbye --reason uninstalled') { Fail "the goodbye's command line is not in the log: $ulog" }
+        if ($u -notmatch 'Doing action: FaroRestoreDns') { Fail "the uninstall did not run the DNS restore; log: $ulog" }
+        $u -split "`r?`n" | Select-String -Pattern 'restore-dns:' | ForEach-Object { Write-Host "log: $_" }
+        if (Test-Path -LiteralPath $NrptRule) { Fail 'the web filter''s NRPT rule is still there after the uninstall' }
+        if ($dnsAdapter) {
+            $now = (Get-ItemProperty -LiteralPath $tcpip -ErrorAction SilentlyContinue).PSObject.Properties['NameServer']
+            $now = if ($now) { [string]$now.Value } else { '' }
+            $servers = @((Get-DnsClientServerAddress -InterfaceIndex $dnsAdapter.ifIndex -AddressFamily IPv4).ServerAddresses)
+            if ($now -ne $dnsOriginal -or $servers -contains '127.0.0.1') {
+                Exec { & netsh.exe interface ipv4 set dnsservers "name=$($dnsAdapter.ifIndex)" source=dhcp } | Out-Null
+                Fail "the uninstall did not restore $($dnsAdapter.Name)'s DNS: NameServer '$now' (want '$dnsOriginal'), servers $($servers -join ', ')"
+            }
+            Say "$($dnsAdapter.Name)'s DNS is back: $($servers -join ', ')"
+        }
         if (Get-Service $ServiceName -ErrorAction SilentlyContinue) { Fail 'the service is still installed after the uninstall' }
         foreach ($d in $ProgramDir, $DataDir, 'HKLM:\Software\Classes\faro', 'HKLM:\Software\Faro') {
             if (Test-Path $d) {

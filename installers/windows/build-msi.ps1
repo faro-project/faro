@@ -205,6 +205,8 @@ Exec { & cargo @cargoArgs }
 $bin = Join-Path $repo 'target\release'
 Copy-Item (Join-Path $bin 'faro-service.exe'), (Join-Path $bin 'faro-agent.exe') $payload
 if ($env:FARO_UPDATE_ROOT) { Copy-Item -LiteralPath $env:FARO_UPDATE_ROOT (Join-Path $payload 'update-root.json') }
+# The uninstall's DNS restore (the web filter's NRPT rule and adapter DNS).
+Copy-Item (Join-Path $here 'restore-dns.ps1') $payload
 
 # The default service config. Only the agent requirement differs from the
 # built-in defaults; the MSI installs it as C:\ProgramData\Faro\service.toml

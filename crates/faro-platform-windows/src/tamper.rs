@@ -272,7 +272,7 @@ pub const IF_TYPE_PPP: u32 = 23;
 pub const IF_TYPE_PROP_VIRTUAL: u32 = 53;
 pub const IF_TYPE_TUNNEL: u32 = 131;
 /// `TUNNEL_TYPE_*` of the IPv6 transition tunnels Windows keeps around.
-const TRANSITION_TUNNELS: &[i32] = &[
+pub(crate) const TRANSITION_TUNNELS: &[i32] = &[
     2,  /* 6over4 */
     11, /* 6to4 */
     13, /* ISATAP */
@@ -343,7 +343,7 @@ pub fn vpn_active(adapters: &[AdapterInfo]) -> bool {
 
 /// # Safety
 /// `sa` must be null or point to `len` readable bytes of a SOCKADDR.
-unsafe fn sockaddr_ip(sa: *const u8, len: usize) -> Option<IpAddr> {
+pub(crate) unsafe fn sockaddr_ip(sa: *const u8, len: usize) -> Option<IpAddr> {
     if sa.is_null() || len < 2 {
         return None;
     }

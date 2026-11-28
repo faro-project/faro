@@ -10,12 +10,17 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-# Everything is Windows-only; on other targets this crate is an empty lib.
+# The DNS filter's pure logic (`dns`) logs on every OS, so its tests run
+# anywhere.
+[dependencies]
+tracing.workspace = true
+
+# Everything else is Windows-only; on other targets this crate is only
+# `layout` and the pure half of `dns`.
 [target.'cfg(windows)'.dependencies]
 faro-platform.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
-tracing.workspace = true
 # Reduces browser tab URLs to scheme and host (`browser`).
 url = "2.5"
 windows = { version = "0.62", features = [
@@ -61,6 +66,12 @@ windows = { version = "0.62", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    # The DNS filter (`dns`): DnsQuery, WFP filters in a dynamic session,
+    # and a machine policy refresh after the NRPT rule changes.
+    "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_System_GroupPolicy",
+    "Win32_System_Rpc",
 ] }
 
 [dev-dependencies]

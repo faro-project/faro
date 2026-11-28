@@ -15,6 +15,7 @@
 //! | Code signing | [`authenticode`]: `WinVerifyTrust` + signer check of a file or a process image | service |
 //! | `BootClock` | [`boot_clock`]: `QueryInterruptTime`, a boot id per process | service |
 //! | Tray / notices / enrolling | [`ui`] | agent |
+//! | Web filter, layer 1: NRPT or adapter DNS, WFP, hosts file, watchers | [`dns`] | service |
 //!
 //! On every other OS this crate compiles to an empty library, so the
 //! workspace builds everywhere and only Windows binaries depend on it for real.
@@ -38,6 +39,7 @@ pub mod boot_clock;
 pub mod browser;
 #[cfg(windows)]
 pub mod capture;
+pub mod dns;
 #[cfg(windows)]
 pub mod foreground;
 pub mod layout;
