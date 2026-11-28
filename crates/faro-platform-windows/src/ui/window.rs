@@ -26,8 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    dialog, icon, url, ReportProblem, SettingsNotice, StatusMenu, ABOUT, DEFAULT_NOTICE_BODY,
-    ENDSESSION_GRACE, ENROLL, MONITORED, OPEN_FARO, REPORT_PROBLEM, SHOW_NOTICE, SHOW_NOTICES,
+    dialog, icon, url, ReachOutResult, ReportProblem, SettingsNotice, StatusMenu, ABOUT,
+    DEFAULT_NOTICE_BODY, ENDSESSION_GRACE, ENROLL, MONITORED, OPEN_FARO, REPORT_PROBLEM,
+    SHOW_NOTICE, SHOW_NOTICES,
 };
 
 /// Wakes the window to run queued jobs.
@@ -52,9 +53,12 @@ const ID_NOTICE: u32 = 4;
 const ID_ENROLL: u32 = 5;
 const ID_REPORT: u32 = 6;
 const ID_ABOUT: u32 = 7;
+const ID_REACH_OUT: u32 = 8;
 
 /// Called on the UI thread with a `faro:` link, or `None` from the menu.
 type EnrollHandler = Box<dyn Fn(Option<String>)>;
+/// Called on the UI thread when the person confirms a reach out.
+type ReachOutHandler = Box<dyn Fn()>;
 
 /// The UI thread's state.
 pub(crate) struct Ui {
@@ -73,6 +77,9 @@ pub(crate) struct Ui {
     settings_showing: Cell<bool>,
     on_quit: Box<dyn Fn()>,
     on_enroll: OnceCell<EnrollHandler>,
+    on_reach_out: OnceCell<ReachOutHandler>,
+    /// A reach out was confirmed and its answer isn't shown yet.
+    reaching_out: Cell<bool>,
     /// The latest status ([`super::UiHandle::set_status`]).
     status: RefCell<StatusMenu>,
 }
@@ -132,6 +139,8 @@ pub(super) fn create(on_quit: Box<dyn Fn()>) -> windows::core::Result<HWND> {
             settings_showing: Cell::new(false),
             on_quit,
             on_enroll: OnceCell::new(),
+            on_reach_out: OnceCell::new(),
+            reaching_out: Cell::new(false),
             status: RefCell::new(StatusMenu::starting()),
         });
         UI.with(|u| {
@@ -146,6 +155,13 @@ pub(super) fn create(on_quit: Box<dyn Fn()>) -> windows::core::Result<HWND> {
 pub(super) fn set_enroll_handler(handler: EnrollHandler) {
     if let Some(ui) = current() {
         let _ = ui.on_enroll.set(handler);
+    }
+}
+
+/// Set the reach-out handler, once.
+pub(super) fn set_reach_out_handler(handler: ReachOutHandler) {
+    if let Some(ui) = current() {
+        let _ = ui.on_reach_out.set(handler);
     }
 }
 
@@ -299,6 +315,14 @@ impl Ui {
             if s.web_app.is_some() {
                 add(ID_OPEN, OPEN_FARO);
             }
+            if let (Some(r), Some(_)) = (&s.reach_out, self.on_reach_out.get()) {
+                let flags = if r.enabled && !self.reaching_out.get() {
+                    MF_STRING
+                } else {
+                    MF_STRING | MF_GRAYED
+                };
+                let _ = AppendMenuW(menu, flags, ID_REACH_OUT as usize, &menu_text(&r.label));
+            }
             add(ID_NOTICE, SHOW_NOTICE);
             if self.on_enroll.get().is_some() {
                 add(ID_ENROLL, ENROLL);
@@ -335,6 +359,7 @@ impl Ui {
                     open_url(&u);
                 }
             }
+            ID_REACH_OUT => self.present_reach_out(),
             ID_NOTICE => self.present(),
             ID_ENROLL => self.enroll(None),
             ID_REPORT => self.present_report(),
@@ -425,6 +450,55 @@ impl Ui {
             open_url(&n.url);
         }
         self.settings_showing.set(false);
+    }
+
+    /// Ask before reaching out; send it only on the default button. The
+    /// second button opens the web app's Reach out dialog instead.
+    fn present_reach_out(&self) {
+        let Some(r) = self.status.borrow().reach_out.clone() else {
+            return;
+        };
+        let Some(send) = self.on_reach_out.get() else {
+            return;
+        };
+        if !r.enabled || self.reaching_out.get() {
+            return;
+        }
+        // The first button is the default (Enter); Esc chooses nothing.
+        let mut buttons: Vec<&str> = vec![r.send.as_str()];
+        if r.choose_url.is_some() {
+            buttons.push(r.choose.as_str());
+        }
+        buttons.push(r.cancel.as_str());
+        let pressed = dialog::alert(&r.title, &r.body, false, &buttons);
+        match (pressed, &r.choose_url) {
+            (Some(0), _) => {
+                // Another confirmation may have finished while this one
+                // was open (the menu still works behind a modal dialog).
+                if self.reaching_out.replace(true) {
+                    return;
+                }
+                send();
+            }
+            (Some(1), Some(url)) => open_url(url),
+            // Cancel, or Esc: nothing.
+            _ => {}
+        }
+    }
+
+    /// What happened to the reach out; the item can be chosen again.
+    pub(super) fn present_reach_out_result(&self, r: &ReachOutResult) {
+        self.reaching_out.set(false);
+        match &r.open {
+            Some(open) => {
+                if dialog::alert(&r.title, &r.body, r.warning, &[&r.ok, &open.label]) == Some(1) {
+                    open_url(&open.url);
+                }
+            }
+            None => {
+                dialog::alert(&r.title, &r.body, r.warning, &[&r.ok]);
+            }
+        }
     }
 
     /// The status line and what to do, with the fix's button if any.
