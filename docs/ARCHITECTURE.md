@@ -407,6 +407,7 @@ GET  /v1/members/{id}/allies/keys member-signed ally pubkeys
 POST /v1/events:batch             signed headers (incl. urgency) + ciphertext
 POST /v1/heartbeat                signed {seq, ts, state}
 POST /v1/reports                  encrypted report blob + envelopes
+POST /v1/devices/self/reach-out   {} device-signed: the member tells their allies they're struggling
 GET  /v1/ally/feed                metadata list of reports and alerts with their device-signed headers, each device's platform and member-signed endorsement
 GET  /v1/ally/chain               one device's stored event headers by seq, for checking its hash chain
 GET  /v1/blobs/{id}               ciphertext (served directly; presigned S3 URLs are planned)

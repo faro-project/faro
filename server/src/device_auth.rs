@@ -90,6 +90,12 @@ impl DeviceBody for faro_proto::report::ReportUpload {
     const ALLOW_PENDING: bool = false;
 }
 
+impl DeviceBody for faro_proto::api::DeviceReachOut {
+    const MAX_BYTES: usize = 1024;
+    // Only a device the member endorsed may speak for them.
+    const ALLOW_PENDING: bool = false;
+}
+
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }

@@ -11,6 +11,7 @@
 //! | [`client`] | the signed, size-bounded instance API client |
 //! | [`enroll`] | discovery, registration, endorsement verification, manifest bootstrap |
 //! | [`uplink`] | uploading the outbox and sending heartbeats |
+//! | [`reach_out`] | reaching out to the member's allies from the device |
 //! | [`fetch`] | the instance's update mirror, and verifying its metadata |
 //! | [`bundle`] | unpacking a verified data bundle |
 //! | [`backoff`] | jittered exponential backoff |
@@ -33,7 +34,9 @@ pub mod client;
 pub mod enroll;
 pub mod fetch;
 pub mod link;
+pub mod reach_out;
 pub mod uplink;
 
 pub use client::{ClientError, ClientOptions, InstanceClient};
 pub use enroll::Enrollment;
+pub use reach_out::ReachOutOutcome;

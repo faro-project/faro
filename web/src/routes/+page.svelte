@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
 	import { ago } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
@@ -14,6 +16,19 @@
 	import Icon from '#lib/ui/Icon.svelte';
 
 	let reachOutVersion = $state(0);
+
+	// `/?reach-out` opens the Reach out dialog: Faro's apps link here for
+	// "Choose who, or write a message" (PROTOCOL.md §11.5). Taken once
+	// someone is signed in, then dropped from the address so a reload
+	// doesn't open it again.
+	let reachOutNow = $state(false);
+	$effect(() => {
+		if (!session.user || !page.url.searchParams.has('reach-out')) return;
+		reachOutNow = true;
+		const url = new URL(page.url.href);
+		url.searchParams.delete('reach-out');
+		replaceState(url, page.state);
+	});
 
 	let needsSetup = $state<boolean | null>(null);
 	let devices = $state<DeviceSummary[] | null>(null);
@@ -140,7 +155,7 @@
 					Reach out to your allies or your group. They're told right away, without any details.
 				</p>
 			</div>
-			<ReachOut user={u} onsent={() => reachOutVersion++} />
+			<ReachOut user={u} openNow={reachOutNow} onsent={() => reachOutVersion++} />
 		</div>
 		<ReachOuts user={u} version={reachOutVersion} />
 	</section>

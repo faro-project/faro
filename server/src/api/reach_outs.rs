@@ -7,6 +7,9 @@
 //!   reach out. `message` is a [`SealedGroupMessage`] signed with the
 //!   sender's member key; without it the reach out is content-free and
 //!   can't be verified (the only kind an ally-only sender can send).
+//! * `POST /v1/devices/self/reach-out` `{}` (device-signed): reach out to
+//!   the device's member's allies from the native app, with one tap. It is
+//!   always content-free: a device holds no member keys.
 //! * `GET /v1/me/reach-outs`: reach outs to and from the caller, with
 //!   answers. A recipient sees how many others answered, not who; the
 //!   sender sees who answered.
@@ -29,6 +32,7 @@ use crate::db::repo::group_messages::{self, Answer, Audience, ReachOut, SenderSe
 use crate::db::repo::group_roster;
 use crate::db::repo::groups::{self, Role};
 use crate::db::repo::{member_keys, users};
+use crate::device_auth::SignedJson;
 use crate::error::{AppError, AppResult};
 use crate::messages::{self, RecipientKey};
 use crate::notify::policy::Mode;
@@ -36,6 +40,7 @@ use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
+use faro_proto::api::{DeviceReachOut, DeviceReachOutResponse};
 use faro_proto::group::{GroupMessageKind, SealedGroupMessage};
 use faro_proto::{InstanceId, SignPublicKey, UserId};
 use serde::{Deserialize, Serialize};
@@ -334,6 +339,40 @@ pub async fn create(
         "reach out sent"
     );
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `POST /v1/devices/self/reach-out`: the member reaches out to their
+/// allies from one of their endorsed devices (a phone or computer running
+/// Faro). The same rules as a content-free `POST /v1/me/reach-outs` to the
+/// allies apply: the 3-an-hour limit (shared with the web app), quiet
+/// hours, and the per-person settings. An account an admin disabled or one
+/// being deleted can't, as it couldn't from the web app.
+pub async fn from_device(
+    State(state): State<AppState>,
+    SignedJson { device, body: _ }: SignedJson<DeviceReachOut>,
+) -> AppResult<(StatusCode, Json<DeviceReachOutResponse>)> {
+    let me = &device.row().owner_user_id;
+    let mut tx = state.db().begin_write().await?;
+    let user = users::by_id(&mut *tx, me)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    if user.disabled {
+        return Err(AppError::Forbidden("account_disabled"));
+    }
+    super::account::refuse_if_being_deleted(&mut *tx, me).await?;
+    let people =
+        messages::resolve_audience(&mut tx, &state, me, Audience::Allies, None, &[]).await?;
+    let id = messages::send_reach_out(&mut tx, &state, me, Audience::Allies, None, &people, None)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(recipients = people.len(), "reach out sent from a device");
+    Ok((
+        StatusCode::CREATED,
+        Json(DeviceReachOutResponse {
+            reach_out_id: id,
+            recipients: u32::try_from(people.len()).unwrap_or(u32::MAX),
+        }),
+    ))
 }
 
 /// `GET /v1/me/reach-outs`

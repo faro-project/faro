@@ -110,6 +110,10 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/devices/self", get(devices::device_self))
         .route("/v1/devices/{id}/endorse", post(devices::endorse))
+        .route(
+            faro_proto::api::DEVICE_REACH_OUT_PATH,
+            post(reach_outs::from_device),
+        )
         // Device uploads.
         .route("/v1/events:batch", post(events::post_batch))
         .route("/v1/heartbeat", post(heartbeat::post))

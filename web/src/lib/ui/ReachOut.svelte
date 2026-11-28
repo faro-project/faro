@@ -48,6 +48,7 @@
 		participants = null,
 		roster = null,
 		postingPaused = false,
+		openNow = false,
 		onsent
 	}: {
 		user: User;
@@ -58,6 +59,8 @@
 		roster?: RosterState | null;
 		/** A facilitator has roster work to do: whole-group posting waits. */
 		postingPaused?: boolean;
+		/** Open the dialog as soon as this is true (the apps' `/?reach-out` link). */
+		openNow?: boolean;
 		onsent?: () => void;
 	} = $props();
 
@@ -92,6 +95,10 @@
 		text = '';
 		error = '';
 	}
+
+	$effect(() => {
+		if (openNow) untrack(start);
+	});
 
 	async function loadRoster() {
 		if (people || !groupId) return;

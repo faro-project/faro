@@ -335,7 +335,7 @@ impl InstanceClient {
     }
 
     /// One request. `authed` signs it with the device credentials.
-    async fn call<T: DeserializeOwned>(
+    pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
