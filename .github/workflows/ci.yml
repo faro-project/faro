@@ -65,6 +65,15 @@ jobs:
       - name: macOS leak-test measurements
         if: runner.os == 'macOS'
         run: cargo test -p faro-platform-macos --test autorelease_growth -- --nocapture
+      # The web filter's Windows tests (NRPT, WFP, watchers) print what the
+      # runner reports (adapters' static and DHCP servers, DoH, whether WFP
+      # counted the test's drop), hidden on a pass. Run them once more with
+      # output shown so the CI log carries them. The runner is elevated, so
+      # they write NRPT rules (for a namespace nothing uses) and add WFP
+      # filters (for a documentation address).
+      - name: Windows DNS filter measurements
+        if: runner.os == 'Windows'
+        run: cargo test -p faro-platform-windows --lib dns:: -- --nocapture --test-threads 1
       # The updater's package signature policy in the other kinds of build:
       # a development build may skip the check, a build with a Team ID
       # never does (crates/faro-service/src/update/signature.rs). The
