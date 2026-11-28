@@ -96,6 +96,13 @@ impl DeviceBody for faro_proto::api::DeviceReachOut {
     const ALLOW_PENDING: bool = false;
 }
 
+impl DeviceBody for faro_proto::api::DeviceInboxKeyUpload {
+    const MAX_BYTES: usize = 1024;
+    // A new device publishes its key before the member approves it, so the
+    // approval can seal the list to it (BLOCKING.md §6.4).
+    const ALLOW_PENDING: bool = true;
+}
+
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }

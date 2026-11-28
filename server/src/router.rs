@@ -31,9 +31,9 @@
 //!
 
 use crate::api::{
-    account, admin, allies, auth, branding, devices, events, feed, group_listing, group_posts,
-    group_roster, group_sharing, groups, heartbeat, invites, keys, manifests, prefs, privacy,
-    proposals, reach_outs, reports, setup, well_known,
+    account, admin, allies, auth, block_lists, branding, devices, events, feed, group_listing,
+    group_posts, group_roster, group_sharing, groups, heartbeat, invites, keys, manifests, prefs,
+    privacy, proposals, reach_outs, reports, setup, well_known,
 };
 use crate::error::AppError;
 use crate::ratelimit;
@@ -109,6 +109,19 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             post(devices::enroll.layer(limited.clone())),
         )
         .route("/v1/devices/self", get(devices::device_self))
+        // Website blocking (docs/BLOCKING.md §6).
+        .route(
+            faro_proto::api::DEVICE_INBOX_KEY_PATH,
+            put(block_lists::put_inbox_key),
+        )
+        .route(
+            faro_proto::api::DEVICE_BLOCK_LIST_PATH,
+            get(block_lists::get_device_list),
+        )
+        .route(
+            "/v1/me/block-list",
+            get(block_lists::get_my_list).put(block_lists::put_my_list),
+        )
         .route("/v1/devices/{id}/endorse", post(devices::endorse))
         .route(
             faro_proto::api::DEVICE_REACH_OUT_PATH,

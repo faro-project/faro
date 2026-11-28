@@ -95,6 +95,30 @@ pub struct FeedResponse {
     /// none (never endorsed) is left out. Absent from older instances.
     #[serde(default)]
     pub device_endorsements: BTreeMap<String, Signed<DeviceEndorsement>>,
+    /// Which block list each of the member's devices has applied
+    /// (BLOCKING.md 6.3), for the lag warning. Absent until the member has
+    /// a list, and from older instances. The versions are what the instance
+    /// already sees in plaintext.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_lists: Option<BlockListStatus>,
+}
+
+/// The member's latest block list version and what each device reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockListStatus {
+    /// The latest version the instance holds.
+    pub latest_version: u64,
+    /// Each endorsed device that is not removed, oldest first.
+    pub devices: Vec<DeviceBlockList>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceBlockList {
+    pub device_id: DeviceId,
+    pub name: String,
+    /// The highest version it reported applying; absent if none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_version: Option<u64>,
 }
 
 /// Whether `caller` may read `member`'s feed and blobs.
@@ -219,7 +243,24 @@ pub async fn get_feed(
             }
         }
     }
+    let block_lists = match crate::db::repo::block_lists::latest_ref(&mut *conn, &member).await? {
+        None => None,
+        Some(l) => Some(BlockListStatus {
+            latest_version: l.version,
+            devices: devices::list_for_owner(&mut *conn, &member)
+                .await?
+                .into_iter()
+                .filter(|d| d.status == devices::DeviceStatus::Active)
+                .map(|d| DeviceBlockList {
+                    device_id: d.id,
+                    name: d.name,
+                    applied_version: d.block_list_applied,
+                })
+                .collect(),
+        }),
+    };
     Ok(Json(FeedResponse {
+        block_lists,
         member_id: member,
         device_platforms,
         device_endorsements,

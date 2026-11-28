@@ -158,7 +158,9 @@ async fn one_coalesced_email_per_recipient_and_member_per_interval() {
     assert_eq!(alert_mails(&pat.email).len(), 1);
 
     // ... and afterwards they arrive as one email that counts them.
-    t.clock.advance_ms(61_000);
+    // The follow-ups wait out the merge window the first email opened.
+    t.clock
+        .advance_ms(faro_server::notify::URGENT_MERGE_WINDOW_MS + 1_000);
     t.notify_now().await;
     let mails = alert_mails(&pat.email);
     assert_eq!(mails.len(), 2, "{mails:?}");

@@ -164,6 +164,36 @@ pub async fn last_immediate_sent<'e>(
     Ok(t)
 }
 
+/// The `(alert source, kind, sent_at)` of every urgent alert email sent to
+/// `recipient` about `member` at or after `since`.
+pub async fn urgent_sent_since<'e>(
+    e: impl Executor<'e, Database = Any>,
+    recipient: &UserId,
+    member: &UserId,
+    since: i64,
+) -> Result<Vec<(String, String, i64)>, sqlx::Error> {
+    sqlx::query(
+        "SELECT a.source AS source, a.kind AS kind, n.sent_at AS sent_at
+         FROM notifications n JOIN alerts a ON a.id = n.alert_id
+         WHERE n.recipient_id = $1 AND a.member_id = $2 AND n.status = 'sent'
+           AND n.mode = 'immediate' AND n.urgency = 'urgent' AND n.sent_at >= $3",
+    )
+    .bind(recipient.as_str())
+    .bind(member.as_str())
+    .bind(since)
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok((
+            r.try_get("source")?,
+            r.try_get("kind")?,
+            r.try_get("sent_at")?,
+        ))
+    })
+    .collect()
+}
+
 /// Due pending notifications of one mode, **round-robin by member**: every
 /// member's oldest row comes before any member's second, so one member's
 /// flood cannot starve the others. Oldest first within a member.
