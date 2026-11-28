@@ -140,6 +140,11 @@ async fn one_coalesced_email_per_recipient_and_member_per_interval() {
 
     let ev = dev.next_event(EventKind::Flag, Urgency::Urgent);
     t.post_events(&dev, &[ev]).await;
+    // An urgent alert waits out the merge window for others to join it.
+    t.notify_now().await;
+    assert_eq!(t.alert_mail_to(&pat.email).len(), 0);
+    t.clock
+        .advance_ms(faro_server::notify::URGENT_MERGE_WINDOW_MS + 1_000);
     t.notify_now().await;
     assert_eq!(t.alert_mail_to(&pat.email).len(), 1);
 
@@ -158,7 +163,8 @@ async fn one_coalesced_email_per_recipient_and_member_per_interval() {
     assert_eq!(alert_mails(&pat.email).len(), 1);
 
     // ... and afterwards they arrive as one email that counts them.
-    t.clock.advance_ms(61_000);
+    t.clock
+        .advance_ms(faro_server::notify::URGENT_MERGE_WINDOW_MS + 1_000);
     t.notify_now().await;
     let mails = alert_mails(&pat.email);
     assert_eq!(mails.len(), 2, "{mails:?}");

@@ -18,6 +18,12 @@
 //!    every minute, so the hourly cadence survives restarts (a fixed hourly
 //!    timer would never fire on an instance restarted more often than that).
 //!
+//! **Merged urgent alerts.** An urgent alert that is not tamper-class waits up
+//! to [`URGENT_MERGE_WINDOW_MS`] so that urgent alerts for the same member from
+//! other devices can join its email (a block list change reaches every
+//! device, and each announces it). The email names each device and counts
+//! the alerts, and adds nothing else. Tamper-class alerts are never held.
+//!
 //! **Content-free text.** Messages name only the member, the device and an
 //! urgency word, e.g. *"Urgent: new alert for Sam on Laptop-X. Open Faro to
 //! view."* Nothing derived from an event body exists on the server to leak,
@@ -85,6 +91,19 @@ const DISPATCH_BATCH: i64 = 200;
 const SEND_BATCH: i64 = 100;
 /// Digest items considered per pass (all recipients together).
 const DIGEST_BATCH: i64 = 5000;
+
+/// How long an urgent alert waits for others about the same member before it
+/// goes out (docs/BLOCKING.md §12, "One email for several devices"). A block
+/// list change reaches every device, and each announces it, so the alerts
+/// arrive within a few minutes of one another. Urgent alerts for one member
+/// whose notifications were queued within this window of the oldest one are
+/// sent as a single email naming each device.
+///
+/// Tamper-class alerts ([`policy::is_tamper_class`]) are never held: they go
+/// out as soon as they are due, as before, and are never counted toward or
+/// delayed by a merge. Like all combining, merging is off when
+/// `device_limits.email_interval_secs` is 0.
+pub const URGENT_MERGE_WINDOW_MS: i64 = 2 * 60 * 1000;
 
 /// How often the dispatcher and immediate sender run.
 pub const NOTIFY_INTERVAL_SECS: u64 = 10;
@@ -832,6 +851,9 @@ pub struct SendSummary {
     pub dropped: usize,
     /// Rows postponed, uncharged, because the mail setup itself failed.
     pub paused: usize,
+    /// Urgent alerts left pending for up to [`URGENT_MERGE_WINDOW_MS`] so
+    /// that others about the same member can join their email.
+    pub held: usize,
 }
 
 /// The mail setup failed (see the module docs): postpone `ids` without
@@ -890,6 +912,47 @@ fn coalescible(n: &DueNotification) -> bool {
         && account_status(n).is_none()
 }
 
+/// Whether an immediate notification waits for others to merge with
+/// ([`URGENT_MERGE_WINDOW_MS`]): an urgent alert that is not tamper-class.
+fn mergeable(n: &DueNotification) -> bool {
+    n.urgency == Urgency::Urgent
+        && n.alert
+            .as_ref()
+            .is_some_and(|(source, kind)| !policy::is_tamper_class(source, kind, n.urgency))
+}
+
+/// Apply the merge window to one (recipient, member) group: hold the
+/// mergeable alerts until the oldest has waited the whole window, then send
+/// those queued within the window of it together. Everything else in the
+/// group (tamper-class alerts, normal ones, reports) is untouched. Returns
+/// the notifications to send now; the held ones stay pending.
+fn apply_merge_window(
+    group: Vec<DueNotification>,
+    now: i64,
+    held: &mut usize,
+) -> Vec<DueNotification> {
+    let Some(oldest) = group
+        .iter()
+        .filter(|n| mergeable(n))
+        .map(|n| n.created_at_ms)
+        .min()
+    else {
+        return group;
+    };
+    let ripe = oldest.saturating_add(URGENT_MERGE_WINDOW_MS) <= now;
+    let limit = oldest.saturating_add(URGENT_MERGE_WINDOW_MS);
+    group
+        .into_iter()
+        .filter(|n| {
+            let keep = !mergeable(n) || (ripe && n.created_at_ms <= limit);
+            if !keep {
+                *held += 1;
+            }
+            keep
+        })
+        .collect()
+}
+
 /// One unit of immediate sending: a single notification, or everything due
 /// for one (recipient, member) combined into one email.
 #[allow(clippy::large_enum_variant)]
@@ -942,6 +1005,10 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
         }
     }
     for g in groups.into_values() {
+        let g = apply_merge_window(g, now, &mut s.held);
+        if g.is_empty() {
+            continue;
+        }
         let (recipient, member) = (g[0].recipient_id.clone(), g[0].member_id.clone());
         if let Some(last) =
             notif::last_immediate_sent(state.db().pool(), &recipient, &member).await?
@@ -1012,6 +1079,18 @@ fn compose_coalesced(state: &AppState, group: &[DueNotification]) -> Email {
         .iter()
         .filter(|n| n.urgency == Urgency::Urgent)
         .count();
+    // Each device named once, in the order its first alert was queued.
+    let mut devices: Vec<&str> = Vec::new();
+    for name in group.iter().filter_map(|n| n.device_name.as_deref()) {
+        if !devices.contains(&name) {
+            devices.push(name);
+        }
+    }
+    let on_devices = match devices.as_slice() {
+        [] => String::new(),
+        [one] => format!(" on {one}"),
+        [rest @ .., last] => format!(" on {} and {last}", rest.join(", ")),
+    };
     let subject = if urgent > 0 {
         format!("Urgent: {total} new alerts for {member}")
     } else {
@@ -1026,7 +1105,7 @@ fn compose_coalesced(state: &AppState, group: &[DueNotification]) -> Email {
         to: n0.recipient_email.clone(),
         subject,
         text: format!(
-            "{total} new alerts and reports for {member} on {}.{urgent_line} \
+            "{total} new alerts and reports for {member}{on_devices} on {}.{urgent_line} \
              They are combined into one message. Open Faro to view.\n\n{}\n",
             cfg.instance.name, cfg.public_url
         ),

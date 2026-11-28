@@ -26,7 +26,9 @@ use crate::auth::session::SessionUser;
 use crate::db::repo::alerts::{self, AlertSource, NewAlert};
 use crate::db::repo::devices::{self, DeviceRow, DeviceStatus};
 use crate::db::repo::liveness as liveness_repo;
-use crate::db::repo::{enroll_codes, is_unique_violation, manifests, member_keys};
+use crate::db::repo::{
+    device_inbox_keys, enroll_codes, is_unique_violation, manifests, member_keys,
+};
 use crate::device_auth::DeviceRequest;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -36,6 +38,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use faro_crypto::random_bytes;
 use faro_proto::api::{EnrollRequest, EnrollResponse, Platform, ServerAlertKind};
+use faro_proto::block::DeviceInboxKey;
 use faro_proto::keys::{key_id, DeviceEndorsement, ManifestRef, Signed};
 use faro_proto::{DeviceId, SignPublicKey, UserId};
 use serde::{Deserialize, Serialize};
@@ -228,11 +231,18 @@ pub struct DeviceSummary {
     pub key_id: String,
     pub enrolled_at_ms: i64,
     pub last_seen_at_ms: Option<i64>,
+    /// The device's signed inbox key (docs/BLOCKING.md §6.1), once it has
+    /// published one. Only `GET /v1/me/devices` fills it, for the member who
+    /// owns the device. Browsers verify it against the device's endorsement
+    /// before sealing to it (`faro_crypto::verify_inbox_key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_key: Option<Signed<DeviceInboxKey>>,
 }
 
 impl From<&DeviceRow> for DeviceSummary {
     fn from(d: &DeviceRow) -> Self {
         DeviceSummary {
+            inbox_key: None,
             device_id: d.id.clone(),
             name: d.name.clone(),
             platform: d.platform,
@@ -251,7 +261,16 @@ pub async fn list_my_devices(
     s: SessionUser,
 ) -> AppResult<Json<Vec<DeviceSummary>>> {
     let rows = devices::list_for_owner(state.db().pool(), &s.user.id).await?;
-    Ok(Json(rows.iter().map(DeviceSummary::from).collect()))
+    // The member's own devices only: the query is by the session's user.
+    let mut keys = device_inbox_keys::for_owner(state.db().pool(), &s.user.id).await?;
+    Ok(Json(
+        rows.iter()
+            .map(|d| DeviceSummary {
+                inbox_key: keys.remove(&d.id),
+                ..DeviceSummary::from(d)
+            })
+            .collect(),
+    ))
 }
 
 /// `DELETE /v1/me/devices/{id}`: the member retires one of their devices (a
@@ -284,6 +303,8 @@ pub async fn remove_device(
         return Err(AppError::NotFound);
     }
     liveness_repo::close_open_episode(&mut tx, &id, now).await?;
+    // A retired device is no longer sealed to.
+    device_inbox_keys::delete(&mut *tx, &id).await?;
     if device.status == DeviceStatus::Active {
         let kind = ServerAlertKind::DeviceRemoved;
         alerts::insert(
