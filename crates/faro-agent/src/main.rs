@@ -218,7 +218,7 @@ fn run(args: RunArgs) -> ExitCode {
     if ui_wanted(&args) {
         return run_with_ui(args);
     }
-    exit_code(run_agent(args, faro_agent::LogNotices, None))
+    exit_code(run_agent(args, faro_agent::LogNotices, None, None))
 }
 
 #[cfg(any(unix, windows))]
@@ -263,15 +263,19 @@ fn run_with_ui(args: RunArgs) -> ExitCode {
             quit.notify_one();
         })
     };
-    let mut notices = MacNotices(ui.handle());
+    let mut notices = MacNotices {
+        ui: ui.handle(),
+        instance_url: String::new(),
+    };
     // The menu's About and "Report a problem…" are filled from the start;
     // the agent reports changes from here on.
     faro_agent::NoticeSink::status(&mut notices, &faro_agent::status_menu::Seen::Starting);
     offer_enrollment(&ui, &args);
+    let reach_outs = offer_reach_out(&ui);
     let agent = std::thread::Builder::new()
         .name("faro-agent".to_owned())
         .spawn(move || {
-            let ok = run_agent(args, notices, Some(quit));
+            let ok = run_agent(args, notices, Some(quit), Some(reach_outs));
             std::process::exit(if ok { 0 } else { 1 });
         });
     if let Err(e) = agent {
@@ -283,16 +287,64 @@ fn run_with_ui(args: RunArgs) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// "Reach out to my allies…" (`faro_agent::reach_out`): the UI asks after
+/// the person confirms, on the main thread, and the agent loop sends it
+/// once and answers through [`MacNotices::reach_out_result`]. One request
+/// can wait; the UI keeps the item disabled until it is answered, so a
+/// full queue only happens if the agent loop is gone, and then the person
+/// is told at once that nothing was sent.
+#[cfg(any(target_os = "macos", windows))]
+fn offer_reach_out(ui: &platform_ui::SessionUi) -> tokio::sync::mpsc::Receiver<()> {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let handle = ui.handle();
+    ui.on_reach_out(move || {
+        tracing::info!("the person chose to reach out to their allies");
+        if tx.try_send(()).is_err() {
+            tracing::warn!("the agent loop can't take a reach out; nothing was sent");
+            let told =
+                faro_agent::reach_out::told(faro_ipc::WireReachOutOutcome::Unreachable.into(), "");
+            handle.show_reach_out_result(reach_out_result(told));
+        }
+    });
+    rx
+}
+
+/// The platform's answer dialog for `told`.
+#[cfg(any(target_os = "macos", windows))]
+fn reach_out_result(told: faro_agent::reach_out::Told) -> platform_ui::ReachOutResult {
+    platform_ui::ReachOutResult {
+        title: told.title,
+        body: told.body,
+        warning: told.warning,
+        ok: faro_agent::reach_out::OK.to_owned(),
+        open: told.open.map(|f| platform_ui::StatusFix {
+            label: f.label,
+            url: f.url,
+        }),
+    }
+}
+
 /// Notices in the menu-bar UI.
 #[cfg(any(target_os = "macos", windows))]
-struct MacNotices(platform_ui::UiHandle);
+struct MacNotices {
+    ui: platform_ui::UiHandle,
+    /// The instance the service last named, for the reach-out answer's
+    /// web app button.
+    instance_url: String,
+}
 
 #[cfg(any(target_os = "macos", windows))]
 impl faro_agent::NoticeSink for MacNotices {
     fn show(&mut self, title: &str, body: &str) {
         tracing::info!(title, "showing a service notice");
         tracing::debug!(title, body, "service notice body");
-        self.0.show_notice(title, body);
+        self.ui.show_notice(title, body);
+    }
+
+    fn reach_out_result(&mut self, answer: faro_agent::reach_out::Answer) {
+        tracing::info!(?answer, "showing the reach out's answer");
+        let told = faro_agent::reach_out::told(answer, &self.instance_url);
+        self.ui.show_reach_out_result(reach_out_result(told));
     }
 
     fn screen_recording_off(&mut self) {
@@ -312,7 +364,7 @@ impl faro_agent::NoticeSink for MacNotices {
             }
         }
         let n = faro_agent::SCREEN_RECORDING_OFF;
-        self.0.show_settings_notice(platform_ui::SettingsNotice {
+        self.ui.show_settings_notice(platform_ui::SettingsNotice {
             title: n.title.to_owned(),
             body: n.body.to_owned(),
             open: n.open.to_owned(),
@@ -322,17 +374,24 @@ impl faro_agent::NoticeSink for MacNotices {
     }
 
     fn status(&mut self, seen: &faro_agent::status_menu::Seen) {
-        use faro_agent::status_menu::{about, local_utc_offset_secs, report_problem, status_menu};
-        use platform_ui::{ReportProblem, StatusFix, StatusMenu};
+        use faro_agent::reach_out;
+        use faro_agent::status_menu::{
+            about, local_utc_offset_secs, report_problem, status_menu, Seen,
+        };
+        use platform_ui::{ReachOutMenu, ReportProblem, StatusFix, StatusMenu};
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let menu = status_menu(seen, now_ms, local_utc_offset_secs(now_ms));
         let about = about(faro_agent::AGENT_VERSION, seen);
         let report = report_problem();
+        if let Seen::Connected(m) = seen {
+            self.instance_url = m.instance_url.clone();
+        }
+        let confirm = reach_out::CONFIRM;
         // The status line is a state, never content: fine at `info`.
         tracing::info!(status = %menu.line, "status menu");
-        self.0.set_status(StatusMenu {
+        self.ui.set_status(StatusMenu {
             detail: menu.detail().to_owned(),
             line: menu.line,
             problem: menu.problem,
@@ -348,6 +407,16 @@ impl faro_agent::NoticeSink for MacNotices {
                 body: report.body,
                 copy: report.copy,
                 command: report.command,
+            }),
+            reach_out: Some(ReachOutMenu {
+                label: reach_out::MENU_ITEM.to_owned(),
+                enabled: menu.reach_out.enabled,
+                title: confirm.title.to_owned(),
+                body: confirm.body.to_owned(),
+                send: confirm.send.to_owned(),
+                choose: confirm.choose.to_owned(),
+                cancel: confirm.cancel.to_owned(),
+                choose_url: menu.reach_out.choose_url,
             }),
         });
     }
@@ -492,12 +561,14 @@ fn service_trust(args: &RunArgs) -> faro_agent::ServiceTrust {
     faro_agent::ServiceTrust::Root
 }
 
-/// Run the agent until it stops. `quit`, if given, stops it like SIGTERM.
+/// Run the agent until it stops. `quit`, if given, stops it like SIGTERM;
+/// `reach_outs`, if given, are the menu's confirmed reach outs.
 #[cfg(any(unix, windows))]
 fn run_agent(
     args: RunArgs,
     notices: impl faro_agent::NoticeSink + 'static,
     quit: Option<std::sync::Arc<tokio::sync::Notify>>,
+    reach_outs: Option<tokio::sync::mpsc::Receiver<()>>,
 ) -> bool {
     use faro_agent::{Agent, AgentConfig, ExitReason};
 
@@ -524,6 +595,9 @@ fn run_agent(
     let mut agent = Agent::new(config, platform).with_notice_sink(notices);
     if let Some(probe) = accessibility {
         agent = agent.with_accessibility_probe(probe);
+    }
+    if let Some(requests) = reach_outs {
+        agent = agent.with_reach_out_requests(requests);
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()

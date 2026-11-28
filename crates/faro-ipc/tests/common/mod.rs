@@ -4,7 +4,8 @@
 use faro_ipc::status::{CaptureState, ServicePhase};
 use faro_ipc::{
     AgentMsg, CaptureReason, MemberStatus, ServiceMsg, ShutdownReason, WireFrame,
-    WirePermissionState, WirePixelFormat, WireSessionChange, MAX_FRAMES_PER_MESSAGE,
+    WirePermissionState, WirePixelFormat, WireReachOutOutcome, WireSessionChange,
+    MAX_FRAMES_PER_MESSAGE,
 };
 use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 use proptest::prelude::*;
@@ -121,6 +122,7 @@ pub fn all_agent_msgs() -> Vec<AgentMsg> {
         },
         AgentMsg::Pong { nonce: u64::MAX },
         AgentMsg::Goodbye,
+        AgentMsg::ReachOut,
     ];
     for c in [
         WireSessionChange::Locked,
@@ -187,7 +189,36 @@ pub fn all_service_msgs() -> Vec<ServiceMsg> {
         identity_mismatch: true,
         updates_failing: true,
     }));
+    for o in all_reach_out_outcomes() {
+        v.push(ServiceMsg::ReachOutResult(o));
+    }
     v
+}
+
+pub fn all_reach_out_outcomes() -> Vec<WireReachOutOutcome> {
+    vec![
+        WireReachOutOutcome::Sent { recipients: 0 },
+        WireReachOutOutcome::Sent { recipients: 1 },
+        WireReachOutOutcome::Sent {
+            recipients: u32::MAX,
+        },
+        WireReachOutOutcome::NoAllies,
+        WireReachOutOutcome::TooMany,
+        WireReachOutOutcome::NotApproved,
+        WireReachOutOutcome::NotAllowed,
+        WireReachOutOutcome::Unreachable,
+    ]
+}
+
+fn arb_reach_out_outcome() -> impl Strategy<Value = WireReachOutOutcome> {
+    prop_oneof![
+        any::<u32>().prop_map(|recipients| WireReachOutOutcome::Sent { recipients }),
+        Just(WireReachOutOutcome::NoAllies),
+        Just(WireReachOutOutcome::TooMany),
+        Just(WireReachOutOutcome::NotApproved),
+        Just(WireReachOutOutcome::NotAllowed),
+        Just(WireReachOutOutcome::Unreachable),
+    ]
 }
 
 fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
@@ -369,6 +400,7 @@ pub fn arb_agent_msg() -> impl Strategy<Value = AgentMsg> {
         text().prop_map(|reason| AgentMsg::CaptureFailed { reason }),
         any::<u64>().prop_map(|nonce| AgentMsg::Pong { nonce }),
         proptest::strategy::LazyJust::new(|| AgentMsg::Goodbye),
+        proptest::strategy::LazyJust::new(|| AgentMsg::ReachOut),
     ]
 }
 
@@ -403,6 +435,7 @@ pub fn arb_service_msg() -> impl Strategy<Value = ServiceMsg> {
         ]
         .prop_map(|reason| ServiceMsg::Shutdown { reason }),
         arb_member_status().prop_map(ServiceMsg::Status),
+        arb_reach_out_outcome().prop_map(ServiceMsg::ReachOutResult),
     ]
 }
 

@@ -114,6 +114,12 @@ pub struct AgentConfig {
     /// Deadline for the service's `Welcome`.
     pub hello_timeout: Duration,
     pub backoff: Backoff,
+    /// How long the agent waits for the answer to a reach out
+    /// (`AgentMsg::ReachOut`) before telling the person it can't tell
+    /// whether it was sent. The service gives the instance its request
+    /// timeout (30 s by default) and answers then, so this is only a
+    /// backstop for a service that never does.
+    pub reach_out_wait: Duration,
 }
 
 impl AgentConfig {
@@ -130,6 +136,7 @@ impl AgentConfig {
             send_timeout: Duration::from_secs(30),
             hello_timeout: faro_ipc::HELLO_TIMEOUT,
             backoff: Backoff::default(),
+            reach_out_wait: Duration::from_secs(120),
         }
     }
 }

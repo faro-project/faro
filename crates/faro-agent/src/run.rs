@@ -22,6 +22,17 @@
 //! capture, so the service always gets a frame taken *after* its most
 //! recent request without the agent queueing captures it cannot keep up
 //! with.
+//!
+//! **Reach out.** When the person confirms "Reach out to my allies…" the
+//! UI asks the loop ([`Agent::with_reach_out_requests`]), which sends
+//! `ReachOut` once and waits for the service's `ReachOutResult`, never
+//! retrying it: one tap, one request. Every request gets exactly one
+//! answer for the [`NoticeSink`]: the service's; `Unreachable` when the
+//! agent isn't connected (nothing was sent); or
+//! [`Answer::Lost`](crate::reach_out::Answer::Lost) when the connection
+//! drops, or [`AgentConfig::reach_out_wait`] passes, before the answer
+//! (it may have been sent). A tap while one is on its way is ignored; the
+//! menus don't offer one then.
 
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -30,10 +41,10 @@ use std::time::Duration;
 use faro_ipc::ClientStream as UnixStream;
 use faro_ipc::{
     hello, AgentConnection, AgentHello, AgentMsg, IpcClient, IpcError, PeerVerifier, ServiceMsg,
-    ShutdownReason, WirePermissionState,
+    ShutdownReason, WirePermissionState, WireReachOutOutcome,
 };
 use faro_platform::{AgentPlatform, AppInfo, BrowserContext, PermissionState, TamperSignal};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::config::AgentConfig;
@@ -42,6 +53,7 @@ use crate::pending::{Pending, Signal};
 use crate::platform::{
     AccessibilityProbe, Capture, CaptureOutcome, Observation, PlatformWorker, WorkerGone,
 };
+use crate::reach_out::Answer;
 use crate::status_menu::{Enrollment, Seen};
 
 /// The version this agent reports in `Hello`.
@@ -82,6 +94,7 @@ pub struct Agent {
     platform: AgentPlatform,
     accessibility: Option<AccessibilityProbe>,
     notices: Box<dyn NoticeSink>,
+    reach_outs: Option<mpsc::Receiver<()>>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -100,7 +113,17 @@ impl Agent {
             platform,
             accessibility: None,
             notices: Box::new(LogNotices),
+            reach_outs: None,
         }
+    }
+
+    /// Reach out to the member's allies once for every `()` received: the
+    /// person confirmed "Reach out to my allies…" (see the module docs).
+    /// Each is answered through the notice sink's
+    /// [`reach_out_result`](NoticeSink::reach_out_result).
+    pub fn with_reach_out_requests(mut self, requests: mpsc::Receiver<()>) -> Self {
+        self.reach_outs = Some(requests);
+        self
     }
 
     /// Report the Accessibility permission (macOS) in `Permission` messages.
@@ -135,6 +158,8 @@ impl Agent {
             poll,
             screen_off_noticed: false,
             seen: Seen::Starting,
+            reach_outs: self.reach_outs,
+            reach_out_due: None,
         };
         rt.run(pin!(stop)).await
     }
@@ -201,6 +226,28 @@ struct Runtime {
     screen_off_noticed: bool,
     /// What the notice sink was last told of the service (status menu).
     seen: Seen,
+    /// The UI's reach-out requests; `None` without a UI (or once it's gone).
+    reach_outs: Option<mpsc::Receiver<()>>,
+    /// A reach out was sent to the service, which hasn't answered; give up
+    /// waiting at this time.
+    reach_out_due: Option<Instant>,
+}
+
+/// The next reach-out request: `true`, or `false` once the UI is gone.
+/// Pending forever without one. Cancellation-safe.
+async fn reach_out_asked(rx: &mut Option<mpsc::Receiver<()>>) -> bool {
+    match rx {
+        Some(rx) => rx.recv().await.is_some(),
+        None => std::future::pending().await,
+    }
+}
+
+/// Sleep until `due`; pending forever without one.
+async fn until_due(due: Option<Instant>) {
+    match due {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Await an optional one-shot; pending forever when there is none, so it can
@@ -259,11 +306,18 @@ impl Runtime {
             match attempt {
                 Ok(mut conn) => {
                     delay = self.config.backoff.initial;
-                    match self.serve(&mut conn, stop.as_mut()).await {
+                    let served = self.serve(&mut conn, stop.as_mut()).await;
+                    match served {
                         Ok(exit) => return Ok(exit),
                         Err(Fail::Fatal(e)) => return Err(e),
                         Err(Fail::Lost(e)) => {
                             tracing::info!(error = %e, "connection to the service lost; reconnecting");
+                            // Its answer can't come now (it's the old
+                            // connection's), and it may have been sent.
+                            if self.reach_out_due.take().is_some() {
+                                tracing::warn!("lost the service before it answered the reach out");
+                                self.notices.reach_out_result(Answer::Lost);
+                            }
                         }
                     }
                 }
@@ -351,6 +405,17 @@ impl Runtime {
                     self.queue_signals(&mut obs);
                 }
                 _ = self.poll.tick() => self.start_observe()?,
+                asked = reach_out_asked(&mut self.reach_outs) => {
+                    if asked {
+                        // Not connected: nothing can be sent, and nothing was.
+                        tracing::warn!("asked to reach out while not connected to the service");
+                        self.notices.reach_out_result(Answer::Outcome(
+                            WireReachOutOutcome::Unreachable,
+                        ));
+                    } else {
+                        self.reach_outs = None;
+                    }
+                }
             }
         }
     }
@@ -473,7 +538,36 @@ impl Runtime {
                     // Shown, never acted on: nothing in it changes what the
                     // agent does.
                     ServiceMsg::Status(s) => self.tell(Seen::Connected(s)),
+                    ServiceMsg::ReachOutResult(o) => {
+                        if self.reach_out_due.take().is_some() {
+                            tracing::info!(outcome = ?o, "the service answered the reach out");
+                            self.notices.reach_out_result(Answer::Outcome(o));
+                        } else {
+                            // Late (after `reach_out_wait`) or never asked:
+                            // the person was already told.
+                            tracing::warn!(outcome = ?o, "ignoring a reach-out answer nobody is waiting for");
+                        }
+                    }
                 },
+                asked = reach_out_asked(&mut self.reach_outs) => {
+                    if !asked {
+                        self.reach_outs = None;
+                    } else if self.reach_out_due.is_some() {
+                        tracing::info!("a reach out is already on its way; ignoring another");
+                    } else {
+                        tracing::info!("asking the service to reach out to the member's allies");
+                        // Waiting from before the send: if the send fails,
+                        // the service may still have it, so the answer is
+                        // `Lost`, never "nothing was sent".
+                        self.reach_out_due = Some(Instant::now() + self.config.reach_out_wait);
+                        send(conn, self.config.send_timeout, &AgentMsg::ReachOut).await?;
+                    }
+                }
+                () = until_due(self.reach_out_due) => {
+                    self.reach_out_due = None;
+                    tracing::warn!("the service didn't answer the reach out in time");
+                    self.notices.reach_out_result(Answer::Lost);
+                }
                 out = recv_opt(&mut capture) => {
                     capture = None;
                     let out = out.map_err(|_| WorkerGone)?;

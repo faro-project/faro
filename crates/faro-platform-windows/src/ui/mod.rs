@@ -43,12 +43,24 @@
 //! [`MONITORED`] (disabled), "Status: …" ([`UiHandle::set_status`]; the
 //! words come from `faro_agent::status_menu`), which explains itself when
 //! clicked, the item that fixes the problem if there is one, "Open Faro",
-//! "Show the monitoring notice…", "Enroll this computer…" (when
+//! "Reach out to my allies…" (when [`SessionUi::on_reach_out`] was
+//! called), "Show the monitoring notice…", "Enroll this computer…" (when
 //! [`SessionUi::on_enroll`] was called), "Report a problem…" and "About
 //! Faro…". Nothing on it stops, pauses or hides monitoring: there is no
 //! Exit item. URLs opened from it must be `https:`, `http:` or
 //! `ms-settings:`; anything else is refused, so a status the agent didn't
 //! expect can never make the shell run a program.
+//!
+//! # Reaching out
+//!
+//! As on macOS: "Reach out to my allies…" (the words come from
+//! `faro_agent::reach_out`) is enabled while the agent is connected to the
+//! service and no reach out is on its way, and asks first, in a dialog
+//! whose default button (Enter) sends it: an urgent alert must not go out
+//! on a stray click. The second button opens the web app's Reach out
+//! dialog and sends nothing; Cancel (or Esc) does nothing. Confirming
+//! calls the [`SessionUi::on_reach_out`] handler on the UI thread, and the
+//! item stays grayed until [`UiHandle::show_reach_out_result`].
 //!
 //! # The monitoring notice: a window, not a toast
 //!
@@ -202,6 +214,41 @@ pub struct StatusMenu {
     pub about_body: String,
     /// "Report a problem…"; hidden without one.
     pub report: Option<ReportProblem>,
+    /// "Reach out to my allies…"; hidden without one (and without
+    /// [`SessionUi::on_reach_out`]).
+    pub reach_out: Option<ReachOutMenu>,
+}
+
+/// The words and state of "Reach out to my allies…" and the question it
+/// asks (see the module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachOutMenu {
+    /// The menu item.
+    pub label: String,
+    /// It can be chosen (the service is connected).
+    pub enabled: bool,
+    /// The question.
+    pub title: String,
+    pub body: String,
+    /// The default button: reach out.
+    pub send: String,
+    /// The second button: opens `choose_url`, sends nothing. Not offered
+    /// without one.
+    pub choose: String,
+    pub cancel: String,
+    pub choose_url: Option<String>,
+}
+
+/// What happened to a reach out (see [`UiHandle::show_reach_out_result`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachOutResult {
+    pub title: String,
+    pub body: String,
+    pub warning: bool,
+    /// The first button: only closes it.
+    pub ok: String,
+    /// The second button, which opens the web app, if any.
+    pub open: Option<StatusFix>,
 }
 
 /// The words of "Report a problem…": how to make a report, and the
@@ -226,6 +273,7 @@ impl StatusMenu {
             about_title: "About Faro".to_owned(),
             about_body: String::new(),
             report: None,
+            reach_out: None,
         }
     }
 }
@@ -402,6 +450,14 @@ impl SessionUi {
         window::set_enroll_handler(Box::new(handler));
     }
 
+    /// Offer "Reach out to my allies…" (see the module docs): `handler` is
+    /// called on the UI thread each time the person confirms one, and the
+    /// item stays grayed until [`UiHandle::show_reach_out_result`]. Call
+    /// before [`run`](Self::run); later calls are ignored.
+    pub fn on_reach_out(&self, handler: impl Fn() + 'static) {
+        window::set_reach_out_handler(Box::new(handler));
+    }
+
     /// Run the message loop. It does not return in normal operation: the
     /// agent thread ends the process.
     pub fn run(self) {
@@ -468,6 +524,12 @@ impl UiHandle {
         enqueue(Box::new(move |ui| ui.set_status(status)));
     }
 
+    /// Show what happened to the reach out the person confirmed, and make
+    /// "Reach out to my allies…" available again. Doesn't block.
+    pub fn show_reach_out_result(&self, result: ReachOutResult) {
+        enqueue(Box::new(move |ui| ui.present_reach_out_result(&result)));
+    }
+
     /// Show `title` and `body` in a window now, and from the menu later.
     pub fn show_notice(&self, title: &str, body: &str) {
         let (title, body) = (title.to_owned(), body.to_owned());
@@ -520,5 +582,12 @@ mod tests {
             .is_none());
         h.set_status(StatusMenu::starting());
         h.show_notice("t", "b");
+        h.show_reach_out_result(ReachOutResult {
+            title: "t".into(),
+            body: "b".into(),
+            warning: false,
+            ok: "OK".into(),
+            open: None,
+        });
     }
 }
