@@ -31,7 +31,7 @@ cargo deny check                                        # licenses, bans, source
 | `faro-detect` | dHash, classifier, domain categories, fusion, blurred thumbnails | `faro-platform`, `faro-proto` |
 | `faro-dnsfilter` | The iOS on-device DNS filter engine (IOS.md §7): parses DNS queries from raw IP packets, decides with the domain bundle, builds `NXDOMAIN` replies, counts blocked lookups and detects bursts. No I/O, no unsafe code | `faro-detect` |
 | `faro-ipc` | Agent ↔ service protocol and transport (Unix sockets on macOS, named pipes on Windows) | `faro-platform`, `faro-proto` |
-| `faro-core` | Scheduler, urgency, recipients, event writer, outbox, reports | `faro-proto`, `faro-crypto` |
+| `faro-core` | Scheduler, urgency, recipients, event writer, outbox, reports, the unblock delay (`loosening`, BLOCKING.md §7) | `faro-proto`, `faro-crypto` |
 | `faro-update` | TUF-style signed update verification | `faro-proto`, `faro-crypto` |
 | `faro-client` | The device side of the instance API, shared by every client platform: the signed HTTP client, enrollment links, discovery, registration and endorsement checks, uploads and heartbeats, the update mirror's metadata walk, unpacking data bundles | `faro-proto`, `faro-crypto`, `faro-core`, `faro-update` |
 | `faro-service` / `faro-agent` | Client binaries | most of the above |
