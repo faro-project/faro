@@ -263,6 +263,15 @@ An iPhone appears in the member's reports next to their computers, marked as blo
 
 The instance's view is unchanged: ciphertext, signed headers with urgency, and heartbeats. The new event bodies are encrypted like the rest.
 
+### Reach out
+
+The status screen has a **Struggling?** section at the top, shown once the phone is enrolled and approved (and not leaving). **Reach out** tells the member's allies, in one tap, that they are reaching out: `FaroCore::reach_out` sends `POST /v1/devices/self/reach-out` (PROTOCOL.md §11.5), the content-free reach out the web app sends without keys, with the same 3-an-hour limit.
+
+- **A confirmation first.** An urgent alert must not go out on a stray tap: "Reach out to your allies?", with **Reach out**, **Choose who, or write a message** and **Cancel**. The middle one opens the web app's Reach out dialog (`{instance}/?reach-out`, `CoreStatus.reach_out_web_url`) and sends nothing.
+- **Once, never retried.** One tap is one request. If the answer is lost the core reports `Unreachable` ("Nothing was sent. Try again…"), and the member decides whether to tap again, so a lost answer can't alert everyone twice.
+- **Off the main thread.** `AppModel.reachOut` calls the core on a detached task, with the button disabled and a progress indicator meanwhile.
+- **The result** appears under the button and is announced for VoiceOver: sent (with how many allies were told), no allies, too many in the last hour, not approved, not allowed, or unreachable. The words live in `FaroKitApp/ReachOutText.swift`, with unit tests.
+
 ---
 
 ## 12. Consent and never invisible
