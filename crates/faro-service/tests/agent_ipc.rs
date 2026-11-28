@@ -761,11 +761,17 @@ async fn an_agent_that_holds_its_captures_is_capture_failing() {
         st.capture_failures >= 2 * st.captures,
         "only the held ones failed: {st:?}"
     );
-    assert_eq!(
-        st.capture.last_failure.as_ref().map(|f| f.reason.as_str()),
-        Some("capture taken 20 s after the request"),
-        "{st:?}"
-    );
+    // The agent holds each capture for 20 s of the shared clock, but
+    // `advance_in` keeps moving that clock while a request is on its way,
+    // so on a slow runner the service can measure 20.5 s and say 21.
+    let held_secs = st
+        .capture
+        .last_failure
+        .as_ref()
+        .and_then(|f| f.reason.strip_prefix("capture taken "))
+        .and_then(|r| r.strip_suffix(" s after the request"))
+        .and_then(|n| n.parse::<u64>().ok());
+    assert!(held_secs.is_some_and(|s| (20..=25).contains(&s)), "{st:?}");
     let signals = tamper_signals(&w, &dev).await;
     assert!(
         matches!(signals.as_slice(), [TamperSignal::CaptureFailing { consecutive_failures }] if *consecutive_failures >= 5),

@@ -813,8 +813,18 @@ mod tests {
     /// rule could reuse that credential; Faro's own rule never would
     /// (`shared: false`, `timeout: 0`), which is why the service checks the
     /// rule before every prompt.
+    ///
+    /// So the test only means something where the right is defined, as on
+    /// a Mac where the service has run as root. Where it isn't (GitHub's
+    /// macOS images, where a non-root test can't write it) the right falls
+    /// back to the image's default rule, which sometimes grants it, and the
+    /// result says nothing about Faro. The test then skips.
     #[test]
     fn no_approval_without_a_dialog() {
+        if matches!(read_rule(ENROLL_RIGHT), Ok(None)) {
+            eprintln!("skipped: `{ENROLL_RIGHT}` isn't defined on this Mac");
+            return;
+        }
         let agent = Authorization::new_empty().expect("create");
         let ext = agent.external_form().expect("export");
         let service = Authorization::from_external_form(&ext).expect("import");
