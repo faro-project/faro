@@ -27,6 +27,13 @@ A canonical byte string is built by appending, in order:
 | Fixed-size value (hash, key) | Raw bytes, no length prefix |
 | `Option<u64>` | `u64`: `0` for none, `n + 1` for `Some(n)` |
 
+Encoded values have exactly one JSON form, and both implementations parse the same way:
+
+- **`Option<u64>`** can't hold `2^64 - 1`: `n + 1` has no room for it. A signed field of this kind that carries it is refused when parsed (`faro_proto::encoding::signed_opt_u64`; the web app's `optU64` refuses to encode it). An optional hash written as 32 zero bytes for none (a heartbeat's `last_hash`, §7) refuses the all-zero hash the same way.
+- **Hashes** are `b3:` and 64 **lowercase** hex digits. Upper case is refused.
+- **Integers** are JSON numbers. The web app reads them as JavaScript numbers, so it signs and checks only integers up to `2^53 - 1` in magnitude and refuses larger ones (JSON parsing has already rounded them), and anything else that isn't an integer. Values Faro uses (milliseconds, sequence numbers, versions) stay far below that.
+- **A field that may be left out** reads the same left out or `null`, except where a table says a missing field has a value: a recipient manifest's `format` (§5.1) is `1` when left out and refused when `null`.
+
 Tags in use:
 
 | Tag | Structure |

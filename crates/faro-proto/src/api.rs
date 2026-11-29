@@ -235,8 +235,11 @@ pub struct Heartbeat {
     pub boot_id: String,
     pub state: DeviceState,
     /// The device's latest chain position, so the instance can tell when the
-    /// device holds events it has not uploaded.
+    /// device holds events it has not uploaded. `u64::MAX` and the all-zero
+    /// hash are refused: they would sign as `None` or as another value.
+    #[serde(default, with = "crate::encoding::signed_opt_u64")]
     pub last_seq: Option<u64>,
+    #[serde(default, with = "crate::encoding::signed_opt_hash")]
     pub last_hash: Option<Hash32>,
     /// The version of the member's block list this device enforces
     /// (docs/BLOCKING.md §6.3), so the web app can say when a device lags.
@@ -260,7 +263,7 @@ impl Heartbeat {
             .u64(self.mono_ms)
             .str(&self.boot_id)
             .str(self.state.as_str())
-            .u64(self.last_seq.map(|s| s.wrapping_add(1)).unwrap_or(0))
+            .opt_u64(self.last_seq)
             .fixed(self.last_hash.unwrap_or(Hash32::ZERO).as_bytes());
         match self.block_list_applied {
             Some(v) => c.str("block_list_applied").u64(v),
@@ -636,6 +639,36 @@ mod tests {
             ..heartbeat()
         };
         assert_ne!(five.signing_bytes(), hb.signing_bytes());
+    }
+
+    #[test]
+    fn heartbeat_values_that_would_sign_as_others_are_refused() {
+        // `last_seq: None` and `last_hash: None` sign as 0 and as 32 zero
+        // bytes. Before, `u64::MAX` wrapped to that 0 and the all-zero hash
+        // was that hash, so a heartbeat signed without them verified with
+        // them too (#251).
+        let none = Heartbeat {
+            last_seq: None,
+            last_hash: None,
+            ..heartbeat()
+        };
+        let mut v = serde_json::to_value(&none).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Heartbeat>(v.clone()).unwrap(),
+            none
+        );
+        v["last_seq"] = serde_json::json!(u64::MAX);
+        assert!(serde_json::from_value::<Heartbeat>(v.clone()).is_err());
+        v["last_seq"] = serde_json::json!(u64::MAX - 1);
+        assert!(serde_json::from_value::<Heartbeat>(v.clone()).is_ok());
+        v["last_hash"] = serde_json::json!(Hash32::ZERO);
+        assert!(serde_json::from_value::<Heartbeat>(v.clone()).is_err());
+        // Missing fields still read as `None`.
+        let mut v = serde_json::to_value(&none).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("last_seq");
+        o.remove("last_hash");
+        assert_eq!(serde_json::from_value::<Heartbeat>(v).unwrap(), none);
     }
 
     #[test]

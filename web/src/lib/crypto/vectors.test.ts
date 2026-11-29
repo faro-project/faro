@@ -105,6 +105,28 @@ test('canonical encoding', () => {
 	assert.throws(() => new Canonical('t').u64(2 ** 53));
 });
 
+test('integers a JavaScript number cannot hold', () => {
+	const max = (1n << 64n) - 1n;
+	const big = new Canonical('t')
+		.u64(max)
+		.u64((1n << 53n) + 1n)
+		.i64(-(1n << 63n))
+		.i64((1n << 63n) - 1n)
+		.optU64(max - 1n)
+		.optU64(null)
+		.finish();
+	assert.equal(hex(big), V.canonical.big_ints_hex);
+	// Refused rather than encoded: a number past 2^53 (JSON.parse has
+	// already rounded it), u64::MAX as an Option, and anything not an
+	// integer that BigInt would convert.
+	assert.throws(() => new Canonical('t').u64(2 ** 53));
+	assert.throws(() => new Canonical('t').optU64(max));
+	for (const v of ['123', true, 1.5, null, {}]) {
+		assert.throws(() => new Canonical('t').u64(v as unknown as number), String(v));
+		assert.throws(() => new Canonical('t').i64(v as unknown as number), String(v));
+	}
+});
+
 test('key derivation from secrets', () => {
 	assert.equal(
 		hashToString(signPublicKey(unb64(K.member_sign_seed))).length,
@@ -311,6 +333,9 @@ test('manifest validation and the next version', () => {
 	const unsorted = { ...m, allies: [...m.allies].reverse() };
 	assert.match(validateManifest(unsorted) ?? '', /sorted/);
 	assert.match(validateManifest({ ...m, version: 0 }) ?? '', /version/);
+	// A missing format is format 1; `null` is refused, as Rust refuses it.
+	assert.equal(validateManifest(m), null);
+	assert.match(validateManifest({ ...m, format: null as unknown as number }) ?? '', /format/);
 	assert.match(
 		validateManifest({ ...m, allies: [{ ally_id: m.member_id, enc_pubkey: K.ally_a_pubkey }] }) ??
 			'',

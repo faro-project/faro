@@ -740,6 +740,8 @@ fn generate() -> Value {
         "ids": { "instance": INSTANCE, "member": MEMBER, "ally_a": ALLY_A, "ally_b": ALLY_B, "device": DEVICE },
         "canonical": {
             "layout_hex": hex::encode(faro_proto::encoding::Canonical::new("t").u16(1).str("ab").u64(2).i64(-1).fixed(&[0xaa, 0xbb]).finish()),
+            // Integers a JavaScript number can't hold (#251).
+            "big_ints_hex": hex::encode(faro_proto::encoding::Canonical::new("t").u64(u64::MAX).u64((1 << 53) + 1).i64(i64::MIN).i64(i64::MAX).opt_u64(Some(u64::MAX - 1)).opt_u64(None).finish()),
             "event_body_aad_hex": hex::encode(&event_aad),
             "report_body_aad_hex": hex::encode(report_aad(INSTANCE, DEVICE, start, end)),
         },

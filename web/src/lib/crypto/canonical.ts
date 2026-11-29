@@ -8,8 +8,15 @@ const U64_MAX = (1n << 64n) - 1n;
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 
+/**
+ * A bigint, or a number that is a safe integer: never a string, a boolean
+ * or anything else `BigInt` would convert, since what the instance sends is
+ * only typed by assertion. A JSON integer above 2^53 has already lost its
+ * value when parsed, so it is refused rather than signed rounded.
+ */
 function int(v: number | bigint): bigint {
-	if (typeof v === 'number' && !Number.isSafeInteger(v)) {
+	if (typeof v === 'bigint') return v;
+	if (typeof v !== 'number' || !Number.isSafeInteger(v)) {
 		throw new Error('canonical integer is not a safe integer');
 	}
 	return BigInt(v);
@@ -48,8 +55,11 @@ export class Canonical {
 		return this;
 	}
 
-	/** `Option<u64>`: 0 for none, n + 1 for some. */
-	optU64(v: number | null | undefined): this {
+	/**
+	 * `Option<u64>`: 0 for none, n + 1 for some. `u64::MAX` has no encoding
+	 * of its own and is refused (`Canonical::opt_u64`).
+	 */
+	optU64(v: number | bigint | null | undefined): this {
 		return this.u64(v == null ? 0n : int(v) + 1n);
 	}
 

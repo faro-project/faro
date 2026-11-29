@@ -283,11 +283,10 @@ impl RosterEntry {
             c = ch.encode(c);
         }
         match &self.epoch {
-            // Option<u64>: n + 1, then the commitment.
-            Some(e) => c
-                .u64(e.epoch.saturating_add(1))
-                .fixed(e.key_check.as_bytes()),
-            None => c.u64(0),
+            // Option<u64>, then the commitment. `validate` refuses
+            // u64::MAX, which has no encoding of its own.
+            Some(e) => c.opt_u64(Some(e.epoch)).fixed(e.key_check.as_bytes()),
+            None => c.opt_u64(None),
         }
         .finish()
     }

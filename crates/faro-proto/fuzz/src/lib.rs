@@ -139,8 +139,8 @@ pub fn encoding(data: &[u8]) {
         assert_eq!(b64_encode(&v), s, "base64 decoding is not canonical");
     }
     if let Some(h) = Hash32::from_prefixed_hex(s) {
-        // Hex digits may come in either case; the encoding is lowercase.
-        assert!(h.to_prefixed_hex().eq_ignore_ascii_case(s));
+        // Only the lowercase encoding parses.
+        assert_eq!(h.to_prefixed_hex(), s);
         assert_eq!(Hash32::from_prefixed_hex(&h.to_prefixed_hex()), Some(h));
     }
     ids!(data, s, InstanceId, DeviceId, UserId);
