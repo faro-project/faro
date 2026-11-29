@@ -20,7 +20,12 @@
 //! * Every intermediate buffer derived from the frame (resampled copies,
 //!   blur planes, classifier input tensors) lives in a zeroize-on-drop
 //!   scratch buffer allocated at its final size, so no unzeroized copy is
-//!   left behind by a reallocation.
+//!   left behind by a reallocation. The one exception is ONNX Runtime's own
+//!   arena: it copies the classifier input (a 224×224 downscale) and keeps
+//!   its activations for the life of the session, and Faro cannot wipe them
+//!   (`classifier/onnx.rs`). They stay in process memory and are never
+//!   written out by Faro, but a core dump or swapped page could hold a
+//!   downscale of the last screen.
 //! * The thumbnail is blurred (σ = 12 at 320 px) *and* pixelated before it is
 //!   PNG-encoded; the encoder never sees unblurred pixels. There is no option
 //!   to turn the blur off.
