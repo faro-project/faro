@@ -447,10 +447,12 @@ pub async fn add_participant<'e>(
 
 /// End `user`'s participation (left or removed). Their open invitations to
 /// others are voided with it (an invitation is only as good as its
-/// sender's standing), and so are the open alliance proposals to or from
-/// them in this group and an open offer of the facilitator role to them.
-/// Alliances, and links already started, are not touched. False if they
-/// were not an active participant.
+/// sender's standing), and so are open invitations *to* them, by id or by
+/// address (sent before they joined, so a removed person can't come back
+/// on a leftover one), the open alliance proposals to or from them in this
+/// group and an open offer of the facilitator role to them. Alliances, and
+/// links already started, are not touched. False if they were not an
+/// active participant.
 pub async fn end_participation(
     conn: &mut sqlx::AnyConnection,
     group: &str,
@@ -480,6 +482,7 @@ pub async fn end_participation(
     .bind(user.as_str())
     .execute(&mut *conn)
     .await?;
+    close_invites_to(&mut *conn, group, user, None, "declined", now_ms).await?;
     sqlx::query(
         "UPDATE accountability_groups
          SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL
@@ -1119,6 +1122,34 @@ pub async fn close_invite<'e>(
     .execute(e)
     .await?;
     Ok(r.rows_affected() == 1)
+}
+
+/// Close every open invitation to `group` addressed to `user`, by id or by
+/// address (`email`, or their current one when `None`), with `outcome`.
+/// One person can hold several (one by address, one by id, from different
+/// inviters); once they have joined, none of them may be used again.
+pub async fn close_invites_to(
+    conn: &mut sqlx::AnyConnection,
+    group: &str,
+    user: &UserId,
+    email: Option<&str>,
+    outcome: &str,
+    now_ms: i64,
+) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE group_invites SET used_at = $1, used_by = $2, outcome = $3
+         WHERE group_id = $4 AND used_at IS NULL
+           AND (user_id = $2
+                OR email = COALESCE($5, (SELECT u.email FROM users u WHERE u.id = $2)))",
+    )
+    .bind(now_ms)
+    .bind(user.as_str())
+    .bind(outcome)
+    .bind(group)
+    .bind(email.map(str::to_owned))
+    .execute(&mut *conn)
+    .await?;
+    Ok(r.rows_affected())
 }
 
 /// Whether a live invite to `group` already exists for this address or

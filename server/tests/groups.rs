@@ -753,6 +753,116 @@ async fn who_can_invite_is_instance_then_group() {
 // ---- Invitations -------------------------------------------------------------
 
 #[tokio::test]
+async fn a_removed_participant_cant_come_back_on_a_leftover_invitation() {
+    let t = TestApp::new().await;
+    let a = person(&t, "ann").await;
+    let b = person(&t, "bob").await;
+    let c = person(&t, "cat").await;
+    let gid = group_by(&t, &a).await;
+    let invites = format!("/v1/groups/{gid}/invites");
+    let by_id = |p: &Person| json!({ "user_ids": [p.id] });
+
+    // Bob holds two invitations, one by address and one by id.
+    let r = invite(&t, &a, &gid, &[&b.email]).await;
+    let by_address = token_of(&r, 0);
+    let r = t.post(&invites, by_id(&b), Some(&a.s)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let leftover = token_of(&r, 0);
+    assert_eq!(
+        accept(&t, &b, &by_address).await.status,
+        StatusCode::CREATED
+    );
+    // Accepting one spent the other.
+    assert!(t
+        .get("/v1/me/group-invites", Some(&b.s))
+        .await
+        .body
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let g = format!("/v1/groups/{gid}");
+    del(&t, &format!("{g}/participants/{}", b.id), &a.s).await;
+    assert_eq!(
+        accept(&t, &b, &leftover).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(t.get(&g, Some(&b.s)).await.status, StatusCode::NOT_FOUND);
+
+    // Cat holds two too, then joins some other way (a join request): her
+    // removal ends both.
+    invite(&t, &a, &gid, &[&c.email]).await;
+    let r = t.post(&invites, by_id(&c), Some(&a.s)).await;
+    let leftover = token_of(&r, 0);
+    repo::add_participant(
+        t.state.db().pool(),
+        &gid,
+        &c.id,
+        repo::Role::Participant,
+        Some(&a.id),
+        repo::JoinedVia::Request,
+        t.clock_ms(),
+    )
+    .await
+    .unwrap();
+    del(&t, &format!("{g}/participants/{}", c.id), &a.s).await;
+    assert!(t
+        .get("/v1/me/group-invites", Some(&c.s))
+        .await
+        .body
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        accept(&t, &c, &leftover).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(t.get(&g, Some(&c.s)).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_invitation_stands_only_while_its_sender_may_invite() {
+    let t = TestApp::new().await;
+    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let a = person(&t, "ann").await;
+    let b = person(&t, "bob").await;
+    let c = person(&t, "cat").await;
+    let d = person(&t, "dan").await;
+    let gid = group_by(&t, &a).await;
+    join(&t, &a, &gid, &b).await;
+    let g = format!("/v1/groups/{gid}");
+    admin_patch_groups(&t, &admin_s, json!({ "who_can_invite": "participants" })).await;
+    patch(&t, &g, json!({ "who_can_invite": "participants" }), &a.s).await;
+    let r = invite(&t, &b, &gid, &[&c.email, &d.email]).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let (tok_c, tok_d) = (token_of(&r, 0), token_of(&r, 1));
+
+    // The group narrows inviting to facilitators: bob's invitations no
+    // longer let anyone in, and aren't shown as waiting.
+    patch(&t, &g, json!({ "who_can_invite": "facilitators" }), &a.s).await;
+    assert_eq!(accept(&t, &c, &tok_c).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        t.get(&format!("/v1/group-invites/{tok_c}"), Some(&c.s))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(t
+        .get("/v1/me/group-invites", Some(&c.s))
+        .await
+        .body
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // So does the instance narrowing it, whatever the group says.
+    patch(&t, &g, json!({ "who_can_invite": "participants" }), &a.s).await;
+    admin_patch_groups(&t, &admin_s, json!({ "who_can_invite": "facilitators" })).await;
+    assert_eq!(accept(&t, &d, &tok_d).await.status, StatusCode::NOT_FOUND);
+    // Widened again, the invitation still works (it was never used).
+    admin_patch_groups(&t, &admin_s, json!({ "who_can_invite": "participants" })).await;
+    assert_eq!(accept(&t, &d, &tok_d).await.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn invite_flow_binding_and_single_use() {
     let t = TestApp::new().await;
     let a = person(&t, "ann").await;

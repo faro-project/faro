@@ -132,6 +132,22 @@ fn can_invite(settings: &GroupSettings, group: &Group, me: &Participant) -> bool
         || effective_who_can_invite(settings, group) == WhoCanInvite::Participants
 }
 
+/// Whether an invitation `inviter` sent still stands: they are still in the
+/// group and may still invite under today's settings. A participant's
+/// invitation dies when the group or the instance narrows inviting to
+/// facilitators, or when they step down from facilitating, so nobody joins
+/// on the word of someone who couldn't invite them now.
+async fn inviter_still_may_invite(
+    conn: &mut sqlx::AnyConnection,
+    settings: &GroupSettings,
+    group: &Group,
+    inviter: &UserId,
+) -> AppResult<bool> {
+    Ok(groups::active_participant(&mut *conn, &group.id, inviter)
+        .await?
+        .is_some_and(|p| can_invite(settings, group, &p)))
+}
+
 pub(crate) fn parse_json_field(raw: &Option<String>) -> Option<serde_json::Value> {
     raw.as_deref().and_then(|s| serde_json::from_str(s).ok())
 }
@@ -1293,13 +1309,20 @@ pub async fn my_invites(
     s: SessionUser,
 ) -> AppResult<Json<Vec<InviteInfo>>> {
     let now = state.now_ms();
+    let settings = group_settings(&state);
+    let mut conn = state.db().pool().acquire().await?;
     let mut out = Vec::new();
-    for i in groups::live_invites_for(state.db().pool(), &s.user.id, &s.user.email, now).await? {
+    for i in groups::live_invites_for(&mut *conn, &s.user.id, &s.user.email, now).await? {
         if i.group_archived {
             continue;
         }
-        let group = groups::by_id(state.db().pool(), &i.invite.group_id).await?;
-        out.push(invite_info(&state, i, group).await?);
+        let Some(group) = groups::by_id(&mut *conn, &i.invite.group_id).await? else {
+            continue;
+        };
+        if !inviter_still_may_invite(&mut conn, &settings, &group, &i.invite.inviter_id).await? {
+            continue;
+        }
+        out.push(invite_info(&state, i, Some(group)).await?);
     }
     Ok(Json(out))
 }
@@ -1321,8 +1344,15 @@ pub async fn get_invite(
         .find(|i| i.invite.token_hash == inv.token_hash)
         .filter(|i| !i.group_archived)
         .ok_or(AppError::NotFound)?;
-    let group = groups::by_id(&mut *conn, &inv.group_id).await?;
-    Ok(Json(invite_info(&state, mine, group).await?))
+    let group = groups::by_id(&mut *conn, &inv.group_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !inviter_still_may_invite(&mut conn, &group_settings(&state), &group, &inv.inviter_id)
+        .await?
+    {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(invite_info(&state, mine, Some(group)).await?))
 }
 
 /// `POST /v1/group-invites/{token}/accept`: join. Only the invited address
@@ -1354,11 +1384,9 @@ pub async fn accept_invite(
             "you are already in this group",
         ));
     }
-    // The inviter must still be someone who may invite.
-    if groups::active_participant(&mut *tx, &group.id, &inv.inviter_id)
-        .await?
-        .is_none()
-    {
+    // The inviter must still be someone who may invite, under today's
+    // settings and their role today.
+    if !inviter_still_may_invite(&mut tx, &settings, &group, &inv.inviter_id).await? {
         return Err(AppError::NotFound);
     }
     ensure_room(&mut tx, &group).await?;
@@ -1370,6 +1398,18 @@ pub async fn accept_invite(
     if !groups::close_invite(&mut *tx, &inv.token_hash, &s.user.id, "accepted", now).await? {
         return Err(AppError::NotFound);
     }
+    // Any other invitation to them (by address and by id, from someone
+    // else) is spent too: none may bring them back after they leave or are
+    // removed.
+    groups::close_invites_to(
+        &mut tx,
+        &group.id,
+        &s.user.id,
+        Some(&s.user.email),
+        "accepted",
+        now,
+    )
+    .await?;
     match groups::add_participant(
         &mut *tx,
         &group.id,

@@ -257,6 +257,7 @@ A facilitator can invite several people at once, by pasting email addresses or p
 - **Existing users** get an in-app notification and an email: *"Sam invited you to join a group on faro.example.org."*
 - **New people** get the same email with a 7-day link. Under `invite-only` registration, a group invite lets that address create an account, like an ally invite does today, unless the admin turns that off (§13).
 - Accepting shows the group's name, description, facilitators, meeting, a plain explanation that joining shares nothing about their computer, and the "What this group can see about me" settings, all off.
+- **An invitation stands only while its sender could send it now.** It stops working when the sender leaves or is removed, or when inviting is narrowed so that they no longer may (the group or the instance limits it to facilitators, or they step down). Someone can hold more than one invitation to a group (by address and by account, from different people). Joining spends all of them, and so does leaving or being removed, so nobody comes back on a leftover one.
 
 For a new person who wants to be monitored, the group page links them to the normal member onboarding (MEMBER-GUIDE.md). Joining a group doesn't require being a member or an ally.
 
