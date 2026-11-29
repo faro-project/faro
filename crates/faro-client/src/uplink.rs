@@ -9,7 +9,7 @@
 //! acknowledgement rules and the heartbeat's chain fields are the same
 //! everywhere.
 
-use crate::client::{ClientError, InstanceClient, ReportAccepted};
+use crate::client::{ClientError, InstanceClient, ReportAccepted, Retired};
 use crate::enroll::Enrollment;
 use faro_core::outbox::PendingReport;
 use faro_core::{ChainSkip, Clock, OutboxError};
@@ -434,6 +434,86 @@ pub async fn send_heartbeat<O: OutboxAccess>(
         response: resp,
         moved_past,
     })
+}
+
+/// One upload pass of [`deliver_through`], as the caller made it.
+#[derive(Debug, Default)]
+pub struct DeliveryPass {
+    /// Why the pass stopped early, if it did.
+    pub error: Option<String>,
+    /// Every event the instance refused for good in this pass (dropped
+    /// from the outbox).
+    pub refused: Vec<RefusedEvent>,
+    /// The instance no longer accepts the device.
+    pub retired: Option<Retired>,
+}
+
+/// How [`deliver_through`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// Nothing at or before the event is pending: the instance holds it.
+    Acked,
+    /// The instance refused the event for good, for `reason`
+    /// ([`RefusedEvent::reason`]); it was dropped from the outbox, so it is
+    /// never delivered. `diverged` when the instance holds
+    /// another event at its seq ([`RefusedEvent::chain_diverged`]): written
+    /// again, it gets a seq the instance doesn't hold.
+    Refused { reason: String, diverged: bool },
+    /// The instance no longer accepts the device.
+    Retired(Retired),
+    /// Not acknowledged within the time; the last error.
+    NotYet(String),
+}
+
+/// Upload until nothing at or before `seq` is pending (the instance holds
+/// the event, a device's goodbye), or `within` runs out. `pass` uploads
+/// once (each platform has its own uploader); between passes the wait
+/// doubles from half a second to 5 s. Shared by the desktop service's and
+/// the iPhone core's goodbye, so the two can't drift apart.
+pub async fn deliver_through<O, P, F>(
+    outbox: &O,
+    seq: u64,
+    within: std::time::Duration,
+    mut pass: P,
+) -> Delivery
+where
+    O: OutboxAccess,
+    P: FnMut() -> F,
+    F: Future<Output = DeliveryPass>,
+{
+    use std::time::Duration;
+    // Real time, not a device clock: this bounds how long someone waits.
+    let deadline = tokio::time::Instant::now() + within;
+    let mut wait = Duration::from_millis(500);
+    loop {
+        let p = pass().await;
+        if let Some(r) = p.refused.iter().find(|r| r.seq == seq) {
+            return Delivery::Refused {
+                reason: r.reason.clone(),
+                diverged: r.chain_diverged(),
+            };
+        }
+        if let Some(why) = p.retired {
+            return Delivery::Retired(why);
+        }
+        match outbox.pending(1, usize::MAX).await {
+            Ok(first) if first.first().is_none_or(|e| e.header.seq > seq) => {
+                return Delivery::Acked;
+            }
+            Ok(_) => {}
+            Err(e) => return Delivery::NotYet(e.to_string()),
+        }
+        let error = p
+            .error
+            .unwrap_or_else(|| "the instance did not acknowledge it".into());
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Delivery::NotYet(error);
+        }
+        tracing::info!(%error, seq, "not delivered yet; retrying");
+        tokio::time::sleep(wait.min(deadline - now)).await;
+        wait = (wait * 2).min(Duration::from_secs(5));
+    }
 }
 
 #[cfg(test)]

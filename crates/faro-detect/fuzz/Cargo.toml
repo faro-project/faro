@@ -1,0 +1,36 @@
+# cargo-fuzz harness for the faro-detect domain bundle readers
+# (ARCHITECTURE.md §9, docs/DEVELOPMENT.md "Fuzzing").
+#
+# Requires a nightly toolchain and cargo-fuzz:
+#   cargo +nightly fuzz run domains_bundle
+# The empty [workspace] table keeps this crate out of the main workspace so
+# stable `cargo build`/`cargo test` never try to build it.
+
+[package]
+name = "faro-detect-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+faro-detect = { path = ".." }
+
+[[bin]]
+name = "domains_bundle"
+path = "fuzz_targets/domains_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "domains_load"
+path = "fuzz_targets/domains_load.rs"
+test = false
+doc = false
+bench = false

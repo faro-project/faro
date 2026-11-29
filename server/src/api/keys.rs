@@ -198,7 +198,7 @@ pub async fn put_my_wrapped_keys(
         ));
     }
     let now = state.now_ms();
-    if (now - r.issued_at_ms).abs() > REQUEST_MAX_SKEW_MS {
+    if now.abs_diff(r.issued_at_ms) > REQUEST_MAX_SKEW_MS.unsigned_abs() {
         return Err(AppError::bad_request(
             "stale_request",
             "issued_at_ms is too far from the server's clock",

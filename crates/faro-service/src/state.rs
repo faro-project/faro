@@ -11,6 +11,10 @@
 //! | `inbox.key` | 32-byte X25519 secret of the device's inbox key, which block lists are sealed to (BLOCKING.md §6.1) | 0600 |
 //! | `inbox_key.json` | the `DeviceInboxKey` for it, signed with the device key, as published | 0600 |
 //! | `blocking.json` | `faro_core::blocklist::BlockState`: the delay clock, the waiting unblocks and their unsent events, the choices in force, and the member-signed block list the checkpoint names, in one document written at once | 0600 |
+//! | `permissions.json` | the accounts that granted Screen Recording on this enrollment (`never_granted` in `permission_revoked`) | 0600 |
+//! | `timeline.json` | the current report period's timeline, saved every minute and at every change, so a crash keeps unmonitored time (ARCHITECTURE.md §3.7) | 0600 |
+//! | `status.json` | `faro_ipc::status::StatusReport`, what the running service is doing, for `faro-service status` (`runtime::status`) | 0600 |
+//! | `update-trust.json`, `update-attempts.json`, `update-artifacts.json`, `updates/`, `update-install.log` | the update channel's trusted metadata, failed installs, installed models and blocklists (`artifacts/`), downloads and the installer's output (`crate::update`) | 0600 |
 //! | `dns.json` | `runtime::dns::SavedDns`: each network service's DNS servers from before Faro pointed the computer at its resolver, and the encrypted-DNS firewall's token, written before anything is changed and removed once they are restored (BLOCKING.md §8.2) | 0600 |
 //!
 //! The directory is 0700 and must be owned by the service's user. Secrets

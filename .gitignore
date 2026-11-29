@@ -27,3 +27,11 @@ node_modules/
 /apps/ios/uniffi-bindgen/target/
 /apps/ios/FaroKit/.build/
 /apps/ios/FaroKit/.swiftpm/
+
+# Update signing keys (faro-release keygen, release/throwaway-keys.sh):
+# never commit one.
+*.key.json
+
+# The lock file a faro-service run takes in its state directory
+# (StateDir::try_lock), for example after --state-dir x.
+service.lock

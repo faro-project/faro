@@ -3,9 +3,10 @@
 # (PROTOCOL.md §8). Run by .github/workflows/update-timestamp.yml.
 #
 #   release/resign-timestamp.sh --roots release --published published/ \
-#       --timestamp-key timestamp.key.json --out layout/
+#       [--floor floor.json] --timestamp-key timestamp.key.json --out layout/
 #   release/resign-timestamp.sh --roots release --published published/ \
-#       --timestamp-key timestamp.key.json --renew-targets targets.key.json --out layout/
+#       [--floor floor.json] --timestamp-key timestamp.key.json \
+#       --renew-targets targets.key.json --out layout/
 #
 # The first form writes a new timestamp.json into --out, committing to the
 # published targets.json, and the roots from release/roots (so a new root is
@@ -16,6 +17,11 @@
 # entries, the next version and a new expiry (FARO_TARGETS_EXPIRY_DAYS,
 # default 42). It goes into --out with a timestamp for it. If it doesn't
 # need renewing, nothing is written and --out stays empty.
+#
+# --floor is the record of the last targets.json published (release/floor.sh
+# get, check_floor in release/lib.sh): published metadata older than it is
+# refused, so a rolled-back listing is never signed again. The workflow
+# always gives it.
 #
 # Either way the result is verified on top of the published documents
 # before this returns. The days left on the published targets.json are
@@ -29,6 +35,7 @@ here="$repo/release"
 
 roots=""
 published=""
+floor=""
 targets_key=""
 timestamp_key=""
 out=""
@@ -36,6 +43,7 @@ while (( $# )); do
     case "$1" in
         --roots) roots="${2:?}"; shift ;;
         --published) published="${2:?}"; shift ;;
+        --floor) floor="${2:?}"; shift ;;
         --renew-targets) targets_key="${2:?}"; shift ;;
         --timestamp-key) timestamp_key="${2:?}"; shift ;;
         --out) out="${2:?}"; shift ;;
@@ -47,8 +55,11 @@ done
 for v in roots published timestamp_key out; do
     [[ -n "${!v}" ]] || die "--${v//_/-} is required"
 done
-[[ -f "$published/timestamp.json" && -f "$published/targets.json" ]] ||
+if [[ ! -f "$published/timestamp.json" || ! -f "$published/targets.json" ]]; then
+    # After a release (a record in --floor) this says the location was wiped.
+    [[ -z "$floor" ]] || check_floor "$floor" "$published"
     die "nothing published in $published: there is no release to re-sign yet"
+fi
 [[ ! -e "$out" ]] || [[ -z "$(ls -A "$out")" ]] || die "$out is not empty"
 mkdir -p "$out"
 work="$(mktemp -d)"
@@ -56,6 +67,7 @@ trap 'rm -rf "$work"' EXIT
 
 root_args "$roots"
 published_args "$published"
+[[ -z "$floor" ]] || check_floor "$floor" "$published"
 
 # The published documents' signatures and consistency, ignoring expiry, to
 # read when targets.json expires.

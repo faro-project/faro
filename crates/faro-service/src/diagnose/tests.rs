@@ -433,3 +433,51 @@ fn the_desktop_must_be_the_member_s_own_folder() {
         .to_string()
         .contains("doesn't belong"));
 }
+
+/// #255: the Desktop checked before the "Write it?" prompt is swapped for
+/// a link to another folder while the prompt waits: nothing is written
+/// there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_desktop_swapped_for_a_link_during_the_prompt_gets_nothing() {
+    use std::os::unix::fs::MetadataExt;
+    let f = fixture();
+    let report = collect(&f.config, &f.sources, 0);
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let uid = std::fs::metadata(home.path()).unwrap().uid();
+    let m = Member {
+        name: "alex".into(),
+        uid,
+        gid: 20,
+        home: home.path().to_path_buf(),
+    };
+    std::fs::create_dir(home.path().join("Desktop")).unwrap();
+    let dir = desktop(&m).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
+    let e = write_zip(&report, &dir, Some((uid, 20))).unwrap_err();
+    assert!(e.to_string().contains("symbolic link"), "{e}");
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+/// #255: a listed folder that is a link (an account's own log folder,
+/// pointed elsewhere) is not listed through it.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_not_listed_through_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = dir.path().join("secret");
+    std::fs::create_dir(&secret).unwrap();
+    std::fs::write(secret.join("private-name.txt"), "x").unwrap();
+    let link = dir.path().join("Faro");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let out = listings(&[link, secret.clone()], &dir.path().join("service.toml"));
+    let (linked, real) = out.split_once(&format!("{}:", secret.display())).unwrap();
+    assert!(
+        linked.contains("not listed: it is a symbolic link"),
+        "{out}"
+    );
+    assert!(!linked.contains("private-name.txt"), "{out}");
+    assert!(real.contains("private-name.txt"), "{out}");
+}

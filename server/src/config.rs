@@ -406,6 +406,11 @@ pub struct Config {
     /// Development mode: allows `http://` public URLs, drops `Secure`/HSTS,
     /// and prints outgoing email (including login links) to stderr.
     pub dev: bool,
+    /// Allow `dev` together with an `https://` public URL. `serve` and the
+    /// other commands refuse that, because it is almost always a leftover
+    /// setting on a real instance (cookies lose `Secure` and `__Host-`, HSTS
+    /// is off, and with no SMTP every email is printed to stderr).
+    pub dev_allow_https: bool,
     pub instance: InstanceConfig,
     pub registration: RegistrationConfig,
     pub smtp: SmtpConfig,
@@ -426,6 +431,7 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             behind_proxy: false,
             dev: false,
+            dev_allow_https: false,
             instance: InstanceConfig::default(),
             registration: RegistrationConfig::default(),
             smtp: SmtpConfig::default(),
@@ -523,6 +529,7 @@ impl Config {
                 }
                 "BEHIND_PROXY" => self.behind_proxy = parse_bool(k, &val)?,
                 "DEV" => self.dev = parse_bool(k, &val)?,
+                "DEV_ALLOW_HTTPS" => self.dev_allow_https = parse_bool(k, &val)?,
                 "INSTANCE_NAME" => self.instance.name = val.trim().to_owned(),
                 "SMTP_HOST" => self.smtp.host = non_empty(&val),
                 "SMTP_PORT" => self.smtp.port = Some(parse_num(k, &val)?),
@@ -652,11 +659,26 @@ impl Config {
         if r.event_header_days == 0 || r.blob_days == 0 || r.alert_days == 0 {
             return invalid("retention periods must be at least 1 day".into());
         }
+        if r.event_header_days > crate::settings::MAX_RETENTION_DAYS
+            || r.blob_days > crate::settings::MAX_RETENTION_DAYS
+            || r.alert_days > crate::settings::MAX_RETENTION_DAYS
+        {
+            return invalid(format!(
+                "retention periods must be at most {} days",
+                crate::settings::MAX_RETENTION_DAYS
+            ));
+        }
         if self.liveness.grace_secs < 600 {
             return invalid(
                 "liveness.grace_secs must be at least 600 (devices heartbeat every 5 minutes)"
                     .into(),
             );
+        }
+        if self.liveness.grace_secs > crate::settings::MAX_GRACE_SECS {
+            return invalid(format!(
+                "liveness.grace_secs must be at most {} seconds",
+                crate::settings::MAX_GRACE_SECS
+            ));
         }
         self.validate_smtp()?;
         self.validate_tls()?;

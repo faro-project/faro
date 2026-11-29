@@ -15,7 +15,9 @@
 
 use crate::classifier::{Classifier, ImageScores, ModelInfo};
 use crate::context::{ContextAnalyzer, ContextConfig, ContextSignals};
-use crate::dhash::{dhash, DedupeDecision, Deduper, DEFAULT_DEDUPE_THRESHOLD};
+use crate::dhash::{
+    dhash, DedupeDecision, Deduper, DEFAULT_DEDUPE_MAX_REUSE, DEFAULT_DEDUPE_THRESHOLD,
+};
 use crate::domains::DomainCategorizer;
 use crate::error::DetectError;
 use crate::fusion::{PolicyConfig, PolicyEngine};
@@ -30,6 +32,9 @@ use serde::{Deserialize, Serialize};
 pub struct DetectorConfig {
     /// Max dHash Hamming distance that counts as "unchanged" (§3.4).
     pub dedupe_threshold: u32,
+    /// Most consecutive captures on a display that may reuse one
+    /// classification; the next one is classified again (§3.4).
+    pub dedupe_max_reuse: u32,
     /// Minimum rating for which a blurred thumbnail is produced. Must be at
     /// least `low`: Faro does not keep pictures of clean screens, blurred
     /// or not.
@@ -42,6 +47,7 @@ impl Default for DetectorConfig {
     fn default() -> Self {
         DetectorConfig {
             dedupe_threshold: DEFAULT_DEDUPE_THRESHOLD,
+            dedupe_max_reuse: DEFAULT_DEDUPE_MAX_REUSE,
             thumbnail_min_rating: Rating::Medium,
             policy: PolicyConfig::default(),
             context: ContextConfig::default(),
@@ -69,6 +75,12 @@ pub struct DetectionOutcome {
     /// Some score sits just below a rating-raising threshold; the scheduler
     /// should enter burst mode (§3.4).
     pub borderline: bool,
+    /// The classifier failed on this frame, which was then rated from the
+    /// context signals alone (as with no image model), so a frame on an
+    /// `adult` domain is still flagged. The caller reports a model that
+    /// keeps failing. Never holds frame content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_error: Option<String>,
 }
 
 /// The on-device detector. One per service; `Send`, not `Sync` (classifiers
@@ -111,13 +123,18 @@ impl Detector {
             classifier,
             context: ContextAnalyzer::new(&config.context, domains)?,
             policy: PolicyEngine::new(config.policy.clone())?,
-            dedupe: Deduper::new(config.dedupe_threshold),
+            dedupe: Deduper::new(config.dedupe_threshold).with_max_reuse(config.dedupe_max_reuse),
             thumbnail_min_rating: config.thumbnail_min_rating,
         })
     }
 
     /// Run the pipeline on one frame. The frame is consumed and destroyed
     /// (zeroized) before this returns, on success and on every error path.
+    ///
+    /// A classifier error is not an error here: the frame is fused with
+    /// empty scores (context only) and the outcome says why
+    /// ([`DetectionOutcome::model_error`]). Nothing is cached for it, so
+    /// the next frame is classified again.
     pub fn process(
         &mut self,
         frame: Frame,
@@ -128,14 +145,19 @@ impl Detector {
         let display = frame.display_id();
         let hash = dhash(&frame);
 
+        let mut model_error = None;
         let (scores, reused) = match self.dedupe.check(display, hash) {
             DedupeDecision::Unchanged { previous, .. } => (previous, true),
-            DedupeDecision::Changed => {
-                // On error `frame` is dropped (and zeroized) by `?`.
-                let s = self.classifier.classify(&frame)?;
-                self.dedupe.record(display, hash, s.clone());
-                (s, false)
-            }
+            DedupeDecision::Changed => match self.classifier.classify(&frame) {
+                Ok(s) => {
+                    self.dedupe.record(display, hash, s.clone());
+                    (s, false)
+                }
+                Err(e) => {
+                    model_error = Some(e.to_string());
+                    (ImageScores::empty(), false)
+                }
+            },
         };
 
         let findings = self.context.analyze(signals);
@@ -155,6 +177,7 @@ impl Detector {
             dhash: hash,
             reused,
             borderline: fused.borderline,
+            model_error,
         })
     }
 
@@ -168,6 +191,12 @@ impl Detector {
     /// Swap the domain bundle.
     pub fn set_domains(&mut self, domains: Option<DomainCategorizer>) {
         self.context.set_domains(domains);
+    }
+
+    /// Forget every cached result, e.g. when the captured account changes, so
+    /// one account's scores are never reused for another's screen.
+    pub fn clear_cache(&mut self) {
+        self.dedupe.clear();
     }
 
     /// Forget a display's cached result (e.g. it was disconnected).
@@ -275,6 +304,29 @@ mod tests {
     }
 
     #[test]
+    fn identical_frames_are_reclassified_after_the_reuse_cap() {
+        let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
+        let n = DEFAULT_DEDUPE_MAX_REUSE as usize;
+        for _ in 0..=n {
+            d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        }
+        assert_eq!(c.lock().unwrap().calls(), 1);
+        let o = d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        assert!(!o.reused);
+        assert_eq!(c.lock().unwrap().calls(), 2);
+    }
+
+    #[test]
+    fn clear_cache_forces_a_new_classification() {
+        let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
+        d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        d.clear_cache();
+        let o = d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        assert!(!o.reused);
+        assert_eq!(c.lock().unwrap().calls(), 2);
+    }
+
+    #[test]
     fn dedupe_reuses_scores_but_refuses_context() {
         let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
         let o1 = d.process(frame(7, 0), &ContextSignals::default()).unwrap();
@@ -318,16 +370,35 @@ mod tests {
     }
 
     #[test]
-    fn classifier_error_propagates_and_is_not_cached() {
+    fn a_classifier_error_rates_from_context_and_is_not_cached() {
         let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
         c.lock().unwrap().push_error("model crashed");
-        assert!(matches!(
-            d.process(frame(3, 0), &ContextSignals::default()),
-            Err(DetectError::Classifier(_))
-        ));
         let o = d.process(frame(3, 0), &ContextSignals::default()).unwrap();
-        assert!(!o.reused);
+        assert_eq!(o.rating, Rating::Clean);
+        assert!(o.model_error.as_deref().unwrap().contains("model crashed"));
+        let o = d.process(frame(3, 0), &ContextSignals::default()).unwrap();
+        assert!(!o.reused, "the failed frame was not cached");
+        assert_eq!(o.model_error, None);
         assert_eq!(c.lock().unwrap().calls(), 2);
+    }
+
+    #[test]
+    fn a_classifier_error_keeps_the_context_rating() {
+        let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
+        c.lock().unwrap().push_error("model crashed");
+        let sig = ContextSignals {
+            browser: Some(BrowserContext {
+                url: Some("https://www.adult.test/".into()),
+                title: None,
+                incognito: false,
+            }),
+            ..Default::default()
+        };
+        let o = d.process(frame(4, 0), &sig).unwrap();
+        assert!(o.model_error.is_some());
+        assert_eq!(o.rating, Rating::Medium);
+        assert_eq!(o.reasons[0].source, ReasonSource::Domain);
+        assert!(o.thumbnail.is_some());
     }
 
     #[test]

@@ -32,6 +32,13 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// loop, so even a busy capture should reply well within this.
 pub const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The largest `Hello` accepted, in bytes of payload: three
+/// [`MAX_HELLO_FIELD_LEN`] strings and a few numbers fit with room to
+/// spare. The first message on a connection is capped at this, so an
+/// admitted peer can't make the service allocate a capture's worth of
+/// memory before its session is checked (#249).
+pub const MAX_HELLO_PAYLOAD_LEN: usize = 4 * 1024;
+
 /// Longest accepted `agent_version` / `session` / `user` string in `Hello`.
 /// These end up in logs and the event log; bounding them keeps a hostile
 /// agent from bloating either.
@@ -78,6 +85,26 @@ impl AgentHello {
     }
 
     fn check_fields(&self) -> Result<()> {
+        // These end up in the root service's log and status (#249): a
+        // session id is `uid:501` or `wts:3`, a version is semver.
+        if !valid_session_id(&self.session) {
+            return Err(IpcError::BadField {
+                field: "session",
+                why: "may only hold letters, digits, `:`, `_` and `-`",
+            });
+        }
+        if !self.agent_version.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(IpcError::BadField {
+                field: "agent_version",
+                why: "may only hold printable ASCII without spaces",
+            });
+        }
+        if self.user.chars().any(char::is_control) {
+            return Err(IpcError::BadField {
+                field: "user",
+                why: "may not hold control characters",
+            });
+        }
         for (field, value) in [
             ("agent_version", &self.agent_version),
             ("session", &self.session),
@@ -93,6 +120,16 @@ impl AgentHello {
         }
         Ok(())
     }
+}
+
+/// Whether `s` can be a session id in `Hello`: 1 to
+/// [`MAX_HELLO_FIELD_LEN`] ASCII letters, digits, `:`, `_` and `-` (the
+/// ids the OS lists are `uid:<uid>` and `wts:<id>`).
+pub fn valid_session_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_HELLO_FIELD_LEN
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
 }
 
 /// What the agent learns from `Welcome`.
@@ -147,8 +184,10 @@ pub async fn read_agent_hello<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let msg = conn.recv_timeout(timeout, "agent Hello").await?;
-    let hello = match msg {
+    conn.set_max_payload(Some(MAX_HELLO_PAYLOAD_LEN));
+    let msg = conn.recv_timeout(timeout, "agent Hello").await;
+    conn.set_max_payload(None);
+    let hello = match msg? {
         AgentMsg::Hello {
             protocol_version,
             agent_version,
@@ -406,6 +445,69 @@ mod tests {
             accept_agent(&mut svc, HELLO_TIMEOUT).await,
             Err(IpcError::FieldTooLong { field: "user", .. })
         ));
+    }
+
+    /// #249: what ends up in the root service's log is plain text.
+    #[tokio::test]
+    async fn hello_fields_with_odd_characters_are_refused() {
+        for (h, field) in [
+            (
+                AgentHello::new("0.1.0", "uid:501\nFAKE LINE", "u"),
+                "session",
+            ),
+            (AgentHello::new("0.1.0", "", "u"), "session"),
+            (AgentHello::new("0.1.0", "s\u{202e}", "u"), "session"),
+            (
+                AgentHello::new("0.1.0 \u{1b}[2J", "s", "u"),
+                "agent_version",
+            ),
+            (AgentHello::new("0.1.0", "s", "a\u{7}"), "user"),
+        ] {
+            let (mut svc, mut agent) = pair();
+            agent.send(&h.into_msg()).await.unwrap();
+            match accept_agent(&mut svc, HELLO_TIMEOUT).await {
+                Err(IpcError::BadField { field: f, .. }) => assert_eq!(f, field),
+                other => panic!("{field}: {other:?}"),
+            }
+        }
+        assert!(valid_session_id("uid:501"));
+        assert!(valid_session_id("wts:3"));
+        assert!(valid_session_id("session-alex_2"));
+    }
+
+    /// #249: the first message is capped at a few KiB from its header, so
+    /// nothing a capture's size is allocated before the session is
+    /// checked; after the `Hello` the usual limit is back.
+    #[tokio::test]
+    async fn a_huge_first_message_is_refused_from_its_header() {
+        use tokio::io::AsyncWriteExt;
+        let (a, mut b) = duplex(1 << 16);
+        let mut svc: ServiceConnection<_> = Connection::new(a);
+        let mut header = Vec::from(crate::codec::MAGIC);
+        header.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
+        header.extend_from_slice(&(8u32 * 1024 * 1024).to_be_bytes());
+        b.write_all(&header).await.unwrap();
+        match accept_agent(&mut svc, HELLO_TIMEOUT).await {
+            Err(IpcError::PayloadTooLarge { max, .. }) => assert_eq!(max, MAX_HELLO_PAYLOAD_LEN),
+            other => panic!("{other:?}"),
+        }
+
+        let (mut svc, mut agent) = pair();
+        let (s, a) = tokio::join!(
+            accept_agent(&mut svc, HELLO_TIMEOUT),
+            hello(
+                &mut agent,
+                AgentHello::new("0.1.0", "s", "u"),
+                HELLO_TIMEOUT
+            )
+        );
+        s.unwrap();
+        a.unwrap();
+        let big = AgentMsg::CaptureFailed {
+            reason: "x".repeat(2 * MAX_HELLO_PAYLOAD_LEN),
+        };
+        agent.send(&big).await.unwrap();
+        assert!(svc.recv().await.is_ok(), "the usual limit after Hello");
     }
 
     #[tokio::test]

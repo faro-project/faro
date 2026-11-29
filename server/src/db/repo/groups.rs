@@ -1228,7 +1228,8 @@ pub async fn live_invite_for_email<'e>(
         "SELECT 1 AS x FROM group_invites i
          JOIN accountability_groups g ON g.id = i.group_id
          WHERE i.email = $1 AND i.used_at IS NULL AND i.expires_at > $2
-           AND g.archived_at IS NULL",
+           AND g.archived_at IS NULL
+           AND i.inviter_id IN (SELECT id FROM users WHERE disabled = 0)",
     )
     .bind(email)
     .bind(now_ms)
@@ -1425,25 +1426,39 @@ pub struct AdminGroupRow {
     pub delete_after_ms: Option<i64>,
 }
 
-/// Every group, newest first. Counts, names and facilitators only: no
-/// roster, no description, nothing inside a group.
-pub async fn list_for_admin(e: &sqlx::AnyPool) -> Result<Vec<AdminGroupRow>, sqlx::Error> {
+/// One page of groups, newest first (`limit` of them after `offset`), and
+/// whether there are more. Counts, names and facilitators only: no roster, no
+/// description, nothing inside a group.
+pub async fn list_for_admin(
+    e: &sqlx::AnyPool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<AdminGroupRow>, bool), sqlx::Error> {
+    // One more than asked for, to know whether another page follows.
     let rows = sqlx::query(
         "SELECT g.id, g.name, g.listed, g.created_at, g.archived_at, g.delete_after,
                 (SELECT COUNT(*) FROM group_participants c
                  WHERE c.group_id = g.id AND c.state = 'active') AS participant_count
-         FROM accountability_groups g ORDER BY g.created_at DESC, g.id",
+         FROM accountability_groups g ORDER BY g.created_at DESC, g.id
+         LIMIT $1 OFFSET $2",
     )
+    .bind(limit + 1)
+    .bind(offset)
     .fetch_all(e)
     .await?;
-    // One query for every group's facilitators, not one per group.
+    let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit;
+    // One query for the facilitators of the page's groups, not one per group.
     let mut by_group: HashMap<String, Vec<Person>> = HashMap::new();
     for r in sqlx::query(
         "SELECT p.group_id, u.id, u.display_name FROM group_participants p
          JOIN users u ON u.id = p.user_id
          WHERE p.state = 'active' AND p.role = 'facilitator'
+           AND p.group_id IN (SELECT id FROM accountability_groups
+                              ORDER BY created_at DESC, id LIMIT $1 OFFSET $2)
          ORDER BY p.joined_at, p.id",
     )
+    .bind(limit + 1)
+    .bind(offset)
     .fetch_all(e)
     .await?
     .iter()
@@ -1457,7 +1472,10 @@ pub async fn list_for_admin(e: &sqlx::AnyPool) -> Result<Vec<AdminGroupRow>, sql
             });
     }
     let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
+    for r in rows
+        .iter()
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+    {
         let id: String = r.try_get("id")?;
         let facilitators = by_group.remove(&id).unwrap_or_default();
         out.push(AdminGroupRow {
@@ -1473,7 +1491,7 @@ pub async fn list_for_admin(e: &sqlx::AnyPool) -> Result<Vec<AdminGroupRow>, sql
             id,
         });
     }
-    Ok(out)
+    Ok((out, more))
 }
 
 // ---- Account purge and retention (§9, §18) ---------------------------------

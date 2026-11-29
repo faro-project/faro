@@ -155,6 +155,22 @@ pub trait Mailer: Send + Sync + std::fmt::Debug + 'static {
     fn send(&self, email: Email) -> MailFuture<'_>;
 }
 
+/// Send `mail` in the background and log (code only, never the address) if
+/// it could not be sent. For mail to an address that may have no account, so
+/// the notification queue (which is keyed by user, with preferences, quiet
+/// hours and retries) does not apply: ally invitations, sign-in links and
+/// group invitations. The request does not wait for the mail server, and a
+/// failure is not retried: the person asks again. `what` names the kind of
+/// mail in the log line.
+pub fn send_detached(mailer: &Arc<dyn Mailer>, mail: Email, what: &'static str) {
+    let mailer = Arc::clone(mailer);
+    tokio::spawn(async move {
+        if let Err(e) = mailer.send(mail).await {
+            tracing::warn!(code = e.code(), "could not send {what} email");
+        }
+    });
+}
+
 /// Development / unconfigured mailer. See module docs.
 #[derive(Debug, Clone, Copy)]
 pub struct LogMailer {
