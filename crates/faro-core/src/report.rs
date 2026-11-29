@@ -836,11 +836,13 @@ mod tests {
             }),
             window_title: Some("never in report".into()),
             browser: None,
-            thumbnail: thumb.then(|| BlurredThumbnail {
-                width: 320,
-                height: 200,
-                transform: "gauss12+pix8".into(),
-                png: vec![1, 2, 3],
+            thumbnail: thumb.then(|| {
+                // A PNG's signature and header, which is all the type checks.
+                let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+                png.extend(320u32.to_be_bytes());
+                png.extend(200u32.to_be_bytes());
+                png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+                BlurredThumbnail::new(320, 200, "gauss12+pix8", png).unwrap()
             }),
             burst: false,
             account: None,

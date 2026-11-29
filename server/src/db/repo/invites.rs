@@ -74,7 +74,8 @@ fn from_row(r: &sqlx::any::AnyRow) -> Result<InviteRow, sqlx::Error> {
     })
 }
 
-/// An unused, unexpired invite by token hash.
+/// An unused, unexpired invite by token hash, from an inviter whose account
+/// is not disabled.
 pub async fn find_live<'e>(
     e: impl Executor<'e, Database = Any>,
     token_hash: &str,
@@ -82,7 +83,8 @@ pub async fn find_live<'e>(
 ) -> Result<Option<InviteRow>, sqlx::Error> {
     sqlx::query(
         "SELECT token_hash, kind, inviter_id, email, created_at, expires_at FROM invites
-         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2",
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2
+           AND inviter_id IN (SELECT id FROM users WHERE disabled = 0)",
     )
     .bind(token_hash)
     .bind(now_ms)
@@ -113,6 +115,8 @@ pub async fn consume<'e>(
 }
 
 /// Which live invite kinds exist for `email` (for sign-in under invite-only).
+/// An invitation from an account an admin has disabled is not live: it
+/// would otherwise let the address register for as long as it lasts.
 pub async fn live_kinds_for_email<'e>(
     e: impl Executor<'e, Database = Any>,
     email: &str,
@@ -120,7 +124,8 @@ pub async fn live_kinds_for_email<'e>(
 ) -> Result<Vec<InviteKind>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT DISTINCT kind FROM invites
-         WHERE email = $1 AND used_at IS NULL AND expires_at > $2",
+         WHERE email = $1 AND used_at IS NULL AND expires_at > $2
+           AND inviter_id IN (SELECT id FROM users WHERE disabled = 0)",
     )
     .bind(email)
     .bind(now_ms)
@@ -140,7 +145,8 @@ pub async fn consume_member_invites(
 ) -> Result<u64, sqlx::Error> {
     let r = sqlx::query(
         "UPDATE invites SET used_at = $1, used_by = $2
-         WHERE email = $3 AND kind = 'member' AND used_at IS NULL AND expires_at > $1",
+         WHERE email = $3 AND kind = 'member' AND used_at IS NULL AND expires_at > $1
+           AND inviter_id IN (SELECT id FROM users WHERE disabled = 0)",
     )
     .bind(now_ms)
     .bind(user.as_str())

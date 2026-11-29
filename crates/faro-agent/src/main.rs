@@ -9,7 +9,9 @@
 //!
 //! Windows also has `faro-agent open-url "<link>"`, which the `faro:`
 //! scheme runs: it hands the link to the agent already running in the
-//! session and exits.
+//! session and exits; and the internal `faro-agent request-approval`, the
+//! short-lived process that shows the UAC prompt for an administrator's
+//! approval, so the shell never runs inside the agent.
 //!
 //! launchd starts it as `faro-agent run` (see
 //! `faro_platform_macos::LaunchdJob::agent`).
@@ -31,6 +33,8 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Run(args) => {
             init_logging(true);
+            #[cfg(windows)]
+            lock_down();
             run(args)
         }
         #[cfg(windows)]
@@ -38,6 +42,23 @@ fn main() -> ExitCode {
             init_logging(false);
             open_url(&link)
         }
+        #[cfg(windows)]
+        Command::RequestApproval { args } => {
+            init_logging(false);
+            let code = faro_platform_windows::ui::approval::run_approval_launcher(&args);
+            std::process::exit(code as i32)
+        }
+    }
+}
+
+/// Windows: keep other code out of the agent's process before any window
+/// or COM object exists (`faro_platform_windows::harden`). A policy that
+/// can't be set is logged and the agent runs on: it must not stop
+/// monitoring over it.
+#[cfg(windows)]
+fn lock_down() {
+    for e in faro_platform_windows::harden::lock_down_agent() {
+        tracing::warn!(error = %e, "a process mitigation could not be turned on");
     }
 }
 

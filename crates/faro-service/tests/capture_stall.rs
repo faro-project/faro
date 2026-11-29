@@ -9,6 +9,11 @@
 //! including what the IPC source sent before #79: an agent restarting in
 //! the same session announced as connected again, but never as the capture
 //! target. Every capture request is answered with a plain frame.
+//!
+//! The same harness covers the core's other "can't happen" branches (#206):
+//! the capture side ending, the detector panicking and the image model
+//! failing on every frame. Each must raise an urgent signal, never leave the
+//! device heartbeating as if it were monitored.
 
 // Shared with tests/e2e.rs; not every helper is used here.
 #[allow(dead_code)]
@@ -18,34 +23,52 @@ use e2e_support::*;
 use faro_platform::{Frame, PixelFormat, SessionChange};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
-use faro_service::runtime::capture_stall_ms;
+use faro_service::runtime::{capture_stall_ms, AGENT_ABSENT_MS, MAX_PAUSE};
 use faro_service::source::{BoxFuture, CaptureTarget, SessionStatus};
 use faro_service::{
     FrameSource, PauseRequest, Phase, ServiceStatus, SourceCommand, SourceEvent, SourceIo,
 };
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const ALEX: &str = "uid:501";
 const BEA: &str = "uid:502";
 
 /// A capture side that forwards what the test sends and answers every
-/// capture request with one grey frame.
+/// capture request with one frame, a different picture each time (so the
+/// detector's dedupe never skips the classifier). It returns, as no real
+/// source does while the service runs, when `end` fires.
 struct Scripted {
     events: mpsc::UnboundedReceiver<SourceEvent>,
+    end: oneshot::Receiver<()>,
 }
 
-fn grey_frame() -> Frame {
-    Frame::new(64, 48, PixelFormat::Rgba8, 0, vec![128; 64 * 48 * 4]).expect("frame")
+/// Blocks whose brightness depends on `seed`, so that each seed has its own
+/// dHash.
+fn frame(seed: u32) -> Frame {
+    let (w, h) = (64u32, 48u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = ((x / 8 + y / 6) * 37 + seed * 101) % 251;
+            px.extend_from_slice(&[v as u8, (v / 2) as u8, 255 - v as u8, 255]);
+        }
+    }
+    Frame::new(w, h, PixelFormat::Rgba8, 0, px).expect("frame")
 }
 
 impl FrameSource for Scripted {
     fn run(self: Box<Self>, mut io: SourceIo) -> BoxFuture {
         let mut events = self.events;
+        let mut end = self.end;
         Box::pin(async move {
             let mut open = true;
+            let mut seed = 0;
             loop {
                 tokio::select! {
+                    _ = &mut end => return,
                     ev = events.recv(), if open => match ev {
                         Some(ev) => {
                             if io.events.send(ev).await.is_err() {
@@ -56,7 +79,8 @@ impl FrameSource for Scripted {
                     },
                     cmd = io.commands.recv() => match cmd {
                         Some(SourceCommand::CaptureNow(_)) => {
-                            let frames = SourceEvent::Frames(vec![grey_frame()]);
+                            seed += 1;
+                            let frames = SourceEvent::Frames(vec![frame(seed)]);
                             if io.events.send(frames).await.is_err() {
                                 return;
                             }
@@ -78,6 +102,8 @@ struct Setup {
     w: World,
     dev: Device,
     tx: mpsc::UnboundedSender<SourceEvent>,
+    /// Makes the capture side return.
+    end: Option<oneshot::Sender<()>>,
 }
 
 impl Setup {
@@ -137,10 +163,20 @@ impl Setup {
 /// An endorsed, running device whose capture side is [`Scripted`], with
 /// alex logged in at the screen, their agent connected and captured from.
 async fn setup() -> Setup {
+    setup_with(quiet_classifier(), None).await
+}
+
+/// [`setup`] with this classifier and domain list.
+async fn setup_with(
+    classifier: Box<dyn faro_detect::Classifier>,
+    domains: Option<faro_detect::DomainCategorizer>,
+) -> Setup {
     let w = World::new().await;
     let mut dev = w.enroll_device().await;
+    dev.domains = domains;
     let (tx, events) = mpsc::unbounded_channel();
-    dev.start_with(quiet_classifier(), Box::new(Scripted { events }));
+    let (end_tx, end) = oneshot::channel();
+    dev.start_with(classifier, Box::new(Scripted { events, end }));
     dev.wait("awaiting endorsement", |s| {
         s.phase == Phase::AwaitingEndorsement
     })
@@ -150,7 +186,12 @@ async fn setup() -> Setup {
         s.phase == Phase::Running && s.last_seq.is_some()
     })
     .await;
-    let s = Setup { w, dev, tx };
+    let s = Setup {
+        w,
+        dev,
+        tx,
+        end: Some(end_tx),
+    };
     s.sessions(&[(ALEX, "alex", true)]);
     s.connected(ALEX, "alex");
     s.target(Some((ALEX, "alex")));
@@ -446,4 +487,347 @@ async fn sleep_claims_are_bounded_until_the_machine_sleeps() {
             st.capture.state == CaptureState::Asleep
         })
         .await;
+}
+
+/// What [`Flaky`] does on its next frames.
+const RATE: u8 = 0;
+const PANIC_ONCE: u8 = 1;
+const FAIL: u8 = 2;
+
+/// An image model the test can make panic or fail.
+struct Flaky {
+    info: faro_detect::ModelInfo,
+    mode: Arc<AtomicU8>,
+}
+
+impl Flaky {
+    fn model() -> (Box<dyn faro_detect::Classifier>, Arc<AtomicU8>) {
+        let mut info = faro_detect::Classifier::info(&faro_detect::NullClassifier::new()).clone();
+        info.name = "flaky".into();
+        info.version = "1.0.0".into();
+        let mode = Arc::new(AtomicU8::new(RATE));
+        let c = Flaky {
+            info,
+            mode: mode.clone(),
+        };
+        (Box::new(c), mode)
+    }
+}
+
+impl faro_detect::Classifier for Flaky {
+    fn info(&self) -> &faro_detect::ModelInfo {
+        &self.info
+    }
+
+    fn classify(
+        &mut self,
+        _f: &Frame,
+    ) -> Result<faro_detect::ImageScores, faro_detect::DetectError> {
+        match self.mode.load(Ordering::SeqCst) {
+            PANIC_ONCE => {
+                self.mode.store(RATE, Ordering::SeqCst);
+                panic!("the test model panics");
+            }
+            FAIL => Err(faro_detect::DetectError::Classifier(
+                "the test model fails".into(),
+            )),
+            _ => Ok(faro_detect::ImageScores::empty()),
+        }
+    }
+}
+
+/// The signal of `dev`'s tamper event `seq`, as the ally reads it.
+async fn tamper_at(w: &World, dev: &Device, seq: u64) -> TamperSignal {
+    let ev = w.feed_event(&w.ally.session, dev, seq).await;
+    assert_eq!((ev.kind, ev.urgency), (EventKind::Tamper, Urgency::Urgent));
+    match ally_body(w, dev, seq).await {
+        EventBody::Tamper { signal, .. } => signal,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #206: the capture side ends (as no source does while the service runs:
+/// a panic). Allies get an urgent `integrity_failure`, and the service
+/// stops with an error, so that launchd or the Service Control Manager
+/// starts it again, rather than heartbeating `idle` with nothing captured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_capture_side_ending_is_reported_and_stops_the_service() {
+    let mut s = setup().await;
+    let before = s.dev.status().last_seq.expect("boot");
+    s.end
+        .take()
+        .expect("end")
+        .send(())
+        .expect("capture side running");
+    let r = s.dev.exited().await;
+    assert!(
+        matches!(r, Err(faro_service::ServiceError::CaptureStopped)),
+        "{r:?}"
+    );
+    // The final upload on the way out took it to the instance.
+    let tamper =
+        s.w.feed_events(&s.w.ally.session)
+            .await
+            .into_iter()
+            .find(|e| e.seq > before && e.kind == EventKind::Tamper)
+            .expect("a tamper event after the capture side ended");
+    assert_eq!(
+        tamper_at(&s.w, &s.dev, tamper.seq).await,
+        TamperSignal::IntegrityFailure {
+            component: "capture driver (stopped)".into()
+        }
+    );
+}
+
+/// #206: the detector panics on a frame. Allies get an urgent
+/// `integrity_failure`, the status says there is no image model now, and
+/// captures go on from context with the domain list kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detector_panic_is_reported_and_context_detection_goes_on() {
+    use faro_detect::{Category, DomainCategorizerBuilder};
+    let mut b = DomainCategorizerBuilder::new();
+    b.add_domain("adult.test", Category::Adult).expect("domain");
+    let (model, mode) = Flaky::model();
+    let mut s = setup_with(model, Some(b.build().expect("list"))).await;
+    assert!(s.dev.status().detection.model.is_some());
+    let tampers = s.dev.status().tamper_events;
+
+    mode.store(PANIC_ONCE, Ordering::SeqCst);
+    let st = s
+        .dev
+        .drive_until("the panic reported", |st| st.tamper_events > tampers)
+        .await;
+    assert_eq!(st.detection.model, None, "{st:?}");
+    assert!(
+        st.detection
+            .model_missing
+            .as_deref()
+            .is_some_and(|m| m.starts_with("image model (panicked)")),
+        "{st:?}"
+    );
+    let seq = s.dev.upload_all().await;
+    assert_eq!(
+        tamper_at(&s.w, &s.dev, seq).await,
+        TamperSignal::IntegrityFailure {
+            component: "image model (panicked)".into()
+        }
+    );
+
+    // Captures go on, and the domain list still flags an adult site.
+    let n = st.captures;
+    s.dev
+        .drive_until("captures go on", |st| st.captures > n)
+        .await;
+    s.send(SourceEvent::Browser(faro_proto::body::BrowserContext {
+        url: Some("https://adult.test/".into()),
+        title: None,
+        incognito: false,
+    }));
+    let flags = s.dev.status().flags;
+    s.dev
+        .drive_until("a flag from the domain list", |st| st.flags > flags)
+        .await;
+    s.dev.shutdown().await;
+}
+
+/// #206: the image model fails on every frame. Those frames are rated from
+/// context (captures, not failed ones), and after the capture failure
+/// threshold allies get an urgent `integrity_failure` naming the model,
+/// once. When the model rates frames again the status says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_model_is_a_model_fault_not_a_capture_failure() {
+    let (model, mode) = Flaky::model();
+    let mut s = setup_with(model, None).await;
+    let tampers = s.dev.status().tamper_events;
+    let captures = s.dev.status().captures;
+
+    mode.store(FAIL, Ordering::SeqCst);
+    // Five failed frames at the 60 s mean: well within half an hour.
+    let st = advance(&s.dev, 30 * 60_000, |st| st.tamper_events > tampers).await;
+    assert_eq!(st.tamper_events, tampers + 1, "{st:?}");
+    assert_eq!(st.capture_failures, 0, "{st:?}");
+    assert!(st.captures >= captures + 5, "{st:?}");
+    assert!(
+        st.detection
+            .model_missing
+            .as_deref()
+            .is_some_and(|m| m.starts_with("image model (failing)")),
+        "{st:?}"
+    );
+    let seq = s.dev.upload_all().await;
+    assert_eq!(
+        tamper_at(&s.w, &s.dev, seq).await,
+        TamperSignal::IntegrityFailure {
+            component: "image model (failing)".into()
+        }
+    );
+
+    // Once while it lasts.
+    let n = s.dev.status().captures;
+    let st = advance(&s.dev, 30 * 60_000, |st| st.captures > n + 5).await;
+    assert!(st.captures > n + 5, "{st:?}");
+    assert_eq!(st.tamper_events, tampers + 1, "{st:?}");
+
+    // The model rates again: the status clears.
+    mode.store(RATE, Ordering::SeqCst);
+    let st = advance(&s.dev, 10 * 60_000, |st| {
+        st.detection.model_missing.is_none()
+    })
+    .await;
+    assert_eq!(st.detection.model_missing, None, "{st:?}");
+    s.dev.shutdown().await;
+}
+
+/// The account a `capture_failing` event `seq` names.
+async fn failing_account(w: &World, dev: &Device, seq: u64) -> Option<String> {
+    match ally_body(w, dev, seq).await {
+        EventBody::Tamper {
+            signal: TamperSignal::CaptureFailing { .. },
+            account,
+        } => account,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #255: capture failures are counted per capture target. alex's captures
+/// fail until allies are told; after a switch to bea, her failures are
+/// reported for her (before, alex's report kept hers quiet until a capture
+/// worked), and switching back to alex doesn't report his again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_failures_are_counted_per_capture_target() {
+    let mut s = setup().await;
+    let fail = |s: &Setup, n: usize| {
+        for _ in 0..n {
+            s.send(SourceEvent::CaptureFailed {
+                reason: "test".into(),
+            });
+        }
+    };
+    fail(&s, 5);
+    s.dev
+        .wait("alex reported", |st| st.tamper_events == 1)
+        .await;
+    let seq = s.dev.upload_all().await;
+    assert_eq!(
+        failing_account(&s.w, &s.dev, seq).await.as_deref(),
+        Some("alex")
+    );
+
+    s.sessions(&[(ALEX, "alex", false), (BEA, "bea", true)]);
+    s.connected(BEA, "bea");
+    s.target(Some((BEA, "bea")));
+    let st = s
+        .dev
+        .wait("capturing from bea", |st| {
+            st.capture_account.as_deref() == Some("bea")
+        })
+        .await;
+    assert_eq!(
+        st.capture.consecutive_failures, 0,
+        "bea's own count: {st:?}"
+    );
+    fail(&s, 5);
+    s.dev.wait("bea reported", |st| st.tamper_events == 2).await;
+    let seq = s.dev.upload_all().await;
+    assert_eq!(
+        failing_account(&s.w, &s.dev, seq).await.as_deref(),
+        Some("bea")
+    );
+
+    // Back to alex, whose run was reported: one more failure is not news.
+    s.sessions(&[(ALEX, "alex", true), (BEA, "bea", false)]);
+    s.target(Some((ALEX, "alex")));
+    let st = s
+        .dev
+        .wait("capturing from alex", |st| {
+            st.capture_account.as_deref() == Some("alex")
+        })
+        .await;
+    assert_eq!(
+        st.capture.consecutive_failures, 5,
+        "alex's own count: {st:?}"
+    );
+    fail(&s, 1);
+    settle().await;
+    assert_eq!(s.dev.status().tamper_events, 2);
+    s.dev.shutdown().await;
+}
+
+/// #255: an agent killed again and again (each time it comes back within
+/// seconds, so no absence is long enough to report) is urgent
+/// `agent_killed_repeatedly` once the kill-loop threshold is reached, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_killed_again_and_again_is_reported_once() {
+    let mut s = setup().await;
+    let threshold = faro_service::config::CaptureConfig::default().agent_kill_threshold;
+    for _ in 0..threshold + 2 {
+        s.disconnected(ALEX, "alex", false);
+        s.connected(ALEX, "alex");
+        s.target(Some((ALEX, "alex")));
+        settle().await;
+    }
+    let st = s
+        .dev
+        .wait("the kill loop reported", |st| st.tamper_events >= 1)
+        .await;
+    settle().await;
+    assert_eq!(s.dev.status().tamper_events, 1, "once: {st:?}");
+    let seq = s.dev.upload_all().await;
+    let mut found = None;
+    for e in s.w.feed_events(&s.w.ally.session).await {
+        if e.seq <= seq && e.kind == EventKind::Tamper {
+            found = Some(tamper_at(&s.w, &s.dev, e.seq).await);
+        }
+    }
+    match found {
+        Some(TamperSignal::AgentKilledRepeatedly { count, .. }) => assert!(count >= threshold),
+        other => panic!("{other:?}"),
+    }
+    s.dev.shutdown().await;
+}
+
+/// #255: a pause asked for without an end still ends, after
+/// `MAX_PAUSE`, and a session without an agent during it is still
+/// reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_pause_ends_and_absence_is_counted_during_it() {
+    use faro_ipc::status::CaptureState;
+    let mut s = setup().await;
+    s.offline();
+    let started = s
+        .dev
+        .handle()
+        .pause(PauseRequest {
+            reason: None,
+            duration: None,
+        })
+        .await;
+    assert!(started, "the paused event committed");
+    let st = s
+        .dev
+        .wait("paused", |st| st.capture.state == CaptureState::Paused)
+        .await;
+    assert!(st.capture.paused_until_ms.is_some(), "{st:?}");
+
+    // alex's agent goes away during the pause: still reported.
+    s.disconnected(ALEX, "alex", false);
+    s.send(SourceEvent::Sessions(vec![SessionStatus {
+        id: ALEX.into(),
+        account: "alex".into(),
+        active: true,
+        agent: false,
+    }]));
+    let st = advance(&s.dev, AGENT_ABSENT_MS * 2, |st| st.agent_missing).await;
+    assert!(st.agent_missing, "{st:?}");
+
+    // The pause ends by itself.
+    s.dev
+        .clock
+        .advance(u64::try_from(MAX_PAUSE.as_millis()).expect("fits") + 60_000);
+    s.dev
+        .wait("the pause over", |st| {
+            st.capture.state != CaptureState::Paused
+        })
+        .await;
+    s.dev.shutdown().await;
 }

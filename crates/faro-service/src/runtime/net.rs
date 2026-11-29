@@ -10,7 +10,7 @@
 
 use super::blocking::{BlockLinks, BlockMsg};
 use super::core::Control;
-use super::status::StatusTx;
+use super::status::{ErrorSource, StatusTx};
 use crate::backoff::Backoff;
 use crate::client::{ClientError, InstanceClient};
 use crate::source::ReachOut;
@@ -223,10 +223,13 @@ impl Uploader {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(r.clone());
         self.status.update(|s| {
-            s.last_error = Some(format!(
-                "the instance refused event {} ({}): {}",
-                r.seq, r.kind, r.reason
-            ));
+            s.set_error(
+                ErrorSource::Upload,
+                format!(
+                    "the instance refused event {} ({}): {}",
+                    r.seq, r.kind, r.reason
+                ),
+            );
         });
         if r.instance_alerted() {
             return;
@@ -249,8 +252,13 @@ impl Uploader {
         uplink::drain_reports(
             &self.client,
             &self.outbox,
-            |_| self.status.update(|s| s.reports_uploaded += 1),
-            |e| self.status.update(|s| s.last_error = Some(e.to_string())),
+            |_| {
+                self.status.update(|s| {
+                    s.reports_uploaded += 1;
+                    s.clear_error(ErrorSource::Report);
+                })
+            },
+            |e| self.status.update(|s| s.set_error(ErrorSource::Report, e)),
         )
         .await?;
         Ok(())
@@ -281,11 +289,14 @@ impl Uploader {
 /// alerts on.
 fn moved_past(control: Option<&mpsc::Sender<Control>>, status: &StatusTx, skip: &ChainSkip) {
     status.update(|s| {
-        s.last_error = Some(format!(
-            "the instance already held events up to {}; skipped to {}",
-            skip.instance_head,
-            skip.to_seq + 1
-        ));
+        s.set_error(
+            ErrorSource::Upload,
+            format!(
+                "the instance already held events up to {}; skipped to {}",
+                skip.instance_head,
+                skip.to_seq + 1
+            ),
+        );
     });
     let Some(control) = control else {
         return;
@@ -468,22 +479,26 @@ impl ManifestRefresher {
                 self.status.update(|s| {
                     s.manifest = Some(r);
                     s.manifest_warning = None;
+                    s.clear_error(ErrorSource::Manifest);
                 });
             }
             Ok((set, ManifestDecision::Unchanged)) => {
                 self.status.update(|s| {
                     s.manifest = Some(set.manifest_ref());
                     s.manifest_warning = None;
+                    s.clear_error(ErrorSource::Manifest);
                 });
             }
             Err(OutboxError::Manifest(e)) => {
                 tracing::warn!(error = %e, "refused the instance's recipient manifest; keeping the current one");
-                self.status
-                    .update(|s| s.manifest_warning = Some(e.to_string()));
+                self.status.update(|s| {
+                    s.manifest_warning = Some(faro_ipc::status::short_reason(&e.to_string()))
+                });
             }
             Err(e) => {
                 tracing::error!(error = %e, "could not judge the recipient manifest");
-                self.status.update(|s| s.last_error = Some(e.to_string()));
+                self.status
+                    .update(|s| s.set_error(ErrorSource::Manifest, &e));
             }
         }
         Ok(())

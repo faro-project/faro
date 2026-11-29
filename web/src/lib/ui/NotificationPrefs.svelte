@@ -5,7 +5,13 @@
 	// "off" they still arrive in the digest, and the form says so.
 	import { onMount } from 'svelte';
 	import { api, describeError } from '../api.ts';
-	import { offsetAt, showQuietHours, zoneOffsets } from '../quiet-hours.ts';
+	import {
+		browserZone,
+		offsetAt,
+		showQuietHours,
+		zoneOffsetAt,
+		zoneOffsets
+	} from '../quiet-hours.ts';
 	import type { DeliveryMode, NotificationPrefs, QuietHours } from '../types.ts';
 	import Icon from './Icon.svelte';
 
@@ -18,7 +24,7 @@
 	let quiet = $state(false);
 	let quietStart = $state('22:00');
 	let quietEnd = $state('07:00');
-	/** Saved before a daylight-saving change: applied an hour off until saved again. */
+	/** Saved before the instance stored zones, then a daylight-saving change: applied an hour off until saved again. */
 	let quietStale = $state(false);
 	let error = $state('');
 	let saved = $state(false);
@@ -47,7 +53,10 @@
 		if (p.quiet_hours) {
 			// Shown in the browser's own time zone, as the same wall-clock hours
 			// across a daylight-saving change (`quiet-hours.ts`).
-			const shown = showQuietHours(p.quiet_hours, offsetAt(Date.now()), zoneOffsets());
+			const shown = showQuietHours(p.quiet_hours, offsetAt(Date.now()), zoneOffsets(), {
+				here: browserZone(),
+				offsetOf: (name) => zoneOffsetAt(name, Date.now())
+			});
 			quietStart = toTime(shown.start_min);
 			quietEnd = toTime(shown.end_min);
 			quietStale = shown.offsetStale;
@@ -75,7 +84,8 @@
 			? {
 					start_min: toMin(quietStart),
 					end_min: toMin(quietEnd),
-					tz_offset_min: offsetAt(Date.now())
+					tz_offset_min: offsetAt(Date.now()),
+					...(browserZone() ? { time_zone: browserZone() } : {})
 				}
 			: null;
 		try {

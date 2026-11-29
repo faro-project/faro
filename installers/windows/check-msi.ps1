@@ -19,7 +19,8 @@ Static checks (any account; nothing is installed). From the MSI's tables
   - the service FaroService: own process, automatic start, LocalSystem,
     `faro-service.exe run-service`, started on install and stopped and
     removed on uninstall with Windows Installer waiting for it, restarted on
-    failure (util:ServiceConfig), and a DACL that lets only SYSTEM and
+    failure (util:ServiceConfig), also after a stop with an error code
+    (MsiServiceConfig), and a DACL that lets only SYSTEM and
     Administrators start, stop, change or delete it;
   - %ProgramData%\Faro and its logs with SYSTEM/Administrators-only DACLs;
   - the faro:// handler under HKLM\Software\Classes;
@@ -41,9 +42,11 @@ directory, which needs no elevation for this package):
     scores three solid colours within 0.05 of Yahoo's original, and loads
     the domain list as the service does; a release build ignores
     [dev_thresholds], a -Dev one applies it;
+  - the default config sets no agent requirement (it is compiled in);
   - a release MSI: the MSI and both programs carry valid Authenticode
-    signatures, update-root.json is a signed root, and faro-service.exe has
-    the default config's signer requirement compiled in.
+    signatures that satisfy the signer requirement compiled into
+    faro-service.exe (`faro-service check-signer`), and update-root.json is
+    a signed root.
 
 Install checks (elevated, and only where the environment variable
 FARO_CHECK_MSI_INSTALL=1 is set or -RequireInstall is given, since they install
@@ -230,6 +233,14 @@ $rec = Get-Rows 'SELECT `ServiceName`, `FirstFailureActionType`, `SecondFailureA
 if ($rec.Count -ne 1 -or $rec[0][0] -ne $ServiceName -or ($rec[0][1..3] -ne 'restart').Count -ne 0) {
     Fail "recovery actions: $($rec | ForEach-Object { $_ -join ',' })"
 }
+# Failure actions after a stop with an error code too (ConfigType 4 is
+# SERVICE_CONFIG_FAILURE_ACTIONS_FLAG; Event 1 is install).
+if (-not (Has-Table 'MsiServiceConfig')) { Fail 'no MsiServiceConfig: the restarts would follow crashes only' }
+$svcConfig = Get-Rows 'SELECT `Name`, `Event`, `ConfigType`, `Argument` FROM `MsiServiceConfig`' 4
+$flag = @($svcConfig | Where-Object { $_[0] -eq $ServiceName -and [int]$_[2] -eq 4 })
+if ($flag.Count -ne 1 -or $flag[0][3] -ne '1' -or -not ([int]$flag[0][1] -band 1)) {
+    Fail "the service's failure-actions flag: $($flag | ForEach-Object { $_ -join ',' })"
+}
 $locks = Get-Rows 'SELECT `LockObject`, `Table`, `SDDLText` FROM `MsiLockPermissionsEx`' 3
 function Get-Lock([string]$table, [string]$object) {
     $l = @($locks | Where-Object { $_[1] -eq $table -and $_[0] -eq $object })
@@ -361,17 +372,19 @@ try {
     if ($dev -and $status -notmatch 'LOWERED') { Fail "the development service does not apply [dev_thresholds]: $status" }
     if (-not $dev -and $status -notmatch 'ignored') { Fail "the release service does not ignore [dev_thresholds]: $status" }
 
-    if ($dev) {
-        if ($toml -match '(?m)^agent_requirement') { Fail 'a development MSI''s default config must not set agent_requirement' }
-    } else {
-        if ($toml -notmatch "(?m)^agent_requirement = '(subject=`"[^`"]+`"[^']*)'") { Fail 'service.toml.default names no signer requirement' }
-        $signer = $Matches[1]
-        $bytes = [IO.File]::ReadAllBytes($service)
-        if ([Text.Encoding]::ASCII.GetString($bytes).IndexOf($signer) -lt 0) { Fail "faro-service.exe was built without the signer requirement $signer (FARO_WINDOWS_SIGNER)" }
+    # The signer requirement is compiled in, never in the config that
+    # upgrades don't replace (#222).
+    if ($toml -match '(?m)^\s*(\[ipc\]|agent_requirement)') { Fail 'the default config must not set ipc.agent_requirement' }
+    if (-not $dev) {
         foreach ($f in $Msi, $service, (Join-Path $px 'faro-agent.exe')) {
             $sig = Get-AuthenticodeSignature -LiteralPath $f
             if ($sig.Status -ne 'Valid') { Fail "$(Split-Path -Leaf $f) is not validly signed: $($sig.Status)" }
         }
+        # The service's own check, with the requirement compiled into it:
+        # what it will ask of its agent and of the next update.
+        $check = @(Exec { & $service check-signer $Msi $service (Join-Path $px 'faro-agent.exe') })
+        $check | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0) { Fail 'the MSI or a program is not signed as faro-service.exe requires (FARO_WINDOWS_SIGNER)' }
     }
     Say 'files: ok'
 
@@ -407,6 +420,8 @@ try {
             if ($qf -notmatch 'RESET_PERIOD \(in seconds\)\s*:\s*86400' -or ([regex]::Matches($qf, 'RESTART -- Delay = 10000')).Count -ne 3) {
                 Fail "the service's recovery actions: $qf"
             }
+            $qff = (Exec { & sc.exe qfailureflag $ServiceName }) -join "`n"
+            if ($qff -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') { Fail "the service restarts after crashes only: $qff" }
             $cmdKey = Get-ItemProperty 'HKLM:\Software\Classes\faro\shell\open\command'
             if ($cmdKey.'(default)' -ne $UrlCommand) { Fail "the faro: command is $($cmdKey.'(default)')" }
             if ($null -eq (Get-ItemProperty 'HKLM:\Software\Classes\faro').'URL Protocol') { Fail 'faro: is not marked as a URL protocol' }

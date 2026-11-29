@@ -4,7 +4,10 @@
 //! runs [`run_flow`] on a worker thread:
 //!
 //! 1. **Link.** From the link, or from a window with two fields (the link,
-//!    or the instance address and the code).
+//!    or the instance address and the code). An opened link may come from
+//!    any web page, so its host is shown first ([`link_screen`]), and the
+//!    service looks nothing up until the person continues (#255: otherwise
+//!    a page could make the root service fetch an address of its choosing).
 //! 2. **Confirm.** The service looks the instance up (`Preview`); the person
 //!    sees its name and address and the accounts that will be monitored,
 //!    with the same sentences as `faro-service enroll`, and confirms.
@@ -54,6 +57,44 @@ pub struct PasteScreen {
 /// Buttons of the confirm screen.
 pub const ENROLL_BUTTON: &str = "Enroll";
 pub const CANCEL_BUTTON: &str = "Cancel";
+/// The button of [`link_screen`].
+pub const CONTINUE_BUTTON: &str = "Continue";
+
+/// The host an opened `faro://enroll?i=…` link names (its `i`, with
+/// `https://` when it has no scheme), for [`link_screen`]. The service
+/// checks the link again.
+pub fn link_host(link: &str) -> Option<String> {
+    let u = url::Url::parse(link.trim()).ok()?;
+    let (_, i) = u.query_pairs().find(|(k, _)| k == "i")?;
+    let i = if i.contains("://") {
+        i.into_owned()
+    } else {
+        format!("https://{i}")
+    };
+    let host: String = url::Url::parse(&i)
+        .ok()?
+        .host_str()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    (!host.is_empty()).then_some(host)
+}
+
+/// Before an opened link is looked up: the host it names, and that nothing
+/// happens unless the person continues.
+pub fn link_screen(host: Option<&str>) -> Screen {
+    let body = match host {
+        Some(h) => format!(
+            "The link you opened names the Faro instance at {h}.\n\nContinue only if you \
+             meant to enroll this computer there. Faro then looks the instance up and shows \
+             you its name before anything changes."
+        ),
+        None => "The link you opened doesn't name a Faro address. Continue only if you meant \
+                 to enroll this computer."
+            .to_owned(),
+    };
+    Screen::new("Enroll this computer?", body)
+}
 
 /// The window that asks for the link, or the address and the code.
 pub fn paste_screen() -> PasteScreen {
@@ -205,6 +246,35 @@ pub fn no_service_screen(detail: &str) -> Screen {
 }
 
 /// Something went wrong before or while enrolling.
+/// How an administrator enrolls the computer without the agent: macOS
+/// `sudo` in Terminal; Windows an administrator terminal (the `&` is
+/// PowerShell's call operator, needed to run a quoted path).
+pub const ENROLL_COMMAND: &str = if cfg!(windows) {
+    "& \"C:\\Program Files\\Faro\\faro-service.exe\" enroll --link '\u{2026}'"
+} else {
+    "sudo /Library/Faro/bin/faro-service enroll --link '\u{2026}'"
+};
+/// Where [`ENROLL_COMMAND`] is typed.
+const ENROLL_COMMAND_WHERE: &str = if cfg!(windows) {
+    "in Terminal (Admin)"
+} else {
+    "in Terminal"
+};
+
+/// The administrator's approval didn't happen (the UAC prompt was
+/// cancelled, or the helper couldn't record it): nothing was sent to the
+/// service, so this is not one of the service's failures.
+pub fn not_approved_screen(detail: &str) -> Screen {
+    with_detail(
+        Screen::new(
+            "Enrolling needs an administrator",
+            "Nothing was changed. Choose Enroll again, and have an administrator of this \
+             computer approve it.",
+        ),
+        detail,
+    )
+}
+
 pub fn failure_screen(kind: FailureKind, detail: &str) -> Screen {
     let s = match kind {
         FailureKind::BadInput => Screen::new(
@@ -253,8 +323,9 @@ pub fn failure_screen(kind: FailureKind, detail: &str) -> Screen {
         ),
         FailureKind::Unavailable => Screen::new(
             "This computer can't be enrolled from here",
-            "Ask an administrator to enroll it in Terminal with:\nsudo \
-             /Library/Faro/bin/faro-service enroll --link '\u{2026}'",
+            format!(
+                "Ask an administrator to enroll it {ENROLL_COMMAND_WHERE} with:\n{ENROLL_COMMAND}"
+            ),
         ),
         FailureKind::Failed => Screen::new("Enrollment didn't work", "Please try again."),
     };
@@ -384,7 +455,18 @@ mod flow {
         };
 
         let target = match link {
-            Some(l) => EnrollTarget::Link(l),
+            Some(l) => {
+                // Opened from anywhere: nothing is looked up until the
+                // person has seen the host and continued.
+                if !ui.confirm(
+                    &link_screen(link_host(&l).as_deref()),
+                    CONTINUE_BUTTON,
+                    CANCEL_BUTTON,
+                ) {
+                    return;
+                }
+                EnrollTarget::Link(l)
+            }
             None => {
                 match ask(&EnrollRequest::Status, ANSWER_TIMEOUT) {
                     Ok(EnrollResponse::Status(s)) if s.enrolled => {
@@ -441,7 +523,7 @@ mod flow {
         {
             Ok(a) => a,
             Err(e) => {
-                ui.show(&failure_screen(FailureKind::Unavailable, &e), true);
+                ui.show(&not_approved_screen(&e), true);
                 return;
             }
         };
@@ -470,6 +552,17 @@ mod flow {
 mod tests {
     use super::*;
 
+    /// #259: a cancelled UAC prompt showed the macOS `sudo` command.
+    #[test]
+    fn screens_name_this_platforms_command() {
+        let by_hand = failure_screen(FailureKind::Unavailable, "");
+        assert!(by_hand.body.contains(ENROLL_COMMAND));
+        assert_eq!(by_hand.body.contains("sudo"), !cfg!(windows));
+        let declined = not_approved_screen("the administrator approval was cancelled");
+        assert!(!declined.body.contains("sudo") && !declined.body.contains("Terminal"));
+        assert!(declined.body.contains("cancelled"));
+    }
+
     fn preview() -> EnrollPreview {
         EnrollPreview {
             instance_name: "Sam's Faro".into(),
@@ -481,6 +574,21 @@ mod tests {
             guest_enabled: true,
             member_key_in_link: true,
         }
+    }
+
+    #[test]
+    fn an_opened_link_shows_its_host_first() {
+        let host = link_host("faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-1234");
+        assert_eq!(host.as_deref(), Some("faro.example.org"));
+        assert_eq!(
+            link_host("faro://enroll?c=x&i=faro.example.org").as_deref(),
+            Some("faro.example.org")
+        );
+        assert_eq!(link_host("faro://enroll?c=x"), None);
+        assert_eq!(link_host("not a link"), None);
+        let s = link_screen(host.as_deref());
+        assert!(s.body.contains("at faro.example.org."), "{}", s.body);
+        assert!(link_screen(None).body.contains("doesn't name"));
     }
 
     #[test]

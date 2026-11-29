@@ -155,6 +155,12 @@ pub fn window_text(hwnd: HWND) -> Option<String> {
     (!t.is_empty()).then(|| t.to_owned())
 }
 
+/// `len` bytes at address `at`, if they lie entirely inside `block`.
+fn value_in(block: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+    let start = at.checked_sub(block.as_ptr() as usize)?;
+    block.get(start..start.checked_add(len)?)
+}
+
 /// The `FileDescription` in an executable's version resource.
 pub fn file_description(path: &Path) -> Option<String> {
     let wide = HSTRING::from(path.as_os_str());
@@ -167,12 +173,15 @@ pub fn file_description(path: &Path) -> Option<String> {
     // SAFETY: `data` is `size` bytes, as passed.
     unsafe { GetFileVersionInfoW(PCWSTR(wide.as_ptr()), None, size, data.as_mut_ptr().cast()) }
         .ok()?;
-    let query = |sub: &str| -> Option<(*const u8, u32)> {
+    // `VerQueryValueW` returns a pointer into `data` and a length (bytes
+    // for binary values, UTF-16 units for strings). Neither is trusted: the
+    // value must lie inside `data`, or it is not read.
+    let query = |sub: &str, unit: usize| -> Option<&[u8]> {
         let sub = HSTRING::from(sub);
         let mut ptr: *mut core::ffi::c_void = std::ptr::null_mut();
         let mut len = 0u32;
-        // SAFETY: `data` is a version block filled above; on success `ptr`
-        // points into it for `len` units.
+        // SAFETY: `data` is a version block filled above; `ptr` and `len`
+        // are only written.
         let ok = unsafe {
             VerQueryValueW(
                 data.as_ptr().cast(),
@@ -181,31 +190,32 @@ pub fn file_description(path: &Path) -> Option<String> {
                 &mut len,
             )
         };
-        (ok.as_bool() && !ptr.is_null() && len > 0).then_some((ptr as *const u8, len))
+        if !ok.as_bool() || ptr.is_null() || len == 0 {
+            return None;
+        }
+        value_in(&data, ptr as usize, (len as usize).checked_mul(unit)?)
     };
     let mut langs: Vec<(u16, u16)> = Vec::new();
-    if let Some((p, bytes)) = query(r"\VarFileInfo\Translation") {
-        for i in 0..(bytes as usize / 4) {
-            // SAFETY: the translation table holds `bytes / 4` pairs of u16
-            // inside `data`; read unaligned to be safe.
-            let (lang, cp) = unsafe {
-                (
-                    (p.add(i * 4) as *const u16).read_unaligned(),
-                    (p.add(i * 4 + 2) as *const u16).read_unaligned(),
-                )
-            };
-            langs.push((lang, cp));
+    if let Some(table) = query(r"\VarFileInfo\Translation", 1) {
+        for [l0, l1, c0, c1] in table.as_chunks::<4>().0 {
+            langs.push((
+                u16::from_le_bytes([*l0, *l1]),
+                u16::from_le_bytes([*c0, *c1]),
+            ));
         }
     }
     langs.extend([(0x0409, 0x04b0), (0x0409, 0x04e4), (0x0000, 0x04b0)]);
     for (lang, cp) in langs {
         let key = format!(r"\StringFileInfo\{lang:04x}{cp:04x}\FileDescription");
-        if let Some((p, units)) = query(&key) {
-            // SAFETY: a string value of `units` UTF-16 units (including the
-            // terminator) inside `data`.
-            let s = unsafe { std::slice::from_raw_parts(p as *const u16, units as usize) };
-            let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
-            let text = String::from_utf16_lossy(&s[..end]);
+        if let Some(bytes) = query(&key, 2) {
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|&c| c != 0)
+                .collect();
+            let text = String::from_utf16_lossy(&units);
             let text = text.trim();
             if !text.is_empty() {
                 return Some(text.to_owned());
@@ -267,8 +277,9 @@ impl WinForeground {
 /// `Some(None)` means already on it.
 fn follow_input_desktop() -> Option<Option<crate::session::DesktopGuard>> {
     if crate::session::input_desktop().is_benign_pause() {
-        // Secure desktop: reads there are the same as before (nothing useful).
-        return Some(None);
+        // The system's desktop: nothing to read there, and this thread's
+        // own desktop would give the window from before it came up.
+        return None;
     }
     crate::session::attach_input_desktop().ok()
 }
@@ -335,6 +346,20 @@ mod tests {
             Some("chrome.exe")
         );
         assert_eq!(exe_id(Path::new(r"C:\")), None);
+    }
+
+    /// #259: a length `VerQueryValueW` reports is checked against the block.
+    #[test]
+    fn version_values_must_lie_inside_the_block() {
+        let block = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let base = block.as_ptr() as usize;
+        assert_eq!(value_in(&block, base + 2, 4), Some(&block[2..6]));
+        assert_eq!(value_in(&block, base, 8), Some(&block[..]));
+        assert_eq!(value_in(&block, base + 6, 4), None, "runs past the end");
+        assert_eq!(value_in(&block, base.wrapping_sub(1), 1), None, "before it");
+        assert_eq!(value_in(&block, base + 4, usize::MAX), None);
+        let exe = std::path::PathBuf::from(crate::tamper::system_root()).join("explorer.exe");
+        assert!(file_description(&exe).is_some_and(|d| !d.is_empty()));
     }
 
     #[test]

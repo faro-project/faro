@@ -455,15 +455,13 @@ async fn root_rotations_are_followed_and_served() {
         t.get("/v1/updates/roots/3.json", None).await.status,
         StatusCode::NOT_FOUND
     );
-    // Root 1 the mirror never stored: passed through from upstream when
-    // present there, otherwise 404 (clients ship root 1).
+    // Root 1 ships with every client, so no client asks for it: never
+    // served, and never fetched from upstream on request.
+    write_root(&up.release_dir(), 1, &up.project.first_root()).unwrap();
     assert_eq!(
         t.get("/v1/updates/roots/1.json", None).await.status,
         StatusCode::NOT_FOUND
     );
-    write_root(&up.release_dir(), 1, &up.project.first_root()).unwrap();
-    let r1 = t.get("/v1/updates/roots/1.json", None).await;
-    assert_eq!(r1.raw, up.project.first_root());
     for bad in ["0.json", "x.json", "2", "2.json.bak"] {
         assert_eq!(
             t.get(&format!("/v1/updates/roots/{bad}"), None)
@@ -473,6 +471,156 @@ async fn root_rotations_are_followed_and_served() {
             "{bad}"
         );
     }
+}
+
+/// A project at root 3, with rotations 2 and 3 published, and an
+/// instance configured with root 3 (a newer server than its clients).
+fn at_root_three(now: i64) -> (Upstr, Vec<u8>, Vec<u8>) {
+    let mut up = Upstr::new(now);
+    let (_, root2) = up.project.rotate_root();
+    let (_, root3) = up.project.rotate_root();
+    write_root(&up.release_dir(), 2, &root2).unwrap();
+    write_root(&up.release_dir(), 3, &root3).unwrap();
+    std::fs::write(&up.root_file, &root3).unwrap();
+    up.publish(&catalog(), now + 7 * DAY_MS);
+    (up, root2, root3)
+}
+
+/// A client that shipped with root 1 catches up through the instance.
+async fn client_with_root_one_catches_up(t: &TestApp, up: &Upstr, now: i64) {
+    let mut client = Updater::bootstrap(&up.project.first_root()).unwrap();
+    for n in 2..=3 {
+        let r = t.get(&format!("/v1/updates/roots/{n}.json"), None).await;
+        assert_eq!(r.status, StatusCode::OK, "root {n}");
+        client.update_root(&r.raw).unwrap();
+    }
+    assert_eq!(
+        t.get("/v1/updates/roots/4.json", None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let ts = t.get("/v1/updates/timestamp.json", None).await;
+    client.verify_timestamp(&ts.raw, now).unwrap();
+    let tg = t.get("/v1/updates/targets.json", None).await;
+    client.verify_targets(&tg.raw, now).unwrap();
+}
+
+/// A mirror whose own root is newer than a client's holds the roots in
+/// between, online or air-gapped, and serves them from disk.
+#[tokio::test]
+async fn roots_at_or_below_the_mirrors_own_are_served() {
+    let now = now();
+    let (up, root2, root3) = at_root_three(now);
+
+    let t = air_gapped(&up).await;
+    t.clock.set_ms(now);
+    let status = import(&t, &up.release_dir()).await.unwrap();
+    assert!(status.failed.is_empty(), "{:?}", status.failed);
+    assert_eq!(status.root_version, Some(3));
+    client_with_root_one_catches_up(&t, &up, now).await;
+
+    let t = online(&up).await;
+    t.clock.set_ms(now);
+    let status = refresh(&t).await.unwrap();
+    assert!(status.failed.is_empty(), "{:?}", status.failed);
+    // Held, not passed through: gone from upstream, still served.
+    std::fs::remove_dir_all(up.release_dir().join("roots")).unwrap();
+    client_with_root_one_catches_up(&t, &up, now).await;
+    assert_eq!(t.get("/v1/updates/roots/2.json", None).await.raw, root2);
+    assert_eq!(t.get("/v1/updates/roots/3.json", None).await.raw, root3);
+    // A later refresh keeps them (they are on disk and still link).
+    let status = refresh(&t).await.unwrap();
+    assert!(status.failed.is_empty(), "{:?}", status.failed);
+    assert_eq!(t.get("/v1/updates/roots/2.json", None).await.raw, root2);
+}
+
+/// An older root that doesn't lead to the mirror's (another project's, or
+/// a broken copy) is neither stored nor served, and one already stored
+/// that no longer leads there is replaced.
+#[tokio::test]
+async fn an_older_root_outside_the_chain_is_not_served() {
+    let now = now();
+    let (up, root2, _) = at_root_three(now);
+    let mut other = ToyProject::new(now + 365 * DAY_MS);
+    let (_, forged) = other.rotate_root();
+    write_root(&up.release_dir(), 2, &forged).unwrap();
+
+    let t = air_gapped(&up).await;
+    t.clock.set_ms(now);
+    let status = import(&t, &up.release_dir()).await.unwrap();
+    assert!(
+        status
+            .failed
+            .iter()
+            .any(|f| f.contains("roots/2.json: does not lead to root 3")),
+        "{:?}",
+        status.failed
+    );
+    assert_eq!(
+        t.get("/v1/updates/roots/2.json", None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        t.get("/v1/updates/roots/3.json", None).await.status,
+        StatusCode::OK
+    );
+
+    // A tampered copy on disk is fetched again.
+    write_root(&up.release_dir(), 2, &root2).unwrap();
+    let stored = mirror(&t).dir().join("meta/roots/2.json");
+    std::fs::write(&stored, &forged).unwrap();
+    let status = import(&t, &up.release_dir()).await.unwrap();
+    assert!(status.failed.is_empty(), "{:?}", status.failed);
+    assert_eq!(t.get("/v1/updates/roots/2.json", None).await.raw, root2);
+    // Files outside the chain are removed.
+    std::fs::write(mirror(&t).dir().join("meta/roots/7.json"), &forged).unwrap();
+    import(&t, &up.release_dir()).await.unwrap();
+    assert_eq!(
+        t.get("/v1/updates/roots/7.json", None).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// An on-demand fetch that failed, or found upstream without the
+/// artifact, isn't tried again for a while: requests don't reach upstream.
+#[tokio::test]
+async fn failed_on_demand_fetches_are_not_retried_at_once() {
+    let now = now();
+    let mut up = Upstr::new(now);
+    let mut cat = catalog();
+    up.publish(&cat, now + 7 * DAY_MS);
+    let t = online(&up).await;
+    t.clock.set_ms(now);
+    refresh(&t).await.unwrap();
+
+    // Tampered upstream: refused, and still refused once upstream is fixed.
+    let good = cat[0].clone();
+    cat[0].content = cat[0].content.iter().map(|b| b ^ 1).collect();
+    write_artifact(&up.release_dir(), &cat[0]).unwrap();
+    let path = format!("/v1/updates/targets/{PKG_100}");
+    let r = t.get(&path, None).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.error_code(), "upstream_unavailable");
+    write_artifact(&up.release_dir(), &good).unwrap();
+    let r = t.get(&path, None).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Missing upstream: 404, and still 404 once it is back.
+    let model = cat.iter().find(|a| a.name == MODEL).unwrap().clone();
+    std::fs::remove_file(mirror(&t).dir().join("artifacts").join(hex::encode(
+        faro_proto::Hash32::of(&model.content).as_bytes(),
+    )))
+    .unwrap();
+    let upstream_copy = up.release_dir().join("targets").join(MODEL);
+    std::fs::remove_file(&upstream_copy).unwrap();
+    let path = format!("/v1/updates/targets/{MODEL}");
+    assert_eq!(t.get(&path, None).await.status, StatusCode::NOT_FOUND);
+    write_artifact(&up.release_dir(), &model).unwrap();
+    assert_eq!(t.get(&path, None).await.status, StatusCode::NOT_FOUND);
+
+    // A refresh's prefetch isn't held back by it.
+    let status = refresh(&t).await.unwrap();
+    assert!(status.failed.is_empty(), "{:?}", status.failed);
+    assert_eq!(t.get(&path, None).await.status, StatusCode::OK);
 }
 
 /// The admin's channel is what clients are told to follow and what the

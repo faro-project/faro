@@ -11,10 +11,14 @@
 //!   PROTOCOL.md §5.1), redirects are never followed (a redirect would carry
 //!   the token to another origin and break the path signature), and nothing
 //!   parsed here is trusted until the caller verifies its signatures.
-//! * **Pinning.** [`InstanceClient::check_identity`] re-fetches
-//!   `/.well-known/faro` and requires the instance id and identity key pinned
-//!   at enrollment. TLS authenticates the host name; the pin catches a
-//!   re-installed or substituted instance behind the same name.
+//! * **Identity check.** [`InstanceClient::check_identity`] re-fetches
+//!   `/.well-known/faro` and requires the instance id and identity key
+//!   recorded at enrollment. Nothing the instance sends is signed with that
+//!   key, so this is a comparison, not proof: it notices an instance that was
+//!   re-installed or replaced by someone who didn't copy the old document,
+//!   but whoever controls the host name (TLS authenticates only that) can
+//!   serve the old values. What protects the member's data is that the
+//!   device trusts only what the member's key signed.
 //! * **Clock.** Requests are stamped with the device wall clock corrected by
 //!   the offset observed in the instance's `Date` header when that offset is
 //!   large. The instance's ±5 minute window is replay protection, not a

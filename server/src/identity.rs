@@ -4,13 +4,16 @@
 //! is stored as the raw 32-byte seed in `<data_dir>/identity.key` with mode
 //! 0600, outside the database, because:
 //!
-//! * a database dump or backup should not carry the instance's identity;
+//! * a database dump (or the `faro.db` snapshot on its own) should not carry
+//!   the instance's identity. The `backup` tarball does include this file,
+//!   because a restore is useless without it, so the tarball is as sensitive
+//!   as the key;
 //! * the bearer-token hashing key is derived from it ([`TokenHasher`]), so a
 //!   leaked database alone cannot be used to brute-force short codes.
 //!
 //! Losing this file means every client's pinned key stops matching and every
-//! session/device token becomes unverifiable, so `backup` (stage B) must
-//! include it, and startup refuses to run if the key on disk does not match
+//! session/device token becomes unverifiable, so `backup` includes
+//! it, and startup refuses to run if the key on disk does not match
 //! the public key recorded in the database.
 
 use crate::tokens::TokenHasher;

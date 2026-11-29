@@ -13,12 +13,16 @@
 //!   (`service.toml`, `faro-service.log`) and version numbers stay.
 //! - **Windows user paths** (`C:\Users\alex\…` becomes `C:\Users\[user]\…`)
 //!   and, when given with [`Redactor::with_local_names`], this computer's
-//!   name, its domain and the account's name wherever they appear
-//!   (`ALEX-PC`, `CORP\alex`, `\\ALEX-PC\share`).
+//!   names and accounts wherever they appear: on Windows its name, its
+//!   domain and the account's name (`ALEX-PC`, `CORP\alex`,
+//!   `\\ALEX-PC\share`); on a Mac the device name it was enrolled with,
+//!   its computer and host names, and every account the status names.
 //! - **The values of log fields that name private data**: a field whose
 //!   name has a word from [`PRIVATE_LOG_WORDS`] (`title=…`, `app=…`,
-//!   `body=…`) or [`EXTRA_PRIVATE_WORDS`], in `name=value` form or as a
-//!   field inside a printed value (`Foreground { title: Some("…") }`). This
+//!   `body=…`) or [`EXTRA_PRIVATE_WORDS`] (`account=…` among them), in
+//!   `name=value` form, as a field inside a printed value
+//!   (`Foreground { title: Some("…") }`) or as a JSON key
+//!   (`"device_name": "…"`). This
 //!   is how window titles go: nothing in a title can be recognized by its
 //!   shape, so Faro's `debug!` and `trace!` calls log them only as fields
 //!   so named (`faro-platform`'s `log_privacy` test makes sure).
@@ -67,6 +71,10 @@ pub const EXTRA_PRIVATE_WORDS: &[&str] = &[
     "secret",
     "key",
     "query",
+    // Account short names (`account=alex`, `"capture_account": "alex"`).
+    "account",
+    "accounts",
+    "user",
 ];
 
 /// File extensions that look like a top-level domain but are file names
@@ -462,8 +470,12 @@ fn redact_fields(s: &str) -> String {
             end += 1;
         }
         let name = &s[i..end];
+        // A JSON key (`"device_name": "…"`, as `status.json` has them).
+        let quoted_key = i > 0 && b[i - 1] == b'"' && s[end..].starts_with("\": ");
         let value_at = if b.get(end) == Some(&b'=') && b.get(end + 1) != Some(&b'=') {
             Some(end + 1)
+        } else if quoted_key && matches!(b.get(end + 3), Some(b'"' | b'[')) {
+            Some(end + 3)
         } else if s[end..].starts_with(": ")
             && (s[end + 2..].starts_with('"')
                 || s[end + 2..].starts_with("Some(")
@@ -716,6 +728,23 @@ mod tests {
             "outcome=Checked { window_title: [redacted], count: 2 } body=[redacted] \
              device_name=[redacted] error=boom\n"
         );
+    }
+
+    /// #255: `status.json`'s keys are quoted, and account names are
+    /// private too.
+    #[test]
+    fn json_keys_and_account_fields_go() {
+        let t = r().text(
+            "  \"device_name\": \"Alex's MacBook\",\n  \"capture_account\": \"alex\",\n  \
+             \"unmonitored_accounts\": [\"bea\"],\n  \"captures\": 3,\n",
+        );
+        assert_eq!(
+            t,
+            "  \"device_name\": [redacted],\n  \"capture_account\": [redacted],\n  \
+             \"unmonitored_accounts\": [redacted],\n  \"captures\": 3,\n"
+        );
+        let t = r().log("2026-11-25T10:00:00Z  INFO faro_service: agent connected account=alex\n");
+        assert!(t.ends_with("account=[redacted]\n"), "{t}");
     }
 
     #[test]

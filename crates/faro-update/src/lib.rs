@@ -54,17 +54,21 @@
 //! are **listed for that role** must carry a valid signature. Unknown key
 //! ids and keys belonging to another role are ignored; repeated entries for
 //! one key count once; malformed entries (bad base64, wrong length, invalid
-//! signature) are skipped rather than fatal, so a mirror appending garbage
-//! can't invalidate good metadata — but they can't count either. At most
-//! [`MAX_SIGNATURES`] entries are examined.
+//! signature) are skipped rather than fatal, so a few garbage entries
+//! appended by a mirror can't invalidate good metadata — but they can't
+//! count either. An envelope with more than [`MAX_SIGNATURES`] entries is
+//! rejected as a whole, before any signature is checked, so a mirror can
+//! still make good metadata fail by appending enough of them (it could
+//! equally withhold the file).
 //!
 //! ## Client state machine
 //!
 //! The caller persists a [`TrustedState`] (current root, newest accepted
 //! timestamp and targets versions with payload hashes, and the highest time
-//! observed) and drives an [`Updater`]:
+//! observed) and drives an [`Updater`], resumed at startup with
+//! [`Updater::resume`] from that state and the root it shipped with:
 //!
-//! 1. **Root rotation** — [`Updater::update_root`] with `root/{v+1}.json`,
+//! 1. **Root rotation** — [`Updater::update_root`] with `roots/{v+1}.json`,
 //!    repeated until the mirror has none newer. Each new root must have
 //!    version exactly `old + 1` and be signed by a threshold of the old
 //!    root's root keys *and* of its own root keys. If a targets or timestamp

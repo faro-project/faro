@@ -109,9 +109,15 @@
                               ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="10"
                               ResetPeriodInDays="1" />
+          <!-- The restarts also follow a stop with an error code, not only a
+               crash (FailureActionsOnNonCrashFailures; scm::RESTART_DELAYS_MS
+               and install-service match all of this). -->
+          <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError"
+                         OnInstall="yes" OnReinstall="yes" />
           <!-- Must equal faro_platform_windows::scm::SERVICE_SDDL, the source of
-               truth (the service re-applies it at startup); a test in scm.rs
-               and check-msi.ps1 compare them. -->
+               truth, which the development install-service applies; a test in
+               scm.rs and check-msi.ps1 compare them. The service itself can't
+               change it (SYSTEM has no WRITE_DAC in it). -->
           <PermissionEx Sddl="D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLORC;;;IU)(A;;CCLCSWLORC;;;SU)" />
         </ServiceInstall>
         <!-- Wait="yes": an install whose new service doesn't start fails and

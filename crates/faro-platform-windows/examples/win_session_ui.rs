@@ -2,10 +2,10 @@
 //! the UI without a service:
 //!
 //! ```text
-//! cargo run -p faro-platform-windows --example session_ui [SECONDS]
-//! cargo run -p faro-platform-windows --example session_ui open-url "faro://enroll?i=x&c=y"
-//! cargo run -p faro-platform-windows --example session_ui register-url-scheme
-//! cargo run -p faro-platform-windows --example session_ui unregister-url-scheme
+//! cargo run -p faro-platform-windows --example win_session_ui [SECONDS]
+//! cargo run -p faro-platform-windows --example win_session_ui open-url "faro://enroll?i=x&c=y"
+//! cargo run -p faro-platform-windows --example win_session_ui register-url-scheme
+//! cargo run -p faro-platform-windows --example win_session_ui unregister-url-scheme
 //! ```
 //!
 //! The notice appears after a second (`FARO_SAMPLE_NOTICE=0` skips it); the

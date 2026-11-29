@@ -2,10 +2,14 @@
 //!
 //! 1. A member invites an address: `POST /v1/me/invites {email}`. The
 //!    invite token (256-bit, stored hashed, 7 days) is emailed as
-//!    `<public_url>/invite#token=…` (a URL fragment, so it never reaches
-//!    access logs or `Referer`).
+//!    `<public_url>/invite#token=…` (a URL fragment, so the page load never
+//!    reaches access logs or `Referer`).
 //! 2. The invitee opens the link: `GET /v1/invites/{token}` shows who
-//!    invited them and on which instance.
+//!    invited them and on which instance. That call has the token in its
+//!    **path**, so a reverse proxy's access log records it (and the accept
+//!    call below). The token is single-use and expires, and it only lets the
+//!    invited address sign in or accept, but operators are told to keep those
+//!    paths out of logs they ship elsewhere (SELF-HOSTING.md).
 //! 3. They sign in with the invited address (an outstanding invite lets that
 //!    address create an account even under `invite-only` registration; see
 //!    [`crate::api::auth`]). Their browser generates an X25519 keypair,
@@ -149,12 +153,7 @@ pub(crate) async fn create(
         subject,
         text,
     };
-    let mailer = state.mailer();
-    tokio::spawn(async move {
-        if let Err(e) = mailer.send(mail).await {
-            tracing::warn!(code = e.code(), "could not send invitation email");
-        }
-    });
+    crate::mailer::send_detached(&state.mailer(), mail, "invitation");
     Ok(InviteCreated {
         email: email.to_owned(),
         expires_at_ms,
@@ -534,7 +533,8 @@ pub async fn put_my_wrapped_ally_key(
         ));
     }
     let now = state.now_ms();
-    if req.issued_at_ms > now || now - req.issued_at_ms > REQUEST_MAX_SKEW_MS {
+    if req.issued_at_ms > now || now.abs_diff(req.issued_at_ms) > REQUEST_MAX_SKEW_MS.unsigned_abs()
+    {
         return Err(AppError::bad_request(
             "stale_request",
             "the challenge has expired; ask for a new one",

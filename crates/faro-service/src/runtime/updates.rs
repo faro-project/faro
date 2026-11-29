@@ -40,6 +40,10 @@ pub fn rejected_package_signal(version: &faro_update::Version, reason: &str) -> 
 fn describe(outcome: &Result<Outcome, CheckError>) -> (String, bool) {
     let text = match outcome {
         Ok(Outcome::Unavailable) => "the instance has no release to offer".to_owned(),
+        Ok(Outcome::Stale { .. }) => format!(
+            "the instance has offered no verified release for over {} days",
+            crate::update::STALE_AFTER_MS / 86_400_000
+        ),
         Ok(Outcome::UpToDate) => "up to date".to_owned(),
         Ok(Outcome::NotInstallable { version }) => {
             format!("{version} is available; this build does not install updates")
@@ -55,7 +59,10 @@ fn describe(outcome: &Result<Outcome, CheckError>) -> (String, bool) {
     };
     let failed = matches!(
         outcome,
-        Ok(Outcome::GaveUp { .. } | Outcome::Rejected { .. } | Outcome::PreviouslyRejected { .. })
+        Ok(Outcome::GaveUp { .. }
+            | Outcome::Rejected { .. }
+            | Outcome::PreviouslyRejected { .. }
+            | Outcome::Stale { .. })
     );
     (short_reason(&text), failed)
 }

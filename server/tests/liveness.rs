@@ -5,7 +5,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use faro_proto::api::{DeviceState, Heartbeat};
+use faro_proto::api::DeviceState;
 use faro_proto::{EventKind, Hash32, Urgency};
 use faro_server::db::repo::uptime;
 use faro_server::liveness;
@@ -211,27 +211,6 @@ async fn admin_can_change_the_grace_period_live() {
     assert_eq!(missed(&t.alerts(&member).await).len(), 1);
 }
 
-/// A heartbeat claiming a chain position.
-async fn heartbeat_at(
-    t: &TestApp,
-    dev: &TestDevice,
-    last_seq: Option<u64>,
-    last_hash: Option<Hash32>,
-) -> Resp {
-    let hb = dev.key.sign_heartbeat(Heartbeat {
-        instance_id: t.instance_id(),
-        device_id: dev.id.clone(),
-        ts_ms: t.clock_ms(),
-        mono_ms: 1,
-        boot_id: "boot-1".into(),
-        state: DeviceState::Active,
-        last_seq,
-        last_hash,
-        block_list_applied: None,
-    });
-    t.device_post(dev, "/v1/heartbeat", &hb).await
-}
-
 fn urgent_alerts<'a>(
     alerts: &'a [faro_server::db::repo::alerts::AlertRow],
     kind: &str,
@@ -397,7 +376,7 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
     t.post_events(&dev, &[ev]).await;
     // Keeping up: claiming the held head is fine.
     assert_eq!(
-        heartbeat_at(&t, &dev, Some(0), Some(dev.head.prev_hash))
+        t.heartbeat_at(&dev, Some(0), Some(dev.head.prev_hash))
             .await
             .status,
         StatusCode::OK
@@ -407,7 +386,7 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
     let steps = (grace_ms(&t) + 2 * H) / (5 * 60_000);
     for _ in 0..steps {
         t.clock.advance_ms(5 * 60_000);
-        heartbeat_at(&t, &dev, Some(5), None).await;
+        t.heartbeat_at(&dev, Some(5), None).await;
         liveness::run_once(&t.state, run_started).await.unwrap();
     }
     let alerts = t.alerts(&member).await;
@@ -441,7 +420,7 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
     t.post_events(&dev, &evs).await;
     for _ in 0..steps {
         t.clock.advance_ms(5 * 60_000);
-        heartbeat_at(&t, &dev, Some(dev.head.next_seq), None).await;
+        t.heartbeat_at(&dev, Some(dev.head.next_seq), None).await;
         let ev = dev.next_event(EventKind::Capture, Urgency::None);
         t.post_events(&dev, &[ev]).await;
         liveness::run_once(&t.state, run_started).await.unwrap();
@@ -472,7 +451,7 @@ async fn a_heartbeat_that_leaves_out_or_lowers_its_position_cannot_reset_the_sta
             // No hash: this is not about forks (a seq the instance holds
             // with another hash is one).
             assert_eq!(
-                heartbeat_at(&t, &dev, claim, None).await.status,
+                t.heartbeat_at(&dev, claim, None).await.status,
                 StatusCode::OK
             );
             liveness::run_once(&t.state, run_started).await.unwrap();
@@ -556,11 +535,13 @@ async fn a_heartbeat_naming_a_different_chain_is_a_fork() {
     ];
     t.post_events(&dev, &evs).await;
     // The right hash for the held head: nothing.
-    heartbeat_at(&t, &dev, Some(1), Some(dev.head.prev_hash)).await;
+    t.heartbeat_at(&dev, Some(1), Some(dev.head.prev_hash))
+        .await;
     assert!(urgent_alerts(&t.alerts(&member).await, "chain_gap", "heartbeat_fork").is_empty());
     // A different one: the device holds a rewritten chain.
     for _ in 0..2 {
-        let r = heartbeat_at(&t, &dev, Some(1), Some(Hash32::ZERO)).await;
+        // (Not the all-zero hash: that signs as no hash and is refused.)
+        let r = t.heartbeat_at(&dev, Some(1), Some(Hash32([7; 32]))).await;
         assert_eq!(r.status, StatusCode::OK);
     }
     assert_eq!(

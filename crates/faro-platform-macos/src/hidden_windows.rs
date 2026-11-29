@@ -89,32 +89,17 @@
 //! would have to check each app's code signature (team id), since a bundle
 //! id can be copied by anyone.
 
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
-
-use faro_platform::TamperSignal;
+pub use faro_platform::hidden_windows::{
+    app_label, HiddenApp, HiddenWindowTracker, Reading, FIRE_AFTER_POLLS, MAX_APP_LABEL,
+    MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE, REARM_AFTER, REPORT_AGAIN_AFTER,
+    TRUST_UNRELIABLE_AFTER,
+};
+use faro_platform::hidden_windows::{
+    apps_with_enough_area, non_empty_label as non_empty, HiddenArea,
+};
 
 /// `kCGWindowSharingNone`.
 pub const SHARING_NONE: i64 = 0;
-/// Hidden windows thinner than this (points) are strips.
-pub const MIN_STRIP_SIDE: f64 = 64.0;
-/// Strips count once an app has this many: more than the four sides of a
-/// border around a shared screen.
-pub const MIN_STRIPS: usize = 5;
-/// Total hidden area (square points) at which an app is reported.
-pub const MIN_HIDDEN_AREA: f64 = 200.0 * 200.0;
-/// Polls in a row an app must hide windows before it is reported, so a
-/// window that flashes past during a transition doesn't count.
-pub const FIRE_AFTER_POLLS: u32 = 2;
-/// Time without a hidden window after which an app is forgotten, and
-/// reported again as new.
-pub const REARM_AFTER: Duration = Duration::from_secs(5 * 60);
-/// While an app keeps hiding windows, it is reported again this often.
-pub const REPORT_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
-/// How long every reading may be unreliable before it is believed.
-pub const TRUST_UNRELIABLE_AFTER: Duration = Duration::from_secs(5 * 60);
-/// Longest app name the signal carries, in characters.
-pub const MAX_APP_LABEL: usize = 64;
 
 /// Normal application windows live on layer 0.
 const NORMAL_WINDOW_LAYER: i64 = 0;
@@ -193,27 +178,6 @@ pub struct Process {
     pub signing_id: Option<String>,
 }
 
-/// An app with enough hidden window area this poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HiddenApp {
-    /// Stable identity: the code signature's Team ID and identifier (or
-    /// Apple's), else the executable path, else the pid. Never the bundle
-    /// id, which any app can claim.
-    pub key: String,
-    /// What the signal says: the app's name and who signed it.
-    pub name: String,
-}
-
-/// One poll's result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reading {
-    /// The window list can't be trusted this poll (see module docs). The
-    /// apps are what it would mean if it could.
-    Unreliable(Vec<HiddenApp>),
-    /// Apps hiding windows, front to back (possibly none).
-    Hidden(Vec<HiddenApp>),
-}
-
 /// On screen and drawn at all.
 fn shown(w: &WindowInfo) -> bool {
     w.pid > 0 && w.alpha > 0.0 && w.width > 0.0 && w.height > 0.0
@@ -255,24 +219,6 @@ pub fn is_allowed_os_process(p: &Process) -> bool {
             .is_some_and(|path| OS_PROGRAMS.iter().any(|(listed, _)| *listed == path))
 }
 
-/// Control characters removed, trimmed, at most [`MAX_APP_LABEL`]
-/// characters.
-pub fn app_label(name: &str) -> String {
-    let cut: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(MAX_APP_LABEL)
-        .collect();
-    cut.trim_end().to_owned()
-}
-
-fn non_empty(s: Option<&str>) -> Option<String> {
-    s.map(app_label).filter(|s| !s.is_empty())
-}
-
 /// The app's identity and what the signal calls it (see module docs).
 pub fn hidden_app(pid: i32, p: &Process, owner_name: Option<&str>) -> HiddenApp {
     let signed_id = p.signing_id.as_deref().filter(|id| !id.is_empty());
@@ -312,47 +258,6 @@ pub fn hidden_app(pid: i32, p: &Process, owner_name: Option<&str>) -> HiddenApp 
     }
 }
 
-/// Hidden area of one pid or app: whole windows, and strips.
-#[derive(Debug, Clone, Copy, Default)]
-struct Area {
-    windows: f64,
-    strips: f64,
-    strip_count: usize,
-}
-
-impl Area {
-    fn add(&mut self, other: Area) {
-        self.windows += other.windows;
-        self.strips += other.strips;
-        self.strip_count += other.strip_count;
-    }
-
-    /// What counts towards [`MIN_HIDDEN_AREA`] (see module docs).
-    fn counted(&self) -> f64 {
-        if self.strip_count >= MIN_STRIPS {
-            self.windows + self.strips
-        } else {
-            self.windows
-        }
-    }
-
-    fn of(w: &WindowInfo) -> Area {
-        let area = w.width * w.height;
-        if is_strip(w) {
-            Area {
-                strips: area,
-                strip_count: 1,
-                ..Area::default()
-            }
-        } else {
-            Area {
-                windows: area,
-                ..Area::default()
-            }
-        }
-    }
-}
-
 /// Apps hiding enough window area in `windows` (front to back), skipping
 /// `own_pid` and macOS's own processes. `resolve` is only called for pids
 /// that own a hidden window.
@@ -376,12 +281,12 @@ pub fn read_lazily(
         return Reading::Unreliable(Vec::new());
     }
     // Hidden area per pid, in front-to-back order of first appearance.
-    let mut per_pid: Vec<(i32, Area, Option<&str>)> = Vec::new();
+    let mut per_pid: Vec<(i32, HiddenArea, Option<&str>)> = Vec::new();
     for w in windows {
         if w.sharing != SHARING_NONE || w.pid == own_pid || !shown(w) {
             continue;
         }
-        let area = Area::of(w);
+        let area = HiddenArea::of(w.width, w.height);
         match per_pid.iter_mut().find(|(pid, _, _)| *pid == w.pid) {
             Some(entry) => entry.1.add(area),
             None => per_pid.push((w.pid, area, w.owner_name.as_deref())),
@@ -389,110 +294,14 @@ pub fn read_lazily(
     }
     // Several processes of one app (one signature, or one executable) add
     // up.
-    let mut per_app: Vec<(HiddenApp, Area)> = Vec::new();
-    for (pid, area, owner_name) in per_pid {
+    let apps = apps_with_enough_area(per_pid.into_iter().filter_map(|(pid, area, owner_name)| {
         let p = resolve(pid);
-        if is_allowed_os_process(&p) {
-            continue;
-        }
-        let app = hidden_app(pid, &p, owner_name);
-        match per_app.iter_mut().find(|(a, _)| a.key == app.key) {
-            Some(entry) => entry.1.add(area),
-            None => per_app.push((app, area)),
-        }
-    }
-    let apps = per_app
-        .into_iter()
-        .filter(|(_, area)| area.counted() >= MIN_HIDDEN_AREA)
-        .map(|(app, _)| app)
-        .collect();
+        (!is_allowed_os_process(&p)).then(|| (hidden_app(pid, &p, owner_name), area))
+    }));
     if unreliable {
         Reading::Unreliable(apps)
     } else {
         Reading::Hidden(apps)
-    }
-}
-
-#[derive(Debug)]
-struct AppState {
-    /// Polls in a row with a hidden window.
-    seen: u32,
-    last_seen: Instant,
-    reported_at: Option<Instant>,
-}
-
-/// Turns readings into signals (see module docs): reported once an app has
-/// hidden windows for [`FIRE_AFTER_POLLS`] polls, again every
-/// [`REPORT_AGAIN_AFTER`] while it goes on, and forgotten after
-/// [`REARM_AFTER`] without a hidden window.
-#[derive(Debug, Default)]
-pub struct HiddenWindowTracker {
-    apps: HashMap<String, AppState>,
-    /// Since when every reading has been unreliable.
-    unreliable_since: Option<Instant>,
-}
-
-impl HiddenWindowTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Whether an unreliable reading taken at `now` would be believed, so
-    /// it is worth resolving its apps ([`read_lazily`]).
-    pub fn trusts_unreliable_at(&self, now: Instant) -> bool {
-        self.unreliable_since
-            .is_some_and(|since| now.saturating_duration_since(since) >= TRUST_UNRELIABLE_AFTER)
-    }
-
-    /// Feed one poll's reading, taken now.
-    pub fn observe(&mut self, reading: &Reading) -> Vec<TamperSignal> {
-        self.observe_at(reading, Instant::now())
-    }
-
-    /// Feed one poll's reading, taken at `now`. An unreliable reading
-    /// changes nothing, unless every reading has been unreliable for
-    /// [`TRUST_UNRELIABLE_AFTER`]: then it is taken as it is.
-    pub fn observe_at(&mut self, reading: &Reading, now: Instant) -> Vec<TamperSignal> {
-        let apps = match reading {
-            Reading::Hidden(apps) => {
-                self.unreliable_since = None;
-                apps
-            }
-            Reading::Unreliable(apps) => {
-                let since = *self.unreliable_since.get_or_insert(now);
-                if now.saturating_duration_since(since) < TRUST_UNRELIABLE_AFTER {
-                    return Vec::new();
-                }
-                apps
-            }
-        };
-        let mut out = Vec::new();
-        for app in apps {
-            let s = self.apps.entry(app.key.clone()).or_insert(AppState {
-                seen: 0,
-                last_seen: now,
-                reported_at: None,
-            });
-            s.seen = s.seen.saturating_add(1);
-            s.last_seen = now;
-            let due = s
-                .reported_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= REPORT_AGAIN_AFTER);
-            if s.seen >= FIRE_AFTER_POLLS && due {
-                s.reported_at = Some(now);
-                out.push(TamperSignal::WindowHiddenFromCapture {
-                    app: app.name.clone(),
-                });
-            }
-        }
-        self.apps.retain(|key, s| {
-            if apps.iter().any(|a| &a.key == key) {
-                return true;
-            }
-            s.seen = 0;
-            s.reported_at.is_some() && now.saturating_duration_since(s.last_seen) < REARM_AFTER
-        });
-        out
     }
 }
 
@@ -1074,146 +883,5 @@ mod tests {
             );
         }
     }
-
-    fn hidden(names: &[&str]) -> Reading {
-        Reading::Hidden(
-            names
-                .iter()
-                .map(|n| HiddenApp {
-                    key: n.to_string(),
-                    name: n.to_string(),
-                })
-                .collect(),
-        )
-    }
-
-    fn signal(app: &str) -> TamperSignal {
-        TamperSignal::WindowHiddenFromCapture { app: app.into() }
-    }
-
-    #[test]
-    fn reported_once_after_two_polls() {
-        let mut t = HiddenWindowTracker::new();
-        assert!(
-            t.observe(&hidden(&["V"])).is_empty(),
-            "one poll is not enough"
-        );
-        assert_eq!(t.observe(&hidden(&["V"])), [signal("V")]);
-        for _ in 0..100 {
-            assert!(t.observe(&hidden(&["V"])).is_empty(), "not every poll");
-        }
-    }
-
-    #[test]
-    fn a_flash_never_fires() {
-        let mut t = HiddenWindowTracker::new();
-        for _ in 0..10 {
-            assert!(t.observe(&hidden(&["V"])).is_empty());
-            assert!(t.observe(&hidden(&[])).is_empty());
-        }
-    }
-
-    const POLL: Duration = Duration::from_secs(2);
-
-    #[test]
-    fn rearms_only_after_a_long_absence() {
-        let mut t = HiddenWindowTracker::new();
-        let mut now = Instant::now();
-        let mut poll = |t: &mut HiddenWindowTracker, r: &Reading| {
-            now += POLL;
-            t.observe_at(r, now)
-        };
-        poll(&mut t, &hidden(&["V"]));
-        assert_eq!(poll(&mut t, &hidden(&["V"])), [signal("V")]);
-        let quiet = (REARM_AFTER.as_secs() / POLL.as_secs()) as usize;
-        for _ in 0..quiet - 2 {
-            assert!(poll(&mut t, &hidden(&[])).is_empty());
-        }
-        // Back before the re-arm: still silent.
-        poll(&mut t, &hidden(&["V"]));
-        assert!(poll(&mut t, &hidden(&["V"])).is_empty());
-        for _ in 0..quiet {
-            assert!(poll(&mut t, &hidden(&[])).is_empty());
-        }
-        poll(&mut t, &hidden(&["V"]));
-        assert_eq!(poll(&mut t, &hidden(&["V"])), [signal("V")]);
-    }
-
-    /// Regression (#209): an app that kept a window hidden at least once
-    /// every five minutes was never reported again in that agent run.
-    #[test]
-    fn reported_again_while_it_goes_on() {
-        let mut t = HiddenWindowTracker::new();
-        let start = Instant::now();
-        t.observe_at(&hidden(&["V"]), start);
-        assert_eq!(t.observe_at(&hidden(&["V"]), start + POLL), [signal("V")]);
-        // On and off, never quiet long enough to re-arm.
-        let mut at = start + POLL;
-        let mut reports = 0;
-        while at < start + REPORT_AGAIN_AFTER * 3 + REARM_AFTER {
-            at += REARM_AFTER / 2;
-            t.observe_at(&hidden(&[]), at);
-            at += POLL;
-            t.observe_at(&hidden(&["V"]), at);
-            at += POLL;
-            reports += t.observe_at(&hidden(&["V"]), at).len();
-        }
-        assert_eq!(reports, 3, "once an hour");
-    }
-
-    #[test]
-    fn unreliable_readings_change_nothing_at_first() {
-        let mut t = HiddenWindowTracker::new();
-        let now = Instant::now();
-        t.observe_at(&hidden(&["V"]), now);
-        let unreliable = Reading::Unreliable(vec![HiddenApp {
-            key: "V".into(),
-            name: "V".into(),
-        }]);
-        assert!(t.observe_at(&unreliable, now + POLL).is_empty());
-        assert!(!t.trusts_unreliable_at(now + POLL * 2));
-        assert_eq!(t.observe_at(&hidden(&["V"]), now + POLL * 2), [signal("V")]);
-    }
-
-    /// Regression (#209): when every window always read "not shared", the
-    /// reading was skipped on every poll and nothing was ever reported.
-    #[test]
-    fn unreliable_for_long_enough_is_believed() {
-        let mut t = HiddenWindowTracker::new();
-        let start = Instant::now();
-        let both = |names: &[&str]| {
-            Reading::Unreliable(
-                names
-                    .iter()
-                    .map(|n| HiddenApp {
-                        key: n.to_string(),
-                        name: n.to_string(),
-                    })
-                    .collect(),
-            )
-        };
-        let mut at = start;
-        while at < start + TRUST_UNRELIABLE_AFTER {
-            assert!(!t.trusts_unreliable_at(at));
-            assert!(t.observe_at(&both(&["A", "B"]), at).is_empty());
-            at += POLL;
-        }
-        assert!(t.trusts_unreliable_at(at));
-        t.observe_at(&both(&["A", "B"]), at);
-        assert_eq!(
-            t.observe_at(&both(&["A", "B"]), at + POLL),
-            [signal("A"), signal("B")]
-        );
-        // One reliable reading starts the wait again.
-        t.observe_at(&hidden(&[]), at + POLL * 2);
-        assert!(!t.trusts_unreliable_at(at + POLL * 3));
-    }
-
-    #[test]
-    fn apps_are_tracked_separately() {
-        let mut t = HiddenWindowTracker::new();
-        t.observe(&hidden(&["A"]));
-        assert_eq!(t.observe(&hidden(&["A", "B"])), [signal("A")]);
-        assert_eq!(t.observe(&hidden(&["B"])), [signal("B")]);
-    }
+    // The tracker's tests are in `faro_platform::hidden_windows`.
 }

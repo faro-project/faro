@@ -8,11 +8,14 @@
 	import { api, seg } from '#lib/api.ts';
 	import { count, date, plural } from '#lib/format.ts';
 	import { groupError } from '#lib/groups-api.ts';
-	import type { AdminGroupRow } from '#lib/types.ts';
+	import type { AdminGroupRow, AdminGroupsPage } from '#lib/types.ts';
 
 	let rows = $state<AdminGroupRow[] | null>(null);
 	let error = $state('');
 	let query = $state('');
+	/** Where the next page starts; null once everything is loaded. */
+	let nextOffset = $state<number | null>(null);
+	let loadingMore = $state(false);
 
 	let dialog = $state<HTMLDialogElement | null>(null);
 	let pending = $state<AdminGroupRow | null>(null);
@@ -23,9 +26,26 @@
 	async function load() {
 		error = '';
 		try {
-			rows = await api.get<AdminGroupRow[]>('/admin/api/groups');
+			const page = await api.get<AdminGroupsPage>('/admin/api/groups');
+			rows = page.groups;
+			nextOffset = page.next_offset ?? null;
 		} catch (e) {
 			error = groupError(e);
+		}
+	}
+
+	async function more() {
+		if (nextOffset === null || !rows) return;
+		loadingMore = true;
+		error = '';
+		try {
+			const page = await api.get<AdminGroupsPage>(`/admin/api/groups?offset=${nextOffset}`);
+			rows = [...rows, ...page.groups];
+			nextOffset = page.next_offset ?? null;
+		} catch (e) {
+			error = groupError(e);
+		} finally {
+			loadingMore = false;
 		}
 	}
 
@@ -119,7 +139,16 @@
 		{/each}
 	</ul>
 	{#if shown.length === 0}<div class="empty"><p>No group matches that name.</p></div>{/if}
-	<p class="total muted">{count(rows.length)} in all.</p>
+	{#if nextOffset !== null}
+		<p class="total muted">
+			{count(rows.length)} shown. The filter only looks at the groups shown.
+		</p>
+		<button class="secondary" type="button" onclick={more} disabled={loadingMore}>
+			{loadingMore ? 'Loading…' : 'Show more groups'}
+		</button>
+	{:else}
+		<p class="total muted">{count(rows.length)} in all.</p>
+	{/if}
 {/if}
 
 <dialog bind:this={dialog} onclose={() => (pending = null)} aria-labelledby="archive-title">

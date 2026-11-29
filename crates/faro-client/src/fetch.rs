@@ -226,23 +226,12 @@ pub async fn verify_metadata<E: std::error::Error + 'static>(
 }
 
 /// The updater to verify with: the `stored` trust state, or the `shipped`
-/// root (the one this client was built or installed with) when there is no
-/// stored state, the shipped root is newer (an upgrade brought a rotated
-/// root) or it differs at the same version. Fails only if the shipped root
+/// root (the one this client was built or installed with) when the rule in
+/// [`Updater::resume`] says it replaces it. Fails only if the shipped root
 /// isn't a valid signed root.
 pub fn trusted_updater(
     shipped: &[u8],
     stored: Option<TrustedState>,
 ) -> Result<Updater, UpdateError> {
-    let shipped = Updater::bootstrap(shipped)?;
-    let Some(stored) = stored else {
-        return Ok(shipped);
-    };
-    let (have, want) = (stored.root().version, shipped.state().root().version);
-    if have < want
-        || (have == want && stored.root_payload_hash() != shipped.state().root_payload_hash())
-    {
-        return Ok(shipped);
-    }
-    Ok(Updater::from_state(stored))
+    Updater::resume(shipped, stored)
 }

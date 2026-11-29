@@ -54,16 +54,25 @@ pub fn is_weak_x25519(k: &EncPublicKey) -> bool {
     SMALL_ORDER.contains(&masked)
 }
 
-/// Check that `pk` is a usable Ed25519 public key: a valid point encoding and
-/// not of small order. Use this when *accepting* a key (enrollment, member key
-/// upload) rather than probing with a dummy signature.
+/// Check that `pk` is a usable Ed25519 public key: the canonical encoding of
+/// a point that is not of small order. Use this when *accepting* a key
+/// (enrollment, member key upload) rather than probing with a dummy
+/// signature. [`crate::verify`] accepts exactly these keys.
 pub fn validate_sign_pubkey(pk: &SignPublicKey) -> Result<(), CryptoError> {
+    sign_key(pk).map(drop)
+}
+
+/// Decode a signing key as [`validate_sign_pubkey`] accepts it. A `y`
+/// coordinate of `p` or more is refused, as the web app's `@noble/curves`
+/// decoder does (`ed25519-dalek` alone would reduce it), so both sides
+/// accept the same keys (PROTOCOL.md §4.2).
+pub(crate) fn sign_key(pk: &SignPublicKey) -> Result<ed25519_dalek::VerifyingKey, CryptoError> {
     let vk = ed25519_dalek::VerifyingKey::from_bytes(pk.as_bytes())
         .map_err(|_| CryptoError::BadPublicKey)?;
-    if vk.is_weak() {
+    if vk.is_weak() || vk.to_edwards().compress().as_bytes() != pk.as_bytes() {
         return Err(CryptoError::BadPublicKey);
     }
-    Ok(())
+    Ok(vk)
 }
 
 /// Check that `pk` is a usable X25519 public key (not a small-order point,
@@ -100,6 +109,35 @@ mod tests {
         assert_eq!(
             validate_sign_pubkey(&SignPublicKey(identity)),
             Err(CryptoError::BadPublicKey)
+        );
+    }
+
+    /// `p + y` for small `y`: the only non-canonical encodings there are.
+    /// Some decode to points of large order, which dalek alone accepts.
+    fn non_canonical(y: u8) -> [u8; 32] {
+        let mut b = [0xff; 32];
+        b[31] = 0x7f;
+        b[0] = 0xed + y; // p = 2^255 - 19 ends in 0xed; no carry for y <= 18
+        b
+    }
+
+    #[test]
+    fn non_canonical_sign_keys_are_refused() {
+        let mut decodable = 0;
+        for y in 0..=18 {
+            let b = non_canonical(y);
+            if ed25519_dalek::VerifyingKey::from_bytes(&b).is_ok_and(|k| !k.is_weak()) {
+                decodable += 1;
+            }
+            assert_eq!(
+                validate_sign_pubkey(&SignPublicKey(b)),
+                Err(CryptoError::BadPublicKey),
+                "p + {y}"
+            );
+        }
+        assert!(
+            decodable > 0,
+            "no case would have been accepted without the check"
         );
     }
 }

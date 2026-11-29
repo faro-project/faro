@@ -13,6 +13,7 @@
 
 use crate::state::{StateDir, StateError};
 use faro_core::clock::Clock;
+use faro_ipc::status::short_reason;
 use faro_ipc::status::{
     ArtifactReport, ArtifactSource, BlockingReport, CaptureReport, CaptureState, DetectionReport,
     DnsReport, HealthReport, PermissionsReport, ServicePhase, SessionReport, StatusReport,
@@ -54,6 +55,25 @@ impl From<Phase> for ServicePhase {
             Phase::Stopped => ServicePhase::Stopped,
         }
     }
+}
+
+/// What set [`ServiceStatus::last_error`], so that it is cleared when that
+/// part works again ([`ServiceStatus::clear_error`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSource {
+    /// Loading the recipient set to seal to.
+    Recipients,
+    /// Committing an event to the outbox.
+    Commit,
+    /// Sealing or uploading a daily report.
+    Report,
+    /// The instance refused an event, or acknowledged one never written:
+    /// one-off news, never cleared by itself.
+    Upload,
+    /// Judging the instance's recipient manifest.
+    Manifest,
+    /// Saving the block list state.
+    BlockState,
 }
 
 /// A snapshot of what the service is doing. No content, only counters and
@@ -109,7 +129,11 @@ pub struct ServiceStatus {
     /// The runtime keeps running; a platform that can be enrolled again
     /// (the Android core) stops it and clears the enrollment.
     pub retired: Option<faro_client::client::Retired>,
+    /// Set with [`Self::set_error`]: at most
+    /// [`faro_ipc::status::MAX_REASON_CHARS`] characters.
     pub last_error: Option<String>,
+    /// What set `last_error`.
+    pub last_error_source: Option<ErrorSource>,
     /// Events have failed to commit to the outbox for a long time (a full
     /// disk, say). Heartbeats are withheld meanwhile, so the instance's
     /// liveness monitor raises a missed check-in.
@@ -140,6 +164,23 @@ pub struct ServiceStatus {
 }
 
 impl ServiceStatus {
+    /// Record `e` as the last error, from `from`.
+    pub fn set_error(&mut self, from: ErrorSource, e: impl std::fmt::Display) {
+        self.last_error = Some(short_reason(&e.to_string()));
+        self.last_error_source = Some(from);
+    }
+
+    /// `from` works again: forget its error, if it is the last one.
+    /// Returns whether anything changed (for [`StatusTx::update_if`]).
+    pub fn clear_error(&mut self, from: ErrorSource) -> bool {
+        if self.last_error_source != Some(from) {
+            return false;
+        }
+        self.last_error = None;
+        self.last_error_source = None;
+        true
+    }
+
     /// The serializable report, for a service that started at `started_ms`,
     /// made at `now_ms`.
     pub fn report(&self, started_ms: i64, now_ms: i64) -> StatusReport {
@@ -171,9 +212,9 @@ impl ServiceStatus {
                 acked_through: self.acked_through,
                 reports_uploaded: self.reports_uploaded,
                 reports_unsealed: self.reports_unsealed,
-                manifest_warning: self.manifest_warning.clone(),
+                manifest_warning: self.manifest_warning.as_deref().map(short_reason),
                 identity_mismatch: self.identity_mismatch,
-                last_error: self.last_error.clone(),
+                last_error: self.last_error.as_deref().map(short_reason),
                 last_contact_ms: self.last_contact_ms,
                 unreachable_since_ms: self.unreachable_since_ms,
             },
@@ -315,6 +356,21 @@ pub(crate) fn artifact(label: &str, from_channel: bool) -> ArtifactReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_are_capped_and_cleared_by_what_set_them() {
+        let mut s = ServiceStatus::default();
+        s.set_error(ErrorSource::Commit, "x".repeat(5_000));
+        assert_eq!(s.last_error.as_ref().map(|e| e.chars().count()), Some(200));
+        assert!(!s.clear_error(ErrorSource::Manifest));
+        assert!(s.last_error.is_some());
+        assert!(s.clear_error(ErrorSource::Commit));
+        assert_eq!(s.last_error, None);
+        // Set directly, longer than the limit: the report still caps it.
+        s.manifest_warning = Some("w".repeat(5_000));
+        let r = s.report(0, 0);
+        assert_eq!(r.health.manifest_warning.map(|w| w.len()), Some(200));
+    }
 
     #[test]
     fn artifact_labels() {

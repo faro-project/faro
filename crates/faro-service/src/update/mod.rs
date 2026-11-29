@@ -46,6 +46,14 @@
 //! pending. A check that can't conclude installs nothing and is tried
 //! again at the next check.
 //!
+//! **Held back.** An instance that has no release to offer (`available:
+//! false`, or no mirror) isn't a failed check: an instance may have no
+//! mirror yet. But an instance can hold a computer back that way for
+//! ever, so once it has offered nothing for [`STALE_AFTER_MS`] after the
+//! last verified metadata expired (or since the first such check, if
+//! none was ever verified), the check says [`Outcome::Stale`], which the
+//! status reports as a failing check.
+//!
 //! **Who installs.** Only a packaged service run as root (macOS) or as
 //! LocalSystem (Windows, from `C:\Program Files\Faro`) has an installer
 //! ([`install::platform_installer`]). Anywhere else (a development build,
@@ -89,6 +97,10 @@ pub const MAX_PACKAGE_BYTES: u64 = 1 << 30;
 pub const MAX_INSTALL_ATTEMPTS: u32 = 3;
 /// A pending install younger than this may still be running.
 pub const PENDING_GRACE_MS: i64 = 30 * 60 * 1000;
+/// An instance with no release to offer for this long after the last
+/// verified metadata expired is holding the computer back
+/// ([`Outcome::Stale`]).
+pub const STALE_AFTER_MS: i64 = 7 * 24 * 3600 * 1000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
@@ -167,9 +179,32 @@ fn os_version() -> Option<Version> {
     faro_update::metadata::parse_os_version(s.trim_end_matches('\0').trim())
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The Windows version, `10.0.<build>`, from the registry values the
+/// MSI's launch condition reads too (`CurrentBuildNumber`,
+/// installers/windows/Faro.wxs), so a target's `min_os` (`10.0.19045`) and
+/// the installer agree: an older Windows isn't offered a package that
+/// would refuse to install.
+#[cfg(windows)]
+fn os_version() -> Option<Version> {
+    use crate::diagnose::windows::{reg_dword, reg_string};
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    windows_version(
+        reg_dword(KEY, "CurrentMajorVersionNumber")?,
+        reg_dword(KEY, "CurrentMinorVersionNumber")?,
+        &reg_string(KEY, "CurrentBuildNumber")?,
+    )
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn os_version() -> Option<Version> {
     None
+}
+
+/// `major.minor.build`; `None` if the build isn't a number.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_version(major: u32, minor: u32, build: &str) -> Option<Version> {
+    let build: u64 = build.trim().parse().ok()?;
+    Some(Version::new(major.into(), minor.into(), build))
 }
 
 /// An install that was started and not yet confirmed.
@@ -193,6 +228,9 @@ pub struct Attempts {
     /// Packages the package check rejected, by BLAKE3, with the
     /// reason. Never retried.
     pub rejected: BTreeMap<String, String>,
+    /// When a check first found no release to offer, if no metadata was
+    /// ever verified since. Cleared when metadata verifies.
+    pub unavailable_since_ms: Option<i64>,
 }
 
 /// The result of a check.
@@ -201,6 +239,11 @@ pub enum Outcome {
     /// The instance has no verified release to offer (its mirror is off or
     /// hasn't refreshed yet).
     Unavailable,
+    /// The same, for more than [`STALE_AFTER_MS`] past `since_ms`: when
+    /// the last verified metadata expired, or the first check that found
+    /// nothing if none ever verified. The instance is holding this
+    /// computer back.
+    Stale { since_ms: i64 },
     /// Nothing newer for this computer in the instance's channel.
     UpToDate,
     /// A newer release exists, but this service can't install it (not a
@@ -364,7 +407,7 @@ impl ClientUpdater {
         }
 
         let Some(info) = self.fetch.info().await?.filter(|i| i.available) else {
-            return Ok(Outcome::Unavailable);
+            return self.unavailable();
         };
         let channel = info.channel.parse::<Channel>().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the instance names an invalid channel; using stable");
@@ -380,6 +423,10 @@ impl ClientUpdater {
             self.save_trust(&u)?;
             r?
         };
+        let mut a = self.attempts()?;
+        if a.unavailable_since_ms.take().is_some() {
+            self.save_attempts(&a)?;
+        }
 
         let Some(target) = verified.select_with(&Selection {
             channel: &channel,
@@ -456,6 +503,37 @@ impl ClientUpdater {
             return Err(e.into());
         }
         Ok(Outcome::Installing { version })
+    }
+
+    /// No release offered: [`Outcome::Unavailable`], or [`Outcome::Stale`]
+    /// once that has lasted [`STALE_AFTER_MS`] past the last verified
+    /// metadata's expiry (or past the first such check, if none ever
+    /// verified).
+    fn unavailable(&self) -> Result<Outcome, CheckError> {
+        let now = self.clock.wall_ms();
+        let since = match self.load_trust()?.state().timestamp() {
+            Some(t) => t.expires_ms,
+            None => {
+                let mut a = self.attempts()?;
+                match a.unavailable_since_ms {
+                    Some(t) => t,
+                    None => {
+                        a.unavailable_since_ms = Some(now);
+                        self.save_attempts(&a)?;
+                        now
+                    }
+                }
+            }
+        };
+        if now.saturating_sub(since) >= STALE_AFTER_MS {
+            tracing::warn!(
+                since_ms = since,
+                "the instance has offered no update for a long time"
+            );
+            Ok(Outcome::Stale { since_ms: since })
+        } else {
+            Ok(Outcome::Unavailable)
+        }
     }
 
     /// Roots, timestamp, targets ([`fetch::verify_metadata`]), saving the
@@ -554,4 +632,26 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faro_update::metadata::parse_os_version;
+
+    /// The registry's parts give a version that compares with a
+    /// target's `min_os` as the MSI's launch condition does.
+    #[test]
+    fn windows_versions_compare_with_min_os() {
+        let min = parse_os_version("10.0.19045").unwrap();
+        assert!(windows_version(10, 0, "19044").unwrap() < min);
+        assert!(windows_version(10, 0, "19045").unwrap() >= min);
+        assert!(windows_version(10, 0, " 26100 ").unwrap() >= min);
+        assert_eq!(
+            windows_version(10, 0, "22631"),
+            Some(Version::new(10, 0, 22631))
+        );
+        assert_eq!(windows_version(10, 0, ""), None);
+        assert_eq!(windows_version(10, 0, "22H2"), None);
+    }
 }

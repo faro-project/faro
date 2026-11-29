@@ -35,7 +35,7 @@ jobs:
           - crate: faro-update
             targets: envelope metadata client_flow signed_flow
           - crate: faro-proto
-            targets: encoding event report api
+            targets: encoding event report api group
           - crate: faro-ipc
             targets: decode_agent_msg decode_service_msg stream_decoder decode_enroll_msg
           - crate: faro-dnsfilter
@@ -46,11 +46,13 @@ jobs:
       run:
         working-directory: crates/${{ matrix.crate }}/fuzz
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: nightly
       - run: cargo install cargo-fuzz --locked
       # Each run starts from the corpus the previous run grew.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: crates/${{ matrix.crate }}/fuzz/corpus
           key: fuzz-corpus-${{ matrix.crate }}-${{ github.run_id }}
@@ -60,34 +62,62 @@ jobs:
           if [ -f examples/seed_corpus.rs ]; then
             cargo run --release --example seed_corpus
           fi
+      # Built first, so a build error shows in the log as usual.
+      - name: Build the targets
+        run: cargo fuzz build
+      # A crashing input is a security finding until it is fixed
+      # (docs/DEVELOPMENT.md "Fuzzing"), and this repository's logs and
+      # artifacts are public. So libFuzzer's output, which prints the input
+      # and the panic, goes to a file; the log shows only the final stats.
       - name: Fuzz
         env:
           SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
           TARGETS: ${{ matrix.targets }}
+          CRATE: ${{ matrix.crate }}
         run: |
           case "$SECONDS_PER_TARGET" in
             '' | *[!0-9]*) echo "::error::seconds must be a whole number"; exit 1 ;;
           esac
+          logs="$RUNNER_TEMP/fuzz-logs"
+          rm -rf "$logs" && mkdir -p "$logs"
           status=0
           for t in $TARGETS; do
             echo "::group::$t"
-            if ! cargo fuzz run "$t" -- \
+            if cargo fuzz run "$t" -- \
                 -max_total_time="$SECONDS_PER_TARGET" \
-                -timeout=30 -rss_limit_mb=2048 -print_final_stats=1; then
-              echo "::error::fuzz target $t of ${{ matrix.crate }} failed; see the crash artifact"
+                -timeout=30 -rss_limit_mb=2048 -print_final_stats=1 > "$logs/$t.log" 2>&1; then
+              grep -E '^(stat::|Done [0-9]+ runs)' "$logs/$t.log" || true
+            else
+              grep -E '^stat::' "$logs/$t.log" || true
+              echo "::error::fuzz target $t of $CRATE failed. Its input and output are not in this public log (docs/DEVELOPMENT.md \"Fuzzing\")."
               status=1
             fi
             echo "::endgroup::"
           done
           exit "$status"
-      # Crashing inputs, to reproduce with
-      # `cargo +nightly fuzz run <target> <file>`. The repository is private,
-      # so only its members can download them; findings in the update
-      # metadata path are security issues and stay out of public places.
-      - uses: actions/upload-artifact@v4
-        if: failure()
+      # The crashing inputs and the full output, encrypted to the
+      # maintainer's age key (the repository variable
+      # FARO_FUZZ_AGE_RECIPIENT, an `age1…` public key). Without it nothing
+      # leaves the runner. Reproduce with
+      # `cargo +nightly fuzz run <target> <file>`.
+      - name: Encrypt the crashes
+        if: failure() && vars.FARO_FUZZ_AGE_RECIPIENT != ''
+        env:
+          RECIPIENT: ${{ vars.FARO_FUZZ_AGE_RECIPIENT }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          mkdir -p artifacts
+          tar -czf - artifacts -C "$RUNNER_TEMP" fuzz-logs |
+            age -r "$RECIPIENT" -o "$RUNNER_TEMP/fuzz-crashes.tar.gz.age"
+      - if: failure() && vars.FARO_FUZZ_AGE_RECIPIENT == ''
+        run: echo "::warning title=Crashes not kept::FARO_FUZZ_AGE_RECIPIENT is not set, so the crashing inputs were not uploaded (docs/DEVELOPMENT.md \"Fuzzing\")."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure() && vars.FARO_FUZZ_AGE_RECIPIENT != ''
         with:
-          name: fuzz-crashes-${{ matrix.crate }}-${{ github.run_id }}
-          path: crates/${{ matrix.crate }}/fuzz/artifacts/
+          name: fuzz-crashes-${{ matrix.crate }}-${{ github.run_id }}.age
+          path: ${{ runner.temp }}/fuzz-crashes.tar.gz.age
           if-no-files-found: ignore
           retention-days: 30
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/fuzz-logs" "$RUNNER_TEMP/fuzz-crashes.tar.gz.age"

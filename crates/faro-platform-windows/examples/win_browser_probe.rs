@@ -6,7 +6,7 @@
 //! no window has to be brought to the front.
 //!
 //! ```text
-//! cargo run -p faro-platform-windows --example browser_probe -- [options]
+//! cargo run -p faro-platform-windows --example win_browser_probe -- [options]
 //!   --repeat N         read N times (default 15)
 //!   --interval SECS    seconds between reads (default 2)
 //!   --all              read every supported browser window, not just the
@@ -23,14 +23,14 @@
 #[cfg(windows)]
 fn main() {
     if let Err(e) = probe::run() {
-        eprintln!("browser_probe: {e}");
+        eprintln!("win_browser_probe: {e}");
         std::process::exit(2);
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("browser_probe only runs on Windows");
+    eprintln!("win_browser_probe only runs on Windows");
 }
 
 #[cfg(windows)]

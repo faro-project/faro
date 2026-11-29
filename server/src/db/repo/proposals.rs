@@ -32,8 +32,8 @@ pub const PROPOSAL_TTL_MS: i64 = 14 * DAY_MS;
 /// same person for 30 days.
 pub const COOLDOWN_MS: i64 = 30 * DAY_MS;
 /// Proposals are pruned this long after they expire (GROUPS.md §18: 90
-/// days after they are decided; keyed on the expiry so a decline is never
-/// pruned earlier than an expiry would be).
+/// days after the expiry, however early they were decided, so a decline is
+/// never pruned earlier than an expiry would be).
 pub const KEEP_MS: i64 = 90 * DAY_MS;
 
 /// What a proposal asks for.

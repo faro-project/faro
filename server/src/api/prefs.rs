@@ -120,7 +120,7 @@ pub async fn put_prefs(
         if !q.is_valid() {
             return Err(AppError::bad_request(
                 "invalid_quiet_hours",
-                "quiet hours need minutes in 0..1440 and an offset within ±14 hours",
+                "quiet hours need minutes in 0..1440, an offset within ±14 hours, and a time zone name this server knows (such as America/Chicago) if one is given",
             ));
         }
     }

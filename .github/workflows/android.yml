@@ -76,10 +76,10 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Build the image model
         run: crates/faro-detect/models/opennsfw/build.sh "$RUNNER_TEMP/models"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-android-model
           path: ${{ runner.temp }}/models
@@ -91,23 +91,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: "17"
       # The SDK and NDK versions the app is built against
       # (apps/android/README.md). The action accepts the licences.
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;30.0.16248370"
       - name: Point the build at the NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-ndk
       # The app's Gradle build runs crates/faro-android/build-android.sh itself
@@ -116,7 +117,7 @@ jobs:
       - run: cargo test --locked -p faro-android
       # ONNX Runtime for Android is fetched by the Gradle build
       # (crates/faro-android/fetch-onnxruntime.sh).
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: faro-android-model
           path: ${{ runner.temp }}/models
@@ -126,18 +127,18 @@ jobs:
         run: crates/faro-android/build-domains.sh "$RUNNER_TEMP/domains"
       # The committed wrapper pins Gradle 8.10.2 by checksum; setup-gradle
       # also validates the wrapper jar and caches Gradle's downloads.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
       - name: Unit tests and a debug APK
         working-directory: apps/android
         run: ./gradlew --no-daemon -Pfaro.modelDir="$RUNNER_TEMP/models" -Pfaro.domainsDir="$RUNNER_TEMP/domains" :app:recordPaparazziDebug :app:assembleDebug
       # Every screen, light and dark (ScreensTest), for looking at.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-android-screens-${{ github.sha }}
           path: apps/android/app/src/test/snapshots/images
           if-no-files-found: warn
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-android-debug-${{ github.sha }}
           path: apps/android/app/build/outputs/apk/debug/*.apk

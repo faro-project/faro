@@ -1328,8 +1328,14 @@ async fn purged_last_facilitator_offers_the_role_to_the_earliest_participant() {
     );
     // Admins see the flag.
     let list = t.get("/admin/api/groups", Some(&admin_s)).await;
-    assert_eq!(list.body[0]["no_facilitator"], true);
-    assert_eq!(list.body[0]["facilitators"].as_array().unwrap().len(), 0);
+    assert_eq!(list.body["groups"][0]["no_facilitator"], true);
+    assert_eq!(
+        list.body["groups"][0]["facilitators"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
     // Nobody can invite, edit or remove meanwhile.
     assert_eq!(
         patch(&t, &g, json!({ "name": "x" }), &c.s).await.status,
@@ -1453,6 +1459,44 @@ async fn a_purged_sole_participant_archives_the_group() {
 // ---- Admin -------------------------------------------------------------------
 
 #[tokio::test]
+async fn the_admin_group_list_is_paged() {
+    let t = TestApp::new().await;
+    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let a = person(&t, "ann").await;
+    let first = group_by(&t, &a).await;
+    t.clock.advance_ms(1000);
+    let second = group_by(&t, &a).await;
+    let ids = |r: &Resp| -> Vec<String> {
+        r.body["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Newest first, one at a time, and the last page has no cursor.
+    let p1 = t.get("/admin/api/groups?limit=1", Some(&admin_s)).await;
+    assert_eq!(p1.status, StatusCode::OK, "{:?}", p1.body);
+    assert_eq!((ids(&p1).len(), ids(&p1)[0].as_str()), (1, second.as_str()));
+    assert_eq!(p1.body["next_offset"], 1);
+    let p2 = t
+        .get("/admin/api/groups?limit=1&offset=1", Some(&admin_s))
+        .await;
+    assert_eq!((ids(&p2).len(), ids(&p2)[0].as_str()), (1, first.as_str()));
+    assert!(p2.body.get("next_offset").is_none(), "{:?}", p2.body);
+    assert_eq!(
+        p2.body["groups"][0]["facilitators"][0]["display_name"],
+        "ann"
+    );
+    for bad in ["limit=0", "limit=501", "offset=-1"] {
+        let r = t
+            .get(&format!("/admin/api/groups?{bad}"), Some(&admin_s))
+            .await;
+        assert_eq!(r.error_code(), "invalid_paging", "{bad}");
+    }
+}
+
+#[tokio::test]
 async fn admin_sees_metadata_and_can_archive() {
     let t = TestApp::new().await;
     let (_, admin_s) = t.setup_admin("admin@example.org").await;
@@ -1474,7 +1518,7 @@ async fn admin_sees_metadata_and_can_archive() {
     );
     let list = t.get("/admin/api/groups", Some(&admin_s)).await;
     assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
-    let row = &list.body[0];
+    let row = &list.body["groups"][0];
     assert_eq!(row["name"], NAME);
     assert_eq!(row["participant_count"], 2);
     assert_eq!(row["facilitators"][0]["display_name"], "ann");
@@ -1525,7 +1569,7 @@ async fn admin_sees_metadata_and_can_archive() {
         assert!(m[0].text.contains("was closed"), "{}", m[0].text);
     }
     let list = t.get("/admin/api/groups", Some(&admin_s)).await;
-    assert!(list.body[0]["archived_at_ms"].is_i64());
+    assert!(list.body["groups"][0]["archived_at_ms"].is_i64());
 }
 
 // ---- Notices and emails ------------------------------------------------------

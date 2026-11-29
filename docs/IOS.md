@@ -1,7 +1,7 @@
 # Faro: iOS client
 
-**Status:** Proposal, draft v0.1 (2026-11-26). Being built on the `ios-client` branch (epic #138).
-**Replaces:** "a limited iOS client (Screen Time / content filter)" in [ARCHITECTURE.md §13](ARCHITECTURE.md#13-roadmap) Phase 3, and answers the "Mobile timing" open question (§14) for iOS.
+**Status:** Built and in the tree (epic #138 is merged), as of 2026-11-29. The design below is still the reference, and §10.2 and §11 describe what the code does. **Not yet confirmed on real phones:** the eight spikes in §17 are unanswered (BETA.md lists them as a check before the pilot), and nothing in the repository shows that Apple has approved the entitlements in §14, so the app has not gone to TestFlight. BETA.md says an iPhone goes out through TestFlight once both are done. Everything the app does is checked on the host and the Simulator in CI only (`ios` job, DEVELOPMENT.md "The iOS app").
+**Replaced:** the roadmap line "a limited iOS client (Screen Time / content filter)" in [ARCHITECTURE.md §13](ARCHITECTURE.md#13-roadmap), and answers the "Mobile timing" open question (§14) for iOS.
 **Changes a v1 non-goal, on iOS only:** content **blocking** ([ARCHITECTURE.md §1](ARCHITECTURE.md#non-goals-for-v1)). The desktop clients still don't block.
 **Depends on:** enrollment and member approval (§3.8, §7), the hash chain and heartbeats ([PROTOCOL.md](PROTOCOL.md)), urgency flags and tamper-class alerts (§5.4), the signed data-bundle channel and the domain category bundle ([DEVELOPMENT.md](DEVELOPMENT.md#the-domain-category-bundle)).
 
@@ -61,7 +61,7 @@ The constraints that shape this design:
 
 ## 4. Principles (invariants)
 
-These add to the seven invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep), and would join that list when Phase A ships.
+These add to the invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep) (there are seven there: six for every change and one for groups). They are checked in review with those, not listed there.
 
 1. **Filtering never leaves the phone.** Every block decision is made on the device from a project-signed list. No DNS query, URL or hostname is sent to the instance, the project or a third party in order to decide whether to block it.
 2. **Every protection layer is watched by another.** A layer that can be switched off has at least one other Faro component that notices and raises an urgent tamper event. When nothing is left to notice, the heartbeats stop.
@@ -221,8 +221,8 @@ Events are uploaded where they are recorded, not left for a later tamper: the pr
 | Protection loosened through Faro (§9) | App | normal (when asked for and when applied) | "Gambling sites will be unblocked on iPhone-X tomorrow at 21:04" |
 | Leaving Faro on purpose (§12) | App | urgent (`goodbye`) | "Faro was removed from iPhone-X" |
 | Chain gap, invalid signature, upload stall | Instance | urgent | As on desktop |
-| Clock changed | Core (wall clock and monotonic deltas, server `Date`) | urgent | As on desktop. Rare with automatic time required |
-| Restored from a backup onto another phone | Nothing in the app group is backed up, and the keys are `ThisDeviceOnly`, so the new phone has neither and enrolls as a new device. A database restored from an older build's backup has no keys with it, and is cleared so the phone can. The old one goes silent. | urgent (old device's missed check-in); member approval for the new one | "iPhone-X hasn't checked in"; "New device iPhone-Y is waiting for approval" |
+| Clock changed | Core, against the instance's clock only: each heartbeat's answer and the `Date` header of uploads. The desktop service also compares its own wall and monotonic clocks, which the phone doesn't | urgent | As on desktop. Rare with automatic time required |
+| Restored from a backup onto another phone | Nothing in the app group is backed up (the core's database, the counters, the tamper book and the settings are all marked excluded), and the keys are `ThisDeviceOnly`, so the new phone has neither and enrolls as a new device. A database that does come back without its device key (an older build's backup) is cleared when the app or the tunnel first opens it, so the phone can enroll again; the setup screen says why it is starting over. The old phone goes silent. A phone put back to an older copy of its own state (a same-phone restore with the keys) keeps its keys, and moves its chain past the instance's head with a declared gap (PROTOCOL.md §3.2). | urgent (old device's missed check-in); member approval for the new one | "iPhone-X hasn't checked in"; "New device iPhone-Y is waiting for approval" |
 | DoH resolver connections dropped, unknown VPNs, a jailbroken phone | Tunnel provider / app | none (context) | Listed in the report |
 
 Each layer is watched by another (§4 principle 2): the tunnel watches Screen Time, the monitor extension and the app watch the tunnel, and the instance watches the phone as a whole. **Deleting Faro** takes revoking Screen Time first (because of `denyAppRemoval`), which the tunnel reports before it disappears with the app.
@@ -280,7 +280,7 @@ The status screen has a **Struggling?** section at the top, shown once the phone
 - **The monthly notice** (ARCHITECTURE.md §12) is a local notification that opens a screen listing the allies and the instance. iOS has one user per phone, so there are no other accounts to tell.
 - **Setup explains the cost** in plain words: other apps can't be deleted while Faro is protecting itself, the phone can't run another VPN at the same time, Private Relay is turned off.
 - **Leaving is allowed and never silent.** Settings → **Leave Faro** sends `goodbye` (urgent, tamper-class), lifts `denyAppRemoval`, clears the store, removes the VPN profile and tells the member they can now delete the app. Revoking Screen Time in Settings works too, and gets reported (§10). The order keeps it visible: the app first checks that the instance can be reached, and if it can't (offline), nothing changes and the member is told so and can try again. Once the goodbye is written, the phone records and sends nothing else (a heartbeat after a goodbye would tell the instance the phone is back), and only when the instance has acknowledged it does the app lift anything. The device keys are deleted from the Keychain at that point.
-- **Who Faro reports to.** The notice screen lists the allies from the recipient manifest the member signed, so the instance can't add anyone to it. Each ally is shown by the name the member signed into the manifest (format 2, PROTOCOL.md §5.1), so the instance can't change what an ally is called either, and by the safety code of the member's key and theirs, the code the member's web app shows next to that ally's name. A manifest signed before names were added (format 1) holds keys only: those allies are shown as "Ally 1", "Ally 2" and so on, with their codes, until the member's next change to their allies. The monthly notification itself says how many allies and which instance, not their names, because it can show on the lock screen.
+- **Who Faro reports to.** The notice screen lists the allies from the recipient manifest the member signed, so the instance can't add anyone to it. Each ally is shown by the name the member signed into the manifest (format 2 or 3, PROTOCOL.md §5.1), so the instance can't change what an ally is called either, and by the safety code of the member's key and theirs: the same code the member's web app showed while they compared and approved that ally. The web app's Allies page shows a code only for an ally who is waiting to be approved, not next to an ally who is already active, so after approval this list is the one place the member sees it; comparing it again means asking the ally to read theirs. A manifest signed before names were added (format 1) holds keys only: those allies are shown as "Ally 1", "Ally 2" and so on, with their codes, until the member's next change to their allies. If the phone refused a manifest (a rollback, a fork, a bad signature) or couldn't fetch one, the status screen and this list say so and tell the member to check their allies in the web app (PROTOCOL.md §5.1); the phone keeps using the last list it accepted. The monthly notification itself says how many allies and which instance, not their names, because it can show on the lock screen.
 - **Optional: an ally holds the Screen Time passcode.** Some accountability partners do this. It makes Screen Time settings changes need the ally, and it may make revoking Faro's access need the ally too (spike S1). Faro doesn't set it up, ask for it or rely on it. It conflicts with "members can always leave", so it stays the member's and ally's own arrangement, and the ally guide describes it with that caveat.
 
 ---
@@ -288,16 +288,22 @@ The status screen has a **Struggling?** section at the top, shown once the phone
 ## 13. Code layout
 
 ```
-apps/ios/                  Xcode project (SwiftUI), the first thing in apps/
+apps/ios/                  the Xcode project's sources (SwiftUI), generated into Faro.xcodeproj by XcodeGen (project.yml)
   Faro/                    the app: enrollment, setup, settings, status, Leave Faro
   FaroTunnel/              NEPacketTunnelProvider: DNS filter, heartbeats, Screen Time watch
   FaroMonitor/             DeviceActivityMonitor: re-apply settings, watch the tunnel (6 MB)
   FaroShield/              ShieldConfigurationDataSource
   FaroShieldAction/        ShieldActionDelegate
+  FaroKit/                 a Swift package: FaroKit (Foundation only, so the 6 MB extensions can use it: the app group's layout, the settings file, counters, markers and ledgers)
+                           and FaroKitApp (the rest: Leave Faro, setup, enrollment, VPN and context checks; only the app
+                           and the tunnel link it), with the XCTests
+  ScreenTime/, Shared/     code shared by the app and its extensions (the enforcer, the core link, the tamper link)
+  build-rust.sh, build-domains.sh, build-notices.sh, build-update-root.sh   the build steps CI runs
 crates/faro-mobile/        UniFFI bindings over the Rust core, built as an XCFramework
+crates/faro-dnsfilter/     the DNS filter engine the tunnel links (shared with computers and Android)
 ```
 
-- **Rust reused through `faro-mobile`:** `faro-proto` and `faro-crypto` unchanged; `faro-core`'s writer, hash chain, outbox, urgency and report builder; `faro-client`'s instance client, enrollment, uploads and heartbeats, which the desktop service uses too; `faro-update` for data bundles; `faro-detect`'s `domains` module only, behind a feature that leaves out the image pipeline and ONNX. `faro-platform` gets an iOS implementation of only the traits that make sense (clock, device identity). The capture traits stay unimplemented.
+- **Rust reused through `faro-mobile`:** `faro-proto` and `faro-crypto` unchanged; `faro-core`'s writer, hash chain, outbox, urgency and report builder; `faro-client`'s instance client, enrollment, uploads and heartbeats, which the desktop service uses too; `faro-update` for data bundles; `faro-detect`'s `domains` module only, behind a feature that leaves out the image pipeline and ONNX; `faro-dnsfilter` for the filter engine. `faro-platform` gets an iOS implementation of only the traits that make sense (clock, device identity). The capture traits stay unimplemented.
 - **One chain, several processes.** The tunnel, the app and (indirectly) the extensions all produce events. The outbox and chain live in one SQLite database in the app group container. Each append is an exclusive transaction, so `seq` and `prev_hash` stay strict across processes. The 6 MB extensions never link Rust. They write counters and requests to small files, and the tunnel or app turns those into events.
 - **No backups.** Everything in the app group (the database, the counters of blocked hosts, the tamper book, the settings) is marked excluded from iCloud and computer backups, so none of it leaves the phone that way (§3 goal 3).
 - **Keys** live in the Keychain under a shared access group, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. The Secure Enclave can't hold Ed25519, so the keys are software keys, as on macOS today. Before the first unlock after a reboot the tunnel filters but can't sign, and it sends its first heartbeat after unlock.
@@ -309,7 +315,7 @@ crates/faro-mobile/        UniFFI bindings over the Rust core, built as an XCFra
 
 - **Enrollment** uses the same link and QR code as desktop (`faro://enroll?i=…&c=…`). The app registers the `faro` URL scheme. A universal link isn't possible, since every instance has its own domain. The app fetches `/.well-known/faro`, shows the instance name, pins its key, and the member approves the new device as on desktop. Setup then walks through Screen Time authorization and the VPN permission prompt.
 - **Distribution:** App Store and TestFlight only. One build for every instance (§3.8). The project's Apple Developer account must be an organization (§2).
-- **Entitlements to request before the beta:** Family Controls distribution for the app and each of the four extensions, Network Extension `packet-tunnel-provider`, and App Groups. The App Review notes explain the self-hosted model and include a test instance.
+- **Entitlements to request before the beta** (status: none is known to be approved; see the top of this page): Family Controls distribution for the app and each of the four extensions, Network Extension `packet-tunnel-provider`, and App Groups. The App Review notes explain the self-hosted model and include a test instance.
 - **Updates:** the App Store updates the app. The domain bundle updates through the instance mirror with project-signed metadata (§7.2), so invariant 5 holds: the instance can delay a list but can't forge one.
 
 ---
@@ -332,6 +338,7 @@ Small, and none of them gives the instance new visibility:
 
 | Phase | Contents | Exit |
 |---|---|---|
+| **Where it stands (2026-11-29)** | The code for phases A and B is in the tree (the chosen apps, categories and sites, the loosening delay, blocked counts and `blocked_burst` flags, and domain bundle updates are all built). Phase 0 is not done, and neither is any App Store or TestFlight release | |
 | **0: Spikes** | S1 to S8 (§17), on real phones (the Simulator can't run Screen Time authorization or the monitor extension) | Every spike answered and this doc updated to v0.2 |
 | **A: Beta** | Layer 1 defaults, layer 2 with the packaged list, heartbeats, the tamper signals in §10.2, enrollment, Leave Faro, the status timeline in reports | TestFlight with the pilot instances (BETA.md) |
 | **B** | Chosen apps, categories and sites; the loosening delay; blocked counts and `blocked_burst` flags; domain bundle updates over the channel; App Store release | Public release |

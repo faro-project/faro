@@ -50,8 +50,8 @@ What it installs (faro_platform_windows::layout):
 
 A release MSI needs FARO_WINDOWS_SIGNING (a provider for sign.ps1),
 FARO_WINDOWS_SIGNER (the signer requirement its service checks update
-packages and agents against: compiled into faro-service and written as the
-default ipc.agent_requirement) and FARO_UPDATE_ROOT. -Dev builds faro-service
+packages and agents against, compiled into faro-service; never written to
+service.toml) and FARO_UPDATE_ROOT. -Dev builds faro-service
 with the `dev` feature instead (agents accepted by account alone, update
 packages not signature-checked) and signs nothing. Never ship a -Dev MSI.
 #>
@@ -208,9 +208,11 @@ if ($env:FARO_UPDATE_ROOT) { Copy-Item -LiteralPath $env:FARO_UPDATE_ROOT (Join-
 # The uninstall's DNS restore (the web filter's NRPT rule and adapter DNS).
 Copy-Item (Join-Path $here 'restore-dns.ps1') $payload
 
-# The default service config. Only the agent requirement differs from the
-# built-in defaults; the MSI installs it as C:\ProgramData\Faro\service.toml
-# if there is none.
+# The default service config: the built-in defaults, with a pointer to the
+# settings. The MSI installs it as C:\ProgramData\Faro\service.toml if there
+# is none, and never replaces it, so it must hold nothing an update may need
+# to change: the agent's signer requirement is compiled into faro-service
+# (FARO_WINDOWS_SIGNER), never written here (#222).
 $toml = @(
     '# Faro service configuration (installed by the MSI).'
     '# See crates/faro-service/src/config.rs for every setting.'
@@ -219,14 +221,6 @@ $toml = @(
     '# service after changing it). debug and trace may log private details.'
     '# log_level = "info"'
 )
-if ($Dev) {
-    $toml += '# Development package: no agent_requirement; the dev build accepts'
-    $toml += '# agents by account alone.'
-} else {
-    $toml += ''
-    $toml += '[ipc]'
-    $toml += "agent_requirement = '$env:FARO_WINDOWS_SIGNER'"
-}
 [IO.File]::WriteAllText((Join-Path $payload 'service.toml.default'), (($toml -join "`r`n") + "`r`n"))
 
 # The service loads the staged model and domain list as it will once
