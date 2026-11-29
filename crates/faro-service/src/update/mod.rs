@@ -167,9 +167,32 @@ fn os_version() -> Option<Version> {
     faro_update::metadata::parse_os_version(s.trim_end_matches('\0').trim())
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The Windows version, `10.0.<build>`, from the registry values the
+/// MSI's launch condition reads too (`CurrentBuildNumber`,
+/// installers/windows/Faro.wxs), so a target's `min_os` (`10.0.19045`) and
+/// the installer agree: an older Windows isn't offered a package that
+/// would refuse to install.
+#[cfg(windows)]
+fn os_version() -> Option<Version> {
+    use crate::diagnose::windows::{reg_dword, reg_string};
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    windows_version(
+        reg_dword(KEY, "CurrentMajorVersionNumber")?,
+        reg_dword(KEY, "CurrentMinorVersionNumber")?,
+        &reg_string(KEY, "CurrentBuildNumber")?,
+    )
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn os_version() -> Option<Version> {
     None
+}
+
+/// `major.minor.build`; `None` if the build isn't a number.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_version(major: u32, minor: u32, build: &str) -> Option<Version> {
+    let build: u64 = build.trim().parse().ok()?;
+    Some(Version::new(major.into(), minor.into(), build))
 }
 
 /// An install that was started and not yet confirmed.
@@ -554,4 +577,26 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faro_update::metadata::parse_os_version;
+
+    /// The registry's parts give a version that compares with a
+    /// target's `min_os` as the MSI's launch condition does.
+    #[test]
+    fn windows_versions_compare_with_min_os() {
+        let min = parse_os_version("10.0.19045").unwrap();
+        assert!(windows_version(10, 0, "19044").unwrap() < min);
+        assert!(windows_version(10, 0, "19045").unwrap() >= min);
+        assert!(windows_version(10, 0, " 26100 ").unwrap() >= min);
+        assert_eq!(
+            windows_version(10, 0, "22631"),
+            Some(Version::new(10, 0, 22631))
+        );
+        assert_eq!(windows_version(10, 0, ""), None);
+        assert_eq!(windows_version(10, 0, "22H2"), None);
+    }
 }

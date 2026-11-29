@@ -41,7 +41,7 @@
 
 pub mod redact;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(any(windows, test))]
 mod zipw;
 

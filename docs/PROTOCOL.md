@@ -456,7 +456,7 @@ A client trusts the root it shipped with, never the instance. On each check it:
 
 1. fetches `roots/<v+1>.json` until a 404, verifying each rotation against the previous root;
 2. fetches and verifies `timestamp.json`, then `targets.json`, which must match the timestamp's commitment byte for byte (a mirror that switches release between the two requests is retried later);
-3. selects for its platform, arch and OS version in the instance's channel, never below its installed version;
+3. selects for its platform, arch and OS version (macOS's product version; on Windows `10.0.<build>`, the build number the MSI's launch condition reads) in the instance's channel, never below its installed version;
 4. downloads the artifact, reading at most the signed length plus one byte, and keeps it only if length and BLAKE3 match;
 5. on macOS, checks the package's own signature before installing it: a Developer ID Installer certificate that chains to Apple's Developer ID CA, from the Team ID the installed client was built with, and notarized (Gatekeeper accepts it as "Notarized Developer ID");
 6. on macOS, reads the version inside the package and installs it only if that version equals the target's `version` and is above the installed version (semver precedence, so `0.1.0-beta.1 < 0.1.0`).
