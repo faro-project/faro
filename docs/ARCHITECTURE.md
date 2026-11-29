@@ -276,6 +276,8 @@ frame ─▶ dHash dedupe ─▶ preprocess
 | An active computer removed by its member | Instance (`device_removed`) | urgent | "Laptop-X was removed" |
 | Uninstall (`goodbye`) | Uninstaller | urgent | "Faro was uninstalled from Laptop-X" |
 | Binary or model integrity failure (*partly built*: Windows checks program-file ACLs; macOS doesn't check the binaries) | Service | urgent | Alert |
+| The image model fails on 5 frames in a row (they are rated from the context signals meanwhile, and count as captures), or the detector panics (it goes on from context until the service restarts) | Service (`integrity_failure`: `image model (failing)`, `image model (panicked)`) | urgent | Alert |
+| The service's capture side ends (it never does while the service runs) | Service (`integrity_failure`: `capture driver (stopped)`); the service then stops with an error, and launchd or the Service Control Manager starts it again | urgent | Alert |
 | Clock manipulation | Service | urgent | Alert |
 | Settings change, ally removed, pause (a pause can't be started yet) | Service / instance | normal | Notification. **Removing an ally notifies that ally** |
 | Device moved to a different instance | Old instance (`goodbye` + reason) | urgent | Alert to the old instance's allies |

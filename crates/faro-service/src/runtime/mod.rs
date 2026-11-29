@@ -111,6 +111,11 @@ pub enum ServiceError {
     DeviceRemoved,
     #[error("the service task failed: {0}")]
     Join(String),
+    /// The capture side ended while the service ran (it never does on its
+    /// own: a panic). Allies were sent an `integrity_failure`; the process
+    /// exits with an error so the service manager starts it again.
+    #[error("the capture driver stopped unexpectedly")]
+    CaptureStopped,
     #[error("updates: {0}")]
     Update(#[from] Box<CheckError>),
     #[error("updates: {0}")]
@@ -417,11 +422,8 @@ impl ServiceBuilder {
         let thresholds = crate::thresholds::build_use(self.config.dev_thresholds.as_ref());
         thresholds.log();
         detection.thresholds = thresholds.report();
-        let detector = Detector::new(
-            &crate::thresholds::detector_config(&thresholds),
-            start.classifier,
-            start.domains,
-        )?;
+        let detector_config = crate::thresholds::detector_config(&thresholds);
+        let detector = Detector::new(&detector_config, start.classifier, start.domains)?;
         let artifacts = start.artifacts;
         if let Some(bundle) = bundle_in_force {
             // The block screen decides with the same bundle.
@@ -489,6 +491,7 @@ impl ServiceBuilder {
             outbox: OutboxHandle::new(outbox),
             source,
             detector,
+            detector_config,
             scheduler,
             settings,
             writer,
@@ -607,6 +610,7 @@ pub struct Service {
     outbox: OutboxHandle,
     source: Box<dyn FrameSource>,
     detector: Detector,
+    detector_config: faro_detect::DetectorConfig,
     scheduler: Scheduler<rand::rngs::StdRng>,
     settings: MemberSettings,
     writer: EventWriter<Arc<dyn Clock>>,
@@ -678,6 +682,7 @@ impl Service {
             outbox,
             source,
             detector,
+            detector_config,
             scheduler,
             settings,
             writer,
@@ -921,6 +926,7 @@ impl Service {
             writer,
             outbox: outbox.clone(),
             detector,
+            detector_config,
             scheduler,
             settings,
             utc_offset_minutes: config.report.utc_offset_minutes,
@@ -945,6 +951,7 @@ impl Service {
         let mut ticker = tokio::time::interval(tick);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut src_ev_rx = Some(src_ev_rx);
+        let mut capture_stopped = false;
         enum Step {
             Stop,
             Source(Option<SourceEvent>),
@@ -962,9 +969,14 @@ impl Service {
                 Step::Stop => break,
                 Step::Source(Some(ev)) => core.on_source(ev).await,
                 Step::Source(None) => {
-                    tracing::error!("capture driver stopped unexpectedly");
-                    src_ev_rx = None;
+                    // Never while the service runs. Report it, then stop in
+                    // order and exit with an error: launchd (`KeepAlive`)
+                    // and the Service Control Manager (recovery actions)
+                    // start the service again, capture side and all.
+                    tracing::error!("capture driver stopped unexpectedly; stopping the service so it is restarted");
                     core.source_gone().await;
+                    capture_stopped = true;
+                    break;
                 }
                 Step::Control(Some(c)) => core.on_control(c).await,
                 // We hold a sender ourselves, so this can't happen.
@@ -977,11 +989,10 @@ impl Service {
         tracing::info!("shutting down");
         let _ = stop_tx.send(true);
         core.shutdown().await;
-        if tokio::time::timeout(Duration::from_secs(3), &mut source_task)
-            .await
-            .is_err()
-        {
-            source_task.abort();
+        match tokio::time::timeout(Duration::from_secs(3), &mut source_task).await {
+            Ok(Err(e)) if e.is_panic() => tracing::error!("the capture driver panicked"),
+            Ok(_) => {}
+            Err(_) => source_task.abort(),
         }
         drop(core);
         match tokio::time::timeout(SHUTDOWN_FLUSH, uploader.drain()).await {
@@ -999,6 +1010,9 @@ impl Service {
         }
         finish(tasks).await;
         final_status(&status);
+        if capture_stopped {
+            return Err(ServiceError::CaptureStopped);
+        }
         Ok(())
     }
 

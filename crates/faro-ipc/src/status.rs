@@ -253,7 +253,9 @@ pub struct DetectionReport {
     /// signals only.
     pub model: Option<ArtifactReport>,
     /// Why there is no image model (`image model (missing)`, `no image model
-    /// installed`), when `model` is `None`.
+    /// installed`, `image model (panicked)`), when `model` is `None`; with
+    /// `model`, why it is not rating frames now (`image model (failing): …`,
+    /// frames are rated from context until it rates one again).
     pub model_missing: Option<String>,
     /// The domain list in use, if any.
     pub domains: Option<ArtifactReport>,

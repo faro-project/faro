@@ -15,6 +15,9 @@
 //! | member pause / resume | `paused` / `resumed` events |
 //! | settings change | `settings_change` event |
 //! | start / orderly stop | `boot` / `shutdown` events, partial report |
+//! | the image model fails on [`CoreParts::capture_failure_threshold`] frames in a row | one `integrity_failure` (`image model (failing)`); those frames are rated from context |
+//! | the detector panics | `integrity_failure` (`image model (panicked)`), context-only detection until restart |
+//! | the capture side ends | `integrity_failure` (`capture driver (stopped)`); the runtime then stops with an error, so the service manager restarts it |
 //!
 //! Lock, idle and sleep pauses are *not* events (they would page allies'
 //! digests on every screen lock); they appear on the report timeline, and
@@ -63,7 +66,9 @@ use faro_core::{
     route_signal, seal_report, CaptureCause, CaptureInfo, Decision, EventWriter, MemberSettings,
     OutboxError, RecipientSet, Scheduler, SessionSnapshot, SignalRoute, Transition, Trigger,
 };
-use faro_detect::{ContextSignals, DetectionOutcome, Detector, DetectorConfig, NullClassifier};
+use faro_detect::{
+    Classifier, ContextSignals, DetectionOutcome, Detector, DetectorConfig, NullClassifier,
+};
 use faro_ipc::status::{CaptureFailure, CaptureState, PermissionsReport, SessionReport};
 use faro_ipc::CaptureReason;
 use faro_platform::{Frame, PermissionState, SessionChange};
@@ -134,6 +139,8 @@ enum Latch {
     CaptureFailing,
     ScreenOff,
     AgentKilled,
+    /// The image model failed on enough frames in a row.
+    ModelFailing,
 }
 
 /// What happens once a queued event commits.
@@ -249,6 +256,12 @@ const TIMELINE_SAVE_MS: u64 = 60_000;
 const REPORT_RETRY_MS: u64 = 60_000;
 /// Unsealed reports kept for retry; older ones are given up (with an error).
 const MAX_UNSEALED_REPORTS: usize = 8;
+
+/// `integrity_failure` components the core raises for detection and capture
+/// themselves failing (ARCHITECTURE.md §3.7).
+pub const MODEL_FAILING: &str = "image model (failing)";
+pub const MODEL_PANICKED: &str = "image model (panicked)";
+pub const CAPTURE_DRIVER_STOPPED: &str = "capture driver (stopped)";
 
 /// The permission name in `permission_revoked` for Screen Recording, the
 /// permission desktop captures need. A source can name another one
@@ -425,6 +438,9 @@ pub struct CoreParts {
     pub writer: EventWriter<Arc<dyn Clock>>,
     pub outbox: OutboxHandle,
     pub detector: Detector,
+    /// What `detector` was built with: a detector rebuilt after a panic
+    /// keeps the thresholds (and takes the domain list in force).
+    pub detector_config: DetectorConfig,
     pub scheduler: Scheduler<StdRng>,
     pub settings: MemberSettings,
     pub utc_offset_minutes: i32,
@@ -449,6 +465,12 @@ pub struct Core {
     outbox: OutboxHandle,
     recipients: Option<RecipientSet>,
     detector: Option<Detector>,
+    detector_config: DetectorConfig,
+    /// Frames in a row the image model failed on (rated from context).
+    model_errors_in_row: u32,
+    /// `image model (failing)` was raised and the model has not rated a
+    /// frame since.
+    model_failing_reported: bool,
     scheduler: Scheduler<StdRng>,
     settings: MemberSettings,
     session: Session,
@@ -582,6 +604,9 @@ impl Core {
             outbox: p.outbox,
             recipients: None,
             detector: Some(p.detector),
+            detector_config: p.detector_config,
+            model_errors_in_row: 0,
+            model_failing_reported: false,
             scheduler: p.scheduler,
             settings: p.settings,
             session: Session::default(),
@@ -810,6 +835,7 @@ impl Core {
             Latch::CaptureFailing => self.capture_failing_reported = true,
             Latch::ScreenOff => self.screen_off_reported = true,
             Latch::AgentKilled => self.supervisor.mark_reported(self.clock.mono_ms()),
+            Latch::ModelFailing => self.model_failing_reported = true,
         }
     }
 
@@ -1083,6 +1109,9 @@ impl Core {
         self.status
             .update(|s| s.phase = super::status::Phase::ShuttingDown);
         self.hb_state.send_replace(DeviceState::ShuttingDown);
+        // A tamper event still waiting (the capture side just ended, say)
+        // gets one more try: memory is all it is kept in.
+        self.retry_queued().await;
         if let Some((seq, _)) = self.emit(EventBody::Shutdown).await {
             self.journal.seq(seq);
         }
@@ -1961,8 +1990,28 @@ impl Core {
         if model.is_none() && domains.is_none() {
             return;
         }
+        if self.detector.is_none() {
+            // The detector could not be rebuilt after a panic: start a new
+            // one for the update (the domain list in force goes with it).
+            match Detector::new(
+                &self.detector_config,
+                Box::new(NullClassifier::new()),
+                self.domains_in_force(),
+            ) {
+                Ok(d) => self.detector = Some(d),
+                Err(e) => {
+                    tracing::error!(error = %e, "no detector to take the update; it applies at the next start");
+                    return;
+                }
+            }
+        }
+        if model.is_some() {
+            // A new model starts with a clean record.
+            self.model_errors_in_row = 0;
+            self.model_failing_reported = false;
+            self.cancel_latch(&Latch::ModelFailing);
+        }
         let Some(det) = self.detector.as_mut() else {
-            tracing::warn!("no detector to take the update; it applies at the next start");
             return;
         };
         if let Some(m) = model {
@@ -1987,6 +2036,102 @@ impl Core {
         }
     }
 
+    /// The domain list in force (the one the block screen decides with),
+    /// for a detector built after start.
+    fn domains_in_force(&self) -> Option<faro_detect::DomainCategorizer> {
+        self.swaps.bundle().get().map(|d| (*d).clone())
+    }
+
+    /// The detector panicked on a frame; the frames went with it
+    /// (zeroized), and so did the model. Keep capturing with a detector
+    /// that rates from context, with the same thresholds and the domain
+    /// list in force, and say so: the status shows no model, and allies get
+    /// an urgent `integrity_failure`. A model from the update channel, or a
+    /// restart, brings the image model back.
+    async fn detector_panicked(&mut self) {
+        tracing::error!(
+            "the detector panicked; rating from context signals only until the service restarts"
+        );
+        let classifier: Box<dyn Classifier> = Box::new(NullClassifier::new());
+        let label = format!("{} {}", classifier.info().name, classifier.info().version);
+        match Detector::new(&self.detector_config, classifier, self.domains_in_force()) {
+            Ok(d) => self.detector = Some(d),
+            // Not expected: the same configuration built the first one.
+            // Every capture then fails, which is reported too.
+            Err(e) => tracing::error!(error = %e, "cannot rebuild the detector"),
+        }
+        self.model_errors_in_row = 0;
+        self.model_failing_reported = false;
+        self.cancel_latch(&Latch::ModelFailing);
+        self.status.update(|s| {
+            s.model = Some(label);
+            s.detection.model = None;
+            s.detection.model_missing = Some(format!(
+                "{MODEL_PANICKED}; rating from context signals only until the service restarts"
+            ));
+        });
+        self.signal(TamperSignal::IntegrityFailure {
+            component: MODEL_PANICKED.into(),
+        })
+        .await;
+    }
+
+    /// Count frames the image model failed on (they were rated from
+    /// context, [`DetectionOutcome::model_error`]), and raise
+    /// `integrity_failure` (`image model (failing)`) once
+    /// `capture_failure_threshold` are in a row. A frame the model rates
+    /// again re-arms it. Reused results say nothing about the model.
+    async fn note_model_health(&mut self, outcomes: &[DetectionOutcome]) {
+        if outcomes.iter().all(|o| o.reused) {
+            return;
+        }
+        let error = outcomes
+            .iter()
+            .filter(|o| !o.reused)
+            .find_map(|o| o.model_error.clone());
+        let Some(error) = error else {
+            if self.model_errors_in_row > 0 {
+                tracing::info!(
+                    after = self.model_errors_in_row,
+                    "the image model rates frames again"
+                );
+            }
+            self.model_errors_in_row = 0;
+            self.cancel_latch(&Latch::ModelFailing);
+            if std::mem::take(&mut self.model_failing_reported) {
+                self.status.update(|s| {
+                    if s.detection
+                        .model_missing
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with(MODEL_FAILING))
+                    {
+                        s.detection.model_missing = None;
+                    }
+                });
+            }
+            return;
+        };
+        self.model_errors_in_row = self.model_errors_in_row.saturating_add(1);
+        tracing::warn!(%error, in_row = self.model_errors_in_row, "the image model failed; rated from context only");
+        if self.model_errors_in_row < self.capture_failure_threshold
+            || self.model_failing_reported
+            || self.latch_pending(&Latch::ModelFailing)
+        {
+            return;
+        }
+        let why = faro_ipc::status::short_reason(&format!("{MODEL_FAILING}: {error}"));
+        self.status
+            .update(|s| s.detection.model_missing = Some(why));
+        self.signal_latched(
+            TamperSignal::IntegrityFailure {
+                component: MODEL_FAILING.into(),
+            },
+            None,
+            vec![Latch::ModelFailing],
+        )
+        .await;
+    }
+
     async fn on_frames(&mut self, frames: Vec<Frame>) {
         self.apply_swaps();
         let now = self.clock.mono_ms();
@@ -2006,7 +2151,11 @@ impl Core {
             },
         };
         let Some(mut det) = self.detector.take() else {
+            // Only after a panic whose detector could not be rebuilt.
             drop(frames);
+            if !continuation {
+                self.capture_failed("no detector").await;
+            }
             return;
         };
         let signals = self.context.clone();
@@ -2030,21 +2179,14 @@ impl Core {
                 (o, e)
             }
             Err(_) => {
-                // The frames were dropped (zeroized) with the task. Keep
-                // capturing with a context-only detector rather than stop.
-                tracing::error!("detector panicked; falling back to context-only detection");
-                self.detector = Detector::new(
-                    &DetectorConfig::default(),
-                    Box::new(NullClassifier::new()),
-                    None,
-                )
-                .ok();
+                self.detector_panicked().await;
                 (Vec::new(), vec!["detector panicked".to_owned()])
             }
         };
         for e in &errors {
             tracing::warn!(error = %e, "frame classification failed");
         }
+        self.note_model_health(&outcomes).await;
         let borderline = outcomes.iter().any(|o| o.borderline);
         let Some(best) = outcomes.into_iter().max_by_key(|o| o.rating) else {
             if !continuation {
@@ -2313,8 +2455,13 @@ impl Core {
         }
     }
 
-    /// The capture side ended (its task returned). Treated as an
-    /// unexpected disconnect of every agent.
+    /// The capture side ended (its task returned or panicked), which it
+    /// never does while the service runs: nothing is captured from now on.
+    /// Every agent counts as gone unexpectedly, every session as without
+    /// one, and allies get an urgent `integrity_failure`. The runtime then
+    /// stops with an error, so that launchd or the Service Control Manager
+    /// starts the service again (ARCHITECTURE.md goal 6: monitoring never
+    /// stops silently).
     pub async fn source_gone(&mut self) {
         let agents: Vec<(String, String)> = std::mem::take(&mut self.agents).into_iter().collect();
         for (session, account) in agents {
@@ -2327,7 +2474,17 @@ impl Core {
             })
             .await;
         }
+        if let Some(list) = self.sessions.as_mut() {
+            for s in list.iter_mut() {
+                s.agent = false;
+            }
+        }
         self.set_target(None);
+        self.update_session_status();
+        self.signal(TamperSignal::IntegrityFailure {
+            component: CAPTURE_DRIVER_STOPPED.into(),
+        })
+        .await;
     }
 
     async fn set_pause(&mut self, req: Option<PauseRequest>) {
