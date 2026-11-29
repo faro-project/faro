@@ -66,6 +66,20 @@
 //! service counts it toward `CaptureFailing` instead of treating it as a
 //! pause. The foreground, browser and hidden-window reads attach the same way.
 //!
+//! # Physical pixels
+//!
+//! The agent's process is not DPI aware (its tray menu and dialogs are
+//! scaled by Windows), and a DPI-unaware thread sees monitor rectangles
+//! scaled down by the display scaling while the screen DC it blits from is
+//! in physical pixels: at 150 % a GDI capture would cover the top-left
+//! 44 % of the monitor and look normal. So every capture, and every
+//! [`monitors`] and [`capture_monitor_gdi`] call, runs with the calling
+//! thread made per-monitor DPI aware (v2) for its duration
+//! ([`PhysicalPixels`]): monitor rectangles, the blit and DXGI's desktop
+//! coordinates are then all physical pixels, and `DuplicateOutput1` (HDR
+//! desktops) gets the DPI awareness it asks for. Nothing else in the
+//! process changes.
+//!
 //! # Display ids
 //!
 //! A frame's `display_id` is the number in the monitor's GDI device name
@@ -115,6 +129,9 @@ use windows::Win32::Graphics::Gdi::{
     GetDC, GetMonitorInfoW, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HALFTONE, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, SRCCOPY,
+};
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -554,7 +571,8 @@ fn is_recreate(e: &windows::core::Error) -> bool {
 
 impl DupOutput {
     /// Create the duplication. `DuplicateOutput1` asks DWM for BGRA even on
-    /// an HDR desktop; it needs a per-monitor-DPI-aware process, so plain
+    /// an HDR desktop; it needs per-monitor DPI awareness, which the capture
+    /// thread has for the capture ([`PhysicalPixels`]). Plain
     /// `DuplicateOutput` is the fallback.
     fn duplicate(&mut self) -> Result<(), CaptureError> {
         self.dup = None;
@@ -796,8 +814,8 @@ struct Staging {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Monitor {
     pub display_id: u32,
-    /// Position and size in virtual-screen coordinates (as this process
-    /// sees them: DPI-virtualized unless the process is DPI aware).
+    /// Position and size in virtual-screen coordinates, in physical pixels
+    /// (read per-monitor DPI aware, see "Physical pixels").
     pub rect: (i32, i32, i32, i32),
     pub primary: bool,
 }
@@ -827,9 +845,43 @@ unsafe extern "system" fn collect_monitor(
     true.into()
 }
 
-/// Every monitor on the desktop, as GDI enumerates them. Needs no
-/// permission and reads no pixels.
+/// The calling thread is per-monitor DPI aware (v2) until this is dropped,
+/// which puts back the awareness it had (see "Physical pixels"). Must be
+/// dropped on the thread that made it.
+pub struct PhysicalPixels {
+    previous: DPI_AWARENESS_CONTEXT,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl PhysicalPixels {
+    pub fn enter() -> Self {
+        // SAFETY: no pointer arguments; returns the previous context, or a
+        // null one if the call failed (then nothing is restored).
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if previous.is_invalid() {
+            tracing::debug!("could not make the capture thread DPI aware");
+        }
+        PhysicalPixels {
+            previous,
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        if !self.previous.is_invalid() {
+            // SAFETY: a context this thread had before.
+            unsafe { SetThreadDpiAwarenessContext(self.previous) };
+        }
+    }
+}
+
+/// Every monitor on the desktop, as GDI enumerates them, in physical
+/// pixels. Needs no permission and reads no pixels.
 pub fn monitors() -> Vec<Monitor> {
+    let _physical = PhysicalPixels::enter();
     let mut out: Vec<Monitor> = Vec::new();
     // SAFETY: the callback only touches `out` through the LPARAM, which
     // outlives the call.
@@ -850,6 +902,8 @@ pub fn capture_monitor_gdi(m: &Monitor) -> Result<Frame, CaptureError> {
     if w <= 0 || h <= 0 {
         return Err(CaptureError::NoSuchDisplay(m.display_id));
     }
+    // The screen DC in the same physical pixels as `m.rect`.
+    let _physical = PhysicalPixels::enter();
     let (tw, th) = fit_within(w as u32, h as u32, MAX_FRAME_SIDE);
     // SAFETY: GetDC(None) is the screen DC, released below on every path.
     let screen = unsafe { GetDC(None) };
@@ -1026,6 +1080,9 @@ impl WinScreenCapture {
     /// Capture every display, returning per-display results. An `Err` means
     /// nothing could be captured at all (the screen is unavailable).
     pub fn capture_each(&mut self) -> Result<Vec<DisplayCapture>, CaptureError> {
+        // Physical pixels for the monitor rectangles, the GDI blit and
+        // `DuplicateOutput1` (see "Physical pixels").
+        let _physical = PhysicalPixels::enter();
         if let Some(why) = screen_unavailable() {
             // Desktop switches invalidate duplications; start fresh after.
             self.dxgi = None;
@@ -1168,6 +1225,30 @@ pub fn is_supported_format(f: DXGI_FORMAT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #220: captures run per-monitor DPI aware, and the thread gets its
+    /// own awareness back afterwards.
+    #[test]
+    fn physical_pixels_is_scoped_to_the_thread() {
+        use windows::Win32::UI::HiDpi::{
+            GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+            DPI_AWARENESS_PER_MONITOR_AWARE,
+        };
+        // SAFETY: plain queries of this thread's context.
+        let awareness =
+            || unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
+        let before = awareness();
+        {
+            let _p = PhysicalPixels::enter();
+            assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
+            {
+                let _nested = PhysicalPixels::enter();
+                assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
+            }
+            assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
+        }
+        assert_eq!(awareness(), before);
+    }
 
     #[test]
     fn display_ids_from_gdi_names() {
