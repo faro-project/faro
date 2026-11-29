@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! faro-agent open-url "<faro: link>"                           # Windows: the `faro:` scheme's command
+//! faro-agent request-approval <program> <args…>                # Windows, internal: the UAC launcher
 //! faro-agent run [--socket PATH | env FARO_AGENT_SOCKET] [--session ID] [--user NAME]
 //!                [--synthetic] [--trust-same-uid-service] [--no-ui]   # `dev` builds only
 //!                [--block-screen-whole-screen] [--no-fast-browser-poll]   # `dev` builds only
@@ -29,6 +30,17 @@ pub enum Command {
     OpenUrl {
         /// The whole link, as the browser passed it.
         link: String,
+    },
+    /// Windows, internal: run the administrator-approval helper through UAC
+    /// and end with its outcome. The agent starts this so the shell, which
+    /// UAC goes through, never runs inside the agent's own process
+    /// (`faro_platform_windows::ui::approval::request_admin_approval`).
+    #[cfg(windows)]
+    #[command(name = "request-approval", hide = true)]
+    RequestApproval {
+        /// The helper program, then its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
     },
 }
 

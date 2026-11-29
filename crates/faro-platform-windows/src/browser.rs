@@ -68,10 +68,14 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use std::ffi::c_void;
 use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoInitializeEx, CoUninitialize, IClassFactory, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
@@ -276,6 +280,42 @@ fn is_leaf(ct: UIA_CONTROLTYPE_ID) -> bool {
     .contains(&ct)
 }
 
+/// The UIA client object, made by `System32\UIAutomationCore.dll` itself
+/// rather than through `CoCreateInstance`. COM looks an in-process class up
+/// in the member's own registry hive first, so `CoCreateInstance` would load
+/// whatever DLL the member registered for `CUIAutomation8` into the agent
+/// (`crate::harden`). The DLL is loaded from `System32` only and stays
+/// loaded for the life of the process.
+fn system_automation() -> windows::core::Result<IUIAutomation> {
+    type GetClassObject = unsafe extern "system" fn(
+        *const windows::core::GUID,
+        *const windows::core::GUID,
+        *mut *mut c_void,
+    ) -> windows::core::HRESULT;
+    // SAFETY: a System32 DLL by name, searched for in System32 only; never
+    // freed, so the function pointer below stays valid.
+    let module = unsafe {
+        LoadLibraryExW(
+            windows::core::w!("UIAutomationCore.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }?;
+    // SAFETY: a valid module and a NUL-terminated name.
+    let proc = unsafe { GetProcAddress(module, windows::core::s!("DllGetClassObject")) }
+        .ok_or_else(windows::core::Error::from_thread)?;
+    // SAFETY: DllGetClassObject has this signature (every COM server's).
+    let get: GetClassObject = unsafe { std::mem::transmute(proc) };
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    // SAFETY: valid GUIDs and out pointer; on success `factory` holds an
+    // IClassFactory reference, which `from_raw` takes over.
+    unsafe { get(&CUIAutomation8, &IClassFactory::IID, &mut factory) }.ok()?;
+    // SAFETY: as above.
+    let factory = unsafe { IClassFactory::from_raw(factory) };
+    // SAFETY: no aggregation; returns an IUIAutomation reference.
+    unsafe { factory.CreateInstance::<Option<&windows::core::IUnknown>, IUIAutomation>(None) }
+}
+
 /// COM for this thread, released when the thread exits.
 struct ComApartment {
     initialized: bool,
@@ -309,9 +349,7 @@ impl Uia {
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return Err(hr.into());
         }
-        // SAFETY: standard in-process creation of the UIA client object.
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }?;
+        let automation = system_automation()?;
         if let Ok(a2) = automation.cast::<IUIAutomation2>() {
             // SAFETY: plain setters.
             unsafe {

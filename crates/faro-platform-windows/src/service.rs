@@ -35,7 +35,11 @@
 //! 4. `CreateProcessAsUserW` on desktop `winsta0\default` (the user's
 //!    interactive desktop), with no inherited handles (nothing of the
 //!    service's leaks into a process the user controls), no console window
-//!    (`CREATE_NO_WINDOW`) and the program's directory as working directory.
+//!    (`CREATE_NO_WINDOW`), the program's directory as working directory,
+//!    and the mitigation policy of [`crate::harden::CREATION_MITIGATIONS`]
+//!    (no window hooks, AppInit DLLs or legacy IMEs; no images from shares
+//!    or with a low label; `System32` first). The agent adds the signature
+//!    policy itself as it starts ([`crate::harden::lock_down_agent`]).
 //!
 //! The program and its arguments default to [`layout::AGENT_PROGRAM`] and
 //! `run`, and can be replaced ([`WinServiceHost::with_agent`]) for tests
@@ -53,12 +57,18 @@
 //! duplicate its pipe handle or rewrite its DACL.
 //!
 //! The denied `PROCESS_TERMINATE` means Task Manager's "End task" fails with
-//! access denied for the user. That is deliberate: a killed agent is
-//! detected either way (the process handle is signalled and the agent's pipe
-//! closes), relaunched and reported as `agent_restarted` / tamper (§3.7), so
-//! the right to kill buys nothing but a gap in the screen record.
-//! Administrators can still stop it; that is an admin-level act the service
-//! also sees.
+//! access denied for the user. It does not make the agent unkillable: any
+//! process on the member's desktop can send its window `WM_ENDSESSION`, as
+//! Windows does at logoff (the agent ignores one that comes while Windows
+//! isn't ending the session, `crate::ui`, but other window messages can
+//! still upset a GUI program). So the denial is not what the service relies
+//! on: an agent that goes away is detected however it went (the process
+//! handle is signalled and the agent's pipe closes), and the service
+//! decides whether that was expected by whether the session really ended,
+//! never by what the agent said on its way out; otherwise it relaunches it
+//! and reports `agent_restarted` / tamper (§3.7). Killing it buys nothing
+//! but a gap in the screen record. Administrators can still stop it; that
+//! is an admin-level act the service also sees.
 //!
 //! # Session changes
 //!
@@ -91,8 +101,8 @@ use windows::Win32::System::RemoteDesktop::{
     WTS_INFO_CLASS, WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessAsUserW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-    STARTUPINFOW,
+    CreateProcessAsUserW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 use crate::layout;
@@ -682,10 +692,17 @@ fn spawn_as_session_user(
         .parent()
         .map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect());
     let mut desktop = wide_str(r"winsta0\default");
-    let si = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        lpDesktop: PWSTR(desktop.as_mut_ptr()),
-        ..Default::default()
+    // Extension points off and image loads restricted from the first
+    // instruction (crate::harden).
+    let mut mitigations = crate::harden::MitigationAttributes::new()
+        .map_err(|e| PlatformError::Os(format!("mitigation policy attribute: {e}")))?;
+    let si = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            ..Default::default()
+        },
+        lpAttributeList: mitigations.list(),
     };
     let user_sid = token_sid_string(&token)?;
     let mut pi = PROCESS_INFORMATION::default();
@@ -700,7 +717,8 @@ fn spawn_as_session_user(
         // SAFETY: every pointer is to a NUL-terminated buffer that outlives
         // the call; `env` is a Unicode environment block (flagged as such);
         // the security attributes point into descriptors that outlive the
-        // call; no handles are inherited.
+        // call; no handles are inherited; `si` is a STARTUPINFOEXW
+        // (flagged as such) whose attribute list outlives the call.
         result = unsafe {
             CreateProcessAsUserW(
                 Some(token.0),
@@ -709,10 +727,10 @@ fn spawn_as_session_user(
                 Some(&proc_sa),
                 Some(&thread_sa),
                 false,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
                 Some(env.0.cast_const()),
                 dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-                &si,
+                &*(&raw const si).cast::<STARTUPINFOW>(),
                 &mut pi,
             )
         };
