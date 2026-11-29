@@ -39,6 +39,7 @@ use crate::db::repo::{is_unique_violation, users};
 use crate::error::{AppError, AppResult};
 use crate::mailer::Email;
 use crate::meetings::{self, Meeting, MeetingInput};
+use crate::ratelimit::Limit;
 use crate::settings::{GroupSettings, WhoCanCreateGroups, WhoCanInvite};
 use crate::state::AppState;
 use crate::tokens::{is_token_shaped, new_token, TokenPurpose};
@@ -491,12 +492,19 @@ pub struct UserSearchQuery {
 
 /// Shortest search text: one letter would list half the instance.
 const USER_SEARCH_MIN_CHARS: usize = 2;
+/// Searches one account may run per hour, across all its groups (anyone can
+/// create a group and so be a facilitator): enough to find the people to
+/// invite as they type, not to page through the instance's accounts.
+pub const USER_SEARCHES_PER_HOUR: u32 = 60;
 
 /// `GET /v1/groups/{id}/user-search?q=`: a facilitator looks for people on
 /// the instance to invite, by display name. Returns only an id and a name
 /// (at most 20), never an email address, and doesn't match addresses at
 /// all, so it can't be used to learn whether an address has an account.
-/// People already in the group and accounts that can't join are left out.
+/// People already in the group, accounts that can't join, and accounts
+/// still named after their address's local part (the default, which would
+/// give the address away) are left out. Rate-limited per account
+/// ([`USER_SEARCHES_PER_HOUR`]).
 pub async fn user_search(
     State(state): State<AppState>,
     s: SessionUser,
@@ -510,6 +518,14 @@ pub async fn user_search(
     if text.trim().chars().count() < USER_SEARCH_MIN_CHARS {
         return Ok(Json(Vec::new()));
     }
+    state
+        .rate_limiter()
+        .check_account(
+            &format!("user-search:{}", s.user.id),
+            Limit::per_hour(USER_SEARCHES_PER_HOUR),
+            state.now_ms(),
+        )
+        .map_err(|retry_after_secs| AppError::TooManyRequests { retry_after_secs })?;
     Ok(Json(
         groups::search_users(state.db().pool(), &id, &text).await?,
     ))
@@ -1008,8 +1024,10 @@ pub struct InviteCreated {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvitesCreated {
     pub invites: Vec<InviteCreated>,
-    /// People already in the group, already invited, or not invitable. Not
-    /// told apart, so an address can't be probed for an account.
+    /// Repeats, the inviter themself, people already invited the same way
+    /// (by that address, or as that user), and user ids that can't be
+    /// invited. Never decided by whose address is whose, or by whether an
+    /// address's account is in the group, so an address can't be probed.
     pub skipped: usize,
 }
 
@@ -1089,19 +1107,15 @@ pub async fn create_invites(
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
     let mut skipped = 0;
+    // An address is invited whether or not its account is in the group (it
+    // then can't be used, as for anyone already in), and an invitation by
+    // id is sent even if the same person was just invited by address: the
+    // first one accepted closes the other ([`accept_invite`]). Skipping
+    // either would tell the inviter something about an address.
     for email in emails {
         if !seen.insert(email.clone()) || email == s.user.email {
             skipped += 1;
             continue;
-        }
-        if let Some(u) = users::by_email(&mut *tx, &email).await? {
-            if groups::active_participant(&mut *tx, &id, &u.id)
-                .await?
-                .is_some()
-            {
-                skipped += 1;
-                continue;
-            }
         }
         if groups::live_invite_exists(&mut *tx, &id, Some(&email), None, now).await? {
             skipped += 1;
@@ -1127,10 +1141,9 @@ pub async fn create_invites(
             skipped += 1;
             continue;
         };
-        if seen.contains(&u.email)
-            || groups::active_participant(&mut *tx, &id, &uid)
-                .await?
-                .is_some()
+        if groups::active_participant(&mut *tx, &id, &uid)
+            .await?
+            .is_some()
             || groups::live_invite_exists(&mut *tx, &id, None, Some(&uid), now).await?
         {
             skipped += 1;
@@ -1319,6 +1332,12 @@ pub async fn my_invites(
         let Some(group) = groups::by_id(&mut *conn, &i.invite.group_id).await? else {
             continue;
         };
+        if groups::active_participant(&mut *conn, &group.id, &s.user.id)
+            .await?
+            .is_some()
+        {
+            continue;
+        }
         if !inviter_still_may_invite(&mut conn, &settings, &group, &i.invite.inviter_id).await? {
             continue;
         }

@@ -407,7 +407,7 @@ Groups bring institutional settings (churches, colleges) closer to individual ac
 
 | Risk | Mitigation |
 |---|---|
-| A facilitator or institution pressures people into being monitored, or into accepting particular allies | Facilitators can't create, accept or see proposals (principles 3, 5). Joining a group doesn't require being monitored. Nothing in Faro shows a facilitator who is or isn't monitored, unless each person chooses to share it. |
+| A facilitator or institution pressures people into being monitored, or into accepting particular allies | Facilitators can't create, accept or see proposals (principles 3, 5). Joining a group doesn't require being monitored. Nothing in Faro shows a facilitator who is or isn't monitored, unless each person chooses to share it. What people in a group can tell is whether someone has **member keys**, that is, set Faro up to have allies of their own: an offer to be their ally needs them (`409 cannot_propose` otherwise), a message's recipient list says which kind of key it is sealed to, and the verified roster lists each person's keys. Member keys say nothing about whether a computer is enrolled, monitored or healthy (the status dot, §8.2, is shared only by choice). |
 | A "compliance dashboard" by the back door | No facilitator view aggregates anyone's status beyond what each person shares with the whole group. There are no counts across people who haven't opted in, since in a group of eight, "7 of 8" names the eighth. |
 | Social pressure to accept a proposal | Declines look like expiry. Cool-downs, private blocks and a daily rate limit. No public list of pending proposals. |
 | Being outed by group membership | Unlisted by default. Listings never show who is in a group or how many. The directory is for signed-in users only. Join requests are seen only by facilitators. Emails never name the group. Leaving is one step and tells only the facilitators. |
@@ -611,12 +611,15 @@ Added for the web app (§17):
 GET /v1/groups/{id}/participants        each entry has `relationship` (partners | your_ally | their_ally | waiting | null);
                                         people the caller is linked with come first, on every page
 GET /v1/groups/{id}/me/allies           the people in this group the caller is linked with (the leave dialog)
-GET /v1/groups/{id}/user-search?q=      facilitators: instance users by display name (id and name only; never matches email)
+GET /v1/groups/{id}/user-search?q=      facilitators: instance users by display name (id and name only; never matches email,
+                                        never lists an account still named after its address's local part; 60 an hour per account)
 GET /v1/group-invites/{token}           also `facilitators` (names) and `meeting`
 GET /v1/groups/{id}                     also `group_who_can_invite` (null until chosen) and `instance_who_can_invite`
 ```
 
-Authorization is checked on every route against `group_participants` (state `active`) and role. Someone who isn't in a group gets `404`, not `403`, so group ids can't be probed. The only exceptions are a listed group's directory entry and its join-request route, which any signed-in user can reach while the group is listed.
+Authorization is checked on every route against `group_participants` (state `active`) and role. Someone who isn't in a group gets `404`, not `403`, so group ids can't be probed. The only exceptions are a listed group's directory entry, its join-request route, and the recipients of a join request's note (`GET /v1/me/message-recipients?for=join_request_note`: the facilitators' ids and encryption keys, which the note is sealed to), which any signed-in user can reach while the group is listed.
+
+**Invitations reveal nothing about addresses.** `POST /v1/groups/{id}/invites` answers with the invitations it made and a `skipped` count, and neither depends on whose address is whose: an address is invited whether or not its account is already in the group, and an invitation by account is made even when the same person was just invited by address (accepting either closes the other, §8.7). Only repeats, the inviter themself, people already invited the same way and accounts that can't be invited are skipped.
 
 ---
 

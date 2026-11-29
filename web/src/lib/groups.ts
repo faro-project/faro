@@ -190,7 +190,7 @@ export function parseEmails(text: string): { emails: string[]; invalid: string[]
 export function describeInvited(sent: number, skipped: number): string {
 	const s = `${sent} ${sent === 1 ? 'invitation' : 'invitations'} sent.`;
 	if (!skipped) return s;
-	return `${s} ${skipped} ${skipped === 1 ? 'was' : 'were'} left out: already in the group, already invited, or not an address Faro could use.`;
+	return `${s} ${skipped} ${skipped === 1 ? 'was' : 'were'} left out: repeated, already invited, or not someone Faro could invite.`;
 }
 
 // ---- Errors ----------------------------------------------------------------

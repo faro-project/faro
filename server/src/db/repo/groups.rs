@@ -897,7 +897,8 @@ pub const USER_SEARCH_MAX: i64 = 20;
 /// people to invite: only an id and a name, and never someone already in
 /// the group or whose account is disabled or being deleted. **Display names
 /// only**: matching email addresses would tell the searcher whether an
-/// address has an account.
+/// address has an account. So an account whose name is still its address's
+/// local part (what signing in starts with) is never listed either.
 pub async fn search_users<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
@@ -907,6 +908,8 @@ pub async fn search_users<'e>(
         "SELECT u.id, u.display_name FROM users u
          WHERE LOWER(u.display_name) LIKE $2 ESCAPE '\\'
            AND u.disabled = 0 AND u.deletion_requested_at IS NULL
+           AND LOWER(SUBSTR(u.email, 1, LENGTH(u.display_name) + 1))
+               <> LOWER(u.display_name) || '@'
            AND NOT EXISTS (SELECT 1 FROM group_participants p
                            WHERE p.group_id = $1 AND p.user_id = u.id AND p.state = 'active')
          ORDER BY LOWER(u.display_name), u.id
