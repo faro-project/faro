@@ -2,7 +2,10 @@
 
 use crate::error::FaroError;
 use crate::keys::{self, KeyStore, DEVICE_KEY, DEVICE_TOKEN};
-use crate::store::{self, Store, BUSY_TIMEOUT, CLOCK_SKEW, ENDORSEMENT, ENROLLMENT, LEAVING};
+use crate::store::{
+    self, Store, BUSY_TIMEOUT, CLEARED_WITHOUT_KEYS, CLOCK_SKEW, ENDORSEMENT, ENROLLMENT, LEAVING,
+    MANIFEST_REFUSED,
+};
 use crate::types::{
     AllyRecord, Approval, BlockedSummaryRecord, Context, CoreStatus, EnrolledDevice,
     GoodbyeOutcome, HeartbeatAnswer, HeartbeatState, InstancePreview, PendingLoosening,
@@ -18,6 +21,7 @@ use faro_core::outbox::PendingReport;
 use faro_core::urgency::{route_signal, SignalRoute};
 use faro_core::{Clock, ClockGuard, EventWriter, Outbox, OutboxError, PrunePolicy, SystemClock};
 use faro_crypto::{ChainHead, SigningKey};
+use faro_proto::api::SignedRecipientManifest;
 use faro_proto::body::{EventBody, GoodbyeReason, TamperSignal};
 use faro_proto::keys::{key_id, safety_code, DeviceEndorsement, Signed};
 use faro_proto::report::TamperRecord;
@@ -42,6 +46,16 @@ pub(crate) struct Leaving {
     delivered: bool,
 }
 
+/// A recipient manifest the phone refused (rollback, equivocation, a bad
+/// signature), in `mobile_state` ([`MANIFEST_REFUSED`]) until one is
+/// accepted again: the member is shown it (PROTOCOL.md §5.1, "surfaces a
+/// warning to the member").
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ManifestRefusal {
+    pub(crate) reason: String,
+    pub(crate) at_ms: i64,
+}
+
 /// Faro's core for one data directory (the app group container). Each
 /// process that records events or talks to the instance (the app, the
 /// packet tunnel) makes its own; they share the database and the key store.
@@ -57,7 +71,10 @@ pub struct FaroCore {
     pub(crate) opts: ClientOptions,
     pub(crate) rt: Rt,
     pub(crate) store: Mutex<Store>,
-    outbox: Mutex<Option<Outbox>>,
+    /// The outbox, with the device it was opened for: a process that
+    /// outlives an enrollment (cleared after a restore, and enrolled again
+    /// by another process) opens it again for the new one.
+    outbox: Mutex<Option<(String, Outbox)>>,
     /// Held for a whole [`FaroCore::upload_pending`]: two uploads of one
     /// core (the tunnel's timers, the app's tasks) run one after the other,
     /// not interleaved on the outbox.
@@ -148,6 +165,7 @@ impl FaroCore {
                 "a device name is 1-64 printable characters without surrounding spaces",
             ));
         }
+        self.clear_if_keys_lost()?;
         if let Some(e) = lock(&self.store).get::<Enrollment>(ENROLLMENT)? {
             return Err(FaroError::AlreadyEnrolled {
                 instance: e.instance_url.clone(),
@@ -191,6 +209,7 @@ impl FaroCore {
                 instance: enrollment.instance_url.clone(),
             });
         }
+        lock(&self.store).remove(CLEARED_WITHOUT_KEYS)?;
         tracing::info!(device = %enrollment.device_id, instance = %enrollment.instance_id,
             "enrolled; waiting for the member to approve this device");
         Ok(EnrolledDevice {
@@ -225,7 +244,7 @@ impl FaroCore {
             .map_err(shared::EnrollError::from)?;
         lock(&self.store).put(ENDORSEMENT, &*signed)?;
         let mut guard = self.open_outbox(&e)?;
-        let outbox = guard.as_mut().expect("opened");
+        let outbox = &mut guard.as_mut().expect("opened").1;
         self.rt.block_on(shared::bootstrap_if_needed(
             &client,
             outbox,
@@ -235,8 +254,22 @@ impl FaroCore {
         Ok(Approval::Approved)
     }
 
-    /// Where this device stands. Needs no key and no network.
+    /// Where this device stands. Needs no network, and no key but to see
+    /// that an enrollment's device key is gone, which clears it
+    /// ([`CoreStatus::cleared_without_keys`]): a key store that is locked
+    /// is no answer, and the enrollment stands.
     pub fn status(&self) -> Result<CoreStatus, FaroError> {
+        match self.clear_if_keys_lost() {
+            Ok(_) | Err(FaroError::KeysLocked { .. }) => {}
+            Err(e) => return Err(e),
+        }
+        let (cleared, refusal) = {
+            let store = lock(&self.store);
+            (
+                store.get::<i64>(CLEARED_WITHOUT_KEYS)?.is_some(),
+                store.get::<ManifestRefusal>(MANIFEST_REFUSED)?,
+            )
+        };
         let Some(e) = lock(&self.store).get::<Enrollment>(ENROLLMENT)? else {
             return Ok(CoreStatus {
                 enrolled: false,
@@ -251,6 +284,9 @@ impl FaroCore {
                 leaving: false,
                 goodbye_delivered: false,
                 reach_out_web_url: None,
+                cleared_without_keys: cleared,
+                manifest_warning: None,
+                manifest_warning_at_ms: None,
             });
         };
         let leaving = self.leaving()?;
@@ -273,6 +309,9 @@ impl FaroCore {
             reach_out_web_url: url::Url::parse(&e.instance_url)
                 .ok()
                 .map(|u| faro_client::reach_out::web_reach_out_url(&u).to_string()),
+            cleared_without_keys: false,
+            manifest_warning: refusal.as_ref().map(|r| r.reason.clone()),
+            manifest_warning_at_ms: refusal.map(|r| r.at_ms),
         })
     }
 
@@ -292,6 +331,7 @@ impl FaroCore {
             })?
             .ok_or(FaroError::NotApproved)?;
         let member = e.member_sign_pubkey.as_bytes();
+        let refusal = lock(&self.store).get::<ManifestRefusal>(MANIFEST_REFUSED)?;
         Ok(RecipientsInfo {
             instance_name: e.instance_name.clone(),
             instance_url: e.instance_url.clone(),
@@ -307,6 +347,8 @@ impl FaroCore {
                     safety_code: safety_code(member, a.enc_pubkey.as_bytes()),
                 })
                 .collect(),
+            manifest_warning: refusal.as_ref().map(|r| r.reason.clone()),
+            manifest_warning_at_ms: refusal.map(|r| r.at_ms),
         })
     }
 
@@ -330,6 +372,7 @@ impl FaroCore {
     /// Only after [`GoodbyeOutcome::Delivered`] (or `AlreadyRetired`,
     /// `NotActivated`, `NotEnrolled`) should the app lift the protection.
     pub fn goodbye(&self, deliver_within_secs: u64) -> Result<GoodbyeOutcome, FaroError> {
+        self.clear_if_keys_lost()?;
         let Some(e) = lock(&self.store).get::<Enrollment>(ENROLLMENT)? else {
             return Ok(GoodbyeOutcome::NotEnrolled);
         };
@@ -372,16 +415,8 @@ impl FaroCore {
                     Err(err) => return Err(err.into()),
                 };
                 *lock(&self.identity_checked) = Some(self.clock.mono_ms());
-                self.with_outbox(&e, |o| {
-                    match o.accept_manifest(&manifest, &e.member_sign_pubkey, &e.member_id) {
-                        Ok(_) => Ok(()),
-                        Err(OutboxError::Manifest(err)) => {
-                            tracing::warn!(error = %err, "refused the instance's recipient manifest; the goodbye goes to the current one");
-                            Ok(())
-                        }
-                        Err(err) => Err(err.into()),
-                    }
-                })?;
+                // A refused manifest: the goodbye goes to the current one.
+                self.judge_manifest(&e, &manifest)?;
                 // 2. Nothing else from here on.
                 self.set_leaving(Leaving {
                     goodbye_seq: None,
@@ -613,17 +648,20 @@ impl FaroCore {
         let client = self.device_client(&e, key)?;
         self.check_identity(&client, &e)?;
         let mut warnings = Vec::new();
-        let manifest = self.rt.block_on(client.recipient_manifest(&e.member_id))?;
-        let judged = self.with_outbox(&e, |o| {
-            match o.accept_manifest(&manifest, &e.member_sign_pubkey, &e.member_id) {
-                Ok(_) => Ok(None),
-                Err(OutboxError::Manifest(err)) => Ok(Some(err.to_string())),
-                Err(err) => Err(err.into()),
+        // A manifest that can't be fetched or read is no reason to hold
+        // back the events and reports: they are sealed to the current one,
+        // as when one is refused (PROTOCOL.md §5.1).
+        match self.rt.block_on(client.recipient_manifest(&e.member_id)) {
+            Ok(manifest) => {
+                if let Some(w) = self.judge_manifest(&e, &manifest)? {
+                    warnings.push(format!("recipient manifest refused: {w}"));
+                }
             }
-        })?;
-        if let Some(w) = judged {
-            tracing::warn!(error = %w, "refused the instance's recipient manifest; keeping the current one");
-            warnings.push(format!("recipient manifest refused: {w}"));
+            Err(err) if err.retired().is_some() => return Err(err.into()),
+            Err(err) => {
+                tracing::warn!(error = %err, "could not fetch the recipient manifest; keeping the current one");
+                warnings.push(format!("recipient manifest not fetched: {err}"));
+            }
         }
         let access = Access { core: self, e: &e };
         let mut acked = None;
@@ -769,6 +807,80 @@ impl FaroCore {
 
     fn set_leaving(&self, l: Leaving) -> Result<(), FaroError> {
         lock(&self.store).put(LEAVING, &l)
+    }
+
+    /// Judge a manifest the instance served: a newer one the member signed
+    /// is adopted, the current one again is fine, and anything else is
+    /// refused and the current one kept. A refusal is stored for the
+    /// member to see ([`CoreStatus::manifest_warning`]) and returned; one
+    /// accepted clears it, as the desktop service does.
+    fn judge_manifest(
+        &self,
+        e: &Enrollment,
+        manifest: &SignedRecipientManifest,
+    ) -> Result<Option<String>, FaroError> {
+        let refused = self.with_outbox(e, |o| {
+            match o.accept_manifest(manifest, &e.member_sign_pubkey, &e.member_id) {
+                Ok(_) => Ok(None),
+                Err(OutboxError::Manifest(err)) => Ok(Some(err.to_string())),
+                Err(err) => Err(err.into()),
+            }
+        })?;
+        let store = lock(&self.store);
+        match &refused {
+            Some(reason) => {
+                tracing::warn!(error = %reason, "refused the instance's recipient manifest; keeping the current one");
+                store.put(
+                    MANIFEST_REFUSED,
+                    &ManifestRefusal {
+                        reason: reason.clone(),
+                        at_ms: self.clock.wall_ms(),
+                    },
+                )?;
+            }
+            None => store.remove(MANIFEST_REFUSED)?,
+        }
+        Ok(refused)
+    }
+
+    /// An enrollment whose device key is gone from the key store can never
+    /// sign or send again: a backup restored onto another phone brings the
+    /// database back but not the keys, which are `ThisDeviceOnly`
+    /// (docs/IOS.md §10.2). Everything that belongs to it is cleared
+    /// (`Store::clear_enrollment`), so the phone can enroll as a new
+    /// device, and [`CoreStatus::cleared_without_keys`] says so until it
+    /// does. Not after Leave Faro, which deletes the keys on purpose.
+    /// Returns whether it cleared one; a locked key store is
+    /// [`FaroError::KeysLocked`], and nothing changes.
+    fn clear_if_keys_lost(&self) -> Result<bool, FaroError> {
+        let (raw, leaving) = {
+            let store = lock(&self.store);
+            (store.get_raw(ENROLLMENT)?, store.get::<Leaving>(LEAVING)?)
+        };
+        let Some(raw) = raw else {
+            return Ok(false);
+        };
+        if leaving.is_some_and(|l| l.delivered) {
+            return Ok(false);
+        }
+        if keys::device_key(self.keys.as_ref())?.is_some() {
+            return Ok(false);
+        }
+        let cleared = lock(&self.store).clear_enrollment(
+            &raw,
+            CLEARED_WITHOUT_KEYS,
+            &self.clock.wall_ms(),
+        )?;
+        if cleared {
+            *lock(&self.outbox) = None;
+            // The token, if it is somehow still there, is no use either.
+            self.forget_keys();
+            tracing::warn!(
+                "this phone's enrollment has no device key (restored from another phone's backup?); \
+                 it was cleared, and the phone can enroll as a new device"
+            );
+        }
+        Ok(cleared)
     }
 
     /// The instance had retired this phone: its allies were told then.
@@ -949,12 +1061,16 @@ impl FaroCore {
         Ok(())
     }
 
-    fn open_outbox(&self, e: &Enrollment) -> Result<MutexGuard<'_, Option<Outbox>>, OutboxError> {
+    fn open_outbox(
+        &self,
+        e: &Enrollment,
+    ) -> Result<MutexGuard<'_, Option<(String, Outbox)>>, OutboxError> {
         let mut g = lock(&self.outbox);
-        if g.is_none() {
+        if g.as_ref().is_none_or(|(d, _)| d != e.device_id.as_str()) {
+            *g = None;
             let o = Outbox::open(&self.dir, &e.instance_id, &e.device_id)?;
             o.set_busy_timeout(BUSY_TIMEOUT)?;
-            *g = Some(o);
+            *g = Some((e.device_id.to_string(), o));
         }
         Ok(g)
     }
@@ -965,7 +1081,7 @@ impl FaroCore {
         f: impl FnOnce(&mut Outbox) -> Result<T, OutboxError>,
     ) -> Result<T, OutboxError> {
         let mut g = self.open_outbox(e)?;
-        f(g.as_mut().expect("opened"))
+        f(&mut g.as_mut().expect("opened").1)
     }
 
     pub(crate) fn with_outbox<T>(
@@ -974,7 +1090,7 @@ impl FaroCore {
         f: impl FnOnce(&mut Outbox) -> Result<T, FaroError>,
     ) -> Result<T, FaroError> {
         let mut g = self.open_outbox(e)?;
-        f(g.as_mut().expect("opened"))
+        f(&mut g.as_mut().expect("opened").1)
     }
 }
 

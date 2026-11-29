@@ -7,7 +7,7 @@
 //!
 //! | Table | Contents |
 //! |---|---|
-//! | `mobile_state` | small JSON records by key: the enrollment (without its token, which is in the key store), the verified endorsement, the update trust state, the installed domain bundle, Leave Faro's progress, whether a clock skew was reported |
+//! | `mobile_state` | small JSON records by key: the enrollment (without its token, which is in the key store), the verified endorsement, the update trust state, the installed domain bundle, Leave Faro's progress, whether a clock skew was reported, the last recipient manifest refused, the reports' progress |
 //! | `mobile_context` | context signals for the daily report (§10.2 "context"), oldest first |
 //! | `mobile_report_log` | the facts the daily report is built from (`crate::reports`): blocked and shield summaries, protection samples, flags, loosenings. Kept a few days, then dropped |
 //!
@@ -48,8 +48,20 @@ pub(crate) const CLOCK_SKEW: &str = "clock_skew_reported";
 pub(crate) const BLOCKED_REPORTED: &str = "blocked_reported";
 /// The shield counters' totals at the last flush.
 pub(crate) const SHIELD_BASELINE: &str = "shield_baseline";
-/// The end of the last period a report was queued for.
+/// How far the daily reports are queued, and a day being built
+/// (`crate::reports`).
 pub(crate) const REPORT_QUEUED_THROUGH: &str = "report_queued_through";
+/// The last recipient manifest the phone refused (`crate::core`), until
+/// one is accepted again.
+pub(crate) const MANIFEST_REFUSED: &str = "manifest_refused";
+/// When an enrollment found without its device key was cleared (a backup
+/// restored onto another phone), until the next enrollment.
+pub(crate) const CLEARED_WITHOUT_KEYS: &str = "cleared_without_keys";
+/// `integrity_failure` components reported and not seen put right since.
+pub(crate) const INTEGRITY_REPORTED: &str = "integrity_reported";
+/// What [`Store::clear_enrollment`] keeps: nothing in them belongs to an
+/// enrollment.
+const KEPT_ACROSS_ENROLLMENTS: [&str; 2] = [UPDATE_TRUST, DOMAINS];
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mobile_state (
@@ -211,6 +223,81 @@ impl Store {
         Ok(out)
     }
 
+    /// Remove the record `key`, if there is one.
+    pub(crate) fn remove(&self, key: &str) -> Result<(), FaroError> {
+        self.conn
+            .execute("DELETE FROM mobile_state WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Clear everything that belongs to the enrollment whose record is
+    /// `expected` (the JSON stored under [`ENROLLMENT`]), in one immediate
+    /// transaction: every `mobile_state` record but the update trust and
+    /// the installed domain list, the context and report logs, and the
+    /// outbox's tables (`faro_core::Outbox` creates them afresh for the
+    /// next enrollment). Then `marker` is stored under `marker_key`.
+    /// Nothing changes, and `false` is returned, if the enrollment stored
+    /// is another one by now (another process cleared it and the phone was
+    /// enrolled again).
+    pub(crate) fn clear_enrollment<T: Serialize>(
+        &mut self,
+        expected: &str,
+        marker_key: &str,
+        marker: &T,
+    ) -> Result<bool, FaroError> {
+        let marker = serde_json::to_string(marker).map_err(FaroError::storage)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT value FROM mobile_state WHERE key = ?1",
+                [ENROLLMENT],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if stored.as_deref() != Some(expected) {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM mobile_state WHERE key NOT IN (?1, ?2)",
+            KEPT_ACROSS_ENROLLMENTS,
+        )?;
+        tx.execute("DELETE FROM mobile_context", [])?;
+        tx.execute("DELETE FROM mobile_report_log", [])?;
+        // Every table that isn't this crate's is the outbox's.
+        let outbox_tables: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                 AND name NOT LIKE 'sqlite_%'
+                 AND name NOT IN ('mobile_state', 'mobile_context', 'mobile_report_log')",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for t in outbox_tables {
+            tx.execute_batch(&format!("DROP TABLE \"{}\"", t.replace('"', "\"\"")))?;
+        }
+        tx.execute(
+            "INSERT INTO mobile_state (key, value) VALUES (?1, ?2)",
+            params![marker_key, marker],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// The raw JSON stored under `key`.
+    pub(crate) fn get_raw(&self, key: &str) -> Result<Option<String>, FaroError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM mobile_state WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Set the boolean record `key` to `value` in one transaction and
     /// return what it was (`false` if missing). Nothing is written when it
     /// already holds `value`. Two processes racing see exactly one `false`
@@ -291,6 +378,41 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_an_enrollment_keeps_only_what_belongs_to_none() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("group");
+        let mut s = Store::open(&dir).unwrap();
+        s.put(ENROLLMENT, &"first").unwrap();
+        s.put(ENDORSEMENT, &1).unwrap();
+        s.put(UPDATE_TRUST, &2).unwrap();
+        s.put(DOMAINS, &3).unwrap();
+        s.add_context(1, "{}").unwrap();
+        s.add_fact(1, "{}").unwrap();
+        let instance = faro_proto::InstanceId::new("inst_a");
+        let old = faro_proto::DeviceId::new("dev_old");
+        drop(faro_core::Outbox::open(&dir, &instance, &old).unwrap());
+
+        // Another enrollment is stored by now: nothing changes.
+        assert!(!s.clear_enrollment("\"other\"", "marker", &9).unwrap());
+        assert_eq!(s.get::<i32>(ENDORSEMENT).unwrap(), Some(1));
+
+        assert!(s.clear_enrollment("\"first\"", "marker", &9).unwrap());
+        assert_eq!(s.get::<String>(ENROLLMENT).unwrap(), None);
+        assert_eq!(s.get::<i32>(ENDORSEMENT).unwrap(), None);
+        assert_eq!(s.get::<i32>(UPDATE_TRUST).unwrap(), Some(2));
+        assert_eq!(s.get::<i32>(DOMAINS).unwrap(), Some(3));
+        assert_eq!(s.get::<i32>("marker").unwrap(), Some(9));
+        assert!(s.context_since(0).unwrap().is_empty());
+        assert!(s.facts_between(0, 10).unwrap().is_empty());
+        // The outbox starts over, for another device.
+        let new = faro_proto::DeviceId::new("dev_new");
+        let o = faro_core::Outbox::open(&dir, &instance, &new).unwrap();
+        assert_eq!(o.head().unwrap().next_seq, 0);
+        drop(o);
+        assert!(faro_core::Outbox::open(&dir, &instance, &old).is_err());
+    }
 
     #[test]
     fn records_and_context() {
