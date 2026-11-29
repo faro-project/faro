@@ -223,7 +223,11 @@ pub struct ReportHeader {
     pub device_id: DeviceId,
     pub period_start_ms: i64,
     pub period_end_ms: i64,
+    /// `u64::MAX` is refused here and in `last_seq`: it has no signed
+    /// encoding of its own ([`Canonical::opt_u64`]).
+    #[serde(default, with = "crate::encoding::signed_opt_u64")]
     pub first_seq: Option<u64>,
+    #[serde(default, with = "crate::encoding::signed_opt_u64")]
     pub last_seq: Option<u64>,
     pub body_hash: Hash32,
     pub body_len: u64,
@@ -231,7 +235,6 @@ pub struct ReportHeader {
 
 impl ReportHeader {
     pub fn signing_bytes(&self) -> Vec<u8> {
-        let opt = |v: Option<u64>| v.map(|x| x.wrapping_add(1)).unwrap_or(0);
         Canonical::new(TAG_REPORT_HEADER)
             .u16(self.v)
             .str(self.instance_id.as_str())
@@ -239,9 +242,8 @@ impl ReportHeader {
             .str(self.device_id.as_str())
             .i64(self.period_start_ms)
             .i64(self.period_end_ms)
-            // Option<u64> encoded as 0 = None, n+1 = Some(n).
-            .u64(opt(self.first_seq))
-            .u64(opt(self.last_seq))
+            .opt_u64(self.first_seq)
+            .opt_u64(self.last_seq)
             .fixed(self.body_hash.as_bytes())
             .u64(self.body_len)
             .finish()
@@ -269,6 +271,45 @@ pub struct ReportUpload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_header_seq_that_would_sign_as_none_is_refused() {
+        let h = ReportHeader {
+            v: 1,
+            instance_id: InstanceId::new("inst_a"),
+            member_id: UserId::new("usr_m"),
+            device_id: DeviceId::new("dev_a"),
+            period_start_ms: 1,
+            period_end_ms: 2,
+            first_seq: None,
+            last_seq: Some(4),
+            body_hash: Hash32([7; 32]),
+            body_len: 9,
+        };
+        let mut v = serde_json::to_value(&h).unwrap();
+        assert_eq!(v["first_seq"], serde_json::Value::Null);
+        assert_eq!(
+            serde_json::from_value::<ReportHeader>(v.clone()).unwrap(),
+            h
+        );
+        // The bytes are what they always were: 0 for none, n + 1.
+        let sb = h.signing_bytes();
+        let at = sb.len() - 32 - 8 - 16;
+        assert_eq!(
+            sb[at..at + 16],
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5]
+        );
+        for field in ["first_seq", "last_seq"] {
+            let mut bad = v.clone();
+            bad[field] = serde_json::json!(u64::MAX);
+            assert!(
+                serde_json::from_value::<ReportHeader>(bad).is_err(),
+                "{field}"
+            );
+        }
+        v["first_seq"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<ReportHeader>(v).is_ok());
+    }
 
     #[test]
     fn counts_saturate_instead_of_overflowing() {

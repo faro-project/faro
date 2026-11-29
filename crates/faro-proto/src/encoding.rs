@@ -7,6 +7,8 @@
 //! * integers are big-endian, fixed width;
 //! * strings and byte strings are a `u32` big-endian length followed by the bytes;
 //! * fixed-size arrays (hashes, keys) are written raw;
+//! * `Option<u64>` is a `u64`, `0` for none and `n + 1` for `Some(n)`
+//!   ([`Canonical::opt_u64`]);
 //! * every structure starts with a NUL-terminated ASCII domain-separation tag.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -145,8 +147,13 @@ impl Hash32 {
         format!("b3:{}", hex::encode(self.0))
     }
 
+    /// Parse `b3:` and 64 **lowercase** hex digits, the only form
+    /// [`Self::to_prefixed_hex`] writes and the web app accepts.
     pub fn from_prefixed_hex(s: &str) -> Option<Self> {
         let h = s.strip_prefix("b3:")?;
+        if !h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
         let v = hex::decode(h).ok()?;
         <[u8; 32]>::try_from(v.as_slice()).ok().map(Hash32)
     }
@@ -209,6 +216,15 @@ impl Canonical {
         self
     }
 
+    /// `Option<u64>`: `0` for `None`, `n + 1` for `Some(n)`. `Some(u64::MAX)`
+    /// has no encoding of its own (it saturates to that of
+    /// `Some(u64::MAX - 1)`), so a signed field of this kind never holds it:
+    /// [`signed_opt_u64`] refuses it on the way in, and the web app's
+    /// `optU64` refuses to encode it.
+    pub fn opt_u64(self, v: Option<u64>) -> Self {
+        self.u64(v.map_or(0, |n| n.saturating_add(1)))
+    }
+
     pub fn bytes(mut self, v: &[u8]) -> Self {
         let len = u32::try_from(v.len()).expect("canonical field longer than u32::MAX");
         self.buf.extend_from_slice(&len.to_be_bytes());
@@ -230,9 +246,66 @@ impl Canonical {
     }
 }
 
+/// serde for an `Option<u64>` that a signature covers through
+/// [`Canonical::opt_u64`]: `u64::MAX` is refused, since its encoding is
+/// another value's. The JSON is unchanged (`null` or the number).
+pub mod signed_opt_u64 {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+        v.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        match Option::<u64>::deserialize(d)? {
+            Some(u64::MAX) => Err(serde::de::Error::custom(
+                "18446744073709551615 has no signed encoding",
+            )),
+            v => Ok(v),
+        }
+    }
+}
+
+/// serde for an `Option<Hash32>` that a signature covers as 32 zero bytes
+/// for `None`: the all-zero hash is refused, since it would sign as `None`.
+/// The JSON is unchanged.
+pub mod signed_opt_hash {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(v: &Option<Hash32>, s: S) -> Result<S::Ok, S::Error> {
+        v.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Hash32>, D::Error> {
+        match Option::<Hash32>::deserialize(d)? {
+            Some(Hash32::ZERO) => Err(serde::de::Error::custom(
+                "the all-zero hash signs as no hash",
+            )),
+            v => Ok(v),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashes_are_lowercase_hex_only() {
+        let h = Hash32::of(b"faro");
+        let upper = format!("b3:{}", hex::encode_upper(h.0));
+        assert_eq!(Hash32::from_prefixed_hex(&h.to_prefixed_hex()), Some(h));
+        assert_eq!(Hash32::from_prefixed_hex(&upper), None);
+        assert!(serde_json::from_str::<Hash32>(&format!("\"{upper}\"")).is_err());
+    }
+
+    #[test]
+    fn opt_u64_is_n_plus_one() {
+        let enc = |v| Canonical::new("t").opt_u64(v).finish()[2..].to_vec();
+        assert_eq!(enc(None), 0u64.to_be_bytes());
+        assert_eq!(enc(Some(0)), 1u64.to_be_bytes());
+        assert_eq!(enc(Some(u64::MAX - 1)), u64::MAX.to_be_bytes());
+    }
 
     #[test]
     fn hash_roundtrip() {

@@ -35,7 +35,7 @@ jobs:
           - crate: faro-update
             targets: envelope metadata client_flow signed_flow
           - crate: faro-proto
-            targets: encoding event report api
+            targets: encoding event report api group
           - crate: faro-ipc
             targets: decode_agent_msg decode_service_msg stream_decoder decode_enroll_msg
           - crate: faro-dnsfilter

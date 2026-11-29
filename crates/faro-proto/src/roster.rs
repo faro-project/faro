@@ -218,6 +218,15 @@ pub enum RosterError {
     BadGenesis(&'static str),
 }
 
+/// `u64::MAX` has no next `seq`: an entry there would leave the state's
+/// `next_seq` where it was, and a second entry could take the same `seq`.
+fn check_seq(seq: u64) -> Result<(), RosterError> {
+    if seq == u64::MAX {
+        return Err(malformed("seq out of range"));
+    }
+    Ok(())
+}
+
 fn malformed(s: impl Into<String>) -> RosterError {
     RosterError::Malformed(s.into())
 }
@@ -240,6 +249,7 @@ impl RosterEntry {
     /// sort order, and that every change that needs a rotation has one.
     pub fn validate(&self) -> Result<(), RosterError> {
         check_ids(&self.instance_id, &self.group_id, &self.signer)?;
+        check_seq(self.seq)?;
         if self.changes.len() > MAX_ROSTER_CHANGES {
             return Err(malformed(format!(
                 "more than {MAX_ROSTER_CHANGES} changes in one entry"
@@ -283,11 +293,10 @@ impl RosterEntry {
             c = ch.encode(c);
         }
         match &self.epoch {
-            // Option<u64>: n + 1, then the commitment.
-            Some(e) => c
-                .u64(e.epoch.saturating_add(1))
-                .fixed(e.key_check.as_bytes()),
-            None => c.u64(0),
+            // Option<u64>, then the commitment. `validate` refuses
+            // u64::MAX, which has no encoding of its own.
+            Some(e) => c.opt_u64(Some(e.epoch)).fixed(e.key_check.as_bytes()),
+            None => c.opt_u64(None),
         }
         .finish()
     }
@@ -381,6 +390,7 @@ pub struct RosterSnapshot {
 impl RosterSnapshot {
     pub fn validate(&self) -> Result<(), RosterError> {
         check_ids(&self.instance_id, &self.group_id, &self.signer)?;
+        check_seq(self.seq)?;
         if self.members.len() > MAX_ROSTER_MEMBERS {
             return Err(malformed("too many members"));
         }
@@ -833,6 +843,25 @@ mod tests {
             .map(|i| join(&format!("usr_{i:04}"), GroupRole::Participant, None))
             .collect();
         assert!(e.validate().is_err());
+    }
+
+    #[test]
+    fn the_last_seq_is_refused() {
+        // A snapshot or entry at u64::MAX would leave `next_seq` there, so
+        // the next entry could take the same seq, and a state restored from
+        // the snapshot wouldn't match it (the `group` fuzz target checks
+        // that it does).
+        let mut e = genesis();
+        e.seq = u64::MAX;
+        assert!(e.validate().is_err());
+        e.seq = u64::MAX - 1;
+        assert!(e.validate().is_ok());
+        let mut s = RosterState::new(inst(), "g1".into());
+        s.apply_checked(&genesis());
+        let mut snap = s.snapshot(2, UserId::new("usr_f")).unwrap();
+        snap.validate().unwrap();
+        snap.seq = u64::MAX;
+        assert!(snap.validate().is_err());
     }
 
     #[test]

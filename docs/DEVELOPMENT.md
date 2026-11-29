@@ -45,7 +45,7 @@ cargo deny check                                        # licenses, bans, source
 
 These come from ARCHITECTURE.md §3.5, §4.3, §5 and §12, and invariant 7 from GROUPS.md §4. Reviewers check them on every PR.
 
-1. **No unblurred image leaves memory.** `faro_platform::Frame` has no `Clone`, `Serialize` or pixel-printing `Debug`, and it is zeroized on drop. The only image type in any wire or storage format is `BlurredThumbnail`.
+1. **No unblurred image leaves memory.** `faro_platform::Frame` has no `Clone`, `Serialize` or pixel-printing `Debug`, and it is zeroized on drop. The only image type in any wire or storage format is `BlurredThumbnail`, which outside `faro-proto` can only be made through `BlurredThumbnail::new` (it is `#[non_exhaustive]`), and which refuses anything but a PNG of at most 320 px a side.
 2. **The instance only sees ciphertext and header metadata.** Nothing in `faro-server` can decrypt anything.
 3. **Devices encrypt only to member-endorsed keys,** checked against the member key pinned at enrollment.
 4. **Tamper can't be silenced.** The server floors urgency with `EventKind::min_urgency()`, and tamper-class alerts can only be moved to the digest, never turned off. `notify::policy::is_tamper_class` decides which alerts those are; ARCHITECTURE.md §5.4 lists them.
@@ -146,6 +146,7 @@ cargo test --release --lib                              # the seeds still decode
 | | `event` | Event uploads (`EventsBatchRequest`, `SignedEvent`) and decrypted `EventBody`s |
 | | `report` | Report uploads (`ReportUpload`) and decrypted `DailyReport`s |
 | | `api` | The HTTP API types the server reads from devices and browsers and the client reads from its instance; the first byte picks the type |
+| | `group` | Group messages (`SealedGroupMessage`) and the roster log (`Signed<RosterEntry>`, `Signed<RosterSnapshot>`); the first byte picks the type. A message or entry that validates must keep what its checks promise, a first entry that passes `RosterState::check` must become the checkpoint, and a state restored from a snapshot must match it |
 | `faro-ipc` | `decode_agent_msg`, `decode_service_msg`, `stream_decoder` | Agent ↔ service messages |
 | `faro-dnsfilter` | `packet` | A raw IP packet from the tunnel through the engine. A reply must be a well-formed `NXDOMAIN` packet back to the sender, a forwarded query must be the payload unchanged, and an allowed name must never be counted. The packets are read back by the harness's own parser and checksum, not the crate's |
 | | `response` | An upstream answer wrapped back to the client |

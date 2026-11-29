@@ -19,6 +19,10 @@
 // `generate`'s one `json!` is large enough to need more than the default 128.
 #![recursion_limit = "256"]
 
+use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek::traits::{Identity, IsIdentity};
 use faro_crypto::roster::{apply_entry, open_epoch_key, verify_snapshot, SignedRosterEntry};
 use faro_crypto::{
     open_block_list, open_group_message, open_group_message_with_epoch, open_item,
@@ -49,6 +53,7 @@ use faro_proto::{
     Urgency, UserId,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha512};
 use std::path::PathBuf;
 
 fn path() -> PathBuf {
@@ -493,6 +498,148 @@ fn roster_snapshot(log: &[SignedRosterEntry]) -> RosterSnapshot {
 const EVENT_PLAINTEXT: &str = r#"{"type":"flag","rating":"high","reasons":[{"source":"image","label":"explicit","score":0.93}],"app":{"id":"com.apple.Safari","name":"Safari"},"burst":false,"account":"sam"}"#;
 const REPORT_PLAINTEXT: &str = r#"{"v":1,"device_id":"dev_laptop01","device_name":"Sam's MacBook","period_start_ms":1790000000000,"period_end_ms":1790086400000,"first_seq":10,"last_seq":42,"timeline":[{"start_ms":1790000000000,"end_ms":1790003600000,"state":"active"}],"counts":{"clean":30,"low":1,"medium":1,"high":0},"flagged":[],"health":{"tamper":[],"context":[],"agent_restarts":0,"capture_failures":0,"unmonitored_secs":0}}"#;
 
+/// `SHA-512(R || A || msg)` reduced: the Ed25519 challenge `k`.
+fn challenge(r: &[u8; 32], a: &[u8; 32], msg: &[u8]) -> Scalar {
+    let mut h = Sha512::new();
+    h.update(r);
+    h.update(a);
+    h.update(msg);
+    Scalar::from_bytes_mod_order_wide(&h.finalize().into())
+}
+
+/// A deterministic nonce for the hand-made signatures below.
+fn test_nonce(i: u32) -> Scalar {
+    let mut h = Sha512::new();
+    h.update(b"faro test nonce");
+    h.update(i.to_be_bytes());
+    Scalar::from_bytes_mod_order_wide(&h.finalize().into())
+}
+
+/// Ed25519 signatures on which strict verification (`faro_crypto::verify`
+/// and the web app's `verify`) and a cofactored verifier (`@noble/curves`
+/// with `zip215: false`, RFC 8032's equation) can disagree (#251). Both
+/// sides must answer `valid`; `cofactored` is what the cofactored check
+/// says, which the web test confirms so each case keeps testing something.
+fn ed25519_strict() -> Value {
+    let seed = member_sign().to_bytes();
+    let a = ed25519_dalek::SigningKey::from_bytes(&seed).to_scalar();
+    let big_a = ED25519_BASEPOINT_POINT * a;
+    assert_eq!(big_a.compress().to_bytes(), member_sign().public().0);
+    // A point of order 8 (libsodium's blocklist has it).
+    let torsion = CompressedEdwardsY(
+        hex::decode("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    )
+    .decompress()
+    .unwrap();
+    assert!(torsion.is_small_order() && !(Scalar::from(4u8) * torsion).is_identity());
+    let b64 = |b: &[u8]| b64_encode(b);
+    // Sign `msg` under the public point `pk` with secret `a`, the nonce
+    // point `r_point` and its discrete log `r` (which ignores any torsion).
+    let sign = |pk: EdwardsPoint, r_point: EdwardsPoint, r: Scalar, msg: &[u8]| {
+        let (rb, pkb) = (r_point.compress().to_bytes(), pk.compress().to_bytes());
+        let s = r + challenge(&rb, &pkb, msg) * a;
+        let mut sig = rb.to_vec();
+        sig.extend_from_slice(s.as_bytes());
+        sig
+    };
+    let case = |name: &str, pk: &[u8], msg: &[u8], sig: &[u8], valid: bool, cofactored: bool| {
+        json!({
+            "name": name,
+            "pubkey": b64(pk),
+            "msg_hex": hex::encode(msg),
+            "sig": b64(sig),
+            "valid": valid,
+            "cofactored": cofactored,
+        })
+    };
+    let pk = big_a.compress().to_bytes();
+    let msg = b"strict ed25519";
+    let r = test_nonce(0);
+    let mut out = vec![case(
+        "honest",
+        &pk,
+        msg,
+        &sign(big_a, ED25519_BASEPOINT_POINT * r, r, msg),
+        true,
+        true,
+    )];
+    // R = rB + T: [s]B - [k]A is rB, not R.
+    out.push(case(
+        "torsion_in_r",
+        &pk,
+        msg,
+        &sign(big_a, ED25519_BASEPOINT_POINT * r + torsion, r, msg),
+        false,
+        true,
+    ));
+    // R is the identity and s = k·a, so [s]B - [k]A = R exactly: only the
+    // small-order check on R refuses it.
+    out.push(case(
+        "small_order_r",
+        &pk,
+        msg,
+        &sign(big_a, EdwardsPoint::identity(), Scalar::ZERO, msg),
+        false,
+        true,
+    ));
+    // s + L: the same signature with a non-canonical scalar.
+    let mut sig = sign(big_a, ED25519_BASEPOINT_POINT * r, r, msg);
+    let mut carry = 0u16;
+    // The group order L, little-endian.
+    let order =
+        hex::decode("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010").unwrap();
+    for (i, l) in order.iter().enumerate() {
+        let v = u16::from(sig[32 + i]) + u16::from(*l) + carry;
+        sig[32 + i] = v as u8;
+        carry = v >> 8;
+    }
+    assert_eq!(carry, 0);
+    out.push(case("s_plus_order", &pk, msg, &sig, false, false));
+    // A key with a torsion component is not of small order, so it is
+    // accepted. The cofactorless equation then holds exactly when 8 divides
+    // k: one message for each outcome.
+    let mixed = big_a + torsion;
+    let mixed_b = mixed.compress().to_bytes();
+    let (mut found_ok, mut found_bad) = (false, false);
+    for i in 0u32.. {
+        let msg = format!("mixed-order key {i}");
+        let r = test_nonce(i);
+        let rp = ED25519_BASEPOINT_POINT * r;
+        let k = challenge(&rp.compress().to_bytes(), &mixed_b, msg.as_bytes());
+        let divisible = k.as_bytes()[0].is_multiple_of(8);
+        if divisible && !found_ok {
+            let sig = sign(mixed, rp, r, msg.as_bytes());
+            out.push(case(
+                "mixed_order_key",
+                &mixed_b,
+                msg.as_bytes(),
+                &sig,
+                true,
+                true,
+            ));
+            found_ok = true;
+        } else if !divisible && !found_bad {
+            let sig = sign(mixed, rp, r, msg.as_bytes());
+            out.push(case(
+                "mixed_order_key_torsion_left",
+                &mixed_b,
+                msg.as_bytes(),
+                &sig,
+                false,
+                true,
+            ));
+            found_bad = true;
+        }
+        if found_ok && found_bad {
+            break;
+        }
+    }
+    Value::Array(out)
+}
+
 fn signed_json<T: serde::Serialize>(body: T, sig: Signature) -> Value {
     serde_json::to_value(Signed { body, sig }).unwrap()
 }
@@ -593,6 +740,8 @@ fn generate() -> Value {
         "ids": { "instance": INSTANCE, "member": MEMBER, "ally_a": ALLY_A, "ally_b": ALLY_B, "device": DEVICE },
         "canonical": {
             "layout_hex": hex::encode(faro_proto::encoding::Canonical::new("t").u16(1).str("ab").u64(2).i64(-1).fixed(&[0xaa, 0xbb]).finish()),
+            // Integers a JavaScript number can't hold (#251).
+            "big_ints_hex": hex::encode(faro_proto::encoding::Canonical::new("t").u64(u64::MAX).u64((1 << 53) + 1).i64(i64::MIN).i64(i64::MAX).opt_u64(Some(u64::MAX - 1)).opt_u64(None).finish()),
             "event_body_aad_hex": hex::encode(&event_aad),
             "report_body_aad_hex": hex::encode(report_aad(INSTANCE, DEVICE, start, end)),
         },
@@ -622,6 +771,7 @@ fn generate() -> Value {
             "msg_hex": hex::encode(msg),
             "sig": ms.sign_raw(msg).to_b64(),
         },
+        "ed25519_strict": ed25519_strict(),
         "sealed_box": {
             "recipient_secret": b64_encode(ally_a().secret_bytes().as_slice()),
             "plaintext_hex": hex::encode(ck),
@@ -821,6 +971,7 @@ fn web_vectors() {
         "/key_id",
         "/safety_code",
         "/ed25519",
+        "/ed25519_strict",
         "/manifest",
         "/manifest_v2",
         "/manifest_v3",
@@ -844,6 +995,18 @@ fn web_vectors() {
         "/block_list_v2",
     ] {
         assert_eq!(v.pointer(ptr), fresh.pointer(ptr), "{ptr} is stale");
+    }
+
+    // Strict Ed25519: each case verifies exactly when it should.
+    for c in v["ed25519_strict"].as_array().unwrap() {
+        let pk = faro_proto::SignPublicKey::from_b64(s(c, "/pubkey")).unwrap();
+        let sig = Signature::from_b64(s(c, "/sig")).unwrap();
+        assert_eq!(
+            verify(&pk, &h(c, "/msg_hex"), &sig).is_ok(),
+            c["valid"].as_bool().unwrap(),
+            "{}",
+            s(c, "/name")
+        );
     }
 
     // Randomized values still open.
