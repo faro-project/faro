@@ -25,7 +25,7 @@
 //! member: invites are created from the member's own session and approval
 //! needs the member's signing key.
 
-use super::keys::{parse_wrapped, RewrapResponse};
+use super::keys::{parse_wrapped, RewrapResponse, MAX_WRAPPED_BYTES};
 use super::ApiJson;
 use crate::auth::normalize_email;
 use crate::auth::session::SessionUser;
@@ -52,8 +52,6 @@ pub const MAX_LIVE_INVITES: i64 = 20;
 /// manifest can list (every item is wrapped to each ally, and the ingest
 /// limit is 64 envelopes per item).
 pub const MAX_ALLIES: i64 = faro_proto::keys::MAX_MANIFEST_ALLIES as i64;
-/// Size cap for the opaque wrapped private key.
-const MAX_WRAPPED_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateInvite {

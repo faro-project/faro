@@ -50,8 +50,8 @@ use faro_proto::UserId;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 
-/// Invitations expire after 7 days (as ally invitations do).
-pub const INVITE_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
+/// Invitations expire when ally invitations do (7 days).
+pub const INVITE_TTL_MS: i64 = super::invites::INVITE_TTL_MS;
 /// Addresses and users in one invitation request.
 pub const MAX_INVITES_PER_REQUEST: usize = 50;
 /// Open invitations one group may have out at once.
