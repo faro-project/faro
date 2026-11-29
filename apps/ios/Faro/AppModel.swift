@@ -541,6 +541,9 @@ final class AppModel: ObservableObject {
         case FaroError.AlreadyEnrolled(let instance):
             return "This phone is already enrolled with \(instance)."
         case FaroError.Network(let m): return "Couldn't reach the instance. Check your connection and try again. (\(m))"
+        // The same words as the Android app's.
+        case FaroError.Certificate(let m):
+            return "Couldn't verify this instance's certificate. The address answered, but with a certificate this phone doesn't trust, so Faro sent nothing to it. If the address is right, tell your instance's operator: the certificate may have expired, or be for another name. (\(m))"
         case FaroError.KeysLocked: return "Unlock the phone once and try again."
         case FaroError.Left: return "Faro is leaving this phone."
         case FaroError.InvalidLink(let m), FaroError.Instance(let m), FaroError.Integrity(let m),

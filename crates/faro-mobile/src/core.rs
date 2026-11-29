@@ -678,7 +678,9 @@ impl FaroCore {
         match self.check_identity(&client, &e) {
             Ok(()) => {}
             // Nothing was sent.
-            Err(FaroError::Network { .. }) => return Ok(ReachOutResult::Unreachable),
+            Err(FaroError::Network { .. } | FaroError::Certificate { .. }) => {
+                return Ok(ReachOutResult::Unreachable)
+            }
             Err(err) => return Err(err),
         }
         let answer = self.rt.block_on(client.reach_out());
