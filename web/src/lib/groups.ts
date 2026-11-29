@@ -250,42 +250,6 @@ export function tokenFromHash(hash: string): string {
 	return (new URLSearchParams(hash.replace(/^#/, '')).get('token') ?? '').trim();
 }
 
-const PENDING_KEY = 'faro.pendingGroupInvite';
-const PENDING_MAX_AGE_MS = 7 * DAY_MS;
-
-/** Keep a group invitation across a sign-in (the link arrives by email). */
-export function savePendingGroupInvite(token: string) {
-	try {
-		localStorage.setItem(PENDING_KEY, JSON.stringify({ token, saved_at: Date.now() }));
-	} catch {
-		// No storage: the person opens the link again after signing in.
-	}
-}
-
-export function pendingGroupInvite(): string | null {
-	try {
-		const raw = localStorage.getItem(PENDING_KEY);
-		if (!raw) return null;
-		const v = JSON.parse(raw) as { token?: unknown; saved_at?: unknown };
-		if (typeof v.token !== 'string' || typeof v.saved_at !== 'number') return null;
-		if (Date.now() - v.saved_at > PENDING_MAX_AGE_MS) {
-			clearPendingGroupInvite();
-			return null;
-		}
-		return v.token;
-	} catch {
-		return null;
-	}
-}
-
-export function clearPendingGroupInvite() {
-	try {
-		localStorage.removeItem(PENDING_KEY);
-	} catch {
-		// Nothing to clear.
-	}
-}
-
 // ---- Sharing and pairing suggestions (GROUPS.md §8.2, §8.5) ---------------
 
 /** The words for each dot. `not_shared` is also what a turned-off dot reads. */

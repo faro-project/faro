@@ -231,11 +231,15 @@
 					<p>
 						This group was closed. You can still read it
 						{#if group.delete_after_ms}until {date(group.delete_after_ms)}, when it is deleted{/if}.
+						You can still stop sharing with it or leave.
 					</p>
 				</div>
 			{:else if group.groups_disabled}
 				<div class="notice warn" role="status">
-					<p>Groups are switched off on this instance, so this group can only be read for now.</p>
+					<p>
+						Groups are switched off on this instance, so this group can only be read for now. You
+						can still stop sharing with it or leave.
+					</p>
 				</div>
 			{/if}
 
@@ -377,15 +381,13 @@
 					</p>
 				{/if}
 
-				{#if !archived && !group.groups_disabled}
-					<section class="section" aria-labelledby="leave-h">
-						<h2 id="leave-h">Leave this group</h2>
-						<p class="muted">You can leave at any time. Your alliances stay as they are.</p>
-						<div class="actions">
-							<button class="secondary" type="button" onclick={openLeave}>Leave group…</button>
-						</div>
-					</section>
-				{/if}
+				<section class="section" aria-labelledby="leave-h">
+					<h2 id="leave-h">Leave this group</h2>
+					<p class="muted">You can leave at any time. Your alliances stay as they are.</p>
+					<div class="actions">
+						<button class="secondary" type="button" onclick={openLeave}>Leave group…</button>
+					</div>
+				</section>
 			{/if}
 		{/if}
 	{/snippet}

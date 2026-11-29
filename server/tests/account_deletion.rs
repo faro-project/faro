@@ -989,6 +989,58 @@ async fn a_purge_interrupted_halfway_finishes_on_the_next_pass() {
     assert_nothing_left(&rows_naming(t, &w.sam, SAM).await);
 }
 
+/// A column that holds a user id but has no foreign key is easy to miss in
+/// the purge. The only ones are the group roster's: signed history (the
+/// entries and snapshots name their signers) and the mirror of the roster's
+/// head, whose row is needed to check the facilitator's signed removal that
+/// follows a purge. They are listed under "What remains" in ARCHITECTURE.md
+/// §12 (#253). A new one fails here until it is purged or listed there.
+#[tokio::test]
+async fn ids_without_a_foreign_key_are_the_documented_ones() {
+    let t = TestApp::new().await;
+    let pool = t.state.db().pool();
+    let tables: Vec<String> = sqlx::query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| r.try_get("name").unwrap())
+    .collect();
+    let listed: BTreeSet<(&str, &str)> = USER_COLUMNS.iter().map(|(t, c, _)| (*t, *c)).collect();
+    let mut found = BTreeSet::new();
+    for table in &tables {
+        let fks: BTreeSet<String> =
+            sqlx::query("SELECT \"from\" AS c FROM pragma_foreign_key_list($1)")
+                .bind(table)
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.try_get("c").unwrap())
+                .collect();
+        for col in columns_of(&t, table).await {
+            let names_a_user = col == "user_id" || col == "signer_id";
+            if names_a_user
+                && !fks.contains(&col)
+                && !listed.contains(&(table.as_str(), col.as_str()))
+            {
+                found.insert((table.clone(), col));
+            }
+        }
+    }
+    let documented: BTreeSet<(String, String)> = [
+        ("group_roster_log", "signer_id"),
+        ("group_roster_members", "user_id"),
+        ("group_roster_snapshots", "signer_id"),
+    ]
+    .into_iter()
+    .map(|(t, c)| (t.to_owned(), c.to_owned()))
+    .collect();
+    assert_eq!(found, documented);
+}
+
 /// The guard against a future migration adding a reference to `users`
 /// that the purge doesn't clear: every foreign key to `users` must be in
 /// [`USER_COLUMNS`], and every listed column must exist.
