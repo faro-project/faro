@@ -572,7 +572,7 @@ Whole-group content is sealed with the group's current **epoch key**, a random 3
 
 ### 10.4 Client rules
 
-Each browser persists a checkpoint per user and group: the head it last accepted, with the roster as of that entry (in `localStorage`; if the roster doesn't fit, the head alone, and the roster is rebuilt from the latest snapshot at or below it and replayed up to the head, which must match exactly).
+Each browser persists a checkpoint per user and group, in `localStorage`: the head it last accepted, a digest of the roster as of that entry, and that roster itself. The digest is `BLAKE3(Canonical("faro/group-roster-state/v1").str(instance_id).str(group_id).u64(seq + 1).fixed(head).u64(epoch).fixed(epoch_key_check).u64(len(members)))`, then each member as in a snapshot (§10.5), sorted by `user_id`. It never leaves the browser. If the roster doesn't fit, the head and digest alone are kept, and the roster is rebuilt from the latest snapshot at or below the head and replayed up to it. The rebuilt roster must match both exactly: entry hashes don't commit to the member list, and a snapshot is vouched for only by a facilitator listed in it, so without the digest the instance could serve a snapshot at the head's `seq` and hash with any members and a facilitator key of its own. A checkpoint with a head but no digest (saved before digests existed) is rebuilt from the first entry, never from a snapshot.
 
 On every visit it fetches `GET /v1/groups/{id}/roster?after_seq=<checkpoint seq>`:
 
