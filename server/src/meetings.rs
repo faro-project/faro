@@ -227,11 +227,16 @@ pub async fn run_once(state: &AppState) -> Result<Summary, AppError> {
         if start <= now || start - now > REMINDER_LEAD_MS {
             continue;
         }
+        // Read first: once everyone's reminder is written (most of the two
+        // hours before a meeting) there is nothing to do and no write to open.
+        let people = group_listing::remindees(state.db().pool(), &group, start).await?;
+        if people.iter().all(|p| p.reminded || !p.prefs.reminders) {
+            continue;
+        }
         let mut tx = state.db().begin_write().await?;
-        let people = group_listing::remindees(&mut *tx, &group).await?;
         let detail = reminder_detail(&meeting, start, now);
         for p in &people {
-            if !p.prefs.reminders {
+            if p.reminded || !p.prefs.reminders {
                 continue;
             }
             let email = email_wanted(p.prefs, people.len());

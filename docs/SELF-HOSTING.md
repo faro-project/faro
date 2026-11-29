@@ -60,7 +60,39 @@ All three use Docker Compose and the files in the `deploy/` folder of the Faro s
 There are two ways to provide HTTPS, and you choose one in the settings file:
 
 - **Mode A, built-in HTTPS.** Faro gets a free certificate from Let's Encrypt and renews it itself. It needs port 443 on your server reachable from the internet. Nothing else to install.
-- **Mode B, behind a proxy or tunnel.** Something else handles HTTPS (Caddy, nginx, Traefik, Cloudflare Tunnel, Tailscale Funnel) and passes requests to Faro. Use this if the machine already runs websites, or for Path C.
+- **Mode B, behind a proxy or tunnel.** Something else handles HTTPS (Caddy, nginx, Traefik, Cloudflare Tunnel, Tailscale Funnel) and passes requests to Faro. Use this if the machine already runs websites, or for Path C. Read [Behind a reverse proxy](#behind-a-reverse-proxy) first.
+
+### Behind a reverse proxy
+
+Faro limits how often one address may try sign-in links, setup, enrollment codes and invitations. Behind a proxy every request comes from the proxy, so Faro takes the client's address from the **last** entry of the `X-Forwarded-For` header instead. Two things make that safe:
+
+1. **The proxy must set or overwrite `X-Forwarded-For`.** Caddy, Traefik and Cloudflare Tunnel do this without being told (Tailscale Funnel hasn't been checked yet). **nginx doesn't**: a plain `proxy_pass` passes on whatever the client sent, so anyone could get a fresh limit with every request by making up a new address. In nginx, set it yourself:
+
+   ```nginx
+   server {
+       listen 443 ssl;
+       server_name faro.yourchurch.org;
+       # ssl_certificate … and ssl_certificate_key … as for your other sites
+
+       # Reports and pictures can be several MB; nginx refuses more than 1 MB by default.
+       client_max_body_size 10m;
+
+       location / {
+           proxy_pass http://127.0.0.1:8080;
+           proxy_set_header Host $host;
+           # Replace whatever the client sent with the address nginx saw.
+           proxy_set_header X-Forwarded-For $remote_addr;
+           proxy_set_header X-Forwarded-Proto https;
+       }
+   }
+   ```
+
+   If a request arrives from the proxy without the header, all your users share one limit, and Faro logs `behind_proxy is set but a request arrived from the proxy without a usable X-Forwarded-For` once.
+2. **Only the proxy should reach Faro's port.** Keep Faro listening on loopback: `listen = "127.0.0.1:8080"` without Docker ([section 12](#12-without-docker-the-binary-and-systemd)), or the `127.0.0.1:8080:8080` port line in `docker-compose.yml`. Faro only believes `X-Forwarded-For` from loopback and private network addresses (your own machine, the Docker network, your LAN), so a request that reaches the port straight from the internet is limited by its own address and logged once; but anything on your local network could still make the header up.
+
+Run `faro-server doctor --behind-proxy` (or set `behind_proxy = true` in the config, `FARO_BEHIND_PROXY=true` in `faro.env`) so `doctor` checks the instance the way `serve` runs it.
+
+**IPv6 with Docker and built-in HTTPS (mode A).** Docker can relay IPv6 connections to the container over IPv4, so every IPv6 client then appears to come from Docker's own gateway address and they all share one limit (this depends on your Docker version and network settings, and has not been checked on each). If many people sign up at once over IPv6 and get `rate_limited`, raise `FARO_RATE_LIMIT_PER_MINUTE`. Faro's connection limits don't apply per address to private addresses, so this never blocks connections.
 
 ---
 
@@ -563,6 +595,7 @@ faro-server doctor
 [OK  ] identity       instance inst_… matches identity.key
 [OK  ] settings       registration invite-only, retention 90/30/90 days (headers/blobs/alerts), liveness grace 10800 s
 [OK  ] deletions      no account deletions pending
+[OK  ] workers        8 background workers running
 [OK  ] smtp           smtp.example.org reachable
 [OK  ] disk           18.2 GiB free
 [OK  ] updates        release metadata version 12 (4 artifacts cached)
@@ -571,7 +604,7 @@ faro-server doctor
 0 failure(s), 0 warning(s)
 ```
 
-`FAIL` lines need fixing; `WARN` lines work but deserve a look. On a Postgres database `doctor` adds `[WARN] postgres       experimental, not supported in this release (the beta supports SQLite only)`, and `serve` logs the same warning at startup; Faro still runs. A `WARN` on `deletions` means an account deletion has waited more than a week past its 7-day hold: Faro deletes an account only after everyone has been emailed about it, so fix email (§7) and it goes ahead. Add `--no-smtp-check` to skip connecting to the mail server. `doctor` only reads; it never changes anything.
+`FAIL` lines need fixing; `WARN` lines work but deserve a look. On a Postgres database `doctor` adds `[WARN] postgres       experimental, not supported in this release (the beta supports SQLite only)`, and `serve` logs the same warning at startup; Faro still runs. A `WARN` on `deletions` means an account deletion has waited more than a week past its 7-day hold: Faro deletes an account only after everyone has been emailed about it, so fix email (§7) and it goes ahead. The `workers` line checks Faro's background work while `faro-server` runs: sending alerts, watching for computers that stop checking in, retention and the rest. A `WARN` means one keeps failing, a `FAIL` that one has stopped or that `faro-server` stopped without shutting down cleanly; check the log and restart Faro. The admin console's overview shows the same warning. Add `--no-smtp-check` to skip connecting to the mail server. `doctor` only reads; it never changes anything.
 
 ---
 
@@ -765,7 +798,7 @@ If you prefer to run `faro-server` directly (for example on an existing Debian o
 
    In `faro.toml`, keep `data_dir = "/var/lib/faro"`, set `public_url` and the `[instance]` name, fill in `[smtp]`, and choose one HTTPS mode:
    - **built-in HTTPS:** `listen = "0.0.0.0:443"`, `behind_proxy = false`, and in `[tls]` set `acme_domain` and `acme_contact`;
-   - **behind a proxy on this machine:** `listen = "127.0.0.1:8080"`, `behind_proxy = true`, and point the proxy at `http://127.0.0.1:8080`.
+   - **behind a proxy on this machine:** `listen = "127.0.0.1:8080"`, `behind_proxy = true`, and point the proxy at `http://127.0.0.1:8080`. The proxy must set `X-Forwarded-For` ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 
 3. **Install and start the service:**
 
@@ -782,6 +815,7 @@ If you prefer to run `faro-server` directly (for example on an existing Debian o
 
    ```sh
    sudo -u faro faro-server doctor --config /etc/faro/faro.toml
+   # add --behind-proxy if you start serve with it
    sudo install -d -m 0700 -o faro -g faro /var/backups/faro
    sudo -u faro faro-server backup --config /etc/faro/faro.toml --out /var/backups/faro/faro-$(date +%F).tar
    sudo journalctl -u faro-server -f
@@ -801,6 +835,7 @@ The unit runs Faro as the unprivileged `faro` user in a tight sandbox: it can on
 |---|---|
 | `public_url … must use https://` | `FARO_PUBLIC_URL` must start with `https://`. |
 | `tls.acme_domain must be the host of public_url` | `FARO_TLS_ACME_DOMAIN` must be exactly the domain in `FARO_PUBLIC_URL`. |
+| `doctor` says `FAIL tls … plain HTTP with no proxy` although Faro runs behind one | `serve` was started with `--behind-proxy`: run `faro-server doctor --behind-proxy` too, or set `behind_proxy = true` in the config instead of the flag. |
 | `behind_proxy and built-in TLS are mutually exclusive` | You set both mode A (`FARO_TLS_ACME_…`) and mode B (`FARO_BEHIND_PROXY`). Keep one. |
 | `warning: ignoring unknown environment variable FARO_…` | A typo in a setting name in `faro.env`. |
 | `smtp.host and smtp.from must be set together` (or `username and password`) | Fill in both, or neither. |
@@ -809,7 +844,8 @@ The unit runs Faro as the unprivileged `faro` user in a tight sandbox: it can on
 | `curl http://…` doesn't answer | Faro only speaks HTTPS; use `https://`. |
 | `docker compose ps` shows `unhealthy` | Look at the logs. The health check asks Faro for `/.well-known/faro` (or, with built-in HTTPS, only checks that the port is open). |
 | `429` with `Retry-After` from a computer's uploads, or alerts saying "sent a flood of alerts" or "over its storage limit" | Faro limits what one computer and one member can upload (see "Device limits" below). Honest computers stay far below the defaults. |
-| `{"error":"rate_limited","message":"too many requests; slow down"}`, especially when many people sign up at once | Faro limits sign-in, setup and enrollment requests per address. Behind a proxy or tunnel, make sure `FARO_BEHIND_PROXY=true` is set, otherwise everyone shares one limit. Raise `FARO_RATE_LIMIT_PER_MINUTE` if needed. |
+| `{"error":"rate_limited","message":"too many requests; slow down"}`, especially when many people sign up at once | Faro limits sign-in, setup and enrollment requests per address. Behind a proxy or tunnel, make sure `FARO_BEHIND_PROXY=true` is set and that the proxy sets `X-Forwarded-For` ([Behind a reverse proxy](#behind-a-reverse-proxy)), otherwise everyone shares one limit. Raise `FARO_RATE_LIMIT_PER_MINUTE` if needed. |
+| `another faro-server is already running on …` | A second `faro-server serve` was started on the same data directory, which would send every email twice. Stop the other one first (`sudo docker compose ps`, `systemctl status faro-server`). |
 | `invalid_setup_token` | The token was mistyped, already used, replaced by a newer `init`, or older than 24 hours. Run `sudo docker compose exec faro faro-server init` for a new one. |
 | `admin grant` says `there is no account with the address …` | That person has never signed in. Grant the role to someone who has, or ask them to sign in once at `/signin` if your registration setting lets them create an account. |
 | Backup fails with `Permission denied` on `/backups` | Run `sudo chown 10001:10001 backups` in the `deploy` folder. |

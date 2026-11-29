@@ -46,7 +46,8 @@ services:
       - "443:8080"
       # Mode B with a proxy/tunnel running on this machine itself (nginx on the
       # host, `tailscale funnel`): comment out the line above and use this one,
-      # which is only reachable from this machine.
+      # which is only reachable from this machine. nginx must set
+      # X-Forwarded-For (docs/SELF-HOSTING.md, "Behind a reverse proxy").
       # - "127.0.0.1:8080:8080"
     volumes:
       # Identity key, SQLite database, encrypted blobs, ACME certificates.

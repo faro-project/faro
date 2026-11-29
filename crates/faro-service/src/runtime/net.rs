@@ -19,7 +19,7 @@ use faro_client::uplink::{self, EventsDrained, OutboxAccess, RefusedEvent, Uplin
 use faro_client::ReachOutOutcome;
 use faro_core::clock::Clock;
 use faro_core::outbox::PendingReport;
-use faro_core::{ManifestDecision, Outbox, OutboxError, PrunePolicy, RecipientSet};
+use faro_core::{ChainSkip, ManifestDecision, Outbox, OutboxError, PrunePolicy, RecipientSet};
 use faro_crypto::{ChainHead, SigningKey};
 use faro_ipc::WireReachOutOutcome;
 use faro_platform::BootClock;
@@ -80,6 +80,13 @@ impl OutboxAccess for OutboxHandle {
     }
     fn ack_through(&self, acked: u64) -> impl Future<Output = Result<u64, OutboxError>> + Send {
         self.run(move |o| o.ack_through(acked))
+    }
+    fn skip_past(
+        &self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> impl Future<Output = Result<Option<ChainSkip>, OutboxError>> + Send {
+        self.run(move |o| o.skip_past(instance_head, diverged))
     }
     fn pending_reports(
         &self,
@@ -198,15 +205,8 @@ impl Uploader {
             |refused| self.refused(refused),
         )
         .await?;
-        if let EventsDrained::AckBeyondHead { acked, .. } = drained {
-            // The instance claims events this device never wrote: keep
-            // everything and say so loudly (logged by `drain_events`).
-            self.status.update(|s| {
-                s.set_error(
-                    ErrorSource::Upload,
-                    format!("instance acknowledged seq {acked} beyond the local head"),
-                );
-            });
+        if let EventsDrained::MovedPast(skip) = drained {
+            moved_past(self.control.as_ref(), &self.status, &skip);
         }
         Ok(())
     }
@@ -263,7 +263,7 @@ impl Uploader {
         Ok(())
     }
 
-    /// Enforce offline retention (§3.6: ~30 days, oldest clean first).
+    /// Enforce offline retention (§3.6, `faro_core::Outbox::prune`).
     pub async fn prune(&self) {
         let now = self.clock.wall_ms();
         let policy = self.prune;
@@ -278,6 +278,33 @@ impl Uploader {
             Ok(_) => {}
             Err(e) => tracing::error!(error = %e, "outbox prune failed"),
         }
+    }
+}
+
+/// The instance holds events at seqs this device's chain would sign again
+/// (its state was put back to an older copy, #202), so the chain moved past
+/// the instance's head (`faro_client::uplink`). Allies are told why with an
+/// urgent `integrity_failure`, which goes out after the gap the instance
+/// alerts on.
+fn moved_past(control: Option<&mpsc::Sender<Control>>, status: &StatusTx, skip: &ChainSkip) {
+    status.update(|s| {
+        s.set_error(
+            ErrorSource::Upload,
+            format!(
+                "the instance already held events up to {}; skipped to {}",
+                skip.instance_head,
+                skip.to_seq + 1
+            ),
+        );
+    });
+    let Some(control) = control else {
+        return;
+    };
+    let signal = TamperSignal::IntegrityFailure {
+        component: uplink::chain_skip_component(skip),
+    };
+    if let Err(e) = control.try_send(Control::Tamper(signal)) {
+        tracing::error!(error = %e, "cannot report the skipped chain");
     }
 }
 
@@ -300,11 +327,14 @@ pub struct Heartbeater {
     pub boot: Arc<dyn BootClock>,
     /// The block list: what to report, and where the answer goes.
     pub blocking: BlockLinks,
+    /// Where a chain that had to skip past the instance's head is
+    /// reported, as for the uploader.
+    pub control: Option<mpsc::Sender<Control>>,
 }
 
 impl Heartbeater {
-    /// Send one heartbeat. On success the instance's `acked_through` also
-    /// prunes the outbox.
+    /// Send one heartbeat. An `acked_through` at or past the chain head
+    /// moves the head past it (`uplink::send_heartbeat`).
     pub async fn send(&self, state: DeviceState) -> Result<HeartbeatResponse, UploadStop> {
         if !self.gate.is_open() {
             return Err(UploadStop::Gated);
@@ -330,7 +360,11 @@ impl Heartbeater {
             applied,
         )
         .await;
-        if let Ok(resp) = &answer {
+        if let Ok(sent) = &answer {
+            if let Some(skip) = &sent.moved_past {
+                moved_past(self.control.as_ref(), &self.status, skip);
+            }
+            let resp = &sent.response;
             // The instance's time for the delay clock, and the list hint.
             let _ = self.blocking.tx.try_send(BlockMsg::Heartbeat {
                 sent_boot_ms,
@@ -352,7 +386,7 @@ impl Heartbeater {
             }),
             Err(_) => {}
         }
-        let resp = answer?;
+        let resp = answer?.response;
         self.status.update(|s| {
             s.heartbeats_sent += 1;
             s.last_heartbeat_state = Some(state);

@@ -747,6 +747,7 @@ impl Service {
             gate: gate.clone(),
             boot,
             blocking: block_links,
+            control: Some(control_tx.clone()),
         });
         let uploader = Arc::new(Uploader {
             client: client.clone(),

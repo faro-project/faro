@@ -532,6 +532,157 @@ async fn no_route_but_approve_activates_a_link() {
     assert_eq!(active_links(t).await, 1);
 }
 
+/// The same invariant for the rest of the group routes: invitations (made,
+/// listed, answered), the directory and join requests, search, sharing,
+/// roles and the facilitator offer, the roster and history reads, and the
+/// admin routes. None of them touches an `ally_links` row (the proposals
+/// test above covers the proposal routes; the source scan below covers every
+/// route's code).
+#[tokio::test]
+async fn no_other_group_route_activates_a_link_either() {
+    let w = world().await;
+    let t = &w.t;
+    let (f, a, b) = (&w.f, &w.a, &w.b);
+    let g = &w.gid;
+    let before = links(t).await;
+    let mut steps = 0;
+    macro_rules! unchanged {
+        () => {
+            steps += 1;
+            assert_eq!(
+                active_links(t).await,
+                0,
+                "a link became active at step {steps}"
+            );
+            assert_eq!(links(t).await, before, "a link changed at step {steps}");
+        };
+    }
+    macro_rules! ok {
+        ($r:expr) => {{
+            let r = $r.await;
+            assert!(
+                r.status.is_success(),
+                "step {}: {} {:?}",
+                steps + 1,
+                r.status,
+                r.body
+            );
+            r
+        }};
+    }
+    let put = |path: String, body: Value, s: String| async move {
+        t.call(Method::PUT, &path, Some(body), Some(&s)).await
+    };
+
+    // Invitations: made by address and by account, listed, answered both ways.
+    let x = person(t, "xan", false).await;
+    let y = person(t, "yul", false).await;
+    let r = ok!(t.post(
+        &format!("/v1/groups/{g}/invites"),
+        json!({ "emails": [x.email], "user_ids": [y.id] }),
+        Some(&f.s),
+    ));
+    unchanged!();
+    let tok_x = token_from_email(r.body["invites"][0]["invite_url"].as_str().unwrap()).unwrap();
+    ok!(t.get(&format!("/v1/groups/{g}/invites"), Some(&f.s)));
+    ok!(t.get("/v1/me/group-invites", Some(&x.s)));
+    ok!(t.get(&format!("/v1/group-invites/{tok_x}"), Some(&x.s)));
+    unchanged!();
+    ok!(t.post(
+        &format!("/v1/group-invites/{tok_x}/decline"),
+        json!({}),
+        Some(&x.s)
+    ));
+    unchanged!();
+    ok!(t.get(&format!("/v1/groups/{g}/user-search?q=ann"), Some(&f.s)));
+    let inv_y = ok!(t.get("/v1/me/group-invites", Some(&y.s)));
+    let ref_y = inv_y.body[0]["invite_ref"].as_str().unwrap().to_owned();
+    ok!(t.post(
+        &format!("/v1/group-invites/{ref_y}/accept"),
+        json!({}),
+        Some(&y.s)
+    ));
+    unchanged!();
+
+    // The directory and join requests.
+    ok!(t.call(
+        Method::PATCH,
+        &format!("/v1/groups/{g}"),
+        Some(json!({ "listed": true })),
+        Some(&f.s),
+    ));
+    ok!(t.get("/v1/group-directory", Some(&x.s)));
+    let ask = ok!(t.post(
+        &format!("/v1/groups/{g}/join-requests"),
+        json!({}),
+        Some(&x.s)
+    ));
+    unchanged!();
+    ok!(t.get(&format!("/v1/groups/{g}/join-requests"), Some(&f.s)));
+    ok!(t.get("/v1/me/join-requests", Some(&x.s)));
+    let rid = ask.body["id"].as_str().unwrap().to_owned();
+    ok!(t.post(
+        &format!("/v1/join-requests/{rid}/accept"),
+        json!({}),
+        Some(&f.s)
+    ));
+    unchanged!();
+    let z = person(t, "zed", false).await;
+    let ask = ok!(t.post(
+        &format!("/v1/groups/{g}/join-requests"),
+        json!({}),
+        Some(&z.s)
+    ));
+    let rid = ask.body["id"].as_str().unwrap().to_owned();
+    ok!(t.post(
+        &format!("/v1/join-requests/{rid}/decline"),
+        json!({}),
+        Some(&f.s)
+    ));
+    ok!(del(t, &format!("/v1/groups/{g}/join-requests/me"), &z.s));
+    unchanged!();
+
+    // Sharing, what others see of it, and the reads.
+    ok!(put(
+        format!("/v1/groups/{g}/me/sharing"),
+        json!({ "share_status": true, "share_allies": true }),
+        a.s.clone(),
+    ));
+    ok!(t.get(&format!("/v1/groups/{g}/participants"), Some(&b.s)));
+    ok!(t.get(
+        &format!("/v1/groups/{g}/participants/{}/allies", a.id),
+        Some(&b.s)
+    ));
+    ok!(t.get(&format!("/v1/groups/{g}/me/allies"), Some(&a.s)));
+    ok!(t.get(&format!("/v1/groups/{g}/history"), Some(&b.s)));
+    ok!(t.get(&format!("/v1/groups/{g}/roster"), Some(&b.s)));
+    unchanged!();
+
+    // Roles: an offer, accepted.
+    ok!(put(
+        format!("/v1/groups/{g}/participants/{}/role", a.id),
+        json!({ "facilitator": true }),
+        f.s.clone(),
+    ));
+    ok!(t.post(
+        &format!("/v1/groups/{g}/facilitator-offer/accept"),
+        json!({}),
+        Some(&a.s)
+    ));
+    unchanged!();
+
+    // The admin's routes.
+    ok!(t.get("/admin/api/groups", Some(&w.admin_s)));
+    ok!(put(
+        format!("/admin/api/groups/{g}/listed"),
+        json!({ "listed": false }),
+        w.admin_s.clone(),
+    ));
+    unchanged!();
+    ok!(del(t, &format!("/admin/api/groups/{g}"), &w.admin_s));
+    unchanged!();
+}
+
 /// The same invariant, in the source: the only SQL that sets a link
 /// `active` is `allies::activate`, and only the approve handler calls it.
 #[test]

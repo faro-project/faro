@@ -884,7 +884,13 @@ impl TestApp {
     }
 
     /// Send a signed heartbeat stamped with the current clock.
+    /// A heartbeat naming the device's own head, as an honest client does
+    /// (`faro_client::uplink::heartbeat`).
     pub async fn heartbeat(&self, dev: &TestDevice, state: faro_proto::api::DeviceState) -> Resp {
+        let (last_seq, last_hash) = match dev.head.next_seq {
+            0 => (None, None),
+            n => (Some(n - 1), Some(dev.head.prev_hash)),
+        };
         let hb = dev.key.sign_heartbeat(faro_proto::api::Heartbeat {
             instance_id: self.instance_id(),
             device_id: dev.id.clone(),
@@ -892,8 +898,8 @@ impl TestApp {
             mono_ms: 1,
             boot_id: "boot-1".into(),
             state,
-            last_seq: None,
-            last_hash: None,
+            last_seq,
+            last_hash,
             block_list_applied: None,
         });
         self.device_post(dev, "/v1/heartbeat", &hb).await
@@ -903,6 +909,39 @@ impl TestApp {
     pub async fn feed(&self, member: &UserId, session: &str) -> Resp {
         self.get(&format!("/v1/ally/feed?member_id={member}"), Some(session))
             .await
+    }
+
+    /// Upload a small report for the last hour from `dev`, sealed to its
+    /// member, and check it was stored.
+    pub async fn upload_report(&self, dev: &TestDevice) {
+        use faro_proto::report::{ReportHeader, ReportUpload};
+        let body = faro_crypto::seal_item(
+            b"report",
+            b"aad",
+            &[faro_crypto::Recipient {
+                user_id: dev.member_id.clone(),
+                pubkey: dev.member_enc,
+            }],
+        )
+        .unwrap();
+        let now = self.clock_ms();
+        let header = ReportHeader {
+            v: 1,
+            instance_id: self.instance_id(),
+            member_id: dev.member_id.clone(),
+            device_id: dev.id.clone(),
+            period_start_ms: now - 3600 * 1000,
+            period_end_ms: now,
+            first_seq: None,
+            last_seq: None,
+            body_hash: body.body_hash(),
+            body_len: body.ciphertext.len() as u64,
+        };
+        let sig = dev.key.sign(&header);
+        let r = self
+            .device_post(dev, "/v1/reports", &ReportUpload { header, sig, body })
+            .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     }
 
     /// Run the notifier's fan-out and immediate sender once.

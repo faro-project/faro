@@ -52,7 +52,9 @@ pub use loosening::{
     Basis, CancelResult, Choices, DelayClock, Diff, Direction, EventRequest, PendingState,
     RequestKind, Rule, Schema,
 };
-pub use outbox::{ManifestAnchor, Outbox, OutboxError, PruneOutcome, PrunePolicy, PrunedRange};
+pub use outbox::{
+    ChainSkip, ManifestAnchor, Outbox, OutboxError, PruneOutcome, PrunePolicy, PrunedRange,
+};
 pub use recipients::{ManifestDecision, RecipientError, RecipientSet};
 pub use report::{
     open_report, seal_report, IosReportBuilder, ReportBuilder, ReportError, ReportOptions,

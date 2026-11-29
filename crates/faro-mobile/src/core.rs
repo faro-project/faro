@@ -19,7 +19,9 @@ use faro_client::uplink::{self, EventsDrained, OutboxAccess};
 use faro_client::{ClientOptions, InstanceClient};
 use faro_core::outbox::PendingReport;
 use faro_core::urgency::{route_signal, SignalRoute};
-use faro_core::{Clock, ClockGuard, EventWriter, Outbox, OutboxError, PrunePolicy, SystemClock};
+use faro_core::{
+    ChainSkip, Clock, ClockGuard, EventWriter, Outbox, OutboxError, PrunePolicy, SystemClock,
+};
 use faro_crypto::{ChainHead, SigningKey};
 use faro_proto::api::SignedRecipientManifest;
 use faro_proto::body::{EventBody, GoodbyeReason, TamperSignal};
@@ -364,9 +366,15 @@ impl FaroCore {
     ///    heartbeat is recorded or sent ([`FaroError::Left`]), because
     ///    anything after the goodbye would tell the instance the phone is
     ///    back.
-    /// 3. Write the goodbye and upload it. Not acknowledged in time is
+    /// 3. Write the goodbye and upload it. Its `seq` is stored with it, in
+    ///    the same transaction, so a crash can't leave a goodbye the next
+    ///    call doesn't know about. Not acknowledged in time is
     ///    [`GoodbyeOutcome::Queued`]; calling this again retries the
-    ///    delivery and never writes a second goodbye.
+    ///    delivery and never writes a second goodbye, unless the instance
+    ///    refused this one: then it was never delivered, and the next call
+    ///    writes another. One refused because this phone's state was put
+    ///    back to an older copy (the chain then moves past the instance's,
+    ///    #202) is written again at once.
     /// 4. Delivered: the device's keys are deleted from the key store.
     ///
     /// Only after [`GoodbyeOutcome::Delivered`] (or `AlreadyRetired`,
@@ -423,19 +431,26 @@ impl FaroCore {
                     delivered: false,
                 })?;
                 // 3. The goodbye.
-                let body = EventBody::Goodbye {
-                    reason: GoodbyeReason::Uninstalled,
-                };
-                let seq = self.append_any(&body, Urgency::Urgent)?;
-                self.set_leaving(Leaving {
-                    goodbye_seq: Some(seq),
-                    delivered: false,
-                })?;
-                tracing::info!(seq, "goodbye written");
-                seq
+                self.write_goodbye()?
             }
         };
-        match self.deliver(&client, &e, seq, Duration::from_secs(deliver_within_secs)) {
+        let within = Duration::from_secs(deliver_within_secs);
+        let mut delivery = self.deliver(&client, &e, seq, within);
+        let mut seq = seq;
+        if let Delivery::Refused {
+            diverged: true,
+            ref why,
+        } = delivery
+        {
+            tracing::warn!(seq, %why, "the goodbye was refused at a seq the instance holds; writing it again");
+            self.set_leaving(Leaving {
+                goodbye_seq: None,
+                delivered: false,
+            })?;
+            seq = self.write_goodbye()?;
+            delivery = self.deliver(&client, &e, seq, within);
+        }
+        match delivery {
             Delivery::Acked => {
                 self.set_leaving(Leaving {
                     goodbye_seq: Some(seq),
@@ -446,8 +461,58 @@ impl FaroCore {
                 Ok(GoodbyeOutcome::Delivered { seq })
             }
             Delivery::Retired => self.retired_already(),
+            Delivery::Refused { why, .. } => {
+                // Never delivered: the next call writes another.
+                self.set_leaving(Leaving {
+                    goodbye_seq: None,
+                    delivered: false,
+                })?;
+                Ok(GoodbyeOutcome::Queued { seq, error: why })
+            }
             Delivery::NotYet(error) => Ok(GoodbyeOutcome::Queued { seq, error }),
         }
+    }
+
+    /// Write the goodbye and mark it in the leaving record, in one
+    /// transaction (`Outbox::append_exclusive_with`). If the record already
+    /// names a goodbye (another process wrote it meanwhile), that one's
+    /// `seq` is returned and nothing is written.
+    fn write_goodbye(&self) -> Result<u64, FaroError> {
+        let body = EventBody::Goodbye {
+            reason: GoodbyeReason::Uninstalled,
+        };
+        let mut written = None;
+        let appended = self.append_checked(
+            &body,
+            Urgency::Urgent,
+            |c| match store::get_in::<Leaving>(c, LEAVING)? {
+                Some(Leaving {
+                    goodbye_seq: Some(seq),
+                    ..
+                }) => {
+                    written = Some(seq);
+                    Err(FaroError::Left)
+                }
+                _ => Ok(()),
+            },
+            |c, ev| {
+                store::put_in(
+                    c,
+                    LEAVING,
+                    &Leaving {
+                        goodbye_seq: Some(ev.header.seq),
+                        delivered: false,
+                    },
+                )
+            },
+        );
+        let seq = match (appended, written) {
+            (Ok(seq), _) => seq,
+            (Err(FaroError::Left), Some(seq)) => return Ok(seq),
+            (Err(err), _) => return Err(err),
+        };
+        tracing::info!(seq, "goodbye written");
+        Ok(seq)
     }
 
     /// Record an active tamper signal as an urgent `tamper` event. Returns
@@ -553,8 +618,10 @@ impl FaroCore {
     }
 
     /// Send one signed heartbeat (PROTOCOL.md §7). Works while the device
-    /// waits for approval too. The instance's acknowledgement prunes the
-    /// outbox.
+    /// waits for approval too. The instance's acknowledgement deletes
+    /// nothing (only an upload's per-event answers do); one at or past the
+    /// chain head moves the chain past it, as an upload does, and records
+    /// why (PROTOCOL.md §3.2).
     ///
     /// The instance's clock in the answer is checked against this phone's
     /// (ARCHITECTURE.md §3.6): a skew beyond `faro_core`'s threshold is
@@ -570,7 +637,7 @@ impl FaroCore {
         let client = self.device_client(&e, key.clone())?;
         self.check_identity(&client, &e)?;
         let access = Access { core: self, e: &e };
-        let resp = self.rt.block_on(uplink::send_heartbeat(
+        let sent = self.rt.block_on(uplink::send_heartbeat(
             &client,
             &access,
             &key,
@@ -580,6 +647,10 @@ impl FaroCore {
             // The iPhone takes no block list yet (Phase C).
             None,
         ))?;
+        if let Some(skip) = &sent.moved_past {
+            self.declare_skip(skip);
+        }
+        let resp = sent.response;
         self.observe_server_clock(self.clock.wall_ms(), resp.server_time_ms, true);
         Ok(HeartbeatAnswer {
             server_time_ms: resp.server_time_ms,
@@ -665,23 +736,31 @@ impl FaroCore {
         }
         let access = Access { core: self, e: &e };
         let mut acked = None;
-        let mut refused = Vec::new();
-        let drained = self.rt.block_on(uplink::drain_events(
-            &client,
-            &access,
-            |a| acked = Some(a),
-            |r| {
-                refused.push(format!(
-                    "the instance refused event {} ({}): {}",
-                    r.seq, r.kind, r.reason
-                ))
-            },
-        ))?;
-        warnings.extend(refused);
-        if let EventsDrained::AckBeyondHead { acked, .. } = drained {
+        // A second pass only after the chain moved past the instance's,
+        // to send the event that says why.
+        for _ in 0..2 {
+            let mut refused = Vec::new();
+            let drained = self.rt.block_on(uplink::drain_events(
+                &client,
+                &access,
+                |a| acked = Some(a),
+                |r| {
+                    refused.push(format!(
+                        "the instance refused event {} ({}): {}",
+                        r.seq, r.kind, r.reason
+                    ))
+                },
+            ))?;
+            warnings.extend(refused);
+            let EventsDrained::MovedPast(skip) = drained else {
+                break;
+            };
             warnings.push(format!(
-                "instance acknowledged seq {acked} beyond the local head"
+                "the instance already held events up to {}; skipped to {}",
+                skip.instance_head,
+                skip.to_seq + 1
             ));
+            self.declare_skip(&skip);
         }
         let mut reports = 0u32;
         self.rt.block_on(uplink::drain_reports(
@@ -770,14 +849,32 @@ impl FaroCore {
     /// Returns its `seq`. Refused with [`FaroError::Left`] once the member
     /// started Leave Faro.
     pub fn append(&self, body: &EventBody, urgency: Urgency) -> Result<u64, FaroError> {
+        // Checked first so a phone that left says so before its missing
+        // keys are noticed, and again in the append's own transaction, so
+        // nothing lands after a goodbye another process is writing.
         if self.leaving()?.is_some() {
             return Err(FaroError::Left);
         }
-        self.append_any(body, urgency)
+        self.append_checked(
+            body,
+            urgency,
+            |c| match store::get_in::<Leaving>(c, LEAVING)? {
+                Some(_) => Err(FaroError::Left),
+                None => Ok(()),
+            },
+            |_, _| Ok(()),
+        )
     }
 
-    /// [`FaroCore::append`] without the Leave Faro check: the goodbye.
-    fn append_any(&self, body: &EventBody, urgency: Urgency) -> Result<u64, FaroError> {
+    /// Append with `check` and `record` run in the append's exclusive
+    /// transaction (`Outbox::append_exclusive_with`).
+    fn append_checked(
+        &self,
+        body: &EventBody,
+        urgency: Urgency,
+        check: impl FnOnce(&rusqlite::Connection) -> Result<(), FaroError>,
+        record: impl FnOnce(&rusqlite::Connection, &SignedEvent) -> Result<(), FaroError>,
+    ) -> Result<u64, FaroError> {
         let e = self.enrollment_record()?;
         let key = self.device_key()?;
         // The head is read again inside the transaction; genesis is only a
@@ -790,15 +887,36 @@ impl FaroCore {
             self.clock.clone(),
         );
         let ev = self.with_outbox(&e, |o| {
-            Ok(o.append_exclusive(
+            o.append_exclusive_with(
                 &mut writer,
                 body,
                 urgency,
                 &e.member_sign_pubkey,
                 &e.member_id,
-            )?)
+                check,
+                record,
+            )
         })?;
         Ok(ev.header.seq)
+    }
+
+    /// Tell allies why this phone's chain skipped past the instance's head
+    /// (`faro_client::uplink::EventsDrained::MovedPast`): an urgent
+    /// `integrity_failure`. Not recorded (keys locked, leaving) is logged:
+    /// the instance alerts on the gap either way.
+    fn declare_skip(&self, skip: &ChainSkip) {
+        let signal = TamperSignal::IntegrityFailure {
+            component: uplink::chain_skip_component(skip),
+        };
+        match self.append(&EventBody::tamper(signal.clone()), Urgency::Urgent) {
+            Ok(seq) => self.log_tamper(TamperRecord {
+                seq: Some(seq),
+                ts_ms: self.clock.wall_ms(),
+                signal,
+                account: None,
+            }),
+            Err(err) => tracing::warn!(%err, "the skipped chain is not recorded"),
+        }
     }
 
     fn leaving(&self) -> Result<Option<Leaving>, FaroError> {
@@ -925,14 +1043,19 @@ impl FaroCore {
                 |_| {},
                 |r| {
                     if r.seq == seq {
-                        refused = Some(format!("the instance refused the goodbye: {}", r.reason));
+                        refused = Some((
+                            format!("the instance refused the goodbye: {}", r.reason),
+                            r.chain_diverged(),
+                        ));
                     }
                 },
             );
+            // A chain that moved past the instance's (`MovedPast`) can't
+            // say why while leaving; the instance alerts on the gap.
             let drained = self.rt.block_on(drained);
             // Dropped from the outbox, so not delivered, ever.
-            if let Some(why) = refused {
-                return Delivery::NotYet(why);
+            if let Some((why, diverged)) = refused {
+                return Delivery::Refused { why, diverged };
             }
             let error = match drained {
                 Ok(_) => None,
@@ -1098,6 +1221,13 @@ impl FaroCore {
 enum Delivery {
     Acked,
     Retired,
+    /// The instance refused it for good; it was dropped from the outbox.
+    /// `diverged`: because it holds another event at its seq
+    /// (`RefusedEvent::chain_diverged`).
+    Refused {
+        why: String,
+        diverged: bool,
+    },
     NotYet(String),
 }
 
@@ -1124,6 +1254,16 @@ impl OutboxAccess for Access<'_> {
     }
     fn ack_through(&self, acked: u64) -> impl Future<Output = Result<u64, OutboxError>> + Send {
         std::future::ready(self.core.with_outbox_raw(self.e, |o| o.ack_through(acked)))
+    }
+    fn skip_past(
+        &self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> impl Future<Output = Result<Option<ChainSkip>, OutboxError>> + Send {
+        std::future::ready(
+            self.core
+                .with_outbox_raw(self.e, |o| o.skip_past(instance_head, diverged)),
+        )
     }
     fn pending_reports(
         &self,

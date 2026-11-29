@@ -45,6 +45,10 @@
 	});
 	let recencyTotal = $derived(recency.reduce((a, r) => a + r.n, 0));
 
+	// Background work that is stuck or keeps failing (#237).
+	let unwell = $derived((overview?.workers ?? []).filter((w) => w.state !== 'ok'));
+	let stopped = $derived(unwell.some((w) => w.state === 'stopped'));
+
 	function pct(n: number, of: number) {
 		return of ? Math.round((n / of) * 100) : 0;
 	}
@@ -85,6 +89,18 @@
 				</strong>
 				after repeated attempts. Check the mail settings and the server log.
 				<a href={resolve('/admin/email')}>Test email</a>
+			</p>
+		</div>
+	{/if}
+	{#if unwell.length > 0}
+		<div class="notice error" role="status">
+			<p>
+				<strong>
+					Background work {stopped ? 'has stopped' : 'keeps failing'}:
+					{unwell.map((w) => w.name).join(', ')}.
+				</strong>
+				Alerts may not reach members and allies. Check the server log, run
+				<code>faro-server doctor</code>, and restart faro-server.
 			</p>
 		</div>
 	{/if}

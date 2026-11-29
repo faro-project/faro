@@ -47,7 +47,7 @@ use super::{ApiJson, OptionalApiJson};
 use crate::auth::session::SessionUser;
 use crate::db::repo::alerts::{self, AlertSource, NewAlert};
 use crate::db::repo::allies::{self, LinkState, LinkView};
-use crate::db::repo::{member_keys, notifications, users};
+use crate::db::repo::{member_keys, users};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -321,7 +321,7 @@ pub(crate) async fn end_link(
         )
         .await?;
     }
-    notifications::suppress_pending_about_member(&mut *tx, ally, member).await?;
+    crate::notify::link_ended(&mut *tx, ally, member).await?;
     Ok(prev)
 }
 

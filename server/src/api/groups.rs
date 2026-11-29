@@ -56,12 +56,25 @@ pub const INVITE_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
 pub const MAX_INVITES_PER_REQUEST: usize = 50;
 /// Open invitations one group may have out at once.
 pub const MAX_LIVE_INVITES_PER_GROUP: i64 = 200;
+/// Open invitations one person may have out at once, in all groups together
+/// (the same number as a group's, so one account can't multiply it by
+/// making groups).
+pub const MAX_LIVE_INVITES_PER_INVITER: i64 = MAX_LIVE_INVITES_PER_GROUP;
+/// New invitations one person may send in a day, in all groups. Each is an
+/// email from the instance's mail account.
+pub const INVITES_PER_INVITER_PER_DAY: u32 = 200;
+/// Invitation emails one address gets in a day, from anyone in any group.
+/// A person who declined or ignored one isn't asked again the same day.
+pub const INVITES_PER_ADDRESS_PER_DAY: u32 = 3;
+const DAY_MS: i64 = 24 * 3600 * 1000;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
 /// Participant limits facilitators may set.
 const MAX_PARTICIPANT_LIMIT: i64 = 100_000;
 /// Invitations listed per request.
 const INVITE_LIST_LIMIT: i64 = 200;
+/// Invitations listed to the person they are for.
+const MY_INVITES_LIMIT: usize = 100;
 
 // ---- Shared helpers ----------------------------------------------------------
 
@@ -741,7 +754,8 @@ pub struct Left {
 
 /// `DELETE /v1/groups/{id}/me`: leave, in one step. Alliances stay. The
 /// last facilitator can't leave while others remain (make someone else a
-/// facilitator first); the last participant leaving archives the group.
+/// facilitator first); the last participant leaving archives the group. In an
+/// archived group, or with groups switched off, anyone may leave.
 pub async fn leave(
     State(state): State<AppState>,
     s: SessionUser,
@@ -750,9 +764,14 @@ pub async fn leave(
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
     let (group, me) = load_in_tx(&mut tx, &s.user.id, &id).await?;
-    require_writable(&state, &group)?;
+    // Leaving is always possible (GROUPS.md §8.6), also from an archived group
+    // and with groups switched off, so nobody is stuck serving a status they
+    // shared. Nobody can be made a facilitator there, so the last facilitator
+    // may go too. `crate::groups::archive` does nothing for an archived group.
+    let writable = require_writable(&state, &group).is_ok();
     let last_participant = groups::count_active(&mut *tx, &id).await? == 1;
-    if me.role == Role::Facilitator
+    if writable
+        && me.role == Role::Facilitator
         && !last_participant
         && groups::count_active_facilitators(&mut *tx, &id).await? == 1
     {
@@ -773,14 +792,15 @@ pub async fn leave(
     .await?;
     if last_participant {
         crate::groups::archive(&mut tx, &id, Some(&s.user.id), now).await?;
-    } else {
+    } else if !group.is_archived() {
         crate::groups::tell_facilitators(&mut tx, &id, NoticeKind::GroupLeft, &s.user.id, now)
             .await?;
     }
     tx.commit().await?;
-    tracing::info!(group = %id, archived = last_participant, "participant left a group");
+    let archived = last_participant || group.is_archived();
+    tracing::info!(group = %id, archived, "participant left a group");
     Ok(Json(Left {
-        group_archived: last_participant,
+        group_archived: archived,
     }))
 }
 
@@ -1162,6 +1182,47 @@ pub async fn create_invites(
             "too many open invitations for this group; wait for some to be answered or expire",
         ));
     }
+    if groups::count_live_invites_by(&mut *tx, &s.user.id, now).await? + targets.len() as i64
+        > MAX_LIVE_INVITES_PER_INVITER
+    {
+        return Err(AppError::conflict(
+            "too_many_invites",
+            "you have too many open invitations; wait for some to be answered or expire",
+        ));
+    }
+    // An address gets only a few invitation emails a day, whoever sends them.
+    // It is skipped like a repeat, so the inviter learns nothing more than
+    // "skipped" (which already covers addresses invited before).
+    let limiter = state.rate_limiter();
+    targets.retain(|t| {
+        let ok = limiter
+            .check_account(
+                &format!("group-invite-to:{}", t.to),
+                Limit {
+                    capacity: INVITES_PER_ADDRESS_PER_DAY,
+                    period_ms: DAY_MS,
+                },
+                now,
+            )
+            .is_ok();
+        if !ok {
+            skipped += 1;
+        }
+        ok
+    });
+    if !targets.is_empty() {
+        limiter
+            .check_device(
+                &format!("group-invite-by:{}", s.user.id),
+                Limit {
+                    capacity: INVITES_PER_INVITER_PER_DAY,
+                    period_ms: DAY_MS,
+                },
+                u32::try_from(targets.len()).unwrap_or(u32::MAX),
+                now,
+            )
+            .map_err(|retry_after_secs| AppError::TooManyRequests { retry_after_secs })?;
+    }
 
     let mut created = Vec::new();
     let mut mails = Vec::new();
@@ -1326,6 +1387,11 @@ pub async fn my_invites(
     let mut conn = state.db().pool().acquire().await?;
     let mut out = Vec::new();
     for i in groups::live_invites_for(&mut *conn, &s.user.id, &s.user.email, now).await? {
+        // Few people hold more than a handful; stop the per-invite lookups
+        // at a bound so a flood of invitations can't make this expensive.
+        if out.len() >= MY_INVITES_LIMIT {
+            break;
+        }
         if i.group_archived {
             continue;
         }
