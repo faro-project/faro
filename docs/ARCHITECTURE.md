@@ -424,8 +424,8 @@ GET /v1/groups/{id}/user-search   facilitators find existing users to invite
 GET|POST /v1/groups/{id}/invites  list or send invitations
 DELETE /v1/groups/{id}/me         leave a group (alliances stay)
 DELETE /v1/groups/{id}/participants/{user_id}   remove someone (facilitators)
-PUT /v1/groups/{id}/participants/{user_id}/role   make a facilitator or participant
-POST /v1/groups/{id}/facilitator-offer/accept|decline   take on a vacant facilitator role
+PUT /v1/groups/{id}/participants/{user_id}/role   offer the facilitator role, or make a participant
+POST /v1/groups/{id}/facilitator-offer/accept|decline   answer an offer of the facilitator role
 POST /v1/groups/{id}/proposals    propose a request, offer or partnership (GROUPS.md §7)
 GET /v1/me/proposals              your incoming and outgoing proposals
 DELETE /v1/proposals/{id}         withdraw a proposal you sent

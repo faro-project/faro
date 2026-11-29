@@ -446,14 +446,23 @@ async fn snapshots_and_ally_only_facilitators() {
         .await;
     assert_eq!(r.error_code(), "roster_conflict");
 
-    // The ally becomes a facilitator and makes a group signing key, sealed
-    // to their encryption key; the role and the key go into the roster.
+    // The ally becomes a facilitator (offered, then accepted) and makes a
+    // group signing key, sealed to their encryption key; the role and the
+    // key go into the roster.
     let r = t
         .call(
             Method::PUT,
             &format!("/v1/groups/{gid}/participants/{}/role", a.id),
             Some(json!({ "facilitator": true })),
             Some(&f.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = t
+        .post(
+            &format!("/v1/groups/{gid}/facilitator-offer/accept"),
+            json!({}),
+            Some(&a.s),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);

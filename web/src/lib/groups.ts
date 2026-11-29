@@ -204,6 +204,8 @@ const MESSAGES: Record<string, string> = {
 	last_facilitator:
 		"You are the group's only facilitator. Make someone else a facilitator first, then you can step down or leave.",
 	too_many_facilitators: 'A group can have at most 32 facilitators.',
+	facilitator_offer_pending:
+		'Someone else has been asked to be a facilitator. Wait for their answer, or withdraw it first.',
 	limit_below_size: 'The limit is below the number of people already in the group.',
 	invalid_max_participants: 'The limit must be a whole number of at least 1.',
 	invalid_name: 'A group name is 1 to 100 characters.',

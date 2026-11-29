@@ -448,8 +448,9 @@ pub async fn add_participant<'e>(
 /// End `user`'s participation (left or removed). Their open invitations to
 /// others are voided with it (an invitation is only as good as its
 /// sender's standing), and so are the open alliance proposals to or from
-/// them in this group. Alliances, and links already started, are not
-/// touched. False if they were not an active participant.
+/// them in this group and an open offer of the facilitator role to them.
+/// Alliances, and links already started, are not touched. False if they
+/// were not an active participant.
 pub async fn end_participation(
     conn: &mut sqlx::AnyConnection,
     group: &str,
@@ -475,6 +476,15 @@ pub async fn end_participation(
          WHERE group_id = $2 AND inviter_id = $3 AND used_at IS NULL",
     )
     .bind(now_ms)
+    .bind(group)
+    .bind(user.as_str())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE accountability_groups
+         SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL
+         WHERE id = $1 AND facilitator_offer_user_id = $2",
+    )
     .bind(group)
     .bind(user.as_str())
     .execute(&mut *conn)
@@ -1468,7 +1478,8 @@ pub const INVITE_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
 /// after archiving (participants, history and invites go with them through
 /// the foreign keys; `ally_links.origin_group_id` becomes NULL and nothing
 /// else about an alliance changes), end facilitator offers nobody accepted
-/// (the group continues without facilitators, unlisted), and forget old
+/// (a group without facilitators continues without them, unlisted; one a
+/// facilitator offered the role in is unchanged), and forget old
 /// invitations.
 pub async fn sweep(
     conn: &mut sqlx::AnyConnection,
@@ -1485,15 +1496,22 @@ pub async fn sweep(
     sqlx::query(
         "UPDATE group_join_requests SET state = 'void', decided_at = $1
          WHERE state = 'open' AND group_id IN
-            (SELECT id FROM accountability_groups
-             WHERE facilitator_offer_until IS NOT NULL AND facilitator_offer_until <= $1)",
+            (SELECT g.id FROM accountability_groups g
+             WHERE g.facilitator_offer_until IS NOT NULL AND g.facilitator_offer_until <= $1
+               AND NOT EXISTS (SELECT 1 FROM group_participants p
+                               WHERE p.group_id = g.id AND p.state = 'active'
+                                 AND p.role = 'facilitator'))",
     )
     .bind(now_ms)
     .execute(&mut *conn)
     .await?;
     let offers_expired = sqlx::query(
         "UPDATE accountability_groups
-         SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL, listed = 0
+         SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL,
+             listed = CASE WHEN EXISTS (SELECT 1 FROM group_participants p
+                                        WHERE p.group_id = accountability_groups.id
+                                          AND p.state = 'active' AND p.role = 'facilitator')
+                           THEN listed ELSE 0 END
          WHERE facilitator_offer_until IS NOT NULL AND facilitator_offer_until <= $1",
     )
     .bind(now_ms)

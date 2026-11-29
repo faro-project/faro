@@ -126,7 +126,8 @@
 			.catch(() => (people = []));
 	});
 
-	// Facilitator offer (the last facilitator's account was deleted).
+	// Facilitator offer: a facilitator asked, or the last facilitator's
+	// account was deleted. Nobody becomes one without saying yes.
 	let offerBusy = $state(false);
 	let offerError = $state('');
 
@@ -241,8 +242,14 @@
 			{#if offer && !archived}
 				<div class="notice info" role="status">
 					<p>
-						This group has no facilitator. You've been asked to take the role, so someone can invite
-						people and look after the group.
+						{#if group.no_facilitator}
+							This group has no facilitator. You've been asked to take the role, so someone can
+							invite people and look after the group.
+						{:else}
+							A facilitator asked you to become a facilitator of this group too. Facilitators can
+							edit the group, invite and remove people, and close it. If the group is listed, your
+							name is shown in its listing.
+						{/if}
 					</p>
 					<div class="actions">
 						<button

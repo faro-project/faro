@@ -58,6 +58,18 @@ async fn tell(
     summary_group: Option<&str>,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
+    tell_detail(conn, kind, recipient, actor, summary_group, None, now_ms).await
+}
+
+async fn tell_detail(
+    conn: &mut sqlx::AnyConnection,
+    kind: NoticeKind,
+    recipient: &UserId,
+    actor: Option<&UserId>,
+    summary_group: Option<&str>,
+    detail: Option<String>,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
     let (mode, mut due_at_ms) = delivery(conn, recipient, now_ms).await?;
     let mut dedupe_key = None;
     if let Some(group) = summary_group {
@@ -73,7 +85,7 @@ async fn tell(
             actor,
             summary: summary_group.is_some(),
             dedupe_key,
-            detail: None,
+            detail,
             mode,
             due_at_ms,
             now_ms,
@@ -120,19 +132,27 @@ pub async fn tell_removed(
     .await
 }
 
-/// `group_facilitator_offered` to the participant offered the role after
-/// the last facilitator's account was deleted.
+/// The `detail` of a `group_facilitator_offered` notice when a facilitator
+/// (its actor) asked, rather than the last facilitator's account being
+/// deleted.
+pub const OFFER_ASKED_DETAIL: &str = "asked";
+
+/// `group_facilitator_offered` to the participant offered the role: by
+/// facilitator `by`, or (`None`) after the last facilitator's account was
+/// deleted.
 pub async fn tell_offered(
     conn: &mut sqlx::AnyConnection,
     offered: &UserId,
+    by: Option<&UserId>,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
-    tell(
+    tell_detail(
         conn,
         NoticeKind::GroupFacilitatorOffered,
         offered,
+        by,
         None,
-        None,
+        by.map(|_| OFFER_ASKED_DETAIL.to_owned()),
         now_ms,
     )
     .await

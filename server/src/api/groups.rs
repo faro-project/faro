@@ -33,7 +33,7 @@ use crate::db::repo::group_listing;
 use crate::db::repo::group_notices::NoticeKind;
 use crate::db::repo::groups::{
     self, Ended, Group, GroupUpdate, HistoryEntry, HistoryKind, Invite, InviteForMe, InviteStatus,
-    JoinedVia, Page, Participant, Person, Role, RosterEntry, MAX_FACILITATORS,
+    JoinedVia, Page, Participant, Person, Role, RosterEntry, MAX_FACILITATORS, OFFER_TTL_MS,
 };
 use crate::db::repo::{is_unique_violation, users};
 use crate::error::{AppError, AppResult};
@@ -203,14 +203,23 @@ pub struct GroupView {
     pub delete_after_ms: Option<i64>,
     /// No facilitator: nobody can invite, remove or edit.
     pub no_facilitator: bool,
-    /// The caller is offered the facilitator role until this time (the last
-    /// facilitator's account was deleted).
+    /// The caller is offered the facilitator role until this time: a
+    /// facilitator asked them, or the last facilitator's account was deleted.
     pub facilitator_offer_until_ms: Option<i64>,
+    /// For facilitators: the participant a facilitator offered the role to,
+    /// who hasn't answered yet. `null` for everyone else.
+    pub pending_facilitator_offer: Option<PendingOffer>,
     /// Groups are switched off on this instance: read-only.
     pub groups_disabled: bool,
     /// What the caller shows this group (§8.2). Only their own choices:
     /// nobody is ever told how many others have shared anything.
     pub my_sharing: MySharing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingOffer {
+    pub user_id: UserId,
+    pub until_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -228,10 +237,16 @@ pub(crate) async fn view(
     let settings = group_settings(state);
     let facilitators = groups::facilitators(pool, &group.id).await?;
     let participant_count = groups::count_active(pool, &group.id).await?;
-    let offer = (group.facilitator_offer_user.as_ref() == Some(&me.user_id))
-        .then_some(group.facilitator_offer_until_ms)
-        .flatten()
-        .filter(|until| *until > state.now_ms());
+    let live = live_offer(group, state.now_ms());
+    let offer = live
+        .filter(|(user, _)| **user == me.user_id)
+        .map(|(_, until)| until);
+    let pending_facilitator_offer =
+        live.filter(|_| me.role == Role::Facilitator)
+            .map(|(user, until_ms)| PendingOffer {
+                user_id: user.clone(),
+                until_ms,
+            });
     Ok(GroupView {
         id: group.id.clone(),
         name: group.name.clone(),
@@ -259,6 +274,7 @@ pub(crate) async fn view(
         archived_at_ms: group.archived_at_ms,
         delete_after_ms: group.delete_after_ms,
         facilitator_offer_until_ms: offer,
+        pending_facilitator_offer,
         groups_disabled: !settings.enabled,
         my_sharing: MySharing {
             share_status: me.share_status,
@@ -784,12 +800,25 @@ pub struct SetRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoleSet {
     pub user_id: UserId,
+    /// Their role now. Offering someone the facilitator role doesn't change it.
     pub role: Role,
+    /// Set when the call offered them the role (or they already had the
+    /// offer): when it ends unless they accept.
+    pub offered_until_ms: Option<i64>,
 }
 
-/// `PUT /v1/groups/{id}/participants/{user_id}/role`: a facilitator makes
-/// someone a facilitator (at most 32), or steps someone down, themself
-/// included, as long as another facilitator remains.
+/// `PUT /v1/groups/{id}/participants/{user_id}/role`: a facilitator offers
+/// someone the facilitator role, or steps someone down, themself included,
+/// as long as another facilitator remains (GROUPS.md §6).
+///
+/// Nobody becomes a facilitator without their own yes: a listed group names
+/// its facilitators to everyone on the instance, and the last facilitator
+/// can't leave. So `{facilitator: true}` for a participant only offers the
+/// role, for [`OFFER_TTL_MS`], and tells them; they answer with
+/// [`accept_facilitator_offer`] or [`decline_facilitator_offer`]. A group
+/// has at most one open offer (`409 facilitator_offer_pending` while
+/// another person's is open), and `{facilitator: false}` for the person
+/// offered withdraws it.
 pub async fn set_role(
     State(state): State<AppState>,
     s: SessionUser,
@@ -806,43 +835,85 @@ pub async fn set_role(
     let current = groups::active_participant(&mut *tx, &id, &target)
         .await?
         .ok_or(AppError::NotFound)?;
-    let want = if req.facilitator {
-        Role::Facilitator
-    } else {
-        Role::Participant
+    let live = live_offer(&group, now);
+    let offered_until = live
+        .filter(|(user, _)| **user == target)
+        .map(|(_, until)| until);
+    let mut out = RoleSet {
+        user_id: target.clone(),
+        role: current.role,
+        offered_until_ms: None,
     };
-    if current.role != want {
-        let count = groups::count_active_facilitators(&mut *tx, &id).await?;
-        if want == Role::Facilitator && count >= MAX_FACILITATORS {
-            return Err(AppError::conflict(
-                "too_many_facilitators",
-                format!("a group has at most {MAX_FACILITATORS} facilitators"),
-            ));
+    match (current.role, req.facilitator) {
+        (Role::Participant, true) => {
+            if let Some(until) = offered_until {
+                out.offered_until_ms = Some(until);
+                return Ok(Json(out));
+            }
+            if groups::count_active_facilitators(&mut *tx, &id).await? >= MAX_FACILITATORS {
+                return Err(too_many_facilitators());
+            }
+            if live.is_some() {
+                return Err(AppError::conflict(
+                    "facilitator_offer_pending",
+                    "someone else has been offered the facilitator role: wait for their answer, \
+                     or withdraw it first",
+                ));
+            }
+            let until = now.saturating_add(OFFER_TTL_MS);
+            groups::set_facilitator_offer(&mut *tx, &id, &target, until).await?;
+            crate::groups::tell_offered(&mut tx, &target, Some(&s.user.id), now).await?;
+            out.offered_until_ms = Some(until);
         }
-        if want == Role::Participant && count <= 1 {
-            return Err(AppError::conflict(
-                "last_facilitator",
-                "a group needs a facilitator: make someone else one first",
-            ));
+        (Role::Participant, false) => {
+            if offered_until.is_some() {
+                groups::clear_facilitator_offer(&mut *tx, &id).await?;
+            }
         }
-        groups::set_role(&mut *tx, &id, &target, want).await?;
-        let kind = if want == Role::Facilitator {
-            HistoryKind::FacilitatorAdded
-        } else {
-            HistoryKind::FacilitatorRemoved
-        };
-        groups::add_history(&mut *tx, &id, kind, Some(&target), Some(&s.user.id), now).await?;
+        (Role::Facilitator, false) => {
+            if groups::count_active_facilitators(&mut *tx, &id).await? <= 1 {
+                return Err(AppError::conflict(
+                    "last_facilitator",
+                    "a group needs a facilitator: make someone else one first",
+                ));
+            }
+            groups::set_role(&mut *tx, &id, &target, Role::Participant).await?;
+            groups::add_history(
+                &mut *tx,
+                &id,
+                HistoryKind::FacilitatorRemoved,
+                Some(&target),
+                Some(&s.user.id),
+                now,
+            )
+            .await?;
+            out.role = Role::Participant;
+        }
+        (Role::Facilitator, true) => {}
     }
     tx.commit().await?;
-    Ok(Json(RoleSet {
-        user_id: target,
-        role: want,
-    }))
+    Ok(Json(out))
+}
+
+fn too_many_facilitators() -> AppError {
+    AppError::conflict(
+        "too_many_facilitators",
+        format!("a group has at most {MAX_FACILITATORS} facilitators"),
+    )
+}
+
+/// Who is offered the facilitator role, and until when, if that is still
+/// open at `now`.
+fn live_offer(group: &Group, now: i64) -> Option<(&UserId, i64)> {
+    let user = group.facilitator_offer_user.as_ref()?;
+    let until = group.facilitator_offer_until_ms.filter(|u| *u > now)?;
+    Some((user, until))
 }
 
 /// `POST /v1/groups/{id}/facilitator-offer/accept`: the participant offered
-/// the facilitator role after the last facilitator's account was deleted
-/// (GROUPS.md §9) takes it, within 14 days.
+/// the facilitator role (by a facilitator, [`set_role`], or after the last
+/// facilitator's account was deleted, GROUPS.md §9) takes it, within 14
+/// days.
 pub async fn accept_facilitator_offer(
     State(state): State<AppState>,
     s: SessionUser,
@@ -854,6 +925,9 @@ pub async fn accept_facilitator_offer(
     let (group, me) = load_in_tx(&mut tx, &s.user.id, &id).await?;
     require_writable(&state, &group)?;
     require_offer(&group, &me, now)?;
+    if groups::count_active_facilitators(&mut *tx, &id).await? >= MAX_FACILITATORS {
+        return Err(too_many_facilitators());
+    }
     groups::set_role(&mut *tx, &id, &s.user.id, Role::Facilitator).await?;
     groups::clear_facilitator_offer(&mut *tx, &id).await?;
     groups::add_history(
@@ -870,9 +944,9 @@ pub async fn accept_facilitator_offer(
     Ok(Json(view(&state, &group, &me).await?))
 }
 
-/// `POST /v1/groups/{id}/facilitator-offer/decline`: the group then goes on
-/// without facilitators until someone else is made one (nobody can: see
-/// GROUPS.md §9), and stays unlisted.
+/// `POST /v1/groups/{id}/facilitator-offer/decline`. Nobody is told. A group
+/// whose last facilitator's account was deleted then goes on without
+/// facilitators (nobody can make anyone one: see GROUPS.md §9), unlisted.
 pub async fn decline_facilitator_offer(
     State(state): State<AppState>,
     s: SessionUser,
@@ -888,9 +962,7 @@ pub async fn decline_facilitator_offer(
 }
 
 fn require_offer(group: &Group, me: &Participant, now: i64) -> AppResult<()> {
-    let live = group.facilitator_offer_user.as_ref() == Some(&me.user_id)
-        && group.facilitator_offer_until_ms.is_some_and(|u| u > now);
-    if live {
+    if live_offer(group, now).is_some_and(|(user, _)| *user == me.user_id) {
         Ok(())
     } else {
         Err(AppError::NotFound)

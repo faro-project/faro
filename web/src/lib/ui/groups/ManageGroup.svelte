@@ -212,7 +212,9 @@
 	<h2 id="people-h">Facilitators and people</h2>
 	<p class="muted">
 		A group has at least one facilitator and at most 32. Facilitators can edit the group, invite
-		people, remove people and close the group. They can't see anyone's reports or alerts.
+		people, remove people and close the group. They can't see anyone's reports or alerts. Asking
+		someone to be a facilitator sends them an offer: they become one only if they accept, within 14
+		days. One person can be asked at a time.
 	</p>
 	{#if personError}<div class="notice error" role="alert"><p>{personError}</p></div>{/if}
 	<Roster groupId={group.id} {myId} version={rosterVersion}>
@@ -226,14 +228,24 @@
 				>
 					Make a participant
 				</button>
-			{:else}
+			{:else if group.pending_facilitator_offer?.user_id === p.user_id}
+				<span class="chip pending">Asked to facilitate</span>
 				<button
 					class="secondary small"
 					type="button"
 					disabled={personBusy === p.user_id}
+					onclick={() => setRole(p, false)}
+				>
+					Withdraw
+				</button>
+			{:else}
+				<button
+					class="secondary small"
+					type="button"
+					disabled={personBusy === p.user_id || !!group.pending_facilitator_offer}
 					onclick={() => setRole(p, true)}
 				>
-					Make a facilitator
+					Ask to facilitate
 				</button>
 			{/if}
 			<button class="secondary small" type="button" onclick={() => confirmRemove(p)}>
