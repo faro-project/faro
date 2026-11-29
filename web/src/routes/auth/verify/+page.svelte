@@ -11,7 +11,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError } from '#lib/api.ts';
-	import { pendingInvite } from '#lib/keys/pending-invite.ts';
+	import { inviteIsFor, pendingInvite } from '#lib/keys/pending-invite.ts';
 	import { takeReturnTo } from '#lib/return-to.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { VerifyResponse, WellKnown } from '#lib/types.ts';
@@ -53,16 +53,17 @@
 			const res = await api.post<VerifyResponse>('/v1/auth/magic-link/verify', { token });
 			token = '';
 			session.signedIn(res.user);
-			// Back to an invitation the person was accepting, or to the page
-			// that asked them to confirm it's them, if any.
+			// Back to the page that asked them to confirm it's them, if any, or
+			// else to an invitation for this address they were accepting.
 			const back = takeReturnTo();
-			const to = pendingInvite()
-				? resolve('/invite')
-				: back === 'delete-account'
+			const to =
+				back === 'delete-account'
 					? `${resolve('/settings')}#delete-account`
 					: back === 'admin-people'
 						? resolve('/admin/people')
-						: resolve('/');
+						: inviteIsFor(pendingInvite(), res.user.email)
+							? resolve('/invite')
+							: resolve('/');
 			await goto(to, { replaceState: true });
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'invalid_or_expired_link') {

@@ -213,6 +213,17 @@ async fn quiet_hours_defer_until_they_end() {
         r.body["urgent"], "immediate",
         "unchanged modes keep defaults"
     );
+    // Changing a mode alone keeps the quiet hours (#250); `null` would clear them.
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({"member_id": member, "none": "digest"})),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["quiet_hours"]["start_min"], 1320, "{:?}", r.body);
     t.mailer.clear();
     // Even a tamper alert waits for the end of quiet hours (it is never dropped).
     let ev = dev.next_event(EventKind::Tamper, Urgency::Urgent);
@@ -247,6 +258,17 @@ async fn quiet_hours_defer_until_they_end() {
         )
         .await;
     assert_eq!(r.error_code(), "invalid_quiet_hours");
+    // `null` clears them.
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({"member_id": member, "quiet_hours": null})),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(r.body["quiet_hours"].is_null(), "{:?}", r.body);
 }
 
 #[tokio::test]

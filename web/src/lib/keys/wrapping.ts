@@ -64,6 +64,24 @@ export function checkWrapped(
 	if (!ok) throw new UnwrapError('unsupported', CHECK_FAILED);
 }
 
+/**
+ * Whether two JSON values are the same, whatever the order of their keys:
+ * whether the wrapped copy the instance holds is the one this page sent.
+ * Used when an upload's answer was lost (#250): the request may still have
+ * been stored, and then the new recovery code must be shown.
+ */
+export function sameJson(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+	if (Array.isArray(a) !== Array.isArray(b)) return false;
+	const ka = Object.keys(a);
+	const kb = Object.keys(b);
+	if (ka.length !== kb.length) return false;
+	const ob = b as Record<string, unknown>;
+	const oa = a as Record<string, unknown>;
+	return ka.every((k) => Object.hasOwn(ob, k) && sameJson(oa[k], ob[k]));
+}
+
 /** Run the Argon2id derivations a choice needs, reporting overall progress. */
 async function derive(
 	choice: RewrapChoice,

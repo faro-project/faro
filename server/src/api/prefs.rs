@@ -47,6 +47,8 @@ pub struct NotificationPrefs {
     pub tamper_minimum: Mode,
 }
 
+/// Patch-style: a field left out keeps its stored value. For
+/// `quiet_hours`, `null` clears them and leaving it out keeps them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutPrefs {
@@ -54,7 +56,18 @@ pub struct PutPrefs {
     pub urgent: Option<Mode>,
     pub normal: Option<Mode>,
     pub none: Option<Mode>,
-    pub quiet_hours: Option<QuietHours>,
+    /// `None`: left out; `Some(None)`: `null`.
+    #[serde(default, deserialize_with = "present")]
+    pub quiet_hours: Option<Option<QuietHours>>,
+}
+
+/// A field that is present (even as `null`) is `Some`.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 async fn authorize(state: &AppState, caller: &UserId, member: &str) -> AppResult<UserId> {
@@ -103,7 +116,7 @@ pub async fn put_prefs(
     ApiJson(req): ApiJson<PutPrefs>,
 ) -> AppResult<Json<NotificationPrefs>> {
     let member = authorize(&state, &s.user.id, &req.member_id).await?;
-    if let Some(q) = &req.quiet_hours {
+    if let Some(Some(q)) = &req.quiet_hours {
         if !q.is_valid() {
             return Err(AppError::bad_request(
                 "invalid_quiet_hours",
@@ -117,8 +130,9 @@ pub async fn put_prefs(
         (Urgency::Normal, req.normal.unwrap_or(cur.normal)),
         (Urgency::None, req.none.unwrap_or(cur.none)),
     ];
+    let quiet = req.quiet_hours.unwrap_or(cur.quiet_hours);
     let mut tx = state.db().begin_write().await?;
-    notifications::put_prefs(&mut tx, &s.user.id, &member, modes, req.quiet_hours).await?;
+    notifications::put_prefs(&mut tx, &s.user.id, &member, modes, quiet).await?;
     tx.commit().await?;
     Ok(Json(current(&state, &s.user.id, member).await?))
 }
