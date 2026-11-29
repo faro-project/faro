@@ -38,8 +38,8 @@
 //!    (`CREATE_NO_WINDOW`), the program's directory as working directory,
 //!    and the mitigation policy of [`crate::harden::CREATION_MITIGATIONS`]
 //!    (no window hooks, AppInit DLLs or legacy IMEs; no images from shares
-//!    or with a low label; `System32` first). The agent adds the signature
-//!    policy itself as it starts ([`crate::harden::lock_down_agent`]).
+//!    or with a low label; `System32` first). The agent sets the same
+//!    again as it starts ([`crate::harden::lock_down_agent`]).
 //!
 //! The program and its arguments default to [`layout::AGENT_PROGRAM`] and
 //! `run`, and can be replaced ([`WinServiceHost::with_agent`]) for tests

@@ -236,8 +236,8 @@ if ($rec.Count -ne 1 -or $rec[0][0] -ne $ServiceName -or ($rec[0][1..3] -ne 'res
 # Failure actions after a stop with an error code too (ConfigType 4 is
 # SERVICE_CONFIG_FAILURE_ACTIONS_FLAG; Event 1 is install).
 if (-not (Has-Table 'MsiServiceConfig')) { Fail 'no MsiServiceConfig: the restarts would follow crashes only' }
-$flag = @(Get-Rows 'SELECT `Name`, `Event`, `ConfigType`, `Argument` FROM `MsiServiceConfig`' 4 |
-    Where-Object { $_[0] -eq $ServiceName -and [int]$_[2] -eq 4 })
+$svcConfig = Get-Rows 'SELECT `Name`, `Event`, `ConfigType`, `Argument` FROM `MsiServiceConfig`' 4
+$flag = @($svcConfig | Where-Object { $_[0] -eq $ServiceName -and [int]$_[2] -eq 4 })
 if ($flag.Count -ne 1 -or $flag[0][3] -ne '1' -or -not ([int]$flag[0][1] -band 1)) {
     Fail "the service's failure-actions flag: $($flag | ForEach-Object { $_ -join ',' })"
 }

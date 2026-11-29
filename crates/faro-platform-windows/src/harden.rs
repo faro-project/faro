@@ -17,35 +17,36 @@
 //!   the first instruction of the agent runs.
 //! * **At start** ([`lock_down_agent`], the first thing `faro-agent run`
 //!   does): the same again, for an agent started some other way (a
-//!   development run), plus the **signature policy**: from then on the
-//!   process loads only images signed by Microsoft, the Microsoft Store or
-//!   Windows Hardware Quality Labs (`MitigationOptIn`). WHQL is what graphics
-//!   drivers' user-mode parts are signed with, which Desktop Duplication
-//!   loads; the stricter Microsoft-only policy would block them, which is
-//!   why it is set here and not at creation, where only the Microsoft-only
-//!   and Store levels exist. A DLL that isn't signed like that fails to load
-//!   with `ERROR_INVALID_IMAGE_HASH`, whatever loads it. The default DLL
-//!   search is also limited to `System32` and the program's folder.
+//!   development run), and the default DLL search limited to `System32`
+//!   and the program's folder.
 //!
-//! COM is the other way in: an in-process server is looked up in the
+//! **No signature policy.** Allowing only Microsoft-signed images
+//! (`MicrosoftSignedOnly`, or `BLOCK_NON_MICROSOFT_BINARIES` at creation)
+//! would also block the user-mode parts of graphics drivers, which are
+//! WHQL-signed and which Desktop Duplication loads, so captures would fall
+//! back to GDI on most computers. The policy's `MitigationOptIn` bit, which
+//! the documentation describes as Microsoft, Store or WHQL, was tried: on
+//! Windows Server 2025 it lets an unsigned image load, so it does nothing
+//! on its own. A member's own DLL can therefore still be loaded by
+//! something that loads DLLs by registration.
+//!
+//! COM is the main such way in: an in-process server is looked up in the
 //! member's own registry hive first, so a `CoCreateInstance` would load
 //! whatever DLL the member registered for that class. The UI Automation
 //! client is therefore created straight from `System32\UIAutomationCore.dll`
 //! (`crate::browser`), and the shell (opening links and folders, the UAC
-//! prompt) runs in other processes (`crate::ui`). What is left, and what
-//! the signature policy can't stop, is a member registering a script
-//! component (`scrobj.dll`, which Microsoft signs) for a class some part of
-//! Windows creates inside the agent on its own (text services in an edit
-//! box, for example).
+//! prompt) runs in other processes (`crate::ui`). What is left is a class
+//! some part of Windows creates inside the agent on its own (text services
+//! in an edit box, for example), which a member could re-register.
 
 use windows::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
 };
 use windows::Win32::System::Threading::{
     DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSignaturePolicy,
-    SetProcessMitigationPolicy, UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
+    UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
 };
 
 /// `PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON`.
@@ -122,9 +123,6 @@ impl Drop for MitigationAttributes {
     }
 }
 
-/// `PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY.MitigationOptIn`: only
-/// images signed by Microsoft, the Store or WHQL.
-const SIGNED_BY_MICROSOFT_STORE_OR_WHQL: u32 = 1 << 2;
 /// `PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY.DisableExtensionPoints`.
 const DISABLE_EXTENSION_POINTS: u32 = 1;
 /// `PROCESS_MITIGATION_IMAGE_LOAD_POLICY`: `NoRemoteImages`,
@@ -169,11 +167,6 @@ pub fn lock_down_agent() -> Vec<LockDownError> {
         DISABLE_EXTENSION_POINTS,
     );
     set("image loads", ProcessImageLoadPolicy, IMAGE_LOAD);
-    set(
-        "signed images only",
-        ProcessSignaturePolicy,
-        SIGNED_BY_MICROSOFT_STORE_OR_WHQL,
-    );
     // SAFETY: a flags-only call.
     if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) } {
         failed.push(LockDownError {
@@ -188,68 +181,51 @@ pub fn lock_down_agent() -> Vec<LockDownError> {
 mod tests {
     use super::*;
     use windows::core::HSTRING;
-    use windows::Win32::Foundation::{FreeLibrary, ERROR_INVALID_IMAGE_HASH};
-    use windows::Win32::System::LibraryLoader::{
-        LoadLibraryExW, DONT_RESOLVE_DLL_REFERENCES, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy};
 
-    /// Map `path` as an image without resolving its imports or running any
-    /// of its code: enough for the signature policy to judge it.
-    fn map_image(path: &std::path::Path) -> windows::core::Result<()> {
-        // SAFETY: nothing of the image runs (DONT_RESOLVE_DLL_REFERENCES);
-        // freed at once.
-        let m = unsafe {
-            LoadLibraryExW(
-                &HSTRING::from(path.as_os_str()),
-                None,
-                DONT_RESOLVE_DLL_REFERENCES,
-            )
-        }?;
-        // SAFETY: loaded above.
-        let _ = unsafe { FreeLibrary(m) };
-        Ok(())
-    }
-
-    /// Set in the child process `lock_down_keeps_unsigned_images_out` starts.
+    /// Set in the child process `lock_down_turns_the_policies_on` starts.
     const CHILD: &str = "FARO_HARDEN_TEST_CHILD";
 
+    fn policy(process: windows::Win32::Foundation::HANDLE, p: PROCESS_MITIGATION_POLICY) -> u32 {
+        let mut flags = 0u32;
+        // SAFETY: a DWORD buffer for a one-DWORD policy.
+        unsafe { GetProcessMitigationPolicy(process, p, (&raw mut flags).cast(), 4) }.unwrap();
+        flags
+    }
+
     /// Runs only in the child (the policies can't be undone, so the test
-    /// process itself must not get them): locks down, then an unsigned
-    /// image (a copy of this test binary) must not load and a Windows DLL
-    /// must.
+    /// process itself must not get them).
     #[test]
-    #[ignore = "started by lock_down_keeps_unsigned_images_out"]
+    #[ignore = "started by lock_down_turns_the_policies_on"]
     fn lock_down_child() {
-        let Some(unsigned) = std::env::var_os(CHILD) else {
+        if std::env::var_os(CHILD).is_none() {
             return;
-        };
+        }
         let failed = lock_down_agent();
         assert!(failed.is_empty(), "{failed:?}");
-        match map_image(std::path::Path::new(&unsigned)) {
-            Ok(()) => panic!("an unsigned image loaded after the lock-down"),
-            Err(e) => assert_eq!(e.code(), ERROR_INVALID_IMAGE_HASH.to_hresult(), "{e}"),
-        }
+        // SAFETY: the pseudo-handle of this process.
+        let me = unsafe { GetCurrentProcess() };
+        assert_eq!(
+            policy(me, ProcessExtensionPointDisablePolicy) & DISABLE_EXTENSION_POINTS,
+            DISABLE_EXTENSION_POINTS
+        );
+        assert_eq!(policy(me, ProcessImageLoadPolicy) & IMAGE_LOAD, IMAGE_LOAD);
+        // Windows' own DLLs still load.
         // SAFETY: a System32 DLL by name; kept loaded.
         let uia = unsafe {
-            LoadLibraryExW(
+            windows::Win32::System::LibraryLoader::LoadLibraryExW(
                 &HSTRING::from("UIAutomationCore.dll"),
                 None,
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
+                windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
             )
         };
         assert!(uia.is_ok(), "a Windows DLL must still load: {uia:?}");
     }
 
-    /// #219: after `lock_down_agent`, an unsigned DLL can't be loaded.
+    /// #219: `lock_down_agent` turns the policies on in a running process.
     #[test]
-    fn lock_down_keeps_unsigned_images_out() {
+    fn lock_down_turns_the_policies_on() {
         let exe = std::env::current_exe().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let copy = dir.path().join("unsigned-faro-test.dll");
-        std::fs::copy(&exe, &copy).unwrap();
-        // Without the policy the copy loads, so the child's refusal is the
-        // policy's doing.
-        map_image(&copy).expect("an unsigned image loads without the lock-down");
         let out = std::process::Command::new(&exe)
             .args([
                 "--exact",
@@ -257,7 +233,7 @@ mod tests {
                 "--ignored",
                 "--nocapture",
             ])
-            .env(CHILD, &copy)
+            .env(CHILD, "1")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -274,8 +250,8 @@ mod tests {
     fn a_process_started_with_the_attributes_has_the_mitigations() {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Threading::{
-            CreateProcessW, GetProcessMitigationPolicy, TerminateProcess, CREATE_NO_WINDOW,
-            CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW,
+            CreateProcessW, TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW,
         };
         let mut attrs = MitigationAttributes::new().unwrap();
         let si = STARTUPINFOEXW {
@@ -308,33 +284,14 @@ mod tests {
             )
         }
         .unwrap();
-        let mut ext = 0u32;
-        let mut img = 0u32;
-        // SAFETY: our own child's handle and DWORD buffers.
-        let (r1, r2) = unsafe {
-            (
-                GetProcessMitigationPolicy(
-                    pi.hProcess,
-                    ProcessExtensionPointDisablePolicy,
-                    (&raw mut ext).cast(),
-                    4,
-                ),
-                GetProcessMitigationPolicy(
-                    pi.hProcess,
-                    ProcessImageLoadPolicy,
-                    (&raw mut img).cast(),
-                    4,
-                ),
-            )
-        };
+        let ext = policy(pi.hProcess, ProcessExtensionPointDisablePolicy);
+        let img = policy(pi.hProcess, ProcessImageLoadPolicy);
         // SAFETY: our child, ended and its handles closed once.
         unsafe {
             let _ = TerminateProcess(pi.hProcess, 0);
             let _ = CloseHandle(pi.hThread);
             let _ = CloseHandle(pi.hProcess);
         }
-        r1.unwrap();
-        r2.unwrap();
         assert_eq!(ext & DISABLE_EXTENSION_POINTS, DISABLE_EXTENSION_POINTS);
         assert_eq!(img & IMAGE_LOAD, IMAGE_LOAD);
     }

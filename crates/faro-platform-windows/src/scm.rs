@@ -990,7 +990,16 @@ mod tests {
             .output()
             .unwrap();
         let q = String::from_utf8_lossy(&out.stdout);
-        assert!(q.contains("86400") && q.contains("5000"), "{q}");
+        assert!(
+            q.contains("86400") && q.matches("Delay = 10000").count() == 3,
+            "{q}"
+        );
+        let out = std::process::Command::new("sc.exe")
+            .args(["qfailureflag", name])
+            .output()
+            .unwrap();
+        let f = String::from_utf8_lossy(&out.stdout);
+        assert!(f.contains("TRUE"), "{f}");
         uninstall_named(name, Duration::from_secs(10)).unwrap();
         assert_eq!(service_state(name).unwrap(), None);
         // Uninstalling what is not installed succeeds.
