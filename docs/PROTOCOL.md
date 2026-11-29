@@ -1,6 +1,6 @@
 # Faro wire protocol, v1
 
-**Status:** Draft, matches `crates/faro-proto` and `crates/faro-crypto` at protocol version 1.
+**Status:** Draft, matches `crates/faro-proto` and `crates/faro-crypto` at protocol version 1, as of 2026-11-29 (`0.1.1-beta.1`).
 **Audience:** anyone re-implementing Faro's signing, hashing or encryption (the web app's TypeScript port in `web/src/lib/crypto`, alternative clients) and security reviewers.
 
 The Rust crates are the reference implementation. If this document and the code disagree, the code is right and this document has a bug.

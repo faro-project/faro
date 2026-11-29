@@ -1,6 +1,6 @@
 # Faro: blocking websites on computers and Android
 
-**Status:** Proposal, draft v0.1 (2026-11-28). Not built. Would be built on a `blocking` integration branch.
+**Status:** Built on the Mac and Windows clients and in the closed beta, as of 2026-11-29 (the `blocking` epic, #309, is merged). The design below is still the reference, and where it and the code differ, the code is right. **Not built:** blocking on Android ([#322](https://github.com/faro-project/faro/issues/322), §10) and the iPhone taking the shared list ([#323](https://github.com/faro-project/faro/issues/323), §15 phase C). **Never run on a real computer with effect:** [STATUS.md](STATUS.md) and [BETA.md §4.4](BETA.md#44-not-yet-tested-on-real-macs) say which parts are only tested with fakes. Draft v0.1 was written 2026-11-28.
 **Changes a v1 non-goal:** content **blocking** ([ARCHITECTURE.md §1](ARCHITECTURE.md#non-goals-for-v1)) on the Mac, Windows and Android clients, and the "watch, don't block" decision in [ANDROID.md](ANDROID.md) (§1, §17, §18). Computers and Android phones would **watch and block**: capture and classification are unchanged.
 **Builds on:** the iPhone's blocking ([IOS.md](IOS.md) §7 and §9): `faro-dnsfilter`, the loosening delay and the `settings_change` pending fields ([PROTOCOL.md §3.4](PROTOCOL.md#34-iphone-additions)). It also depends on the member-signed recipient manifest (§5.1) as the pattern for a signed, versioned document, and on the domain category bundle ([DEVELOPMENT.md](DEVELOPMENT.md#the-domain-category-bundle)).
 
@@ -20,6 +20,8 @@ Nothing about browsing leaves the device except the encrypted report to allies, 
 ---
 
 ## 2. What exists, and what is missing
+
+*This table is the starting point of the design: it describes the code before the blocking epic. The "Computers" column is now built; [STATUS.md](STATUS.md) says what is built today.*
 
 | Piece | iPhone | Computers | Android |
 |---|---|---|---|

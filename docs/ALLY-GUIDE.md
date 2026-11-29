@@ -15,7 +15,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 5. [Reading what Faro shows you](#5-reading-what-faro-shows-you)
 6. [Choosing which emails you get](#6-choosing-which-emails-you-get)
 7. [If you want to stop being an ally](#7-if-you-want-to-stop-being-an-ally)
-8. [What the people running the server can and can't see](#8-what-the-people-running-the-server-can-and-cant-see)
+8. [What the operator can and can't see](#8-what-the-operator-can-and-cant-see)
 9. [Having the conversation](#9-having-the-conversation)
 10. [Groups](#10-groups)
 11. [If the member uses an iPhone](#11-if-the-member-uses-an-iphone)
@@ -23,21 +23,25 @@ That last part is the point. Faro exists to make honest conversations easier, no
 
 ---
 
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`.*
+
 ## 1. A few words you'll see
 
 - **Member:** the person who uses Faro on their computer and invited you. Faro's pages call them one of the "People you support".
 - **Ally:** you. Someone a member trusts to see their reports and alerts.
-- **Instance:** the Faro server your invitation came from. A church, a college, a small group or one person runs it. Its name is at the top of each page.
+- **Instance:** the Faro service your invitation came from. A church, a college, a small group or one person runs it. Its name is at the top of each page.
+- **Operator:** the person or people who run your instance. (The admin console is where they work. This guide doesn't say "admin" or "server" for them.)
 - **Passphrase:** like a password, but longer, for example a few unrelated words strung together. You choose it. It unlocks what the member shares with you.
 - **Recovery code:** a long code Faro makes for you, as a spare key. If you forget your passphrase, the recovery code unlocks things instead. You can get a new one in **Settings**.
-- **Safety code:** a set of numbers you and the member compare, to make sure the member is approving *you* and not an impostor.
+- **Web filter:** the part of Faro that blocks websites a member chose, on a computer or an iPhone. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals.
+- **Safety code:** the 60 digits (12 groups of 5) that you and the member compare, to make sure the member is approving *you* and not an impostor. It is not the 16-character **fingerprint** that identifies a key, which you may see under **Settings → Your keys**.
 
 ## 2. Accepting the invitation
 
 You'll get an email with the subject **"*Name* invited you to be their ally on *instance*"**. Sometimes the member sends you the link themselves instead. Either way, it only works for the email address it was sent to, for 7 days, and only once.
 
 1. **Open the link** in the email. The page says **"You're invited to *instance*"**.
-2. **Sign in.** Click **Sign in with *your email***, then **Email me a sign-in link**. There is no password: Faro emails you a link instead. Open that link within 15 minutes, on the same computer and browser. It brings you back to the invitation. (If it doesn't, open the invitation link from the first email again.)
+2. **Sign in.** Click **Sign in with *your email***, then **Email me a sign-in link**. There is no password: Faro emails you a link instead. Open that link within 15 minutes, on the same computer and browser. The page it opens says you opened a sign-in link: click **Sign in** on it. That brings you back to the invitation. (If it doesn't, open the invitation link from the first email again.)
 3. **Set up your ally key.** Under **"Set up your ally key"**:
    - Type **Your name** as the member knows you. They see it when they approve you, and the member signs it into the list of people their devices report to, so their iPhone shows it too. If you change your name later, their phone shows the new one after the member next changes their allies.
    - Choose a **Passphrase** and type it again under **Type it again**. It must be at least 10 characters. Read [section 3](#3-your-passphrase-and-recovery-code) first.
@@ -57,7 +61,7 @@ Until the member approves you, you see nothing about them, and the **Supporting*
 
 ## 3. Your passphrase and recovery code
 
-What the member shares with you is locked on their computer before it is sent, and only your passphrase (or your recovery code) can unlock it. It's unlocked inside your own browser. The server never sees your passphrase, so **nobody can reset it for you**, not even the people who run the server.
+What the member shares with you is locked on their computer before it is sent, and only your passphrase (or your recovery code) can unlock it. It's unlocked inside your own browser. Your instance never sees your passphrase, so **nobody can reset it for you**, not even the people who run it.
 
 **Choosing a passphrase:**
 
@@ -86,17 +90,17 @@ Faro may ask you to unlock first. Nothing changes for the members you support: y
 
 ### If you lose your passphrase and your recovery code
 
-If you lose both, Faro can't get your key back, and nobody can reset it, not even the people who run the server. It can't make you a new ally key either: Faro refuses, because you already have one. You can't read what the members you support share with you, and until you do something about it they don't know that. So:
+If you lose both, Faro can't get your key back, and nobody can reset it, not even the people who run your instance. It can't make you a new ally key either: Faro refuses, because you already have one. You can't read what the members you support share with you, and until you do something about it they don't know that. So:
 
 1. **Tell each member,** so they know you can't read their reports. Their computers keep sending reports locked for your old key, and nobody can read them.
-2. **Delete your account** to start again: open **Settings**, choose **Delete your account** at the bottom (it asks you to have signed in within the last 10 minutes, and to type your email address). Everyone you support, and their other allies, are emailed straight away. For 7 days nothing changes and you can cancel. After that your account and key are deleted, and you stop being anyone's ally.
+2. **Delete your account** to start again: open **Settings**, choose **Delete your account** at the bottom (it asks you to have signed in within the last 10 minutes, and to type your email address). Everyone you support, and their other allies, are emailed straight away, or in their next digest. For 7 days nothing changes and you can cancel. After that your account and key are deleted, and you stop being anyone's ally.
 3. **Sign up again** with the same address, if the instance allows it, and ask each member to invite you again. You make a new key, compare the safety code again and the member approves you again. You see only what happens after that. What was shared with the old key stays unreadable.
 
 If you only want to stop being someone's ally in the meantime, you can still do that without your key ([section 7](#7-if-you-want-to-stop-being-an-ally)).
 
 ## 4. Comparing the safety code
 
-When you accept, the member has to approve you. Before they do, the two of you compare a **safety code**: 12 groups of 5 numbers that both of your screens show. If the numbers match, the member knows the person they are approving is really you, and that nobody (not even someone who broke into the server) has slipped in their own key instead.
+When you accept, the member has to approve you. Before they do, the two of you compare a **safety code**: 12 groups of 5 numbers that both of your screens show. If the numbers match, the member knows the person they are approving is really you, and that nobody (not even someone who broke into the instance) has slipped in their own key instead.
 
 1. **Meet in person or call each other.** Don't send the code by email or text message: the point is to hear it from each other.
 2. **Read your code out loud.** You find it on the **"Invitation accepted"** page, on the **Supporting** page under **Waiting for approval** (unlock with your passphrase first if it asks), or later in the **Safety code** tab on the member's page.
@@ -113,7 +117,7 @@ Click **Supporting** at the top of any page to see **"People you support"**. Cli
 
 ### Unlocking the details
 
-At first, the **Activity** tab shows only what the server knows: *what kind* of thing happened and *when*, with **🔒 Details encrypted** underneath. Type your passphrase in the box headed **"Unlock to see the details"** and click **Unlock**. Faro then opens each item in your browser.
+At first, the **Activity** tab shows only what your instance knows: *what kind* of thing happened and *when*, with **🔒 Details encrypted** underneath. Type your passphrase in the box headed **"Unlock to see the details"** and click **Unlock**. Faro then opens each item in your browser.
 
 You only see things from after the member approved you. Older items say **"Not shared with you"**.
 
@@ -122,57 +126,57 @@ You only see things from after the member approved you. Older items say **"Not s
 - The drop-down list picks how far back to look: **Last day**, **Last 7 days**, **Last 30 days** or **Last 90 days**.
 - **Everything**, **Urgent** and **Reports** filter the list.
 - The list refreshes itself every couple of minutes, or click **Refresh**.
-- Items marked **Server** were noticed by the server itself (for example, a computer that stopped checking in), rather than sent by the member's computer.
+- Items marked **Server** were noticed by the instance itself (for example, a computer that stopped checking in), rather than sent by the member's computer.
 
 ### Is it really from their computer?
 
-Each computer signs what it sends, and the member's key vouches for each computer. Your browser checks every item against the key you compared in the safety code ([section 4](#4-comparing-the-safety-code)), so the server can't make up an item, change one, or quietly drop one without it showing:
+Each computer signs what it sends, and the member's key vouches for each computer. Your browser checks every item against the key you compared in the safety code ([section 4](#4-comparing-the-safety-code)), so your instance can't make up an item, change one, or quietly drop one without it showing:
 
 - **✓ Every event and report below is signed by one of their computers, and their history has no gaps** means everything checked out.
-- **Unconfirmed** next to items, and a note at the top, means you haven't compared safety codes with this person yet. The items may be real, but nothing proves the server didn't make them up. Compare the codes.
+- **Unconfirmed** next to items, and a note at the top, means you haven't compared safety codes with this person yet. The items may be real, but nothing proves your instance didn't make them up. Compare the codes.
 - **Not verified** means the item isn't what the member's computer signed. Its details aren't shown. Ask the member, and tell whoever runs the server.
-- **The history the server provided has gaps** lists events from a computer that are missing, or that the server holds but didn't list. A computer that couldn't send for a long time can lose events too; the server then also shows a **chain gap** alert. Either way, it is worth a conversation.
+- **The history the server provided has gaps** lists events from a computer that are missing, or that your instance holds but didn't list. A computer that couldn't send for a long time can lose events too; your instance then also shows a **chain gap** alert. A **chain gap** alert after your instance was restored from a backup is also expected: the operator should have warned you. Either way, it is worth a conversation.
 
 ### Urgent, normal and daily items
 
-- **Urgent** items have an **Urgent** label. They are things you'd probably want to hear about soon: something on screen rated **high** (or **medium**, which is urgent unless the member lowered it), signs that Faro was switched off or interfered with, a computer that stopped checking in, or Faro being uninstalled.
-- **Normal** items have no label. They are worth knowing but not pressing: a change to Faro's settings, monitoring being paused or resumed, an ally being added or removed, or the member keeping their history for less time.
+- **Urgent** items have an **Urgent** label. They are things you'd probably want to hear about soon: something on screen rated **high** or **medium** (both urgent by default), signs that Faro was switched off or interfered with, a computer that stopped checking in, or Faro being uninstalled.
+- **Normal** items have no label. They are worth knowing but not pressing: a change to Faro's settings, an ally being added or removed, or the member keeping their history for less time. (Monitoring being paused or resumed would show here too, but nothing in the beta can start a pause, so you shouldn't see one.)
 - **Daily reports** are titled **Daily report**. Once a day the member's computer sums up the day: how many times it checked the screen and how many were flagged. Click **Show the report** to see:
-  - **Activity**: a bar showing when the computer was in use, idle (screen on, no keyboard or mouse use; checks continue, less often), locked, asleep, paused or off, and any time it was **Not monitored**;
+  - **Activity**: a bar showing when the computer was in use, idle (screen on, no keyboard or mouse use; checks continue, less often), locked, asleep or off, and any time it was **Not monitored** (a pause would show here, but the beta has none);
   - **Screen checks**: how many checks were **clean**, **low**, **medium** or **high**;
   - **Flagged moments**: each flagged moment, with its blurred picture and the reasons;
-  - **Most used apps** and **Most visited sites**, only if the member chose to share them;
+  - **Most used apps** and **Most visited sites**, only if the member shares them. The beta has no page for that, so expect to see neither;
   - **Health**: **✓ No problems**, or a list of anything that went wrong.
 
 Everyday screen checks that found nothing don't show up one by one. They're only counted in the daily report.
 
 ### Flagged moments
 
-When an item says **"Something was flagged"**, unlocking it shows how it was rated and why (for example "from what was on screen" or "from the website"), which app it was in, the window's title, the web address if it was in a browser, and which account on the computer was being used. The member may have added a **Note from the member**.
+When an item says **"Something was flagged"**, unlocking it shows how it was rated and why (for example "from what was on screen" or "from the website"), which app it was in, the window's title, the web address if it was in a browser, and which account on the computer was being used.
 
 Faro decides what to flag by itself, on the member's computer, and it makes mistakes. A flag is a reason to ask, not a verdict.
 
 ### Why the pictures are blurred
 
-The small pictures (**Blurred screenshot**) are blurred on the member's computer, heavily, before anything is saved or sent. They show the general idea, such as "a video with a person in it", without the explicit detail. The clear picture is thrown away straight after, so nobody can ever un-blur it: not you, not the member, not the people who run the server. There is no setting to turn this off.
+The small pictures (called **Blurred picture** in Faro) are blurred on the member's computer, heavily, before anything is saved or sent. They show the general idea, such as "a video with a person in it", without the explicit detail. The clear picture is thrown away straight after, so Faro can't un-blur it: not for you, not for the member, not for the operator. There is no setting to turn this off.
 
-This protects you as well as the member. You will never be shown explicit images by Faro.
+This protects you as well as the member. **Faro never shows you a clear image**, but a blurred picture can still be recognisable and upsetting. If one is, close the page and take a break, and talk to the member or someone you trust.
 
-**If something looks like child sexual abuse material** (a sexual picture of someone who might be under 18, or a website name or window title that points to it), don't download it, save it, screenshot it, photograph it or send it to anyone, not even the person who runs the server. Click **Lock**, close the page, and read [what to do if you see apparently illegal material](operators/ILLEGAL-MATERIAL.md): it says how to report it and what Faro keeps.
+**If something looks like child sexual abuse material** (a sexual picture of someone who might be under 18, or a website name or window title that points to it), don't download it, save it, screenshot it, photograph it or send it to anyone, not even the person who runs your instance. Click **Lock**, close the page, and read [what to do if you see apparently illegal material](operators/ILLEGAL-MATERIAL.md): it says how to report it and what Faro keeps.
 
 ### Tamper alerts
 
-Anyone who controls their own computer can switch Faro off. Faro can't prevent that, but it makes sure you find out. These are the alerts you may see for a computer. Alerts about an iPhone are different: see [section 11](#11-if-the-member-uses-an-iphone).
+Anyone who controls their own computer can switch Faro off. Faro can't prevent that. What it does is make sure you are told, or at least see the computer stop checking in. A missed check-in can't tell a closed laptop from Faro being removed: an uninstall that can't reach the instance (`faro-uninstall --force` on a Mac, or a Windows uninstall while the instance is unreachable) shows up only that way. These are the alerts you may see for a computer. Alerts about an iPhone are different: see [section 11](#11-if-the-member-uses-an-iphone).
 
 | What it says | What it means |
 |---|---|
 | **Possible tampering** | Something interfered with Faro. Unlocked, it says what: a permission Faro needs was turned off, Faro was stopped several times, part of Faro was changed, the computer's clock was changed, or someone used an account on the computer while Faro wasn't running in it. |
 | **Screen Recording is off on *computer*** | What a **Possible tampering** alert becomes once unlocked, when the cause is that Faro doesn't have the Mac's Screen Recording permission, so it can't see the screen. Macs only: Windows has no such permission. It says whether the permission was turned off or Faro never had it on that computer (a new install, or a reinstall, which can drop it). The member is told on the computer too. To fix it, they open System Settings → Privacy & Security → Screen & System Audio Recording and switch on Faro Agent, or, if it's already on, remove it with − and add it again. |
-| **A window was hidden from Faro on *computer*** | What a **Possible tampering** alert becomes once unlocked, when an app on the member's Mac or Windows PC kept one of its windows out of screenshots and screen recordings. Faro's captures then show whatever is behind that window, so Faro couldn't see what it showed. The alert names the app (never the window's title). Some apps do this on purpose: password managers, video players with copy protection, screen-sharing tools. But any app can, so it is also a way around Faro, and a browser or viewer doing it deserves a question. The member is told on the computer too. |
+| **A window was hidden from Faro on *computer*** | What a **Possible tampering** alert becomes once unlocked, when an app on the member's Mac or Windows PC kept one of its windows out of screenshots and screen recordings. Faro's captures then show whatever is behind that window, so Faro couldn't see what it showed. The alert names the app and who signed it, for example "Viewer (signed by Example Inc.)", "(team ABCDE12345)" or "(unsigned)", but never the window's title. Faro reports the same app again every hour while it goes on. Some apps do this on purpose: password managers, video players with copy protection, screen-sharing tools. But any app can, so it is also a way around Faro, and a browser or viewer doing it deserves a question. The member is told on the computer too. |
 | **Faro kept restarting** | Faro was stopped and had to restart several times within an hour. |
-| **Faro stopped on a computer** | Faro was uninstalled, moved to another server, or the member deleted their account. |
+| **Faro stopped on a computer** | Faro was uninstalled, moved to another instance, or the member deleted their account. |
 | ***Computer* isn't sending what it records** | The computer is online, but something is holding back what Faro records. |
-| ***Computer* isn't sending its reports** | The computer is online, but no daily report has arrived from it for more than a day. |
+| ***Computer* isn't sending its reports** | The computer keeps checking in, but no new report has arrived from it for more than a day. A computer that was away first gets time to send what it kept. |
 | **Events from *computer* are missing** | Some records never arrived, or were removed. |
 | ***Computer* sent something that didn't verify** | Something arrived that the member's computer didn't really send, or that was changed on the way. |
 | ***Computer*'s clock is wrong** | The computer's time is very different from the server's. |
@@ -182,16 +186,16 @@ Some of these have innocent causes: a system update can switch a permission off,
 
 ### Missed check-ins
 
-Every computer with Faro checks in with the server every few minutes. If one goes quiet for longer than the instance allows (3 hours unless the instance's admin changed it), you get an urgent **"*Computer* stopped checking in"** alert. It says what the computer last reported, for example **going to sleep** or **shutting down**. When it comes back, you see **"*Computer* is back online"**, with how long it was silent.
+Every computer with Faro checks in with the instance every few minutes. If one goes quiet for longer than the instance allows (3 hours unless the instance's admin changed it), you get an urgent **"*Computer* stopped checking in"** alert. It says what the computer last reported, for example **going to sleep** or **shutting down**. When it comes back, you see **"*Computer* is back online"**, with how long it was silent.
 
-A missed check-in often just means the laptop was closed, switched off or away from the internet for a while. "Going to sleep" before a long silence usually means exactly that. A computer that was "in use" and then went silent is more worth asking about.
+A missed check-in often just means the laptop was closed, switched off or away from the internet for a while. Faro can't tell that from Faro being removed, so treat it as a question, not an answer. "Going to sleep" before a long silence usually means exactly that. A computer that was "in use" and then went silent is more worth asking about.
 
-**If the server itself goes down, that's never blamed on the member.** Servers run by churches and small groups sometimes go offline: a power cut, a restart. Faro keeps track of its own downtime. It never counts time when the server was down as the member's computer being silent, and after it starts again it waits a full grace period before judging anyone. Meanwhile the member's computer keeps its records and sends them once the server is back, and if anything is missing, you'll see **"Events … are missing"**.
+**If the instance itself goes down, that's never blamed on the member.** Instances run by churches and small groups sometimes go offline: a power cut, a restart. Faro keeps track of its own downtime. It never counts time when your instance was down as the member's computer being silent, and after it starts again it waits a full grace period before judging anyone. Meanwhile the member's computer keeps its records and sends them once the instance is back, and if anything is missing, you'll see **"Events … are missing"**.
 
 ### Other items you might see
 
-- **"The account was disabled by an admin"**: the person who runs the server stopped the member signing in. Their computers keep reporting to you. Faro always tells the person and their allies when an admin does this, and the same if an admin disables an ally's account.
-- **"The account is being deleted"**: the member asked for their account to be deleted. The item gives the date. Until then nothing changes: their computers keep reporting to you, you can open what they sent, and they can still cancel. After that date, everything about them is removed from the server. **"*Name* is deleting their account"** means the same thing for one of their other allies, who stops being an ally on that date. If someone cancels, you see **"…cancelled deleting their account"**. You're emailed about all of these.
+- **"The account was disabled by an admin"**: the operator stopped the member signing in. Their computers keep reporting to you. Faro always tells the person and their allies when an admin does this, and the same if an admin disables an ally's account.
+- **"The account is being deleted"**: the member asked for their account to be deleted. The item gives the date. Until then nothing changes: their computers keep reporting to you, you can open what they sent, and they can still cancel. After that date, everything about them is removed from the instance. **"*Name* is deleting their account"** means the same thing for one of their other allies, who stops being an ally on that date. If someone cancels, you see **"…cancelled deleting their account"**. You're emailed about all of these.
 - **"The details are no longer stored"**: the item is older than the instance (or the member) keeps things for.
 - **"The details couldn't be decrypted"**: the item may have been damaged or tampered with. Worth mentioning to the member.
 
@@ -199,25 +203,25 @@ The member sees exactly what you see, on their own **Activity** page.
 
 ## 6. Choosing which emails you get
 
-Open the person's page and click the **Notifications** tab, headed **"Email notifications about *Name*"**. Emails never contain details, only that something happened, for example *"Urgent: new alert for Sam"*. You always sign in to Faro to read what it was.
+Open the person's page and click the **Notifications** tab, headed **"Email notifications about *Name*"**. Emails never contain details, only that something happened, for example *"Urgent: new alert for Sam"*. You always sign in to Faro to read what it was. **Right away** means straight away, unless quiet hours hold it, and **Hourly digest** means in the next digest.
 
 For each kind of item, choose **Right away**, **Hourly digest** or **Off**:
 
 | Row | What it covers | Starts as |
 |---|---|---|
-| **Urgent** | Tamper, missed check-ins, high flags, medium flags (unless the member lowered them) | Right away |
-| **Normal** | Settings and ally changes, and medium flags if the member lowered them | Hourly digest |
+| **Urgent** | Tamper, missed check-ins, high flags, medium flags | Right away |
+| **Normal** | Settings and ally changes | Hourly digest |
 | **Everything else** | Low-rated items | Off |
 
 The **hourly digest** is one email that gathers up everything waiting, sent an hour after the first item in it.
 
-Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. The alerts that can't be switched off (below) wait at most 12 hours, however long your quiet hours are. Click **Save** when you're done.
+Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. The alerts that can't be switched off (below) wait at most 12 hours, however long your quiet hours are. The times are in your browser's time zone when you save them, and they follow daylight-saving changes. If a note says the clocks changed since you saved, save again. Click **Save** when you're done.
 
 These settings are for this one person. If you support more than one person, set each one separately. Faro only sends email for now; there are no phone notifications yet. Whatever you choose, everything still appears on the **Activity** tab.
 
 ### Why some alerts can't be switched off
 
-If you choose **Off** for **Urgent** or **Normal**, Faro tells you: **"Some alerts can't be switched off: Faro being stopped, removed or interfered with, a computer that stops checking in or isn't sending what it records, missing or unverified records, a computer being removed, an ally being removed or leaving, and an account being disabled by an admin. With Off, they still arrive in the hourly digest."**
+If you choose **Off** for **Urgent** or **Normal**, Faro tells you: **"Some alerts can't be switched off: Faro being stopped, removed or interfered with, a computer that stops checking in or isn't sending what it records, missing or unverified records, a computer being removed, an ally being removed or leaving, an account being disabled by an admin, and an account being deleted or its deletion cancelled. With Off, they still arrive in the hourly digest."**
 
 That's on purpose. If these alerts could be switched off, Faro could be quietly silenced: by accident, or by someone talking you into it. So the most you can do is move them into the hourly digest. These are the ones, by what they say in the list:
 
@@ -256,13 +260,13 @@ What happens:
 
 If they invite you again later, you can accept with your existing passphrase.
 
-**Deleting your Faro account** ends all of this at once: open **Settings** (your name, top right) and use **Delete your account** at the bottom. You need to have signed in within the last 10 minutes (it offers to send you a sign-in link), and you type your email address to confirm. Everyone you support, and their other allies, are emailed straight away. For 7 days nothing else changes, you can still sign in, and every page has a **Cancel deletion** button. After that you stop being anyone's ally and your account, your ally key and your settings are deleted.
+**Deleting your Faro account** ends all of this at once: open **Settings** (your name, top right) and use **Delete your account** at the bottom. You need to have signed in within the last 10 minutes (it offers to send you a sign-in link), and you type your email address to confirm. Everyone you support, and their other allies, are emailed straight away, or in their next digest. For 7 days nothing else changes, you can still sign in, and every page has a **Cancel deletion** button. After that you stop being anyone's ally and your account, your ally key and your settings are deleted.
 
 If the member removes you as an ally, Faro tells you, and their page says **"You aren't an ally for this person (any more)"**. A member can't remove an ally without the other allies being told either.
 
-## 8. What the people running the server can and can't see
+## 8. What the operator can and can't see
 
-Someone runs the Faro instance your invitation came from: maybe your church's IT volunteer, a college, or the member themselves. Faro is built so that **they can't see what's on anyone's screen**.
+Someone runs the Faro instance your invitation came from: maybe your church's IT volunteer, a college, or the member themselves. That is the **operator**. Faro is built so that **they can't read what's on anyone's screen**, with one limit, which comes at the end of this section.
 
 **They can see:**
 
@@ -277,7 +281,7 @@ Someone runs the Faro instance your invitation came from: maybe your church's IT
 - your passphrase, recovery code or key;
 - a way in: they can't make themselves (or anyone else) someone's ally, and an admin account gives no access to anyone's reports.
 
-**One honest limit:** the web page you use to read reports comes from that server. If the person running it changed that page on purpose, they could in principle capture your passphrase. So it matters that the server is run by someone you trust. A separate desktop app for allies, which wouldn't depend on the server for this, is planned.
+**One honest limit:** the web page you use to read reports comes from your instance. If the person running it changed that page on purpose, they could in principle capture your passphrase, and with it read what the member shares with you. So it matters that the instance is run by someone you trust. A separate desktop app for allies, which wouldn't depend on the server for this, is planned.
 
 Every instance publishes its own notice saying exactly what its operator can see. Click **What this instance can see** at the bottom of any Faro page to read it. The people who run your instance may also publish a longer privacy notice of their own, saying who they are, how long they keep backups and how to contact them (the Faro project gives them [a template](operators/PRIVACY-NOTICE.md)). Ask them for it if you can't find it.
 
@@ -302,14 +306,19 @@ Be careful with this, as with a passcode on an iPhone ([section 11](#an-ally-hol
 
 ## 10. Groups
 
-Some people using Faro also belong to a **group**: a recovery group, a small group at church, a team that meets each week. Being in a group shares nothing about anyone's computer. Nobody in a group sees your reports or alerts, and you see no one else's unless you are their ally.
+Some people using Faro also belong to a **group**: a recovery group, a small group at church, a team that meets each week. Being in a group shares nothing about anyone's computer. Nobody in a group sees your reports or alerts, and you see no one else's unless you are their ally. A group shows **nothing about you unless you choose**: under **What this group can see about me** you can tick **Show my status** (a dot beside your name: Monitoring on, Paused, Not checked in or No computer yet) and **Show my allies in this group** (who in the group is your ally, and whose ally you are). Other people can choose the same, so you may see those two things about them, and never more.
 
 - **Joining.** Someone invites you by email, or you ask to join a listed group (below). Open the invitation from the email, or choose **Look at it** under **Invitations** on the **Groups** page. Read the group's name, its description and who invited you, then choose **Join this group** or **No thanks**. Whoever invited you sees only whether you accepted.
-- **Leaving.** Open the group, choose **Leave group…**, then **Leave group**. The facilitators are told. Your alliances stay as they are.
+- **Leaving.** Open the group, choose **Leave group…**, then **Leave group**. The facilitators are told, unless the group is archived. You can leave an archived group, and untick your sharing there. Your alliances stay as they are.
+- **Being asked to facilitate.** A facilitator can only *ask* you to facilitate. You become one only by accepting, within 14 days. The notice names whoever asked, never the group.
 - **Being asked, offered or partnered.** Proposals to you from people in a group wait under **Waiting for you** on the group's page. Someone can ask you to be their ally, offer to be yours, or suggest you partner up, which makes you allies of each other. Choose **Accept** or **Not now**, or **Decide later** to leave it. If you say no, the person is never told that. Their proposal shows as pending until it runs out after two weeks.
 - **Comparing safety codes.** Accepting doesn't make the alliance active yet. It waits under **Compare at your next meeting**. Meet in person or on a call, choose **Compare codes**, and follow [section 4](#4-comparing-the-safety-code). Each of you approves only your own side.
 - **Finding a group.** Choose **Find a group** on the **Groups** page. You can search by name, and only groups listed on this instance appear. You see whether a group is full, never who is in it. Choose **Ask to join**. The facilitators say yes or no and don't have to say why. If the answer is no, the page shows the date you can ask again.
 
+### Reach outs and check-ins
+
+- **Reach outs.** Every signed-in person has a **Struggling?** card on their **Home** page. When a member you support reaches out, you get an urgent alert, **"*Name* is reaching out"**, with no details in the email. Open Faro to see it, and any message they wrote (you can read it only with your passphrase). Answer **I'll call** or **I'm here**. Others who were told see that someone answered, so five people don't all call. They come right away unless you choose otherwise: under **Settings → Reach outs** (a person appears there once you change something for them, for example **Let their reach outs through quiet hours**) you can choose, for each person, right away, in your hourly digest, or off. They always show in Faro. A reach out is a request for company, not a report: there is no screen content in it.
+- **Check-ins.** In a group, a person can write a short check-in for the people they choose: how it's going from 1 to 5, what went well, what was hard. You see the ones sent to you under **Check-ins** on the group's page, and can reply privately. A check-in never sends a notification, so nobody is alerted that one was written.
 ---
 
 ## 11. If the member uses an iPhone

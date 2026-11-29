@@ -8,6 +8,7 @@
 	// does (routes/invite). The caller sends the returned upload with its
 	// request, then calls `commit()`, which keeps the key unlocked for this
 	// session and shows the recovery code.
+	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { describeError } from '../api.ts';
 	import { b64 } from '../crypto/bytes.ts';
@@ -103,7 +104,10 @@
 		<p class="muted">
 			Being someone's ally needs a key that opens what they share with you. It is made in this
 			browser and locked with a passphrase only you know. The people who run this server can't read
-			it.
+			it, with one limit: this page comes from the server (<a href={resolve('/privacy')}>
+				What this instance can see
+			</a>
+			says more).
 		</p>
 		<NewPassphrase bind:this={picker} bind:value={passphrase} id="proposal-ally-passphrase" />
 		{#if busy}<progress max="1" value={progress} aria-label="Creating your key"></progress>{/if}
