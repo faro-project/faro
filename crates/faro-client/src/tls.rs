@@ -2,14 +2,21 @@
 //! [`crate::fetch::UpdateFetcher`] start from, and the certificates it
 //! trusts.
 //!
-//! * **Desktop and iOS.** reqwest's rustls backend with the OS trust store
-//!   (`rustls-native-certs`), plus the PEM file in
+//! * **macOS, Windows and Linux.** reqwest's rustls backend with the OS
+//!   trust store (`rustls-native-certs`), plus the PEM file in
 //!   [`ClientOptions::ca_file`], if any.
+//! * **iOS.** `rustls-native-certs` reads the Security framework on macOS
+//!   only; on iOS it looks in the Linux locations (`openssl-probe`), finds
+//!   nothing, and every `https://` instance failed its handshake with
+//!   `UnknownIssuer`. There the client verifies through the system instead
+//!   (`rustls-platform-verifier`: `SecTrust` with the SSL policy for the
+//!   instance's name), so the phone's own trust applies: the system roots,
+//!   a root the user installed in a configuration profile and turned on in
+//!   Certificate Trust Settings, and Apple's rules for TLS server
+//!   certificates. `ca_file` roots are added to the system's.
 //! * **Android.** `rustls-native-certs` only knows the Linux locations
-//!   (`openssl-probe`), none of which exist on Android, so there it found no
-//!   certificate at all and every `https://` instance failed its handshake
-//!   with `UnknownIssuer`. Android keeps its trusted roots as one PEM file
-//!   per certificate, named `<subject hash>.<n>`, in
+//!   there too, none of which exist on Android. Android keeps its trusted
+//!   roots as one PEM file per certificate, named `<subject hash>.<n>`, in
 //!   `ANDROID_CA_DIRS`: the Conscrypt module's copy since Android 14,
 //!   which an update of the module can change, and the system image's
 //!   before. The client reads the first of them that holds certificates.
@@ -23,7 +30,9 @@
 
 use crate::client::{load_ca_file, ClientError, ClientOptions};
 #[cfg(any(target_os = "android", test))]
-use rustls::pki_types::{pem::PemObject, CertificateDer};
+use rustls::pki_types::pem::PemObject;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+use rustls::pki_types::CertificateDer;
 use std::time::Duration;
 use url::Url;
 
@@ -57,10 +66,22 @@ pub(crate) fn builder(
         .connect_timeout(opts.timeout.min(Duration::from_secs(15)))
         .user_agent(opts.user_agent())
         .https_only(base.scheme() == "https");
-    if let Some(path) = &opts.ca_file {
-        for cert in load_ca_file(path)? {
-            b = b.add_root_certificate(cert);
-        }
+    let extra_roots = match &opts.ca_file {
+        Some(path) => load_ca_file(path)?,
+        None => Vec::new(),
+    };
+    #[cfg(target_os = "ios")]
+    {
+        // A whole rustls configuration, so reqwest's own (the
+        // `rustls-native-certs` lookup, which finds nothing here) is not
+        // built at all.
+        b = b.use_preconfigured_tls(apple_tls_config(extra_roots)?);
+    }
+    #[cfg(not(target_os = "ios"))]
+    for der in extra_roots {
+        let cert =
+            reqwest::Certificate::from_der(&der).map_err(|e| ClientError::Build(e.to_string()))?;
+        b = b.add_root_certificate(cert);
     }
     #[cfg(target_os = "android")]
     {
@@ -78,6 +99,30 @@ pub(crate) fn builder(
         }
     }
     Ok(b)
+}
+
+/// The TLS configuration reqwest would build, with the system's verifier
+/// in place of a root store: ring, TLS 1.2 and 1.3, SNI, and ALPN
+/// `http/1.1` (the client has no HTTP/2). `extra_roots` are trusted as well
+/// as the system's, not instead of them.
+#[cfg(target_os = "ios")]
+fn apple_tls_config(
+    extra_roots: Vec<CertificateDer<'static>>,
+) -> Result<rustls::ClientConfig, ClientError> {
+    use std::sync::Arc;
+    let build = |e: rustls::Error| ClientError::Build(e.to_string());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier =
+        rustls_platform_verifier::Verifier::new_with_extra_roots(extra_roots, provider.clone())
+            .map_err(build)?;
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(build)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 /// The certificates in the first of `dirs` that holds any (see the module
@@ -361,6 +406,7 @@ mod tests {
         let e = client.well_known().await.unwrap_err();
         assert!(e.is_certificate(), "{e:?}");
         assert!(e.is_transient());
+        assert_eq!(e.failure(), crate::Failure::Certificate);
         let m = e.to_string();
         assert!(
             m.starts_with("couldn't verify the instance's certificate"),
@@ -381,6 +427,37 @@ mod tests {
         assert!(matches!(e, ClientError::Json(_)), "{e:?}");
     }
 
+    /// A `localhost` certificate signed by its own key: refused by the
+    /// platform's trust (on iOS, by `SecTrust`), and named.
+    #[tokio::test]
+    async fn a_self_signed_certificate_is_refused() {
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let pki = Pki {
+            ca_pem: cert.pem(),
+            leaf: cert.der().clone(),
+            leaf_key: key.serialize_der(),
+        };
+        let port = tls_server(&pki).await;
+        let base = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+        let client = InstanceClient::new(
+            base,
+            Arc::new(SystemClock::new()),
+            &ClientOptions::default(),
+        )
+        .unwrap();
+        let e = client.well_known().await.unwrap_err();
+        assert!(e.is_certificate(), "{e:?}");
+        let m = e.to_string();
+        assert!(
+            m.starts_with("couldn't verify the instance's certificate"),
+            "{m}"
+        );
+    }
+
     #[tokio::test]
     async fn a_network_failure_names_its_cause() {
         // A port nothing listens on.
@@ -397,6 +474,7 @@ mod tests {
         .unwrap();
         let e = client.well_known().await.unwrap_err();
         assert!(!e.is_certificate());
+        assert_eq!(e.failure(), crate::Failure::Network);
         let m = e.to_string();
         assert!(
             m.starts_with("network error talking to the instance"),
@@ -405,6 +483,47 @@ mod tests {
         // reqwest's own message is only "error sending request for url";
         // the cause (refused) follows it.
         assert!(m.matches(':').count() >= 2, "{m}");
+    }
+
+    /// A public `https://` host, through the builder every client starts
+    /// from and nothing but the platform's trust. It needs the network, so
+    /// it is ignored; run it on the target being checked, for example on an
+    /// iOS Simulator (DEVELOPMENT.md, "TLS on the iPhone"):
+    ///
+    /// ```text
+    /// cargo test -p faro-client --lib -- --ignored trusts_a_public_host
+    /// ```
+    ///
+    /// `FARO_TLS_PROBE_URL` names another host.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn trusts_a_public_host() {
+        let url =
+            std::env::var("FARO_TLS_PROBE_URL").unwrap_or_else(|_| "https://example.com/".into());
+        let base = Url::parse(&url).unwrap();
+        let client = builder(&base, &ClientOptions::default())
+            .unwrap()
+            .build()
+            .unwrap();
+        match client.get(base).send().await {
+            Ok(resp) => println!("{url}: {}", resp.status()),
+            Err(e) => panic!("{url}: {}", describe_transport(&e)),
+        }
+    }
+
+    /// The other half of [`trusts_a_public_host`]: a public host with a
+    /// self-signed certificate is refused, and named. Needs the network.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn refuses_a_public_self_signed_host() {
+        let base = Url::parse("https://self-signed.badssl.com/").unwrap();
+        let client = builder(&base, &ClientOptions::default())
+            .unwrap()
+            .build()
+            .unwrap();
+        let e = client.get(base.clone()).send().await.unwrap_err();
+        println!("{base}: {}", describe_transport(&e));
+        assert!(is_certificate_error(&e), "{e:?}");
     }
 
     #[test]

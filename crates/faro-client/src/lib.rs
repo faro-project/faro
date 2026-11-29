@@ -42,6 +42,6 @@ pub mod reach_out;
 mod tls;
 pub mod uplink;
 
-pub use client::{ClientError, ClientOptions, InstanceClient};
+pub use client::{ClientError, ClientOptions, Failure, InstanceClient};
 pub use enroll::Enrollment;
 pub use reach_out::ReachOutOutcome;
