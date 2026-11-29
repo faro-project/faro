@@ -60,6 +60,10 @@ pub struct Overview {
     /// Accounts waiting to be deleted, and purges held up for more than 7
     /// days past their hold because their notices can't be delivered.
     pub deletions: users::DeletionCounts,
+    /// The background workers and how each is doing; any that isn't `ok`
+    /// needs the admin's attention (the notifier and the liveness monitor
+    /// are what tell allies about tamper).
+    pub workers: Vec<crate::workers::WorkerView>,
     pub smtp_configured: bool,
     pub settings: InstanceSettings,
 }
@@ -77,6 +81,7 @@ pub async fn overview(State(state): State<AppState>, s: SessionUser) -> AppResul
         storage: stats::storage(pool, state.db().backend()).await?,
         notifications: notifications::delivery_counts(pool).await?,
         deletions: users::deletion_counts(pool, state.now_ms()).await?,
+        workers: crate::workers::views(pool, state.now_ms()).await?,
         smtp_configured: state.config().smtp.is_configured(),
         settings: state.settings(),
     }))

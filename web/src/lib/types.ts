@@ -190,8 +190,25 @@ export interface Overview {
 		pending: number;
 		overdue: number;
 	};
+	/**
+	 * The server's background workers. One that isn't `ok` needs attention:
+	 * the notifier and the liveness monitor are what tell allies about tamper.
+	 * Absent from servers older than 0.1.1-beta.1.
+	 */
+	workers?: WorkerView[];
 	smtp_configured: boolean;
 	settings: InstanceSettings;
+}
+
+/** How one background worker is doing (`faro_server::workers::WorkerView`). */
+export interface WorkerView {
+	name: string;
+	/** `failing`: its last three passes failed. `stopped`: no pass has finished for a while. */
+	state: 'ok' | 'failing' | 'stopped';
+	last_ok_at_ms: number | null;
+	/** A short code (`panic`, `database`, …), never an error's text. */
+	last_error: string | null;
+	panics: number;
 }
 
 /** One row of `GET /admin/api/users`: account metadata, no relationships. */

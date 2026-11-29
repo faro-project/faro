@@ -563,6 +563,7 @@ faro-server doctor
 [OK  ] identity       instance inst_… matches identity.key
 [OK  ] settings       registration invite-only, retention 90/30/90 days (headers/blobs/alerts), liveness grace 10800 s
 [OK  ] deletions      no account deletions pending
+[OK  ] workers        8 background workers running
 [OK  ] smtp           smtp.example.org reachable
 [OK  ] disk           18.2 GiB free
 [OK  ] updates        release metadata version 12 (4 artifacts cached)
@@ -571,7 +572,7 @@ faro-server doctor
 0 failure(s), 0 warning(s)
 ```
 
-`FAIL` lines need fixing; `WARN` lines work but deserve a look. On a Postgres database `doctor` adds `[WARN] postgres       experimental, not supported in this release (the beta supports SQLite only)`, and `serve` logs the same warning at startup; Faro still runs. A `WARN` on `deletions` means an account deletion has waited more than a week past its 7-day hold: Faro deletes an account only after everyone has been emailed about it, so fix email (§7) and it goes ahead. Add `--no-smtp-check` to skip connecting to the mail server. `doctor` only reads; it never changes anything.
+`FAIL` lines need fixing; `WARN` lines work but deserve a look. On a Postgres database `doctor` adds `[WARN] postgres       experimental, not supported in this release (the beta supports SQLite only)`, and `serve` logs the same warning at startup; Faro still runs. A `WARN` on `deletions` means an account deletion has waited more than a week past its 7-day hold: Faro deletes an account only after everyone has been emailed about it, so fix email (§7) and it goes ahead. The `workers` line checks Faro's background work while `faro-server` runs: sending alerts, watching for computers that stop checking in, retention and the rest. A `WARN` means one keeps failing, a `FAIL` that one has stopped or that `faro-server` stopped without shutting down cleanly; check the log and restart Faro. The admin console's overview shows the same warning. Add `--no-smtp-check` to skip connecting to the mail server. `doctor` only reads; it never changes anything.
 
 ---
 
@@ -810,6 +811,7 @@ The unit runs Faro as the unprivileged `faro` user in a tight sandbox: it can on
 | `docker compose ps` shows `unhealthy` | Look at the logs. The health check asks Faro for `/.well-known/faro` (or, with built-in HTTPS, only checks that the port is open). |
 | `429` with `Retry-After` from a computer's uploads, or alerts saying "sent a flood of alerts" or "over its storage limit" | Faro limits what one computer and one member can upload (see "Device limits" below). Honest computers stay far below the defaults. |
 | `{"error":"rate_limited","message":"too many requests; slow down"}`, especially when many people sign up at once | Faro limits sign-in, setup and enrollment requests per address. Behind a proxy or tunnel, make sure `FARO_BEHIND_PROXY=true` is set, otherwise everyone shares one limit. Raise `FARO_RATE_LIMIT_PER_MINUTE` if needed. |
+| `another faro-server is already running on …` | A second `faro-server serve` was started on the same data directory, which would send every email twice. Stop the other one first (`sudo docker compose ps`, `systemctl status faro-server`). |
 | `invalid_setup_token` | The token was mistyped, already used, replaced by a newer `init`, or older than 24 hours. Run `sudo docker compose exec faro faro-server init` for a new one. |
 | `admin grant` says `there is no account with the address …` | That person has never signed in. Grant the role to someone who has, or ask them to sign in once at `/signin` if your registration setting lets them create an account. |
 | Backup fails with `Permission denied` on `/backups` | Run `sudo chown 10001:10001 backups` in the `deploy` folder. |

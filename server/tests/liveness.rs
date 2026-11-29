@@ -314,6 +314,39 @@ async fn a_wall_clock_jump_restarts_the_grace_period() {
 }
 
 #[tokio::test]
+async fn a_wall_clock_stepping_back_costs_one_grace_period_not_the_step() {
+    // #237: a host clock that ran two days ahead is corrected. A device
+    // that goes silent then is reported one grace period later, not two
+    // days and a grace period later.
+    let t = TestApp::new().await;
+    let run = UptimeRun::start(&t.state).await.unwrap();
+    let (member, _s, _k, dev) = t.active_device().await;
+    t.clock.advance_ms(grace_ms(&t) + H);
+    t.heartbeat(&dev, DeviceState::Active).await;
+    liveness::pass(&t.state, &run).await.unwrap();
+    t.clock.set_ms(t.clock_ms() - 48 * H);
+    let stepped = t.clock_ms();
+    liveness::pass(&t.state, &run).await.unwrap();
+    // The monitor keeps running every minute (a longer gap would be a
+    // suspend).
+    for _ in 0..grace_ms(&t) / 60_000 {
+        t.clock.advance_ms(60_000);
+        liveness::pass(&t.state, &run).await.unwrap();
+    }
+    assert!(missed(&t.alerts(&member).await).is_empty());
+    t.clock.advance_ms(60_000);
+    liveness::pass(&t.state, &run).await.unwrap();
+    let alerts = t.alerts(&member).await;
+    let m = missed(&alerts);
+    assert_eq!(m.len(), 1, "{alerts:?}");
+    assert!(m[0]
+        .detail
+        .as_deref()
+        .unwrap()
+        .ends_with(&format!("since_ms={stepped}")));
+}
+
+#[tokio::test]
 async fn silence_before_endorsement_is_never_counted() {
     let t = TestApp::new().await;
     let run_started = t.clock_ms();

@@ -198,6 +198,16 @@ pub async fn urgent_sent_since<'e>(
     .collect()
 }
 
+/// What [`due`] found.
+#[derive(Debug, Default)]
+pub struct DueBatch {
+    pub rows: Vec<DueNotification>,
+    /// Ids of due rows that could not be read (a value this binary doesn't
+    /// know, after a downgrade). They are left to the caller, so one such
+    /// row can't stop every other notification.
+    pub unreadable: Vec<String>,
+}
+
 /// Due pending notifications of one mode, **round-robin by member**: every
 /// member's oldest row comes before any member's second, so one member's
 /// flood cannot starve the others. Oldest first within a member.
@@ -206,7 +216,7 @@ pub async fn due<'e>(
     mode: Mode,
     now_ms: i64,
     limit: i64,
-) -> Result<Vec<DueNotification>, sqlx::Error> {
+) -> Result<DueBatch, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT n.id, n.recipient_id, n.urgency, n.attempts, n.created_at,
                 r.email AS recipient_email, r.disabled AS recipient_disabled,
@@ -260,62 +270,72 @@ pub async fn due<'e>(
     .bind(limit)
     .fetch_all(e)
     .await?;
-    rows.iter()
-        .map(|r| {
-            let recipient_id = UserId::new(r.try_get::<String, _>("recipient_id")?);
-            let extra: Option<String> = r.try_get("extra_recipient_id")?;
-            let source: Option<String> = r.try_get("alert_source")?;
-            let kind: Option<String> = r.try_get("alert_kind")?;
-            let admin_log = match parse_opt_col(r, "log_action", Action::parse)? {
-                None => None,
-                Some(action) => Some(AdminLogNotice {
-                    action,
-                    via: parse_col(r, "log_via", Via::parse)?,
-                    user_email: r.try_get("member_email")?,
-                    actor_id: r
-                        .try_get::<Option<String>, _>("log_actor_id")?
-                        .map(UserId::new),
-                    actor_name: r.try_get("log_actor_name")?,
-                    detail: r.try_get("log_detail")?,
-                }),
-            };
-            Ok(DueNotification {
-                id: r.try_get("id")?,
-                to_extra_recipient: extra.as_deref() == Some(recipient_id.as_str()),
-                recipient_id,
-                recipient_email: r.try_get("recipient_email")?,
-                recipient_disabled: r.try_get::<i64, _>("recipient_disabled")? != 0,
-                entitled: r.try_get::<i64, _>("entitled")? != 0,
-                raised_while_ally: r.try_get::<i64, _>("raised_while_ally")? != 0,
-                member_id: UserId::new(r.try_get::<String, _>("member_id")?),
-                member_name: r.try_get("member_name")?,
-                device_id: r
-                    .try_get::<Option<String>, _>("device_id")?
-                    .map(DeviceId::new),
-                device_name: r.try_get("device_name")?,
-                urgency: parse_col(r, "urgency", Urgency::parse)?,
-                attempts: r.try_get("attempts")?,
-                created_at_ms: r.try_get("created_at")?,
-                alert: source.zip(kind),
-                about_name: r.try_get("about_name")?,
-                alert_detail: r.try_get("alert_detail")?,
-                alert_created_at_ms: r.try_get("alert_created_at")?,
-                admin_log,
-                group_notice: r
-                    .try_get::<Option<String>, _>("group_kind")?
-                    .map(|kind| {
-                        Ok::<_, sqlx::Error>(GroupNoticeInfo {
-                            kind,
-                            summary: r.try_get::<Option<i64>, _>("group_summary")?.unwrap_or(0)
-                                != 0,
-                            actor_name: r.try_get("group_actor_name")?,
-                            detail: r.try_get("group_detail")?,
-                        })
-                    })
-                    .transpose()?,
+    let mut batch = DueBatch::default();
+    for r in &rows {
+        match due_row(r) {
+            Ok(n) => batch.rows.push(n),
+            Err(e) => {
+                let id: String = r.try_get("id")?;
+                tracing::warn!(notification = %id, error = %e, "unreadable notification row");
+                batch.unreadable.push(id);
+            }
+        }
+    }
+    Ok(batch)
+}
+
+fn due_row(r: &sqlx::any::AnyRow) -> Result<DueNotification, sqlx::Error> {
+    let recipient_id = UserId::new(r.try_get::<String, _>("recipient_id")?);
+    let extra: Option<String> = r.try_get("extra_recipient_id")?;
+    let source: Option<String> = r.try_get("alert_source")?;
+    let kind: Option<String> = r.try_get("alert_kind")?;
+    let admin_log = match parse_opt_col(r, "log_action", Action::parse)? {
+        None => None,
+        Some(action) => Some(AdminLogNotice {
+            action,
+            via: parse_col(r, "log_via", Via::parse)?,
+            user_email: r.try_get("member_email")?,
+            actor_id: r
+                .try_get::<Option<String>, _>("log_actor_id")?
+                .map(UserId::new),
+            actor_name: r.try_get("log_actor_name")?,
+            detail: r.try_get("log_detail")?,
+        }),
+    };
+    Ok(DueNotification {
+        id: r.try_get("id")?,
+        to_extra_recipient: extra.as_deref() == Some(recipient_id.as_str()),
+        recipient_id,
+        recipient_email: r.try_get("recipient_email")?,
+        recipient_disabled: r.try_get::<i64, _>("recipient_disabled")? != 0,
+        entitled: r.try_get::<i64, _>("entitled")? != 0,
+        raised_while_ally: r.try_get::<i64, _>("raised_while_ally")? != 0,
+        member_id: UserId::new(r.try_get::<String, _>("member_id")?),
+        member_name: r.try_get("member_name")?,
+        device_id: r
+            .try_get::<Option<String>, _>("device_id")?
+            .map(DeviceId::new),
+        device_name: r.try_get("device_name")?,
+        urgency: parse_col(r, "urgency", Urgency::parse)?,
+        attempts: r.try_get("attempts")?,
+        created_at_ms: r.try_get("created_at")?,
+        alert: source.zip(kind),
+        about_name: r.try_get("about_name")?,
+        alert_detail: r.try_get("alert_detail")?,
+        alert_created_at_ms: r.try_get("alert_created_at")?,
+        admin_log,
+        group_notice: r
+            .try_get::<Option<String>, _>("group_kind")?
+            .map(|kind| {
+                Ok::<_, sqlx::Error>(GroupNoticeInfo {
+                    kind,
+                    summary: r.try_get::<Option<i64>, _>("group_summary")?.unwrap_or(0) != 0,
+                    actor_name: r.try_get("group_actor_name")?,
+                    detail: r.try_get("group_detail")?,
+                })
             })
-        })
-        .collect()
+            .transpose()?,
+    })
 }
 
 pub async fn mark_sent<'e>(

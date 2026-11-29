@@ -77,8 +77,17 @@
 //! the admin fixes the configuration. Only a short error code is stored;
 //! admins see counts only.
 //!
+//! **One bad row never stops the rest.** An alert or report that can't be
+//! fanned out is logged and left for the next pass while the others go
+//! ahead, and a due notification that can't be read (an admin log action
+//! this binary doesn't know, after a downgrade) is postponed by
+//! [`UNREADABLE_RETRY_MS`] without an attempt being charged. Either way the
+//! pass then reports an error, which the worker's status shows
+//! ([`crate::workers`]).
+//!
 //! **Single sender.** Sends are not claimed with row locks, so exactly one
-//! process may run the notifier (the default single-binary deployment).
+//! process may run the notifier: `serve` takes a lock on the data
+//! directory ([`crate::server`]) and a second one refuses to start.
 
 pub mod policy;
 
@@ -115,6 +124,10 @@ const DIGEST_BATCH: i64 = 5000;
 /// `device_limits.email_interval_secs` is 0.
 pub const URGENT_MERGE_WINDOW_MS: i64 = 2 * 60 * 1000;
 
+/// A due notification this binary can't read is tried again this much
+/// later (see the module docs).
+pub const UNREADABLE_RETRY_MS: i64 = 3600 * 1000;
+
 /// How often the dispatcher and immediate sender run.
 pub const NOTIFY_INTERVAL_SECS: u64 = 10;
 /// A recipient's digest goes out once their oldest pending item is this old.
@@ -123,11 +136,14 @@ pub const DIGEST_INTERVAL_SECS: u64 = 3600;
 pub const DIGEST_CHECK_SECS: u64 = 60;
 
 /// Fan out undispatched alerts and reports. Returns notifications created.
+/// One that fails is logged and left for the next pass; the others go
+/// ahead, and the pass then fails (module docs).
 pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
     let mut created = 0;
+    let mut failed = 0usize;
     for a in alerts::undispatched(state.db().pool(), DISPATCH_BATCH).await? {
         let tamper = policy::is_tamper_class(&a.source, &a.kind, a.urgency);
-        created += fan_out(
+        match fan_out(
             state,
             &Target::Alert(a.id.clone()),
             &a.member_id,
@@ -136,12 +152,19 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             a.extra_recipient.as_ref(),
             a.skip_recipient.as_ref(),
         )
-        .await?;
+        .await
+        {
+            Ok(n) => created += n,
+            Err(e) => {
+                failed += 1;
+                tracing::error!(alert = %a.id, error = %e, "cannot fan out an alert; will retry");
+            }
+        }
     }
     // Reports are routine: they notify at urgency `none`, i.e. not at all
     // unless a recipient opts in (to a digest line, typically).
     for r in reports::undispatched(state.db().pool(), DISPATCH_BATCH).await? {
-        created += fan_out(
+        match fan_out(
             state,
             &Target::Report(r.id.clone()),
             &r.member_id,
@@ -150,9 +173,54 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             None,
             None,
         )
-        .await?;
+        .await
+        {
+            Ok(n) => created += n,
+            Err(e) => {
+                failed += 1;
+                tracing::error!(report = %r.id, error = %e, "cannot fan out a report; will retry");
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(AppError::internal(format!(
+            "{failed} alert(s) or report(s) could not be fanned out"
+        )));
     }
     Ok(created)
+}
+
+/// Due notifications of one mode. Rows that can't be read are postponed
+/// (module docs) and counted in the second value.
+async fn due_rows(
+    state: &AppState,
+    mode: Mode,
+    now: i64,
+    limit: i64,
+) -> Result<(Vec<DueNotification>, usize), AppError> {
+    let batch = notif::due(state.db().pool(), mode, now, limit).await?;
+    for id in &batch.unreadable {
+        tracing::error!(notification = %id, "cannot read a due notification; postponed");
+        notif::postpone(
+            state.db().pool(),
+            id,
+            "unreadable",
+            now.saturating_add(UNREADABLE_RETRY_MS),
+        )
+        .await?;
+    }
+    Ok((batch.rows, batch.unreadable.len()))
+}
+
+/// The error a send pass reports after finishing, if it skipped rows.
+fn unreadable_error(n: usize) -> Result<(), AppError> {
+    if n == 0 {
+        Ok(())
+    } else {
+        Err(AppError::internal(format!(
+            "{n} due notification(s) could not be read"
+        )))
+    }
 }
 
 /// Fan one alert or report out. `tamper_raised_at` is when a tamper-class
@@ -1064,7 +1132,7 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
         .saturating_mul(1000);
     let mut s = SendSummary::default();
     let mut quiet = HashMap::new();
-    let due = notif::due(state.db().pool(), Mode::Immediate, now, SEND_BATCH).await?;
+    let (due, unreadable) = due_rows(state, Mode::Immediate, now, SEND_BATCH).await?;
     let mut items: Vec<SendItem> = Vec::new();
     let mut groups: BTreeMap<(String, String), Vec<DueNotification>> = BTreeMap::new();
     for n in due {
@@ -1143,6 +1211,7 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
             }
         }
     }
+    unreadable_error(unreadable)?;
     Ok(s)
 }
 
@@ -1198,7 +1267,7 @@ pub async fn send_digests(state: &AppState) -> Result<SendSummary, AppError> {
     let now = state.now_ms();
     let mut s = SendSummary::default();
     let mut quiet = HashMap::new();
-    let due = notif::due(state.db().pool(), Mode::Digest, now, DIGEST_BATCH).await?;
+    let (due, unreadable) = due_rows(state, Mode::Digest, now, DIGEST_BATCH).await?;
     let mut by_recipient: BTreeMap<String, Vec<DueNotification>> = BTreeMap::new();
     for n in due {
         if undeliverable(&n) {
@@ -1252,6 +1321,7 @@ pub async fn send_digests(state: &AppState) -> Result<SendSummary, AppError> {
             }
         }
     }
+    unreadable_error(unreadable)?;
     Ok(s)
 }
 

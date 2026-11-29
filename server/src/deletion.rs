@@ -55,13 +55,24 @@ pub struct PurgeSummary {
 pub async fn run_once(state: &AppState) -> Result<PurgeSummary, AppError> {
     let mut s = PurgeSummary::default();
     let pool = state.db().pool();
+    // One account that can't be purged (each stage is idempotent, so the
+    // next pass retries it) doesn't hold up the others (#237).
+    let mut failed = 0usize;
     for user in users::due_for_purge(pool, state.now_ms()).await? {
-        if !deletion::notices_final(pool, &user).await? {
-            s.waiting += 1;
-            continue;
+        let done = async {
+            if !deletion::notices_final(pool, &user).await? {
+                s.waiting += 1;
+                return Ok::<_, AppError>(());
+            }
+            if purge(state, &user).await? {
+                s.purged += 1;
+            }
+            Ok(())
         }
-        if purge(state, &user).await? {
-            s.purged += 1;
+        .await;
+        if let Err(e) = done {
+            failed += 1;
+            tracing::error!(user = %user, error = %e, "cannot purge an account; will retry");
         }
     }
     if s.waiting > 0 {
@@ -69,6 +80,11 @@ pub async fn run_once(state: &AppState) -> Result<PurgeSummary, AppError> {
             waiting = s.waiting,
             "account deletions are waiting for their notices to be delivered"
         );
+    }
+    if failed > 0 {
+        return Err(AppError::internal(format!(
+            "{failed} account purge(s) failed"
+        )));
     }
     Ok(s)
 }

@@ -312,6 +312,49 @@ async fn acme_mode_starts_without_network_and_stops_on_cancel() {
 }
 
 #[tokio::test]
+async fn a_second_server_on_the_same_data_refuses_to_start_and_admins_see_the_workers() {
+    // #237: two notifiers would send every email twice.
+    let t = TestApp::new().await;
+    let (_admin, admin_s) = t.setup_admin("admin@example.org").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(faro_server::server::run(t.state.clone(), listener, async {
+        let _ = stop_rx.await;
+    }));
+    // The admin overview lists the workers once they have registered.
+    let mut workers = serde_json::Value::Null;
+    for _ in 0..100 {
+        let o = t.get("/admin/api/overview", Some(&admin_s)).await;
+        workers = o.body["workers"].clone();
+        if workers.as_array().is_some_and(|w| w.len() >= 7) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let workers = workers.as_array().expect("a list of workers").clone();
+    assert!(
+        workers
+            .iter()
+            .any(|w| w["name"] == "notifier" && w["state"] == "ok"),
+        "{workers:?}"
+    );
+    assert!(workers.iter().any(|w| w["name"] == "liveness"));
+
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let r = faro_server::server::run(t.state.clone(), second, async {}).await;
+    assert!(
+        matches!(r, Err(faro_server::server::ServeError::Lock(_))),
+        "{r:?}"
+    );
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), server)
+        .await
+        .expect("shutdown completes")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn serve_runs_workers_and_stops_them_on_shutdown() {
     let t = TestApp::new().await;
     let (_m, _s, _k, mut dev) = t.active_device().await;

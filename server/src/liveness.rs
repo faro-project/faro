@@ -243,70 +243,130 @@ pub async fn pass(
     run_once(state, started).await
 }
 
-/// One monitor pass over every active device.
+/// Times recorded before a backward step of the wall clock lie in the
+/// future (#237). One less than [`crate::workers::BACKWARD_STEP_MS`] ahead
+/// is judged as "now" (the step was too small to restart the stretch, so
+/// this delays judging by less than a minute). One further ahead can only
+/// come from a larger step, which restarted the stretch of running when it
+/// was seen ([`crate::workers::UptimeRun::observe`]): it is judged as that
+/// moment, so silence, stalls and lapses count from the step instead of
+/// waiting for the clock to catch up.
+fn clamp_to(now: i64, run_started: i64, d: &mut DeviceLiveness) {
+    let fix = |t: i64| {
+        if t <= now {
+            t
+        } else if t - now <= crate::workers::BACKWARD_STEP_MS {
+            now
+        } else {
+            run_started.min(now)
+        }
+    };
+    for t in [
+        &mut d.last_seen_at_ms,
+        &mut d.upload_behind_since_ms,
+        &mut d.last_report_at_ms,
+        &mut d.back_online_at_ms,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *t = fix(*t);
+    }
+    d.active_since_ms = fix(d.active_since_ms);
+    if let Some(e) = &mut d.open_episode {
+        e.1 = fix(e.1);
+    }
+}
+
+/// One monitor pass over every active device. A device that can't be
+/// judged (a database error about it) is logged and skipped, the others are
+/// judged, and the pass then fails (#237).
 pub async fn run_once(state: &AppState, run_started_ms: i64) -> Result<PassSummary, AppError> {
     let now = state.now_ms();
     let grace_ms = i64::try_from(state.settings().liveness.grace_secs)
         .unwrap_or(i64::MAX / 1000)
         .saturating_mul(1000);
+    let run_started_ms = run_started_ms.min(now);
     let mut summary = PassSummary::default();
-    for d in liveness::active_devices(state.db().pool()).await? {
-        let input = LivenessInput {
-            now_ms: now,
-            run_started_ms,
-            grace_ms,
-            last_seen_ms: d.last_seen_at_ms,
-            active_since_ms: d.active_since_ms,
-            open_episode_start_ms: d.open_episode.as_ref().map(|e| e.1),
-        };
-        match judge(&input) {
-            // Keep going: devices with open episodes can still recover.
-            Verdict::NotJudged => {}
-            Verdict::Healthy => {
-                summary.judged += 1;
-                let stall = StallInput {
-                    now_ms: now,
-                    run_started_ms,
-                    grace_ms,
-                    behind_since_ms: d.upload_behind_since_ms,
-                    reported_last_seq: d.reported_last_seq,
-                    held_last_seq: d.last_seq,
-                };
-                if let Some(since) = upload_stalled(&stall) {
-                    if raise_stalled(state, &d, since, now).await? {
-                        summary.stalled += 1;
-                    }
-                }
-                let reports = ReportInput {
-                    now_ms: now,
-                    run_started_ms,
-                    grace_ms,
-                    active_since_ms: d.active_since_ms,
-                    last_report_ms: d.last_report_at_ms,
-                    back_online_ms: d.back_online_at_ms,
-                };
-                if let Some(since) = reports_lapsed(&reports) {
-                    if raise_reports_lapsed(state, &d, since, now).await? {
-                        summary.reports_lapsed += 1;
-                    }
+    let mut failed = 0usize;
+    for mut d in liveness::active_devices(state.db().pool()).await? {
+        clamp_to(now, run_started_ms, &mut d);
+        if let Err(e) = judge_device(state, &d, now, run_started_ms, grace_ms, &mut summary).await {
+            failed += 1;
+            tracing::error!(device = %d.device_id, error = %e, "cannot judge a device; will retry");
+        }
+    }
+    if failed > 0 {
+        return Err(AppError::internal(format!(
+            "{failed} device(s) could not be judged"
+        )));
+    }
+    Ok(summary)
+}
+
+async fn judge_device(
+    state: &AppState,
+    d: &DeviceLiveness,
+    now: i64,
+    run_started_ms: i64,
+    grace_ms: i64,
+    summary: &mut PassSummary,
+) -> Result<(), AppError> {
+    let input = LivenessInput {
+        now_ms: now,
+        run_started_ms,
+        grace_ms,
+        last_seen_ms: d.last_seen_at_ms,
+        active_since_ms: d.active_since_ms,
+        open_episode_start_ms: d.open_episode.as_ref().map(|e| e.1),
+    };
+    match judge(&input) {
+        // Keep going: devices with open episodes can still recover.
+        Verdict::NotJudged => {}
+        Verdict::Healthy => {
+            summary.judged += 1;
+            let stall = StallInput {
+                now_ms: now,
+                run_started_ms,
+                grace_ms,
+                behind_since_ms: d.upload_behind_since_ms,
+                reported_last_seq: d.reported_last_seq,
+                held_last_seq: d.last_seq,
+            };
+            if let Some(since) = upload_stalled(&stall) {
+                if raise_stalled(state, d, since, now).await? {
+                    summary.stalled += 1;
                 }
             }
-            Verdict::StillMissing => summary.judged += 1,
-            Verdict::Missed { silence_start_ms } => {
-                summary.judged += 1;
-                if raise_missed(state, &d, silence_start_ms, now).await? {
-                    summary.missed += 1;
-                }
-            }
-            Verdict::Recovered => {
-                summary.judged += 1;
-                if check_in(state, &d.device_id).await? {
-                    summary.recovered += 1;
+            let reports = ReportInput {
+                now_ms: now,
+                run_started_ms,
+                grace_ms,
+                active_since_ms: d.active_since_ms,
+                last_report_ms: d.last_report_at_ms,
+                back_online_ms: d.back_online_at_ms,
+            };
+            if let Some(since) = reports_lapsed(&reports) {
+                if raise_reports_lapsed(state, d, since, now).await? {
+                    summary.reports_lapsed += 1;
                 }
             }
         }
+        Verdict::StillMissing => summary.judged += 1,
+        Verdict::Missed { silence_start_ms } => {
+            summary.judged += 1;
+            if raise_missed(state, d, silence_start_ms, now).await? {
+                summary.missed += 1;
+            }
+        }
+        Verdict::Recovered => {
+            summary.judged += 1;
+            if check_in(state, &d.device_id).await? {
+                summary.recovered += 1;
+            }
+        }
     }
-    Ok(summary)
+    Ok(())
 }
 
 async fn raise_missed(

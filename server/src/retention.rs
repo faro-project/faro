@@ -556,56 +556,51 @@ pub async fn purge_member(state: &AppState, member: &UserId) -> Result<Retention
 /// Device tombstones of deleted accounts are kept this long (§12).
 pub const DEVICE_TOMBSTONE_DAYS: u32 = 365;
 
-/// One full retention pass.
+/// One full retention pass. Each stage (the instance windows, each
+/// member's override, the expired rows, groups, orphan files) runs even if
+/// an earlier one failed; a failure is logged, and the pass then reports an
+/// error (#237), so one bad row can't stop retention for everyone.
 pub async fn run_once(state: &AppState) -> Result<RetentionSummary, AppError> {
     let now = state.now_ms();
     let settings = state.settings();
     let instance = settings.retention;
     let before = settings.retention_before;
     let mut s = RetentionSummary::default();
+    let mut failed: Vec<&'static str> = Vec::new();
+    let mut check = |stage: &'static str, r: Result<(), AppError>| {
+        if let Err(e) = r {
+            tracing::error!(stage, error = %e, "retention stage failed; the others go ahead");
+            failed.push(stage);
+        }
+    };
 
-    purge_scope(
-        state,
-        &Plan::new(now, &instance, &before, None),
-        Scope::Default,
-        &mut s,
-    )
-    .await?;
+    check(
+        "instance windows",
+        purge_scope(
+            state,
+            &Plan::new(now, &instance, &before, None),
+            Scope::Default,
+            &mut s,
+        )
+        .await,
+    );
     let overrides = sqlx::query(
         "SELECT member_id, event_header_days, blob_days, alert_days, updated_at,
                 event_header_since, blob_since, alert_since
          FROM retention_overrides",
     )
     .fetch_all(state.db().pool())
-    .await?;
-    for r in &overrides {
-        let member: String = r.try_get("member_id")?;
-        let o = RetentionOverride {
-            event_header_days: days_to_u32(r.try_get("event_header_days")?),
-            blob_days: days_to_u32(r.try_get("blob_days")?),
-            alert_days: days_to_u32(r.try_get("alert_days")?),
-        };
-        let updated_at: i64 = r.try_get("updated_at")?;
-        let since = WindowsSince {
-            event_header: Some(
-                r.try_get::<Option<i64>, _>("event_header_since")?
-                    .unwrap_or(updated_at),
-            ),
-            blob: Some(
-                r.try_get::<Option<i64>, _>("blob_since")?
-                    .unwrap_or(updated_at),
-            ),
-            alert: Some(
-                r.try_get::<Option<i64>, _>("alert_since")?
-                    .unwrap_or(updated_at),
-            ),
-        };
-        let w = effective(&instance, &o);
-        let plan = Plan::new(now, &instance, &before, Some((&w, &since)));
-        purge_scope(state, &plan, Scope::Member(&member), &mut s).await?;
+    .await;
+    match overrides {
+        Ok(rows) => {
+            for r in &rows {
+                let done = purge_override(state, r, now, &instance, &before, &mut s).await;
+                check("member windows", done);
+            }
+        }
+        Err(e) => check("member windows", Err(e.into())),
     }
 
-    let pool = state.db().pool();
     // Rows that follow the alert window but carry no single receive time
     // we can split on (notifications, uptime, group messages) wait for the
     // longer window while an admin's shortening is still protecting older
@@ -615,6 +610,77 @@ pub async fn run_once(state: &AppState) -> Result<RetentionSummary, AppError> {
         .filter(|b| b.since > cutoff(now, b.days))
         .map_or(instance.alert_days, |b| instance.alert_days.max(b.days));
     let alert_cut = cutoff(now, alert_days);
+    check(
+        "expired rows",
+        purge_expired(state, now, alert_cut, &mut s).await,
+    );
+    check("groups", purge_groups(state, now, alert_cut, &mut s).await);
+    match sweep_orphans(state, now).await {
+        Ok(n) => s.orphan_files = n,
+        Err(e) => check("orphan files", Err(e)),
+    }
+    tracing::info!(
+        events = s.events,
+        blobs = s.blobs,
+        reports = s.reports,
+        alerts = s.alerts,
+        orphans = s.orphan_files,
+        "retention pass finished"
+    );
+    if !failed.is_empty() {
+        failed.dedup();
+        return Err(AppError::internal(format!(
+            "retention stages failed: {}",
+            failed.join(", ")
+        )));
+    }
+    Ok(s)
+}
+
+/// One member's override (a `retention_overrides` row).
+async fn purge_override(
+    state: &AppState,
+    r: &sqlx::any::AnyRow,
+    now: i64,
+    instance: &RetentionConfig,
+    before: &RetentionBefore,
+    s: &mut RetentionSummary,
+) -> Result<(), AppError> {
+    let member: String = r.try_get("member_id")?;
+    let o = RetentionOverride {
+        event_header_days: days_to_u32(r.try_get("event_header_days")?),
+        blob_days: days_to_u32(r.try_get("blob_days")?),
+        alert_days: days_to_u32(r.try_get("alert_days")?),
+    };
+    let updated_at: i64 = r.try_get("updated_at")?;
+    let since = WindowsSince {
+        event_header: Some(
+            r.try_get::<Option<i64>, _>("event_header_since")?
+                .unwrap_or(updated_at),
+        ),
+        blob: Some(
+            r.try_get::<Option<i64>, _>("blob_since")?
+                .unwrap_or(updated_at),
+        ),
+        alert: Some(
+            r.try_get::<Option<i64>, _>("alert_since")?
+                .unwrap_or(updated_at),
+        ),
+    };
+    let w = effective(instance, &o);
+    let plan = Plan::new(now, instance, before, Some((&w, &since)));
+    purge_scope(state, &plan, Scope::Member(&member), s).await
+}
+
+/// Delivered notifications, old uptime rows, device tombstones and expired
+/// secrets.
+async fn purge_expired(
+    state: &AppState,
+    now: i64,
+    alert_cut: i64,
+    s: &mut RetentionSummary,
+) -> Result<(), AppError> {
+    let pool = state.db().pool();
     // Notifications outlive nothing they refer to (they cascade), but
     // delivered, failed or suppressed rows are pruned on the alert window
     // too; pending ones never are (see the module docs). That includes the
@@ -650,37 +716,33 @@ pub async fn run_once(state: &AppState) -> Result<RetentionSummary, AppError> {
             .await?
             .rows_affected();
     }
+    Ok(())
+}
 
-    // Groups: archived ones are deleted after 30 days, unaccepted
-    // facilitator offers end, old invitations go (GROUPS.md §9, §18).
-    {
-        let mut conn = state.db().pool().acquire().await?;
-        let g = crate::db::repo::groups::sweep(&mut conn, now).await?;
-        s.other += g.groups_deleted + g.requests_deleted;
-        s.expired_secrets += g.invites_deleted;
-        // Alliance proposals: mark the expired ones, forget them 90 days
-        // after they expired.
-        let p = crate::db::repo::proposals::sweep(&mut conn, now).await?;
-        s.other += p.pruned;
-        // Reach outs follow alert retention; messages go with whatever
-        // used them (a proposal, a join request or a reach out), GROUPS.md §18.
-        use crate::db::repo::group_messages;
-        s.other += group_messages::prune(&mut *conn, alert_cut).await?;
-        s.other += group_messages::sweep_unused(&mut *conn, now - 3600 * 1000).await?;
-        // An epoch key goes once no stored item uses it (§18).
-        s.other += crate::db::repo::group_posts::prune_epoch_keys(&mut *conn).await?;
-    }
-
-    s.orphan_files = sweep_orphans(state, now).await?;
-    tracing::info!(
-        events = s.events,
-        blobs = s.blobs,
-        reports = s.reports,
-        alerts = s.alerts,
-        orphans = s.orphan_files,
-        "retention pass finished"
-    );
-    Ok(s)
+/// Groups: archived ones are deleted after 30 days, unaccepted facilitator
+/// offers end, old invitations go (GROUPS.md §9, §18).
+async fn purge_groups(
+    state: &AppState,
+    now: i64,
+    alert_cut: i64,
+    s: &mut RetentionSummary,
+) -> Result<(), AppError> {
+    let mut conn = state.db().pool().acquire().await?;
+    let g = crate::db::repo::groups::sweep(&mut conn, now).await?;
+    s.other += g.groups_deleted + g.requests_deleted;
+    s.expired_secrets += g.invites_deleted;
+    // Alliance proposals: mark the expired ones, forget them 90 days
+    // after they expired.
+    let p = crate::db::repo::proposals::sweep(&mut conn, now).await?;
+    s.other += p.pruned;
+    // Reach outs follow alert retention; messages go with whatever
+    // used them (a proposal, a join request or a reach out), GROUPS.md §18.
+    use crate::db::repo::group_messages;
+    s.other += group_messages::prune(&mut *conn, alert_cut).await?;
+    s.other += group_messages::sweep_unused(&mut *conn, now - 3600 * 1000).await?;
+    // An epoch key goes once no stored item uses it (§18).
+    s.other += crate::db::repo::group_posts::prune_epoch_keys(&mut *conn).await?;
+    Ok(())
 }
 
 /// Ids looked up per query by the orphan sweep (well below SQLite's

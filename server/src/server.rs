@@ -5,7 +5,9 @@
 //! Cloudflare Tunnel, Tailscale Funnel). [`run_tls`] serves the same router
 //! over built-in TLS ([`crate::tls`]: ACME or static certificates).
 //!
-//! Both record this run in `instance_uptime` ([`UptimeRun`]), start the
+//! Both lock the data directory (a second process on the same data refuses
+//! to start, [`workers::InstanceLock`]), record this run in
+//! `instance_uptime` ([`UptimeRun`]), start the
 //! background workers ([`crate::workers`]) and, on shutdown, drain in-flight
 //! requests, stop the workers, record the clean stop and close the pool.
 
@@ -34,6 +36,8 @@ pub enum ServeError {
     Db(#[from] sqlx::Error),
     #[error(transparent)]
     Tls(#[from] crate::tls::TlsError),
+    #[error(transparent)]
+    Lock(#[from] crate::workers::LockError),
 }
 
 /// Serve plain HTTP on `listener` until `shutdown` resolves.
@@ -65,9 +69,12 @@ async fn run_inner(
     transport: Transport,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
+    // One process per data directory (see `workers::LOCK_FILE`); held
+    // until this function returns.
+    let _lock = workers::InstanceLock::acquire(&state.config().data_dir)?;
     let run = Arc::new(UptimeRun::start(&state).await?);
     let cancel = CancellationToken::new();
-    let handles = workers::spawn_all(&state, run.clone(), &cancel);
+    let handles = workers::spawn_all(&state, run.clone(), &cancel).await;
 
     let app = router::build(state.clone());
     let served = match transport {
