@@ -193,6 +193,7 @@ impl Uploader {
         };
         if let Err(UploadStop::Client(e)) = &r {
             self.deferral.note(e);
+            note_retired(&self.status, e);
         }
         r
     }
@@ -308,6 +309,18 @@ fn moved_past(control: Option<&mpsc::Sender<Control>>, status: &StatusTx, skip: 
     }
 }
 
+/// Record in the status that the instance retired this device, if `e`
+/// says so ([`super::status::ServiceStatus::retired`]).
+fn note_retired(status: &StatusTx, e: &ClientError) {
+    if let Some(why) = e.retired() {
+        status.update_if(|s| {
+            let first = s.retired.is_none();
+            s.retired = Some(why);
+            first
+        });
+    }
+}
+
 /// A heartbeat failure that means the instance can't be reached. The
 /// status menu shows it as "Can't reach …".
 fn unreachable(e: &ClientError) -> bool {
@@ -373,6 +386,9 @@ impl Heartbeater {
             });
         }
         let now = self.clock.wall_ms();
+        if let Err(UplinkError::Client(e)) = &answer {
+            note_retired(&self.status, e);
+        }
         match &answer {
             Err(UplinkError::Client(e)) if unreachable(e) => self.status.update_if(|s| {
                 let first = s.unreachable_since_ms.is_none();

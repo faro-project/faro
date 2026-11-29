@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Faro's eyes: screenshots on demand, the app in front, and the address bar of a known browser.
@@ -26,6 +27,11 @@ import java.util.concurrent.TimeUnit
 class FaroAccessibilityService : AccessibilityService() {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "faro-capture").apply { isDaemon = true } }
     private val labels = HashMap<String, String?>()
+
+    /** The class of the screen each app last brought to the front (to tell a credential prompt apart). */
+    private val screens = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 32
+    }
 
     @Volatile private var trackedPackage: String? = null
     @Volatile private var lastInteractionAt = SystemClock.elapsedRealtime()
@@ -56,7 +62,10 @@ class FaroAccessibilityService : AccessibilityService() {
         event ?: return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                event.packageName?.toString()?.let { trackedPackage = it }
+                val pkg = event.packageName?.toString()
+                pkg?.let { trackedPackage = it }
+                val cls = event.className?.toString()
+                if (pkg != null && cls != null) synchronized(screens) { screens[pkg] = cls }
             }
             // Something the person did (not the screen changing by itself).
             AccessibilityEvent.TYPE_VIEW_CLICKED,
@@ -88,6 +97,10 @@ class FaroAccessibilityService : AccessibilityService() {
         lastCaptureAt = SystemClock.elapsedRealtime()
 
         val latch = CountDownLatch(1)
+        val lock = Any()
+        // Set once the wait below has given up: a screenshot that arrives later is closed unread, or
+        // wiped if it was already being packed, so no pixels stay on the heap with nobody to zero them.
+        val abandoned = AtomicBoolean(false)
         var outcome: CaptureOutcome = CaptureOutcome.Unavailable("no answer")
         try {
             takeScreenshot(
@@ -95,7 +108,11 @@ class FaroAccessibilityService : AccessibilityService() {
                 executor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        outcome = try {
+                        if (abandoned.get()) {
+                            screenshot.hardwareBuffer.close()
+                            return
+                        }
+                        val result = try {
                             process(screenshot)
                         } catch (e: Exception) {
                             Log.w(TAG, "screenshot processing failed: ${e.javaClass.simpleName}")
@@ -103,11 +120,18 @@ class FaroAccessibilityService : AccessibilityService() {
                         } catch (_: OutOfMemoryError) {
                             CaptureOutcome.Unavailable("out of memory")
                         }
+                        synchronized(lock) {
+                            if (abandoned.get()) {
+                                (result as? CaptureOutcome.Frame)?.rgba?.fill(0)
+                            } else {
+                                outcome = result
+                            }
+                        }
                         latch.countDown()
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        outcome = failure(errorCode)
+                        synchronized(lock) { outcome = failure(errorCode) }
                         latch.countDown()
                     }
                 },
@@ -116,13 +140,17 @@ class FaroAccessibilityService : AccessibilityService() {
             return CaptureOutcome.Unavailable("takeScreenshot failed: ${e.javaClass.simpleName}")
         }
         if (!latch.await(CAPTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            synchronized(lock) {
+                abandoned.set(true)
+                (outcome as? CaptureOutcome.Frame)?.rgba?.fill(0)
+            }
             return CaptureOutcome.Unavailable("timed out")
         }
-        return outcome
+        return synchronized(lock) { outcome }
     }
 
     private fun failure(code: Int): CaptureOutcome = when (code) {
-        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> CaptureOutcome.Secure(foregroundPackage() ?: UNKNOWN_PACKAGE)
+        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> CaptureOutcome.Secure(visibleWindows())
         ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> CaptureOutcome.Denied
         ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> CaptureOutcome.Unavailable("rate limited")
         else -> CaptureOutcome.Unavailable("screenshot error $code")
@@ -156,7 +184,7 @@ class FaroAccessibilityService : AccessibilityService() {
             // Before Android 14 there is no secure-window error: the window is drawn black.
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE && FrameMath.looksBlank(rgba, w, h)) {
                 rgba.fill(0)
-                return CaptureOutcome.Secure(foregroundPackage() ?: UNKNOWN_PACKAGE)
+                return CaptureOutcome.Secure(visibleWindows())
             }
             return CaptureOutcome.Frame(w, h, rgba)
         } finally {
@@ -177,6 +205,33 @@ class FaroAccessibilityService : AccessibilityService() {
         for (row in 0 until h) System.arraycopy(src, row * bitmap.rowBytes, out, row * tight, tight)
         src.fill(0)
         return out
+    }
+
+    /**
+     * Every app window on the screen (one, or two in split screen), for a refused capture: any of
+     * them may be the secure one. Empty if the windows can't be read.
+     */
+    fun visibleWindows(): List<WindowSeen> {
+        val apps = try {
+            windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        } catch (_: RuntimeException) {
+            return emptyList()
+        }
+        val seen = ArrayList<WindowSeen>(apps.size)
+        for (w in apps) {
+            val root = w.root
+            val pkg = try {
+                root?.packageName?.toString()
+            } finally {
+                root?.recycleCompat()
+            }
+            if (pkg != null) {
+                val activity = synchronized(screens) { screens[pkg] }
+                seen.add(WindowSeen(pkg, w.isActive || w.isFocused, activity))
+            }
+            w.recycleCompat()
+        }
+        return seen
     }
 
     /** The package of the app window the person is using, or null. */
@@ -263,7 +318,6 @@ class FaroAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "FaroA11y"
-        const val UNKNOWN_PACKAGE = "unknown"
         private const val MIN_INTERVAL_MS = 340L
         private const val CAPTURE_TIMEOUT_MS = 5_000L
         private const val MAX_NODES = 300

@@ -113,7 +113,7 @@ extension FaroSettings {
         case .appRating: maximumAppRating = op.value.flatMap { Int($0) }
         case .delayHours:
             if let hours = op.value.flatMap({ Int($0) }) {
-                loosenDelayHours = min(max(hours, 0), FaroSettings.maxLoosenDelayHours)
+                loosenDelayHours = FaroSettings.clampDelayHours(hours)
             }
         }
     }
@@ -221,7 +221,8 @@ public struct ChoiceDiff: Equatable, Sendable {
         }
 
         // The delay: a shorter wait is a loosening.
-        let d0 = clampHours(old.loosenDelayHours), d1 = clampHours(new.loosenDelayHours)
+        let d0 = FaroSettings.clampDelayHours(old.loosenDelayHours)
+        let d1 = FaroSettings.clampDelayHours(new.loosenDelayHours)
         if d0 != d1 {
             let change = SettingChange(
                 key: IosSettingKey.delayHours, old: String(d0), new: String(d1),
@@ -230,8 +231,6 @@ public struct ChoiceDiff: Equatable, Sendable {
         }
         return diff
     }
-
-    static func clampHours(_ h: Int) -> Int { min(max(h, 0), FaroSettings.maxLoosenDelayHours) }
 
     /// Splits into groups a `settings_change` can carry.
     public static func chunks(_ changes: [SettingChange]) -> [[SettingChange]] {

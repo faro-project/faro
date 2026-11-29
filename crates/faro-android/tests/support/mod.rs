@@ -160,19 +160,22 @@ pub fn phone_core(
     phone: Arc<FakePhone>,
     classifier: Option<fn() -> Box<dyn faro_detect::Classifier>>,
 ) -> Arc<FaroAndroid> {
-    phone_core_with(dir, phone, classifier, false)
+    phone_core_with(dir, phone, classifier, false, false)
 }
 
-/// [`phone_core`], for an app that is (`model_packaged`) or isn't built
-/// with the image model.
+/// [`phone_core`], for an app that is (`model_packaged`,
+/// `domains_packaged`) or isn't built with the image model and the domain
+/// list.
 pub fn phone_core_with(
     dir: &std::path::Path,
     phone: Arc<FakePhone>,
     classifier: Option<fn() -> Box<dyn faro_detect::Classifier>>,
     model_packaged: bool,
+    domains_packaged: bool,
 ) -> Arc<FaroAndroid> {
     let mut opts = AndroidOptions {
         model_packaged,
+        domains_packaged,
         poll_every: Duration::from_millis(50),
         tick: Duration::from_millis(50),
         configure: Some(Arc::new(|c: &mut faro_service::Config| {

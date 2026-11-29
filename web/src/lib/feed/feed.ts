@@ -10,10 +10,11 @@
 // checked in `verify.ts`.
 
 import { api, seg } from '../api.ts';
-import { base64Std, unb64 } from '../crypto/bytes.ts';
+import { base64Std } from '../crypto/bytes.ts';
 import type { EncryptedItem } from '../crypto/seal.ts';
 import { openFetched, type OpenFailure, type Opened } from './open.ts';
 import { pageFeed, type Loaded } from './paging.ts';
+import { thumbnailPng } from './thumbnail.ts';
 import type {
 	BlurredThumbnail,
 	ChainLink,
@@ -109,18 +110,14 @@ export function clearOpened() {
 }
 
 /**
- * A `data:` URL for a blurred thumbnail. Only PNGs are accepted (the only
- * image type in the protocol); anything else is not shown.
+ * A `data:` URL for a blurred thumbnail, or `null` when it doesn't have the
+ * shape the protocol allows (`thumbnailPng`: a PNG of at most 320 px a side
+ * and 512 KiB, as Rust's `BlurredThumbnail` checks). Such a thumbnail is not
+ * shown.
  */
 export function thumbnailUrl(t: BlurredThumbnail): string | null {
-	try {
-		const png = unb64(t.png);
-		const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-		if (png.length < 8 || sig.some((b, i) => png[i] !== b)) return null;
-		return `data:image/png;base64,${base64Std(png)}`;
-	} catch {
-		return null;
-	}
+	const png = thumbnailPng(t);
+	return png ? `data:image/png;base64,${base64Std(png)}` : null;
 }
 
 export const FAILURE_TEXT: Record<OpenFailure | 'unreadable', string> = {

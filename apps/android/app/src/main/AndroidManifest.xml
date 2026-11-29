@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To confirm with the phone's screen lock before enrolling it (BiometricPrompt). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -52,9 +54,9 @@
             android:label="@string/setup_title" />
 
         <activity
-            android:name=".AboutActivity"
+            android:name=".SettingsActivity"
             android:exported="false"
-            android:label="@string/about_title" />
+            android:label="@string/settings_title" />
 
         <activity
             android:name=".NoticeActivity"

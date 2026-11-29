@@ -66,7 +66,9 @@ pub mod upstream;
 use crate::state::KeyedLocks;
 use axum::body::Bytes;
 use faro_proto::Hash32;
-use faro_update::metadata::{MAX_ROOT_BYTES, MAX_TARGETS_BYTES, MAX_TIMESTAMP_BYTES};
+use faro_update::metadata::{
+    MAX_ROOT_BYTES, MAX_ROOT_STEPS, MAX_TARGETS_BYTES, MAX_TIMESTAMP_BYTES,
+};
 use faro_update::{
     Channel, Selection, TargetInfo, TargetKind, TargetsMeta, TrustedState, UpdateError, Updater,
     VerifiedTargets,
@@ -83,9 +85,6 @@ pub const MIRROR_DIR: &str = "updates";
 /// Largest artifact the mirror stores (an int8 model or a client package is
 /// far below this).
 pub const MAX_ARTIFACT_BYTES: u64 = 1 << 30;
-/// Most root rotations walked in one refresh, and most older roots
-/// fetched in one.
-const MAX_ROOT_STEPS: u64 = 64;
 /// Upstream downloads for client requests running at once. A refresh's
 /// prefetch doesn't count.
 pub const MAX_ON_DEMAND: usize = 2;

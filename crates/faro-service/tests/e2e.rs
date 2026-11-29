@@ -776,7 +776,7 @@ async fn enrollment_refuses_a_member_key_other_than_the_links() {
     // scenario enrolls this way too).
     let dev = w.enroll_device().await;
     assert_eq!(
-        faro_service::enroll::member_fingerprint(&dev.enrollment.member_sign_pubkey),
+        faro_service::enroll::key_fingerprint(&dev.enrollment.member_sign_pubkey),
         w.member_key_id()
     );
 }

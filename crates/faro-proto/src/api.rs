@@ -176,6 +176,11 @@ pub struct EventsBatchRequest {
     pub events: Vec<SignedEvent>,
 }
 
+/// The [`EventResult::Rejected`] reason for "send this event again later":
+/// the only refusal a device keeps the event for (PROTOCOL.md, device upload
+/// rules).
+pub const RETRY_LATER: &str = "retry_later";
+
 /// Per-event outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]

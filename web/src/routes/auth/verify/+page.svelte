@@ -12,6 +12,7 @@
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError } from '#lib/api.ts';
 	import { inviteIsFor, pendingInvite } from '#lib/keys/pending-invite.ts';
+	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
 	import { takeReturnTo } from '#lib/return-to.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { VerifyResponse, WellKnown } from '#lib/types.ts';
@@ -23,19 +24,15 @@
 	let instanceName = $state('');
 	let token = '';
 
-	// Same shape check as the server: 32 random bytes, base64url.
-	const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-
 	/** Take the token out of the fragment, and the fragment out of the URL. */
 	function readToken() {
 		if (!location.hash && view !== 'loading') return;
-		const params = new URLSearchParams(location.hash.slice(1));
-		token = (params.get('token') ?? '').trim();
+		token = tokenFromHash(location.hash);
 		if (location.hash) {
 			history.replaceState(history.state, '', location.pathname + location.search);
 		}
 		error = '';
-		view = !token ? 'missing' : TOKEN_SHAPE.test(token) ? 'ready' : 'expired';
+		view = !token ? 'missing' : isRandomToken(token) ? 'ready' : 'expired';
 	}
 
 	onMount(() => {

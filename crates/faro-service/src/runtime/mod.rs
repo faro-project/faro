@@ -1174,7 +1174,7 @@ async fn activate_loop(
     poll: Duration,
 ) -> Result<(), ServiceError> {
     tracing::info!(
-        fingerprint = %enroll::device_fingerprint(&key.public()),
+        fingerprint = %enroll::key_fingerprint(&key.public()),
         "waiting for the member to endorse this device"
     );
     let mut backoff = Backoff::new(poll, Duration::from_secs(300));

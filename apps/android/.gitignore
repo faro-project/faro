@@ -5,3 +5,5 @@ local.properties
 .idea/
 .kotlin/
 captures/
+# Paparazzi's recorded screenshots (app/src/test/snapshots); CI keeps them as an artifact.
+app/src/test/snapshots/

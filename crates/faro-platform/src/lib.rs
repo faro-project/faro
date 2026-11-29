@@ -10,6 +10,7 @@
 //! privileged **service**.
 
 pub mod block_screen;
+pub mod browser_url;
 pub mod display_health;
 pub mod dns;
 pub mod frame;
@@ -60,7 +61,7 @@ pub trait ForegroundInfo: Send {
     /// read without an extension (the OS fallback in ARCHITECTURE.md §3.3).
     /// `None` when it is not a browser, the browser is not supported, or the
     /// tab can't be read. Implementations reduce the URL before returning
-    /// it (see `faro_platform_macos::browser`). Sensitive: never log it.
+    /// it ([`browser_url::reduce_url`]). Sensitive: never log it.
     fn browser(&self) -> Option<BrowserContext> {
         None
     }

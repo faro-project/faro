@@ -12,7 +12,7 @@
 //! `ally_links.origin_group_id` is set NULL by the database when a group
 //! is deleted.
 
-use super::parse_col;
+use super::{contains_pattern, parse_col};
 use crate::settings::WhoCanInvite;
 use crate::tokens::new_hex_id;
 use faro_proto::UserId;
@@ -752,19 +752,6 @@ pub fn parse_cursor(s: &str) -> Option<(i64, String)> {
     Some((n.parse().ok()?, id.to_owned()))
 }
 
-/// `%`, `_` and `\` in a user's search text are literal.
-fn like_pattern(q: &str) -> String {
-    let mut out = String::from("%");
-    for c in q.trim().to_lowercase().chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
-}
-
 /// The roster, [`PAGE_SIZE`] at a time: people the `viewer` has an alliance
 /// with first (partners, then their allies, then people they are allies of,
 /// then links waiting for safety codes), everyone else after, each group
@@ -778,7 +765,7 @@ pub async fn roster<'e>(
     cursor: Option<(i64, String)>,
 ) -> Result<Page<RosterEntry>, sqlx::Error> {
     let (after, after_id) = cursor.unwrap_or((i64::MIN, String::new()));
-    let pattern = like_pattern(q.unwrap_or(""));
+    let pattern = contains_pattern(q.unwrap_or(""));
     let rows = sqlx::query(concat!(
         "SELECT * FROM (
             SELECT p.id AS pid, p.user_id, p.role, p.joined_at, u.display_name, u.disabled,
@@ -899,7 +886,10 @@ pub const USER_SEARCH_MAX: i64 = 20;
 /// the group or whose account is disabled or being deleted. **Display names
 /// only**: matching email addresses would tell the searcher whether an
 /// address has an account. So an account whose name is still its address's
-/// local part (what signing in starts with) is never listed either.
+/// local part (what signing in starts with) is never listed either, in any
+/// case: "Sam" for `sam@…` gives the address away as much as "sam" does.
+/// That covers every name `crate::api::auth::name_is_default` flags, which
+/// asks the narrower question of whether the person ever set one.
 pub async fn search_users<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
@@ -917,7 +907,7 @@ pub async fn search_users<'e>(
          LIMIT $3",
     )
     .bind(group)
-    .bind(like_pattern(q))
+    .bind(contains_pattern(q))
     .bind(USER_SEARCH_MAX)
     .fetch_all(e)
     .await?

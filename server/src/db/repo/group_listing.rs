@@ -18,6 +18,7 @@
 //! decline from an open request. An unlisting (`void`) is public (the group
 //! leaves the directory), so it ends the request for the requester at once.
 
+use super::contains_pattern;
 use super::groups::{Page, PAGE_SIZE};
 use crate::tokens::new_hex_id;
 use faro_proto::UserId;
@@ -452,18 +453,6 @@ pub struct DirectoryRow {
     pub joined: bool,
 }
 
-fn like(q: &str) -> String {
-    let mut out = String::from("%");
-    for c in q.trim().to_lowercase().chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
-}
-
 /// Listed groups, oldest first, [`PAGE_SIZE`] at a time; `q` matches the
 /// name and description.
 pub async fn directory<'e>(
@@ -474,7 +463,7 @@ pub async fn directory<'e>(
     now_ms: i64,
 ) -> Result<Page<DirectoryRow>, sqlx::Error> {
     let (after_at, after_id) = cursor.unwrap_or((i64::MIN, String::new()));
-    let pattern = like(q.unwrap_or(""));
+    let pattern = contains_pattern(q.unwrap_or(""));
     let rows = sqlx::query(
         "SELECT g.id, g.name, g.description, g.created_at, g.meeting_json, g.listing_json,
                 CASE WHEN g.max_participants IS NOT NULL AND g.max_participants <=

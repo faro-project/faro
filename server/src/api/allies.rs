@@ -121,15 +121,6 @@ pub async fn list_my_allies(
     }))
 }
 
-fn parse_user(id: String) -> AppResult<UserId> {
-    let id = UserId::new(id);
-    if id.is_well_formed() {
-        Ok(id)
-    } else {
-        Err(AppError::NotFound)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkStatus {
     pub ally_id: UserId,
@@ -164,7 +155,7 @@ pub async fn approve(
 ) -> AppResult<Json<LinkStatus>> {
     s.require_member()?;
     s.require_not_being_deleted()?;
-    let ally = parse_user(ally)?;
+    let ally = super::parse_user(ally)?;
     let member = &s.user.id;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
@@ -333,7 +324,7 @@ pub async fn remove(
     OptionalApiJson(req): OptionalApiJson<RemoveAlly>,
 ) -> AppResult<StatusCode> {
     s.require_member()?;
-    let ally = parse_user(ally)?;
+    let ally = super::parse_user(ally)?;
     let member = &s.user.id;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
@@ -422,7 +413,7 @@ pub async fn leave(
     Path(member): Path<String>,
     s: SessionUser,
 ) -> AppResult<StatusCode> {
-    let member = parse_user(member)?;
+    let member = super::parse_user(member)?;
     let ally = &s.user.id;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;

@@ -3,7 +3,9 @@
 //!
 //! `tests/data/web-vectors.json` holds values produced by this crate:
 //! canonical encodings, key ids, safety codes, signatures, sealed boxes,
-//! encrypted items and passphrase-wrapped secrets. This test checks that the
+//! encrypted items and passphrase-wrapped secrets, which thumbnail shapes
+//! `BlurredThumbnail::new` accepts, which host and category names a block
+//! list may carry, and the limits both sides enforce. This test checks that the
 //! file still matches the Rust implementation, and `npm test` in `web/`
 //! checks the TypeScript port against the same file.
 //!
@@ -32,6 +34,9 @@ use faro_crypto::{
 };
 use faro_proto::block::{
     block_list_aad, device_recipient, BlockList, DeviceInboxKey, SealedBlockList,
+};
+use faro_proto::body::{
+    BlurredThumbnail, MAX_THUMBNAIL_PNG, MAX_THUMBNAIL_SIDE, MAX_THUMBNAIL_TRANSFORM,
 };
 use faro_proto::encoding::{b64_decode, b64_encode};
 use faro_proto::group::{
@@ -644,6 +649,244 @@ fn signed_json<T: serde::Serialize>(body: T, sig: Signature) -> Value {
     serde_json::to_value(Signed { body, sig }).unwrap()
 }
 
+/// The start of a PNG of `w × h`: the signature and a whole IHDR chunk
+/// (nobody checks its CRC, so zeros do).
+fn png_head(w: u32, h: u32) -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    v.extend(w.to_be_bytes());
+    v.extend(h.to_be_bytes());
+    v.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    v
+}
+
+/// What `BlurredThumbnail::new` accepts, for the web feed's check before it
+/// shows one (`web/src/lib/feed/thumbnail.ts`). Each PNG is `png_head`
+/// followed by `pad` zero bytes, so the size cases stay small in the file.
+fn thumbnails() -> Value {
+    let ok = || "gauss12+pix8".to_owned();
+    let head = png_head(320, 200);
+    let limit = MAX_THUMBNAIL_PNG;
+    let edited = |at: usize, with: &[u8]| {
+        let mut v = head.clone();
+        v[at..at + with.len()].copy_from_slice(with);
+        v
+    };
+    // Name, width, height, transform, PNG head, zero bytes after it.
+    type Case = (&'static str, u32, u32, String, Vec<u8>, usize);
+    let cases: Vec<Case> = vec![
+        ("largest side", 320, 200, ok(), head.clone(), 0),
+        ("smallest", 1, 1, ok(), png_head(1, 1), 0),
+        ("square", 320, 320, ok(), png_head(320, 320), 0),
+        ("width too long", 321, 200, ok(), png_head(321, 200), 0),
+        ("height too long", 200, 321, ok(), png_head(200, 321), 0),
+        ("zero width", 0, 200, ok(), png_head(0, 200), 0),
+        (
+            "header names another size",
+            320,
+            200,
+            ok(),
+            png_head(200, 200),
+            0,
+        ),
+        (
+            "header swaps the sides",
+            320,
+            200,
+            ok(),
+            png_head(200, 320),
+            0,
+        ),
+        ("not a PNG signature", 320, 200, ok(), edited(0, &[0x88]), 0),
+        ("signature only", 320, 200, ok(), head[..8].to_vec(), 0),
+        ("IHDR cut short", 320, 200, ok(), head[..23].to_vec(), 0),
+        ("IHDR not first", 320, 200, ok(), edited(12, b"IDAT"), 0),
+        (
+            "IHDR of the wrong length",
+            320,
+            200,
+            ok(),
+            edited(11, &[14]),
+            0,
+        ),
+        ("empty", 320, 200, ok(), Vec::new(), 0),
+        (
+            "at the size limit",
+            320,
+            200,
+            ok(),
+            head.clone(),
+            limit - head.len(),
+        ),
+        (
+            "over the size limit",
+            320,
+            200,
+            ok(),
+            head.clone(),
+            limit - head.len() + 1,
+        ),
+        ("no transform", 320, 200, String::new(), head.clone(), 0),
+        (
+            "longest transform",
+            320,
+            200,
+            "x".repeat(MAX_THUMBNAIL_TRANSFORM),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform too long",
+            320,
+            200,
+            "x".repeat(MAX_THUMBNAIL_TRANSFORM + 1),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform with a space",
+            320,
+            200,
+            "gauss 12".into(),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform not ASCII",
+            320,
+            200,
+            "gäuss12".into(),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform with a tab",
+            320,
+            200,
+            "gauss\t12".into(),
+            head.clone(),
+            0,
+        ),
+    ];
+    let cases: Vec<Value> = cases
+        .into_iter()
+        .map(|(name, width, height, transform, png_head, pad)| {
+            let mut png = png_head.clone();
+            png.resize(png.len() + pad, 0);
+            let valid = BlurredThumbnail::new(width, height, &transform, png).is_ok();
+            json!({
+                "name": name,
+                "width": width,
+                "height": height,
+                "transform": transform,
+                "png_head": b64_encode(&png_head),
+                "pad": pad,
+                "valid": valid,
+            })
+        })
+        .collect();
+    json!({
+        "max_side": MAX_THUMBNAIL_SIDE,
+        "max_png_bytes": MAX_THUMBNAIL_PNG,
+        "max_transform_bytes": MAX_THUMBNAIL_TRANSFORM,
+        "cases": cases,
+    })
+}
+
+/// The protocol's limits the web app also enforces, by their Rust names
+/// (`web/src/lib/crypto/limits.test.ts` checks each TypeScript copy).
+fn limits() -> Value {
+    use faro_proto::{block, group, keys, roster};
+    json!({
+        "MAX_MESSAGE_RECIPIENTS": group::MAX_MESSAGE_RECIPIENTS,
+        "MAX_MESSAGE_CHARS": group::MAX_MESSAGE_CHARS,
+        "MAX_MESSAGE_CIPHERTEXT": group::MAX_MESSAGE_CIPHERTEXT,
+        "MAX_CHECK_IN_CIPHERTEXT": group::MAX_CHECK_IN_CIPHERTEXT,
+        "MAX_ROSTER_CHANGES": roster::MAX_ROSTER_CHANGES,
+        "MAX_ROSTER_MEMBERS": roster::MAX_ROSTER_MEMBERS,
+        "MAX_ROSTER_SNAPSHOT_BYTES": roster::MAX_ROSTER_SNAPSHOT_BYTES,
+        "MAX_MANIFEST_ALLIES": keys::MAX_MANIFEST_ALLIES,
+        "MAX_ALLY_NAME_CHARS": keys::MAX_ALLY_NAME_CHARS,
+        "MAX_ALLY_NAME_BYTES": keys::MAX_ALLY_NAME_BYTES,
+        "MAX_BLOCK_SITES": block::MAX_BLOCK_SITES,
+        "MAX_ALLOWED_SITES": block::MAX_ALLOWED_SITES,
+        "MAX_BLOCK_CATEGORIES": block::MAX_BLOCK_CATEGORIES,
+        "MAX_BLOCK_DELAY_SECS": block::MAX_BLOCK_DELAY_SECS,
+        "MAX_BLOCK_LIST_RECIPIENTS": block::MAX_BLOCK_LIST_RECIPIENTS,
+        "MAX_BLOCK_LIST_CIPHERTEXT": block::MAX_BLOCK_LIST_CIPHERTEXT,
+    })
+}
+
+/// Which host and category names a block list may carry
+/// (`is_valid_host`, `is_valid_category`), for the web's `isValidHost` and
+/// `isValidCategory`.
+fn block_names() -> Value {
+    use faro_proto::block::{
+        is_valid_category, is_valid_host, MAX_CATEGORY_LEN, MAX_HOST_LEN, MAX_LABEL_LEN,
+    };
+    let label = "a".repeat(MAX_LABEL_LEN);
+    let long_host = |len: usize| {
+        let mut h = String::new();
+        while h.len() < len {
+            if !h.is_empty() {
+                h.push('.');
+            }
+            h.push_str(&"b".repeat((len - h.len()).min(MAX_LABEL_LEN)));
+        }
+        h
+    };
+    let hosts: Vec<String> = vec![
+        "example.com".into(),
+        "a.b.c.example.co.uk".into(),
+        "xn--bcher-kva.example".into(),
+        "my_host-1.example".into(),
+        "localhost".into(),
+        "10.0.0.1".into(),
+        label.clone(),
+        format!("{label}a"),
+        format!("{label}.com"),
+        long_host(MAX_HOST_LEN),
+        long_host(MAX_HOST_LEN + 1),
+        String::new(),
+        ".".into(),
+        "example.com.".into(),
+        ".example.com".into(),
+        "a..b".into(),
+        "*.example.com".into(),
+        "Example.com".into(),
+        "bücher.example".into(),
+        "exa mple.com".into(),
+        "example.com/".into(),
+        "example.com:80".into(),
+        "https://example.com".into(),
+    ];
+    let categories: Vec<String> = vec![
+        "adult".into(),
+        "proxy_vpn".into(),
+        "custom_3".into(),
+        "a".into(),
+        "x".repeat(MAX_CATEGORY_LEN),
+        "x".repeat(MAX_CATEGORY_LEN + 1),
+        String::new(),
+        "3d".into(),
+        "_adult".into(),
+        "Adult".into(),
+        "adult-sites".into(),
+        "adult.sites".into(),
+        "adult sites".into(),
+        "ädult".into(),
+    ];
+    json!({
+        "hosts": hosts
+            .iter()
+            .map(|h| json!({ "name": h, "valid": is_valid_host(h) }))
+            .collect::<Vec<_>>(),
+        "categories": categories
+            .iter()
+            .map(|c| json!({ "name": c, "valid": is_valid_category(c) }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// The Rust-made part of the file.
 fn generate() -> Value {
     let ms = member_sign();
@@ -897,6 +1140,9 @@ fn generate() -> Value {
             "aad_hex": hex::encode(block_list_aad(&inst, &UserId::new(MEMBER), bl2.version)),
         },
         "block_list_sealed": bl_sealed,
+        "thumbnails": thumbnails(),
+        "limits": limits(),
+        "block_names": block_names(),
         "roster": {
             "group_id": GROUP,
             "genesis_prev_hash": genesis_prev_hash(&inst, GROUP),
@@ -993,6 +1239,9 @@ fn web_vectors() {
         "/device_inbox_key",
         "/block_list",
         "/block_list_v2",
+        "/thumbnails",
+        "/limits",
+        "/block_names",
     ] {
         assert_eq!(v.pointer(ptr), fresh.pointer(ptr), "{ptr} is stale");
     }

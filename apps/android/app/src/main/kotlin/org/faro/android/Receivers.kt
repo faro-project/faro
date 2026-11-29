@@ -29,6 +29,8 @@ class FaroDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     override fun onDisabled(context: Context, intent: Intent) {
+        // Leave Faro removed it after the goodbye: the allies already know.
+        if (Leaving.hasLeft(context)) return
         val pending = goAsync()
         val app = context.applicationContext
         thread(name = "faro-admin-disabled") {

@@ -20,8 +20,13 @@ pub enum Seen {
     AwaitingApproval {
         instance_name: String,
     },
-    /// The member removed the device, or the account was deleted.
+    /// The instance retired the phone: the member removed it in the web
+    /// app or refused it, or the account was deleted. Its enrollment is
+    /// cleared, so it shows as not enrolled and can be enrolled again.
     Removed,
+    /// The member left Faro on purpose (`leave`): the enrollment is
+    /// cleared.
+    Left,
     /// Approved, but the runtime isn't running: `error` if starting it
     /// failed.
     NotRunning {
@@ -74,7 +79,7 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
             "Waiting for approval in the web app",
             Some(format!(
                 "This phone is enrolled with {}. Open the Computers page of the web app, \
-                 check that it shows the same code this phone showed, and approve the phone. \
+                 check that it shows the same key fingerprint this phone showed, and approve the phone. \
                  Monitoring starts then.",
                 instance(instance_name)
             )),
@@ -85,13 +90,25 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
         Seen::Removed => status(
             "This phone was removed",
             Some(
-                "The phone was removed in the web app, so Faro sends nothing more. To \
-                 monitor it again, enroll it with a new code."
+                "It was removed or not approved in the web app, so Faro sends nothing \
+                 more from it. To monitor it again, create a new enrollment code on the \
+                 Computers page and enroll it."
                     .into(),
             ),
-            true,
+            false,
             false,
             Some("removed"),
+        ),
+        Seen::Left => status(
+            "You left Faro",
+            Some(
+                "Faro no longer monitors this phone, and your allies were told. You can \
+                 uninstall the app now, or enroll the phone again with a new code."
+                    .into(),
+            ),
+            false,
+            false,
+            Some("left"),
         ),
         Seen::NotRunning { error: Some(e) } => status(
             "Faro couldn't start",
@@ -128,7 +145,7 @@ fn running(m: &MemberStatus) -> AndroidStatus {
             Some(format!(
                 "{name} doesn't have the identity this phone was enrolled with, so Faro \
                  sends it nothing. Your allies will see that this phone stopped checking in. \
-                 Tell whoever runs your instance."
+                 Tell your instance's operator."
             )),
             Some("identity_mismatch"),
         )
@@ -147,8 +164,8 @@ fn running(m: &MemberStatus) -> AndroidStatus {
             "Faro can't take screenshots",
             Some(
                 "Screenshots keep failing on this phone, and your allies are told if this \
-                 goes on. Restart the phone. If it still says so, tell whoever runs your \
-                 instance."
+                 goes on. Restart the phone. If it still says so, tell your instance's \
+                 operator."
                     .into(),
             ),
             Some("capture_failing"),
@@ -239,7 +256,11 @@ mod tests {
         assert!(!s.enrolled && !s.active);
         let s = android_status(&Seen::Removed);
         assert_eq!(s.problem.as_deref(), Some("removed"));
-        assert!(!s.active);
+        // Not enrolled any more: the app offers to enroll it again.
+        assert!(!s.enrolled && !s.active);
+        let s = android_status(&Seen::Left);
+        assert_eq!(s.problem.as_deref(), Some("left"));
+        assert!(!s.enrolled && !s.active);
         let s = android_status(&Seen::NotRunning { error: None });
         assert!(s.active && s.problem.is_none());
     }

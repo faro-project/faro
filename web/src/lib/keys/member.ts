@@ -48,6 +48,7 @@ import {
 	type ManifestSource
 } from './manifest-trust.ts';
 import { rewrapMemberWrapped, sameJson, type RewrapChoice } from './wrapping.ts';
+import { localStore } from '../storage.ts';
 
 export const MIN_PASSPHRASE = 10;
 
@@ -132,17 +133,9 @@ export { unlockMemberKeys, type Unlocked } from './unlock.ts';
 // The rules are in `manifest-trust.ts`; this binds them to the API and to
 // localStorage.
 
-function storage(): Storage | null {
-	try {
-		return globalThis.localStorage ?? null;
-	} catch {
-		return null;
-	}
-}
-
 /** The highest list this browser has signed or seen for the member. */
 export function manifestStore(keys: MemberKeys, instanceId: string): ManifestCheckpointStore {
-	return storageManifestStore(storage(), instanceId, keys.userId);
+	return storageManifestStore(localStore(), instanceId, keys.userId);
 }
 
 /**

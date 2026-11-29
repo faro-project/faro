@@ -105,8 +105,8 @@ pub fn new_hex_id() -> String {
     hex::encode(random_bytes::<16>())
 }
 
-/// Crockford base32 alphabet (no I, L, O, U).
-const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+pub use faro_proto::crockford::normalize_enroll_code;
+use faro_proto::crockford::ALPHABET as CROCKFORD;
 
 /// A fresh enrollment code, `XXXX-XXXX` (40 bits). Short enough to type from a
 /// phone screen; safe because it is single-use, expires in 10 minutes, is bound
@@ -125,29 +125,6 @@ pub fn new_enroll_code() -> String {
     }
     let s: String = chars.iter().map(|&b| b as char).collect();
     format!("{}-{}", &s[..4], &s[4..])
-}
-
-/// Normalise a user-typed enrollment code to its 8 canonical characters.
-///
-/// Follows Crockford's decoding rules: case-insensitive, `I`/`L` read as `1`,
-/// `O` as `0`, and hyphens/spaces are ignored. Returns `None` for anything
-/// else so malformed input never reaches the database.
-pub fn normalize_enroll_code(input: &str) -> Option<String> {
-    if input.len() > 32 {
-        return None;
-    }
-    let mut out = String::with_capacity(8);
-    for c in input.chars() {
-        let c = match c.to_ascii_uppercase() {
-            '-' | ' ' => continue,
-            'I' | 'L' => '1',
-            'O' => '0',
-            c if c.is_ascii() && CROCKFORD.contains(&(c as u8)) => c,
-            _ => return None,
-        };
-        out.push(c);
-    }
-    (out.len() == 8).then_some(out)
 }
 
 #[cfg(test)]
@@ -199,15 +176,14 @@ mod tests {
         }
     }
 
+    /// Codes the server makes use only the alphabet that
+    /// `faro_proto::crockford::normalize_enroll_code`, which the server and
+    /// the devices both call, reads back unchanged.
     #[test]
-    fn enroll_code_normalization_rules() {
-        assert_eq!(normalize_enroll_code("abcd-efgh").unwrap(), "ABCDEFGH");
-        assert_eq!(normalize_enroll_code("o1l0 iIoO").unwrap(), "01101100");
-        assert!(normalize_enroll_code("ABCD-EFGU").is_none()); // U is not Crockford
-        assert!(normalize_enroll_code("ABCD-EFG").is_none());
-        assert!(normalize_enroll_code("ABCD-EFGHJ").is_none());
-        assert!(normalize_enroll_code("ABCD/EFGH").is_none());
-        assert!(normalize_enroll_code("ÅBCD-EFGH").is_none());
-        assert!(normalize_enroll_code(&"-".repeat(100)).is_none());
+    fn made_codes_are_in_the_shared_alphabet() {
+        for _ in 0..50 {
+            let code = new_enroll_code().replace('-', "");
+            assert!(code.bytes().all(|b| CROCKFORD.contains(&b)), "{code}");
+        }
     }
 }

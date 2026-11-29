@@ -71,8 +71,9 @@ pub mod delay_clock;
 
 pub use delay_clock::{DelayClock, InstanceTime, Observation};
 
-/// The most entries a `settings_change` carries (`MAX_SETTING_CHANGES` in
-/// `faro-mobile`). Longer lists are split over several events.
+/// The most entries a `settings_change` carries (`faro-mobile`'s
+/// `MAX_SETTING_CHANGES` is defined from it). Longer lists are split over
+/// several events.
 pub const MAX_CHANGES_PER_EVENT: usize = 32;
 
 /// The longest delay, in hours (BLOCKING.md §5, IOS.md §9). Longer values

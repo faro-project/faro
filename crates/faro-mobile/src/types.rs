@@ -293,8 +293,9 @@ pub struct SettingChangeRecord {
     pub new_value: Option<String>,
 }
 
-/// Bounds on what a settings change may carry.
-pub const MAX_SETTING_CHANGES: usize = 32;
+/// Bounds on what a settings change may carry. The count is the core's
+/// `MAX_CHANGES_PER_EVENT`, which splits longer lists over several events.
+pub const MAX_SETTING_CHANGES: usize = faro_core::loosening::MAX_CHANGES_PER_EVENT;
 pub const MAX_SETTING_KEY: usize = 64;
 pub const MAX_SETTING_VALUE: usize = 512;
 

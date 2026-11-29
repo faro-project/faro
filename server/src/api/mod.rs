@@ -32,6 +32,18 @@ use axum::extract::{FromRequest, Request};
 use axum::http::header;
 use serde::de::DeserializeOwned;
 
+/// A user id from a request path or body. One that isn't well formed is
+/// [`AppError::NotFound`], the same answer as for an id nobody has, so a
+/// malformed id tells the caller nothing more.
+pub(crate) fn parse_user(id: impl Into<String>) -> Result<faro_proto::UserId, AppError> {
+    let id = faro_proto::UserId::new(id);
+    if id.is_well_formed() {
+        Ok(id)
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
 /// Body limit for ordinary browser/API JSON requests.
 pub const JSON_MAX_BYTES: usize = 64 * 1024;
 
@@ -158,6 +170,18 @@ pub(crate) fn url_encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_malformed_user_id_is_not_found() {
+        let good = faro_proto::UserId::new("usr_abc-1_x");
+        assert_eq!(parse_user(good.as_str()).ok(), Some(good.clone()));
+        assert_eq!(parse_user(good.as_str().to_owned()).ok(), Some(good));
+        for bad in ["", "usr_", "dev_abc", "usr_a b", "usr_../x"] {
+            assert!(matches!(parse_user(bad), Err(AppError::NotFound)), "{bad}");
+        }
+    }
+
     #[test]
     fn url_encode_reserved() {
         assert_eq!(

@@ -23,6 +23,7 @@
 	import { date } from '#lib/format.ts';
 	import { getAllyKey, newAllyKey } from '#lib/keys/ally.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
+	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
 	import {
 		clearPendingInvite,
 		pendingInvite,
@@ -42,7 +43,6 @@
 	let info = $state<InviteInfo | null>(null);
 	let error = $state('');
 
-	const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 	let token = '';
 
 	// Ally acceptance.
@@ -62,7 +62,7 @@
 		// Keep the token out of the address bar (and history), but in memory
 		// so "Try again" still has it.
 		if (location.hash) {
-			token = (new URLSearchParams(location.hash.slice(1)).get('token') ?? '').trim();
+			token = tokenFromHash(location.hash);
 			history.replaceState(history.state, '', location.pathname + location.search);
 		}
 		if (!token) token = pendingInvite()?.token ?? '';
@@ -71,7 +71,7 @@
 			view = 'missing';
 			return;
 		}
-		if (!TOKEN_SHAPE.test(token)) {
+		if (!isRandomToken(token)) {
 			view = 'invalid';
 			return;
 		}
