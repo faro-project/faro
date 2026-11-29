@@ -55,7 +55,7 @@
 
 use super::journal::{ReportJournal, SavedTimeline, DAY_MS};
 use super::net::OutboxHandle;
-use super::status::StatusTx;
+use super::status::{ErrorSource, StatusTx};
 use super::supervisor::Supervisor;
 use crate::source::{CaptureTarget, SessionStatus, SourceCommand, SourceEvent};
 use crate::state::{Enrollment, StateDir, PERMISSIONS_FILE, SETTINGS_FILE, TIMELINE_FILE};
@@ -677,8 +677,10 @@ impl Core {
         }
         match self.outbox.recipients(&self.enrollment).await {
             Ok(Some(s)) => {
-                self.status
-                    .update(|st| st.manifest = Some(s.manifest_ref()));
+                self.status.update(|st| {
+                    st.manifest = Some(s.manifest_ref());
+                    st.clear_error(ErrorSource::Recipients);
+                });
                 self.recipients = Some(s.clone());
                 Some(s)
             }
@@ -688,7 +690,8 @@ impl Core {
             }
             Err(e) => {
                 tracing::error!(error = %e, "cannot load the recipient set");
-                self.status.update(|s| s.last_error = Some(e.to_string()));
+                self.status
+                    .update(|s| s.set_error(ErrorSource::Recipients, &e));
                 None
             }
         }
@@ -897,6 +900,7 @@ impl Core {
                     self.status.update(|s| {
                         s.events_committed += 1;
                         s.last_seq = Some(seq);
+                        s.clear_error(ErrorSource::Commit);
                     });
                     if h.urgency >= Urgency::Normal {
                         self.upload_poke.notify_one();
@@ -921,7 +925,7 @@ impl Core {
                 },
                 Err(e) => {
                     tracing::error!(error = %e, kind = %body.kind(), "cannot commit event");
-                    self.status.update(|s| s.last_error = Some(e.to_string()));
+                    self.status.update(|s| s.set_error(ErrorSource::Commit, &e));
                     return Err(CommitFail::Transient);
                 }
             }
@@ -1301,7 +1305,10 @@ impl Core {
         let n = self.unsealed.len() as u64;
         self.status.update(|s| {
             s.reports_unsealed = n;
-            s.last_error = Some("a report could not be sealed; retrying".into());
+            s.set_error(
+                ErrorSource::Report,
+                "a report could not be sealed; retrying",
+            );
         });
     }
 
@@ -1314,7 +1321,12 @@ impl Core {
         }
         self.next_report_retry = self.clock.mono_ms().saturating_add(REPORT_RETRY_MS);
         let n = self.unsealed.len() as u64;
-        self.status.update(|s| s.reports_unsealed = n);
+        self.status.update(|s| {
+            s.reports_unsealed = n;
+            if n == 0 {
+                s.clear_error(ErrorSource::Report);
+            }
+        });
     }
 
     /// Seal `[start, now)` and start a fresh journal at now.
