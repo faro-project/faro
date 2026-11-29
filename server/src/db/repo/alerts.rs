@@ -180,6 +180,7 @@ pub struct UndispatchedAlert {
     pub urgency: Urgency,
     pub extra_recipient: Option<UserId>,
     pub skip_recipient: Option<UserId>,
+    pub created_at_ms: i64,
 }
 
 pub async fn undispatched<'e>(
@@ -189,7 +190,7 @@ pub async fn undispatched<'e>(
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT id, member_id, device_id, source, kind, urgency, extra_recipient_id,
-                skip_recipient_id FROM alerts
+                skip_recipient_id, created_at FROM alerts
          WHERE dispatched_at IS NULL
          ORDER BY ROW_NUMBER() OVER (PARTITION BY member_id ORDER BY created_at, id),
                   created_at, id
@@ -215,6 +216,7 @@ pub async fn undispatched<'e>(
                 skip_recipient: r
                     .try_get::<Option<String>, _>("skip_recipient_id")?
                     .map(UserId::new),
+                created_at_ms: r.try_get("created_at")?,
             })
         })
         .collect()

@@ -67,8 +67,12 @@ pub async fn set_sharing(
     Path(id): Path<String>,
     ApiJson(req): ApiJson<SharingChoice>,
 ) -> AppResult<Json<SharingView>> {
-    let (group, _) = load(&state, &s, &id).await?;
-    require_writable(&state, &group)?;
+    let (group, me) = load(&state, &s, &id).await?;
+    // In an archived group, or with groups switched off, a person can still
+    // stop sharing (GROUPS.md §4, principle 6) but not start.
+    if (req.share_status && !me.share_status) || (req.share_allies && !me.share_allies) {
+        require_writable(&state, &group)?;
+    }
     let pool = state.db().pool();
     if !group_sharing::set_sharing(pool, &id, &s.user.id, req.share_status, req.share_allies)
         .await?

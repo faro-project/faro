@@ -258,6 +258,7 @@ A facilitator can invite several people at once, by pasting email addresses or p
 - **New people** get the same email with a 7-day link. Under `invite-only` registration, a group invite lets that address create an account, like an ally invite does today, unless the admin turns that off (§13).
 - Accepting shows the group's name, description, facilitators, meeting, a plain explanation that joining shares nothing about their computer, and the "What this group can see about me" settings, all off.
 - **An invitation stands only while its sender could send it now.** It stops working when the sender leaves or is removed, or when inviting is narrowed so that they no longer may (the group or the instance limits it to facilitators, or they step down). Someone can hold more than one invitation to a group (by address and by account, from different people). Joining spends all of them, and so does leaving or being removed, so nobody comes back on a leftover one.
+- **Limits on invitations.** Each invitation is an email from the instance, so one person has at most 200 open at once (the same number as a group's), may send 200 a day in all groups, and one address gets at most 3 invitation emails a day from anyone. A request over the daily limit is refused (`429 rate_limited`); an address over its own is skipped like a repeat. A declined invitation counts as standing until it would have expired, so a person who said no isn't invited to the same group again at once, and the inviter sees it as `pending` until then, the same as an invitation nobody answered (then "Not accepted", whatever happened). Invitation emails go out directly, like ally invitations and sign-in links, since the address may have no account to hold preferences; they are not retried.
 
 For a new person who wants to be monitored, the group page links them to the normal member onboarding (MEMBER-GUIDE.md). Joining a group doesn't require being a member or an ally.
 
@@ -291,7 +292,7 @@ P: Withdraw ──▶ request removed
 ```
 
 - A request can carry an optional note to the facilitators ("I'm new to the church and was told to ask about this group"), encrypted to the facilitators' keys and signed (§10.2, Phase B). In Phase A, requests carry no note.
-- **Private like proposals.** Other participants never see requests. The requester can't tell a decline from an expiry: a declined request reads as open to them (in their list, in the directory's "Requested" chip, in the 5-request limit, and as `already_requested` if they ask again) until it would have expired, as with a proposal's sender, and only then shows "Not accepted". After either, they can't ask the same group again for 30 days. A person may have at most 5 open join requests.
+- **Private like proposals.** Other participants never see requests. The requester can't tell a decline from an expiry: a declined request reads as open to them (in their list, in the directory's "Requested" chip, in the 5-request limit, and as `already_requested` if they ask again) until it would have expired, as with a proposal's sender, and only then shows "Not accepted". After either, they can't ask the same group again for 30 days. A person may have at most 5 open join requests, and may make at most 10 requests a day in all groups and 2 a day to one group, counting ones they withdrew (`429 rate_limited`), so asking and withdrawing in a loop can't keep notifying the facilitators.
 - **Facilitators can't see anything about a requester** beyond their display name and note: not whether they are monitored, nor who their allies are.
 - **No open joining.** Every join needs a facilitator's yes (principle 9). Real groups vet newcomers, and in Phase C each join must be signed into the roster by a facilitator (§10.3).
 - **Unlisting** removes the group from the directory at once. Open requests become "Not accepted". An admin can unlist any group, which is written to the admin log and tells the facilitators.
@@ -309,11 +310,11 @@ Facilitators can still invite people directly. A listed group's name is visible 
 | **Invite declined or expired** | The inviter sees "Not accepted", as with proposals. |
 | **Join request accepted** | Same as an accepted invite, and the requester is told. |
 | **Join request declined or expired** | The requester sees "Not accepted" (§8.8). |
-| **Leave** | Always possible, in one step. Facilitators are told. Open proposals become void. Alliances stay, and the confirmation says so: *"You'll stay allies with Jo and Alex. To end an alliance, go to Allies."* |
+| **Leave** | Always possible, in one step, also from an archived group and when groups are switched off (a person can also turn sharing off there, but not on). Facilitators are told. Open proposals become void. Alliances stay, and the confirmation says so: *"You'll stay allies with Jo and Alex. To end an alliance, go to Allies."* |
 | **Removed by a facilitator** | The person is told (normal). Same effects as leaving. |
 | **Archived by a facilitator or admin** | Everyone is told. The group is unlisted. The roster and history become read-only for 30 days, then the group is deleted. Open proposals and join requests become void. Alliances stay. An admin archive is written to the admin log. |
 | **Last facilitator's account deleted** (§12 purge) | The participant who joined first is offered the facilitator role. If nobody accepts within 14 days, the group continues without facilitators: proposals, reach out and check-ins keep working, but nobody can invite, accept join requests, remove or edit, and the group is unlisted. Admins see the group flagged "No facilitator". In Phase C, roster changes wait for a facilitator too (§10.5). |
-| **Account deletion requested** (hold) | The person stays in their groups during the 7-day hold but can't send or receive proposals or join requests. Their participant rows, proposals, join requests, notes, reach-outs and check-ins are deleted in the purge. |
+| **Account deletion requested** (hold), or account disabled | The person stays in their groups during the 7-day hold but can't send or receive proposals or join requests: their open ones become void at once, so accepting one never says anything about the account. Their participant rows, proposals, join requests, notes, reach-outs and check-ins are deleted in the purge. |
 | **Account disabled** | The person stays listed but is shown as unavailable. Their open proposals and join requests become void. |
 | **A participant hits `MAX_ALLIES`** | Offers to them stay open, and accepting one fails with an explanation for them only. |
 | **Participant limit reached** | Only if the facilitators set one. Invites and join requests are refused with "This group is full", and a listing shows "Full". Groups have no limit otherwise (decision 7). |
@@ -425,7 +426,7 @@ Under Admin → Settings → Groups:
 
 | Setting | Default | Notes |
 |---|---|---|
-| Groups enabled | On | Off hides the feature; existing groups become read-only and unlisted. Alliances are never affected. |
+| Groups enabled | On | Off hides the feature; existing groups become read-only and unlisted, though people can still leave and turn sharing off. Alliances are never affected. |
 | Who can create groups | Anyone | Or: admins only. |
 | Who can list groups | Facilitators | Or: admins only (a facilitator asks, an admin lists), or nobody (no directory). |
 | Who can invite into a group | Facilitators | Or: any participant. A facilitator can choose per group, within this setting. |
@@ -438,7 +439,7 @@ There is deliberately no instance-wide group size limit (decision 7).
 
 ## 14. Notifications
 
-All new kinds use the existing alert and notifier pipeline (ARCHITECTURE.md §5.4). Notification text stays content-free and never names the group (principle 7). **None of the new kinds is tamper-class.** The existing tamper-class kinds (`ally_removed` and the others) fire unchanged for alliances formed in groups.
+All new kinds use the existing alert and notifier pipeline (ARCHITECTURE.md §5.4), except the invitation email itself, which is sent directly (§8.7). Notification text stays content-free and never names the group (principle 7). **None of the new kinds is tamper-class.** The existing tamper-class kinds (`ally_removed` and the others) fire unchanged for alliances formed in groups.
 
 | Kind | To | Urgency | Notification text |
 |---|---|---|---|

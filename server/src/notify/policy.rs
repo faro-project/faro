@@ -153,8 +153,9 @@ impl QuietHours {
 ///
 /// Quiet hours defer **every** notification, tamper-class included: an
 /// urgent tamper alert at 02:00 is delivered at the end of quiet hours
-/// rather than waking the ally. Tamper alerts still cannot be dropped, and
-/// the feed shows them immediately.
+/// rather than waking the ally. Tamper alerts still cannot be dropped, the
+/// feed shows them immediately, and [`hold_until`] bounds how long quiet
+/// hours may hold one.
 pub fn quiet_until(now_ms: i64, q: Option<&QuietHours>) -> Option<i64> {
     let q = q?;
     if !q.contains(now_ms) {
@@ -164,6 +165,30 @@ pub fn quiet_until(now_ms: i64, q: Option<&QuietHours>) -> Option<i64> {
     let delta_min = (i64::from(q.end_min) - m).rem_euclid(DAY_MIN);
     let minute_start = now_ms - now_ms.rem_euclid(60_000);
     Some(minute_start + delta_min * 60_000)
+}
+
+/// The longest quiet hours may hold back a tamper-class notification, from
+/// when it was queued (#236). Quiet hours can be up to 23 h 59 min long,
+/// and a retry can land back inside them; neither may keep a tamper alert
+/// from an ally for more than this.
+pub const MAX_TAMPER_QUIET_HOLD_MS: i64 = 12 * 3600 * 1000;
+
+/// When a notification queued at `created_at_ms` may go out, given
+/// `quiet_until` (the end of the quiet hours `now_ms` falls in, if any):
+/// `None` to send now. A tamper-class one is held at most
+/// [`MAX_TAMPER_QUIET_HOLD_MS`] in all.
+pub fn hold_until(
+    now_ms: i64,
+    created_at_ms: i64,
+    quiet_until: Option<i64>,
+    tamper: bool,
+) -> Option<i64> {
+    let until = quiet_until?;
+    if !tamper {
+        return Some(until);
+    }
+    let cap = created_at_ms.saturating_add(MAX_TAMPER_QUIET_HOLD_MS);
+    (cap > now_ms).then_some(until.min(cap))
 }
 
 /// Delivery attempts before a notification is marked `failed`.
@@ -405,6 +430,31 @@ mod tests {
                     prop_assert!(t - MIN < now || q.contains(t - MIN));
                 }
             }
+        }
+
+        /// #236: however long the quiet hours and however often a retry
+        /// lands back in them, a tamper-class notification is held at most
+        /// [`MAX_TAMPER_QUIET_HOLD_MS`] after it was queued.
+        #[test]
+        fn quiet_hours_hold_tamper_alerts_at_most_twelve_hours(
+            created in 0i64..4_000_000_000_000,
+            waited in 0i64..(48 * 3600 * 1000),
+            start in 0u16..1440,
+            end in 0u16..1440,
+            tz in -840i16..=840,
+        ) {
+            let q = QuietHours { start_min: start, end_min: end, tz_offset_min: tz };
+            let now = created + waited;
+            let quiet = quiet_until(now, Some(&q));
+            match hold_until(now, created, quiet, true) {
+                None => {}
+                Some(t) => {
+                    prop_assert!(t > now);
+                    prop_assert!(t <= created + MAX_TAMPER_QUIET_HOLD_MS);
+                }
+            }
+            // Other notifications keep the whole window.
+            prop_assert_eq!(hold_until(now, created, quiet, false), quiet);
         }
 
         #[test]

@@ -96,6 +96,14 @@ pub async fn set_admin(
     }
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    // An admin disabled or demoted while this request was in flight can't
+    // finish it (#240).
+    if let Some(a) = actor {
+        match users::by_id(&mut *tx, a).await? {
+            Some(u) if u.roles.admin && !u.disabled => {}
+            _ => return Err(AppError::Forbidden("not_an_admin")),
+        }
+    }
     let r = set_admin_in(&mut tx, target, admin, by, now).await?;
     tx.commit().await?;
     tracing::info!(

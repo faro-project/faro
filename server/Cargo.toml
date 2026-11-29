@@ -44,7 +44,11 @@ clap.workspace = true
 tokio.workspace = true
 axum.workspace = true
 tower = { workspace = true, features = ["util"] }
-tower-http.workspace = true
+tower-http = { workspace = true, features = ["timeout"] }
+# The listener serves connections itself, with a timer, so it can bound
+# header, idle and body time (#240). Both are already in the tree (axum).
+hyper = { version = "1.13", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["server", "server-graceful", "http1", "service", "tokio"] }
 sqlx.workspace = true
 tokio-util = { version = "0.7.20", features = ["rt"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

@@ -106,6 +106,43 @@ pub(crate) fn database_path(dir: &Path) -> PathBuf {
     dir.join(OUTBOX_FILE)
 }
 
+/// The `mobile_state` record `key`, read through `conn`: this store's
+/// connection, or another connection's open transaction on the same
+/// database (`Outbox::append_exclusive_with`).
+pub(crate) fn get_in<T: DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<T>, FaroError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM mobile_state WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(|s| {
+        serde_json::from_str(&s)
+            .map_err(|e| FaroError::storage(format!("stored {key} is corrupt: {e}")))
+    })
+    .transpose()
+}
+
+/// Store `value` under `key` through `conn`, replacing what is there (see
+/// [`get_in`]).
+pub(crate) fn put_in<T: Serialize>(
+    conn: &Connection,
+    key: &str,
+    value: &T,
+) -> Result<(), FaroError> {
+    let json = serde_json::to_string(value).map_err(FaroError::storage)?;
+    conn.execute(
+        "INSERT INTO mobile_state (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, json],
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn open(dir: &Path) -> Result<Store, FaroError> {
         ensure_dir(dir)?;
@@ -137,30 +174,12 @@ impl Store {
     }
 
     pub(crate) fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, FaroError> {
-        let raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM mobile_state WHERE key = ?1",
-                [key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        raw.map(|s| {
-            serde_json::from_str(&s)
-                .map_err(|e| FaroError::storage(format!("stored {key} is corrupt: {e}")))
-        })
-        .transpose()
+        get_in(&self.conn, key)
     }
 
     /// Store `value` under `key`, replacing what is there.
     pub(crate) fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<(), FaroError> {
-        let json = serde_json::to_string(value).map_err(FaroError::storage)?;
-        self.conn.execute(
-            "INSERT INTO mobile_state (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, json],
-        )?;
-        Ok(())
+        put_in(&self.conn, key, value)
     }
 
     /// Store `value` under `key` unless something is there already, in one
@@ -197,27 +216,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw: Option<String> = tx
-            .query_row(
-                "SELECT value FROM mobile_state WHERE key = ?1",
-                [key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let old = raw
-            .map(|s| {
-                serde_json::from_str(&s)
-                    .map_err(|e| FaroError::storage(format!("stored {key} is corrupt: {e}")))
-            })
-            .transpose()?;
-        let (new, out) = f(old);
+        let (new, out) = f(get_in(&tx, key)?);
         if let Some(new) = new {
-            let json = serde_json::to_string(&new).map_err(FaroError::storage)?;
-            tx.execute(
-                "INSERT INTO mobile_state (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, json],
-            )?;
+            put_in(&tx, key, &new)?;
         }
         tx.commit()?;
         Ok(out)

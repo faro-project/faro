@@ -172,6 +172,7 @@ Anyone who controls their own computer can switch Faro off. Faro can't prevent t
 | **Faro kept restarting** | Faro was stopped and had to restart several times within an hour. |
 | **Faro stopped on a computer** | Faro was uninstalled, moved to another server, or the member deleted their account. |
 | ***Computer* isn't sending what it records** | The computer is online, but something is holding back what Faro records. |
+| ***Computer* isn't sending its reports** | The computer is online, but no daily report has arrived from it for more than a day. |
 | **Events from *computer* are missing** | Some records never arrived, or were removed. |
 | ***Computer* sent something that didn't verify** | Something arrived that the member's computer didn't really send, or that was changed on the way. |
 | ***Computer*'s clock is wrong** | The computer's time is very different from the server's. |
@@ -210,7 +211,7 @@ For each kind of item, choose **Right away**, **Hourly digest** or **Off**:
 
 The **hourly digest** is one email that gathers up everything waiting, sent an hour after the first item in it.
 
-Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. Click **Save** when you're done.
+Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. The alerts that can't be switched off (below) wait at most 12 hours, however long your quiet hours are. Click **Save** when you're done.
 
 These settings are for this one person. If you support more than one person, set each one separately. Faro only sends email for now; there are no phone notifications yet. Whatever you choose, everything still appears on the **Activity** tab.
 
@@ -226,6 +227,7 @@ That's on purpose. If these alerts could be switched off, Faro could be quietly 
 | **Faro stopped on a computer** | Urgent |
 | ***Computer* stopped checking in** | Urgent |
 | ***Computer* isn't sending what it records** | Urgent |
+| ***Computer* isn't sending its reports** | Urgent |
 | **Events from *computer* are missing** | Urgent |
 | ***Computer* sent something that didn't verify** | Urgent |
 | ***Computer* was removed** | Urgent |

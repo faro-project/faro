@@ -10,7 +10,9 @@
 //!    never logged at all.
 //! 2. **Request body limit** ([`MAX_REQUEST_BYTES`]): a global backstop. Each
 //!    extractor applies its own, tighter limit (64 KiB for browser JSON, per
-//!    type for device uploads) *before* any parsing or signature work.
+//!    type for device uploads) *before* any parsing or signature work. A
+//!    body that sends nothing for [`BODY_IDLE_TIMEOUT`] is cut off, so a
+//!    slow client can't hold a request open (#240).
 //! 3. **Security headers**, set only if a handler did not set its own (so the
 //!    web app can send a page CSP): `nosniff`,
 //!    `Referrer-Policy: no-referrer`, a deny-all CSP with
@@ -47,10 +49,15 @@ use axum::Router;
 use faro_proto::api::{UPDATES_PATH, WELL_KNOWN_PATH};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::timeout::RequestBodyTimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 /// Global request-body ceiling (largest per-endpoint limit plus headroom).
 pub const MAX_REQUEST_BYTES: usize = 9 * 1024 * 1024;
+
+/// A request body that sends nothing for this long fails (the timer
+/// restarts with every chunk, so a large upload on a slow link is fine).
+pub const BODY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// API responses never embed or frame anything.
 pub const API_CSP: &str =
@@ -414,6 +421,7 @@ pub fn build(state: AppState) -> Router {
         ));
     }
     app.layer(RequestBodyLimitLayer::new(MAX_REQUEST_BYTES))
+        .layer(RequestBodyTimeoutLayer::new(BODY_IDLE_TIMEOUT))
         .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
             let route = req
                 .extensions()

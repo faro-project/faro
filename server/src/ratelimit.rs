@@ -185,29 +185,67 @@ pub fn client_key(ip: IpAddr) -> String {
 /// The client address used for rate limiting.
 ///
 /// Behind a reverse proxy the TCP peer is the proxy, so the **rightmost**
-/// `X-Forwarded-For` entry is used: it is the address the (trusted) proxy saw,
-/// whereas entries further left are client-controlled. Without
-/// `behind_proxy` the header is ignored entirely, since anyone could set it.
+/// `X-Forwarded-For` entry is used: it is the address the proxy saw,
+/// whereas entries further left are client-controlled. That is only safe
+/// when the proxy sets or overwrites the header, which SELF-HOSTING.md
+/// shows how to do for nginx (a bare `proxy_pass` forwards the client's own
+/// header unchanged).
+///
+/// The header is trusted only from a peer that can be the proxy (#242): a
+/// loopback or private address ([`crate::conn_limit::is_local`]), which
+/// covers a proxy or tunnel on the same machine, in the same compose
+/// network, or behind Docker's port mapping. A request straight from a
+/// public address (Faro's port left open to the internet with
+/// `behind_proxy` on) is keyed by that address, whatever the header says.
+/// Without `behind_proxy` the header is ignored entirely.
 pub fn client_ip(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     behind_proxy: bool,
 ) -> Option<IpAddr> {
-    if behind_proxy {
-        // Take the rightmost *raw* entry and parse only that: skipping an
-        // unparseable entry would fall back to a client-controlled one.
-        let forwarded = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .next_back()
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok());
-        if forwarded.is_some() {
-            return forwarded;
-        }
+    let peer = peer.map(|p| p.ip());
+    if !behind_proxy {
+        return peer;
     }
-    peer.map(|p| p.ip())
+    let header = headers.get_all("x-forwarded-for").iter().next_back();
+    let Some(proxy) = peer.filter(|p| crate::conn_limit::is_local(*p)) else {
+        if header.is_some() {
+            warn_once(
+                &DIRECT_WITH_HEADER,
+                "a request with X-Forwarded-For reached Faro directly from a public address, \
+                 so the header was ignored: with behind_proxy, Faro's port should only be \
+                 reachable by the proxy (listen on 127.0.0.1, or publish the port on \
+                 127.0.0.1 only)",
+            );
+        }
+        return peer;
+    };
+    // Take the rightmost *raw* entry and parse only that: skipping an
+    // unparseable entry would fall back to a client-controlled one.
+    let forwarded = header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok());
+    if forwarded.is_none() {
+        warn_once(
+            &NO_HEADER,
+            "behind_proxy is set but a request arrived from the proxy without a usable \
+             X-Forwarded-For, so its clients share one rate limit: make the proxy set the \
+             header (docs/SELF-HOSTING.md, \"Behind a reverse proxy\")",
+        );
+    }
+    forwarded.or(Some(proxy))
+}
+
+static NO_HEADER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DIRECT_WITH_HEADER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Log a misconfiguration once per process (never the addresses involved).
+fn warn_once(flag: &std::sync::atomic::AtomicBool, message: &'static str) {
+    if !flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!("{message}");
+    }
 }
 
 /// Middleware for unauthenticated routes: one bucket per (client IP, route).
@@ -377,5 +415,34 @@ mod tests {
             Some(IpAddr::from([127, 0, 0, 1]))
         );
         assert_eq!(client_ip(&HeaderMap::new(), None, false), None);
+    }
+
+    #[test]
+    fn forwarded_for_is_trusted_only_from_a_local_peer() {
+        // #242: Faro's port reached directly from the internet, with a
+        // header made up per request, must not get a fresh bucket each time.
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "198.51.100.1".parse().unwrap());
+        let public = Some(SocketAddr::from(([203, 0, 113, 9], 5000)));
+        assert_eq!(
+            client_ip(&h, public, true),
+            Some(IpAddr::from([203, 0, 113, 9]))
+        );
+        // Docker's gateway, a compose network, a LAN proxy: trusted.
+        for proxy in [[172, 17, 0, 1], [10, 0, 0, 2], [192, 168, 1, 5]] {
+            let peer = Some(SocketAddr::from((proxy, 5000)));
+            assert_eq!(
+                client_ip(&h, peer, true),
+                Some(IpAddr::from([198, 51, 100, 1])),
+                "{proxy:?}"
+            );
+        }
+        let v6 = Some(SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 5000)));
+        assert_eq!(
+            client_ip(&h, v6, true),
+            Some(IpAddr::from([198, 51, 100, 1]))
+        );
+        // No peer known: nothing to trust the header from.
+        assert_eq!(client_ip(&h, None, true), None);
     }
 }

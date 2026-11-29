@@ -39,6 +39,8 @@ pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static)
 pub struct World {
     pub t: TestApp,
     pub addr: SocketAddr,
+    /// The path the instance is served under (`""` at the root).
+    pub prefix: &'static str,
     pub member: UserId,
     pub member_session: String,
     pub member_keys: MemberKeys,
@@ -51,12 +53,28 @@ impl World {
     }
 
     pub async fn with_config(tweak: impl FnOnce(&mut faro_server::config::Config)) -> World {
+        Self::build(tweak, "").await
+    }
+
+    /// The instance served under `prefix` (such as `/faro`), as behind a
+    /// proxy that strips it: the server's router sees `/v1/...`.
+    pub async fn with_prefix(prefix: &'static str) -> World {
+        Self::build(|_| {}, prefix).await
+    }
+
+    async fn build(
+        tweak: impl FnOnce(&mut faro_server::config::Config),
+        prefix: &'static str,
+    ) -> World {
         let t = TestApp::with_config(tweak).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
         let addr = listener.local_addr().expect("address");
-        let app = faro_server::router::build(t.state.clone());
+        let mut app = faro_server::router::build(t.state.clone());
+        if !prefix.is_empty() {
+            app = axum::Router::new().nest(prefix, app);
+        }
         tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -74,6 +92,7 @@ impl World {
         World {
             t,
             addr,
+            prefix,
             member,
             member_session,
             member_keys,
@@ -82,7 +101,7 @@ impl World {
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}/", self.addr)
+        format!("http://{}{}/", self.addr, self.prefix)
     }
 
     /// The member key fingerprint the member's browser puts in the link.

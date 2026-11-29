@@ -1266,3 +1266,99 @@ async fn retention_removes_old_requests_and_the_purge_removes_a_persons_rows() {
     let r = t.get("/v1/groups", Some(&a.s)).await;
     assert_eq!(r.status, StatusCode::OK);
 }
+
+/// #230: withdrawing frees the open-request slot and has no cool-down, so
+/// asking is limited per day, in one group and in all.
+#[tokio::test]
+async fn asking_and_withdrawing_in_a_loop_is_limited() {
+    let t = TestApp::new().await;
+    let a = person(&t, "ann").await;
+    let b = person(&t, "bob").await;
+    let gid = group_by(&t, &a).await;
+    list_group(&t, &gid, &a).await;
+    for _ in 0..2 {
+        assert_eq!(ask(&t, &gid, &b).await.status, StatusCode::CREATED);
+        let r = call(
+            &t,
+            Method::DELETE,
+            &format!("/v1/groups/{gid}/join-requests/me"),
+            None,
+            &b.s,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
+    let r = ask(&t, &gid, &b).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{:?}", r.body);
+    t.clock.advance_ms(DAY + 1);
+    assert_eq!(ask(&t, &gid, &b).await.status, StatusCode::CREATED);
+}
+
+/// #253: a disabled account's open join requests end at once, so accepting
+/// one says nothing about the account.
+#[tokio::test]
+async fn disabling_an_account_voids_its_join_requests() {
+    let t = TestApp::new().await;
+    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let a = person(&t, "ann").await;
+    let b = person(&t, "bob").await;
+    let gid = group_by(&t, &a).await;
+    list_group(&t, &gid, &a).await;
+    let r = ask(&t, &gid, &b).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let rid = r.body["id"].as_str().unwrap().to_owned();
+    let r = t
+        .post(
+            &format!("/admin/api/users/{}/disable", b.id),
+            json!({}),
+            Some(&admin_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let r = requests(&t, &gid, &a).await;
+    assert_eq!(r.body["items"].as_array().unwrap().len(), 0, "{:?}", r.body);
+    let r = decide(&t, &rid, "accept", &a).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
+}
+
+/// #253: purging the last participant of a group that already had no
+/// facilitator archives it, not leaves it empty.
+#[tokio::test]
+async fn purging_the_last_participant_archives_the_group() {
+    let t = TestApp::new().await;
+    let a = person(&t, "ann").await;
+    let b = person(&t, "bob").await;
+    let gid = group_by(&t, &a).await;
+    {
+        let mut conn = t.state.db().pool().acquire().await.unwrap();
+        repo::add_participant(
+            &mut *conn,
+            &gid,
+            &b.id,
+            repo::Role::Participant,
+            Some(&a.id),
+            repo::JoinedVia::Invite,
+            t.clock_ms(),
+        )
+        .await
+        .unwrap();
+        // Ann's account is gone already: the group has no facilitator.
+        sqlx::query("UPDATE group_participants SET state = 'left' WHERE user_id = $1")
+            .bind(a.id.as_str())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        repo::before_user_purge(&mut conn, &b.id, t.clock_ms())
+            .await
+            .unwrap();
+    }
+    let archived: Option<i64> =
+        sqlx::query("SELECT archived_at FROM accountability_groups WHERE id = $1")
+            .bind(&gid)
+            .fetch_one(t.state.db().pool())
+            .await
+            .unwrap()
+            .try_get("archived_at")
+            .unwrap();
+    assert!(archived.is_some());
+}

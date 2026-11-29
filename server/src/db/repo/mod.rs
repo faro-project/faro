@@ -34,6 +34,7 @@ pub mod sessions;
 pub mod stats;
 pub mod uptime;
 pub mod users;
+pub mod worker_status;
 
 use sqlx::any::AnyRow;
 use sqlx::Row;

@@ -1,5 +1,7 @@
-//! `uplink::drain_events` against a stub instance: what is deleted from the
-//! outbox after a permanent refusal, a `retry_later`, a `413` and a `429`.
+//! `uplink::drain_events` and `uplink::send_heartbeat` against a stub
+//! instance: what is deleted from the outbox after a permanent refusal, a
+//! `retry_later`, a `413` and a `429`, and how the chain follows an
+//! instance that is ahead of it (a device put back to an older copy, #202).
 
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -11,15 +13,18 @@ use faro_client::link::parse_instance_url;
 use faro_client::uplink::{self, EventsDrained, OutboxAccess, RefusedEvent, UplinkError};
 use faro_core::clock::SystemClock;
 use faro_core::outbox::PendingReport;
-use faro_core::OutboxError;
+use faro_core::{ChainSkip, OutboxError};
 use faro_crypto::{ChainHead, SigningKey};
-use faro_proto::api::{ApiError, EventResult, EventsBatchRequest, EventsBatchResponse};
+use faro_proto::api::{
+    ApiError, DeviceState, EventResult, EventsBatchRequest, EventsBatchResponse, HeartbeatResponse,
+};
 use faro_proto::{
     DeviceId, EventHeader, EventKind, Hash32, InstanceId, SignedEvent, Urgency,
     EVENT_HEADER_VERSION,
 };
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +36,18 @@ struct Stub {
     script: Arc<Script>,
     /// The seqs of every batch received, in order.
     batches: Arc<Mutex<Vec<Vec<u64>>>>,
+    /// The `acked_through` a heartbeat answers with.
+    heartbeat_acked: Arc<Mutex<Option<u64>>>,
+}
+
+async fn heartbeat(State(stub): State<Stub>) -> Response {
+    Json(HeartbeatResponse {
+        server_time_ms: 0,
+        next_in_secs: 300,
+        acked_through: *stub.heartbeat_acked.lock().unwrap(),
+        block_list_version: None,
+    })
+    .into_response()
 }
 
 async fn events(State(stub): State<Stub>, Json(req): Json<EventsBatchRequest>) -> Response {
@@ -71,9 +88,11 @@ async fn serve(
     let stub = Stub {
         script: Arc::new(script),
         batches: Arc::default(),
+        heartbeat_acked: Arc::default(),
     };
     let app = Router::new()
         .route("/v1/events:batch", post(events))
+        .route("/v1/heartbeat", post(heartbeat))
         .with_state(stub.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -96,7 +115,7 @@ async fn serve(
 /// An in-memory outbox holding seqs `0..n`.
 struct Mem {
     events: Mutex<BTreeMap<u64, SignedEvent>>,
-    next_seq: u64,
+    next_seq: AtomicU64,
 }
 
 impl Mem {
@@ -131,19 +150,23 @@ impl Mem {
             .collect();
         Mem {
             events: Mutex::new(events),
-            next_seq: n,
+            next_seq: AtomicU64::new(n),
         }
     }
 
     fn left(&self) -> Vec<u64> {
         self.events.lock().unwrap().keys().copied().collect()
     }
+
+    fn next_seq(&self) -> u64 {
+        self.next_seq.load(Ordering::SeqCst)
+    }
 }
 
 impl OutboxAccess for Mem {
     fn head(&self) -> impl Future<Output = Result<ChainHead, OutboxError>> + Send {
         std::future::ready(Ok(ChainHead {
-            next_seq: self.next_seq,
+            next_seq: self.next_seq(),
             prev_hash: Hash32::ZERO,
         }))
     }
@@ -160,6 +183,24 @@ impl OutboxAccess for Mem {
         let before = evs.len();
         evs.retain(|&seq, _| seq > acked);
         std::future::ready(Ok((before - evs.len()) as u64))
+    }
+    /// `faro_core::Outbox::skip_past`'s rule, without its bound.
+    fn skip_past(
+        &self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> impl Future<Output = Result<Option<ChainSkip>, OutboxError>> + Send {
+        let next = self.next_seq();
+        let target = instance_head + 2;
+        let skip = ((next <= instance_head || diverged) && next < target).then(|| {
+            self.next_seq.store(target, Ordering::SeqCst);
+            ChainSkip {
+                instance_head,
+                from_seq: next,
+                to_seq: target - 1,
+            }
+        });
+        std::future::ready(Ok(skip))
     }
     fn pending_reports(
         &self,
@@ -352,4 +393,153 @@ async fn mismatched_answers_keep_the_rest() {
     let (r, _) = drain(&client, &outbox).await;
     assert_eq!(r.unwrap(), EventsDrained::Done);
     assert_eq!(outbox.left(), vec![1, 2]);
+}
+
+/// Put back to an older copy (#202): the device signed seqs 0..3 again,
+/// which the instance holds (with other events) through 6. Each is refused
+/// as a rewrite; the chain moves past the instance's head, so the next
+/// event is 8, which the instance takes as a gap, not 3 again.
+#[tokio::test]
+async fn a_restored_device_moves_past_the_instance() {
+    let (_stub, client) = serve(|seqs| {
+        let results = seqs
+            .iter()
+            .map(|&seq| EventResult::Rejected {
+                seq,
+                reason: "conflicting_rewrite".into(),
+            })
+            .collect();
+        answer(results, Some(6))
+    })
+    .await;
+    let outbox = Mem::new(3);
+    let (r, refused) = drain(&client, &outbox).await;
+    assert_eq!(
+        r.unwrap(),
+        EventsDrained::MovedPast(ChainSkip {
+            instance_head: 6,
+            from_seq: 3,
+            to_seq: 7
+        })
+    );
+    assert_eq!(refused.len(), 3);
+    assert!(refused
+        .iter()
+        .all(|r| r.chain_diverged() && r.instance_alerted()));
+    assert!(outbox.left().is_empty(), "never taken, and never will be");
+    assert_eq!(outbox.next_seq(), 8);
+}
+
+/// Restored with nothing left to send but behind the instance: the
+/// duplicates are dropped as held, and the chain moves past.
+#[tokio::test]
+async fn behind_the_instance_with_duplicates_moves_past() {
+    let (_stub, client) = serve(|seqs| {
+        answer(
+            seqs.iter()
+                .map(|&seq| EventResult::Duplicate { seq })
+                .collect(),
+            Some(9),
+        )
+    })
+    .await;
+    let outbox = Mem::new(2);
+    let (r, refused) = drain(&client, &outbox).await;
+    assert_eq!(
+        r.unwrap(),
+        EventsDrained::MovedPast(ChainSkip {
+            instance_head: 9,
+            from_seq: 2,
+            to_seq: 10
+        })
+    );
+    assert!(refused.is_empty());
+    assert!(outbox.left().is_empty());
+}
+
+/// The instance holds another event at this device's newest seq: the next
+/// seq can't link to it, so it is skipped too.
+#[tokio::test]
+async fn a_rewrite_at_the_head_skips_one() {
+    let (_stub, client) = serve(|seqs| {
+        let results = seqs
+            .iter()
+            .map(|&seq| match seq {
+                2 => EventResult::Rejected {
+                    seq,
+                    reason: "conflicting_rewrite".into(),
+                },
+                _ => EventResult::Duplicate { seq },
+            })
+            .collect();
+        answer(results, Some(2))
+    })
+    .await;
+    let outbox = Mem::new(3);
+    let (r, refused) = drain(&client, &outbox).await;
+    assert_eq!(
+        r.unwrap(),
+        EventsDrained::MovedPast(ChainSkip {
+            instance_head: 2,
+            from_seq: 3,
+            to_seq: 3
+        })
+    );
+    assert_eq!(refused.len(), 1);
+    assert_eq!(outbox.next_seq(), 4);
+}
+
+/// A heartbeat's `acked_through` deletes nothing (#202): it doesn't say
+/// the instance holds *these* events. At or past the chain head, it moves
+/// the head past it.
+#[tokio::test]
+async fn a_heartbeat_ack_deletes_nothing() {
+    use faro_client::enroll::Enrollment;
+    use faro_proto::{SignPublicKey, UserId};
+    let (stub, client) = serve(accept_all).await;
+    let e = Enrollment {
+        instance_url: client.base_url().to_string(),
+        instance_id: InstanceId::new("ins_test"),
+        instance_name: "Test".into(),
+        instance_identity_pubkey: SignPublicKey([1; 32]),
+        device_id: DeviceId::new("dev_test"),
+        device_token: "token".into(),
+        member_id: UserId::new("usr_m"),
+        member_sign_pubkey: SignPublicKey([2; 32]),
+        device_name: "Laptop".into(),
+        enrolled_at_ms: 1,
+    };
+    let key = SigningKey::generate();
+    let clock = SystemClock::new();
+    let outbox = Mem::new(3);
+    let send = || {
+        uplink::send_heartbeat(
+            &client,
+            &outbox,
+            &key,
+            &e,
+            &clock,
+            DeviceState::Active,
+            None,
+        )
+    };
+
+    *stub.heartbeat_acked.lock().unwrap() = Some(1);
+    let sent = send().await.unwrap();
+    assert_eq!(sent.response.acked_through, Some(1));
+    assert_eq!(sent.moved_past, None);
+    assert_eq!(outbox.left(), vec![0, 1, 2], "kept for drain_events");
+
+    *stub.heartbeat_acked.lock().unwrap() = Some(4);
+    let sent = send().await.unwrap();
+    assert_eq!(
+        sent.moved_past,
+        Some(ChainSkip {
+            instance_head: 4,
+            from_seq: 3,
+            to_seq: 5
+        })
+    );
+    assert_eq!(outbox.left(), vec![0, 1, 2]);
+    assert_eq!(outbox.next_seq(), 6);
 }

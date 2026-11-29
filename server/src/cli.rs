@@ -88,6 +88,10 @@ pub enum Command {
         /// Path to faro.toml (optional; FARO_* env vars override it).
         #[arg(long, env = "FARO_CONFIG")]
         config: Option<PathBuf>,
+        /// Check it as `serve --behind-proxy` runs it (the same as
+        /// `behind_proxy = true` in the config).
+        #[arg(long)]
+        behind_proxy: bool,
         /// Development mode (see `serve --dev`).
         #[arg(long)]
         dev: bool,
@@ -603,10 +607,12 @@ pub fn main() -> ExitCode {
                     }
                     Command::Doctor {
                         config,
+                        behind_proxy,
                         dev,
                         no_smtp_check,
                     } => {
-                        let cfg = load_config(config.as_deref(), std::env::vars(), false, dev)?;
+                        let cfg =
+                            load_config(config.as_deref(), std::env::vars(), behind_proxy, dev)?;
                         run_doctor(cfg, !no_smtp_check).await
                     }
                     Command::Updates { action } => run_updates(action).await,
@@ -673,6 +679,20 @@ mod tests {
             "Ann",
         ]);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn doctor_takes_behind_proxy_like_serve() {
+        // #242: a server started with --behind-proxy was reported as
+        // `FAIL tls` by a doctor that couldn't be told the same.
+        let cli = Cli::try_parse_from(["faro-server", "doctor", "--behind-proxy"]).expect("parses");
+        assert!(matches!(
+            cli.command,
+            Command::Doctor {
+                behind_proxy: true,
+                ..
+            }
+        ));
     }
 
     #[test]
