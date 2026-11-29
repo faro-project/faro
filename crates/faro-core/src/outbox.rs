@@ -123,6 +123,12 @@ pub enum OutboxError {
     NotSuccessor,
     #[error("ack through {acked} is beyond the chain head (next seq {next_seq})")]
     AckBeyondHead { acked: u64, next_seq: u64 },
+    /// [`Outbox::skip_past`] was asked to move the chain further than
+    /// [`MAX_SKIP`]. Nothing changed.
+    #[error(
+        "the instance's head {instance_head} is too far past the chain head (next seq {next_seq})"
+    )]
+    SkipTooFar { instance_head: u64, next_seq: u64 },
     #[error("stored data is corrupt: {0}")]
     Corrupt(String),
     #[error("value out of range for storage: {0}")]
@@ -176,6 +182,28 @@ pub enum ManifestAnchor {
     /// no anchor is available, and surface the accepted ally list to the
     /// member so a stale one is noticed.
     TrustOnFirstUse,
+}
+
+/// The most seqs one [`Outbox::skip_past`] may skip: far more than any
+/// device writes between a backup and its restore, and small enough that
+/// an instance that lies about its head can't use up the chain's `seq`
+/// space.
+pub const MAX_SKIP: u64 = 1 << 32;
+
+/// Seqs the device gave up, from [`Outbox::skip_past`]: the instance
+/// already held events through `instance_head` that this device's chain
+/// doesn't have, so the next event is signed at `to_seq + 1` and the
+/// instance stores it as a gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainSkip {
+    /// The highest `seq` the instance holds (its `acked_through`).
+    pub instance_head: u64,
+    /// The first seq skipped: the chain head's `next_seq` before the skip.
+    pub from_seq: u64,
+    /// The last seq skipped, `instance_head + 1`. No event of this device
+    /// can link to the instance's event at `instance_head` (its hash is
+    /// not known here), so that seq is left out too.
+    pub to_seq: u64,
 }
 
 /// A contiguous range of events dropped without being uploaded.
@@ -853,11 +881,16 @@ impl Outbox {
         Ok(out)
     }
 
-    /// Drop events the instance holds (`seq <= acked`). Returns rows deleted.
+    /// Drop events up to `seq <= acked`. Returns rows deleted.
+    ///
+    /// Only for events the instance answered for one by one
+    /// (`faro_client::uplink::drain_events`). An `acked_through` number
+    /// alone doesn't say that the instance holds *these* events: after a
+    /// restore it can hold others at the same seqs.
     ///
     /// An ack beyond the head is refused: it means the instance and device
     /// disagree about the chain (e.g. the outbox was reset), which deserves
-    /// attention rather than silent deletion.
+    /// attention rather than silent deletion ([`Outbox::skip_past`]).
     pub fn ack_through(&mut self, acked: u64) -> Result<u64, OutboxError> {
         let head = self.head()?;
         if acked >= head.next_seq {
@@ -871,6 +904,76 @@ impl Outbox {
             [to_i64(acked, "seq")?],
         )?;
         Ok(n as u64)
+    }
+
+    /// Move the chain head past the instance's head, so this device never
+    /// signs a `seq` the instance already holds (PROTOCOL.md §3.2).
+    ///
+    /// The instance's head is ahead of this device's when the device's
+    /// state was put back to an older copy (a backup, a VM snapshot, a
+    /// restored phone) or its outbox was lost: every event signed at a seq
+    /// the instance holds is refused as a rewrite, and the first one after
+    /// as a fork. Only an event at `instance_head + 2` or later is taken,
+    /// as a gap the instance alerts on. Skipping there at once loses only
+    /// what was signed before the instance answered.
+    ///
+    /// Moves the head, in one `IMMEDIATE` transaction, when either
+    ///
+    /// * `next_seq <= instance_head`: the instance holds events this device
+    ///   never wrote (or no longer has), or
+    /// * `diverged` and `next_seq <= instance_head + 1`: the caller saw the
+    ///   instance refuse one of this device's events as a rewrite, a fork
+    ///   or a late event (the two histories differ even though the device
+    ///   is not behind).
+    ///
+    /// The new head is `next_seq = instance_head + 2`, with `prev_hash` kept
+    /// (the next event's link isn't checked across a gap). Stored events
+    /// are kept: whatever the instance answers for them decides. Returns
+    /// the skipped seqs, or `None` if the head was already far enough. A
+    /// skip of more than [`MAX_SKIP`] is [`OutboxError::SkipTooFar`] and
+    /// changes nothing.
+    pub fn skip_past(
+        &mut self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> Result<Option<ChainSkip>, OutboxError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let head = read_head(&tx)?;
+        let behind = head.next_seq <= instance_head;
+        if !behind && !diverged {
+            return Ok(None);
+        }
+        let target = instance_head
+            .checked_add(2)
+            .ok_or(OutboxError::Range("seq"))?;
+        if head.next_seq >= target {
+            return Ok(None);
+        }
+        if target - head.next_seq > MAX_SKIP {
+            return Err(OutboxError::SkipTooFar {
+                instance_head,
+                next_seq: head.next_seq,
+            });
+        }
+        tx.execute(
+            "UPDATE chain_state SET next_seq = ?1 WHERE id = 0",
+            [to_i64(target, "next_seq")?],
+        )?;
+        tx.commit()?;
+        let skip = ChainSkip {
+            instance_head,
+            from_seq: head.next_seq,
+            to_seq: target - 1,
+        };
+        tracing::error!(
+            instance_head,
+            from_seq = skip.from_seq,
+            to_seq = skip.to_seq,
+            "the instance is past this device's chain; skipped ahead of it"
+        );
+        Ok(Some(skip))
     }
 
     /// Queue a sealed report for upload. Returns its local id.
@@ -1356,6 +1459,132 @@ mod tests {
             })
         ));
         assert_eq!(e.ob.stats().unwrap().events, 2);
+    }
+
+    /// A rolled-back outbox (#202): put back to a copy from before the
+    /// instance took more events, it moves past the instance's head
+    /// instead of signing seqs the instance holds, and the instance takes
+    /// the next event as a gap.
+    #[test]
+    fn a_rolled_back_outbox_skips_past_the_instance_head() {
+        use faro_crypto::chain::{verify_next, Link};
+        let mut e = env();
+        for _ in 0..3 {
+            e.write(EventBody::Resumed, Urgency::None);
+        }
+        let backup = e._dir.path().join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        e.ob.raw()
+            .execute(
+                "VACUUM INTO ?1",
+                [backup.join(OUTBOX_FILE).to_str().unwrap()],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            e.write(flag(Rating::High), Urgency::Urgent);
+        }
+        // The instance verified and holds 0..=4.
+        let pk = e.w.signing_key().public();
+        let mut server = ChainHead::genesis(&e.f.inst, e.w.device_id());
+        for ev in e.ob.pending(100).unwrap() {
+            let link = verify_next(&server, &e.f.inst, e.w.device_id(), &pk, &ev, true).unwrap();
+            assert_eq!(link, Link::Contiguous);
+            server.advance(&ev.header);
+        }
+        assert_eq!(server.next_seq, 5);
+
+        // Restored: the copy's head is 3, and the writer starts from it.
+        e.ob = Outbox::open(&backup, &e.f.inst, e.w.device_id()).unwrap();
+        assert_eq!(e.ob.head().unwrap().next_seq, 3);
+        e.w.set_head(e.ob.head().unwrap());
+        // Not behind, not diverged: nothing to do.
+        assert_eq!(e.ob.skip_past(2, false).unwrap(), None);
+        let skip = e.ob.skip_past(4, false).unwrap().unwrap();
+        assert_eq!(
+            skip,
+            ChainSkip {
+                instance_head: 4,
+                from_seq: 3,
+                to_seq: 5
+            }
+        );
+        assert_eq!(e.ob.head().unwrap().next_seq, 6);
+        assert_eq!(e.ob.skip_past(4, false).unwrap(), None, "done once");
+        assert_eq!(e.ob.skip_past(4, true).unwrap(), None, "already past");
+        // The old events stay for the instance to answer.
+        assert_eq!(e.ob.stats().unwrap().events, 3);
+
+        // The writer follows the stored head (as the service does on
+        // `NotNextSeq`); the instance takes the next event as a gap.
+        let stale =
+            e.w.write(&mut e.ob, &EventBody::Resumed, Urgency::None, &e.set);
+        assert!(matches!(
+            stale,
+            Err(WriterError::Outbox(OutboxError::NotNextSeq {
+                expected: 6,
+                got: 3
+            }))
+        ));
+        e.w.set_head(e.ob.head().unwrap());
+        let ev = e.write(flag(Rating::High), Urgency::Urgent);
+        assert_eq!(ev.header.seq, 6);
+        assert_eq!(
+            verify_next(&server, &e.f.inst, e.w.device_id(), &pk, &ev, true).unwrap(),
+            Link::Gap {
+                missing_from: 5,
+                missing_to: 5
+            }
+        );
+        // The skip survives a reopen.
+        e.ob = Outbox::open(&backup, &e.f.inst, e.w.device_id()).unwrap();
+        assert_eq!(e.ob.head().unwrap().next_seq, 7);
+    }
+
+    /// Diverged at the head: the instance refused this device's newest
+    /// event as a rewrite, so `instance_head + 1` can't be linked either.
+    #[test]
+    fn a_diverged_chain_skips_one_past_the_instance_head() {
+        let mut e = env();
+        for _ in 0..3 {
+            e.write(EventBody::Resumed, Urgency::None);
+        }
+        // The instance holds 0..=2, but not this device's 2.
+        assert_eq!(e.ob.skip_past(2, false).unwrap(), None);
+        assert_eq!(
+            e.ob.skip_past(2, true).unwrap(),
+            Some(ChainSkip {
+                instance_head: 2,
+                from_seq: 3,
+                to_seq: 3
+            })
+        );
+        assert_eq!(e.ob.head().unwrap().next_seq, 4);
+        // Ahead of the instance by more than one: a diverged event at
+        // `instance_head + 2` is a gap already.
+        assert_eq!(e.ob.skip_past(1, true).unwrap(), None);
+    }
+
+    /// An instance can't use up the chain's seqs with a made-up head.
+    #[test]
+    fn a_skip_is_bounded() {
+        let mut e = env();
+        let before = e.ob.head().unwrap();
+        assert!(matches!(
+            e.ob.skip_past(MAX_SKIP, false),
+            Err(OutboxError::SkipTooFar {
+                instance_head: MAX_SKIP,
+                next_seq: 0
+            })
+        ));
+        assert!(matches!(
+            e.ob.skip_past(u64::MAX, false),
+            Err(OutboxError::Range(_))
+        ));
+        assert_eq!(e.ob.head().unwrap(), before);
+        assert_eq!(
+            e.ob.skip_past(MAX_SKIP - 2, false).unwrap().unwrap().to_seq,
+            MAX_SKIP - 1
+        );
     }
 
     #[test]

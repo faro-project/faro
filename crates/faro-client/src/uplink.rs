@@ -12,7 +12,7 @@
 use crate::client::{ClientError, InstanceClient, ReportAccepted};
 use crate::enroll::Enrollment;
 use faro_core::outbox::PendingReport;
-use faro_core::{Clock, OutboxError};
+use faro_core::{ChainSkip, Clock, OutboxError};
 use faro_crypto::{ChainHead, SigningKey};
 use faro_proto::api::{DeviceState, EventResult, EventsBatchRequest, Heartbeat, HeartbeatResponse};
 use faro_proto::{EventKind, Hash32, SignedEvent};
@@ -42,8 +42,16 @@ pub trait OutboxAccess {
         limit: usize,
         max_bytes: usize,
     ) -> impl Future<Output = Result<Vec<SignedEvent>, OutboxError>> + Send;
-    /// Drop events the instance holds (`seq <= acked`).
+    /// Drop events the instance answered for (`seq <= acked`;
+    /// `faro_core::Outbox::ack_through`).
     fn ack_through(&self, acked: u64) -> impl Future<Output = Result<u64, OutboxError>> + Send;
+    /// Move the chain head past the instance's head
+    /// (`faro_core::Outbox::skip_past`).
+    fn skip_past(
+        &self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> impl Future<Output = Result<Option<ChainSkip>, OutboxError>> + Send;
     /// Reports awaiting upload, oldest first.
     fn pending_reports(
         &self,
@@ -68,10 +76,24 @@ pub enum EventsDrained {
     /// asked to retry the oldest pending event later); the next pass tries
     /// again.
     Done,
-    /// The instance acknowledged events this device never wrote. Everything
-    /// is kept: the instance and the device disagree about the chain, which
-    /// deserves attention rather than silent deletion.
-    AckBeyondHead { acked: u64, next_seq: u64 },
+    /// The instance holds events at seqs this device's chain would sign
+    /// again: the device's state was put back to an older copy, or its
+    /// outbox was lost. The chain head was moved past the instance's
+    /// ([`faro_core::Outbox::skip_past`]), so events from here on are
+    /// taken, as a gap the instance alerts on. The caller should record
+    /// why (an urgent `integrity_failure`, [`chain_skip_component`]) and
+    /// upload again.
+    MovedPast(ChainSkip),
+}
+
+/// The `integrity_failure` component that tells allies why this device's
+/// chain skipped ([`EventsDrained::MovedPast`]).
+pub fn chain_skip_component(skip: &ChainSkip) -> String {
+    format!(
+        "upload: this device's event log was put back to an older copy; \
+         the instance already held events up to {}, so events {}-{} are skipped",
+        skip.instance_head, skip.from_seq, skip.to_seq
+    )
 }
 
 /// An event the instance refused for good: it answered `rejected` with a
@@ -105,9 +127,18 @@ impl RefusedEvent {
     /// device is the only one that can tell anybody: the instance stores
     /// the next event as a gap, and allies get a bare `chain_gap`.
     pub fn instance_alerted(&self) -> bool {
+        self.chain_diverged() || self.reason == "bad_signature"
+    }
+
+    /// Whether the refusal says the instance's history at this `seq`
+    /// differs from the device's: it holds another event there (a rewrite),
+    /// recorded a gap there, or its previous event isn't this one's (a
+    /// fork). The device's state was put back to an older copy;
+    /// [`drain_events`] moves the chain past the instance's head.
+    pub fn chain_diverged(&self) -> bool {
         matches!(
             self.reason.as_str(),
-            "fork" | "bad_signature" | "conflicting_rewrite" | "late_event_in_recorded_gap"
+            "fork" | "conflicting_rewrite" | "late_event_in_recorded_gap"
         )
     }
 }
@@ -121,8 +152,15 @@ impl RefusedEvent {
 /// so it can't hold up every later one. Everything from the first
 /// `retry_later` (or an answer that doesn't match the batch) on is kept
 /// for the next pass. The instance's `acked_through` doesn't decide what
-/// is deleted: after a refused event it counts the gap as held. `on_acked`
-/// is told each `acked_through` (the instance's head, for the status).
+/// is deleted: after a refused event it counts the gap as held, and after
+/// a restore it counts events this device never sent. `on_acked` is told
+/// each `acked_through` (the instance's head, for the status).
+///
+/// If `acked_through` is at or past the device's chain head, or the
+/// instance refused an event because its history differs
+/// ([`RefusedEvent::chain_diverged`]), the device's state was put back to
+/// an older copy. The chain head is moved past the instance's, and the
+/// pass ends with [`EventsDrained::MovedPast`] (#202).
 ///
 /// A `413` halves the batch and tries again. A `413` for one event alone,
 /// and any other error (a `429` with its `Retry-After`, among them), ends
@@ -172,22 +210,9 @@ pub async fn drain_events<O: OutboxAccess>(
                 return Err(UplinkError::Client(e));
             }
         };
-        if let Some(acked) = resp.acked_through {
-            let head = outbox.head().await.map_err(UplinkError::Outbox)?;
-            if acked >= head.next_seq {
-                tracing::error!(
-                    acked,
-                    next_seq = head.next_seq,
-                    "instance acknowledged beyond our chain head"
-                );
-                return Ok(EventsDrained::AckBeyondHead {
-                    acked,
-                    next_seq: head.next_seq,
-                });
-            }
-        }
         // The leading run of events the instance settled, in batch order.
         let mut settled: Option<u64> = None;
+        let mut diverged = false;
         for (i, &(seq, kind)) in sent.iter().enumerate() {
             match resp.results.get(i) {
                 Some(EventResult::Accepted { seq: s } | EventResult::Duplicate { seq: s })
@@ -205,6 +230,7 @@ pub async fn drain_events<O: OutboxAccess>(
                         reason = %refused.reason,
                         "instance refused an event for good; dropping it from the outbox"
                     );
+                    diverged |= refused.chain_diverged();
                     on_refused(&refused);
                     settled = Some(seq);
                 }
@@ -221,16 +247,36 @@ pub async fn drain_events<O: OutboxAccess>(
         if let Some(acked) = resp.acked_through {
             on_acked(acked);
         }
+        // The batch starts at the oldest pending event, so this drops
+        // exactly the settled run.
+        if let Some(through) = settled {
+            outbox
+                .ack_through(through)
+                .await
+                .map_err(UplinkError::Outbox)?;
+        }
+        if let Some(acked) = resp.acked_through {
+            let head = outbox.head().await.map_err(UplinkError::Outbox)?;
+            if acked >= head.next_seq || diverged {
+                tracing::error!(
+                    acked,
+                    next_seq = head.next_seq,
+                    diverged,
+                    "the instance's chain is ahead of this device's or differs from it"
+                );
+                if let Some(skip) = outbox
+                    .skip_past(acked, diverged)
+                    .await
+                    .map_err(UplinkError::Outbox)?
+                {
+                    return Ok(EventsDrained::MovedPast(skip));
+                }
+            }
+        }
         let Some(through) = settled else {
             tracing::info!(first, n, "instance settled nothing; will retry later");
             return Ok(EventsDrained::Done);
         };
-        // The batch starts at the oldest pending event, so this drops
-        // exactly the settled run.
-        outbox
-            .ack_through(through)
-            .await
-            .map_err(UplinkError::Outbox)?;
         // Each round drops at least one event, so this ends.
         if sent.last().is_none_or(|&(last, _)| last != through) {
             return Ok(EventsDrained::Done);
@@ -330,10 +376,25 @@ pub fn heartbeat(
     }
 }
 
-/// Build, sign and send one heartbeat. On success the instance's
-/// `acked_through` also prunes the outbox. The caller sees the client
-/// error, if any, to judge reachability ([`unreachable`]).
+/// What [`send_heartbeat`] got back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeartbeatSent {
+    pub response: HeartbeatResponse,
+    /// The instance's `acked_through` was at or past this device's chain
+    /// head, so the head was moved past it, as [`drain_events`] does
+    /// ([`EventsDrained::MovedPast`]). Record why, as for an upload.
+    pub moved_past: Option<ChainSkip>,
+}
+
+/// Build, sign and send one heartbeat. The caller sees the client error,
+/// if any, to judge reachability ([`unreachable`]).
 /// `block_list_applied` as in [`heartbeat`].
+///
+/// The answer's `acked_through` deletes nothing: it doesn't say that the
+/// instance holds *these* events (after a restore it holds others at the
+/// same seqs), so only [`drain_events`]' per-event answers do. If it is at
+/// or past the chain head, the instance holds events this device would
+/// sign again, and the head is moved past it.
 pub async fn send_heartbeat<O: OutboxAccess>(
     client: &InstanceClient,
     outbox: &O,
@@ -342,7 +403,7 @@ pub async fn send_heartbeat<O: OutboxAccess>(
     clock: &dyn Clock,
     state: DeviceState,
     block_list_applied: Option<u64>,
-) -> Result<HeartbeatResponse, UplinkError> {
+) -> Result<HeartbeatSent, UplinkError> {
     let head = outbox.head().await.map_err(UplinkError::Outbox)?;
     let hb = heartbeat(
         enrollment,
@@ -357,13 +418,22 @@ pub async fn send_heartbeat<O: OutboxAccess>(
         .heartbeat(&signed)
         .await
         .map_err(UplinkError::Client)?;
-    if let Some(acked) = resp.acked_through {
-        match outbox.ack_through(acked).await {
-            Ok(_) | Err(OutboxError::AckBeyondHead { .. }) => {}
-            Err(e) => tracing::warn!(error = %e, "ack from heartbeat failed"),
-        }
-    }
-    Ok(resp)
+    let moved_past = match resp.acked_through {
+        // Behind the instance as of this heartbeat's head. `skip_past`
+        // checks again against the stored head.
+        Some(acked) if acked >= head.next_seq => match outbox.skip_past(acked, false).await {
+            Ok(skip) => skip,
+            Err(e) => {
+                tracing::error!(error = %e, acked, "cannot move the chain past the instance's head");
+                None
+            }
+        },
+        _ => None,
+    };
+    Ok(HeartbeatSent {
+        response: resp,
+        moved_past,
+    })
 }
 
 #[cfg(test)]
