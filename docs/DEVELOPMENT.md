@@ -146,6 +146,7 @@ cargo test --release --lib                              # the seeds still decode
 | | `event` | Event uploads (`EventsBatchRequest`, `SignedEvent`) and decrypted `EventBody`s |
 | | `report` | Report uploads (`ReportUpload`) and decrypted `DailyReport`s |
 | | `api` | The HTTP API types the server reads from devices and browsers and the client reads from its instance; the first byte picks the type |
+| | `group` | Group messages (`SealedGroupMessage`) and the roster log (`Signed<RosterEntry>`, `Signed<RosterSnapshot>`); the first byte picks the type. A message or entry that validates must keep what its checks promise, a first entry that passes `RosterState::check` must become the checkpoint, and a state restored from a snapshot must match it |
 | `faro-ipc` | `decode_agent_msg`, `decode_service_msg`, `stream_decoder` | Agent ↔ service messages |
 | `faro-dnsfilter` | `packet` | A raw IP packet from the tunnel through the engine. A reply must be a well-formed `NXDOMAIN` packet back to the sender, a forwarded query must be the payload unchanged, and an allowed name must never be counted. The packets are read back by the harness's own parser and checksum, not the crate's |
 | | `response` | An upstream answer wrapped back to the client |

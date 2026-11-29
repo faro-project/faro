@@ -539,7 +539,7 @@ A `RosterEntry` is one facilitator-signed change set:
 |---|---|---|
 | `instance_id` | string | |
 | `group_id` | string | 1 to 64 of `[A-Za-z0-9_-]` |
-| `seq` | u64 | 0 for the first entry, then +1 each |
+| `seq` | u64 | 0 for the first entry, then +1 each. Never `2^64 - 1`, in an entry or a snapshot: it has no next `seq` |
 | `prev_hash` | 32 bytes | The previous entry's hash, or the genesis hash for `seq = 0` |
 | `at_ms` | i64 | The signer's clock; informational, not checked for order |
 | `signer` | string | `usr_…` |

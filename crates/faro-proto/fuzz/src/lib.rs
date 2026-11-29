@@ -20,11 +20,18 @@ use faro_proto::body::{
 };
 use faro_proto::encoding::{b64, b64_decode, b64_encode, b64_opt, Canonical};
 use faro_proto::event::{EventHeader, EVENT_HEADER_VERSION};
+use faro_proto::group::{
+    GroupMessage, GroupMessageKind, MessageRecipient, SealedGroupMessage, MAX_MESSAGE_RECIPIENTS,
+};
 use faro_proto::keys::{
     key_id, safety_code, AllyEndorsement, AllyKeyRewrap, DeviceEndorsement, KeyRewrap,
     ManifestAlly, ManifestRef, MemberEncKeyBinding, ProvenAllyKeyRewrap, RecipientManifest, Signed,
     MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2, MANIFEST_FORMAT_V3, MAX_ALLY_NAME_BYTES,
     MAX_MANIFEST_ALLIES,
+};
+use faro_proto::roster::{
+    genesis_prev_hash, EpochRotation, GroupRole, RosterChange, RosterEntry, RosterSnapshot,
+    RosterState,
 };
 use faro_proto::report::{
     ActivityState, BlockScreenDay, CountedItem, DailyReport, FlaggedMoment, HealthSummary, RatingCounts,
@@ -410,6 +417,87 @@ pub fn api(data: &[u8]) -> bool {
     }
 }
 
+/// The group types `group` decodes, by selector byte.
+pub const GROUP_TYPES: &[&str] = &[
+    "SealedGroupMessage",
+    "Signed<RosterEntry>",
+    "Signed<RosterSnapshot>",
+];
+
+/// `group`: group messages and the roster log, as the server reads them
+/// from browsers and browsers read them back. The first byte picks one of
+/// [`GROUP_TYPES`], the rest is its JSON. Returns whether it decoded.
+pub fn group(data: &[u8]) -> bool {
+    let Some((&sel, json)) = data.split_first() else {
+        return false;
+    };
+    match usize::from(sel) % GROUP_TYPES.len() {
+        0 => roundtrip::<SealedGroupMessage>(json)
+            .inspect(|s| {
+                let m = &s.message.body;
+                if s.validate().is_ok() {
+                    assert!(m.validate().is_ok());
+                }
+                if m.validate().is_err() {
+                    return;
+                }
+                assert!(m.signing_bytes().starts_with(b"faro/group-message/v1\0"));
+                assert!(m.is_for(&m.author_id));
+                if m.epoch.is_some() {
+                    assert!(m.recipients.is_empty() && m.group_id.is_some());
+                    assert!(m.kind.may_go_to_group());
+                } else {
+                    assert!((1..=MAX_MESSAGE_RECIPIENTS).contains(&m.recipients.len()));
+                    assert!(m.recipients.windows(2).all(|w| w[0].user_id < w[1].user_id));
+                    assert!(m.recipients.iter().all(|r| r.user_id != m.author_id));
+                }
+                assert_eq!(
+                    m.parent_id.is_some(),
+                    m.kind == GroupMessageKind::CheckInReply
+                );
+            })
+            .is_some(),
+        1 => roundtrip::<Signed<RosterEntry>>(json)
+            .inspect(|e| {
+                let e = &e.body;
+                if e.validate().is_err() {
+                    return;
+                }
+                let sb = e.signing_bytes();
+                assert!(sb.starts_with(b"faro/group-roster/v1\0"));
+                assert_eq!(e.hash(), Hash32::of(&sb));
+                assert_eq!((e.head().seq, e.head().hash), (e.seq, e.hash()));
+                assert!(e.changes.windows(2).all(|w| w[0].user_id() < w[1].user_id()));
+                // As the first entry of a new roster: if it passes the
+                // checks, applying it makes it the checkpoint.
+                let mut state = RosterState::new(e.instance_id.clone(), e.group_id.clone());
+                if state.check(e).is_ok() {
+                    state.apply_checked(e);
+                    assert_eq!(state.checkpoint(), Some(e.head()));
+                    assert_eq!(state.epoch, 1);
+                    assert!(state.is_facilitator(&e.signer));
+                }
+            })
+            .is_some(),
+        _ => roundtrip::<Signed<RosterSnapshot>>(json)
+            .inspect(|s| {
+                let s = &s.body;
+                if s.validate().is_err() {
+                    return;
+                }
+                assert!(s
+                    .signing_bytes()
+                    .starts_with(b"faro/group-roster-snapshot/v1\0"));
+                let _ = s.signer_key();
+                // A client restored from it holds exactly what it says.
+                let state = RosterState::from_snapshot(s);
+                assert!(state.matches_snapshot(s));
+                assert_eq!(state.snapshot(s.at_ms, s.signer.clone()).as_ref(), Some(s));
+            })
+            .is_some(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Samples for the seed corpus.
 
@@ -748,6 +836,91 @@ fn json(v: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(v).expect("sample encodes")
 }
 
+const GROUP: &str = "0123456789abcdef0123456789abcdef";
+
+fn group_message(kind: GroupMessageKind, epoch: Option<u64>) -> GroupMessage {
+    GroupMessage {
+        instance_id: inst(),
+        group_id: Some(GROUP.into()),
+        item_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        kind,
+        author_id: member(),
+        issued_at_ms: T0,
+        recipients: if epoch.is_some() {
+            vec![]
+        } else {
+            vec![MessageRecipient {
+                user_id: ally(),
+                enc_pubkey: EncPublicKey([2; 32]),
+            }]
+        },
+        body_hash: Hash32::ZERO,
+        epoch,
+        parent_id: (kind == GroupMessageKind::CheckInReply)
+            .then(|| "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+    }
+}
+
+/// A sealed message whose body matches its header.
+fn sealed_group_message() -> SealedGroupMessage {
+    // The author's copy and the ally's, under the ally's key id.
+    let body = item(40);
+    let mut m = group_message(GroupMessageKind::ReachOut, None);
+    m.body_hash = body.body_hash();
+    SealedGroupMessage {
+        message: signed(m),
+        body: Some(body),
+    }
+}
+
+/// A roster's first entry: the facilitator and an ally join, epoch 1.
+fn genesis_entry() -> RosterEntry {
+    RosterEntry {
+        instance_id: inst(),
+        group_id: GROUP.into(),
+        seq: 0,
+        prev_hash: genesis_prev_hash(&inst(), GROUP),
+        at_ms: T0,
+        signer: member(),
+        changes: vec![
+            RosterChange::Join {
+                user_id: ally(),
+                role: GroupRole::Participant,
+                enc_pubkey: EncPublicKey([2; 32]),
+                sign_pubkey: None,
+            },
+            RosterChange::Join {
+                user_id: member(),
+                role: GroupRole::Facilitator,
+                enc_pubkey: EncPublicKey([1; 32]),
+                sign_pubkey: Some(SignPublicKey([3; 32])),
+            },
+        ],
+        epoch: Some(EpochRotation {
+            epoch: 1,
+            key_check: Hash32([6; 32]),
+        }),
+    }
+}
+
+fn roster_snapshot() -> RosterSnapshot {
+    let e = genesis_entry();
+    let mut state = RosterState::new(inst(), GROUP.into());
+    state.check(&e).expect("the sample entry checks");
+    state.apply_checked(&e);
+    state.snapshot(T0 + 1, member()).expect("a checkpoint")
+}
+
+fn with_group_selector(name: &str, v: &impl Serialize) -> Vec<u8> {
+    let sel = GROUP_TYPES
+        .iter()
+        .position(|t| *t == name)
+        .expect("a listed group type") as u8;
+    let mut out = vec![sel];
+    out.extend(json(v));
+    out
+}
+
 fn with_selector(name: &str, v: &impl Serialize) -> Vec<u8> {
     let sel = API_TYPES
         .iter()
@@ -1047,6 +1220,53 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
             }),
         ),
     );
+    // group
+    add(
+        "group",
+        "reach-out",
+        with_group_selector("SealedGroupMessage", &sealed_group_message()),
+    );
+    for (name, kind, epoch) in [
+        ("check-in", GroupMessageKind::CheckIn, Some(3)),
+        ("reply", GroupMessageKind::CheckInReply, None),
+        ("note", GroupMessageKind::ProposalNote, None),
+    ] {
+        add(
+            "group",
+            name,
+            with_group_selector(
+                "SealedGroupMessage",
+                &SealedGroupMessage {
+                    message: signed(group_message(kind, epoch)),
+                    body: None,
+                },
+            ),
+        );
+    }
+    add(
+        "group",
+        "roster-genesis",
+        with_group_selector("Signed<RosterEntry>", &signed(genesis_entry())),
+    );
+    let mut next = genesis_entry();
+    next.seq = 1;
+    next.prev_hash = genesis_entry().hash();
+    next.changes = vec![RosterChange::Role {
+        user_id: ally(),
+        role: GroupRole::Facilitator,
+    }];
+    next.epoch = None;
+    add(
+        "group",
+        "roster-role",
+        with_group_selector("Signed<RosterEntry>", &signed(next)),
+    );
+    add(
+        "group",
+        "roster-snapshot",
+        with_group_selector("Signed<RosterSnapshot>", &signed(roster_snapshot())),
+    );
+
     let list = block_list();
     add(
         "api",
@@ -1110,10 +1330,25 @@ mod tests {
                 "event" => event(&bytes) > 0,
                 "report" => report(&bytes) > 0,
                 "api" => api(&bytes),
+                "group" => group(&bytes),
                 _ => unreachable!(),
             };
             assert!(ok, "{target}/{name} does not decode");
         }
+    }
+
+    #[test]
+    fn every_group_type_has_a_seed() {
+        let seeds = seeds();
+        for (i, _) in GROUP_TYPES.iter().enumerate() {
+            assert!(seeds
+                .iter()
+                .any(|(t, _, b)| *t == "group" && usize::from(b[0]) == i));
+        }
+        // The samples pass the checks, so the target reaches its asserts.
+        assert!(sealed_group_message().validate().is_ok());
+        assert!(genesis_entry().validate().is_ok());
+        assert!(roster_snapshot().validate().is_ok());
     }
 
     #[test]
