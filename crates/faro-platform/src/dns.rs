@@ -8,7 +8,7 @@
 //! `faro-service` (`runtime::dns`) and is the same on every OS. An OS crate
 //! only reads and writes its settings:
 //!
-//! | | macOS (`faro_platform_macos::dns`) | Windows (#318) |
+//! | | macOS (`faro_platform_macos::dns`) | Windows (`faro_platform_windows::dns`) |
 //! |---|---|---|
 //! | [`DnsTarget`] | a network service in `SCPreferences` | the NRPT rule for `.` (one target), or each adapter (fallback, spike K3) |
 //! | [`DnsTarget::servers`] | its manual DNS servers | the rule's servers, or the adapter's static ones |
