@@ -34,7 +34,8 @@
 //!    `.app` bundle containing both plists, because `SMAppService` resolves
 //!    plists relative to the main bundle and validates its code signature.
 //!    The daemon additionally needs one-time approval in System Settings →
-//!    General → Login Items, which surfaces as `PermissionDenied`.
+//!    General → Login Items, which surfaces as `PermissionDenied`. Nothing
+//!    calls it today: the package uses path 1.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -425,6 +426,13 @@ pub struct ConsoleSession {
 /// logged-in user and `TRUE` for `_mbsetupuser` on current macOS, which
 /// would otherwise report the only real session as inactive. The per-session
 /// flag is used only when the console user is unknown.
+///
+/// So at most one session is `active`, and the service captures only from
+/// that one. A session someone uses over Screen Sharing ("log in as
+/// yourself", a virtual display) while another account is at the console
+/// is listed and has its agent, but is never the capture target (#210).
+/// Capturing it needs the service to capture from more than one session,
+/// and someone to check with a second Mac how macOS reports such a session.
 pub fn sessions_from_records(
     records: &[ConsoleSession],
     console_uid: Option<u32>,

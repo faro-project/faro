@@ -39,8 +39,8 @@
 //! approval given in some other program's dialog, with that program's
 //! words, is never accepted.
 //!
-//! The FFI is raw `extern "C"` against Security.framework, like the
-//! service's code-signature check.
+//! The FFI is raw `extern "C"` against Security.framework; the
+//! code-signature calls are [`crate::codesign`]'s.
 
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CString};
@@ -135,22 +135,6 @@ extern "C" {
         authorization: AuthorizationRef,
         right_name: *const c_char,
     ) -> OSStatus;
-    fn SecCodeCopySelf(flags: u32, self_code: *mut *const c_void) -> OSStatus;
-    fn SecRequirementCreateWithString(
-        text: *const c_void,
-        flags: u32,
-        requirement: *mut *const c_void,
-    ) -> OSStatus;
-    fn SecCodeCheckValidity(
-        code: *const c_void,
-        flags: u32,
-        requirement: *const c_void,
-    ) -> OSStatus;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
-    fn CFRelease(cf: *const c_void);
 }
 
 /// What went wrong.
@@ -396,33 +380,16 @@ pub fn rule_creator(def: &RuleDefinition) -> Option<&str> {
 /// Whether the running program satisfies the code requirement `text`,
 /// checked by Security.framework against this process's own code.
 fn self_satisfies(text: &str) -> Result<bool, AuthError> {
-    let os = |call: &'static str, status: OSStatus| AuthError::Os { call, status };
-    let text = CFString::from_str(text);
-    let mut req: *const c_void = ptr::null();
-    // SAFETY: `text` is a valid CFString for the call; `req` receives a +1
-    // SecRequirementRef on success, released below.
-    let status =
-        unsafe { SecRequirementCreateWithString((&*text as *const CFString).cast(), 0, &mut req) };
-    if status != ERR_SUCCESS || req.is_null() {
+    use crate::codesign::{Guest, Requirement};
+    let Ok(req) = Requirement::parse(text) else {
         // Not a requirement we can even parse: not ours.
         return Ok(false);
-    }
-    let mut code: *const c_void = ptr::null();
-    // SAFETY: `code` receives a +1 SecCodeRef for this process on success.
-    let status = unsafe { SecCodeCopySelf(0, &mut code) };
-    if status != ERR_SUCCESS || code.is_null() {
-        // SAFETY: `req` is a +1 reference we own.
-        unsafe { CFRelease(req) };
-        return Err(os("SecCodeCopySelf", status));
-    }
-    // SAFETY: both are valid, owned Security objects.
-    let status = unsafe { SecCodeCheckValidity(code, 0, req) };
-    // SAFETY: both are +1 references we own; neither is used afterwards.
-    unsafe {
-        CFRelease(code);
-        CFRelease(req);
-    }
-    Ok(status == ERR_SUCCESS)
+    };
+    let code = Guest::current().map_err(|e| AuthError::Os {
+        call: "SecCodeCopySelf",
+        status: e.status(),
+    })?;
+    Ok(code.check(Some(&req)).is_ok())
 }
 
 /// [`definition_ok`], plus: if authd recorded who wrote the rule, it must

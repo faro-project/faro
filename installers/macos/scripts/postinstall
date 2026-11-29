@@ -24,8 +24,7 @@ if [[ ! -e "$state/service.toml" ]]; then
 fi
 
 log "starting the service"
-launchctl bootstrap system "$DAEMON_PLIST"
-launchctl enable "system/$DAEMON_LABEL"
+start_daemon
 
 for uid in $(gui_uids); do
     log "starting the agent for uid $uid"

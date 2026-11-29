@@ -12,9 +12,12 @@
 //! * [`PeerInfo::pid`] — the kernel-reported peer pid, and
 //! * [`PeerInfo::macos_audit_token`] — on macOS, the peer's audit token.
 //!   **Prefer the audit token**: a pid can be recycled between the
-//!   credential read and the signature check, while an audit token pins the
-//!   exact process instance (pass it to
-//!   `SecCodeCopyGuestWithAttributes(kSecGuestAttributeAudit, …)`).
+//!   credential read and the signature check, while an audit token names
+//!   one process instance (pass it to
+//!   `SecCodeCopyGuestWithAttributes(kSecGuestAttributeAudit, …)`). It is
+//!   the process the kernel reports for the peer when asked, at accept:
+//!   the descriptor can later be used by another process, so a check
+//!   against it is not a binding for the connection's lifetime.
 //! * On Windows, [`PeerInfo::pid`] (from `GetNamedPipeClientProcessId`) is
 //!   what `faro_platform_windows::authenticode::verify_process(pid, req)`
 //!   takes. Windows has no audit-token equivalent for a pipe client, so the

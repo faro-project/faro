@@ -66,11 +66,13 @@ fn main() {
         for w in &windows {
             let p = resolve_process(w.pid);
             let note = if w.pid == own {
-                " (this probe)"
+                " (this probe)".to_owned()
             } else if is_allowed_os_process(&p) {
-                " (macOS, allowed)"
+                " (macOS, allowed)".to_owned()
+            } else if w.sharing == 0 {
+                format!(" ({:?})", p.signer)
             } else {
-                ""
+                String::new()
             };
             println!(
                 "sharing={} layer={:>3} alpha={:.2} {:>5.0}x{:<5.0} {}{}",
