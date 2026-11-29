@@ -30,6 +30,14 @@
 		approveErrorMessage,
 		codeForAlly
 	} from '#lib/keys/approve.ts';
+	import {
+		beginReview,
+		isTicked,
+		keyChanged,
+		keyToApprove,
+		setTick,
+		type KeyReview
+	} from '#lib/keys/compared.ts';
 	import { keyring, type MemberKeys } from '#lib/keys/keyring.svelte.ts';
 	import { nameChanges, namesToSign, planNext, type NameChange } from '#lib/keys/manifest-trust.ts';
 	import { ensureManifest, signAndSend } from '#lib/keys/member.ts';
@@ -51,8 +59,13 @@
 	let inviteError = $state('');
 	let invited = $state<InviteCreated[]>([]);
 
-	let reviewing = $state<string | null>(null);
-	let codesMatch = $state(false);
+	/**
+	 * The pending ally being reviewed, and the key the member ticked "the
+	 * code is the same" for. The tick counts only while the list still names
+	 * that key (#226): declining someone else reloads it.
+	 */
+	let review = $state<KeyReview | null>(null);
+	let reviewing = $derived(review?.id ?? null);
 	let busy = $state(false);
 	let actionError = $state('');
 	let done = $state('');
@@ -205,13 +218,15 @@
 	async function approve(a: AllyLink) {
 		const keys = keysOrNull();
 		const inst = instance.info;
-		if (!keys || !inst || !a.ally_enc_pubkey || !base) return;
+		// The key whose code is on screen, and only if the member ticked for it.
+		const allyPk = review?.id === a.ally_id ? keyToApprove(review, a.ally_enc_pubkey) : null;
+		if (!keys || !inst || !allyPk || !base) return;
 		busy = true;
 		actionError = '';
 		try {
-			await approveAlly(keys, inst.instance_id, a, base, names);
+			await approveAlly(keys, inst.instance_id, { ...a, ally_enc_pubkey: allyPk }, base, names);
 			done = `${a.display_name} is now your ally. Your computers start encrypting to them within a few minutes.`;
-			reviewing = null;
+			review = null;
 			resetBase();
 			await load();
 		} catch (e) {
@@ -249,7 +264,7 @@
 				done = `You declined ${a.display_name}.`;
 			}
 			removeDialog?.close();
-			if (reviewing === a.ally_id) reviewing = null;
+			if (reviewing === a.ally_id) review = null;
 			await load();
 		} catch (e) {
 			removeError = message(e);
@@ -397,8 +412,7 @@
 											class="primary small"
 											type="button"
 											onclick={() => {
-												reviewing = a.ally_id;
-												codesMatch = false;
+												review = beginReview(a.ally_id, a.ally_enc_pubkey);
 												actionError = '';
 												done = '';
 											}}
@@ -424,6 +438,14 @@
 										</UnlockKeys>
 									{:else}
 										{@const code = codeFor(a)}
+										{#if keyChanged(review, a.ally_enc_pubkey)}
+											<div class="notice warn" role="alert">
+												<p>
+													The key this server lists for {a.display_name} changed while you were looking
+													at it, so the code below is new. Compare it with them again before you approve.
+												</p>
+											</div>
+										{/if}
 										<p>
 											Ask <strong>{a.display_name}</strong> to open Faro and read you their safety code
 											for you, in person or on a call (not by email or text). It must be exactly:
@@ -458,7 +480,15 @@
 											<p class="muted" role="status">Checking your recipient list…</p>
 										{/if}
 										<label class="check">
-											<input type="checkbox" bind:checked={codesMatch} />
+											<input
+												type="checkbox"
+												disabled={!code}
+												checked={isTicked(review, a.ally_enc_pubkey)}
+												onchange={(e) => {
+													if (review)
+														review = setTick(review, e.currentTarget.checked, a.ally_enc_pubkey);
+												}}
+											/>
 											{a.display_name}'s code is the same
 										</label>
 										{#if actionError}<div class="notice error" role="alert">
@@ -468,12 +498,12 @@
 											<button
 												class="primary"
 												type="button"
-												disabled={!codesMatch || busy || !code || !base}
+												disabled={!isTicked(review, a.ally_enc_pubkey) || busy || !code || !base}
 												onclick={() => approve(a)}
 											>
 												{busy ? 'Approving…' : `Approve ${a.display_name}`}
 											</button>
-											<button class="secondary" type="button" onclick={() => (reviewing = null)}>
+											<button class="secondary" type="button" onclick={() => (review = null)}>
 												Cancel
 											</button>
 										</div>
