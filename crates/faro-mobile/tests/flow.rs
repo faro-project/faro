@@ -422,3 +422,25 @@ async fn a_locked_key_store_signs_nothing_until_unlocked() {
     let c = core.clone();
     assert_eq!(blocking(move || c.record_tamper(tamper)).await.unwrap(), 0);
 }
+
+/// An instance served under a path prefix, behind a proxy that strips it
+/// (#205): the phone enrolls, is approved, uploads and sends heartbeats.
+/// Before, every signed call was `401`: the phone signed the path with the
+/// prefix and the instance checked it without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn works_under_a_path_prefix() {
+    let w = World::with_prefix("/faro").await;
+    assert!(w.url().ends_with("/faro/"), "{}", w.url());
+    let phone = Phone::new();
+    let (core, device) = approved_phone(&w, &phone).await;
+    let c = core.clone();
+    let (seq, up, hb) = blocking(move || {
+        let seq = c.record_tamper(Tamper::SettingsCleared).unwrap();
+        let up = c.upload_pending().unwrap();
+        (seq, up, c.heartbeat(HeartbeatState::Active).unwrap())
+    })
+    .await;
+    assert_eq!(up.pending_events, 0, "{:?}", up.warnings);
+    assert_eq!(hb.acked_through, Some(seq));
+    assert!(w.stored_seqs(&device).await.contains(&(seq as i64)));
+}

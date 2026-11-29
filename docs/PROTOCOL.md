@@ -389,7 +389,9 @@ faro-signature: <base64url Ed25519 over request_signing_bytes>
 
 `request_signing_bytes = Canonical("faro/request/v1").str(METHOD).str(path_and_query).str(device_id).i64(ts_ms).fixed(BLAKE3(body))`
 
-The instance rejects requests whose timestamp is more than 5 minutes off its own clock.
+`path_and_query` is relative to the instance's base URL: `/v1/heartbeat`, whether the instance is at `https://host/` or at `https://host/faro/`. An instance under a path prefix sits behind a proxy that strips the prefix and passes the rest of the path and the query unchanged, so the instance verifies exactly the path it routes. At the root this is the whole path, as before.
+
+The instance rejects requests whose timestamp is more than 5 minutes off its own clock. There is no nonce, so a captured request verifies again inside that window; every device endpoint is idempotent, except the one-tap reach out (§11.5), which a replay could send again within its limit of 3 an hour. Capturing one takes the TLS traffic's plaintext, which only the instance and its proxy see, and the instance can send a content-free reach out on its own.
 
 Refusals a device can act on (every other credential failure is a plain `401 unauthorized`):
 

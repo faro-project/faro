@@ -2,8 +2,10 @@
 //!
 //! * **Authentication.** Every device call carries the bearer token *and*
 //!   an Ed25519 request signature from [`faro_core::request::sign_request`]
-//!   over the method, the exact path and query on the request line, the
-//!   exact body bytes and a timestamp (PROTOCOL.md §6).
+//!   over the method, the path and query relative to the instance's base
+//!   URL (so an instance served under a path prefix behind a proxy that
+//!   strips it verifies what was signed), the exact body bytes and a
+//!   timestamp (PROTOCOL.md §6).
 //! * **The instance is untrusted.** Every response body is read with a hard
 //!   per-endpoint cap *before* parsing (the recipient manifest at 64 KiB,
 //!   PROTOCOL.md §5.1), redirects are never followed (a redirect would carry
@@ -366,10 +368,7 @@ impl InstanceClient {
         }
         if authed {
             let creds = self.device.as_ref().ok_or(ClientError::NoCredentials)?;
-            let path_and_query = match url.query() {
-                Some(q) => format!("{}?{q}", url.path()),
-                None => url.path().to_owned(),
-            };
+            let path_and_query = signed_path_and_query(&self.base, &url);
             let headers = sign_request(
                 &creds.key,
                 &creds.device_id,
@@ -562,6 +561,24 @@ pub(crate) struct Answer {
     pub date_ms: Option<i64>,
 }
 
+/// The path and query a device request signs (PROTOCOL.md §6): `url`'s,
+/// relative to the instance's base URL. For `https://host/faro/` that is
+/// `/v1/heartbeat`, the path the instance's router sees behind a proxy
+/// that serves it under `/faro`; at the root it is the whole path, so the
+/// bytes signed for an instance without a prefix are unchanged (#205).
+fn signed_path_and_query(base: &Url, url: &Url) -> String {
+    let prefix = base.path().trim_end_matches('/');
+    let path = url
+        .path()
+        .strip_prefix(prefix)
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or(url.path());
+    match url.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path.to_owned(),
+    }
+}
+
 /// The answer's `Date` header as Unix ms: the instance's time, cut to the
 /// second (`faro_core::loosening::InstanceTime`).
 fn response_date_ms(resp: &reqwest::Response) -> Option<i64> {
@@ -707,6 +724,40 @@ mod tests {
         assert_eq!(
             c.url(WELL_KNOWN_PATH).unwrap().as_str(),
             "https://h.example/faro/.well-known/faro"
+        );
+    }
+
+    /// The signed path is relative to the base URL (#205), and the whole
+    /// path at the root, as it always was.
+    #[test]
+    fn signs_the_path_under_the_base() {
+        let signed = |base: &str, path: &str| {
+            let base = crate::link::parse_instance_url(base).unwrap();
+            let url = base.join(path.trim_start_matches('/')).unwrap();
+            signed_path_and_query(&base, &url)
+        };
+        assert_eq!(
+            signed("https://h.example/faro", "/v1/heartbeat"),
+            "/v1/heartbeat"
+        );
+        assert_eq!(
+            signed("https://h.example/a/b/", "/v1/devices/self/block-list?v=3"),
+            "/v1/devices/self/block-list?v=3"
+        );
+        assert_eq!(
+            signed("https://h.example", "/v1/events:batch"),
+            "/v1/events:batch"
+        );
+        assert_eq!(
+            signed("https://h.example/", "/v1/members/usr_a/keys?x=1"),
+            "/v1/members/usr_a/keys?x=1"
+        );
+        // A base path that is only a prefix of a segment is not stripped.
+        let base = crate::link::parse_instance_url("https://h.example/faro").unwrap();
+        let other = Url::parse("https://h.example/faroish/v1/heartbeat").unwrap();
+        assert_eq!(
+            signed_path_and_query(&base, &other),
+            "/faroish/v1/heartbeat"
         );
     }
 }
