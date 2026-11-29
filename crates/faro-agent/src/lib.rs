@@ -98,7 +98,8 @@ pub mod status_menu;
 
 pub use config::{AgentConfig, Backoff, ServiceTrust, DEFAULT_SOCKET_PATH};
 pub use notice::{
-    window_hidden_notice, LogNotices, NoticeSink, SettingsNotice, SCREEN_RECORDING_OFF,
+    first_list_marker, first_list_notice, window_hidden_notice, LogNotices, NoticeSink,
+    SettingsNotice, SCREEN_RECORDING_OFF,
 };
 pub use platform::{AccessibilityProbe, PlatformWorker, WorkerGone};
 #[cfg(any(unix, windows))]

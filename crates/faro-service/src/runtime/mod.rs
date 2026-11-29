@@ -791,6 +791,7 @@ impl Service {
                     swaps: swaps.clone(),
                     control: control_tx.clone(),
                     sink: layer_two.clone(),
+                    status: status.clone(),
                 },
                 &mut tasks,
                 stop_rx.clone(),

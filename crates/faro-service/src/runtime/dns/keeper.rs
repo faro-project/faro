@@ -43,6 +43,7 @@ use super::Control;
 use crate::state::{StateDir, StateError, DNS_STATE_FILE};
 use faro_core::clock::Clock;
 use faro_dnsfilter::{Filter, RESOLVER_ADDRS};
+use faro_ipc::status::DnsReport;
 use faro_platform::dns::{
     DnsError, DnsSetting, DnsSnapshot, DnsWatch, DohFirewall, FirewallState, SystemDns, DOH_PORTS,
 };
@@ -200,6 +201,8 @@ pub(crate) struct Outputs {
     /// The computer's lookups go through the resolver now: pointed at it,
     /// and not reported off ([`super::Layer1Sink::running`]).
     pub running: bool,
+    /// Why the filter is off, while it has been reported off.
+    pub off_cause: Option<FilterOffCause>,
 }
 
 /// The keeper's state between checks. See the module docs.
@@ -294,6 +297,7 @@ impl Keeper {
     pub fn check(&mut self, inp: &Inputs<'_>) -> Outputs {
         let mut out = self.check_inner(inp);
         out.running = self.applied && self.off_reported.is_none();
+        out.off_cause = self.off_reported;
         out
     }
 
@@ -665,6 +669,8 @@ pub(crate) struct KeeperLinks {
     pub released: watch::Sender<bool>,
     /// Layer 2's bypass check, told whether layer 1 is running.
     pub sink: Arc<dyn super::Layer1Sink>,
+    /// The service's status: `dns` says whether layer 1 runs, and why not.
+    pub status: crate::runtime::status::StatusTx,
 }
 
 /// Run `keeper` until `stop`: check on every notification, every
@@ -731,6 +737,7 @@ pub(crate) async fn run(keeper: Keeper, mut links: KeeperLinks, mut stop: watch:
             running = Some(out.running);
             links.sink.running(out.running);
         }
+        publish(&links.status, out.running, out.off_cause);
         if let Some(up) = out.upstreams {
             links.upstreams.send_if_modified(|u| {
                 let changed = *u != up;
@@ -749,6 +756,7 @@ pub(crate) async fn run(keeper: Keeper, mut links: KeeperLinks, mut stop: watch:
     }
     // Off before the computer is put back, so no bypass is raised for it.
     links.sink.running(false);
+    publish(&links.status, false, None);
     let k = keeper.clone();
     let restored = tokio::task::spawn_blocking(move || {
         let mut k = lock(&k);
@@ -765,6 +773,21 @@ pub(crate) async fn run(keeper: Keeper, mut links: KeeperLinks, mut stop: watch:
         Err(e) => tracing::error!(error = %e, "the DNS restore failed"),
     }
     let _ = links.released.send(true);
+}
+
+/// Tell the status whether layer 1 runs and why it is off, waking
+/// watchers only when that changed.
+fn publish(
+    status: &crate::runtime::status::StatusTx,
+    running: bool,
+    off_cause: Option<FilterOffCause>,
+) {
+    let now = DnsReport { running, off_cause };
+    status.update_if(|s| {
+        let changed = s.dns != now;
+        s.dns = now;
+        changed
+    });
 }
 
 fn lock(k: &Mutex<Keeper>) -> std::sync::MutexGuard<'_, Keeper> {

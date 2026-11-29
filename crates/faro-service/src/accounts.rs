@@ -77,6 +77,7 @@ pub fn enrollment_notice(accounts: Option<&Accounts>) -> String {
         );
     }
     out.push_str("Everyone who uses this computer is told it is monitored when they log in.\n");
+    out.push_str("If websites are blocked, they are blocked for every account on this computer, and unblocking one waits first.\n");
     out
 }
 

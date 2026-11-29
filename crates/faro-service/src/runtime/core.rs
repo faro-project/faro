@@ -346,7 +346,8 @@ pub fn login_notice(
             "Every account on this computer (\"{device_name}\") is monitored by Faro for a \
              member of {instance_name}. Screenshots are blurred on this computer and shared, \
              encrypted, only with {shared}. Switching to or creating another account does \
-             not turn monitoring off."
+             not turn monitoring off. If websites are blocked, they are blocked for every \
+             account on this computer, and unblocking one waits first."
         ),
     )
 }

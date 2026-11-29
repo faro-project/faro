@@ -106,3 +106,152 @@ where
         self(title, body)
     }
 }
+
+/// Where an account records that it was told its computer now blocks
+/// websites ([`first_list_notice`]): in the account's `Faro` folder next to
+/// the marker that records the Screen Recording question on a Mac
+/// (`faro_platform_macos::SCREEN_ACCESS_ASKED_IN_HOME`), and under
+/// `%LOCALAPPDATA%` on Windows, where the agent's log is. `None` where the
+/// agent has no such folder, and then the notice is shown once per run.
+pub fn first_list_marker() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let dir = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Faro")
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Faro")
+    } else {
+        return None;
+    };
+    dir.is_absolute()
+        .then(|| dir.join("block-list-notice-shown"))
+}
+
+/// The notice shown the first time a block list applies to an account
+/// (BLOCKING.md §4 principle 7, §18 D6): what is blocked (counts, never a
+/// site), that it covers every account on the computer, and that unblocking
+/// waits. `None` while nothing is blocked yet, and after the account has
+/// been told once (the `marker` file). Each account is told, not only the
+/// one whose member chose the list, because the filter applies to all of
+/// them.
+///
+/// The marker is written before the notice is returned, so a crash can't
+/// repeat it. If it can't be written the notice is still returned: a person
+/// who isn't told is worse than one who is told twice.
+pub fn first_list_notice(
+    m: &faro_ipc::MemberStatus,
+    marker: Option<&std::path::Path>,
+) -> Option<(String, String)> {
+    m.block_list_version?;
+    if m.sites_blocked == 0 && m.categories_blocked == 0 {
+        return None;
+    }
+    if let Some(marker) = marker {
+        if marker.exists() {
+            return None;
+        }
+        let written = marker
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(marker, b""));
+        if let Err(e) = written {
+            tracing::warn!(error = %e, "cannot record that the block list notice was shown");
+        }
+    }
+    let computer = crate::status_menu::COMPUTER;
+    let wait = match m.unblock_delay_hours {
+        0 => "Unblocking a site is asked for in the Faro web app, and your allies are told."
+            .to_owned(),
+        h => format!(
+            "Unblocking a site waits {h} hour{} first, and your allies are told when one is \
+             asked for.",
+            if h == 1 { "" } else { "s" }
+        ),
+    };
+    Some((
+        format!("Faro now blocks websites on this {computer}"),
+        format!(
+            "Faro now blocks {} on this {computer}.\n\n\
+             This applies to everyone who uses this {computer}, in every account, not only the one the list was \
+             made for, because the network settings are shared. Faro decides on this \
+             {computer}. Attempts to open a blocked site are counted and shown to your \
+             allies; sites that aren't blocked are never recorded.\n\n\
+             {wait} The menu always shows the web filter and anything that is waiting.",
+            crate::status_menu::blocked_words(m.sites_blocked, m.categories_blocked)
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faro_ipc::MemberStatus;
+
+    fn with_list() -> MemberStatus {
+        MemberStatus {
+            block_list_version: Some(1),
+            sites_blocked: 12,
+            categories_blocked: 2,
+            unblock_delay_hours: 24,
+            ..MemberStatus::default()
+        }
+    }
+
+    #[test]
+    fn the_first_list_is_announced_once_per_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("Faro/block-list-notice-shown");
+        let (title, body) = first_list_notice(&with_list(), Some(&marker)).unwrap();
+        assert!(title.starts_with("Faro now blocks websites"), "{title}");
+        assert!(body.contains("12 sites and 2 categories"), "{body}");
+        assert!(body.contains("in every account"), "{body}");
+        assert!(body.contains("waits 24 hours"), "{body}");
+        assert!(marker.exists());
+        assert_eq!(first_list_notice(&with_list(), Some(&marker)), None);
+    }
+
+    #[test]
+    fn nothing_is_said_before_something_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("shown");
+        assert_eq!(
+            first_list_notice(&MemberStatus::default(), Some(&marker)),
+            None
+        );
+        let empty = MemberStatus {
+            block_list_version: Some(1),
+            ..MemberStatus::default()
+        };
+        assert_eq!(first_list_notice(&empty, Some(&marker)), None);
+        assert!(!marker.exists(), "an empty list doesn't use up the notice");
+        assert!(first_list_notice(&with_list(), Some(&marker)).is_some());
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_written_never_hides_the_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the marker's folder should be.
+        let blocker = dir.path().join("Faro");
+        std::fs::write(&blocker, b"").unwrap();
+        let marker = blocker.join("shown");
+        assert!(first_list_notice(&with_list(), Some(&marker)).is_some());
+        assert!(first_list_notice(&with_list(), None).is_some());
+    }
+
+    #[test]
+    fn the_notice_names_no_site_and_offers_no_way_out() {
+        let (title, body) = first_list_notice(&with_list(), None).unwrap();
+        let text = format!("{title} {body}").to_lowercase();
+        for word in ["pause", "stop", "quit", "hide", "turn off", "disable"] {
+            assert!(!text.contains(word), "{word:?} in {text:?}");
+        }
+        let (_, body) = first_list_notice(
+            &MemberStatus {
+                unblock_delay_hours: 0,
+                ..with_list()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(body.contains("allies are told"), "{body}");
+    }
+}

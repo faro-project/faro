@@ -15,8 +15,8 @@ use crate::state::{StateDir, StateError};
 use faro_core::clock::Clock;
 use faro_ipc::status::{
     ArtifactReport, ArtifactSource, BlockingReport, CaptureReport, CaptureState, DetectionReport,
-    HealthReport, PermissionsReport, ServicePhase, SessionReport, StatusReport, UpdatesReport,
-    STATUS_REFRESH_SECS, STATUS_SCHEMA,
+    DnsReport, HealthReport, PermissionsReport, ServicePhase, SessionReport, StatusReport,
+    UpdatesReport, STATUS_REFRESH_SECS, STATUS_SCHEMA,
 };
 use faro_proto::api::DeviceState;
 use faro_proto::keys::ManifestRef;
@@ -129,6 +129,9 @@ pub struct ServiceStatus {
     /// Website blocking: the list in force, the unblocks waiting and
     /// whether the delay clock is paused (runtime/blocking.rs).
     pub blocking: BlockingReport,
+    /// Layer 1, the DNS filter: whether it runs and why it is off
+    /// (runtime/dns/keeper.rs).
+    pub dns: DnsReport,
 }
 
 impl ServiceStatus {
@@ -173,6 +176,7 @@ impl ServiceStatus {
             instance_name: self.instance_name.clone(),
             instance_url: self.instance_url.clone(),
             blocking: self.blocking.clone(),
+            dns: self.dns.clone(),
         }
     }
 }

@@ -128,6 +128,18 @@ fn main() {
             cancel: "Cancel".into(),
             choose_url: Some("https://faro.example.org/?reach-out".into()),
         }),
+        web: vec![
+            faro_platform_macos::ui::WebMenuLine {
+                line: "Web filter: on, 12 sites".into(),
+                detail: "Sample: the web filter is on.".into(),
+                problem: false,
+            },
+            faro_platform_macos::ui::WebMenuLine {
+                line: "1 unblock waiting (until tomorrow 21:04)".into(),
+                detail: "Sample: one unblock waits.".into(),
+                problem: false,
+            },
+        ],
     });
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(1));
