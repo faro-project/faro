@@ -14,7 +14,8 @@
 //!    `subject="…"` optionally followed by `; sha256=<thumbprint>,…`). It
 //!    never comes from the update, its metadata, the mirror or the config
 //!    file. `installers/windows/build-msi.ps1` passes the same value to
-//!    `cargo` and writes it as the default `ipc.agent_requirement`.
+//!    `cargo`; the service also checks its agents against it
+//!    (`config::IpcConfig::effective_agent_requirement`).
 //! 2. **Faro's product.** The MSI's `UpgradeCode` must be Faro's
 //!    ([`UPGRADE_CODE`], fixed in `installers/windows/Faro.wxs`). This
 //!    matters most when the signer is shared: the SignPath Foundation signs

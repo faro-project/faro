@@ -585,7 +585,7 @@ mod listener {
             EnrollServer {
                 service: Arc::new(service),
                 agent_socket: config.ipc.socket_path.clone(),
-                code_requirement: config.ipc.agent_requirement.clone(),
+                code_requirement: config.ipc.effective_agent_requirement(),
                 per_account: sessions::is_privileged(),
                 sessions: sessions::default_lister(),
                 recheck: RECHECK,

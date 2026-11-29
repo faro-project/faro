@@ -167,7 +167,55 @@ pub struct IpcConfig {
     /// Required for a root service: without it any program the user runs
     /// could pose as the agent (§3.1). Only `dev` builds accept agents by
     /// uid alone.
+    ///
+    /// Read it through [`IpcConfig::effective_agent_requirement`]: on
+    /// Windows a build with a signer compiled in (`FARO_WINDOWS_SIGNER`)
+    /// uses that and ignores this setting, so a renewed certificate reaches
+    /// installed computers with the update that is signed by it (#222).
     pub agent_requirement: Option<String>,
+}
+
+/// The signer requirement compiled into this build, which agents must
+/// satisfy (Windows: `FARO_WINDOWS_SIGNER`, also what update packages are
+/// checked against). `None` on macOS, where the requirement comes from the
+/// config, and in development builds.
+#[cfg(windows)]
+pub const BUILD_AGENT_REQUIREMENT: Option<&str> = crate::update::msi::BUILD_SIGNER;
+#[cfg(not(windows))]
+pub const BUILD_AGENT_REQUIREMENT: Option<&str> = None;
+
+/// The agent requirement in effect: the compiled-in one when the build has
+/// one, else the configured one.
+pub fn agent_requirement_in_effect(
+    configured: Option<&str>,
+    built: Option<&str>,
+) -> Option<String> {
+    match built {
+        Some(b) => Some(b.to_owned()),
+        None => configured.map(str::to_owned),
+    }
+}
+
+impl IpcConfig {
+    /// The requirement agents must satisfy (see
+    /// [`IpcConfig::agent_requirement`]). Logs a warning when the config
+    /// names another one, which is then ignored: older Windows packages
+    /// wrote the build's requirement into `service.toml`, which upgrades
+    /// never replace.
+    pub fn effective_agent_requirement(&self) -> Option<String> {
+        let configured = self.agent_requirement.as_deref();
+        let effective = agent_requirement_in_effect(configured, BUILD_AGENT_REQUIREMENT);
+        if let (Some(c), Some(e)) = (configured, effective.as_deref()) {
+            if c.trim() != e.trim() {
+                tracing::warn!(
+                    configured = c,
+                    in_effect = e,
+                    "ignoring ipc.agent_requirement: this build's signer requirement applies"
+                );
+            }
+        }
+        effective
+    }
 }
 
 impl Default for IpcConfig {
@@ -520,6 +568,26 @@ fn program_data() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #222: a requirement frozen into an old `service.toml` must not
+    /// outlive the certificate the build was signed with.
+    #[test]
+    fn the_built_in_agent_requirement_wins() {
+        let old = Some(r#"subject="Faro Project"; sha256=aa"#);
+        let new = Some(r#"subject="Faro Project"; sha256=bb"#);
+        assert_eq!(agent_requirement_in_effect(old, new).as_deref(), new);
+        assert_eq!(agent_requirement_in_effect(None, new).as_deref(), new);
+        assert_eq!(agent_requirement_in_effect(old, None).as_deref(), old);
+        assert_eq!(agent_requirement_in_effect(None, None), None);
+        #[cfg(not(windows))]
+        {
+            let c = IpcConfig {
+                agent_requirement: old.map(str::to_owned),
+                ..IpcConfig::default()
+            };
+            assert_eq!(c.effective_agent_requirement().as_deref(), old);
+        }
+    }
 
     #[test]
     fn defaults_validate_and_are_platform_specific() {

@@ -42,9 +42,11 @@ directory, which needs no elevation for this package):
     scores three solid colours within 0.05 of Yahoo's original, and loads
     the domain list as the service does; a release build ignores
     [dev_thresholds], a -Dev one applies it;
+  - the default config sets no agent requirement (it is compiled in);
   - a release MSI: the MSI and both programs carry valid Authenticode
-    signatures, update-root.json is a signed root, and faro-service.exe has
-    the default config's signer requirement compiled in.
+    signatures that satisfy the signer requirement compiled into
+    faro-service.exe (`faro-service check-signer`), and update-root.json is
+    a signed root.
 
 Install checks (elevated, and only where the environment variable
 FARO_CHECK_MSI_INSTALL=1 is set or -RequireInstall is given, since they install
@@ -370,17 +372,19 @@ try {
     if ($dev -and $status -notmatch 'LOWERED') { Fail "the development service does not apply [dev_thresholds]: $status" }
     if (-not $dev -and $status -notmatch 'ignored') { Fail "the release service does not ignore [dev_thresholds]: $status" }
 
-    if ($dev) {
-        if ($toml -match '(?m)^agent_requirement') { Fail 'a development MSI''s default config must not set agent_requirement' }
-    } else {
-        if ($toml -notmatch "(?m)^agent_requirement = '(subject=`"[^`"]+`"[^']*)'") { Fail 'service.toml.default names no signer requirement' }
-        $signer = $Matches[1]
-        $bytes = [IO.File]::ReadAllBytes($service)
-        if ([Text.Encoding]::ASCII.GetString($bytes).IndexOf($signer) -lt 0) { Fail "faro-service.exe was built without the signer requirement $signer (FARO_WINDOWS_SIGNER)" }
+    # The signer requirement is compiled in, never in the config that
+    # upgrades don't replace (#222).
+    if ($toml -match '(?m)^\s*(\[ipc\]|agent_requirement)') { Fail 'the default config must not set ipc.agent_requirement' }
+    if (-not $dev) {
         foreach ($f in $Msi, $service, (Join-Path $px 'faro-agent.exe')) {
             $sig = Get-AuthenticodeSignature -LiteralPath $f
             if ($sig.Status -ne 'Valid') { Fail "$(Split-Path -Leaf $f) is not validly signed: $($sig.Status)" }
         }
+        # The service's own check, with the requirement compiled into it:
+        # what it will ask of its agent and of the next update.
+        $check = @(Exec { & $service check-signer $Msi $service (Join-Path $px 'faro-agent.exe') })
+        $check | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0) { Fail 'the MSI or a program is not signed as faro-service.exe requires (FARO_WINDOWS_SIGNER)' }
     }
     Say 'files: ok'
 
