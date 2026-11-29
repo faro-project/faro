@@ -120,6 +120,7 @@ use faro_ipc::{
     IpcError, IpcServer, MemberStatus, PeerInfo, ServerStream, ServiceConnection, ServiceMsg,
     ShutdownReason, StatusReport, WireReachOutOutcome, HELLO_TIMEOUT,
 };
+use faro_platform::browser_url::reduce_url;
 use faro_proto::body::account_label;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -216,23 +217,6 @@ macro_rules! refused {
             tracing::warn!($($arg)*);
         }
     };
-}
-
-/// `scheme://host/` for an `http` or `https` URL, else `None`: what the
-/// agent's own reduction gives (`faro_platform_macos::browser::reduce_url`
-/// and the Windows one), applied again by the service (#249).
-pub fn reduce_url(raw: &str) -> Option<String> {
-    let url = url::Url::parse(raw.trim()).ok()?;
-    let scheme = url.scheme();
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    let host = match url.host()? {
-        url::Host::Domain(d) => d.trim_end_matches('.').to_owned(),
-        url::Host::Ipv4(ip) => ip.to_string(),
-        url::Host::Ipv6(ip) => format!("[{ip}]"),
-    };
-    (!host.is_empty()).then(|| format!("{scheme}://{host}/"))
 }
 
 /// How connecting agents are verified beyond their uid.
@@ -2204,23 +2188,6 @@ mod tests {
         }
         drop(agent);
         h.stop().await;
-    }
-
-    #[test]
-    fn urls_reduce_to_scheme_and_host() {
-        for (raw, want) in [
-            (
-                "https://user:pw@Example.org:8443/a/b?q=1#f",
-                Some("https://example.org/"),
-            ),
-            ("http://example.org.", Some("http://example.org/")),
-            ("http://[::1]:80/x", Some("http://[::1]/")),
-            ("file:///etc/passwd", None),
-            ("javascript:alert(1)", None),
-            ("not a url", None),
-        ] {
-            assert_eq!(reduce_url(raw).as_deref(), want, "{raw}");
-        }
     }
 
     /// #249: whatever the agent sends, the core sees only `scheme://host/`.

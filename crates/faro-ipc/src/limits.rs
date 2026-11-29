@@ -21,8 +21,10 @@ pub const MAX_TITLE_BYTES: usize = 4096;
 pub const MAX_APP_ID_BYTES: usize = 512;
 /// An app's display name.
 pub const MAX_APP_NAME_BYTES: usize = 512;
-/// A browser URL. The host comes first, so a cut URL keeps it.
-pub const MAX_URL_BYTES: usize = 8 * 1024;
+/// A browser URL. The host comes first, so a cut URL keeps it. The same as
+/// the longest URL the reduction parses, so the service's second reduction
+/// never refuses what these limits let through.
+pub const MAX_URL_BYTES: usize = faro_platform::browser_url::MAX_URL_LEN;
 /// Free text in a tamper signal from an agent (an app or browser name, a
 /// permission name). Shown to allies, so it is also stripped of control
 /// characters.

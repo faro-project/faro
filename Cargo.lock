@@ -1330,6 +1330,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror",
+ "url",
  "zeroize",
 ]
 
@@ -1353,7 +1354,6 @@ dependencies = [
  "plist",
  "tempfile",
  "thiserror",
- "url",
  "zeroize",
 ]
 
