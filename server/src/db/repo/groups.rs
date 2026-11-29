@@ -12,7 +12,7 @@
 //! `ally_links.origin_group_id` is set NULL by the database when a group
 //! is deleted.
 
-use super::parse_col;
+use super::{contains_pattern, parse_col};
 use crate::settings::WhoCanInvite;
 use crate::tokens::new_hex_id;
 use faro_proto::UserId;
@@ -752,19 +752,6 @@ pub fn parse_cursor(s: &str) -> Option<(i64, String)> {
     Some((n.parse().ok()?, id.to_owned()))
 }
 
-/// `%`, `_` and `\` in a user's search text are literal.
-fn like_pattern(q: &str) -> String {
-    let mut out = String::from("%");
-    for c in q.trim().to_lowercase().chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
-}
-
 /// The roster, [`PAGE_SIZE`] at a time: people the `viewer` has an alliance
 /// with first (partners, then their allies, then people they are allies of,
 /// then links waiting for safety codes), everyone else after, each group
@@ -778,7 +765,7 @@ pub async fn roster<'e>(
     cursor: Option<(i64, String)>,
 ) -> Result<Page<RosterEntry>, sqlx::Error> {
     let (after, after_id) = cursor.unwrap_or((i64::MIN, String::new()));
-    let pattern = like_pattern(q.unwrap_or(""));
+    let pattern = contains_pattern(q.unwrap_or(""));
     let rows = sqlx::query(concat!(
         "SELECT * FROM (
             SELECT p.id AS pid, p.user_id, p.role, p.joined_at, u.display_name, u.disabled,
@@ -917,7 +904,7 @@ pub async fn search_users<'e>(
          LIMIT $3",
     )
     .bind(group)
-    .bind(like_pattern(q))
+    .bind(contains_pattern(q))
     .bind(USER_SEARCH_MAX)
     .fetch_all(e)
     .await?
