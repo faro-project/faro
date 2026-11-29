@@ -294,27 +294,27 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
         .and_then(|e| url::Url::parse(&e.instance_url).ok())
         .and_then(|u| u.host_str().map(str::to_owned));
     let r = Redactor::new(instance_host.as_deref());
-    // This computer's own names are private too (a Windows report names the
-    // computer, its domain and the account in paths and `DOMAIN\user`).
+    // This computer's own names and its accounts' short names are private
+    // (#255): the device name it was enrolled with and every account the
+    // status or the agent logs name, on every OS. A Mac adds the names
+    // macOS gives the computer; Windows adds the computer, its domain and
+    // the account as the environment names them (in paths and
+    // `DOMAIN\user`).
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let (mut hosts, mut users) = local_names(sources, view.as_ref().ok());
     #[cfg(windows)]
-    let r = {
+    {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let logon = env("LOGONSERVER");
-        r.with_local_names(
-            &[
-                &env("COMPUTERNAME"),
-                &env("USERDOMAIN"),
-                &env("USERDNSDOMAIN"),
-                &logon,
-            ],
-            &[&env("USERNAME")],
-        )
-    };
-    // On a Mac (#255): the computer's name (as enrolled, and as macOS
-    // names it) and the accounts' short names, wherever they appear.
-    #[cfg(not(windows))]
+        hosts.extend(
+            ["COMPUTERNAME", "USERDOMAIN", "USERDNSDOMAIN", "LOGONSERVER"]
+                .into_iter()
+                .map(env),
+        );
+        users.push(env("USERNAME"));
+        hosts.retain(|h| !h.is_empty());
+        users.retain(|u| !u.is_empty());
+    }
     let r = {
-        let (hosts, users) = local_names(sources, view.as_ref().ok());
         let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
         let users: Vec<&str> = users.iter().map(String::as_str).collect();
         r.with_local_names(&hosts, &users)
@@ -754,7 +754,6 @@ fn command(program: &str, args: &[&str]) -> String {
 /// [`Redactor::with_local_names`]: the device name it was enrolled with,
 /// macOS's computer and host names (when the system is asked), and every
 /// account the status or the agent logs name.
-#[cfg(not(windows))]
 fn local_names(
     sources: &Sources,
     view: Option<&crate::status_view::StatusView>,
@@ -986,15 +985,22 @@ mod unix_dir {
         Ok((own, out))
     }
 
+    /// `mode_t` as a `u32`: it is a `u16` on macOS and already a `u32` on
+    /// Linux, where the conversion is a no-op clippy would flag.
+    #[allow(clippy::useless_conversion)]
+    fn mode_bits(m: libc::mode_t) -> u32 {
+        u32::from(m)
+    }
+
     /// `drwx------  0:0  4096`, as [`super::entry`] prints it.
     pub fn line(st: &libc::stat) -> String {
-        let mode = u32::from(st.st_mode);
-        let fmt = mode & u32::from(libc::S_IFMT);
-        let kind = if fmt == u32::from(libc::S_IFLNK) {
+        let mode = mode_bits(st.st_mode);
+        let fmt = mode & mode_bits(libc::S_IFMT);
+        let kind = if fmt == mode_bits(libc::S_IFLNK) {
             'l'
-        } else if fmt == u32::from(libc::S_IFDIR) {
+        } else if fmt == mode_bits(libc::S_IFDIR) {
             'd'
-        } else if fmt == u32::from(libc::S_IFSOCK) {
+        } else if fmt == mode_bits(libc::S_IFSOCK) {
             's'
         } else {
             '-'
