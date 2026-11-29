@@ -23,9 +23,16 @@
 //! writer that holds the head itself (the desktop service, which also holds
 //! the state directory's lock).
 //!
-//! **Retention.** While offline the outbox keeps about 30 days of events and
-//! prunes clean data first (see [`Outbox::prune`]). Every pruned range is
-//! recorded so the next report can explain the resulting chain gap.
+//! **Retention.** While offline the outbox drops clean (`none`) events after
+//! about 30 days, keeps flags, settings changes and tamper events until the
+//! 256 MB size cap, and keeps the newest 60 queued reports (see
+//! [`Outbox::prune`]). The instance alerts on the chain gap a pruned event
+//! leaves; the newest pruned ranges are kept here for diagnostics.
+//!
+//! **Following the instance.** If the device's state is put back to an
+//! older copy, the instance holds seqs this chain would sign again.
+//! [`Outbox::skip_past`] moves the head past the instance's, so the next
+//! event is a gap the instance takes, not a rewrite it refuses.
 //!
 //! **Age clock.** Ages are measured on a stored timestamp that never goes
 //! backwards (the header's wall-clock `ts_ms`, raised to the highest value
@@ -207,17 +214,27 @@ impl PruneReason {
 /// Limits for [`Outbox::prune`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrunePolicy {
-    /// Events older than this (by header `ts_ms`) are dropped unless urgent.
+    /// `none` events older than this (by the age clock) are dropped.
     pub max_age_ms: i64,
     /// Total stored event bytes are kept at or below this.
     pub max_bytes: u64,
+    /// Queued reports kept at most; the oldest queued go first.
+    pub max_reports: u64,
 }
+
+/// Default for [`PrunePolicy::max_reports`]: two months of daily reports
+/// (a report is 20-200 KB).
+pub const DEFAULT_MAX_REPORTS: u64 = 60;
+
+/// Pruned ranges kept in the `pruned` table; the oldest go first.
+const MAX_PRUNED_RANGES: i64 = 256;
 
 impl Default for PrunePolicy {
     fn default() -> Self {
         PrunePolicy {
             max_age_ms: DEFAULT_MAX_AGE_MS,
             max_bytes: 256 * 1024 * 1024,
+            max_reports: DEFAULT_MAX_REPORTS,
         }
     }
 }
@@ -657,19 +674,11 @@ impl Outbox {
                 migrate(&tx, found)?;
             }
         }
-        tx.commit()?;
-
-        let ob = Outbox {
-            conn,
-            path,
-            instance_id: instance_id.clone(),
-            device_id: device_id.clone(),
-        };
-        // Sanity: stored events must all be behind the head.
-        let head = ob.head()?;
-        let max_seq: Option<i64> = ob
-            .conn
-            .query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))?;
+        // Sanity: stored events must all be behind the head. Read in the
+        // same transaction, so another process appending meanwhile (the
+        // iOS app and its tunnel) can't make the two reads disagree.
+        let head = read_head(&tx)?;
+        let max_seq: Option<i64> = tx.query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))?;
         if let Some(m) = max_seq {
             if to_u64(m, "seq")? >= head.next_seq {
                 return Err(OutboxError::Corrupt(format!(
@@ -678,7 +687,14 @@ impl Outbox {
                 )));
             }
         }
-        Ok(ob)
+        tx.commit()?;
+
+        Ok(Outbox {
+            conn,
+            path,
+            instance_id: instance_id.clone(),
+            device_id: device_id.clone(),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -738,17 +754,52 @@ impl Outbox {
         pinned_member_sign_pubkey: &SignPublicKey,
         member_id: &UserId,
     ) -> Result<SignedEvent, WriterError> {
+        self.append_exclusive_with(
+            writer,
+            body,
+            urgency,
+            pinned_member_sign_pubkey,
+            member_id,
+            |_| Ok(()),
+            |_, _| Ok(()),
+        )
+    }
+
+    /// [`Outbox::append_exclusive`] with the caller's own statements in the
+    /// same exclusive transaction: `check` runs first (an error stores
+    /// nothing), `record` after the event is stored and before the commit
+    /// (an error rolls the event back too). They see other tables of this
+    /// database through the transaction, so a platform's own state can be
+    /// checked and changed atomically with the append: the iOS core refuses
+    /// any event once Leave Faro started, and stores the goodbye's `seq`
+    /// with it, so a crash can't write two goodbyes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_exclusive_with<C: Clock, E: From<WriterError>>(
+        &mut self,
+        writer: &mut EventWriter<C>,
+        body: &EventBody,
+        urgency: Urgency,
+        pinned_member_sign_pubkey: &SignPublicKey,
+        member_id: &UserId,
+        check: impl FnOnce(&Connection) -> Result<(), E>,
+        record: impl FnOnce(&Connection, &SignedEvent) -> Result<(), E>,
+    ) -> Result<SignedEvent, E> {
+        let fail = |e: OutboxError| E::from(WriterError::from(e));
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(OutboxError::from)?;
+            .map_err(|e| fail(e.into()))?;
+        check(&tx)?;
         let recipients =
-            current_recipients_in(&tx, &self.instance_id, pinned_member_sign_pubkey, member_id)?
-                .ok_or(OutboxError::NotBootstrapped)?;
-        writer.set_head(read_head(&tx)?);
+            current_recipients_in(&tx, &self.instance_id, pinned_member_sign_pubkey, member_id)
+                .map_err(fail)?
+                .ok_or(OutboxError::NotBootstrapped)
+                .map_err(fail)?;
+        writer.set_head(read_head(&tx).map_err(fail)?);
         let prepared = writer.prepare(body, urgency, &recipients)?;
-        commit_in(&tx, &prepared, &self.instance_id, &self.device_id)?;
-        tx.commit().map_err(OutboxError::from)?;
+        commit_in(&tx, &prepared, &self.instance_id, &self.device_id).map_err(fail)?;
+        record(&tx, prepared.event())?;
+        tx.commit().map_err(|e| fail(e.into()))?;
         writer.adopt_committed(&prepared)?;
         Ok(prepared.into_event())
     }
@@ -920,20 +971,24 @@ impl Outbox {
     /// Enforce retention while offline.
     ///
     /// 1. **Age:** `none` events (clean captures, heartbeats, low flags)
-    ///    whose age clock is before `now_ms - max_age_ms` are dropped, and so
-    ///    are reports whose period ended before that cutoff. `normal` and
-    ///    `urgent` events (medium/high flags, settings changes, pauses,
-    ///    tamper) are **never** dropped for age, only for size: `now_ms` is
-    ///    the member-controlled wall clock, so a clock set 31 days ahead must
-    ///    not be enough to erase the flags allies are waiting for. They are
-    ///    few and small, and the size cap still bounds them.
+    ///    whose age clock is before `now_ms - max_age_ms` are dropped.
+    ///    `normal` and `urgent` events (medium/high flags, settings changes,
+    ///    pauses, tamper) are **never** dropped for age, only for size:
+    ///    `now_ms` is the member-controlled wall clock, so a clock set 31
+    ///    days ahead must not be enough to erase the flags allies are
+    ///    waiting for. They are few and small, and the size cap still
+    ///    bounds them.
     /// 2. **Size:** while stored event bytes exceed `max_bytes`, drop the
     ///    oldest `none` events, then the oldest `normal`, and only then the
     ///    oldest `urgent`.
+    /// 3. **Reports** are never dropped for age either, for the same
+    ///    reason: only the oldest queued beyond `max_reports`.
     ///
-    /// "Oldest" in step 2 is by `seq`, not by the wall clock.
-    /// Deleted seqs are recorded as contiguous ranges in `pruned`; the chain
-    /// gap this leaves is visible to the instance by design.
+    /// "Oldest" in steps 2 and 3 is by `seq` and by queue order, not by the
+    /// wall clock. Deleted seqs are recorded as contiguous ranges in
+    /// `pruned` (the newest 256 ranges are kept), for diagnostics: the
+    /// instance sees the chain gap and alerts allies (`chain_gap`), but
+    /// nothing reports why it is there.
     pub fn prune(&mut self, now_ms: i64, policy: PrunePolicy) -> Result<PruneOutcome, OutboxError> {
         let cutoff = now_ms.saturating_sub(policy.max_age_ms.max(0));
         let tx = self
@@ -1014,7 +1069,18 @@ impl Outbox {
                 });
             }
         }
-        let reports_deleted = tx.execute("DELETE FROM reports WHERE age_ms < ?1", [cutoff])? as u64;
+        if !ranges.is_empty() {
+            tx.execute(
+                "DELETE FROM pruned WHERE id <= (SELECT MAX(id) FROM pruned) - ?1",
+                [MAX_PRUNED_RANGES],
+            )?;
+        }
+        let keep_reports = i64::try_from(policy.max_reports).unwrap_or(i64::MAX);
+        let reports_deleted = tx.execute(
+            "DELETE FROM reports WHERE id NOT IN
+                 (SELECT id FROM reports ORDER BY id DESC LIMIT ?1)",
+            [keep_reports],
+        )? as u64;
         tx.commit()?;
         if !ranges.is_empty() {
             tracing::warn!(?ranges, "pruned unsent events from outbox");
@@ -1513,6 +1579,7 @@ mod tests {
                 PrunePolicy {
                     max_age_ms: DEFAULT_MAX_AGE_MS,
                     max_bytes: cap,
+                    max_reports: DEFAULT_MAX_REPORTS,
                 },
             )
             .unwrap();
@@ -1541,6 +1608,7 @@ mod tests {
                 PrunePolicy {
                     max_age_ms: DEFAULT_MAX_AGE_MS,
                     max_bytes: sizes[5],
+                    max_reports: DEFAULT_MAX_REPORTS,
                 },
             )
             .unwrap();
@@ -1699,7 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_queue_ack_and_age_out() {
+    fn reports_queue_ack_and_prune_by_count() {
         let mut e = env();
         const DAY: i64 = 86_400_000;
         let now = e.clock.wall_ms();
@@ -1707,26 +1775,72 @@ mod tests {
         let a = e.ob.add_report(&old).unwrap();
         let fresh = report(&e, now - DAY, now);
         let b = e.ob.add_report(&fresh).unwrap();
-        // A report backdated *after* a fresher one was stored is aged by the
-        // high-water mark, so it does not age out immediately.
         let backdated = report(&e, now - 50 * DAY, now - 49 * DAY);
         let c = e.ob.add_report(&backdated).unwrap();
         let p = e.ob.pending_reports().unwrap();
         assert_eq!(p.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a, b, c]);
         assert_eq!(&p[1].upload, fresh.upload());
 
-        let out = e.ob.prune(now, PrunePolicy::default()).unwrap();
-        assert_eq!(out.reports_deleted, 1, "only the genuinely old report");
-        let ids: Vec<_> =
+        let ids = |e: &Env| -> Vec<i64> {
             e.ob.pending_reports()
                 .unwrap()
                 .iter()
                 .map(|r| r.id)
-                .collect();
-        assert_eq!(ids, vec![b, c]);
+                .collect()
+        };
+        // Age alone drops none of them.
+        let out = e.ob.prune(now, PrunePolicy::default()).unwrap();
+        assert_eq!(out.reports_deleted, 0);
+        assert_eq!(ids(&e), vec![a, b, c]);
+        // Over the count, the first queued goes first, whatever its period.
+        let two = PrunePolicy {
+            max_reports: 2,
+            ..PrunePolicy::default()
+        };
+        assert_eq!(e.ob.prune(now, two).unwrap().reports_deleted, 1);
+        assert_eq!(ids(&e), vec![b, c]);
         assert!(e.ob.ack_report(b).unwrap());
         assert!(!e.ob.ack_report(b).unwrap(), "second ack is a no-op");
         assert_eq!(e.ob.stats().unwrap().reports, 1);
+    }
+
+    /// The member's clock set ahead erases no queued report (#257).
+    #[test]
+    fn forward_clock_cannot_erase_reports() {
+        let mut e = env();
+        let now = e.clock.wall_ms();
+        let r = report(&e, now - 86_400_000, now);
+        e.ob.add_report(&r).unwrap();
+        let later = now + 365 * 86_400_000;
+        assert_eq!(
+            e.ob.prune(later, PrunePolicy::default())
+                .unwrap()
+                .reports_deleted,
+            0
+        );
+        assert_eq!(e.ob.stats().unwrap().reports, 1);
+    }
+
+    /// The `pruned` table keeps only the newest ranges (#257).
+    #[test]
+    fn pruned_ranges_are_trimmed() {
+        let mut e = env();
+        let tiny = PrunePolicy {
+            max_bytes: 0,
+            ..PrunePolicy::default()
+        };
+        for _ in 0..(MAX_PRUNED_RANGES + 5) {
+            // Each prune drops the one event just written: one range each.
+            e.write(EventBody::Resumed, Urgency::None);
+            e.ob.prune(e.clock.wall_ms(), tiny).unwrap();
+        }
+        let ranges = e.ob.pruned_ranges().unwrap();
+        assert_eq!(ranges.len() as i64, MAX_PRUNED_RANGES);
+        assert_eq!(
+            ranges.last().unwrap().from_seq,
+            MAX_PRUNED_RANGES as u64 + 4
+        );
+        assert_eq!(ranges[0].from_seq, 5);
     }
 
     #[test]
@@ -2786,5 +2900,62 @@ mod tests {
         ));
         assert_eq!(ob.head().unwrap(), ChainHead::genesis(&f.inst, &dev));
         assert!(ob.pending(10).unwrap().is_empty());
+    }
+
+    /// The caller's `check` and `record` share the append's transaction.
+    #[test]
+    fn append_exclusive_with_checks_and_records_atomically() {
+        let e = env();
+        let (mut ob, mut w) = second_writer(&e);
+        ob.raw()
+            .execute_batch("CREATE TABLE mark (seq INTEGER NOT NULL) STRICT")
+            .unwrap();
+        let pinned = e.pinned();
+        let member = e.f.member.clone();
+        let mut append = |ob: &mut Outbox, check_ok: bool, record_ok: bool| {
+            ob.append_exclusive_with(
+                &mut w,
+                &EventBody::Resumed,
+                Urgency::None,
+                &pinned,
+                &member,
+                |_| {
+                    if check_ok {
+                        Ok(())
+                    } else {
+                        Err(WriterError::StaleHead)
+                    }
+                },
+                |c, ev| {
+                    c.execute("INSERT INTO mark (seq) VALUES (?1)", [ev.header.seq as i64])
+                        .map_err(OutboxError::from)?;
+                    if record_ok {
+                        Ok(())
+                    } else {
+                        Err(WriterError::StaleHead)
+                    }
+                },
+            )
+        };
+        let marks = |ob: &Outbox| -> Vec<i64> {
+            let mut s = ob.raw().prepare("SELECT seq FROM mark").unwrap();
+            s.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert!(matches!(
+            append(&mut ob, false, true),
+            Err(WriterError::StaleHead)
+        ));
+        assert!(matches!(
+            append(&mut ob, true, false),
+            Err(WriterError::StaleHead)
+        ));
+        assert_eq!(ob.head().unwrap().next_seq, 0, "nothing stored");
+        assert!(marks(&ob).is_empty(), "the mark rolled back with it");
+        assert_eq!(append(&mut ob, true, true).unwrap().header.seq, 0);
+        assert_eq!(marks(&ob), [0]);
+        assert_eq!(e.ob.head().unwrap().next_seq, 1);
     }
 }
