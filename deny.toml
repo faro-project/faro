@@ -32,6 +32,13 @@ allow = [
 ]
 # AGPL/GPL/LGPL and non-commercial licences are rejected by omission.
 
+# libFuzzer itself is under LLVM's old University of Illinois/NCSA licence,
+# which is permissive. Only the fuzz crates (crates/*/fuzz, never shipped)
+# use it, and it is allowed for that one crate only.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
 # Skip Faro's own crates (all `publish = false`): their licence is ours to set.
 # Third-party crates are still checked against the allowlist above.
 [licenses.private]

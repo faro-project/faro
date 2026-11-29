@@ -36,7 +36,7 @@ mod updates;
 
 pub use self::core::{
     capture_stall_ms, PauseRequest, ABSENCE_RERAISE_MS, ABSENT_IN_WINDOW_MS, AGENT_ABSENT_MS,
-    SCREEN_RECORDING,
+    MAX_PAUSE, SCREEN_RECORDING,
 };
 pub use blocking::{EffectiveFilter, BLOCK_TICK};
 pub use dns::{DnsSetup, StandaloneResolver};
@@ -111,6 +111,11 @@ pub enum ServiceError {
     DeviceRemoved,
     #[error("the service task failed: {0}")]
     Join(String),
+    /// The capture side ended while the service ran (it never does on its
+    /// own: a panic). Allies were sent an `integrity_failure`; the process
+    /// exits with an error so the service manager starts it again.
+    #[error("the capture driver stopped unexpectedly")]
+    CaptureStopped,
     #[error("updates: {0}")]
     Update(#[from] Box<CheckError>),
     #[error("updates: {0}")]
@@ -135,6 +140,15 @@ pub struct UpdateOverrides {
     /// [`artifacts::default_notices_dir`].
     pub notices_dir: Option<PathBuf>,
 }
+
+/// The `integrity_failure` component for a root of trust that exists but
+/// doesn't load (a damaged or replaced `update-root.json`).
+pub const UPDATE_ROOT_UNUSABLE: &str = "update root of trust (cannot load)";
+
+/// The `integrity_failure` component for an event log that is gone from a
+/// computer that was approved before (its endorsement is still there): the
+/// chain starts again from nothing, which must never pass unremarked.
+pub const OUTBOX_MISSING: &str = "event log (missing)";
 
 /// The packaged root of trust, if this platform ships one and it exists.
 fn packaged_update_root() -> Option<Vec<u8>> {
@@ -332,6 +346,10 @@ impl ServiceBuilder {
             &opts,
             self.base_url,
         )?;
+        // A root of trust that doesn't load turns updates off, never the
+        // service: it is reported as an integrity failure at start.
+        let mut updates_off: Option<String> = None;
+        let mut root_tamper: Option<TamperSignal> = None;
         let updater = match self.updates.root.clone().or_else(packaged_update_root) {
             Some(root) => {
                 let fetch = UpdateFetcher::new(client.base_url().clone(), &opts)
@@ -346,14 +364,35 @@ impl ServiceBuilder {
                     .spec
                     .clone()
                     .unwrap_or_else(ClientSpec::this_machine);
-                Some(
-                    ClientUpdater::new(dir.clone(), root, fetch, clock.clone(), spec, installer)
-                        .map_err(|e| ServiceError::Update(Box::new(e)))?,
-                )
+                match ClientUpdater::new(dir.clone(), root, fetch, clock.clone(), spec, installer) {
+                    Ok(u) => Some(u),
+                    Err(e) => {
+                        tracing::error!(error = %e, "the update root of trust doesn't load; running with updates off");
+                        updates_off = Some(faro_ipc::status::short_reason(&format!(
+                            "the update root of trust doesn't load: {e}"
+                        )));
+                        root_tamper = Some(TamperSignal::IntegrityFailure {
+                            component: UPDATE_ROOT_UNUSABLE.into(),
+                        });
+                        None
+                    }
+                }
             }
             None => None,
         };
         let update_first_check = self.updates.first_check;
+        // The endorsement is written by a run, after that run created the
+        // outbox: with it there and the outbox gone, the event log was lost
+        // or deleted. `Outbox::open` starts a fresh chain at seq 0; the
+        // instance's head moves it on at first contact (and says so), but
+        // the computer says so itself at once, online or not.
+        let outbox_lost = !dir.path().join(faro_core::outbox::OUTBOX_FILE).exists()
+            && dir.path().join(ENDORSEMENT_FILE).exists();
+        if outbox_lost {
+            tracing::error!(
+                "the event log is missing from an approved computer; starting a new one"
+            );
+        }
         let outbox =
             faro_core::Outbox::open(dir.path(), &enrollment.instance_id, &enrollment.device_id)?;
         let head = outbox.head()?;
@@ -414,14 +453,17 @@ impl ServiceBuilder {
         let mut detection = start_detection(&start, domains_tamper.as_ref());
         let mut model_tamper = start.tamper;
         model_tamper.extend(domains_tamper);
+        model_tamper.extend(root_tamper);
+        if outbox_lost {
+            model_tamper.push(TamperSignal::IntegrityFailure {
+                component: OUTBOX_MISSING.into(),
+            });
+        }
         let thresholds = crate::thresholds::build_use(self.config.dev_thresholds.as_ref());
         thresholds.log();
         detection.thresholds = thresholds.report();
-        let detector = Detector::new(
-            &crate::thresholds::detector_config(&thresholds),
-            start.classifier,
-            start.domains,
-        )?;
+        let detector_config = crate::thresholds::detector_config(&thresholds);
+        let detector = Detector::new(&detector_config, start.classifier, start.domains)?;
         let artifacts = start.artifacts;
         if let Some(bundle) = bundle_in_force {
             // The block screen decides with the same bundle.
@@ -449,9 +491,10 @@ impl ServiceBuilder {
         let (status, status_rx) = StatusTx::new();
         let updates = faro_ipc::status::UpdatesReport {
             enabled: updater.is_some(),
-            disabled_reason: updater
-                .is_none()
-                .then(|| "this build has no root of trust for updates".to_owned()),
+            disabled_reason: updater.is_none().then(|| {
+                updates_off
+                    .unwrap_or_else(|| "this build has no root of trust for updates".to_owned())
+            }),
             ..Default::default()
         };
         status.update(|s| {
@@ -489,6 +532,7 @@ impl ServiceBuilder {
             outbox: OutboxHandle::new(outbox),
             source,
             detector,
+            detector_config,
             scheduler,
             settings,
             writer,
@@ -607,6 +651,7 @@ pub struct Service {
     outbox: OutboxHandle,
     source: Box<dyn FrameSource>,
     detector: Detector,
+    detector_config: faro_detect::DetectorConfig,
     scheduler: Scheduler<rand::rngs::StdRng>,
     settings: MemberSettings,
     writer: EventWriter<Arc<dyn Clock>>,
@@ -620,8 +665,8 @@ pub struct Service {
     updater: Option<ClientUpdater>,
     update_first_check: Option<Duration>,
     /// The image model or domain list is missing, altered or unusable
-    /// ([`crate::model::ModelLoad::tamper`], [`Artifacts::start`]);
-    /// reported at start.
+    /// ([`crate::model::ModelLoad::tamper`], [`Artifacts::start`]), or the
+    /// update root of trust doesn't load; reported at start.
     model_tamper: Vec<TamperSignal>,
     /// Models and blocklists from the update channel.
     artifacts: Artifacts,
@@ -678,6 +723,7 @@ impl Service {
             outbox,
             source,
             detector,
+            detector_config,
             scheduler,
             settings,
             writer,
@@ -710,7 +756,9 @@ impl Service {
             clock.clone(),
             control_tx.clone(),
         );
-        let (hb_state_tx, hb_state_rx) = watch::channel(DeviceState::Active);
+        // Nothing is captured until the core runs and has a capture target
+        // (after the endorsement): until it says otherwise, `idle`.
+        let (hb_state_tx, hb_state_rx) = watch::channel(DeviceState::Idle);
         let heartbeater = Arc::new(Heartbeater {
             client: client.clone(),
             outbox: outbox.clone(),
@@ -922,6 +970,7 @@ impl Service {
             writer,
             outbox: outbox.clone(),
             detector,
+            detector_config,
             scheduler,
             settings,
             utc_offset_minutes: config.report.utc_offset_minutes,
@@ -946,6 +995,7 @@ impl Service {
         let mut ticker = tokio::time::interval(tick);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut src_ev_rx = Some(src_ev_rx);
+        let mut capture_stopped = false;
         enum Step {
             Stop,
             Source(Option<SourceEvent>),
@@ -963,9 +1013,14 @@ impl Service {
                 Step::Stop => break,
                 Step::Source(Some(ev)) => core.on_source(ev).await,
                 Step::Source(None) => {
-                    tracing::error!("capture driver stopped unexpectedly");
-                    src_ev_rx = None;
+                    // Never while the service runs. Report it, then stop in
+                    // order and exit with an error: launchd (`KeepAlive`)
+                    // and the Service Control Manager (recovery actions)
+                    // start the service again, capture side and all.
+                    tracing::error!("capture driver stopped unexpectedly; stopping the service so it is restarted");
                     core.source_gone().await;
+                    capture_stopped = true;
+                    break;
                 }
                 Step::Control(Some(c)) => core.on_control(c).await,
                 // We hold a sender ourselves, so this can't happen.
@@ -978,11 +1033,10 @@ impl Service {
         tracing::info!("shutting down");
         let _ = stop_tx.send(true);
         core.shutdown().await;
-        if tokio::time::timeout(Duration::from_secs(3), &mut source_task)
-            .await
-            .is_err()
-        {
-            source_task.abort();
+        match tokio::time::timeout(Duration::from_secs(3), &mut source_task).await {
+            Ok(Err(e)) if e.is_panic() => tracing::error!("the capture driver panicked"),
+            Ok(_) => {}
+            Err(_) => source_task.abort(),
         }
         drop(core);
         match tokio::time::timeout(SHUTDOWN_FLUSH, uploader.drain()).await {
@@ -1000,6 +1054,9 @@ impl Service {
         }
         finish(tasks).await;
         final_status(&status);
+        if capture_stopped {
+            return Err(ServiceError::CaptureStopped);
+        }
         Ok(())
     }
 
@@ -1248,14 +1305,25 @@ impl ServiceHandle {
         self.pokes.manifest.notify_one();
     }
 
-    /// Member pause (allies get a `paused` event).
-    pub async fn pause(&self, req: PauseRequest) {
-        let _ = self.control.send(Control::SetPause(Some(req))).await;
+    /// Member pause (allies get a `paused` event). Returns whether it
+    /// started: not if the `paused` event couldn't be committed. It ends by
+    /// itself after the request's duration, at most
+    /// [`MAX_PAUSE`](MAX_PAUSE), or at a restart.
+    pub async fn pause(&self, req: PauseRequest) -> bool {
+        self.set_pause(Some(req)).await
     }
 
     /// End a member pause (allies get a `resumed` event).
     pub async fn resume(&self) {
-        let _ = self.control.send(Control::SetPause(None)).await;
+        self.set_pause(None).await;
+    }
+
+    async fn set_pause(&self, req: Option<PauseRequest>) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if self.control.send(Control::SetPause(req, tx)).await.is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
     }
 
     /// Apply new member settings; allies get a `settings_change` event.

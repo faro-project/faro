@@ -116,7 +116,10 @@ pub async fn create_enroll_code(
 
 fn valid_device_name(s: &str) -> bool {
     let n = s.chars().count();
-    (1..=64).contains(&n) && !s.chars().any(char::is_control) && s.trim() == s
+    (1..=64).contains(&n)
+        && !s.chars().any(char::is_control)
+        && !crate::auth::has_hidden_chars(s)
+        && s.trim() == s
 }
 
 fn valid_client_version(s: &str) -> bool {
@@ -484,6 +487,7 @@ mod tests {
         assert!(!valid_device_name(""));
         assert!(!valid_device_name(" padded "));
         assert!(!valid_device_name("tab\there"));
+        assert!(!valid_device_name("Mac\u{202E}Book"));
         assert!(!valid_device_name(&"x".repeat(65)));
     }
 

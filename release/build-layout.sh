@@ -9,7 +9,7 @@
 #       --data model=dist/model/manifest.json \
 #       --data blocklist=dist/blocklist/domains.manifest.json \
 #       --roots release \
-#       --published published/ \
+#       --published published/ --floor floor.json \
 #       --targets-key targets.key.json --timestamp-key timestamp.key.json \
 #       --out layout/
 #
@@ -40,6 +40,11 @@
 # --published is a directory with the timestamp.json and targets.json now at
 # the publishing location (release/publish-layout.sh pull). Leave it empty
 # for the first release. Every entry it lists is carried over.
+# --floor is the record of the last targets.json published (release/floor.sh
+# get): the published metadata must be at least that new, and once there is
+# a record, an empty --published is refused. A real release always gives
+# it; a dry run, whose throwaway keys build as if nothing were published,
+# doesn't.
 #
 # Channels come from the version: a pre-release (0.1.0-beta.1) goes to
 # `beta` only; a release (0.1.0) goes to `stable` and `beta`.
@@ -67,6 +72,7 @@ here="$repo/release"
 version=""
 roots=""
 published=""
+floor=""
 targets_key=""
 timestamp_key=""
 out=""
@@ -79,6 +85,7 @@ while (( $# )); do
         --data) data+=("${2:?}"); shift ;;
         --roots) roots="${2:?}"; shift ;;
         --published) published="${2:?}"; shift ;;
+        --floor) floor="${2:?}"; shift ;;
         --targets-key) targets_key="${2:?}"; shift ;;
         --timestamp-key) timestamp_key="${2:?}"; shift ;;
         --out) out="${2:?}"; shift ;;
@@ -105,6 +112,7 @@ trap 'rm -rf "$work"' EXIT
 
 root_args "$roots"
 published_args "$published"
+[[ -z "$floor" ]] || check_floor "$floor" "$published"
 
 echo "==> targets.json for $version (${channels[*]})"
 "$FARO_RELEASE" next-targets "${ROOT_ARGS[@]}" "${PUBLISHED_ARGS[@]+"${PUBLISHED_ARGS[@]}"}" \
@@ -125,7 +133,7 @@ for spec in "${artifacts[@]+"${artifacts[@]}"}"; do
                 [[ "$arch" == x86_64 ]] || die "--artifact $spec: Windows clients are x86_64 only for now"
                 file="$(basename "$path")"
                 [[ "$file" == "Faro-$version-x64.msi" || "$file" == "Faro-$version-dev-x64.msi" ]] ||
-                    die "--artifact $spec: a Windows client is Faro-$version[-dev]-x64.msi"
+                    die "--artifact $spec: a Windows client is Faro-${version}[-dev]-x64.msi"
                 ;;
         esac
     fi

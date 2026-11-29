@@ -161,11 +161,11 @@ fn open_mirror(config: &Config, now_ms: i64) -> Result<Option<Arc<Mirror>>, Boot
     Ok(Some(Arc::new(mirror)))
 }
 
-/// Effective settings: config file plus the admin's stored overrides. If the
-/// stored overrides no longer validate against the current config file (the
-/// file was edited in a way that conflicts), fall back to the file alone and
-/// say so, rather than refusing to start: the admin can only fix stored
-/// settings through a running console.
+/// Effective settings: config file plus the admin's stored overrides. If a
+/// stored override no longer validates against the current config file (the
+/// file was edited in a way that conflicts), drop that one and say so, rather
+/// than refusing to start: the admin can only fix stored settings through a
+/// running console.
 async fn load_settings(db: &Db, config: &Config) -> Result<InstanceSettings, BootstrapError> {
     let json = instance::settings_json(db.pool()).await?;
     let stored = match StoredSettings::from_json(&json) {
@@ -175,16 +175,15 @@ async fn load_settings(db: &Db, config: &Config) -> Result<InstanceSettings, Boo
             StoredSettings::default()
         }
     };
-    match InstanceSettings::resolve(config, &stored) {
-        Ok(s) => Ok(s),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "stored instance settings conflict with the config file; using the config file"
-            );
-            Ok(InstanceSettings::from_config(config))
-        }
+    let (settings, dropped) = InstanceSettings::resolve_dropping_conflicts(config, &stored);
+    if !dropped.is_empty() {
+        tracing::warn!(
+            dropped = %dropped.join(", "),
+            "these stored instance settings conflict with the config file and were ignored; \
+             the config file's values apply to them, and the other stored settings still do"
+        );
     }
+    Ok(settings)
 }
 
 /// Mint a new setup token (invalidating any earlier one), unless an admin

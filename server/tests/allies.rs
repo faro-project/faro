@@ -784,6 +784,67 @@ async fn invite_only_mode_admits_invited_addresses_only() {
 }
 
 #[tokio::test]
+async fn an_invitation_from_a_disabled_inviter_does_not_open_registration() {
+    let t = TestApp::with_config(|c| {
+        c.registration.mode = RegistrationMode::InviteOnly;
+        c.registration.allowed_email_domains.clear();
+    })
+    .await;
+    let (_admin, admin_s) = t.setup_admin("admin@example.org").await;
+    let r = t
+        .post(
+            "/admin/api/invites",
+            json!({"email": "sam@example.org"}),
+            Some(&admin_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    wait_for_mail(&t, "sam@example.org", "/invite#token=").await;
+    let (sam, sam_s) = t.sign_in("sam@example.org").await;
+    let r = t
+        .post(
+            "/v1/me/invites",
+            json!({"email": "pat@elsewhere.net"}),
+            Some(&sam_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let token = r.body["invite_url"]
+        .as_str()
+        .unwrap()
+        .rsplit('=')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        t.get(&format!("/v1/invites/{token}"), None).await.status,
+        StatusCode::OK
+    );
+    let r = t
+        .post(
+            &format!("/admin/api/users/{sam}/disable"),
+            json!({}),
+            Some(&admin_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    // The invitation no longer lets the address register, or be looked up.
+    t.mailer.clear();
+    t.post(
+        "/v1/auth/magic-link",
+        json!({"email": "pat@elsewhere.net"}),
+        None,
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(t.mail_to("pat@elsewhere.net").is_empty());
+    assert_eq!(
+        t.get(&format!("/v1/invites/{token}"), None).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn closed_mode_invites_do_not_create_accounts() {
     let t = TestApp::with_config(|c| {
         c.registration.mode = RegistrationMode::Closed;

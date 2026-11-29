@@ -111,6 +111,8 @@ impl FakeService {
 struct FakeUi {
     pastes: RefCell<VecDeque<Option<(String, String)>>>,
     confirm_answer: bool,
+    /// Cancel the screen that shows an opened link's host.
+    refuse_link: bool,
     log: RefCell<Vec<String>>,
 }
 
@@ -124,6 +126,9 @@ impl EnrollUi for FakeUi {
         self.log
             .borrow_mut()
             .push(format!("confirm [{ok}]: {}", s.title));
+        if ok == faro_agent::enroll::CONTINUE_BUTTON {
+            return !self.refuse_link;
+        }
         self.confirm_answer
     }
 
@@ -198,11 +203,27 @@ fn a_link_is_confirmed_then_enrolled_with_the_confirmed_identity() {
         "the authorization is freed after the answer"
     );
     let log = ui.log.borrow();
-    assert_eq!(log.len(), 2, "{log:?}");
-    assert!(log[0]
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0], "confirm [Continue]: Enroll this computer?");
+    assert!(log[1]
         .starts_with("confirm [Enroll]: Enroll this computer with \u{201c}Sam's Faro\u{201d}?"));
-    assert!(log[1].starts_with("message: This computer is enrolled"));
-    assert!(log[1].contains("0123456789abcdef"));
+    assert!(log[2].starts_with("message: This computer is enrolled"));
+    assert!(log[2].contains("0123456789abcdef"));
+}
+
+/// #255: an opened link may come from any web page. Until the person has
+/// seen its host and continued, the service is asked nothing, so it fetches
+/// nothing.
+#[test]
+fn an_opened_link_is_looked_up_only_after_the_person_continues() {
+    let svc = FakeService::start(vec![EnrollResponse::Preview(preview())]);
+    let ui = FakeUi {
+        refuse_link: true,
+        ..FakeUi::default()
+    };
+    run(&svc, &ui, &FakeAuthorizer::default(), Some(LINK));
+    assert!(svc.requests().is_empty(), "{:?}", svc.requests());
+    assert_eq!(ui.log.borrow().len(), 1);
 }
 
 #[test]
@@ -217,7 +238,7 @@ fn cancelling_the_confirmation_sends_nothing_more() {
         0,
         "no authorization without consent"
     );
-    assert_eq!(ui.log.borrow().len(), 1);
+    assert_eq!(ui.log.borrow().len(), 2);
 }
 
 #[test]
@@ -298,8 +319,8 @@ fn no_service_is_explained() {
         Some(LINK.into()),
     );
     let log = ui.log.borrow();
-    assert_eq!(log.len(), 1);
-    assert!(log[0].starts_with("problem: Faro isn't answering"));
+    assert_eq!(log.len(), 2);
+    assert!(log[1].starts_with("problem: Faro isn't answering"));
 }
 
 #[test]
@@ -323,5 +344,5 @@ fn only_root_counts_as_the_service_in_production() {
         svc.requests().is_empty(),
         "nothing sent to a non-root listener"
     );
-    assert!(ui.log.borrow()[0].starts_with("problem: Faro isn't answering"));
+    assert!(ui.log.borrow()[1].starts_with("problem: Faro isn't answering"));
 }

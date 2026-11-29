@@ -12,7 +12,8 @@
 //!
 //! * `last_seq` ahead of the verified head starts `upload_behind_since`; if
 //!   the head does not catch up within the grace period, the monitor raises
-//!   an urgent `chain_gap` (`upload_stalled`, [`crate::liveness`]);
+//!   an urgent `upload_stalled` alert ([`crate::liveness`]), not a
+//!   `chain_gap`: nothing is wrong with the chain, it has not arrived;
 //! * `last_seq`/`last_hash` naming a position the instance already holds,
 //!   with a different hash, means the device's chain is not the one it
 //!   uploaded: an urgent `chain_gap` (`heartbeat_fork`) at once.
@@ -66,7 +67,7 @@ fn check_heartbeat(
     // The signed heartbeat time must be as fresh as the request itself, so an
     // old signed "sleeping" heartbeat cannot be replayed (by a device that
     // kept it) to explain away a later silence.
-    if (hb.ts_ms - state.now_ms()).abs() > REQUEST_MAX_SKEW_MS {
+    if state.now_ms().abs_diff(hb.ts_ms) > REQUEST_MAX_SKEW_MS.unsigned_abs() {
         return Err(AppError::bad_request(
             "stale_heartbeat",
             "heartbeat timestamp is too far from server time",

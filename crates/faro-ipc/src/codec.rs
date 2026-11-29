@@ -217,6 +217,9 @@ pub struct FrameDecoder {
     /// Present once the header has been validated.
     payload: Option<(u16, Zeroizing<Vec<u8>>)>,
     payload_filled: usize,
+    /// A lower cap than [`MAX_PAYLOAD_LEN`] for the next messages
+    /// ([`FrameDecoder::set_limit`]).
+    limit: Option<usize>,
 }
 
 impl std::fmt::Debug for FrameDecoder {
@@ -238,6 +241,20 @@ pub struct RawPayload {
 impl FrameDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Cap the payload of the messages whose header has not been read yet
+    /// at `max` (never above [`MAX_PAYLOAD_LEN`]); `None` for the default.
+    /// A longer one is refused from its header, before anything is
+    /// allocated for it: a peer's first message (`Hello`) needs a few
+    /// hundred bytes, not the size of a capture.
+    pub fn set_limit(&mut self, max: Option<usize>) {
+        self.limit = max.map(|m| m.min(MAX_PAYLOAD_LEN));
+    }
+
+    /// The largest payload accepted now.
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(MAX_PAYLOAD_LEN)
     }
 
     /// True when no bytes of a partial message are buffered: an EOF now is a
@@ -306,6 +323,14 @@ impl FrameDecoder {
                         return Err(e);
                     }
                 };
+                if header.payload_len > self.limit() {
+                    let max = self.limit();
+                    self.reset();
+                    return Err(IpcError::PayloadTooLarge {
+                        len: header.payload_len as u64,
+                        max,
+                    });
+                }
                 // Bounded by MAX_PAYLOAD_LEN, validated above.
                 self.payload = Some((
                     header.version,

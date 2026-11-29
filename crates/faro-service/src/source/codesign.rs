@@ -244,4 +244,84 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    /// Where [`signed_child_connects`] connects when it runs as the child
+    /// of [`a_signed_peer_with_the_hardened_runtime_is_accepted`].
+    const CHILD_SOCKET: &str = "FARO_CODESIGN_TEST_SOCKET";
+
+    /// Not a test of its own: the body of the signed child process.
+    #[test]
+    #[ignore = "run only as the child of a_signed_peer_with_the_hardened_runtime_is_accepted"]
+    fn signed_child_connects() {
+        let Some(path) = std::env::var_os(CHILD_SOCKET) else {
+            return;
+        };
+        let _s = std::os::unix::net::UnixStream::connect(path).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+
+    /// #249: the positive case. A copy of this test binary, signed ad hoc
+    /// with the hardened runtime and an identifier of its own, connects;
+    /// a requirement naming that identifier accepts it, and one naming the
+    /// agent's refuses it. (`codesign` signs the copy in a temporary
+    /// folder; nothing on the system changes.)
+    #[tokio::test]
+    async fn a_signed_peer_with_the_hardened_runtime_is_accepted() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let exe = dir.path().join("signed-child");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--options", "runtime"])
+            .args(["--identifier", "org.faro.test.signed-child"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+
+        let sock = dir.path().join("cs.sock");
+        let seen = Arc::new(Mutex::new(None));
+        let seen2 = seen.clone();
+        let server = IpcServer::bind_with(
+            &sock,
+            BindOptions::default(),
+            move |p: &PeerInfo| -> faro_ipc::Result<()> {
+                *seen2.lock().unwrap() = Some(*p);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "source::codesign::tests::signed_child_connects",
+                "--include-ignored",
+                "--test-threads=1",
+            ])
+            .env(CHILD_SOCKET, &sock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_secs(30), server.accept()).await;
+        let peer = seen.lock().unwrap().take();
+        let checks = peer.map(|peer| {
+            (
+                verify_peer(&peer, "identifier \"org.faro.test.signed-child\""),
+                verify_peer(&peer, "identifier \"org.faro.agent\""),
+            )
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        accepted.expect("the child connects").unwrap();
+        let (ours, agents) = checks.expect("peer credentials");
+        assert_eq!(ours, Ok(()));
+        assert!(
+            matches!(agents, Err(CodeSignError::Rejected(_))),
+            "{agents:?}"
+        );
+    }
 }
