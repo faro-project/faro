@@ -19,6 +19,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 9. [Having the conversation](#9-having-the-conversation)
 10. [Groups](#10-groups)
 11. [If the member uses an iPhone](#11-if-the-member-uses-an-iphone)
+12. [If the member blocks websites on a computer](#12-if-the-member-blocks-websites-on-a-computer)
 
 ---
 
@@ -365,3 +366,20 @@ Some members and allies agree that the ally holds the Screen Time passcode on th
 If a passcode is set, changing Faro's Screen Time settings may need it. Turning off Faro's Screen Time access may need it too, depending on how iOS handles this.
 
 Be careful with this. Faro's rule is that a member can always leave. A passcode held by an ally can stop a member from leaving. Before you agree to hold one, talk through what happens if the member wants out, and agree on it in advance.
+
+## 12. If the member blocks websites on a computer
+
+Some members block websites on their own Mac or Windows PC, from their web app. The computer's filter blocks them, and a blocked site opens a screen in the browser instead. You can't choose what is blocked, and you can't change the list. What you see is the changes to it, and whether the filter stayed on. Alerts about a computer's filter name the computer, as they do for the iPhone.
+
+| What it says | What it means | What to say |
+|---|---|---|
+| **The member asked to unblock example.com on *Mac-X*** (urgent) | It takes effect after the member's wait, unless the member cancels it. You get this alert within about a minute of the request, not in a digest. | "You asked to unblock a site. Can we talk about it before it takes effect?" |
+| **Faro's web filter is off on *Mac-X*** | The computer's DNS no longer goes through Faro. The alert says why | "Faro's web filter stopped on your computer. Do you know why?" |
+| **A blocked site was opened on *Mac-X* without going through Faro's web filter** | Something got around the DNS filter: a browser's own secure DNS, a cached name, a proxy | "A site you blocked opened anyway. What happened?" |
+
+The first one is urgent, so it's emailed straight away unless you've chosen a digest for urgent alerts ([section 6](#6-choosing-which-emails-you-get)). When it takes effect, or the member cancels it, you're told, as a normal item. Until the wait is over, the old blocking stays.
+
+Other things you may see, which aren't alerts:
+
+- **A block list warning** on a computer, when it hasn't yet received the member's latest list ("Mac-X has block list 4; the latest is 5"). It clears once the computer has the new list.
+- **Blocked sites opened** in the daily report: how many times the block screen was shown, and how many times **Go back** was used, per day. It never names a site.

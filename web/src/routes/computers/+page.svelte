@@ -22,11 +22,14 @@
 		deviceEndorsementSigningBytes,
 		manifestRef,
 		signWith,
+		type DeviceEndorsement,
 		type RecipientManifest,
 		type Signed
 	} from '#lib/crypto/proto.ts';
 	import { ago, date, dateTime } from '#lib/format.ts';
+	import { reissueIfNeeded } from '#lib/blocking-api.ts';
 	import { buildEnrollLink } from '#lib/enroll-link.ts';
+	import { lagText } from '#lib/feed/block-settings.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { ensureManifest, latestManifest } from '#lib/keys/member.ts';
@@ -229,7 +232,8 @@
 				}
 				throw e;
 			}
-			done = `${d.name} is approved. It starts monitoring within a minute.`;
+			const listNote = await reissueList(keys.userId, inst.instance_id, d, body);
+			done = `${d.name} is approved. It starts monitoring within a minute.${listNote}`;
 			approving = null;
 			await load();
 		} catch (e) {
@@ -242,6 +246,34 @@
 			}
 		} finally {
 			approveBusy = false;
+		}
+	}
+
+	/**
+	 * Approving a device re-issues the member's block list to include it
+	 * (docs/BLOCKING.md §6.4): the same contents as the next version, sealed to
+	 * the new device too. The approval stands whatever happens here. A device
+	 * with no verified inbox key yet gets its list on a later visit to the
+	 * Blocking page. Returns a sentence to add to the approval's message.
+	 */
+	async function reissueList(
+		userId: string,
+		instanceId: string,
+		d: DeviceSummary,
+		endorsement: Signed<DeviceEndorsement>
+	): Promise<string> {
+		const keys = keyring.memberFor(userId);
+		if (!keys) return '';
+		try {
+			const r = await reissueIfNeeded(keys, instanceId, { [d.device_id]: endorsement });
+			if (r.kind === 'none') return '';
+			const reach = r.reach[d.device_id];
+			if (reach && !reach.ok) {
+				return ' Its block list will follow: it has no list key we can check yet. Open the Blocking page once it has one.';
+			}
+			return r.kind === 'issued' ? ` Your block list (version ${r.version}) was sent to it.` : '';
+		} catch {
+			return ' Its block list could not be sent just now. Open the Blocking page to send it.';
 		}
 	}
 
@@ -309,6 +341,13 @@
 					your computers.
 				</p>
 			</div>
+		{/if}
+
+		{#if session.hasMemberKeys && !deleting}
+			<p class="blocking-link">
+				<a href={resolve('/blocking')}>Block websites on your computers</a>
+				<span class="muted">choose what is blocked, and see which computer has which list</span>
+			</p>
 		{/if}
 
 		{#if pending.length}
@@ -641,6 +680,16 @@
 										· added {date(d.enrolled_at_ms)} · key
 										<code>{keyId(unb64(d.sign_pubkey))}</code>
 									</div>
+									{#if d.platform !== 'ios' && d.block_list_version !== undefined}
+										{@const lag = lagText(d.name, d.block_list_applied, d.block_list_version)}
+										<div class="row-meta">
+											{#if lag}
+												<span class="lag">{lag}</span>
+											{:else}
+												Block list {d.block_list_version}, up to date
+											{/if}
+										</div>
+									{/if}
 								</div>
 								<button class="secondary small" type="button" onclick={() => confirmRemove(d)}>
 									Remove…
@@ -707,6 +756,20 @@
 
 	.row-meta code {
 		font-size: inherit;
+	}
+
+	.blocking-link {
+		margin: -0.5rem 0 1.5rem;
+		font-size: 0.88rem;
+	}
+
+	.blocking-link .muted {
+		margin-left: 0.5rem;
+		font-size: 0.8rem;
+	}
+
+	.lag {
+		color: var(--warn, var(--text));
 	}
 
 	.big {

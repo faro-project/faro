@@ -13,7 +13,10 @@
 //! | SCM integration | [`scm`]: service dispatcher, install with recovery actions and a protective DACL | service |
 //! | File ACLs | [`acl`]: SYSTEM-only `%ProgramData%\Faro` | service |
 //! | Code signing | [`authenticode`]: `WinVerifyTrust` + signer check of a file or a process image | service |
+//! | `BootClock` | [`boot_clock`]: `QueryInterruptTime`, a boot id per process | service |
+//! | `BlockScreen` | [`block_screen`]: a Win32 window over the browser (BLOCKING.md §9) | agent |
 //! | Tray / notices / enrolling | [`ui`] | agent |
+//! | Web filter, layer 1: NRPT or adapter DNS, WFP, hosts file, watchers | [`dns`] | service |
 //!
 //! On every other OS this crate compiles to an empty library, so the
 //! workspace builds everywhere and only Windows binaries depend on it for real.
@@ -32,9 +35,14 @@ pub mod acl;
 #[cfg(windows)]
 pub mod authenticode;
 #[cfg(windows)]
+pub mod block_screen;
+#[cfg(windows)]
+pub mod boot_clock;
+#[cfg(windows)]
 pub mod browser;
 #[cfg(windows)]
 pub mod capture;
+pub mod dns;
 #[cfg(windows)]
 pub mod foreground;
 pub mod layout;
@@ -51,6 +59,10 @@ pub mod ui;
 
 #[cfg(windows)]
 pub use authenticode::{AuthenticodeError, SignerInfo, SignerRequirement};
+#[cfg(windows)]
+pub use block_screen::WinBlockScreen;
+#[cfg(windows)]
+pub use boot_clock::WinBootClock;
 #[cfg(windows)]
 pub use scm::{ServiceContext, ServiceControl};
 #[cfg(windows)]

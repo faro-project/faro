@@ -70,6 +70,30 @@
 	</section>
 {/if}
 
+<section class="card">
+	<h2>Website blocking</h2>
+	<p>
+		If a member blocks websites on their computers, the list is signed with the member's key and
+		encrypted to their computers and to them. This instance stores only the encrypted list, its
+		version number and when each version was saved, which version each computer last applied, and
+		each computer's public key, which is what the list is sealed to.
+	</p>
+	<ul>
+		<li>
+			It can see how often a member's list changed, and when. It can't see which sites are on it.
+		</li>
+		<li>
+			Lookups are filtered on the computer and are never sent here. Names of allowed sites are never
+			recorded. Counts of blocked lookups and of the block screen go out encrypted, with the rest of
+			the report, and never name a site.
+		</li>
+		<li>
+			Unblocking is announced as an urgent event: that a change happened and when, not which site it
+			was about.
+		</li>
+	</ul>
+</section>
+
 <p class="muted small">
 	Faro is free software. The open-source software it is built on, and its licences:
 	<a href={resolve('/licenses')}>Licences</a>.

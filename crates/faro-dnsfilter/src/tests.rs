@@ -594,6 +594,52 @@ fn categories_adult_always_on_others_opt_in() {
 }
 
 #[test]
+fn exact_options_block_only_what_the_list_names() {
+    let exact =
+        |c: &FilterConfig| Filter::with_options(categorizer(), c, FilterOptions::EXACT).unwrap();
+    // No list: nothing but the always-blocked names (BLOCKING.md §18 P3).
+    let f = exact(&FilterConfig::default());
+    assert!(f.blocked_categories().is_empty());
+    assert_eq!(blocked(&f, "porn.test"), None);
+    assert_eq!(blocked(&f, "casino.test"), None);
+    assert_eq!(
+        blocked(&f, "dns.google"),
+        Some((BlockCategory::EncryptedDns, BlockReason::AlwaysBlocked))
+    );
+    // `adult` only when the list names it.
+    let f = exact(&FilterConfig {
+        categories: [Category::Gambling].into(),
+        block: vec!["example.org".into()],
+        ..Default::default()
+    });
+    assert_eq!(f.blocked_categories(), vec![Category::Gambling]);
+    assert_eq!(blocked(&f, "porn.test"), None);
+    assert!(blocked(&f, "casino.test").is_some());
+    assert_eq!(
+        blocked(&f, "www.example.org"),
+        Some((BlockCategory::MemberList, BlockReason::MemberBlockList))
+    );
+    let f = exact(&FilterConfig {
+        categories: [Category::Adult].into(),
+        ..Default::default()
+    });
+    assert_eq!(f.blocked_categories(), vec![Category::Adult]);
+    assert!(blocked(&f, "porn.test").is_some());
+    // The iPhone's options are what `Filter::new` has always done.
+    assert_eq!(FilterOptions::default(), FilterOptions::IPHONE);
+    let iphone = Filter::with_options(
+        categorizer(),
+        &FilterConfig::default(),
+        FilterOptions::IPHONE,
+    )
+    .unwrap();
+    assert_eq!(
+        iphone.blocked_categories(),
+        filter(&FilterConfig::default()).blocked_categories()
+    );
+}
+
+#[test]
 fn always_blocked_whatever_the_member_picks() {
     let everything_allowed = FilterConfig {
         allow: ALWAYS_BLOCKED.iter().map(|(n, _)| n.to_string()).collect(),

@@ -299,12 +299,19 @@ pub fn is_permanent_report_error(e: &ClientError) -> bool {
 /// chain hash of the event at `next_seq - 1`, which the instance compares
 /// with what it holds to detect forks. `ts_ms` is the request clock
 /// ([`InstanceClient::corrected_wall_ms`]).
+///
+/// `block_list_applied` is the version of the block list the device
+/// enforces (docs/BLOCKING.md §6.3), `None` until it holds one. It must stay
+/// `None` until then: an instance that predates the field would verify the
+/// heartbeat without it and refuse the signature, and a device can only hold
+/// a list fetched from an instance that knows the field.
 pub fn heartbeat(
     enrollment: &Enrollment,
     head: ChainHead,
     ts_ms: i64,
     clock: &dyn Clock,
     state: DeviceState,
+    block_list_applied: Option<u64>,
 ) -> Heartbeat {
     let (last_seq, last_hash): (Option<u64>, Option<Hash32>) = match head.next_seq {
         0 => (None, None),
@@ -319,12 +326,14 @@ pub fn heartbeat(
         state,
         last_seq,
         last_hash,
+        block_list_applied,
     }
 }
 
 /// Build, sign and send one heartbeat. On success the instance's
 /// `acked_through` also prunes the outbox. The caller sees the client
 /// error, if any, to judge reachability ([`unreachable`]).
+/// `block_list_applied` as in [`heartbeat`].
 pub async fn send_heartbeat<O: OutboxAccess>(
     client: &InstanceClient,
     outbox: &O,
@@ -332,9 +341,17 @@ pub async fn send_heartbeat<O: OutboxAccess>(
     enrollment: &Enrollment,
     clock: &dyn Clock,
     state: DeviceState,
+    block_list_applied: Option<u64>,
 ) -> Result<HeartbeatResponse, UplinkError> {
     let head = outbox.head().await.map_err(UplinkError::Outbox)?;
-    let hb = heartbeat(enrollment, head, client.corrected_wall_ms(), clock, state);
+    let hb = heartbeat(
+        enrollment,
+        head,
+        client.corrected_wall_ms(),
+        clock,
+        state,
+        block_list_applied,
+    );
     let signed = key.sign_heartbeat(hb);
     let resp = client
         .heartbeat(&signed)
@@ -369,6 +386,46 @@ mod tests {
         assert!(!unreachable(&api(403)));
         assert!(!unreachable(&api(401)));
         assert!(!unreachable(&ClientError::NoCredentials));
+    }
+
+    /// `block_list_applied` is in the heartbeat, and in its signed bytes,
+    /// only once the device holds a list: without one it signs exactly
+    /// what an instance that predates the field verifies.
+    #[test]
+    fn block_list_applied_is_sent_only_once_a_list_is_held() {
+        use faro_proto::{DeviceId, InstanceId, SignPublicKey, UserId};
+        let e = Enrollment {
+            instance_url: "https://a.example/".into(),
+            instance_id: InstanceId::new("inst_a"),
+            instance_name: "A".into(),
+            instance_identity_pubkey: SignPublicKey([1; 32]),
+            device_id: DeviceId::new("dev_d"),
+            device_token: "t".into(),
+            member_id: UserId::new("usr_m"),
+            member_sign_pubkey: SignPublicKey([2; 32]),
+            device_name: "Laptop".into(),
+            enrolled_at_ms: 1,
+        };
+        let head = ChainHead {
+            next_seq: 0,
+            prev_hash: Hash32::ZERO,
+        };
+        let clock = faro_core::ManualClock::new(5, 6);
+        let none = heartbeat(&e, head, 7, &clock, DeviceState::Active, None);
+        assert_eq!(none.block_list_applied, None);
+        let v = serde_json::to_value(&none).unwrap();
+        assert!(v.get("block_list_applied").is_none(), "{v}");
+        let mut old = none.clone();
+        old.block_list_applied = None;
+        assert_eq!(none.signing_bytes(), old.signing_bytes());
+
+        let held = heartbeat(&e, head, 7, &clock, DeviceState::Active, Some(4));
+        assert_eq!(held.block_list_applied, Some(4));
+        assert_eq!(
+            serde_json::to_value(&held).unwrap()["block_list_applied"],
+            4
+        );
+        assert_ne!(held.signing_bytes(), none.signing_bytes());
     }
 
     #[test]

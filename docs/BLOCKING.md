@@ -61,7 +61,7 @@ These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPM
 
 1. **Filtering never leaves the device.** Every decision is made on the device, from the member's signed list and the project-signed domain bundle.
 2. **Allowed names are never recorded.** Only blocked lookups are counted or named, as `faro-dnsfilter` already guarantees (its privacy tests). The block screen sends nothing for a host that isn't blocked.
-3. **The device is the clock for unblocking.** The delay runs on the device, from when the device receives the change. Nothing the web app or the instance sends can make an unblock take effect sooner.
+3. **The device is the clock for unblocking.** The delay runs on the device, from when the device receives the change, and is measured on a clock the member can't set (§7). Neither setting the device's clock nor anything the web app or the instance sends can make an unblock take effect sooner.
 4. **Loosening is never silent.** Anything that blocks less (a site removed, a category off, an allowed site added, the delay shortened) is a pending `settings_change` that allies see when it is asked for and again when it applies or is cancelled.
 5. **The instance can delay a list, never forge or roll it back.** Lists are member-signed and versioned, and a device refuses a lower version. A device that falls behind says which version it has, and the web app shows that.
 6. **Every layer is watched by another** (IOS.md §4 principle 2). Turning either layer off is reported (§11).
@@ -142,7 +142,13 @@ The device compares the new list with what it enforces now:
 - **Tightenings apply at once.** A normal-urgency `settings_change`.
 - **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. A delay of 0 applies at once and is still announced.
 - **Cancelling is re-adding.** If a later list restores something that is waiting (the site is back), the waiting change is cancelled and announced with `cancelled_at`. A list that arrives after the time is too late: the change has already applied.
-- **Clock.** Setting the clock back keeps a change waiting. Setting it forward is for the existing clock-skew checks (ARCHITECTURE.md §3.6) to catch.
+- **Clock.** On a computer and on Android the delay is measured as time waited, not against the wall clock, so setting the clock either way changes nothing. Each waiting change keeps how long it has waited (`waited_ms`) and applies when that reaches its delay.
+  - **Within one boot**, waiting time comes from the system's boot clock, which can't be set and keeps counting during sleep: `mach_continuous_time` on a Mac, `QueryInterruptTime` on Windows, `SystemClock.elapsedRealtime` on Android. A service restart within the same boot loses nothing. The boot is told apart by `kern.bootsessionuuid` on a Mac and `Settings.Global.BOOT_COUNT` on Android. Windows has no documented boot id that doesn't move with the wall clock, so there every service start counts as a restart.
+  - **Across a restart** the boot clock starts again, so the time the device was off counts only as far as both the wall clock and the instance's clock agree that it passed: the smaller of the wall-clock gap and the gap between the instance times (`Date` headers) seen before and after, less any of that gap already counted on the boot clock. It is credited when the device first reaches its instance after starting, and nothing is credited before then. So neither the member (through the clock) nor the instance (through its `Date` header) can make an unblock sooner on its own. An instance time is taken as a range, from the `Date` header to the header plus the request's round trip plus a second: the gap runs from the latest the earlier time can have been to the earliest the later one can, so a slow response counts for less.
+  - **The cost:** a device that restarts while offline waits longer than the delay, never shorter. The waited times are saved at least every minute, and anything uncertain (an unreadable boot id, a boot clock that went backwards) counts as a restart.
+  - **The known limit** (#334): the readings can't tell a boot clock that silently ran slow, or a boot id repeated across a reboot, from a device that was off for longer. If that happens while the member also sets the wall clock, an unblock can apply early by at most what the boot clock lost. Real boot clocks don't run slow or go back unseen, and real boot ids don't repeat (on Windows every service start already counts as a restart), so this is a limit of the model, not a practical way around the delay. It is pinned by a test in `faro_core::loosening::delay_clock`.
+  - `takes_effect_at` in the request event is the wall-clock estimate when it was asked for. The event that applies it carries the time it really applied.
+  - The iPhone keeps the wall clock until Phase C (IOS.md §9), where setting the clock back keeps a change waiting and setting it forward is for the clock-skew checks (ARCHITECTURE.md §3.6) to catch.
 - **Several devices.** Each device runs its own delay from when it received the list, so a Mac and a phone may unblock a few minutes apart. Each announces it under its own name.
 
 This is the iPhone's state machine (`PendingState` and `ChoiceDiff`, about 250 lines of pure Swift). It moves to Rust as **`faro_core::loosening`**, generic over a list of `(key, old, new)` settings with a tighten/loosen rule per key, with property tests for the clock and cancel cases. Computers and Android use it from the start. The iPhone moves onto it in Phase C.
@@ -211,6 +217,14 @@ Faro doesn't write browser policies (Chrome's `DnsOverHttpsMode` and the like): 
 
 **Its limits.** Only the browsers the agent can read (Firefox on a Mac, for one, can't be read today). It acts after the address bar changes, so a page that layer 1 didn't stop may show for under a second.
 
+**As built** (`crates/faro-service/src/runtime/screen.rs`, `bypass.rs`; `faro-platform::block_screen`; `faro-platform-macos::block_screen`; `faro-platform-windows::block_screen`):
+
+- With no block list yet, nothing is blocked, so the `adult` default of `Filter` (§7) does not reach a browser of a member who never turned blocking on. The always-blocked encrypted-DNS and Private Relay names are about lookups, not pages the member chose, so layer 2 ignores them.
+- The agent reads the address bar every 500 ms (`AgentConfig::browser_poll_interval`; `None` is the K5 switch) with a light probe that never drains tamper signals, and the block screen goes at once, without waiting for `Unblocked`, when the tab, the app or the window changes. The "value changed" events of K5 are not built: they need a real check on each browser first.
+- The window is a non-activating panel on a Mac and a `WS_EX_NOACTIVATE` popup on Windows, at the floating (Mac) or topmost (Windows) level, which is "one level above" the browser's window while it is shown. `Placement::WholeScreen` (K6's fallback) covers the display instead (`--block-screen-whole-screen` in `dev` builds).
+- **Go back** with nothing to go back to (a new tab, the first page) does nothing, and the block screen stays; the browser's own window shortcuts (⌘W, Ctrl+W) are not covered. Counting: shown once each time it goes from hidden to shown (so switching away and back counts again); went back once per press.
+- The bypass check (`runtime::bypass`) raises nothing until layer 1 says it is running (`LayerTwo::set_layer1_running`), nor in the 2 minutes after that or a list change, and not for the same host within an hour. The core also folds repeated `filter_bypassed` signals within a minute into one.
+
 ---
 
 ## 10. On Android
@@ -240,12 +254,12 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 | Encrypted DNS for the whole computer | Service, 60 s check | `FilterOff { cause: encrypted_dns }` | urgent | "Faro's web filter is off on Mac-X" |
 | A VPN took over DNS | Service | `FilterOff { cause: other_vpn }` | urgent | "Faro's web filter is off on Mac-X" |
 | The resolver can't bind port 53 (another program has it) | Service, at start and every minute | `FilterOff { cause: resolver_down }` | urgent | "Faro's web filter is off on Mac-X" |
-| **A blocked site reached the screen:** layer 2 saw a blocked host, and layer 1 hadn't blocked a lookup for it in the last 5 minutes (outside the 2 minutes after a list change, for browser caches) | Service, from both layers | `FilterBypassed` (new, PROTOCOL.md) | normal (§18 O1) | "A blocked site was opened on Mac-X without going through Faro's web filter" |
+| **A blocked site reached the screen:** layer 2 saw a blocked host, and layer 1 hadn't blocked a lookup for it in the last 5 minutes (outside the 2 minutes after a list change, for browser caches) | Service, from both layers | `FilterBypassed` (new, PROTOCOL.md) | urgent (§18 D5) | "A blocked site was opened on Mac-X without going through Faro's web filter" |
 | Block screen can't work: the agent lost Accessibility on a Mac | Agent, as today | `PermissionRevoked { permission: "accessibility" }` | urgent | As today |
 | Hosts-file entry for a blocked name | Service | `HostsOverride` (new, context) | none | Listed in the report |
 | Known encrypted-DNS connections dropped | Service, Android VPN | `DohDropped` (exists) | none | Listed in the report |
 
-`FilterOffCause` gains `dns_changed`, `encrypted_dns` and `resolver_down`; `FilterBypassed` and `HostsOverride` are new `TamperSignal` variants. These are additive, which is fine because only the web app reads event bodies (PROTOCOL.md §12 governs signed structures, and none changes encoding). One cause, one signal (ARCHITECTURE.md §3.7): a layer reported off isn't reported again until it has been seen on.
+`FilterOffCause` gains `dns_changed`, `encrypted_dns` and `resolver_down`; `FilterBypassed` and `HostsOverride` are new `TamperSignal` variants. These are additive, which is fine because only the web app reads event bodies (PROTOCOL.md §13 governs signed structures, and none changes encoding). One cause, one signal (ARCHITECTURE.md §3.7): a layer reported off isn't reported again until it has been seen on.
 
 ---
 
@@ -319,7 +333,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 | K5 | Which browsers send accessibility (Mac) and UI Automation (Windows) value-changed events for the address bar, and how fast can we read it without hurting battery? | Keep the 500 ms poll in front browsers only |
 | K6 | Can the block screen follow the browser window smoothly (moves, full screen, Spaces, Stage Manager, Windows snap) without flicker, and stay above it without being above everything? | Cover the whole screen while a blocked tab is in front |
 | K7 | Android: with a DNS-only VPN, what does Private DNS do in automatic and in strict (hostname) mode? Does "Block connections without VPN" break anything when only DNS is routed? | Ask the member to set Private DNS to Off at setup, and report the strict setting |
-| K8 | How many false `FilterBypassed` signals in a week of normal use (prefetch, cached names, sites open before a list change)? | Widen the window, or keep it as context only (§18 O1) |
+| K8 | How many false `FilterBypassed` signals in a week of normal use (prefetch, cached names, sites open before a list change)? | Widen the window or tighten the check, since a false one is an urgent alert (§18 D5) |
 
 ---
 
@@ -344,6 +358,9 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 - **D1. Platforms:** Mac, Windows and Android. The iPhone keeps its own blocking and joins the shared list in Phase C.
 - **D2. Mechanism:** a DNS filter plus a block screen, two layers that watch each other.
 - **D3. Where the list is edited:** the web app, member-signed and sealed to devices.
+- **D4. The delay is measured on a clock the member can't set** on computers and Android (§7), not the wall clock (2026-11-28).
+- **D5. `FilterBypassed` is urgent** (2026-11-28), like every `tamper` event: the urgency floor (PROTOCOL.md §3.3) applies and the instance can't tell signals apart. K8 decides how strict the check must be to keep false alerts rare.
+- **D6. Blocking covers every account on the computer** (2026-11-29). Layer 1 does already, since system DNS is shared, and layer 2 does too: the block screen shows in every account's sessions, not only the member's. So a second account isn't a way around it, and the two layers agree in every session, which the bypass check (§10) relies on. Setup, the status menu and the Blocking page say so.
 
 ### Proposed (need the maintainer's sign-off)
 
@@ -351,11 +368,9 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 - **P2.** Device inbox keys signed by the device key, not a new `DeviceEndorsement` (§6.1).
 - **P3.** Nothing is blocked on an existing device until the member saves a list; `adult` is recommended, not on by default (§5).
 - **P4.** The delay is shared by all of a member's devices and runs on each device from when it receives the change (§7).
-- **P5.** Blocking applies to **every account on the computer**, since system DNS is shared. Layer 2 acts only in the member's own sessions. Setup and the Blocking page say so.
 
 ### Open
 
-- **O1.** `FilterBypassed`: urgent, normal, or context only? It depends on K8's false positive rate. Proposed: normal until K8 says otherwise.
 - **O2.** Should a hosts-file entry for a blocked name be urgent? It is a deliberate act, but rare.
 - **O3.** Fail-closed DNS (K2): is losing all DNS while the service is down acceptable, or must the computer fall back to its original DNS?
 - **O4.** Do we want `min_block_list` in a `DeviceEndorsement` v3, so a new device can't be handed an old list? It changes a signed structure (sign-off).

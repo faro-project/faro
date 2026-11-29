@@ -109,6 +109,16 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "alert_repeats",
                     include_str!("../../migrations/0018_alert_repeats.sql"),
                 ),
+                (
+                    19,
+                    "block_lists",
+                    include_str!("../../migrations/0019_block_lists.sql"),
+                ),
+                (
+                    20,
+                    "device_inbox_keys",
+                    include_str!("../../migrations/0020_device_inbox_keys.sql"),
+                ),
             ]
         }
     }

@@ -7,7 +7,7 @@ use faro_ipc::{
     WirePermissionState, WirePixelFormat, WireReachOutOutcome, WireSessionChange,
     MAX_FRAMES_PER_MESSAGE,
 };
-use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
+use faro_proto::body::{AppInfo, BrowserContext, FilterOffCause, TamperSignal};
 use proptest::prelude::*;
 
 pub fn frame(w: u32, h: u32, fill: u8, display_id: u32) -> WireFrame {
@@ -188,6 +188,14 @@ pub fn all_service_msgs() -> Vec<ServiceMsg> {
         unreachable_since_ms: Some(-1),
         identity_mismatch: true,
         updates_failing: true,
+        block_list_version: Some(4),
+        sites_blocked: 12,
+        unblocks_waiting_ms: vec![0, 3_600_000],
+        unblock_clock_paused: true,
+        categories_blocked: 2,
+        unblock_delay_hours: 24,
+        filter_running: false,
+        filter_off_cause: Some(FilterOffCause::EncryptedDns),
     }));
     for o in all_reach_out_outcomes() {
         v.push(ServiceMsg::ReachOutResult(o));
@@ -255,18 +263,50 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
         any::<bool>(),
         any::<bool>(),
     )
+        .prop_flat_map(|first| {
+            (
+                Just(first),
+                (
+                    proptest::option::of(any::<u64>()),
+                    any::<u32>(),
+                    proptest::collection::vec(any::<u64>(), 0..4),
+                    any::<bool>(),
+                    any::<u32>(),
+                    any::<u32>(),
+                    any::<bool>(),
+                    proptest::option::of(proptest::sample::select(vec![
+                        FilterOffCause::VpnDisconnected,
+                        FilterOffCause::DnsChanged,
+                        FilterOffCause::EncryptedDns,
+                        FilterOffCause::ResolverDown,
+                    ])),
+                ),
+            )
+        })
         .prop_map(
             |(
-                (service_version, instance_name, instance_url),
-                phase,
-                capture,
-                paused_until_ms,
-                screen_recording,
-                accessibility,
-                consecutive_failures,
-                unreachable_since_ms,
-                identity_mismatch,
-                updates_failing,
+                (
+                    (service_version, instance_name, instance_url),
+                    phase,
+                    capture,
+                    paused_until_ms,
+                    screen_recording,
+                    accessibility,
+                    consecutive_failures,
+                    unreachable_since_ms,
+                    identity_mismatch,
+                    updates_failing,
+                ),
+                (
+                    block_list_version,
+                    sites_blocked,
+                    unblocks_waiting_ms,
+                    unblock_clock_paused,
+                    categories_blocked,
+                    unblock_delay_hours,
+                    filter_running,
+                    filter_off_cause,
+                ),
             )| MemberStatus {
                 service_version,
                 phase,
@@ -280,6 +320,14 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
                 unreachable_since_ms,
                 identity_mismatch,
                 updates_failing,
+                block_list_version,
+                sites_blocked,
+                unblocks_waiting_ms,
+                unblock_clock_paused,
+                categories_blocked,
+                unblock_delay_hours,
+                filter_running,
+                filter_off_cause,
             },
         )
 }

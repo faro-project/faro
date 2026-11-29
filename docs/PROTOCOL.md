@@ -57,6 +57,9 @@ Tags in use:
 | `faro/group-message/v1` | Author-signed group message: a reach out, a note, a check-in or a reply (§11) |
 | `faro/group-message-epoch/v1` | AAD under which an epoch key wraps a whole-group message's content key (§11.2) |
 | `faro/group-message-body/v1` | Group message body AAD (§11) |
+| `faro/device-inbox-key/v1` | Device-signed inbox key a block list is sealed to (§12.1) |
+| `faro/block-list/v1` | Member-signed, versioned block list (§12.2) |
+| `faro/block-list-body/v1` | Sealed block list AAD (§12.3) |
 
 ## 3. Events and the hash chain
 
@@ -399,7 +402,7 @@ The last two are final. Allies were told when each happened (`device_removed`, `
 
 ## 7. Heartbeats
 
-Heartbeats are **not** chain events, so 288 pings a day don't grow the chain. A `Heartbeat` carries `{instance_id, device_id, ts_ms, mono_ms, boot_id, state, last_seq?, last_hash?}` and is signed under `faro/heartbeat/v1`. `state` is one of `active`, `idle`, `locked`, `paused`, `sleeping` or `shutting_down`.
+Heartbeats are **not** chain events, so 288 pings a day don't grow the chain. A `Heartbeat` carries `{instance_id, device_id, ts_ms, mono_ms, boot_id, state, last_seq?, last_hash?, block_list_applied?}` and is signed under `faro/heartbeat/v1`. `state` is one of `active`, `idle`, `locked`, `paused`, `sleeping` or `shutting_down`. `block_list_applied` (§12.4) is left out of the JSON and of the signed bytes when the device holds no block list, so a heartbeat without it signs exactly the bytes it always did.
 
 The instance uses these fields for liveness and to tell the device which `seq` it holds (`acked_through`). It also returns `server_time_ms`, which the device compares with its own clock to detect clock tampering.
 
@@ -698,7 +701,111 @@ A member can also reach out from a phone or computer running Faro, with one tap 
 
 Devices send it **once per tap and never retry it**: a retry after a lost answer would alert everyone twice. To choose other people or write a message, the apps open the web app at `{instance}/?reach-out`, which opens its Reach out dialog once the member is signed in (`faro_client::reach_out`).
 
-## 12. Format changes
+## 12. Block lists
+
+A member chooses which websites their computers (and, later, Android phones) block (docs/BLOCKING.md). The choice is a member-signed, versioned document, sealed to the member's devices: the instance stores and serves it, and sees how often it changes and when, never what is in it. The Rust reference is `faro_proto::block` and `faro_crypto::{verify_inbox_key, seal_block_list, open_block_list}`; the web app's port is in `web/src/lib/crypto/proto.ts`, checked against the `device_inbox_key`, `block_list`, `block_list_v2` and `block_list_sealed` test vectors (and `from_web` the other way).
+
+**Status: new in this version, awaiting maintainer sign-off** before it reaches `main`.
+
+### 12.1 Device inbox keys
+
+The design is in [BLOCKING.md §6.1](BLOCKING.md#61-device-inbox-keys).
+
+Nothing could be sealed to a device before: devices hold signing keys only. Each device makes an X25519 **inbox key** and publishes it, signed with its own Ed25519 device key (not the member's), as `PUT /v1/devices/self/inbox-key` (a signed device request, §6). The member's device list returns it.
+
+| Field | Type | Notes |
+|---|---|---|
+| `instance_id` | string | |
+| `member_id` | string | |
+| `device_id` | string | |
+| `inbox_pubkey` | 32 bytes | X25519 |
+| `created_at_ms` | i64 | |
+
+`signing_bytes = Canonical("faro/device-inbox-key/v1").str(instance_id).str(member_id).str(device_id).fixed(inbox_pubkey).i64(created_at_ms)`. On the wire it is flattened with `sig` like an endorsement.
+
+A browser seals to an inbox key only if, in order: the ids are well formed; the device's `DeviceEndorsement` (§5) verifies under the member key it trusts; the inbox key names the same instance, member and device; its signature verifies under that endorsement's `device_sign_pubkey`; and it isn't a small-order point. The instance holds neither the member key nor the device key, so it can't substitute a key of its own. This needs no change to `DeviceEndorsement` and no new approval: an enrolled device makes its inbox key the first time it runs a version with blocking. The secret is kept with the device signing key.
+
+### 12.2 The list
+
+The design is in [BLOCKING.md §6.2](BLOCKING.md#62-the-list), and how a device applies it in [§7](BLOCKING.md#7-applying-a-list-on-the-device).
+
+`BlockList`, signed by the **member signing key**:
+
+| Field | Type | Notes |
+|---|---|---|
+| `instance_id` | string | |
+| `member_id` | string | |
+| `version` | u64 | Starts at 1 and goes up by exactly 1 with every change |
+| `prev_hash` | hash | The `hash` of version `version - 1`. 32 zero bytes at version 1, never zero above it. Always present in the JSON |
+| `issued_at_ms` | i64 | |
+| `delay_secs` | u32 | How long a loosening waits on each device: 0 to 259200 (72 hours) |
+| `categories` | list of strings | Domain bundle categories to block (`adult`, `gambling`): 1 to 32 bytes of `a-z`, `0-9` and `_`, starting with a letter. At most 64. A device ignores a category its bundle doesn't have |
+| `sites` | list of strings | Hosts to block, with their subdomains. At most 2,000 |
+| `allowed` | list of strings | Hosts a category would block but the member allows, with their subdomains. At most 2,000. The block list wins over it |
+
+Hosts are labels of 1 to 63 bytes of `a-z`, `0-9`, `-` and `_`, joined by dots, at most 253 bytes: lower case, internationalized names as IDNA A-labels (`xn--…`), no trailing dot and no `*.`. These are exactly the names `faro_dnsfilter::normalize_entry` returns unchanged. Each of the three lists is sorted strictly ascending by bytes, so one choice has one encoding and none has duplicates.
+
+- **Encoding:** `signing_bytes = Canonical("faro/block-list/v1").str(instance_id).str(member_id).u64(version).fixed(prev_hash).i64(issued_at_ms).u64(delay_secs)`, then for each of `categories`, `sites` and `allowed` in that order, `.u64(len)` and `.str(entry)` for each entry. `delay_secs` is written as a `u64`.
+- **Identity:** `hash = BLAKE3(signing_bytes)`, and a `BlockListRef` is `{version, hash}`, as for manifests (§5.1).
+- **Validation** (`BlockList::validate`, `validateBlockList`) checks the ids, the version and link, the delay range, the size limits, host and category syntax and the ordering. Readers run it **before** the signature: it needs no keys and bounds the work a hostile document causes.
+- **Building one** (`nextBlockList` in the web app): version 1 after nothing, otherwise the latest version plus 1 with its hash as `prev_hash`; the entries sorted and deduplicated; `issued_at_ms` never earlier than the last one's plus 1.
+
+### 12.3 Sealing and storage
+
+The server's storage and the re-issue on approval are in [BLOCKING.md §6.2](BLOCKING.md#62-the-list) and [§6.4](BLOCKING.md#64-new-devices-and-concurrent-edits).
+
+The member's browser signs the list, then seals `Signed<BlockList>` (its UTF-8 JSON) as one item (§4.1):
+
+- `aad = Canonical("faro/block-list-body/v1").str(instance_id).str(member_id).u64(version)`;
+- one envelope for each approved device's inbox key, whose `recipient` is the **device's id** (`dev_…`), and one for the member's own encryption key (recipient: the member), so the web app can read the current list back. 1 to 64 envelopes;
+- ciphertext at most 1,152 KiB, which a list at every limit fits.
+
+On the wire, upload and download alike, a `SealedBlockList` is `{version, prev_hash, hash, item}`. The first three repeat what is inside, in the clear, because the instance can't open the item. It stores one row per version and refuses an upload unless `version` is one more than the latest it holds (1 when it holds none) and `prev_hash` is that latest row's `hash` (zero when none), like `manifest_prev_mismatch` (§5.1). So two tabs editing at once can't both succeed: the second save fails the check, and the web app reloads the list and asks again. Clients read at most 2 MiB of `GET /v1/devices/self/block-list` before parsing.
+
+A reader (`open_block_list`, `openBlockList`) accepts a sealed list only if, in order: the sealed form's version and link are well formed and it has 1 to 64 envelopes; the item opens under the AAD for this instance, member and the labelled version; the plaintext is a `Signed<BlockList>` that passes validation; its signature verifies under the member key (the one a device pinned at enrollment); it names this instance and member; and its `version`, `prev_hash` and `hash` are the labelled ones. The instance can't relabel a list or serve one version's ciphertext as another's.
+
+**Device rules.** A device keeps a checkpoint, the `BlockListRef` it enforces, together with the signed list itself, stored atomically like the manifest's (§5.1). Against it, a version lower than or equal to the checkpoint's is refused, and so is the next version with another `prev_hash` (a fork). On a refusal the device keeps enforcing what it has. A device with no checkpoint (a new one) takes the version it is served: the lag warning (§12.4) shows when that is old.
+
+**Re-issue on approval.** Approving a device already needs the member key unlocked, so the web app signs version n+1 with the same contents, sealed to the new device too. Devices that hold version n see no difference.
+
+### 12.4 Heartbeats
+
+The lag warning and how a device reaches the latest list are in [BLOCKING.md §6.3](BLOCKING.md#63-reaching-the-device).
+
+- `HeartbeatResponse.block_list_version` (optional, left out when there is none): the latest version the instance holds for the device's member. A device holding a lower one fetches `GET /v1/devices/self/block-list`. Devices that predate it ignore it.
+- `Heartbeat.block_list_applied` (optional, signed): the version the device enforces. When present, `.str("block_list_applied").u64(version)` is appended to the heartbeat's signing bytes (§7), after `last_hash`; when absent nothing is, so every existing heartbeat signs the same bytes. The label keeps the optional part apart from anything before it. The web app compares it with the latest version and shows when a device lags ("New-Mac has block list 4; the latest is 5").
+
+An instance that predates the field would ignore it, verify the heartbeat without it and refuse the signature. A device therefore sends it only once it holds a list, which it can only have fetched from an instance that knows the field.
+
+### 12.5 Events
+
+The `block.*` keys are rendered in [BLOCKING.md §7](BLOCKING.md#7-applying-a-list-on-the-device). The tamper signals, with the layer that raises each one, are in [BLOCKING.md §11](BLOCKING.md#11-how-the-layers-watch-each-other).
+
+Everything here is inside encrypted bodies and additive, as in §3.4: readers accept bodies without the new fields and ignore what they don't know, and no signed or hashed encoding changes.
+
+**Tamper signals.** `filter_off`'s `cause` gains `dns_changed` (a computer's DNS no longer points at Faro after a re-apply), `encrypted_dns` (encrypted DNS for the whole computer, or Android's Private DNS set to a provider) and `resolver_down` (the resolver can't bind port 53). Computers also send `other_vpn`, and Android `vpn_disconnected`, `on_demand_off` (Always-on VPN off) and `other_vpn`. Two new signals, neither with fields, and neither naming a site:
+
+| `signal` | Kind | Meaning |
+|---|---|---|
+| `filter_bypassed` | `tamper` (floored `urgent`, §3.3) | A blocked site reached the screen without going through the DNS filter: the block screen saw a blocked host and the filter hadn't blocked a lookup for it in the last 5 minutes |
+| `hosts_override` | context only (`health.context`) | The hosts file has an entry for a blocked name |
+
+The service raises both itself, so the agent ↔ service IPC mirror doesn't carry them.
+
+**Block screen counts.** `block_screen_summary` is a `capture`-class body (header `kind` `capture`, urgency `none`): `bucket_start` (ms since the epoch), `bucket_secs` (600), `shown` and `went_back` (how often the block screen was shown, and how often its **Go back** was used). Counts only, never a site. It is the computer's `shield_summary`.
+
+**Setting keys.** A device announces each change a new list makes with a `settings_change` (`faro_proto::block::setting`), in this vocabulary:
+
+| Key | Values |
+|---|---|
+| `block.site` | `old` is the domain when it was unblocked, `new` when it was blocked |
+| `block.allowed` | `new` is the domain when it was allowed, `old` when it no longer is |
+| `block.category.<name>` | `blocked` or `allowed` |
+| `block.delay_hours` | the delay in hours, `0` to `72`: an integer for whole hours, which is all the web app signs, otherwise a decimal |
+
+Loosenings (a site removed, a category turned off, an allowed site added, the delay shortened) carry the pending fields of §3.4 and wait for the delay **in force before** the list. The device sends the request at `urgent` urgency, and its taking effect, a cancellation and every tightening at `normal` (docs/BLOCKING.md §12, proposal P1). The `settings_change` floor stays `normal` (§3.3): the instance can't see which a change is.
+
+## 13. Format changes
 
 Signed structures change by getting a new format and a new domain-separation tag, never by changing an existing encoding.
 
@@ -706,3 +813,6 @@ Signed structures change by getting a new format and a new domain-separation tag
 |---|---|---|
 | Recipient manifest (§5.1) | Format 2 (`faro/recipient-manifest/v2`) adds each ally's display name inside the signed bytes, so devices can name allies without trusting the instance | Format 1 (`faro/recipient-manifest/v1`) still verifies and is still accepted everywhere |
 | Recipient manifest (§5.1) | Format 3 (`faro/recipient-manifest/v3`) adds `prev_hash`, the hash of the version it was built on, so devices can refuse a fork | Formats 1 and 2 still verify and are still accepted everywhere; the web app signs format 3 |
+| Device inbox key (§12.1) | New structure, `faro/device-inbox-key/v1`, signed by the device key | None: nothing could be sealed to a device before |
+| Block list (§12.2, §12.3) | New structure, `faro/block-list/v1`, member-signed and sealed under `faro/block-list-body/v1` | None |
+| Heartbeat (§7, §12.4) | Optional `block_list_applied`, appended to the signed bytes only when present, under its own label | Unchanged: a heartbeat without it signs the same bytes, so `faro/heartbeat/v1` stays |

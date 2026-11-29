@@ -20,6 +20,7 @@ dev = []
 
 [dependencies]
 faro-ipc.workspace = true
+faro-proto.workspace = true
 faro-platform.workspace = true
 clap.workspace = true
 thiserror.workspace = true

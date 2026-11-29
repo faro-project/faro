@@ -21,7 +21,7 @@ use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 
 use crate::codec::MAX_FRAMES_PER_MESSAGE;
 use crate::error::{IpcError, Result};
-use crate::status::{MemberStatus, MAX_MEMBER_TEXT};
+use crate::status::{MemberStatus, MAX_MEMBER_TEXT, MAX_MEMBER_UNBLOCKS};
 use crate::wire_frame::WireFrame;
 
 /// Messages the agent sends to the service.
@@ -90,6 +90,13 @@ pub enum AgentMsg {
     /// nothing: the reach out is content-free. At most one is answered at
     /// a time per connection; another sent before the answer is ignored.
     ReachOut,
+    /// The agent drew the block screen (docs/BLOCKING.md §9): once each
+    /// time it goes from hidden to shown. The service counts it into
+    /// `block_screen_summary`; it carries no site.
+    BlockScreenShown,
+    /// The person used **Go back** on the block screen. Counted like
+    /// [`AgentMsg::BlockScreenShown`].
+    BlockScreenWentBack,
 }
 
 /// Messages the service sends to the agent.
@@ -119,6 +126,17 @@ pub enum ServiceMsg {
     /// The answer to [`AgentMsg::ReachOut`], sent only to the connection
     /// that asked.
     ReachOutResult(WireReachOutOutcome),
+    /// The front browser's host is on the member's block list
+    /// (docs/BLOCKING.md §9): draw the block screen over it. The service
+    /// decides, from the `Browser` host the agent sent, with the same
+    /// `Filter` as layer 1, and sends this only to that agent, only for a
+    /// blocked host, and again only when the host changes. `category` is
+    /// the category it is blocked under (`member_list`, `adult`…); the
+    /// block screen doesn't show it.
+    Blocked { host: String, category: String },
+    /// The front tab is no longer on the host named by the last
+    /// [`ServiceMsg::Blocked`]: take the block screen away.
+    Unblocked,
 }
 
 /// What happened to a reach out ([`AgentMsg::ReachOut`]): the wire mirror
@@ -266,6 +284,8 @@ impl AgentMsg {
             AgentMsg::Pong { .. } => "Pong",
             AgentMsg::Goodbye => "Goodbye",
             AgentMsg::ReachOut => "ReachOut",
+            AgentMsg::BlockScreenShown => "BlockScreenShown",
+            AgentMsg::BlockScreenWentBack => "BlockScreenWentBack",
         }
     }
 
@@ -299,6 +319,8 @@ impl ServiceMsg {
             ServiceMsg::Shutdown { .. } => "Shutdown",
             ServiceMsg::Status(_) => "Status",
             ServiceMsg::ReachOutResult(_) => "ReachOutResult",
+            ServiceMsg::Blocked { .. } => "Blocked",
+            ServiceMsg::Unblocked => "Unblocked",
         }
     }
 }
@@ -440,6 +462,13 @@ impl WireMessage for ServiceMsg {
                         max: MAX_MEMBER_TEXT,
                     });
                 }
+            }
+            if s.unblocks_waiting_ms.len() > MAX_MEMBER_UNBLOCKS {
+                return Err(IpcError::FieldTooLong {
+                    field: "unblocks_waiting_ms",
+                    len: s.unblocks_waiting_ms.len(),
+                    max: MAX_MEMBER_UNBLOCKS,
+                });
             }
         }
         Ok(())
@@ -614,6 +643,8 @@ mod compat {
                 T::BatteryOptimizationOn | T::UsbDebuggingOn => {
                     return Err("Android-only tamper signal")
                 }
+                // The service raises these itself (docs/BLOCKING.md §11).
+                T::FilterBypassed | T::HostsOverride => return Err("service-only tamper signal"),
             })
         }
     }
@@ -773,6 +804,26 @@ mod tests {
             ))
             .unwrap(),
             vec![6, 5]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::BlockScreenShown).unwrap(),
+            vec![12]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::BlockScreenWentBack).unwrap(),
+            vec![13]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::Blocked {
+                host: "a.b".into(),
+                category: "adult".into()
+            })
+            .unwrap(),
+            vec![7, 3, b'a', b'.', b'b', 5, b'a', b'd', b'u', b'l', b't']
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::Unblocked).unwrap(),
+            vec![8]
         );
     }
 

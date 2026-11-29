@@ -9,10 +9,13 @@
 //! tamper polling run in the per-user **agent**; [`ServiceHost`] runs in the
 //! privileged **service**.
 
+pub mod block_screen;
+pub mod dns;
 pub mod frame;
 pub mod logfile;
 pub mod synthetic;
 
+pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 pub use frame::{Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
 
@@ -56,6 +59,13 @@ pub trait ForegroundInfo: Send {
     /// tab can't be read. Implementations reduce the URL before returning
     /// it (see `faro_platform_macos::browser`). Sensitive: never log it.
     fn browser(&self) -> Option<BrowserContext> {
+        None
+    }
+    /// The window of the browser in front, for the block screen
+    /// (docs/BLOCKING.md §9): its process and where it is. `None` when no
+    /// browser the platform can read is in front, or the window can't be
+    /// found. Read together with [`Self::browser`].
+    fn browser_window(&self) -> Option<BrowserWindow> {
         None
     }
 }
@@ -114,6 +124,35 @@ pub trait ServiceHost: Send {
     fn list_sessions(&self) -> Result<Vec<SessionInfo>>;
     /// Launch (or ask the OS to launch) the agent inside a user session.
     fn spawn_agent_in_session(&self, session: &SessionId) -> Result<AgentPid>;
+}
+
+/// One reading of the boot clock: the clock the unblock delay runs on
+/// within one boot (BLOCKING.md §7 "Clock"; `faro_core::loosening::DelayClock`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BootClockReading {
+    /// Which boot `boot_ms` counts from. Two readings with the same id are
+    /// from one boot. `None` when it can't be read, which the delay clock
+    /// counts as a restart.
+    pub boot_id: Option<String>,
+    /// Milliseconds since boot, sleep included. The member can't set it.
+    pub boot_ms: u64,
+}
+
+/// The system's boot clock, read in the service.
+///
+/// | OS | `boot_ms` | `boot_id` |
+/// |---|---|---|
+/// | macOS | `mach_continuous_time` (`faro_platform_macos::MacBootClock`) | `kern.bootsessionuuid` |
+/// | Windows | `QueryInterruptTime` (`faro_platform_windows::WinBootClock`) | random per process: every service start counts as a possible restart |
+/// | Android | `SystemClock.elapsedRealtime()`, read in Kotlin (#322) | `Settings.Global.BOOT_COUNT` |
+///
+/// Implementations must count sleep, must never let the member set the
+/// clock, and must start the clock from zero at boot: then a boot id that
+/// wrongly repeats can only make the delay clock credit less. Rust's
+/// `Instant` is no good on macOS, where it stops during sleep.
+pub trait BootClock: Send + Sync {
+    /// Reads the boot id and the clock, in that order.
+    fn read(&self) -> BootClockReading;
 }
 
 /// Everything the agent needs, bundled. OS crates provide a constructor.

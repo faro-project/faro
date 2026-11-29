@@ -1138,6 +1138,7 @@ dependencies = [
  "faro-platform",
  "faro-platform-macos",
  "faro-platform-windows",
+ "faro-proto",
  "libc",
  "tempfile",
  "thiserror",
@@ -1324,6 +1325,7 @@ name = "faro-platform"
 version = "0.1.0-beta.1"
 dependencies = [
  "faro-proto",
+ "serde",
  "tempfile",
  "thiserror",
  "zeroize",
@@ -1434,6 +1436,7 @@ dependencies = [
  "faro-core",
  "faro-crypto",
  "faro-detect",
+ "faro-dnsfilter",
  "faro-ipc",
  "faro-platform",
  "faro-platform-macos",
@@ -1456,6 +1459,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2",
  "sqlx",
  "tempfile",
  "thiserror",
@@ -2635,6 +2639,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
 dependencies = [
+ "bitflags",
+ "dispatch2",
  "libc",
  "objc2-core-foundation",
 ]

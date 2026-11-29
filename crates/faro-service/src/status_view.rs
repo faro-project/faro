@@ -433,6 +433,13 @@ impl StatusView {
             }
         };
         let _ = writeln!(o, "Updates:      {updates}");
+        let _ = writeln!(o, "Blocking:     {}", blocking_text(&r.blocking));
+        if r.blocking.list_version.is_some() {
+            let _ = writeln!(o, "Web filter:   {}", dns_text(&r.dns));
+        }
+        if let Some(w) = &r.blocking.list_warning {
+            let _ = writeln!(o, "{PAD}refused the instance's list: {w}");
+        }
 
         let h = &r.health;
         let heartbeat = h.last_heartbeat.map_or("none sent yet".to_owned(), |s| {
@@ -466,6 +473,73 @@ impl StatusView {
             let _ = writeln!(o, "{label}{w}");
         }
     }
+}
+
+/// A wait, roughly (`23 h 10 min`, `4 min`, `under a minute`).
+fn remaining(ms: u64) -> String {
+    let min = ms / 60_000;
+    match (min / 60, min % 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// Layer 1 (BLOCKING.md §8): on, off and why, or not on yet.
+fn dns_text(d: &faro_ipc::status::DnsReport) -> String {
+    match (d.running, d.off_cause) {
+        (true, _) => "on".to_owned(),
+        (false, Some(cause)) => {
+            let name = serde_json::to_value(cause)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "unknown".to_owned());
+            format!("off ({name})")
+        }
+        (false, None) => "not on yet".to_owned(),
+    }
+}
+
+/// The block list in force and what waits (BLOCKING.md §7): counts and
+/// times, never a site.
+fn blocking_text(b: &faro_ipc::status::BlockingReport) -> String {
+    let Some(v) = b.list_version else {
+        let key = if b.inbox_key_published {
+            "inbox key published"
+        } else {
+            "inbox key not published yet"
+        };
+        return format!("no block list yet ({key})");
+    };
+    let mut s = format!(
+        "list {v}{}: {} sites, {} categories, {} allowed; unblock delay {} h",
+        match b.latest_version {
+            Some(l) if l > v => format!(" (the instance has {l})"),
+            _ => String::new(),
+        },
+        b.sites,
+        b.categories,
+        b.allowed,
+        b.delay_hours
+    );
+    let n = b.waiting.len();
+    if n > 0 {
+        let left: Vec<String> = b
+            .waiting
+            .iter()
+            .map(|w| remaining(w.remaining_ms))
+            .collect();
+        let plural = if n == 1 { "" } else { "s" };
+        s.push_str(&format!(
+            "; {n} unblock{plural} waiting ({} left)",
+            left.join(", ")
+        ));
+        if b.clock_paused {
+            s.push_str(", paused until this computer reaches its instance");
+        }
+    }
+    s
 }
 
 fn phase(p: ServicePhase) -> &'static str {
@@ -598,6 +672,79 @@ mod tests {
         }
         assert!(!t.contains("Warnings"), "{t}");
         assert!(!t.contains("Thresholds"), "{t}");
+    }
+
+    #[test]
+    fn blocking_says_what_waits_and_never_a_site() {
+        use faro_ipc::status::{BlockingReport, WaitingUnblock};
+        assert_eq!(
+            blocking_text(&BlockingReport::default()),
+            "no block list yet (inbox key not published yet)"
+        );
+        let mut b = BlockingReport {
+            list_version: Some(4),
+            latest_version: Some(5),
+            sites: 12,
+            categories: 1,
+            allowed: 0,
+            delay_hours: 24,
+            waiting: vec![
+                WaitingUnblock {
+                    requested_at_ms: 1,
+                    remaining_ms: (23 * 60 + 10) * 60_000,
+                    changes: 1,
+                },
+                WaitingUnblock {
+                    requested_at_ms: 2,
+                    remaining_ms: 30_000,
+                    changes: 2,
+                },
+            ],
+            clock_paused: true,
+            inbox_key_published: true,
+            list_warning: None,
+        };
+        assert_eq!(
+            blocking_text(&b),
+            concat!(
+                "list 4 (the instance has 5): 12 sites, 1 categories, 0 allowed; ",
+                "unblock delay 24 h; 2 unblocks waiting (23 h 10 min, under a minute left), ",
+                "paused until this computer reaches its instance"
+            )
+        );
+        b.waiting.truncate(1);
+        b.clock_paused = false;
+        b.latest_version = Some(4);
+        assert_eq!(
+            blocking_text(&b),
+            concat!(
+                "list 4: 12 sites, 1 categories, 0 allowed; unblock delay 24 h; ",
+                "1 unblock waiting (23 h 10 min left)"
+            )
+        );
+    }
+
+    #[test]
+    fn the_web_filter_line_says_on_off_and_why() {
+        use faro_ipc::status::DnsReport;
+        use faro_proto::body::FilterOffCause;
+        let on = DnsReport {
+            running: true,
+            off_cause: None,
+        };
+        assert_eq!(dns_text(&on), "on");
+        assert_eq!(dns_text(&DnsReport::default()), "not on yet");
+        let off = DnsReport {
+            running: false,
+            off_cause: Some(FilterOffCause::EncryptedDns),
+        };
+        assert_eq!(dns_text(&off), "off (encrypted_dns)");
+        let mut r = report();
+        assert!(!view(r.clone(), true).text(100_000).contains("Web filter"));
+        r.blocking.list_version = Some(1);
+        r.dns = off;
+        let t = view(r, true).text(100_000);
+        assert!(t.contains("Web filter:   off (encrypted_dns)"), "{t}");
     }
 
     #[test]

@@ -23,6 +23,20 @@
 //! recent request without the agent queueing captures it cannot keep up
 //! with.
 //!
+//! **Block screen.** The service decides, from the `Browser` host the agent
+//! reports, whether the front tab is on a blocked site, and says so with
+//! `Blocked { host, .. }` / `Unblocked` (docs/BLOCKING.md §9). The agent holds
+//! only the host it was told, never the list. While that host is the front
+//! tab's, the [`BlockScreen`] covers the browser window; it follows the
+//! window on every sample and goes at once when the tab, the app or the
+//! window changes, without waiting for `Unblocked`. While a browser is in
+//! front the agent samples it every
+//! [`AgentConfig::browser_poll_interval`] (500 ms) with a light probe that
+//! reads only the address bar and the window, and sends `Browser` when it
+//! changed. It tells the service when the screen is shown and when **Go
+//! back** was used (`BlockScreenShown`, `BlockScreenWentBack`), which count
+//! into `block_screen_summary`.
+//!
 //! **Reach out.** When the person confirms "Reach out to my allies…" the
 //! UI asks the loop ([`Agent::with_reach_out_requests`]), which sends
 //! `ReachOut` once and waits for the service's `ReachOutResult`, never
@@ -43,7 +57,10 @@ use faro_ipc::{
     hello, AgentConnection, AgentHello, AgentMsg, IpcClient, IpcError, PeerVerifier, ServiceMsg,
     ShutdownReason, WirePermissionState, WireReachOutOutcome,
 };
-use faro_platform::{AgentPlatform, AppInfo, BrowserContext, PermissionState, TamperSignal};
+use faro_platform::{
+    AgentPlatform, AppInfo, BlockScreen, BrowserContext, BrowserWindow, NoBlockScreen,
+    PermissionState, TamperSignal,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
@@ -51,7 +68,7 @@ use crate::config::AgentConfig;
 use crate::notice::{LogNotices, NoticeSink};
 use crate::pending::{Pending, Signal};
 use crate::platform::{
-    AccessibilityProbe, Capture, CaptureOutcome, Observation, PlatformWorker, WorkerGone,
+    AccessibilityProbe, Capture, CaptureOutcome, Observation, PlatformWorker, Probe, WorkerGone,
 };
 use crate::reach_out::Answer;
 use crate::status_menu::{Enrollment, Seen};
@@ -95,6 +112,7 @@ pub struct Agent {
     accessibility: Option<AccessibilityProbe>,
     notices: Box<dyn NoticeSink>,
     reach_outs: Option<mpsc::Receiver<()>>,
+    block_screen: Box<dyn BlockScreen>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -114,7 +132,15 @@ impl Agent {
             accessibility: None,
             notices: Box::new(LogNotices),
             reach_outs: None,
+            block_screen: Box::new(NoBlockScreen),
         }
+    }
+
+    /// Draw the block screen with `screen` (see the module docs). Without
+    /// one nothing is drawn, but the service is still told the host.
+    pub fn with_block_screen(mut self, screen: impl BlockScreen + 'static) -> Self {
+        self.block_screen = Box::new(screen);
+        self
     }
 
     /// Reach out to the member's allies once for every `()` received: the
@@ -148,6 +174,11 @@ impl Agent {
             .map_err(AgentError::SpawnPlatform)?;
         let mut poll = tokio::time::interval(self.config.poll_interval.max(MIN_POLL));
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let fast = self.config.browser_poll_interval.map(|d| {
+            let mut i = tokio::time::interval(d.max(MIN_POLL));
+            i.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            i
+        });
         let mut rt = Runtime {
             verifier: self.config.service_trust.verifier(),
             config: self.config,
@@ -160,6 +191,9 @@ impl Agent {
             seen: Seen::Starting,
             reach_outs: self.reach_outs,
             reach_out_due: None,
+            screen: Screen::new(self.block_screen),
+            fast,
+            probing: None,
         };
         rt.run(pin!(stop)).await
     }
@@ -231,6 +265,70 @@ struct Runtime {
     /// A reach out was sent to the service, which hasn't answered; give up
     /// waiting at this time.
     reach_out_due: Option<Instant>,
+    /// The block screen and what it was told.
+    screen: Screen,
+    /// Samples the front browser while one is in front; `None` when
+    /// [`AgentConfig::browser_poll_interval`] is.
+    fast: Option<Interval>,
+    /// The in-flight probe.
+    probing: Option<oneshot::Receiver<Probe>>,
+}
+
+/// The block screen as the agent drives it.
+struct Screen {
+    draw: Box<dyn BlockScreen>,
+    /// The host the service said is blocked, until `Unblocked`.
+    blocked: Option<String>,
+    /// Drawn now.
+    shown: bool,
+    /// A browser was in front at the last sample, so the fast poll runs.
+    browser_in_front: bool,
+    /// The browser window and host at the last sample.
+    last: Option<(String, BrowserWindow)>,
+}
+
+impl Screen {
+    fn new(draw: Box<dyn BlockScreen>) -> Self {
+        Screen {
+            draw,
+            blocked: None,
+            shown: false,
+            browser_in_front: false,
+            last: None,
+        }
+    }
+
+    fn hide(&mut self) {
+        if std::mem::take(&mut self.shown) {
+            self.draw.hide();
+        }
+    }
+
+    /// Back to nothing known: a new connection, or a lost one.
+    fn reset(&mut self) {
+        self.hide();
+        self.blocked = None;
+        self.last = None;
+    }
+}
+
+/// The host of a reduced `scheme://host/` URL, lowercase, for comparing the
+/// front tab with the host the service named. Never logged.
+fn host_of(b: &BrowserContext) -> Option<String> {
+    let rest = b.url.as_deref()?.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Ticks while a browser is in front (and the fast poll is on); pending
+/// forever otherwise. Cancellation-safe.
+async fn fast_tick(fast: &mut Option<Interval>, browser_in_front: bool) {
+    match fast {
+        Some(i) if browser_in_front => {
+            i.tick().await;
+        }
+        _ => std::future::pending().await,
+    }
 }
 
 /// The next reach-out request: `true`, or `false` once the UI is gone.
@@ -312,6 +410,10 @@ impl Runtime {
                         Err(Fail::Fatal(e)) => return Err(e),
                         Err(Fail::Lost(e)) => {
                             tracing::info!(error = %e, "connection to the service lost; reconnecting");
+                            // Without the service nothing says the site is
+                            // still blocked: take the screen away.
+                            self.screen.reset();
+                            self.probing = None;
                             // Its answer can't come now (it's the old
                             // connection's), and it may have been sent.
                             if self.reach_out_due.take().is_some() {
@@ -501,6 +603,7 @@ impl Runtime {
         mut stop: Pin<&mut F>,
     ) -> Result<ExitReason, Fail> {
         let mut reported = Reported::default();
+        self.screen.reset();
         let mut capture: Option<oneshot::Receiver<CaptureOutcome>> = None;
         let mut capture_again = false;
         // Deliver what was queued while disconnected, then sample at once so
@@ -538,6 +641,17 @@ impl Runtime {
                     // Shown, never acted on: nothing in it changes what the
                     // agent does.
                     ServiceMsg::Status(s) => self.tell(Seen::Connected(s)),
+                    ServiceMsg::Blocked { host, .. } => {
+                        // The category isn't shown: the screen says only
+                        // the site the member chose to block.
+                        tracing::info!("the front tab is on a blocked site");
+                        self.screen.blocked = Some(host.to_ascii_lowercase());
+                        self.update_screen(conn).await?;
+                    }
+                    ServiceMsg::Unblocked => {
+                        self.screen.blocked = None;
+                        self.update_screen(conn).await?;
+                    }
                     ServiceMsg::ReachOutResult(o) => {
                         if self.reach_out_due.take().is_some() {
                             tracing::info!(outcome = ?o, "the service answered the reach out");
@@ -581,7 +695,18 @@ impl Runtime {
                     let obs = obs.map_err(|_| WorkerGone)?;
                     self.report(conn, obs, &mut reported).await?;
                 }
+                probe = recv_opt(&mut self.probing) => {
+                    self.probing = None;
+                    let probe = probe.map_err(|_| WorkerGone)?;
+                    self.on_probe(conn, probe, &mut reported).await?;
+                }
                 _ = self.poll.tick() => self.start_observe()?,
+                () = fast_tick(&mut self.fast, self.screen.browser_in_front) => {
+                    // Behind a full observation, which reads the same.
+                    if self.probing.is_none() && self.observing.is_none() {
+                        self.probing = Some(self.worker.probe()?);
+                    }
+                }
             }
         }
     }
@@ -693,7 +818,8 @@ impl Runtime {
         }
 
         let foreground = (obs.app, obs.title);
-        if full || reported.foreground.as_ref() != Some(&foreground) {
+        let foreground_changed = reported.foreground.as_ref() != Some(&foreground);
+        if full || foreground_changed {
             // Titles are sensitive: debug only (crate docs).
             tracing::debug!(app = ?foreground.0, title = ?foreground.1, "foreground");
             let msg = AgentMsg::Foreground {
@@ -707,14 +833,98 @@ impl Runtime {
         // After `Foreground`: the service drops the browser context when the
         // app changes, and this brings the new one. `None` goes out as an
         // empty context, which clears it. URLs are never logged.
-        if full || reported.browser.as_ref() != Some(&obs.browser) {
-            let msg = AgentMsg::Browser(obs.browser.clone().unwrap_or_default());
+        // (Also when only the window changed: the service drops the tab on
+        // a new app, so it must hear the new one even if it looks the same.)
+        let (browser, window) = (obs.browser, obs.window);
+        if full || foreground_changed || reported.browser.as_ref() != Some(&browser) {
+            let msg = AgentMsg::Browser(browser.clone().unwrap_or_default());
             send(conn, timeout, &msg).await?;
-            reported.browser = Some(obs.browser);
+            reported.browser = Some(browser.clone());
         }
+        self.sample_screen(conn, browser.as_ref(), window).await?;
 
         if full {
             reported.last_full = Some(now);
+        }
+        Ok(())
+    }
+}
+
+impl Runtime {
+    /// A probe came back: send the tab if it changed, and move the screen.
+    async fn on_probe(
+        &mut self,
+        conn: &mut AgentConnection<UnixStream>,
+        probe: Probe,
+        reported: &mut Reported,
+    ) -> Result<(), Fail> {
+        let same_app = reported
+            .foreground
+            .as_ref()
+            .is_some_and(|(app, _)| *app == probe.app);
+        if !same_app {
+            // The app changed since the last observation. It reports
+            // `Foreground` first and then the tab, so the service sees them
+            // in that order: observe now rather than send the tab early.
+            self.screen.browser_in_front = probe.browser.is_some();
+            self.hide_for_other_app();
+            self.poll.reset_immediately();
+            return Ok(());
+        }
+        if reported.browser.as_ref() != Some(&probe.browser) {
+            let msg = AgentMsg::Browser(probe.browser.clone().unwrap_or_default());
+            send(conn, self.config.send_timeout, &msg).await?;
+            reported.browser = Some(probe.browser.clone());
+        }
+        self.sample_screen(conn, probe.browser.as_ref(), probe.window)
+            .await
+    }
+
+    /// The front app isn't the browser the screen covers.
+    fn hide_for_other_app(&mut self) {
+        self.screen.last = None;
+        self.screen.hide();
+    }
+
+    /// Record what the latest sample saw, and move the screen to match.
+    async fn sample_screen(
+        &mut self,
+        conn: &mut AgentConnection<UnixStream>,
+        browser: Option<&BrowserContext>,
+        window: Option<BrowserWindow>,
+    ) -> Result<(), Fail> {
+        self.screen.browser_in_front = browser.is_some();
+        self.screen.last = browser.and_then(host_of).zip(window);
+        self.update_screen(conn).await
+    }
+
+    /// Show, move or hide the block screen from what the service said and
+    /// what the last sample saw, and report what the person did with it.
+    async fn update_screen(&mut self, conn: &mut AgentConnection<UnixStream>) -> Result<(), Fail> {
+        let timeout = self.config.send_timeout;
+        let covering = match (&self.screen.blocked, &self.screen.last) {
+            // Only while the front tab is still the blocked host.
+            (Some(blocked), Some((host, window))) if blocked == host => {
+                Some((blocked.clone(), *window))
+            }
+            _ => None,
+        };
+        match covering {
+            Some((host, window)) => match self.screen.draw.show(&host, &window) {
+                Ok(()) => {
+                    if !std::mem::replace(&mut self.screen.shown, true) {
+                        send(conn, timeout, &AgentMsg::BlockScreenShown).await?;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not draw the block screen");
+                    self.screen.hide();
+                }
+            },
+            None => self.screen.hide(),
+        }
+        for _ in 0..self.screen.draw.take_went_back() {
+            send(conn, timeout, &AgentMsg::BlockScreenWentBack).await?;
         }
         Ok(())
     }

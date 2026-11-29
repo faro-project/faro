@@ -23,6 +23,10 @@ pub const DEFAULT_SOCKET_PATH: &str = "/run/faro/agent.sock";
 #[cfg(windows)]
 pub const DEFAULT_SOCKET_PATH: &str = r"\\.\pipe\faro\agent";
 
+/// How often the front browser's address bar is read
+/// ([`AgentConfig::browser_poll_interval`]).
+pub const DEFAULT_BROWSER_POLL: Duration = Duration::from_millis(500);
+
 /// The service's idle threshold (`faro_core` scheduler default and the
 /// heartbeat's `idle` state).
 pub const DEFAULT_IDLE_THRESHOLD_SECS: u64 = 300;
@@ -120,6 +124,15 @@ pub struct AgentConfig {
     /// timeout (30 s by default) and answers then, so this is only a
     /// backstop for a service that never does.
     pub reach_out_wait: Duration,
+    /// While a browser is in front, how often its address bar is read, for
+    /// the block screen (docs/BLOCKING.md §9). `None` reads it only at
+    /// [`Self::poll_interval`]. The 500 ms default is spike K5's to confirm
+    /// on real browsers; this is its switch.
+    pub browser_poll_interval: Option<Duration>,
+    /// How the block screen is placed. Over the browser's window by
+    /// default; the whole display is the fallback if following the window
+    /// proves unreliable (spike K6).
+    pub block_screen_placement: faro_platform::Placement,
 }
 
 impl AgentConfig {
@@ -137,6 +150,8 @@ impl AgentConfig {
             hello_timeout: faro_ipc::HELLO_TIMEOUT,
             backoff: Backoff::default(),
             reach_out_wait: Duration::from_secs(120),
+            browser_poll_interval: Some(DEFAULT_BROWSER_POLL),
+            block_screen_placement: faro_platform::Placement::FollowWindow,
         }
     }
 }

@@ -227,6 +227,7 @@ async fn heartbeat_at(
         state: DeviceState::Active,
         last_seq,
         last_hash,
+        block_list_applied: None,
     });
     t.device_post(dev, "/v1/heartbeat", &hb).await
 }

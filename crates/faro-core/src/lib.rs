@@ -15,6 +15,8 @@
 //! | [`report`] | on-device daily reports, sealed to member and allies (§6) |
 //! | [`request`] | per-request device signatures (§4.5) |
 //! | [`settings`] | member settings and the change events allies see |
+//! | [`blocklist`] | the member's block list on a device: checkpoint, verification, applying it on the delay clock (BLOCKING.md §6.3, §7) |
+//! | [`loosening`] | the unblock delay: tightenings apply at once, loosenings wait (BLOCKING.md §7) |
 //!
 //! ## Privacy invariants enforced here
 //!
@@ -33,7 +35,9 @@
 //!   as fresh as its [`ManifestAnchor`].
 //! * Every header's urgency is at least its kind's floor.
 
+pub mod blocklist;
 pub mod clock;
+pub mod loosening;
 pub mod outbox;
 pub mod recipients;
 pub mod report;
@@ -44,6 +48,10 @@ pub mod urgency;
 pub mod writer;
 
 pub use clock::{Clock, ClockGuard, ClockGuardConfig, ClockObservation, ManualClock, SystemClock};
+pub use loosening::{
+    Basis, CancelResult, Choices, DelayClock, Diff, Direction, EventRequest, PendingState,
+    RequestKind, Rule, Schema,
+};
 pub use outbox::{ManifestAnchor, Outbox, OutboxError, PruneOutcome, PrunePolicy, PrunedRange};
 pub use recipients::{ManifestDecision, RecipientError, RecipientSet};
 pub use report::{

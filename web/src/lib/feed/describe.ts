@@ -18,6 +18,7 @@ import type {
 	TamperSignal
 } from '../types.ts';
 import { date } from '../format.ts';
+import { describeBlockSetting, unblockTitle } from './block-settings.ts';
 import { describeIosSetting, type Tense } from './ios-settings.ts';
 
 export type Tone = 'urgent' | 'normal' | 'info' | 'good';
@@ -133,15 +134,25 @@ export function platformOf(
 export function isIosBody(b: EventBody): boolean {
 	if (b.type === 'blocked_summary' || b.type === 'shield_summary') return true;
 	if (b.type === 'tamper') {
+		const s = b.signal;
 		return (
-			b.signal.signal === 'screen_time_revoked' ||
-			b.signal.signal === 'filter_off' ||
-			b.signal.signal === 'settings_cleared' ||
-			b.signal.signal === 'jailbreak_suspected'
+			s.signal === 'screen_time_revoked' ||
+			// Computers and Android turn their filters off too, with causes
+			// of their own (docs/BLOCKING.md §10, §11).
+			(s.signal === 'filter_off' && !NOT_IPHONE_CAUSES.has(s.cause)) ||
+			s.signal === 'settings_cleared' ||
+			s.signal === 'jailbreak_suspected'
 		);
 	}
 	return false;
 }
+
+/** The `filter_off` causes an iPhone never sends. */
+const NOT_IPHONE_CAUSES: ReadonlySet<string> = new Set([
+	'dns_changed',
+	'encrypted_dns',
+	'resolver_down'
+]);
 
 function describeAlert(
 	e: Extract<FeedEntry, { type: 'alert' }>,
@@ -403,9 +414,14 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 		if (s.signal === 'filter_off') return `Faro's web filter is off on ${device}`;
 		if (s.signal === 'settings_cleared')
 			return `Faro's Screen Time settings were changed on ${device}`;
+		if (s.signal === 'filter_bypassed')
+			return `A blocked site was opened on ${device} without going through Faro's web filter`;
 	}
 	if (b.type === 'blocked_summary') return `Websites were blocked on ${device}`;
 	if (b.type === 'shield_summary') return `Blocked apps were opened on ${device}`;
+	if (b.type === 'block_screen_summary') return `Blocked sites were opened on ${device}`;
+	const unblock = unblockTitle(b, device);
+	if (unblock) return unblock;
 	if (b.type === 'settings_change' && b.requested_at !== undefined)
 		return b.cancelled_at !== undefined
 			? `A change to ${device} was cancelled`
@@ -462,7 +478,7 @@ export function describeTamper(s: TamperSignal): string {
 		case 'screen_time_revoked':
 			return 'Screen Time access was turned off for Faro. The app blocks and shields are gone, and Faro can now be deleted from the iPhone.';
 		case 'filter_off':
-			return `Faro's web filter is off. ${FILTER_OFF_CAUSE[s.cause] ?? FILTER_OFF_CAUSE.unknown}`;
+			return `Faro's web filter is off. ${FILTER_OFF_CAUSE[s.cause] ?? "The device doesn't say why."}`;
 		case 'settings_cleared':
 			return "Faro's Screen Time settings were cleared or changed, though Screen Time access is still on.";
 		case 'doh_dropped':
@@ -475,6 +491,10 @@ export function describeTamper(s: TamperSignal): string {
 			return 'Battery optimisation was on for Faro, so the phone could stop it in the background.';
 		case 'usb_debugging_on':
 			return 'USB debugging was on.';
+		case 'filter_bypassed':
+			return "A blocked site was opened without going through Faro's web filter. Something got around it, such as a browser's own secure DNS, an address the computer remembered or a proxy.";
+		case 'hosts_override':
+			return "The computer's hosts file had an entry for a blocked site, which can take it around Faro's web filter.";
 	}
 }
 
@@ -483,7 +503,11 @@ const FILTER_OFF_CAUSE: Record<FilterOffCause, string> = {
 	on_demand_off: 'Connect On Demand was turned off.',
 	other_vpn: 'Another VPN took over.',
 	profile_removed: 'The Faro VPN profile was deleted.',
-	unknown: "The filter stopped reporting, and the iPhone doesn't say why."
+	unknown: "The filter stopped reporting, and the iPhone doesn't say why.",
+	dns_changed: "The computer's DNS settings no longer point at Faro.",
+	encrypted_dns:
+		'Encrypted DNS was turned on for the whole device, so lookups go around the filter.',
+	resolver_down: 'Another program took the network port the filter needs.'
 };
 
 /** Said in every iPhone report (docs/IOS.md §11). */
@@ -530,6 +554,15 @@ export function whenText(ms: number, now: number): string {
 	if (dayShift === 1) return `tomorrow at ${t}`;
 	if (dayShift === -1) return `yesterday at ${t}`;
 	return `${date(ms)} at ${t}`;
+}
+
+/** An iPhone's or a computer's setting change in words, if the key is one of theirs. */
+function wordsFor(
+	c: { key: string; old?: string; new?: string },
+	device: string,
+	t: Tense = { when: 'done' }
+): string | undefined {
+	return describeIosSetting(c, device, t) ?? describeBlockSetting(c, device, t);
 }
 
 function settingChange(c: { key: string; old?: string; new?: string }): string {
@@ -579,14 +612,14 @@ export function describeBody(
 			];
 		case 'settings_change': {
 			const words = (tense: Tense) =>
-				b.changes.map((c) => describeIosSetting(c, device, tense) ?? settingChange(c));
+				b.changes.map((c) => wordsFor(c, device, tense) ?? settingChange(c));
 			if (b.requested_at === undefined && b.takes_effect_at === undefined)
 				return words({ when: 'done' });
 			const asked =
 				b.requested_at !== undefined ? ` (asked for ${whenText(b.requested_at, now)})` : '';
 			// iPhone settings read as sentences with the time in them; the
 			// plain "key: old → new" lines still need a sentence to say when.
-			const allWords = b.changes.every((c) => describeIosSetting(c, device) !== undefined);
+			const allWords = b.changes.every((c) => wordsFor(c, device) !== undefined);
 			if (b.cancelled_at !== undefined) {
 				const lead = `The member cancelled this before it took effect, on ${whenText(b.cancelled_at, now)}. Nothing changed on ${device}.${asked}`;
 				return [lead, ...words({ when: 'cancelled' })];
@@ -626,6 +659,10 @@ export function describeBody(
 		case 'shield_summary':
 			return [
 				`A blocked app was opened ${b.shown} time${b.shown === 1 ? '' : 's'} and the block screen was closed ${b.closed} time${b.closed === 1 ? '' : 's'}. Which apps is never recorded.`
+			];
+		case 'block_screen_summary':
+			return [
+				`Faro's block screen was shown ${b.shown} time${b.shown === 1 ? '' : 's'}, and Go back was used ${b.went_back} time${b.went_back === 1 ? '' : 's'}. Which sites is never recorded.`
 			];
 		case 'agent_restarted':
 			return [`Faro restarted ${b.count_last_hour} times in the last hour.`];
@@ -673,6 +710,8 @@ export function reportSummary(r: DailyReport): string {
 		parts.push(`${total} screen check${total === 1 ? '' : 's'}`);
 		const flagged = r.counts.medium + r.counts.high;
 		parts.push(flagged ? `${flagged} flagged` : 'nothing flagged');
+		const opened = (r.block_screens ?? []).reduce((n, d) => n + d.shown, 0);
+		if (opened) parts.push(`${opened} blocked site${opened === 1 ? '' : 's'} opened`);
 	}
 	if (r.health.tamper.length)
 		parts.push(`${r.health.tamper.length} tamper signal${r.health.tamper.length === 1 ? '' : 's'}`);

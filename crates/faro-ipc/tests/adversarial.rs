@@ -164,15 +164,15 @@ fn pixel_buffer_over_frame_cap_rejected() {
 
 #[test]
 fn unknown_variant_index_rejected() {
-    // One past the last variant of each (`ReachOut`, `ReachOutResult`).
-    for idx in [12u8, 0x7F] {
+    // One past the last variant of each (`BlockScreenWentBack`, `Unblocked`).
+    for idx in [14u8, 0x7F] {
         let bytes = frame_bytes(PROTOCOL_VERSION, &[idx]);
         assert!(matches!(
             decode::<AgentMsg>(&bytes),
             Err(IpcError::Decode(_))
         ));
     }
-    for idx in [7u8, 0x7F] {
+    for idx in [9u8, 0x7F] {
         let bytes = frame_bytes(PROTOCOL_VERSION, &[idx]);
         assert!(matches!(
             decode::<ServiceMsg>(&bytes),

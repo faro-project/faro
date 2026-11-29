@@ -1,8 +1,10 @@
 #!/bin/bash
 # Check faro-uninstall's decisions without touching the system: a copy runs
 # against a fake /Library in a temporary directory, with launchctl, pkgutil,
-# ps and id replaced by stubs that log their arguments, and a fake
-# faro-service whose `goodbye` exits with a chosen status.
+# ps and id replaced by stubs that log their arguments (networksetup, pfctl,
+# dscacheutil and killall too, so no real DNS or firewall setting is ever
+# touched), and a fake faro-service whose `goodbye` and `restore-dns` exit
+# with a chosen status.
 #
 #   installers/macos/test-uninstall.sh
 set -euo pipefail
@@ -14,9 +16,27 @@ fail() { echo "test-uninstall: FAIL: $*" >&2; exit 1; }
 
 stubs="$work/stubs"
 mkdir -p "$stubs"
-for cmd in launchctl pkgutil; do
+for cmd in launchctl pkgutil pfctl dscacheutil killall; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n' "$cmd" > "$stubs/$cmd"
 done
+# Wi-Fi and the Thunderbolt Bridge still point at Faro's resolver (in either
+# order); Ethernet has the member's own; USB mixes a loopback with a real
+# server, and Bluetooth has none set.
+cat > "$stubs/networksetup" <<'EOF'
+#!/bin/bash
+echo "networksetup $*" >> "$CALLS"
+case "$1" in
+    -listallnetworkservices) printf 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Ethernet\nThunderbolt Bridge\nUSB\nBluetooth PAN\n' ;;
+    -getdnsservers)
+        case "$2" in
+            Wi-Fi) printf '127.0.0.1\n::1\n' ;;
+            "Thunderbolt Bridge") printf '::1\n127.0.0.1\n' ;;
+            USB) printf '127.0.0.1\n192.0.2.1\n' ;;
+            "Bluetooth PAN") echo "There aren't any DNS Servers set on Bluetooth PAN." ;;
+            *) echo 192.0.2.53 ;;
+        esac ;;
+esac
+EOF
 printf '#!/bin/bash\necho 0\n' > "$stubs/id"
 printf '#!/bin/bash\necho "  501 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"\necho "    0 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"\necho "  201 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"\n' > "$stubs/ps"
 chmod 755 "$stubs"/*
@@ -41,6 +61,7 @@ install_fake() {
 #!/bin/bash
 echo "faro-service $*" >> "$CALLS"
 [[ "$1" == goodbye ]] && exit "$GOODBYE_RC"
+[[ "$1" == restore-dns ]] && exit "${RESTORE_RC:-0}"
 exit 0
 EOF
     chmod 755 "$root/Library/Faro/bin/faro-service"
@@ -94,6 +115,14 @@ kept() {
 not_restarted() {
     if grep -q "^launchctl bootstrap" <<< "$calls"; then fail "$1: the service was started again"; fi
 }
+# The DNS is restored after the goodbye and before anything is removed.
+dns_restored() {
+    local goodbye restore
+    goodbye="$(grep -n "^faro-service goodbye" <<< "$calls" | cut -d: -f1)"
+    restore="$(grep -n "^faro-service restore-dns" <<< "$calls" | cut -d: -f1)"
+    [[ -n "$restore" && "$goodbye" -lt "$restore" ]] || fail "$1: restore-dns not run after the goodbye: $calls"
+    if grep -q "^networksetup -setdnsservers" <<< "$calls"; then fail "$1: fell back although restore-dns worked"; fi
+}
 # The service stops before the goodbye, which comes before any removal.
 ordered() {
     local stop goodbye
@@ -104,7 +133,7 @@ ordered() {
 
 run delivered 0 "" --yes
 (( status == 0 )) || fail "delivered: exit $status: $(cat "$work/delivered.out")"
-ordered delivered; removed delivered; not_restarted delivered
+ordered delivered; removed delivered; not_restarted delivered; dns_restored delivered
 
 run queued 3 "" --yes
 (( status == 0 )) || fail "queued: exit $status"
@@ -114,6 +143,7 @@ grep -q "missed check-in" "$work/queued.out" || fail "queued: does not say what 
 run unreachable 1 "" --yes
 (( status != 0 )) || fail "unreachable: exited 0"
 ordered unreachable; kept unreachable
+if grep -q "restore-dns\|networksetup\|pfctl" <<< "$calls"; then fail "unreachable: touched the DNS of a computer Faro stays on"; fi
 grep -q "^launchctl bootstrap system $root/Library/LaunchDaemons/org.faro.service.plist" <<< "$calls" \
     || fail "unreachable: the service was not started again: $calls"
 if grep -q "bootout gui/" <<< "$calls"; then fail "unreachable: agents were stopped"; fi
@@ -121,6 +151,20 @@ if grep -q "bootout gui/" <<< "$calls"; then fail "unreachable: agents were stop
 run forced 1 "" --yes --force
 (( status == 0 )) || fail "forced: exit $status"
 ordered forced; removed forced; not_restarted forced
+
+# restore-dns fails: only the services still pointing at Faro go back to
+# automatic DNS, and the firewall anchor is flushed.
+export RESTORE_RC=1
+run restore_failed 0 "" --yes
+unset RESTORE_RC
+(( status == 0 )) || fail "restore_failed: exit $status"
+removed restore_failed
+grep -q "^networksetup -setdnsservers Wi-Fi Empty" <<< "$calls" || fail "restore_failed: Wi-Fi not restored: $calls"
+grep -q "^networksetup -setdnsservers Thunderbolt Bridge Empty" <<< "$calls" || fail "restore_failed: ::1-first service not restored: $calls"
+for svc in Ethernet USB "Bluetooth PAN"; do
+    if grep -q "^networksetup -setdnsservers $svc" <<< "$calls"; then fail "restore_failed: changed $svc's own DNS"; fi
+done
+grep -q "^pfctl -a com.apple/faro -F all" <<< "$calls" || fail "restore_failed: the anchor was not flushed"
 
 run declined 0 "n"
 (( status != 0 )) || fail "declined: exited 0"

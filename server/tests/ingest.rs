@@ -458,6 +458,7 @@ fn heartbeat(t: &TestApp, dev: &TestDevice, ts_ms: i64, last_seq: Option<u64>) -
         state: DeviceState::Sleeping,
         last_seq,
         last_hash: Some(dev.head.prev_hash),
+        block_list_applied: None,
     }
 }
 

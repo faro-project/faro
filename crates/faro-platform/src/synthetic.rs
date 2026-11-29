@@ -6,8 +6,9 @@
 //! signals, all from one handle.
 
 use crate::{
-    AgentPlatform, AppInfo, BrowserContext, ForegroundInfo, Frame, PermissionState, PixelFormat,
-    PlatformError, Result, ScreenCapture, SessionChange, SessionState, TamperSignal, TamperSignals,
+    AgentPlatform, AppInfo, BootClock, BootClockReading, BrowserContext, ForegroundInfo, Frame,
+    PermissionState, PixelFormat, PlatformError, Result, ScreenCapture, SessionChange,
+    SessionState, TamperSignal, TamperSignals,
 };
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +34,8 @@ pub struct ScriptState {
     pub title: Option<String>,
     /// What [`ForegroundInfo::browser`] returns. `None` by default.
     pub browser: Option<BrowserContext>,
+    /// What [`ForegroundInfo::browser_window`] returns. `None` by default.
+    pub browser_window: Option<crate::BrowserWindow>,
     pub idle_secs: u64,
     pub locked: bool,
     pub display_asleep: bool,
@@ -55,6 +58,7 @@ impl Default for ScriptState {
             }),
             title: Some("Untitled".into()),
             browser: None,
+            browser_window: None,
             idle_secs: 0,
             locked: false,
             display_asleep: false,
@@ -166,6 +170,9 @@ impl ForegroundInfo for SyntheticForeground {
     fn browser(&self) -> Option<BrowserContext> {
         self.0.with(|s| s.browser.clone())
     }
+    fn browser_window(&self) -> Option<crate::BrowserWindow> {
+        self.0.with(|s| s.browser_window)
+    }
 }
 
 pub struct SyntheticSession(pub Script);
@@ -196,9 +203,119 @@ impl TamperSignals for SyntheticTamper {
     }
 }
 
+/// A hand-driven [`BootClock`]. Clones share state.
+#[derive(Debug, Clone)]
+pub struct ManualBootClock(Arc<Mutex<BootClockReading>>);
+
+impl ManualBootClock {
+    /// Boot `boot-0`, `boot_ms` since it started.
+    pub fn new(boot_ms: u64) -> ManualBootClock {
+        ManualBootClock(Arc::new(Mutex::new(BootClockReading {
+            boot_id: Some("boot-0".into()),
+            boot_ms,
+        })))
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut BootClockReading) -> T) -> T {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Lets `ms` pass, asleep or awake.
+    pub fn advance(&self, ms: u64) {
+        self.with(|r| r.boot_ms = r.boot_ms.saturating_add(ms));
+    }
+
+    /// A new boot, with that id, `boot_ms` since it started.
+    pub fn reboot(&self, boot_id: Option<String>, boot_ms: u64) {
+        self.with(|r| *r = BootClockReading { boot_id, boot_ms });
+    }
+}
+
+impl BootClock for ManualBootClock {
+    fn read(&self) -> BootClockReading {
+        self.with(|r| r.clone())
+    }
+}
+
+/// What a [`SyntheticBlockScreen`] was asked to show.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct BlockScreenLog {
+    /// The host and window it covers now; `None` when hidden.
+    pub shown: Option<(String, crate::BrowserWindow)>,
+    /// How many times it went from hidden to shown.
+    pub times_shown: u32,
+    /// "Go back" presses the test makes, taken by `take_went_back`.
+    pub went_back: u32,
+}
+
+/// A [`crate::BlockScreen`] that only records, for tests of the agent.
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticBlockScreen(pub Arc<Mutex<BlockScreenLog>>);
+
+impl SyntheticBlockScreen {
+    pub fn log(&self) -> BlockScreenLog {
+        self.0
+            .lock()
+            .expect("synthetic block screen poisoned")
+            .clone()
+    }
+
+    /// The person pressed Go back `n` times.
+    pub fn press_go_back(&self, n: u32) {
+        self.0
+            .lock()
+            .expect("synthetic block screen poisoned")
+            .went_back += n;
+    }
+}
+
+impl crate::BlockScreen for SyntheticBlockScreen {
+    fn show(&mut self, host: &str, over: &crate::BrowserWindow) -> Result<()> {
+        let mut l = self.0.lock().expect("synthetic block screen poisoned");
+        if l.shown.is_none() {
+            l.times_shown += 1;
+        }
+        l.shown = Some((host.to_owned(), *over));
+        Ok(())
+    }
+    fn hide(&mut self) {
+        self.0
+            .lock()
+            .expect("synthetic block screen poisoned")
+            .shown = None;
+    }
+    fn take_went_back(&mut self) -> u32 {
+        std::mem::take(
+            &mut self
+                .0
+                .lock()
+                .expect("synthetic block screen poisoned")
+                .went_back,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_manual_boot_clock_advances_and_reboots() {
+        let c = ManualBootClock::new(5);
+        let shared = c.clone();
+        shared.advance(10);
+        assert_eq!(
+            c.read(),
+            BootClockReading {
+                boot_id: Some("boot-0".into()),
+                boot_ms: 15
+            }
+        );
+        shared.reboot(None, 1);
+        assert_eq!(c.read().boot_id, None);
+        assert_eq!(c.read().boot_ms, 1);
+    }
 
     #[test]
     fn script_drives_capture() {

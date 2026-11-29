@@ -25,6 +25,7 @@
 //! service's clock saw them.
 
 use faro_proto::api::DeviceState;
+use faro_proto::body::FilterOffCause;
 use serde::{Deserialize, Serialize};
 
 use crate::messages::WirePermissionState;
@@ -64,6 +65,11 @@ pub struct StatusReport {
     pub instance_name: Option<String>,
     /// The enrolled instance's address (`https://faro.example.org/`).
     pub instance_url: Option<String>,
+    /// Website blocking: the list in force and the unblocks waiting.
+    pub blocking: BlockingReport,
+    /// Layer 1 on a computer: whether the DNS filter runs and, if not,
+    /// why (runtime/dns/keeper.rs).
+    pub dns: DnsReport,
 }
 
 /// How often the service rewrites the status file when nothing changed.
@@ -87,6 +93,8 @@ impl Default for StatusReport {
             log_file: None,
             instance_name: None,
             instance_url: None,
+            blocking: BlockingReport::default(),
+            dns: DnsReport::default(),
         }
     }
 }
@@ -331,6 +339,67 @@ pub struct HealthReport {
     pub unreachable_since_ms: Option<i64>,
 }
 
+/// Website blocking on this computer (docs/BLOCKING.md §6, §7): which list
+/// is in force and what waits. Counts and times only, never a site.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlockingReport {
+    /// The version of the member's block list the computer enforces, `None`
+    /// before its first list.
+    pub list_version: Option<u64>,
+    /// The latest version the instance said it holds.
+    pub latest_version: Option<u64>,
+    /// Sites blocked now.
+    pub sites: u32,
+    /// Categories blocked now.
+    pub categories: u32,
+    /// Sites allowed now.
+    pub allowed: u32,
+    /// The unblock delay in force, in hours.
+    pub delay_hours: u32,
+    /// Unblocks waiting for the delay, soonest first.
+    pub waiting: Vec<WaitingUnblock>,
+    /// The delay clock is paused until the computer reaches its instance
+    /// (after a restart, BLOCKING.md §7 "Clock"): nothing waiting gets
+    /// closer until then.
+    pub clock_paused: bool,
+    /// The instance has this computer's inbox key.
+    pub inbox_key_published: bool,
+    /// Why the last list the instance served was refused, if it was (at
+    /// most [`MAX_REASON_CHARS`] characters).
+    pub list_warning: Option<String>,
+}
+
+/// Layer 1 on a computer (BLOCKING.md §8, §11): the DNS filter, from the
+/// keeper's state. The same on every OS.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DnsReport {
+    /// The computer's lookups go through the resolver now: a list is in
+    /// force, the computer points at the resolver and nothing has reported
+    /// the filter off. `false` before the first list, too.
+    pub running: bool,
+    /// Why the filter is off, while it has been reported off (the cause
+    /// the `FilterOff` tamper signal carried).
+    pub off_cause: Option<FilterOffCause>,
+}
+
+/// One unblock waiting for the delay. Never what it unblocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WaitingUnblock {
+    /// When the computer received the list that asked for it.
+    pub requested_at_ms: i64,
+    /// How much longer it waits, measured on the delay clock (time
+    /// waited, not the wall clock).
+    pub remaining_ms: u64,
+    /// How many changes it unblocks together.
+    pub changes: u32,
+}
+
+/// Most waiting unblocks a [`MemberStatus`] lists.
+pub const MAX_MEMBER_UNBLOCKS: usize = 64;
+
 /// Longest text field in a [`MemberStatus`] (the instance's name and
 /// address, the service's version).
 pub const MAX_MEMBER_TEXT: usize = 2048;
@@ -378,6 +447,25 @@ pub struct MemberStatus {
     pub identity_mismatch: bool,
     /// The last update check failed.
     pub updates_failing: bool,
+    /// The block list version this computer enforces, `None` before its
+    /// first list.
+    pub block_list_version: Option<u64>,
+    /// Sites blocked now.
+    pub sites_blocked: u32,
+    /// How much longer each waiting unblock waits, in ms on the delay
+    /// clock, soonest first: "N unblocks waiting". At most
+    /// [`MAX_MEMBER_UNBLOCKS`].
+    pub unblocks_waiting_ms: Vec<u64>,
+    /// The delay clock is paused until this computer reaches its instance.
+    pub unblock_clock_paused: bool,
+    /// Categories blocked now (the one-time notice says what is blocked).
+    pub categories_blocked: u32,
+    /// The unblock delay in force, in hours.
+    pub unblock_delay_hours: u32,
+    /// Layer 1 runs ([`DnsReport::running`]).
+    pub filter_running: bool,
+    /// Why layer 1 is off, if it was reported off ([`DnsReport::off_cause`]).
+    pub filter_off_cause: Option<FilterOffCause>,
 }
 
 /// The failure reason the agent's refused captures carry.
@@ -433,6 +521,23 @@ impl MemberStatus {
             unreachable_since_ms: report.health.unreachable_since_ms,
             identity_mismatch: report.health.identity_mismatch,
             updates_failing: report.updates.enabled && report.updates.last_check_failed,
+            // The computer's own blocking, which every session's person
+            // is shown (BLOCKING.md §4 principle 7): counts and times only.
+            block_list_version: report.blocking.list_version,
+            sites_blocked: report.blocking.sites,
+            unblocks_waiting_ms: report
+                .blocking
+                .waiting
+                .iter()
+                .take(MAX_MEMBER_UNBLOCKS)
+                .map(|w| w.remaining_ms)
+                .collect(),
+            unblock_clock_paused: report.blocking.clock_paused
+                && !report.blocking.waiting.is_empty(),
+            categories_blocked: report.blocking.categories,
+            unblock_delay_hours: report.blocking.delay_hours,
+            filter_running: report.dns.running,
+            filter_off_cause: report.dns.off_cause,
         }
     }
 }
@@ -616,6 +721,47 @@ mod tests {
             MemberStatus::for_session(&r, "uid:501").paused_until_ms,
             None
         );
+    }
+
+    #[test]
+    fn every_session_sees_the_unblocks_waiting_and_nothing_they_unblock() {
+        let mut r = two_sessions();
+        r.blocking = BlockingReport {
+            list_version: Some(4),
+            sites: 12,
+            waiting: (0..100)
+                .map(|i| WaitingUnblock {
+                    requested_at_ms: 1,
+                    remaining_ms: 1000 * i,
+                    changes: 1,
+                })
+                .collect(),
+            clock_paused: true,
+            categories: 2,
+            delay_hours: 24,
+            ..BlockingReport::default()
+        };
+        r.dns = DnsReport {
+            running: false,
+            off_cause: Some(FilterOffCause::DnsChanged),
+        };
+        let m = MemberStatus::for_session(&r, "uid:502");
+        assert_eq!(m.categories_blocked, 2);
+        assert_eq!(m.unblock_delay_hours, 24);
+        assert!(!m.filter_running);
+        assert_eq!(m.filter_off_cause, Some(FilterOffCause::DnsChanged));
+        assert_eq!(m.block_list_version, Some(4));
+        assert_eq!(m.sites_blocked, 12);
+        assert_eq!(m.unblocks_waiting_ms.len(), MAX_MEMBER_UNBLOCKS);
+        assert_eq!(m.unblocks_waiting_ms[1], 1000);
+        assert!(m.unblock_clock_paused);
+        // Paused means something: with nothing waiting it isn't shown.
+        r.blocking.waiting.clear();
+        assert!(!MemberStatus::for_session(&r, "uid:501").unblock_clock_paused);
+        let bytes = postcard::to_allocvec(&m).unwrap();
+        assert_eq!(postcard::from_bytes::<MemberStatus>(&bytes).unwrap(), m);
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<StatusReport>(&json).unwrap(), r);
     }
 
     #[test]

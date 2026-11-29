@@ -27,6 +27,7 @@
 | Monthly on-device notice | The notice at sign-in | The monthly notice; the sign-in text names no allies | `crates/faro-agent/src/notice.rs` |
 | Privacy notice | A link on the dashboard, and `/privacy` | Showing it at signup | `web/src/routes/+page.svelte` |
 | Postgres | Code path in `server/src/db` | Experimental and unsupported in the beta | `server/faro.example.toml` |
+| Website blocking on Mac and Windows ([BLOCKING.md](BLOCKING.md)) | On the `blocking` branch, not yet in `main`: the member's block list (signed, sealed to each computer), the unblock delay on a clock the member can't set, the DNS filter, the block screen, the bypass and hosts-file signals, and the Blocking page in the web app | Nothing has run with effect on a real computer: system DNS, `pf`, WFP and the block screen are only compiled and tested with fakes, except the read-only parts. Windows has no published installer. Android and the iPhone joining the shared list are not built | `crates/faro-service/src/runtime/dns/`, `crates/faro-service/src/runtime/blocking.rs`, `crates/faro-core/src/loosening.rs`, `crates/faro-platform-windows/src/dns/`, `web/src/routes/blocking/+page.svelte` |
 | Feed verification | In progress ([#181](https://github.com/faro-project/faro/issues/181)) | See the issue; ARCHITECTURE.md §5.3 describes the finished design | |
 | Guest sessions, the capture-hiding allowlists | Under review in [#185](https://github.com/faro-project/faro/issues/185), [#186](https://github.com/faro-project/faro/issues/186) and [#187](https://github.com/faro-project/faro/issues/187) | See those issues | |
 
@@ -48,6 +49,8 @@
 | Installer link in the web app | The computers page has no link |
 | Playwright E2E, Xvfb and Weston tests, reproducible builds | `crates/faro-service/tests/e2e.rs` says the Playwright suite doesn't exist |
 | Generated TypeScript types | Hand-written (`DEVELOPMENT.md`, "API types") |
+| Website blocking on Android ([ANDROID.md](ANDROID.md) waits for [#322](https://github.com/faro-project/faro/issues/322)) | No blocking code in `apps/android` or `crates/faro-android`; the design is in [BLOCKING.md §10](BLOCKING.md#10-on-android) | Rollout phase B, see [BLOCKING.md §15](BLOCKING.md#15-rollout) |
+| The iPhone taking the shared list ([#323](https://github.com/faro-project/faro/issues/323)) | `crates/faro-mobile` has no shared list; the iPhone keeps its own Choices screen. Design in [BLOCKING.md §15](BLOCKING.md#15-rollout), phase C |
 | Helm chart, `.deb` and `.rpm` packages | None in the tree |
 | A fully static server binary | The image links against Debian's glibc (`deploy/Dockerfile`) |
 | Faro Ally desktop app, OIDC/SAML SSO, an opt-in list of instances | Roadmap only (ARCHITECTURE.md §13) |

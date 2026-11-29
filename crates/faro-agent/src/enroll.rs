@@ -125,6 +125,10 @@ pub fn accounts_notice(accounts: Option<&[String]>, guest_enabled: bool) -> Vec<
         );
     }
     out.push("Everyone who uses this computer is told it is monitored when they log in.".into());
+    out.push(
+        "If websites are blocked, they are blocked for every account on this computer, and unblocking one waits first."
+            .into(),
+    );
     out
 }
 

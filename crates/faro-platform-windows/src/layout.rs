@@ -21,6 +21,10 @@ pub const NOTICES_DIR: &str = r"C:\Program Files\Faro\notices";
 /// The service's state directory: SYSTEM and Administrators only
 /// (`acl::protect_state_dir`). Holds the config, keys, outbox and journal.
 pub const DATA_DIR: &str = r"C:\ProgramData\Faro";
+/// Run by the MSI's uninstall after `faro-service restore-dns`, as a
+/// fallback: removes the web filter's NRPT rule and puts every adapter
+/// still on `127.0.0.1` / `::1` back to automatic (installers/windows).
+pub const RESTORE_DNS_SCRIPT: &str = r"C:\Program Files\Faro\restore-dns.ps1";
 /// The service's log directory, readable by Administrators.
 pub const LOG_DIR: &str = r"C:\ProgramData\Faro\logs";
 /// The service's log.

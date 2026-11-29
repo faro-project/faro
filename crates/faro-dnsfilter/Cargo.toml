@@ -1,6 +1,6 @@
 [package]
 name = "faro-dnsfilter"
-description = "Faro's on-device DNS filter engine for iOS: packet parsing, block decisions, replies and counters"
+description = "Faro's on-device DNS filter engine: packet and message parsing, block decisions, replies and counters"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

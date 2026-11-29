@@ -36,6 +36,12 @@
 //! `/Library/Faro/notices`). Nothing on the menu stops monitoring, pauses
 //! it or hides anything.
 //!
+//! With website blocking (docs/BLOCKING.md §4 principle 7) up to
+//! [`WEB_LINES`] more lines sit under the status line ("Web filter: on, 12
+//! sites", "1 unblock waiting (until tomorrow 21:04)"), hidden while the
+//! computer has no block list. Clicking one explains it, like the status
+//! line.
+//!
 //! # Reaching out
 //!
 //! Next to "Open Faro", "Reach out to my allies…" (GROUPS.md §8.3; the
@@ -102,7 +108,9 @@ pub const MONITORED: &str = "This computer is monitored by Faro";
 /// own notice, which names the instance and counts the allies.
 pub const DEFAULT_NOTICE_BODY: &str = "Every account on this computer is monitored by Faro. \
      Screenshots are blurred on this computer and shared, encrypted, only with the member \
-     and their allies. Switching to or creating another account does not turn monitoring off.";
+     and their allies. Switching to or creating another account does not turn monitoring off. \
+     If websites are blocked, they are blocked for every account on this computer, and \
+     unblocking one waits first.";
 
 /// The Faro mark in the menu bar, 18 pt square, at 1x and 2x: black on
 /// transparent, drawn as a template image. Built from the brand SVG by
@@ -141,9 +149,15 @@ pub const REPORT_PROBLEM: &str = "Report a problem\u{2026}";
 /// The status line before the agent has told the UI anything.
 const STATUS_STARTING: &str = "Connecting to the Faro service\u{2026}";
 
+/// How many website blocking lines the menu has room for: the web filter,
+/// and the unblocks waiting.
+pub const WEB_LINES: usize = 2;
+
 /// The status menu's items, once the menu exists.
 struct StatusItems {
     status: Retained<NSMenuItem>,
+    /// The website blocking lines ([`WEB_LINES`] slots), under the status.
+    web: Vec<Retained<NSMenuItem>>,
     fix: Retained<NSMenuItem>,
     open: Retained<NSMenuItem>,
     /// "Reach out to my allies…", when [`SessionUi::on_reach_out`] was set.
@@ -247,6 +261,18 @@ define_class!(
         }
 
         // SAFETY: an action method: one object argument, no return value.
+        #[unsafe(method(showWebFilter:))]
+        fn show_web_filter_action(&self, _sender: Option<&AnyObject>) {
+            self.present_web(0);
+        }
+
+        // SAFETY: an action method: one object argument, no return value.
+        #[unsafe(method(showUnblocks:))]
+        fn show_unblocks_action(&self, _sender: Option<&AnyObject>) {
+            self.present_web(1);
+        }
+
+        // SAFETY: an action method: one object argument, no return value.
         #[unsafe(method(fixProblem:))]
         fn fix_action(&self, _sender: Option<&AnyObject>) {
             let url = self.ivars().status.borrow().fix.as_ref().map(|f| f.url.clone());
@@ -332,6 +358,16 @@ impl Delegate {
         };
         let status = targeted(STATUS_STARTING, sel!(showStatus:));
         menu.addItem(&status);
+        // Titled from the status; hidden until the computer has a block list.
+        let web: Vec<_> = [sel!(showWebFilter:), sel!(showUnblocks:)]
+            .into_iter()
+            .map(|action| {
+                let i = targeted("", action);
+                i.setHidden(true);
+                menu.addItem(&i);
+                i
+            })
+            .collect();
         let fix = targeted("", sel!(fixProblem:));
         menu.addItem(&fix);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -356,6 +392,7 @@ impl Delegate {
         let _ = self.ivars().status_item.set(item);
         let _ = self.ivars().items.set(StatusItems {
             status,
+            web,
             fix,
             open,
             reach_out,
@@ -380,6 +417,15 @@ impl Delegate {
         items
             .status
             .setTitle(&NSString::from_str(&format!("Status: {}", s.line)));
+        for (i, item) in items.web.iter().enumerate() {
+            match s.web.get(i) {
+                Some(w) => {
+                    item.setTitle(&NSString::from_str(&w.line));
+                    item.setHidden(false);
+                }
+                None => item.setHidden(true),
+            }
+        }
         match &s.fix {
             Some(f) => {
                 items.fix.setTitle(&NSString::from_str(&f.label));
@@ -495,6 +541,17 @@ impl Delegate {
                 open_url(&f.url);
             }
         }
+    }
+
+    /// What website blocking line `i` means, with an OK button.
+    fn present_web(&self, i: usize) {
+        let Some(w) = self.ivars().status.borrow().web.get(i).cloned() else {
+            return;
+        };
+        let mtm = self.mtm();
+        let a = alert(mtm, &w.line, &w.detail, w.problem);
+        a.addButtonWithTitle(ns_string!("OK"));
+        run_in_front(mtm, &a);
     }
 
     /// Versions, the instance, and the third-party notices.
@@ -696,6 +753,19 @@ pub struct StatusMenu {
     /// "Reach out to my allies…"; hidden without one (and without
     /// [`SessionUi::on_reach_out`]).
     pub reach_out: Option<ReachOutMenu>,
+    /// Website blocking lines under the status line (at most
+    /// [`WEB_LINES`]); none while the computer has no block list.
+    pub web: Vec<WebMenuLine>,
+}
+
+/// A website blocking line of the status menu: the line, and what it means
+/// (shown when it is clicked).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebMenuLine {
+    pub line: String,
+    pub detail: String,
+    /// Shown as a warning.
+    pub problem: bool,
 }
 
 /// The words and state of "Reach out to my allies…" and the question it
@@ -753,6 +823,7 @@ impl StatusMenu {
             about_body: String::new(),
             report: None,
             reach_out: None,
+            web: Vec::new(),
         }
     }
 }

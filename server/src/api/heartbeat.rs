@@ -25,6 +25,7 @@
 
 use crate::api::events::MAX_BOOT_ID_LEN;
 use crate::db::repo::alerts::{self, AlertSource, NewAlert};
+use crate::db::repo::block_lists;
 use crate::db::repo::devices::{self, HeartbeatUpdate};
 use crate::db::repo::events as ev_repo;
 use crate::db::to_i64;
@@ -147,6 +148,7 @@ pub async fn post(
             boot_id: &hb.boot_id,
             reported_last_seq,
             reported_last_hash: hb.last_hash.map(|h| h.to_prefixed_hex()),
+            block_list_applied: hb.block_list_applied.and_then(to_i64),
         },
     )
     .await?;
@@ -154,10 +156,21 @@ pub async fn post(
     // A check-in ends any missed-check-in episode ("back online").
     crate::liveness::check_in(&state, device.id()).await?;
 
+    // Only an endorsed device is told: the list is not sealed to a pending
+    // one, so it could do nothing with the news.
+    let block_list_version = if device.is_active() {
+        block_lists::latest_ref(state.db().pool(), &device.row().owner_user_id)
+            .await?
+            .map(|l| l.version)
+    } else {
+        None
+    };
+
     Ok(Json(HeartbeatResponse {
         server_time_ms: now,
         next_in_secs: HEARTBEAT_INTERVAL_SECS,
         acked_through: device.row().last_seq,
+        block_list_version,
     }))
 }
 

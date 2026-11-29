@@ -2,6 +2,7 @@ import type { WrappedSecret } from './crypto/passphrase.ts';
 import type {
 	AllyEndorsement,
 	DeviceEndorsement,
+	DeviceInboxKey,
 	ManifestRef,
 	MemberEncKeyBinding,
 	RecipientManifest,
@@ -424,6 +425,15 @@ export interface DeviceSummary {
 	key_id: string;
 	enrolled_at_ms: number;
 	last_seen_at_ms: number | null;
+	/**
+	 * The device's own signed inbox key (docs/BLOCKING.md §6.1). Not trusted
+	 * until `checkInboxKey` passes against its endorsement.
+	 */
+	inbox_key?: Signed<DeviceInboxKey>;
+	/** The block list version the device last reported applying. */
+	block_list_applied?: number;
+	/** The member's latest block list version; absent when there is none. */
+	block_list_version?: number;
 }
 
 /** `POST /v1/me/enroll-codes` */
@@ -588,6 +598,14 @@ export interface FeedResponse {
 	device_platforms?: Record<string, Platform>;
 	/** The member-signed endorsement of each device in `items`. */
 	device_endorsements?: Record<string, Signed<DeviceEndorsement>>;
+	/** Which block list each device has (BLOCKING.md §6.3); absent until there is a list. */
+	block_lists?: BlockListStatus;
+}
+
+/** `GET /v1/ally/feed` `block_lists`: the lag warning's source. */
+export interface BlockListStatus {
+	latest_version: number;
+	devices: { device_id: string; name: string; applied_version?: number }[];
 }
 
 /** One stored header in `GET /v1/ally/chain`. */
@@ -653,11 +671,27 @@ export type TamperSignal =
 	// `permission_revoked` (`accessibility_service`, `device_admin`) and
 	// `window_hidden_from_capture`.
 	| { signal: 'battery_optimization_on' }
-	| { signal: 'usb_debugging_on' };
+	| { signal: 'usb_debugging_on' }
+	// Computers and Android blocking websites (docs/BLOCKING.md §11): a
+	// blocked site reached the screen around the DNS filter (a tamper event),
+	// and a hosts-file entry for a blocked name (context only).
+	| { signal: 'filter_bypassed' }
+	| { signal: 'hosts_override' };
 
-/** Why an iPhone's DNS filter is off, as far as the phone could tell. */
+/**
+ * Why a device's DNS filter is off, as far as it could tell. The first five
+ * came with the iPhone; the last three are a computer's (and Android's
+ * `encrypted_dns`, its Private DNS).
+ */
 export type FilterOffCause =
-	'vpn_disconnected' | 'on_demand_off' | 'other_vpn' | 'profile_removed' | 'unknown';
+	| 'vpn_disconnected'
+	| 'on_demand_off'
+	| 'other_vpn'
+	| 'profile_removed'
+	| 'unknown'
+	| 'dns_changed'
+	| 'encrypted_dns'
+	| 'resolver_down';
 
 /** One host in a `blocked_summary`: the host only, never a path or query. */
 export interface BlockedHost {
@@ -704,6 +738,15 @@ export type EventBody =
 			bucket_secs: number;
 			shown: number;
 			closed: number;
+	  }
+	| {
+			// A computer's or Android's block screen (docs/BLOCKING.md §9):
+			// counts only, never a site.
+			type: 'block_screen_summary';
+			bucket_start: number;
+			bucket_secs: number;
+			shown: number;
+			went_back: number;
 	  }
 	| { type: 'agent_restarted'; count_last_hour: number }
 	| { type: 'paused'; reason?: string; until_ms?: number }
@@ -754,6 +797,17 @@ export interface IosReport {
 	loosenings?: { ts_ms: number; text: string }[];
 }
 
+/**
+ * How often a computer's or Android phone's block screen was shown, and how
+ * often its Go back button was used, on one day (docs/BLOCKING.md §9).
+ * Counts only, never a site (`faro_proto::report::BlockScreenDay`).
+ */
+export interface BlockScreenDay {
+	day_start_ms: number;
+	shown: number;
+	went_back: number;
+}
+
 export interface DailyReport {
 	v: number;
 	device_id: string;
@@ -777,6 +831,8 @@ export interface DailyReport {
 	top_domains?: { name: string; count: number }[];
 	top_apps?: { name: string; count: number }[];
 	ios?: IosReport;
+	/** Computers and Android: the block screen's counts, one entry per day with any. */
+	block_screens?: BlockScreenDay[];
 	health: {
 		tamper: TamperRecord[];
 		context: TamperRecord[];

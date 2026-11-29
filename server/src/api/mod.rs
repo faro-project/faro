@@ -4,6 +4,7 @@ pub mod account;
 pub mod admin;
 pub mod allies;
 pub mod auth;
+pub mod block_lists;
 pub mod branding;
 pub mod devices;
 pub mod events;
@@ -92,6 +93,28 @@ impl<T: DeserializeOwned> FromRequest<AppState> for RosterJson<T> {
             .await
             .map_err(|_| AppError::PayloadTooLarge)?;
         parse_json(&bytes).map(RosterJson)
+    }
+}
+
+/// [`ApiJson`] with the larger limit of a sealed block list
+/// ([`faro_proto::block::MAX_BLOCK_LIST_FETCH_BYTES`]).
+#[derive(Debug)]
+pub struct BlockListJson<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequest<AppState> for BlockListJson<T> {
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, _state: &AppState) -> Result<Self, AppError> {
+        if !is_json(&req) {
+            return Err(expected_json());
+        }
+        let bytes = axum::body::to_bytes(
+            req.into_body(),
+            faro_proto::block::MAX_BLOCK_LIST_FETCH_BYTES,
+        )
+        .await
+        .map_err(|_| AppError::PayloadTooLarge)?;
+        parse_json(&bytes).map(BlockListJson)
     }
 }
 

@@ -42,8 +42,13 @@ enum SettingsEventSender {
 
     private static func pending(_ e: SettingsEventRequest) -> PendingLoosening? {
         guard e.kind != .tightened else { return nil }
+        // An unblock asked for is urgent (docs/BLOCKING.md §18 P1, a
+        // proposal): a loosening that now waits, or one applied at once with
+        // no delay. The core decides the urgency (`settings_change_urgency`).
+        let announces = e.kind == .loosenRequested || (e.kind == .loosenApplied && e.delaySecs == 0)
         return PendingLoosening(
             requestedAtMs: e.requestedAtMs, takesEffectAtMs: e.takesEffectAtMs,
-            cancelledAtMs: e.cancelledAtMs, delaySecs: e.delaySecs.map { UInt64(max($0, 0)) })
+            cancelledAtMs: e.cancelledAtMs, delaySecs: e.delaySecs.map { UInt64(max($0, 0)) },
+            announcesRequest: announces)
     }
 }

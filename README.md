@@ -25,7 +25,7 @@ There is no central Faro service. A church, a college, a small group or one pers
 - [Wire protocol](docs/PROTOCOL.md): byte-level signing, hashing and encryption formats.
 - [Development](docs/DEVELOPMENT.md): building, testing, crate map and the invariants every change must keep.
 - [iOS client](docs/IOS.md): the design of the iPhone client, which blocks rather than watches, and what it can and can't do.
-- [Blocking websites](docs/BLOCKING.md) (proposal): the design for member-chosen site blocking on the Mac, Windows and Android clients, with an unblock delay and alerts to allies.
+- [Blocking websites](docs/BLOCKING.md): member-chosen site blocking, built on the Mac and Windows clients and in beta, with an unblock delay and alerts to allies. Android is still to come.
 - [Closed beta](docs/BETA.md): for the pilot instances and the people they enroll: what the beta is (the Mac, Windows and iPhone clients), setting up, the alerts to expect, reporting problems and leaving.
 - [Self-hosting](docs/SELF-HOSTING.md): running a Faro instance, for operators.
 - [Ally guide](docs/ALLY-GUIDE.md): a plain-language guide for allies, from accepting an invitation to having the conversation.

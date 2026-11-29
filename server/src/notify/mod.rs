@@ -18,6 +18,13 @@
 //!    every minute, so the hourly cadence survives restarts (a fixed hourly
 //!    timer would never fire on an instance restarted more often than that).
 //!
+//! **Merged urgent alerts.** The first urgent alert about a member is sent at
+//! once. Further urgent, non-tamper alerts within [`URGENT_MERGE_WINDOW_MS`] of
+//! that email wait and go out together when the window ends (a block list
+//! change reaches every device, and each announces it). The merged email
+//! names each device and counts the alerts, and adds nothing else.
+//! Tamper-class alerts are never held.
+//!
 //! **Content-free text.** Messages name only the member, the device and an
 //! urgency word, e.g. *"Urgent: new alert for Sam on Laptop-X. Open Faro to
 //! view."* Nothing derived from an event body exists on the server to leak,
@@ -85,6 +92,19 @@ const DISPATCH_BATCH: i64 = 200;
 const SEND_BATCH: i64 = 100;
 /// Digest items considered per pass (all recipients together).
 const DIGEST_BATCH: i64 = 5000;
+
+/// After an urgent alert about a member is emailed, further urgent alerts
+/// about that member (for the same recipient) wait up to this long and then go
+/// out as one email naming each device (docs/BLOCKING.md §12, "One email for
+/// several devices"). A block list change reaches every device and each
+/// announces it, so the alerts arrive within a few minutes of one another.
+/// The first alert is never held.
+///
+/// Tamper-class alerts ([`policy::is_tamper_class`]) are never held or merged,
+/// and one does not start a window: they go out as soon as they are due, as
+/// before. Like all combining, merging is off when
+/// `device_limits.email_interval_secs` is 0.
+pub const URGENT_MERGE_WINDOW_MS: i64 = 2 * 60 * 1000;
 
 /// How often the dispatcher and immediate sender run.
 pub const NOTIFY_INTERVAL_SECS: u64 = 10;
@@ -832,6 +852,9 @@ pub struct SendSummary {
     pub dropped: usize,
     /// Rows postponed, uncharged, because the mail setup itself failed.
     pub paused: usize,
+    /// Urgent follow-up alerts left pending until the end of the window that
+    /// the last urgent email opened ([`URGENT_MERGE_WINDOW_MS`]).
+    pub held: usize,
 }
 
 /// The mail setup failed (see the module docs): postpone `ids` without
@@ -890,6 +913,55 @@ fn coalescible(n: &DueNotification) -> bool {
         && account_status(n).is_none()
 }
 
+/// Whether an immediate notification may be held for merging
+/// ([`URGENT_MERGE_WINDOW_MS`]): an urgent alert that is not tamper-class.
+fn mergeable(n: &DueNotification) -> bool {
+    n.urgency == Urgency::Urgent
+        && n.alert
+            .as_ref()
+            .is_some_and(|(source, kind)| !policy::is_tamper_class(source, kind, n.urgency))
+}
+
+/// Apply the merge window to one (recipient, member) group. The first urgent
+/// non-tamper alert goes out at once, as it always has. While the last such
+/// email sent to this recipient about this member is less than
+/// [`URGENT_MERGE_WINDOW_MS`] old, further ones are held, and when the window
+/// ends they go out together as one email. Everything else in the group
+/// (tamper-class alerts, normal ones, reports) is untouched, so nothing is
+/// ever later than it was before merging existed, apart from those
+/// follow-ups. Returns the notifications to send now; held ones stay pending.
+async fn apply_merge_window(
+    state: &AppState,
+    group: Vec<DueNotification>,
+    now: i64,
+    held: &mut usize,
+) -> Result<Vec<DueNotification>, AppError> {
+    if !group.iter().any(mergeable) {
+        return Ok(group);
+    }
+    let (recipient, member) = (&group[0].recipient_id, &group[0].member_id);
+    let since = now.saturating_sub(URGENT_MERGE_WINDOW_MS);
+    let last = notif::urgent_sent_since(state.db().pool(), recipient, member, since)
+        .await?
+        .into_iter()
+        .filter(|(source, kind, _)| !policy::is_tamper_class(source, kind, Urgency::Urgent))
+        .map(|(_, _, sent_at)| sent_at)
+        .max();
+    if last.is_none_or(|t| t.saturating_add(URGENT_MERGE_WINDOW_MS) <= now) {
+        return Ok(group);
+    }
+    Ok(group
+        .into_iter()
+        .filter(|n| {
+            let keep = !mergeable(n);
+            if !keep {
+                *held += 1;
+            }
+            keep
+        })
+        .collect())
+}
+
 /// One unit of immediate sending: a single notification, or everything due
 /// for one (recipient, member) combined into one email.
 #[allow(clippy::large_enum_variant)]
@@ -942,6 +1014,10 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
         }
     }
     for g in groups.into_values() {
+        let g = apply_merge_window(state, g, now, &mut s.held).await?;
+        if g.is_empty() {
+            continue;
+        }
         let (recipient, member) = (g[0].recipient_id.clone(), g[0].member_id.clone());
         if let Some(last) =
             notif::last_immediate_sent(state.db().pool(), &recipient, &member).await?
@@ -1012,6 +1088,18 @@ fn compose_coalesced(state: &AppState, group: &[DueNotification]) -> Email {
         .iter()
         .filter(|n| n.urgency == Urgency::Urgent)
         .count();
+    // Each device named once, in the order its first alert was queued.
+    let mut devices: Vec<&str> = Vec::new();
+    for name in group.iter().filter_map(|n| n.device_name.as_deref()) {
+        if !devices.contains(&name) {
+            devices.push(name);
+        }
+    }
+    let on_devices = match devices.as_slice() {
+        [] => String::new(),
+        [one] => format!(" on {one}"),
+        [rest @ .., last] => format!(" on {} and {last}", rest.join(", ")),
+    };
     let subject = if urgent > 0 {
         format!("Urgent: {total} new alerts for {member}")
     } else {
@@ -1026,7 +1114,7 @@ fn compose_coalesced(state: &AppState, group: &[DueNotification]) -> Email {
         to: n0.recipient_email.clone(),
         subject,
         text: format!(
-            "{total} new alerts and reports for {member} on {}.{urgent_line} \
+            "{total} new alerts and reports for {member}{on_devices} on {}.{urgent_line} \
              They are combined into one message. Open Faro to view.\n\n{}\n",
             cfg.instance.name, cfg.public_url
         ),
