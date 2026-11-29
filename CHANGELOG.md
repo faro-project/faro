@@ -18,6 +18,13 @@ The review of the first beta ([#280](https://github.com/faro-project/faro/issues
 - **iPhone:** nothing in the app group goes into a backup, and a phone restored from a backup starts setup again. A refused recipient list shows a warning.
 - **Fingerprints and safety codes have separate names.** The 16-character value of a key is its **fingerprint**; **safety code** is only the 60-digit code that a member and an ally compare.
 
+### Phones
+
+- **Signing in works on Android and iPhone.** Both apps trusted no certificate authority at all, so every `https://` instance failed (Android said "network error"). Android now reads the system's certificate folders; the iPhone verifies through Apple's own trust evaluation, so a root installed and trusted with a configuration profile works too. A certificate failure now says so: "Couldn't verify this instance's certificate".
+- **The Android app has a new look** that matches the web app and the iPhone app: the same colours, type, wording and screens, in light and dark.
+- **Android:** a secure window is no longer covered by Settings in a split screen; a phone that was removed can enroll again; Leave Faro, a screen-lock check before enrolling and the device-protection signal are in; a missing domain list is an urgent alert.
+- **iPhone:** a missing domain list is an urgent alert and the filter reports off; lookups and daily reports survive clock changes; a stricter App Store rating no longer looks like settings were cleared; the tunnel's state reports itself honestly.
+
 ### Changed for groups
 
 - **Offering the facilitator role needs the person's agreement.** It is an offer for 14 days, one at a time per group.
@@ -40,12 +47,21 @@ The review of the first beta ([#280](https://github.com/faro-project/faro/issues
 
 ### Fixed
 
+- **Monitoring can't stop quietly.** If the capture side ends, the image model panics or keeps failing, or the event log is lost, the service raises an urgent alert (and restarts after a stopped capture).
+- **Detection:** a classification is reused for at most five captures in a row, and only for a near-identical screen.
+- **Windows:** the agent starts with a mitigation policy against loaded code, captures cover the whole monitor at any scaling, and a user-made desktop no longer passes as the secure desktop.
+
 - A device restored to an older copy now moves past what the instance holds and says so, instead of losing every new event.
 - A client under a path prefix signs the path the server sees.
 - The feed pages newest first, and a long window drops the oldest items, not the newest.
 - The web app approves the key on screen, not a snapshot of it. Passphrases are normalised (NFC).
 - Ed25519 verification is strict on both sides, and values have one parse on both sides.
 - A display that fails while another works is reported on a Mac, as on Windows.
+
+### For contributors
+
+- Every GitHub Action is pinned to a commit and checked in CI; release signing refuses a rollback or a wipe of what was published before, and starting a new root of trust works with the release scripts. Fuzz crash inputs and dev packages are no longer published openly.
+- Duplicate code was merged across the Rust crates, the web app and the iPhone app (about 30 places), with tests that pin the shared behaviour.
 
 ### Documentation
 
