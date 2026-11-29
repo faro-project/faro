@@ -145,6 +145,11 @@ pub struct UpdateOverrides {
 /// doesn't load (a damaged or replaced `update-root.json`).
 pub const UPDATE_ROOT_UNUSABLE: &str = "update root of trust (cannot load)";
 
+/// The `integrity_failure` component for an event log that is gone from a
+/// computer that was approved before (its endorsement is still there): the
+/// chain starts again from nothing, which must never pass unremarked.
+pub const OUTBOX_MISSING: &str = "event log (missing)";
+
 /// The packaged root of trust, if this platform ships one and it exists.
 fn packaged_update_root() -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
@@ -376,6 +381,18 @@ impl ServiceBuilder {
             None => None,
         };
         let update_first_check = self.updates.first_check;
+        // The endorsement is written by a run, after that run created the
+        // outbox: with it there and the outbox gone, the event log was lost
+        // or deleted. `Outbox::open` starts a fresh chain at seq 0; the
+        // instance's head moves it on at first contact (and says so), but
+        // the computer says so itself at once, online or not.
+        let outbox_lost = !dir.path().join(faro_core::outbox::OUTBOX_FILE).exists()
+            && dir.path().join(ENDORSEMENT_FILE).exists();
+        if outbox_lost {
+            tracing::error!(
+                "the event log is missing from an approved computer; starting a new one"
+            );
+        }
         let outbox =
             faro_core::Outbox::open(dir.path(), &enrollment.instance_id, &enrollment.device_id)?;
         let head = outbox.head()?;
@@ -437,6 +454,11 @@ impl ServiceBuilder {
         let mut model_tamper = start.tamper;
         model_tamper.extend(domains_tamper);
         model_tamper.extend(root_tamper);
+        if outbox_lost {
+            model_tamper.push(TamperSignal::IntegrityFailure {
+                component: OUTBOX_MISSING.into(),
+            });
+        }
         let thresholds = crate::thresholds::build_use(self.config.dev_thresholds.as_ref());
         thresholds.log();
         detection.thresholds = thresholds.report();

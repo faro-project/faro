@@ -1018,6 +1018,33 @@ async fn a_goodbye_refused_at_a_held_seq_is_written_again() {
     );
 }
 
+/// The event log lost from an approved computer: the service starts a new
+/// one, and says so itself with an urgent `integrity_failure`, whatever the
+/// instance adds when the chain moves past its head.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_event_log_is_reported_not_silently_restarted() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::remove_file(f).expect("remove");
+    }
+    dev.start(quiet_classifier());
+    dev.wait("running again", |s| {
+        s.phase == Phase::Running && s.tamper_events >= 1
+    })
+    .await;
+    let signals = tamper_signals(&w, &dev).await;
+    assert!(
+        signals.contains(&TamperSignal::IntegrityFailure {
+            component: faro_service::runtime::OUTBOX_MISSING.into()
+        }),
+        "{signals:?}"
+    );
+    dev.shutdown().await;
+}
+
 /// 11. `goodbye` while the instance is unreachable writes nothing, so the
 ///     uninstaller can back out and restart the service with an unchanged
 ///     chain. A device its member never approved has nobody to tell.
