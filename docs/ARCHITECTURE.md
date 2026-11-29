@@ -1,7 +1,7 @@
 # Faro: Architecture
 
-**Status:** Draft v0.2 (2026-11-23). This is the design. What is built today, what is partly built and what is only planned is in [STATUS.md](STATUS.md) (dated 2026-11-27); items marked *planned* below are not built.
-**Scope:** A free, open-source, **self-hosted** screen-accountability service, comparable to Covenant Eyes. The first release covers desktop: macOS and Windows built, Linux planned (see [STATUS.md](STATUS.md)).
+**Status:** Draft v0.2, revised 2026-11-29 for `0.1.1-beta.1`. This is the design. What is built today, what is partly built and what is only planned is in [STATUS.md](STATUS.md); items marked *planned* below are not built. The wire formats are specified in [PROTOCOL.md](PROTOCOL.md), which is the reference where the two differ.
+**Scope:** A free, open-source, **self-hosted** screen-accountability service, comparable to Covenant Eyes. The first release covers computers (macOS and Windows built, Linux planned) and phones: an iPhone blocks ([IOS.md](IOS.md)) and an Android phone watches ([ANDROID.md](ANDROID.md)). Which of these is in the beta, and which is built but not yet tried on real devices, is in [BETA.md](BETA.md) and [STATUS.md](STATUS.md).
 **License:** AGPL-3.0-or-later (client, server, web app and tooling); contributions under the [CLA](../CLA.md).
 
 ---
@@ -23,7 +23,7 @@ There is **no central Faro service.** A church, a college, a ministry, a small g
 
 ### Non-goals for v1
 
-- Mobile (iOS and Android). The iOS client is specified in [IOS.md](IOS.md), the Android client in [ANDROID.md](ANDROID.md): an Android phone watches like a computer.
+- A **phone is no longer a non-goal**, but it is not like a computer. The iPhone client ([IOS.md](IOS.md)) blocks and reports; it cannot watch the screen. The Android client ([ANDROID.md](ANDROID.md)) watches like a computer. Both are in the tree and are marked in STATUS.md, IOS.md and ANDROID.md with what has been run on real devices.
 - Content **blocking** or filtering, except that a member may block websites for themselves. iOS blocks: an iPhone's client is one exception, and [IOS.md](IOS.md#1-summary) (§1) says what it does. A member's Mac and Windows computers block the websites the member chose, in two layers ([BLOCKING.md](BLOCKING.md), §1). Android will too, once its client is built (BLOCKING.md §10). Nothing else is blocked: not apps on computers, and never anything an ally or admin chooses.
 - Live viewing of the screen. That will never be built.
 - Any ML on the server.
@@ -55,7 +55,7 @@ There is **no central Faro service.** A church, a college, a ministry, a small g
  ┌────────── Faro Instance (self-hosted: church / college / person) ──────┐
  │  faro-server (single binary or container)                               │
  │   ├─ API + ally web app (static, embedded) + admin console              │
- │   ├─ DB: SQLite (default); Postgres is planned                          │
+ │   ├─ DB: SQLite (default); Postgres is experimental, unsupported        │
  │   ├─ Blob store: local disk; S3-compatible storage is planned           │
  │   ├─ Liveness monitor → missed check-in alerts                          │
  │   ├─ Notifier → SMTP email (Web Push planned), timed by urgency         │
@@ -91,7 +91,7 @@ Every OS runs the same three processes.
 
 **Why split it:** screen capture *has* to happen inside the user's graphical session. Keys, the queue of unsent events and the classifier live in the privileged service, which a standard user cannot touch. If the agent is killed, the service relaunches it and logs `agent_restarted`. If the service is killed, the instance sees heartbeats stop.
 
-**Every OS account is monitored.** An installation covers the whole computer, not one account. The agent runs in every interactive session of every OS account: existing accounts, accounts created later, guest sessions and remote sessions. Otherwise, switching to (or creating) another account would be a way around Faro. The service supervises one agent per session and follows session changes (fast user switching, Windows multi-session, Linux logind seats). There is no per-account opt-out, because an exemption is itself a way around monitoring. Everyone who uses the computer is told (§12). *Status ([#9](https://github.com/faro-project/faro/issues/9)): implemented in the service for macOS, Windows and Linux. It serves one agent per session on per-account sockets, sends captures to the session at the screen (one at a time: on macOS that is the console's, so an account someone uses over Screen Sharing while another account is at the console has its agent connected but is not captured, [#210](https://github.com/faro-project/faro/issues/210)), raises tamper for any session without an agent, labels events with the account and sends every session the login notice. *Capturing from every session in use (#210), designed, not built:* a session counts as in use while its own agent reports recent input with the screen unlocked and the display awake, whether or not it is the console's. The core then keeps per session what it now keeps for its one capture target (lock, idle and sleep claims, permissions, foreground context, the capture in flight, failures and the stall count, all keyed by session id; failures already are), and each scheduled capture goes to every session in use, the frames tagged with their session so flags carry that session's account and the detector's dedupe is per session and display. That needs a session id on `SourceCommand::CaptureNow`, `SourceEvent::Frames` and the capture-side events, and the IPC source forwarding every agent's state rather than only the target's. Heartbeats say `active` while any session is. Whether macOS lists a Screen Sharing session as not on the console, and whether ScreenCaptureKit captures in it, needs a second Mac to check. On macOS the installer (`installers/macos`) puts the agent in a global LaunchAgent, so it starts in every account's session, including accounts created later. On macOS the agent also shows the tray icon and the notice (`faro_platform_macos::ui`). On Windows, the service starts the agent in every signed-in session of every account (console, fast user switching, Remote Desktop) and restarts it if it is killed. The agent connects over a per-account named pipe (`\\.\pipe\faro\agent.<SID>`), and shows the tray icon and the notice (`faro-platform-windows`). Not done yet: the Linux packages and agent UI.*
+**Every OS account is monitored.** An installation covers the whole computer, not one account. The agent runs in every interactive session of every OS account: existing accounts, accounts created later, guest sessions and remote sessions. Otherwise, switching to (or creating) another account would be a way around Faro. The service supervises one agent per session and follows session changes (fast user switching, Windows multi-session, Linux logind seats). There is no per-account opt-out, because an exemption is itself a way around monitoring. Everyone who uses the computer is told (§12). *Status ([#9](https://github.com/faro-project/faro/issues/9)): implemented for macOS and Windows. The service also lists Linux logind sessions (`crates/faro-service/src/source/sessions.rs`), but no Linux agent exists to run in them (§3.3). The service serves one agent per session on per-account sockets, sends captures to the session at the screen (one at a time: on macOS that is the console's, so an account someone uses over Screen Sharing while another account is at the console has its agent connected but is not captured, [#210](https://github.com/faro-project/faro/issues/210)), raises tamper for any session without an agent, labels events with the account and sends every session the login notice. *Capturing from every session in use (#210), designed, not built:* a session counts as in use while its own agent reports recent input with the screen unlocked and the display awake, whether or not it is the console's. The core then keeps per session what it now keeps for its one capture target (lock, idle and sleep claims, permissions, foreground context, the capture in flight, failures and the stall count, all keyed by session id; failures already are), and each scheduled capture goes to every session in use, the frames tagged with their session so flags carry that session's account and the detector's dedupe is per session and display. That needs a session id on `SourceCommand::CaptureNow`, `SourceEvent::Frames` and the capture-side events, and the IPC source forwarding every agent's state rather than only the target's. Heartbeats say `active` while any session is. Whether macOS lists a Screen Sharing session as not on the console, and whether ScreenCaptureKit captures in it, needs a second Mac to check. On macOS the installer (`installers/macos`) puts the agent in a global LaunchAgent, so it starts in every account's session, including accounts created later. On macOS the agent also shows the tray icon and the notice (`faro_platform_macos::ui`). On Windows, the service starts the agent in every signed-in session of every account (console, fast user switching, Remote Desktop) and restarts it if it is killed. The agent connects over a per-account named pipe (`\\.\pipe\faro\agent.<SID>`), and shows the tray icon and the notice (`faro-platform-windows`). Not done yet: the Linux packages and agent UI.*
 
 **Who decides that an agent left on purpose:** the service, by watching the OS session, never the agent. An agent's `Goodbye` counts as expected only when its session actually ends (logout or user switch). If someone is logged in and no agent is connected for that session for 90 s, the service raises an urgent tamper event (§3.7). The 90 s are *awake* time (time the machine sleeps doesn't count). They count during a member pause too: the agent stays connected while capture is paused. A pause starts only once its `paused` event is committed, always ends (after at most 24 hours), and ends at a restart. Absences also add up: 3 minutes without an agent within an hour raise the same event, however short each absence was, so an agent that leaves for just under 90 s again and again is caught too. While an absence lasts, the event is raised again every hour of awake time. Heartbeats meanwhile say `idle` (the protocol has no "unmonitored" state).
 
@@ -113,31 +113,35 @@ Every OS runs the same three processes.
 ```
 faro/
 ├── crates/
-│   ├── faro-core/          # scheduler, policy, event model, hash chain,
-│   │                       # report builder, outbox, instance API client
-│   ├── faro-crypto/        # X25519, Ed25519, XChaCha20-Poly1305, Argon2id
-│   ├── faro-detect/        # ONNX Runtime (`ort`) inference, signal fusion
+│   ├── faro-proto/         # wire types and canonical signing encodings, shared with the server and
+│   │                       # the web app (the web app's TypeScript types are hand-written)
+│   ├── faro-crypto/        # X25519, Ed25519 (strict), XChaCha20-Poly1305, Argon2id
+│   ├── faro-core/          # scheduler, policy, event model, hash chain, report builder, outbox,
+│   │                       # the unblock delay and the block list's checkpoint
+│   ├── faro-detect/        # ONNX Runtime (`ort`) inference, signal fusion, domain categories
+│   ├── faro-dnsfilter/     # the on-device DNS filter engine (iPhone, Android and computers)
 │   ├── faro-ipc/           # agent<->service protocol
-│   ├── faro-platform/      # trait definitions (Capture, ActiveWindow, Idle, ...)
+│   ├── faro-platform/      # trait definitions (Capture, ActiveWindow, Idle, ...), the zeroizing Frame
 │   ├── faro-platform-macos/
 │   ├── faro-platform-windows/
-│   ├── faro-platform-linux/ # session parsing only; no capture yet (planned)
-│   ├── faro-service/       # bin: privileged service
-│   ├── faro-agent/         # bin: session agent
 │   ├── faro-update/        # TUF-style signed update verification (shared w/ server mirror)
-│   └── faro-proto/         # wire types shared with server + web (serde; the web app's TS types are
-│   │                       # hand-written, generating them is planned)
+│   ├── faro-client/        # the device side of the instance API, shared by every client platform
+│   ├── faro-service/       # bin: privileged service (its runtime is also Android's)
+│   ├── faro-agent/         # bin: session agent
+│   ├── faro-mobile/        # the iOS core, behind UniFFI
+│   └── faro-android/       # the Android core, behind UniFFI
 ├── apps/
-│   ├── tray/               # Tauri v2 app (planned, not in the tree)
-│   ├── extension/          # WebExtension MV3 (planned, not in the tree)
-│   └── android/, ios/      # the phone clients (ANDROID.md, IOS.md)
+│   ├── android/            # the Android app (Kotlin shell around faro-android)
+│   └── ios/                # the iPhone app and its extensions (Swift, XcodeGen)
 ├── server/                 # faro-server: axum API, workers, admin console, embedded web app
-├── web/                    # Ally + member web app (SvelteKit, adapter-static)
-├── deploy/                 # Dockerfile, docker-compose.yml, systemd unit; a Helm chart is planned
-├── models/                 # model cards, export scripts, eval harness
-├── installers/             # pkg/notarization, MSI/WiX; deb/rpm are planned
+├── web/                    # Ally, member and admin web app (SvelteKit, adapter-static)
+├── deploy/                 # Dockerfile, docker-compose.yml, systemd unit
+├── installers/             # macos (pkg, notarization), windows (MSI/WiX)
+├── release/                # the release and re-signing scripts
 └── docs/
 ```
+
+There is no Linux platform crate and no desktop tray app or browser extension in the tree: they are planned (§3.3, §13). The crate dependencies are in [DEVELOPMENT.md](DEVELOPMENT.md#crate-map).
 
 **Why Rust:** one language across the service, the agent, Tauri and the server. Memory safety matters in a privileged process. It produces small binaries, which also matters for self-hosters on small hardware.
 
@@ -159,11 +163,11 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 |---|---|
 | Capture | **ScreenCaptureKit** `SCScreenshotManager` on 14+; on 13, `CGDisplayCreateImage` (still supported there, deprecated from 14, and resolved at run time), drawn down to 768 px in memory. All displays. |
 | Permission | Needs Screen Recording (TCC). The agent checks `CGPreflightScreenCaptureAccess()` on every tick, and revocation sends an urgent `permission_revoked` event. |
-| ⚠ Risk | Recent macOS versions periodically ask users to re-confirm screen-capture access. A Phase 0 spike needs to confirm the current behavior. Worst case: the re-prompt is a normal step, and declining it reports as tamper. |
+| ⚠ Risk | Recent macOS versions periodically ask users to re-confirm screen-capture access. How often, and whether the grant survives it, hasn't been confirmed on a long-running install. If the member declines the prompt, the service reports the revoked permission as tamper (§3.7), as it should. |
 | Service | A **LaunchDaemon** plus a **global LaunchAgent** in `/Library/LaunchAgents`, so the agent starts in every account's session, including accounts created after install. `KeepAlive` on both. The package installs both plists and starts them with `launchctl bootstrap`; registering through `SMAppService` (`MacServiceHost::install`) is implemented but not used. |
 | Active window | The frontmost app is the owner of the frontmost normal window in the window list (`CGWindowListCopyWindowInfo`) that a freshly created `NSRunningApplication` says is active, not `NSWorkspace.frontmostApplication`, which goes stale off the main run loop. Window titles go through `AXUIElement` (Accessibility permission, optional; revoking it is reported). |
 | Browser URL | The browser extension is planned and isn't built; today the URL comes from Accessibility for Safari, Chrome, Edge, Brave and Arc (the page's `AXURL`, else the address field), with the same permission as window titles. Not AppleScript, which needs an Automation permission for each browser. Only `scheme://host/` leaves the agent, since domain categorization and the report use only the host. Private windows can't be told apart this way, so `incognito` is false until the extension reports it. |
-| Network signals (planned, Phase 2) | A Network Extension DNS proxy as a System Extension. Not built on desktop. |
+| Network signals (planned) | A Network Extension DNS proxy as a System Extension. Not built on desktop. |
 | Distribution | A Developer ID signed + notarized `.pkg`, built and signed **once by the Faro project**. The installer is the same for every instance (§3.8). It installs `/Library/Faro/bin/faro-uninstall`, which sends the `goodbye` (§3.7) before removing anything. |
 
 #### Windows (10 22H2+, 11)
@@ -171,24 +175,24 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 | Concern | Approach |
 |---|---|
 | Capture | **DXGI Desktop Duplication** (no capture border, multiple monitors), falling back to GDI. DRM content shows up black. |
-| Service | A **LocalSystem** service with recovery actions. It launches the agent into every interactive session of every account, console and remote (`WTSQueryUserToken` + `CreateProcessAsUser`), and follows session changes. |
-| Self-protection | The service DACL denies stop and delete to non-admins. State lives in `%ProgramData%\Faro` with an ACL for SYSTEM and Administrators only. |
+| Service | A **LocalSystem** service that starts automatically. It launches the agent into every interactive session of every account, console and remote (`WTSQueryUserToken` + `CreateProcessAsUser`), and follows session changes. |
+| Self-protection | The service DACL lets only SYSTEM and Administrators stop, change or delete it (an ally keeps the admin password, §3.1), and any failure restarts it after 10 s. State lives in `%ProgramData%\Faro`, which only SYSTEM and Administrators can access. |
 | Active window | `GetForegroundWindow`, `GetWindowText` and `QueryFullProcessImageName`. |
 | Browser URL | UI Automation today. The browser extension is planned and isn't built. |
-| Network signals (planned, Phase 2) | **ETW** `Microsoft-Windows-DNS-Client`, which needs no kernel driver. |
+| Network signals (planned) | **ETW** `Microsoft-Windows-DNS-Client`, which needs no kernel driver. |
 | Distribution | MSI (WiX 5), signed by the project through the **SignPath Foundation** (free for OSS) or Azure Trusted Signing. |
 
 *Status (Windows, `0.1.0-beta.1`): implemented for x64 only (arm64 later), on Windows 10 22H2 (build 19045) and Windows 11. Capture is DXGI Desktop Duplication, with GDI as the fallback (for example in some Remote Desktop sessions and VMs). Browser addresses come from UI Automation in Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen and Floorp, since the browser extension isn't built yet. The service is a LocalSystem service (`FaroService`) that starts automatically and restarts 10 s after a failure, whether it crashed or stopped with an error. Standard users can't stop, change or delete it. State lives in `%ProgramData%\Faro`, which only SYSTEM and Administrators can access. The MSI is per-machine and built with WiX 5.0.2. No Windows release is published yet, because the signing provider (SignPath Foundation or Azure Trusted Signing) isn't chosen.*
 
 #### Linux (Ubuntu 22.04+, Fedora 39+; X11 and Wayland): planned
 
-*Status: not built. `faro-platform-linux` parses sessions only, and the agent refuses to run on Linux ([STATUS.md](STATUS.md)). The table is the design.*
+*Status: not built. The service can list logind sessions (`crates/faro-service/src/source/sessions.rs`), but there is no Linux platform crate, and the agent refuses to run on Linux ([STATUS.md](STATUS.md)). The table is the design.*
 
 | Concern | Approach |
 |---|---|
 | Capture (X11) | `xcb` + MIT-SHM. |
 | Capture (Wayland) | **xdg-desktop-portal ScreenCast** + PipeWire with `persist_mode=2` and a restore token, so the user consents once. `wlr-screencopy` on wlroots compositors. Losing the token is reported as tamper. |
-| ⚠ Risk | Wayland differs between GNOME, KDE and wlroots, so Linux ships in Phase 2, after a spike. |
+| ⚠ Risk | Wayland differs between GNOME, KDE and wlroots, so Linux comes after a spike on each (§13). |
 | Service | A systemd system unit (the service) and a **global** user unit (`systemctl --global enable`) bound to `graphical-session.target` (the agent), so it starts for every account. Sessions are found through `logind`. |
 | Active window | X11 `_NET_ACTIVE_WINDOW`. On Wayland: the extension plus desktop-specific D-Bus where available. |
 | Distribution | `.deb` and `.rpm` from a project-signed apt/dnf repo (planned; none exist). |
@@ -235,24 +239,9 @@ frame ─▶ dHash dedupe ─▶ preprocess
 
 ### 3.6 Event model and the tamper-evident log
 
-```jsonc
-{
-  "v": 1,
-  "instance_id": "inst_…",           // the instance this device is enrolled in
-  "device_id": "dev_…",
-  "seq": 18234,                      // strictly increasing per device
-  "prev_hash": "b3:…",               // BLAKE3 of previous event's canonical header+ciphertext
-  "ts": "2026-11-23T21:04:11Z",
-  "mono": 9123311,                   // monotonic ms since boot
-  "boot_id": "…",
-  "kind": "capture" | "flag" | "heartbeat" | "tamper" | "settings_change" |
-          "agent_restarted" | "paused" | "resumed" | "goodbye" | "boot" | "shutdown",
-  "urgency": "none" | "normal" | "urgent",   // plaintext, signed: drives notification timing (§5.4)
-  "body": { … }                      // encrypted (§5)
-}
-```
+Every event is a signed header plus an encrypted body. The header's fields, the ten event kinds, the canonical bytes that are signed and hashed, the chain hash and the genesis hash are specified in [PROTOCOL.md §3.1](PROTOCOL.md#31-header); this document does not repeat them, so they can't drift. In short: the header carries `seq`, `prev_hash`, a Unix-millisecond timestamp, a monotonic reading, the boot id, the `kind`, the plaintext signed `urgency` that drives notification timing (§5.4) and a `body_hash`; the body is encrypted (§5). The chain hash is over the header alone, which commits to the body through `body_hash`, so the chain stays checkable after the instance has deleted the ciphertext (retention, §8). A heartbeat is not an event: it is a separate signed message (PROTOCOL.md §7).
 
-- **Hash chain**: if events are deleted or reordered locally, the chain breaks. The instance checks continuity on headers only and raises an urgent `chain_gap` alert.
+- **Hash chain**: if events are deleted or reordered locally, the chain breaks. The instance checks continuity on headers only and raises an urgent `chain_gap` alert (the outcomes are in PROTOCOL.md §3.2). A device whose state is put back to an older copy (a backup, a VM snapshot, a restored phone) or whose outbox is lost doesn't resign what the instance already holds: it moves its chain past the instance's head and records an urgent `integrity_failure` saying so, which the instance stores as a visible gap (PROTOCOL.md §3.2, `faro_core::Outbox::skip_past`).
 - **Device signing**: Ed25519 over every header (so `urgency` can't be forged or downgraded in transit). Keys live in the Keychain / Secure Enclave on macOS, TPM via CNG on Windows, and a root-only file or TPM2 on Linux. *Status: Keychain, Secure Enclave, TPM and CNG keys are planned for desktop and Android. On macOS and Windows the key is a file in the protected state directory (`device.key`). Only the iOS app uses the Keychain.*
 - **Outbox**: SQLite in the service's protected directory. It only holds encrypted bodies. While offline it drops clean (`none`) events after about 30 days by an age clock that never goes back; flags, settings changes, pauses and tamper events are never dropped for age, only oldest-first by class (`none`, then `normal`, then `urgent`) when the outbox passes 256 MB, and the newest 60 queued reports are kept. The member controls the wall clock, so setting it ahead must not erase anything allies are waiting for (`faro_core::Outbox::prune`).
 - **Clock tampering**: wall-clock and monotonic deltas are compared with each other and with the server's `Date` header.
@@ -281,6 +270,7 @@ frame ─▶ dHash dedupe ─▶ preprocess
 | The service's capture side ends (it never does while the service runs) | Service (`integrity_failure`: `capture driver (stopped)`); the service then stops with an error, and launchd or the Service Control Manager starts it again | urgent | Alert |
 | The event log (`outbox.sqlite3`) is gone from a computer that was approved: the service starts a new one at seq 0, which the instance's head then moves on | Service at start (`integrity_failure`: `event log (missing)`), and the upload when the chain moves past (PROTOCOL.md §3.2) | urgent | Alert |
 | The update root of trust (`update-root.json`) doesn't load: updates are off, the service runs | Service at start (`integrity_failure`: `update root of trust (cannot load)`) | urgent | Alert |
+| The device's state was put back to an older copy (a backup, a snapshot, a restored phone), and it moved its chain past the instance's head | Device (`integrity_failure`: the event log was put back to an older copy) and the instance's `chain_gap` | urgent | Alert |
 | Clock manipulation | Service | urgent | Alert |
 | Settings change, ally removed, pause (a pause can't be started yet) | Service / instance | normal | Notification. **Removing an ally notifies that ally** |
 | Device moved to a different instance | Old instance (`goodbye` + reason) | urgent | Alert to the old instance's allies |
@@ -310,7 +300,7 @@ Every urgent signal in this table, and removing an ally, reaches people as a tam
 - **Binding to an instance happens at enrollment, not at build time.** The installer is generic. The member enrolls with a link or QR code (`faro://enroll?i=https://faro.example.org&c=XXXX-XXXX`) or by pasting the instance URL and a code. The client fetches `/.well-known/faro` (the instance's ID, its identity public key and version), shows the instance name for confirmation and records the instance ID and identity public key, which later checks compare. The instance signs nothing with that key, so the comparison notices an instance that was reinstalled or replaced, not one that serves a copy of the old document; the device relies on the member's signatures, not on the instance, for what it trusts. On macOS the link opens the agent, which asks the root service to enroll; the service does so only after an administrator approves in the system's own password dialog (Authorization Services, right `org.faro.enroll`; DEVELOPMENT.md, "Enrolling from the agent").
 - **Updates go through the instance.** The service asks *its instance* for update metadata, and the instance mirrors and caches signed releases from upstream. The **client verifies the project's signatures** (TUF-style: an offline root key, plus targets and timestamp keys) itself, so a compromised or malicious instance can delay updates but can't push code. Instance admins can **pin a version channel** (`stable`, `stable-1`) for managed fleets, such as a college lab. Air-gapped instances can load release bundles by hand.
 - **Models and blocklists use the same signed channel.** Each is one target, a *data bundle* (a manifest and the file it describes, PROTOCOL.md §8.1), with its own version, platform and arch `any`, and an optional `min_client`. The service installs one only if it is newer than the copy the package ships and than any it installed before, and only after the same checks the packaged copy passes (licence allowlist, attribution, BLAKE3, §11). It switches the detector to it between two captures, without a restart and without touching a frame (§3.5). The packaged copy stays as the fallback, and the attribution is written next to the packaged notices.
-- *Status: `faro-update` verifies the metadata, and `faro-server` has the mirror (`server/src/updates`, PROTOCOL.md §8). It verifies against the project root before storing anything, prefetches what the instance's channel selects, fetches other listed artifacts on demand, and has an air-gapped `updates import`. On macOS the service updates itself (`crates/faro-service/src/update`). Every few hours it checks its instance's mirror and verifies the release against the root shipped in the package (`/Library/Faro/update-root.json`). It never goes below its own version, downloads with streaming verification, checks the package's own Developer ID signature and notarization (a rejected package is reported as an integrity failure, §3.7), and installs through a one-shot launchd job (`org.faro.update`). That job also restarts the service and agents if an install fails. A package that fails three times is skipped. Releases are built, signed and published by `.github/workflows/release.yml` to `https://updates.faro-project.org/`, and `update-timestamp.yml` re-signs the timestamp every 8 hours (DEVELOPMENT.md, "Releasing"). Models and blocklists come through the same channel (`crates/faro-service/src/update/artifacts.rs`): the release lists the packaged image model and the packaged domain list (`/Library/Faro/domains`), and a service with ONNX Runtime installs a newer model; any service installs a newer domain list, and the packaged copies stay as the fallback. Windows: the service installs the MSI itself, with `msiexec`, started detached so that it outlives the service that the MSI stops. Before it does, the update metadata is verified against the project's signatures, as on a Mac, and it checks the Authenticode signer, Faro's UpgradeCode and the version inside the MSI (`crates/faro-service/src/update/msi.rs`). No Windows package is published until one is signed. Not done yet: the project's own root keys (the key ceremony, KEY-CEREMONY.md). Linux packages will come from the project's repository rather than self-update.*
+- *Status: `faro-update` verifies the metadata, and `faro-server` has the mirror (`server/src/updates`, PROTOCOL.md §8). It verifies against the project root before storing anything, prefetches what the instance's channel selects, fetches other listed artifacts on demand, and has an air-gapped `updates import`, bounds its on-demand fetches and keeps the older roots a client with an older root needs (PROTOCOL.md §8.3). On macOS the service updates itself (`crates/faro-service/src/update`). Every few hours it checks its instance's mirror and verifies the release against the root shipped in the package (`/Library/Faro/update-root.json`). It never goes below its own version, downloads with streaming verification, checks the package's own Developer ID signature and notarization (a rejected package is reported as an integrity failure, §3.7), and installs through a one-shot launchd job (`org.faro.update`). That job also restarts the service and agents if an install fails. A package that fails three times is skipped. Releases are built, signed and published by `.github/workflows/release.yml` to `https://updates.faro-project.org/`, and `update-timestamp.yml` re-signs the timestamp every 8 hours (DEVELOPMENT.md, "Releasing"). A desktop service that has had nothing from its instance for 7 days past the expiry of the last metadata it verified reports its update check as failing in its status, so a held-back instance shows (PROTOCOL.md §8.2). Models and blocklists come through the same channel (`crates/faro-service/src/update/artifacts.rs`): the release lists the packaged image model and the packaged domain list (`/Library/Faro/domains`), and a service with ONNX Runtime installs a newer model; any service installs a newer domain list, and the packaged copies stay as the fallback. Windows: the service installs the MSI itself, with `msiexec`, started detached so that it outlives the service that the MSI stops. Before it does, the update metadata is verified against the project's signatures, as on a Mac (a target's `min_os` is read as `10.0.<build>`), and it checks the Authenticode signer, Faro's UpgradeCode and the version inside the MSI (`crates/faro-service/src/update/msi.rs`). No Windows package is published until one is signed. Not done yet: the project's own root keys (the key ceremony, KEY-CEREMONY.md). Linux packages will come from the project's repository rather than self-update.*
 
 ---
 
@@ -339,7 +329,7 @@ It does **not** run ML, decrypt anything, build reports or hold any unblurred im
 | Email | Any **SMTP** server (church Google Workspace / Microsoft 365, Mailgun, SES) | n/a | Built. |
 | Push | **Web Push (VAPID)**, keys generated on first run | n/a | Planned. Only a CHECK constraint in `0001_init.sql` mentions it. |
 | Web app | Ally, member and admin UIs **embedded in the binary** and served from the same origin | n/a | Built. The bundle isn't signed and has no Subresource Integrity (§5.3). |
-| Jobs | In-process workers (liveness, notifier, retention, update mirror) | Separate `faro-server worker` processes on Postgres | In-process built. The `worker` subcommand is planned. |
+| Jobs | In-process workers (liveness, notifier, retention, update mirror) | Separate `faro-server worker` processes on Postgres | In-process built; each worker's status shows in the admin overview and in `faro-server doctor` (`worker_status`). The `worker` subcommand is planned. |
 | Backups | `faro-server backup` writes a consistent snapshot (DB + blobs) to a tarball or S3 | n/a | Tarball built. S3 planned. |
 | Config | A single `faro.toml` plus env-var overrides. A first-run web setup wizard creates the admin account and tests SMTP | n/a | Built. |
 
@@ -348,7 +338,7 @@ It does **not** run ML, decrypt anything, build reports or hold any unblurred im
 - **Church / ministry**: a VPS or existing church IT server via `docker compose up -d`.
 - **College**: their own infrastructure, with Postgres and S3 (both planned), an internal SMTP relay and optional SSO (§4.5).
 
-**Resource guide** (estimated; confirm in Phase 1):
+**Resource guide** (estimated; confirm with the pilots):
 
 | Instance size | Active devices | Hardware | Storage (30-day retention) |
 |---|---|---|---|
@@ -376,90 +366,46 @@ Per device: about 288 heartbeats a day (~90 KB) plus a 20–200 KB daily report,
 
 **Groups** are a place for people doing this together, such as "Men's group, Tuesday", run by one or more facilitators who invite and look after it. Being in a group, or facilitating one, gives no access to content: only an approved ally link does that. Groups can propose alliances, but a link becomes active only when the member approves it. See [GROUPS.md](GROUPS.md).
 
-### 4.4 Core tables (sketch)
+### 4.4 Tables
 
-```
-instance(id, name, identity_pubkey, settings_json)
-users(id, email, display_name, roles, created_at, auth...)
-devices(id, owner_user_id, platform, name, sign_pubkey, member_sig, enrolled_at,
-        last_seen_at, last_seq, last_hash, status)
-ally_links(id, member_id, ally_id, state[pending|active|removed], member_sig, created_at, removed_at, origin_group_id)
-ally_keys(user_id, enc_pubkey, wrapped_privkey_blob, created_at, revoked_at)
-events(device_id, seq, ts, kind, urgency, header_sig, blob_ref|inline_ct, received_at)
-envelopes(item_id, recipient_user_id, wrapped_key)
-reports(id, member_id, device_id, period_start, period_end, blob_ref, created_at)
-alerts(id, member_id, kind, urgency, source[device|server], created_at)
-notifications(id, alert_or_item_id, recipient_id, channel, urgency, status, sent_at)
-notification_prefs(user_id, member_id, urgency, channel, mode[immediate|digest|off], quiet_hours)
-instance_uptime(started_at, stopped_at)   -- for liveness-vs-downtime logic
-invites(token_hash, member_id, expires_at)
-accountability_groups(id, name, description, created_by, meeting_json, settings_json, listed, listing_json, max_participants, archived_at)
-group_participants(id, group_id, user_id, role[facilitator|participant], state[active|left|removed], joined_via, joined_at, ended_at)
-group_history(id, group_id, at, kind, subject_id, actor_id)   -- joins, leaves, role changes
-group_invites(token_hash, group_id, inviter_id, email|user_id, expires_at, used_at, outcome)
-group_join_requests(id, group_id, user_id, state[open|accepted|not_accepted|withdrawn|void], expires_at, cooldown_until)
-group_meeting_prefs(group_id, user_id, reminders, email)
-group_notices(id, kind, recipient_id, actor_id, detail, dedupe_key, created_at)   -- notifications.group_notice_id points here
-alliance_proposals(id, group_id, from_id, to_id, kind[request|offer|partnership], state[open|accepted|not_accepted|withdrawn|void], expires_at, cooldown_until)
-proposal_blocks(user_id, blocked_id, created_at)
-```
+The schema is `server/migrations` (`0001_init.sql` to `0023_quiet_hours_zone.sql`, run in order at start-up); that is the reference, and this section is only a map. The 53 tables below were listed by running every migration against an empty SQLite database and reading the table names back. Timestamps are Unix milliseconds in `BIGINT` columns, and only `BIGINT` and `TEXT` are used, so the same files run on SQLite and Postgres.
+
+| Area | Tables |
+|---|---|
+| Instance and accounts | `instance`, `users` (`is_admin`, `is_member`, `is_ally`, `disabled`: roles are flags, not a list), `sessions`, `magic_links`, `setup_tokens`, `admin_log`, `branding` |
+| Keys and trust | `member_keys` (the public keys, the passphrase-wrapped secrets and the member's signed encryption-key binding), `member_manifests` (the signed recipient lists, PROTOCOL.md §5.1), `ally_keys`, `ally_links` (state `pending`, `active` or `removed`; `endorsement_json` holds the member-signed approval), `invites` |
+| Devices | `devices` (status `pending_endorsement`, `active` or `removed`; the member-signed endorsement is in `member_sig`; head, liveness and `last_report_at`), `enroll_codes`, `deleted_device_tokens`, `device_inbox_keys` and `block_lists` (website blocking, PROTOCOL.md §12) |
+| Ciphertext and its metadata | `events` (the signed header verbatim, and the effective urgency), `event_recipients`, `reports`, `report_recipients` (one wrapped key for each recipient), `blobs` |
+| Alerts and notifications | `alerts` (with `repeat_count` for coalesced repeats), `notifications`, `notification_prefs` (urgency mode, quiet hours and their time zone) |
+| Liveness and operations | `instance_uptime`, `liveness_episodes`, `retention_overrides`, `worker_status` (one row for each background worker) |
+| Groups | `accountability_groups`, `group_participants`, `group_history`, `group_invites`, `group_notices`, `group_join_requests`, `group_meeting_prefs`, `alliance_proposals`, `proposal_blocks`, `pairing_suggestions` |
+| Group keys and messages | `participant_sign_keys`, `group_roster_log`, `group_roster_snapshots`, `group_roster_members`, `group_epochs`, `group_epoch_keys`, `group_messages`, `group_message_recipients`, `group_posts`, `group_post_recipients`, `reach_outs`, `reach_out_recipients`, `reach_out_prefs`, `quiet_hours_bypass` |
+
+There is no `envelopes` table: a wrapped key is stored with the item it opens, in `event_recipients`, `report_recipients` and the group message and block-list tables. An account's purge removes every row that names the person (§12, and DEVELOPMENT.md invariant 6).
 
 ### 4.5 API surface (v1)
 
-```
-GET  /.well-known/faro            instance id, name, identity pubkey, server version, min client version
-POST /v1/auth/...                 email sign-in link today; passkeys (WebAuthn) are planned
-                                  (Phase 2: OIDC/SAML SSO for colleges, for login only; keys stay user-held)
-POST /v1/devices/enroll           {enroll_code, sign_pubkey, platform}
-GET  /v1/members/{id}/allies/keys member-signed ally pubkeys
-POST /v1/events:batch             signed headers (incl. urgency) + ciphertext
-POST /v1/heartbeat                signed {seq, ts, state}
-POST /v1/reports                  encrypted report blob + envelopes
-POST /v1/devices/self/reach-out   {} device-signed: the member tells their allies they're struggling
-GET  /v1/ally/feed                metadata list of reports and alerts with their device-signed headers, each device's platform and member-signed endorsement
-GET  /v1/ally/chain               one device's stored event headers by seq, for checking its hash chain
-GET  /v1/blobs/{id}               ciphertext (served directly; presigned S3 URLs are planned)
-GET  /v1/updates/...              mirrored, project-signed update metadata + artifacts
-POST /v1/invites, /accept         ally invitations
-POST|GET /v1/groups               create a group; list your groups (GROUPS.md §16)
-GET|PATCH|DELETE /v1/groups/{id}  read, edit (facilitators), or close a group
-GET /v1/groups/{id}/participants  paged roster
-GET /v1/groups/{id}/history       joins, leaves, removals and role changes
-GET /v1/groups/{id}/me/allies     your allies who are in this group
-GET /v1/groups/{id}/user-search   facilitators find existing users to invite
-GET|POST /v1/groups/{id}/invites  list or send invitations
-DELETE /v1/groups/{id}/me         leave a group (alliances stay)
-DELETE /v1/groups/{id}/participants/{user_id}   remove someone (facilitators)
-PUT /v1/groups/{id}/participants/{user_id}/role   offer the facilitator role, or make a participant
-POST /v1/groups/{id}/facilitator-offer/accept|decline   answer an offer of the facilitator role
-POST /v1/groups/{id}/proposals    propose a request, offer or partnership (GROUPS.md §7)
-GET /v1/me/proposals              your incoming and outgoing proposals
-DELETE /v1/proposals/{id}         withdraw a proposal you sent
-POST /v1/proposals/{id}/accept|decline   answer a proposal (accept creates pending links only)
-GET /v1/me/proposal-blocks        people you have stopped from proposing
-PUT|DELETE /v1/me/proposal-blocks/{user_id}   stop or allow proposals from someone
-GET /v1/group-directory           listed groups, for signed-in people (listing fields only)
-GET|POST /v1/groups/{id}/join-requests   list or send join requests (GROUPS.md §8.8)
-DELETE /v1/groups/{id}/join-requests/me  withdraw your join request
-GET /v1/me/join-requests          your own join requests
-POST /v1/join-requests/{id}/accept|decline   facilitators answer a join request
-PUT /v1/groups/{id}/me/meeting-reminders     your meeting reminder choices
-GET /v1/me/group-invites          group invitations waiting for you
-GET /v1/group-invites/{token}     read an invitation
-POST /v1/group-invites/{token}/accept|decline   answer an invitation
-DELETE /v1/me                     ask for your account to be deleted (§12): recent sign-in + your address
-POST /v1/me/deletion/cancel       cancel it during the 7-day hold, whoever asked
-DELETE /admin/api/users/{id}     an admin asks for someone else's account to be deleted (§12)
-POST /admin/api/users/{id}/deletion/cancel   an admin cancels a deletion an admin asked for
-GET  /v1/branding                 instance logo id, welcome line, support contact (public; only what is switched on)
-GET  /v1/branding/logo/{id}.png   the logo, re-encoded by the server; the id changes with the logo
-GET /admin/api/groups             group names and counts, no rosters, paged (admins only)
-DELETE /admin/api/groups/{id}     close a group as an admin (logged)
-PUT /admin/api/groups/{id}/listed unlist or relist a group (logged)
-/admin/*                          admin console (instance admins only, metadata only)
-```
+The route table is `server/src/router.rs` (114 route registrations at the time of writing), and each area's handlers are in `server/src/api`. This section lists the areas; it does not repeat the table. Handler errors, limits and the body shapes are in the handlers and in the types of `faro-proto`'s `api` module. The paths of the update mirror, the well-known document and three device routes are constants in `faro_proto::api`. The groups routes are listed in [GROUPS.md §16](GROUPS.md#16-api).
 
-Device auth uses a device token **plus** an Ed25519 signature on every request.
+| Area | Routes | Notes |
+|---|---|---|
+| Discovery | `GET /.well-known/faro` | Instance id, name, identity public key, server version and the oldest client version it accepts |
+| First-run setup | `GET`, `POST /v1/setup` | One setup token; creates the first admin |
+| Browser sign-in | `POST /v1/auth/magic-link`, `/v1/auth/magic-link/verify`, `/v1/auth/logout` | Email link only today; passkeys (WebAuthn) are planned, and SSO later |
+| The signed-in person | `GET`, `PATCH`, `DELETE /v1/me`, `POST /v1/me/deletion/cancel`, `GET`, `PUT /v1/me/notification-prefs`, `GET`, `PUT /v1/me/retention`, `GET /v1/privacy-notice`, `GET /v1/branding`, `GET /v1/branding/logo/{file}` | Deleting an account is asked for and held for 7 days (§12) |
+| Member keys and the recipient list | `GET`, `PUT /v1/me/keys`, `PUT /v1/me/keys/wrapped` (a member-signed `KeyRewrap`), `GET /v1/members/{id}/keys`, `PUT /v1/me/recipient-manifest`, `GET /v1/members/{id}/recipient-manifest` | PROTOCOL.md §4.3 and §5.1 |
+| Devices | `POST /v1/me/enroll-codes`, `GET /v1/me/devices`, `DELETE /v1/me/devices/{id}`, `POST /v1/devices/enroll`, `GET /v1/devices/self`, `POST /v1/devices/{id}/endorse` | Device requests carry a token and a signature (below) |
+| Device uploads | `POST /v1/events:batch`, `POST /v1/heartbeat`, `POST /v1/reports`, `POST /v1/devices/self/reach-out` | Signed headers plus ciphertext; the reach out is a content-free tap (PROTOCOL.md §11.5) |
+| Website blocking | `PUT /v1/devices/self/inbox-key`, `GET /v1/devices/self/block-list`, `GET`, `PUT /v1/me/block-list` | A member-signed list sealed to each computer (PROTOCOL.md §12, BLOCKING.md §6) |
+| Allies | `POST /v1/me/invites`, `GET /v1/invites/{token}`, `POST /v1/invites/{token}/accept`, `GET`, `PUT /v1/me/ally-key`, `POST /v1/me/ally-key/challenge`, `PUT /v1/me/ally-key/wrapped`, `GET /v1/me/allies`, `DELETE /v1/me/allies/{ally_id}`, **`POST /v1/me/allies/{ally_id}/approve`**, `GET /v1/ally/members`, `DELETE /v1/ally/members/{member_id}` | `approve` is the only route that activates a link (§4.3, DEVELOPMENT.md invariant 7) |
+| Feed and ciphertext | `GET /v1/ally/feed`, `GET /v1/ally/chain`, `GET /v1/blobs/{id}` | The feed takes `order=asc` (the default, oldest first, for polling) or `order=desc` (newest first, each page before the cursor, so a long window shows the newest items); `GET /v1/ally/chain` serves one device's stored headers (PROTOCOL.md §3.5). Blobs are served directly; presigned S3 URLs are planned |
+| Groups, proposals, messages | About 50 routes under `/v1/groups`, `/v1/group-directory`, `/v1/group-invites`, `/v1/me/group-invites`, `/v1/proposals`, `/v1/me/proposals`, `/v1/me/proposal-blocks`, `/v1/join-requests`, `/v1/me/join-requests`, `/v1/reach-outs`, `/v1/me/reach-outs`, `/v1/me/message-recipients`, `/v1/me/reach-out-settings`, `/v1/me/reach-out-prefs`, `/v1/me/quiet-hours-bypass`, `/v1/me/group-sign-key`, `/v1/group-messages` | Listed in GROUPS.md §16. None activates an alliance but `approve` |
+| Update mirror | `GET /v1/updates`, `/v1/updates/timestamp.json`, `/v1/updates/targets.json`, `/v1/updates/roots/{file}`, `/v1/updates/targets/{name}` | Public, project-signed (PROTOCOL.md §8) |
+| Admin console | `/admin/api/overview`, `users` (list, disable, enable, delete, cancel a deletion, grant or revoke the admin role), `log`, `groups` (paged by `limit` and `offset`; close; list or unlist), `settings`, `branding`, `branding/logo`, `smtp-test`, `invites` | Admins only; configuration and aggregate metadata, never content. The overview includes the workers' status |
+
+Everything else falls through to the embedded web app (`server/src/web.rs`); API paths it doesn't know keep the JSON 404.
+
+Device auth uses a device token **plus** an Ed25519 signature on every request, over the method, the path relative to the instance's base URL, the device, a timestamp and a hash of the body (PROTOCOL.md §6). Browser routes use the session cookie, which the CSRF middleware checks (§9). Behind a reverse proxy (`--behind-proxy`) the per-address rate limits read `X-Forwarded-For`, and only from a loopback or private peer; `faro-server doctor --behind-proxy` checks a configuration as that mode runs it (SELF-HOSTING.md).
 
 ---
 
@@ -489,7 +435,7 @@ Self-hosting means many operators with varying security skills. The design assum
 | Insert their own ally key | Ally keys must be member-signed |
 | Forge, replace or suppress events and reports | Headers are device-signed and device keys member-endorsed. The feed carries each signed header and endorsement, and every reader's browser checks them against the member's key (their own, or one an ally compared by safety code), the ciphertext against the signed `body_hash`, and each device's hash chain (PROTOCOL.md §3.5). A forged or replaced item is marked unverified and its details hidden; a dropped event shows as a gap. Limits: a gap can't say whether the device or the instance lost it, and the newest events can be withheld until a later event or daily report shows the gap |
 | Push a malicious client update | Clients verify **project** signatures, not instance signatures |
-| **Serve malicious web-app JavaScript to steal ally keys** | The hardest risk, common to all web E2EE. Mitigations: (a) *planned, not built:* the embedded web app is a **project-signed, versioned bundle**, and the server refuses to start with an unsigned bundle unless run in `--dev` (today the server serves whatever bundle it was built with); (b) *planned:* a **Faro Ally desktop app** (Tauri, project-signed, Phase 2) gives security-sensitive allies a client that doesn't load code from the instance; (c) a strict CSP (built), plus Subresource Integrity (*planned*, not built); (d) document honestly that an ally using the web app trusts the instance operator not to modify the code |
+| **Serve malicious web-app JavaScript to steal ally keys** | The hardest risk, common to all web E2EE. Mitigations: (a) *planned, not built:* the embedded web app is a **project-signed, versioned bundle**, and the server refuses to start with an unsigned bundle unless run in `--dev` (today the server serves whatever bundle it was built with); (b) *planned:* a **Faro Ally desktop app** (Tauri, project-signed) gives security-sensitive allies a client that doesn't load code from the instance; (c) a strict CSP (built), plus Subresource Integrity (*planned*, not built); (d) document honestly that an ally using the web app trusts the instance operator not to modify the code |
 | Make a page look like a Faro security message (instance branding) | Branding is plain text, one short line, labelled as the instance admins', and shown only in page chrome (header, footer, sign-in and setup pages), never in alerts, feeds, reports, safety codes, fingerprints, tamper warnings, enrollment or emails. The logo is decoded and re-encoded to PNG by the server (SVG refused) and always sits next to Faro's, never in place of it |
 | See metadata | Accepted: who is linked to whom, device counts, timing, event kinds and **urgency levels** (§5.4). Documented in the operator privacy notice |
 
@@ -546,9 +492,9 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
 
 - **Daily reports are built on the device** (daily only today; weekly reports are planned). Each contains an activity timeline, counts by rating, flagged moments with reasons and blurred thumbnails, optional top domains and apps (off by default; turned on in `service.toml` today, with no web or menu control), and a tamper and health summary.
 - **Urgent and normal items** go out as small encrypted events and trigger notifications according to §5.4.
-- **Ally web app** (served by the instance; desktop app in Phase 2): unlock with a passphrase or a passkey PRF (*planned*), decrypt locally. Feed per member, urgency badges, device health, and conversation prompts. The product's real goal is honest conversation, not policing. *Status: the web app has the member and ally pages. Keys unlock with a passphrase or recovery code (passkey PRF not yet); the crypto is a pure-JS TypeScript port of `faro-crypto`, since the page CSP rules out WebAssembly, checked against shared test vectors.*
+- **Ally web app** (served by the instance; planned desktop app): unlock with a passphrase or a passkey PRF (*planned*), decrypt locally. Feed per member, urgency badges, device health, and conversation prompts. The product's real goal is honest conversation, not policing. *Status: the web app has the member and ally pages. Keys unlock with a passphrase or recovery code (passkey PRF not yet); the crypto is a pure-JS TypeScript port of `faro-crypto`, since the page CSP rules out WebAssembly, checked against shared test vectors.*
 - **Member view**: exactly what allies see, plus the false-positive note.
-- **An ally of members on several instances** has one account per instance in v1. The ally desktop app (Phase 2) can hold several instance accounts in one place.
+- **An ally of members on several instances** has one account per instance in v1. The planned ally desktop app can hold several instance accounts in one place.
 
 ---
 
@@ -587,7 +533,7 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
   3. A network attacker. TLS 1.3 everywhere and signed requests. The instance identity key recorded at enrollment is compared, not proven (§3.8), so it doesn't stop an attacker who controls the instance's name and certificate; member-signed keys and lists (§5.2) do.
   4. A malicious update. Project-signed, TUF-style updates verified on the client.
 - The service never decodes image formats from the network or from the agent; it gets raw pixels only.
-- `cargo fuzz` covers the IPC, wire and update-metadata parsers.
+- `cargo fuzz` covers the parsers that read untrusted input: the IPC messages, the wire types (events, reports, the API, group messages and the roster log), update metadata and the whole update check, the domain bundle, and the DNS filter's packets and answers (DEVELOPMENT.md, "Fuzzing").
 - Reproducible builds for the client and server (*planned*, not built).
 - **Secure defaults for operators**: invite-only registration, automatic HTTPS (an admin passkey is planned), security headers, rate limiting, and a `faro-server doctor` command that checks the configuration (TLS, SMTP, backups, disk space, update freshness).
 - **Every account is as strong as its mailbox.** Sign-in is by an emailed link only, because passkeys aren't built. Anyone who controls an account's mailbox can sign in as that person, whether member, ally or admin, so operators and users should protect mailboxes with two-factor sign-in. Report contents stay protected by the passphrase and recovery code, which the server never sees.
@@ -598,19 +544,34 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
 
 ## 10. Testing strategy
 
-- Unit and property tests for `faro-core`, `faro-crypto` and `faro-update`. The detection eval suite runs in CI.
-- Platform CI matrix: macOS (Apple Silicon and Intel), Windows (x64) and Linux (x64) on GitHub's hosted runners (DEVELOPMENT.md, CI runners). Linux display tests with Xvfb plus headless Weston are planned: there is no Linux client yet.
-- **A test that no unblurred frames are kept**: run the pipeline under an instrumented allocator or file-system watcher and assert that no frame-sized buffer is written to disk or IPC beyond the classifier, and that every persisted image is a blurred thumbnail.
-- E2E: the server plus a headless client in synthetic-capture mode. Today the suite runs on SQLite only and plays the ally's browser with `faro-crypto`; the Postgres mode and Playwright driving the ally app, to check decryption, urgency routing and digest timing, are planned.
-- Tamper tests: kill the agent, revoke permissions, delete outbox rows, take the instance down → expect the right alerts, with no false alarms from instance downtime.
-- Self-host tests: the container image boots on arm64 (a Raspberry Pi in QEMU), the setup wizard completes, and backup → restore works.
+How to run each of these is in [DEVELOPMENT.md](DEVELOPMENT.md).
+
+**What runs today**
+
+- Unit and property tests in every crate. `cargo test --workspace` runs in CI on GitHub's hosted runners: macOS on Apple Silicon and on Intel, Windows (x64) and Linux (x64), with clippy and rustfmt (DEVELOPMENT.md, "CI runners"). The Linux job tests everything that isn't specific to macOS or Windows (the server, the shared core, the wire and crypto crates); there is no Linux client to test. Extra jobs run the detector and the service with ONNX Runtime, and `faro-service` with its `dev` feature.
+- **The Rust and web crypto agree.** `crates/faro-crypto/tests/data/web-vectors.json` is checked by `cargo test` and by the web app's `npm test`, in both directions (PROTOCOL.md).
+- **A test that no unblurred frame is kept.** `crates/faro-detect/src/privacy_tests.rs` runs the pipeline under an instrumented global allocator: every watched buffer is all zeroes when freed, none is moved by `realloc`, and no frame-sized allocation is still alive when processing returns.
+- **End to end, on SQLite.** `crates/faro-service/tests/e2e.rs`, `blocking_e2e.rs` and the server's integration tests (`server/tests`) run the real instance in-process, the real service with a synthetic screen (`faro_platform::synthetic`) and the member's and ally's browsers played with `faro-crypto`: onboarding, flags, urgency routing and notification timing, revoked permissions, uninstall and other tamper cases, retention and account deletion. The instance's workers are driven explicitly, so tests need no waiting.
+- **Fuzzing.** `.github/workflows/fuzz.yml` runs every target nightly (DEVELOPMENT.md, "Fuzzing").
+- **Web app.** Lint, type check, tests and a build run in CI, and the server's web-serving tests then run against the real bundle.
+- **Release scripts.** `release/test-release.sh` runs the whole release flow with throwaway keys, and `installers/macos/check-pkg.sh` checks a built package.
+- **iPhone and Android.** The Rust cores' tests run on the host. CI builds the iPhone app for the Simulator and a device and runs the FaroKit tests (`ios`), and builds the Android core and a debug APK and runs the app's unit tests (`android.yml`). Nothing runs on a real phone in CI.
+- **The model gate.** `model-eval` compares a model with a baseline on the maintainer's screenshot set, which can't be in a public repository. It runs only on a runner that has the set. No baseline is committed yet, so until one is, the job warns and passes (DEVELOPMENT.md, "Model benchmark").
+
+**Planned**
+
+- Linux display tests with Xvfb and headless Weston, with the Linux client.
+- Playwright driving the ally web app, to check decryption, urgency routing and digest timing in a browser. Today the suite plays the browser with `faro-crypto`.
+- The end-to-end suite against Postgres, which is unsupported in the beta.
+- Reproducible builds (§9).
+- Tests on real hardware in CI: real Screen Recording and Accessibility permissions, a real Windows service as SYSTEM, a real iPhone or Android phone. These are done by hand, and `STATUS.md` and `BETA.md` list what hasn't been.
 
 ---
 
 ## 11. Licensing
 
 - All Faro code is **AGPL-3.0-or-later**: client, server, web app and installers. Anyone may use, modify and redistribute it. Whoever distributes a modified version, or runs one that people use over a network, must offer those people its source. For a monitoring tool this is the point: a fork can't quietly weaken the privacy guarantees (§3.5, §5.3) and keep the change hidden from the people it monitors.
-- **Contributions** come in under the [Contributor License Agreement](../CLA.md). Contributors keep their copyright and grant the maintainer a license that includes distributing their work under other terms: an app-store build (app-store terms conflict with the GPL family, which matters for the Phase 3 iOS client), or a commercial edition. The CLA also promises that every contribution stays publicly available under the AGPL or another OSI-approved license, and lets these rights pass to a future steward such as a nonprofit (§14, question 1).
+- **Contributions** come in under the [Contributor License Agreement](../CLA.md). Contributors keep their copyright and grant the maintainer a license that includes distributing their work under other terms: an app-store build (app-store terms conflict with the GPL family, which matters for the iPhone client), or a commercial edition. The CLA also promises that every contribution stays publicly available under the AGPL or another OSI-approved license, and lets these rights pass to a future steward such as a nonprofit (§14, question 1).
 - **Trademark**: the license doesn't grant trademark rights. Keep the "Faro" name and logo for official builds so that users can tell which installers are signed by the project. Forks distribute under their own name.
 - **Third-party components must be permissive** (Apache-2.0, MIT, BSD, ISC, CC0 and similar; MPL-2.0 only as an unmodified dependency), so that every edition of Faro can include them. That rules out GPL or AGPL dependencies, non-commercial model weights and blocklists that don't allow redistribution. CI runs `cargo-deny` to enforce this for Rust dependencies, and `faro_detect::load_model` checks each model manifest's license.
 
@@ -634,28 +595,37 @@ Institutions running instances (churches, colleges) make consent even more impor
 - **No unblurred images anywhere**, which limits harm if devices, outboxes or instances are compromised.
 - **Operator privacy notice**: the setup wizard generates a plain-language notice of what the operator can and cannot see, and members are shown it at signup. *Status: partly built. The dashboard links to the notice and `/privacy` shows it; nothing shows it at signup.*
 - **Minors**: out of scope for v1, and the docs say colleges should not enroll minors without a separate design and legal review.
-- **Legal**: each operator is the data controller for their instance. The project ships template privacy text (GDPR/FERPA considerations for colleges) but gives no legal advice. Because images are always blurred and E2EE, operators can't see content, but the docs should still cover what to do if an ally reports seeing apparently illegal material.
+- **Legal**: each operator is the data controller for their instance. The project ships template privacy text (GDPR/FERPA considerations for colleges) but gives no legal advice. Because images are always blurred and E2EE, operators can't see content. The guidance for what to do if an ally reports seeing apparently illegal material is [operators/ILLEGAL-MATERIAL.md](operators/ILLEGAL-MATERIAL.md), linked from SELF-HOSTING.md and the ally guide.
 
 ---
 
 ## 13. Roadmap
 
-**Phase 0: Spikes (2–4 weeks)**
-1. macOS ScreenCaptureKit from a LaunchAgent: permission persistence and re-prompt behavior.
-2. Windows: capture from an agent launched by the service into the user session; multi-monitor, user switching, RDP.
-3. Model benchmark: OpenNSFW, exported to int8 ONNX, on the screenshot eval set. The license review is done ([research/model-licenses.md](research/model-licenses.md)).
-4. Wayland portal restore tokens on GNOME and KDE.
-5. Crypto round trip: Rust encrypt → browser decrypt, member-signed ally keys.
-6. `faro-server` skeleton on SQLite with built-in ACME, running on a Raspberry Pi.
+What is built, what is in the beta, and what comes next. The dated, item-by-item list is [STATUS.md](STATUS.md), and what the pilots are told is [BETA.md](BETA.md); where they differ from this section, they are right for today.
 
-**Phase 1: MVP (macOS + Windows clients, self-hostable server)**
-Service and agent, scheduler, classifier v1, in-memory blur and zeroize, hash chain, outbox, E2EE, urgency flags and notifier (SMTP, immediate and digest), liveness monitor with downtime awareness, `faro-server` (SQLite and Postgres, local disk and S3, ACME, setup wizard, admin console, backups, update mirror), ally and member web app, tray UI, project-signed installers and updates, docker-compose and self-hosting docs. Closed beta with 2–3 pilot instances (an individual, a church, a college). Website blocking on the Mac and Windows clients, with an unblock delay and alerts to allies ([BLOCKING.md](BLOCKING.md)), is built in beta and untested on real computers, and the Android client's blocking is still to come. *Not all of Phase 1 as listed is built: Postgres, S3 storage and backup, Web Push, the tray app and reproducible builds are planned ([STATUS.md](STATUS.md)). Status of the tray UI: on macOS, the agent's menu-bar status menu ([#89](https://github.com/faro-project/faro/issues/89), §3.1); no separate tray app. On Windows the agent's tray icon has the same menu.*
+**Done (built, and in the tree)**
 
-**Phase 2: Hardening, Linux, institutions**
-Linux client, browser extension, DNS/ETW signals, full tamper table, CLIP-head model, OCR, Web Push, Faro Ally desktop app, signed web bundles, OIDC/SAML SSO, groups ([GROUPS.md §20](GROUPS.md#20-rollout) for the phases), `faro-server doctor`, reproducible builds, crypto audit, an opt-in public list of instances for people who don't want to host their own (§14).
+- The core: service and agent, scheduler, the classifier (OpenNSFW, int8) with in-memory blur and zeroizing, the hash chain, the outbox, end-to-end encryption, urgency flags, the notifier (SMTP, immediate and hourly digest), and a liveness monitor that knows about the instance's own downtime.
+- `faro-server`: SQLite and local-disk blobs, built-in ACME, the setup wizard, the admin console, backup (with a documented restore), `faro-server doctor`, and the update mirror.
+- The ally and member web app, with the TypeScript crypto port checked against shared vectors.
+- macOS and Windows clients (Windows x64 only), project-signed updates and the release pipeline (a published Windows installer waits on a signing provider).
+- Accountability groups: Phases A to C, including the signed roster log and epoch keys ([GROUPS.md §20](GROUPS.md#20-rollout)).
+- Website blocking on Mac and Windows computers, with the unblock delay ([BLOCKING.md](BLOCKING.md)).
+- The iPhone client ([IOS.md](IOS.md)) and the Android client ([ANDROID.md](ANDROID.md)): both are in the tree. What has and hasn't been run on real phones is in their own status sections.
 
-**Phase 3: Beyond**
-ChromeOS, Android (specified in [ANDROID.md](ANDROID.md), with its website blocking in [BLOCKING.md](BLOCKING.md) §10), a limited iOS client (Screen Time / content filter, specified in [IOS.md](IOS.md)), Helm chart, and possibly federation between instances.
+**In the beta (`0.1.x-beta`)**
+
+- Closed pilots with a few instances (an individual, a church, a college), on Macs and, once its installer is signed, Windows PCs. The iPhone app goes out through TestFlight once Apple has approved each part of it and the device checks in [IOS.md §17](IOS.md#17-spikes-what-to-confirm-on-a-device-first) are answered. Android and the iPhone sharing the computers' block list are not part of it. [BETA.md](BETA.md) is the list.
+
+**Next, in no fixed order**
+
+- Linux client (capture on X11 and Wayland, packages), after a spike on GNOME, KDE and wlroots.
+- Browser extension, DNS and ETW signals, a full tamper table, a CLIP-head model, OCR.
+- Web Push, passkeys, signed web bundles and Subresource Integrity, the Faro Ally desktop app, OIDC and SAML sign-in.
+- Postgres and S3 support in earnest, `faro-server worker`, a Helm chart, reproducible builds, a third-party audit of the crypto and update design.
+- A tray app for pausing and ally management, if the agent's menu isn't enough.
+- Blocking on Android, and the iPhone taking the shared list ([BLOCKING.md §15](BLOCKING.md#15-rollout)).
+- ChromeOS, and possibly federation between instances (§14), and an opt-in public list of instances for people who don't want to host their own.
 
 ---
 
@@ -668,7 +638,7 @@ ChromeOS, Android (specified in [ANDROID.md](ANDROID.md), with its website block
 
 ### Decisions
 
-- **Cross-instance allies: one account per instance is enough for v1.** An ally who supports members on two instances has an account on each. Lightweight federation (an ally on instance A following a member on instance B) stays out of v1 (§1) and is at most a Phase 3 possibility (§13).
+- **Cross-instance allies: one account per instance is enough for v1.** An ally who supports members on two instances has an account on each. Lightweight federation (an ally on instance A following a member on instance B) stays out of v1 (§1) and is at most a later possibility (§13).
 - **Capture frequency default: a 60 s mean** (§3.4), `MEAN_DEFAULT_SECS` in `faro-core`'s scheduler. Members can still choose 30–300 s, and allies are told when they do.
 - **Default urgency mapping: `medium` flags are `urgent` by default.** The floor stays `normal`, so a member may lower them, and allies are told when they do (§5.4). Devices that started before this default keep the mapping they already announced; only new devices start at `urgent`.
-- **Instance discovery: yes, an opt-in public list of instances, later.** It helps people who don't want to host their own (for example a ministry offering a free shared instance). It isn't needed for the beta and is on the Phase 2 roadmap (§13).
+- **Instance discovery: yes, an opt-in public list of instances, later.** It helps people who don't want to host their own (for example a ministry offering a free shared instance). It isn't needed for the beta and is on the roadmap (§13).

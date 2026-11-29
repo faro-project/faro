@@ -1,8 +1,8 @@
 # Faro: Groups
 
-**Status:** Proposal, draft v0.2 (2026-11-26). Nothing here is built yet. Working name: "Circles".
-**Changes in v0.2:** decisions on every open question (§22), and every limit explained in Appendix A. The feature is now **groups**, led by **facilitators**. Groups can be **listed** in a directory on the instance and joined by request (§8.8). Groups have **no size limit**, and §10.5 covers what that changes.
-**Replaces:** "Optional groups (Phase 2)" in [ARCHITECTURE.md §4.3](ARCHITECTURE.md#43-roles-within-an-instance).
+**Status:** Phases A to C (§20) are built and in the tree, as of 2026-11-29 (`release-0.1.1`). This document is still the design: where it and the code differ, §15 and §16 are regenerated from the code and the code is right. Working name during design: "Circles".
+**Changes in v0.2 (2026-11-26):** decisions on every open question (§22), and every limit explained in Appendix A. The feature is now **groups**, led by **facilitators**. Groups can be **listed** in a directory on the instance and joined by request (§8.8). Groups have **no size limit**, and §10.5 covers what that changes.
+**Replaced:** the "Optional groups (Phase 2)" plan that ARCHITECTURE.md §4.3 once had; that section now points here.
 **Depends on:** ally links, recipient manifests and safety codes ([ARCHITECTURE.md §5.2](ARCHITECTURE.md#52-key-lifecycle), [PROTOCOL.md §5.1](PROTOCOL.md)), the notifier (§5.4), and account deletion (§12).
 
 ---
@@ -60,7 +60,7 @@ Groups fix that without weakening any of Faro's guarantees.
 
 ## 4. Principles (invariants)
 
-Every change that implements groups must keep these. They extend the six invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep), and would be added to that list when Phase A ships.
+Every change that implements groups must keep these. They extend the first six invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep); the central ones are invariant 7 there.
 
 1. **Group membership grants no content access.** Being in a group, or facilitating one, never makes a report, alert, thumbnail or device-health detail visible. Only an active, member-signed ally link does that, exactly as today.
 2. **The only way a link becomes active is the member's approval.** Groups add new ways to *start* a link (§7). The member's client still compares safety codes and signs a new recipient manifest through the existing `POST /v1/me/allies/{ally_id}/approve`. No group route creates or activates an `ally_links` row on its own.
@@ -172,7 +172,7 @@ Groups meet in person, which is the best place to compare safety codes (ARCHITEC
 - **Expiry.** Proposals expire after 14 days, and the sender sees "Not accepted", the same as a decline.
 - **Cool-down.** After a proposal is declined or expires, the sender can't send the same kind to the same person for 30 days. The sender's UI shows "You can ask again on *date*" and nothing else.
 - **Withdraw.** The sender can withdraw an open proposal at any time. The recipient's notification then shows "withdrawn".
-- **Don't propose to me.** Any participant can privately stop one person from sending them proposals, in any group. The blocked person's actions for them are silently hidden. Unblocking is in Settings.
+- **Don't propose to me.** Any participant can privately stop one person from sending them proposals, in any group. The blocked person still sees the action and can send a proposal: it is stored hidden, so it never reaches the person who blocked them, and their own view and the response are the same as for any other proposal. Unblocking is in Settings.
 - **Limits.** Pending proposals count toward `MAX_LIVE_INVITES` (20) for the sender, and accepted ones toward `MAX_ALLIES` (32) for the member. If accepting would go over a limit, the person accepting is told plainly and nothing is created. The other person isn't told why. These are per-person limits, so a group's size doesn't change them.
 - **Rate limit.** At most 10 new proposals per sender per day across all groups.
 - **Accounts in deletion hold, or disabled,** can't send or receive proposals, and their open proposals become void (§9).
@@ -229,7 +229,7 @@ Reach out is not tamper-class: recipients can move it to the digest or switch it
 
 ### 8.4 Meetings
 
-Facilitators can set a meeting schedule: a weekly or fortnightly weekday, a time with a fixed UTC offset (meetings do not use the time-zone database that quiet hours do, so a daylight-saving change moves them by an hour until a facilitator saves them again), and an optional free-text place ("Room 104" or "Zoom, see group chat"). Participants get a reminder before each meeting (default: 2 hours before, switchable per person). The reminder email doesn't name the group (principle 7): *"Your group on faro.example.org meets at 7:00 pm today."* In groups of more than 32 participants, reminders default to in-app and Web Push only, and each person can turn email on (§10.5).
+Facilitators can set a meeting schedule: a weekly or fortnightly weekday, a time with a fixed UTC offset (meetings do not use the time-zone database that quiet hours do, so a daylight-saving change moves them by an hour until a facilitator saves them again), and an optional free-text place ("Room 104" or "Zoom, see group chat"). Participants get a reminder before each meeting (default: 2 hours before, switchable per person). The reminder email doesn't name the group (principle 7): *"Your group on faro.example.org meets at 7:00 pm today."* In groups of more than 32 participants, reminders default to the in-app notice only, and each person can turn email on (§10.5). Web Push is planned, not built (ARCHITECTURE.md §5.4), so "in-app" is the notice itself.
 
 The meeting is what §7.5's "Compare at your next meeting" list and §8.6's check-in prompt are timed around. The place is plaintext and visible to the operator, and the form says so.
 
@@ -369,7 +369,7 @@ Groups are uncapped (decision 7). A facilitator may set a participant limit for 
 | **Small audiences** | Per-recipient wrapping is still right for "my allies", "the facilitators" and named people. | Those audiences are capped at 32 recipients, which is why a group has at most 32 facilitators (§6). Appendix A explains where 32 comes from. |
 | **Roster size** | A re-signed full list would grow without bound and cost every client a large fetch. | Signed log with periodic snapshots (§10.3). Clients cap a snapshot fetch at 8 MiB (roughly 40,000 participants) and fetch log entries in pages. |
 | **Urgent notifications** | A whole-group reach out to 500 people. | Whole-group reach outs are offered only in groups of 32 or fewer (§8.3). Check-ins never notify. |
-| **Email volume** | A weekly reminder to 500 people is 500 emails, and hosted email providers cap daily sends. | Reminders in groups of more than 32 default to in-app and Web Push, with email per person by choice (§8.4). Join and leave notices to facilitators become a daily summary above 32. SELF-HOSTING.md notes that large groups add email volume. |
+| **Email volume** | A weekly reminder to 500 people is 500 emails, and hosted email providers cap daily sends. | Reminders in groups of more than 32 default to the in-app notice, with email per person by choice (§8.4). Join and leave notices to facilitators become a daily summary above 32. SELF-HOSTING.md notes that large groups add email volume. |
 | **Roster and history UI** | Long lists. | Search, paging and collapsed history (§8.1). The API pages roster and history 100 at a time. |
 | **Accidental oversharing** | "Show my status" in a group of 400. | The sharing settings show the audience size (§8.2). |
 | **Server load** | More rows, not new kinds of work. | Indexes on `(group_id, state)` and `(user_id, state)`. Per-person storage and notification work is unchanged, so the resource guide (ARCHITECTURE.md §4.2) still holds. |
@@ -466,6 +466,8 @@ Declines, expiries and withdrawals, of proposals and of join requests, send no n
 
 ## 15. Data model (sketch)
 
+The schema is `server/migrations` (groups are 0010 to 0016); this is a sketch of it, and the migrations are right where they differ. Two tables are not sketched below: `group_meeting_prefs(group_id, user_id, reminders, email)` for meeting reminders, and `group_notices(id, kind, recipient_id, actor_id, summary, dedupe_key, created_at, detail)`, the in-app notices behind §14. `accountability_groups` also has `facilitator_offer_user_id` and `facilitator_offer_until`, the one open offer of the facilitator role (§6).
+
 Same portability rules as the existing migrations: `BIGINT` and `TEXT` only, Unix-ms timestamps, and partial indexes that work on SQLite and Postgres. The main table is `accountability_groups`, not `groups`: `GROUPS` is a keyword in both SQLite's and Postgres's window-function syntax.
 
 ```sql
@@ -541,36 +543,54 @@ Every column above that references `users` must be added to `db::repo::deletion:
 
 ---
 
-## 16. API (sketch)
+## 16. API
+
+Every group route, taken from the router (`server/src/router.rs`) and the handlers' own documentation. The groups are listed first, then what people do in them. Browsers use the session cookie; the one device route is signed (PROTOCOL.md §6). Bodies are JSON; `{id}` is a group id unless it says otherwise.
 
 ```
+-- Groups and their people
 POST   /v1/groups                                  create {name, description?}
-GET    /v1/groups                                  groups I'm in
-GET    /v1/groups/{id}                             group, my sharing, meeting (participants only)
-GET    /v1/groups/{id}/participants?q=&cursor=     roster, 100 per page (participants only)
-GET    /v1/groups/{id}/history?cursor=             history, 100 per page (participants only)
+GET    /v1/groups                                  groups I'm in, archived ones too (they can still be left)
+GET    /v1/groups/{id}                             group, my sharing, meeting (participants only); also
+                                                   `group_who_can_invite` (null until chosen), `instance_who_can_invite`
+                                                   and, for facilitators, `pending_facilitator_offer`
 PATCH  /v1/groups/{id}                             facilitators: name, description, meeting,
                                                    who_can_invite, listed, listing, max_participants
 DELETE /v1/groups/{id}                             facilitators: archive
-POST   /v1/groups/{id}/invites                     {emails[]?, user_ids[]?}
-GET    /v1/group-invites/{token}                   who invited, group name (after sign-in only)
-POST   /v1/group-invites/{token}/accept|decline
-DELETE /v1/groups/{id}/me                          leave
+GET    /v1/groups/{id}/participants?q=&cursor=     roster, 100 per page; each entry has `relationship` (partners |
+                                                   your_ally | their_ally | waiting | null), people the caller is linked with first
+GET    /v1/groups/{id}/history?cursor=             history, 100 per page
+GET    /v1/groups/{id}/me/allies                   the people in this group the caller is linked with (the leave dialog)
+GET    /v1/groups/{id}/user-search?q=              facilitators: instance users by display name (id and name only; never
+                                                   matches email, never lists an account still named after its address's
+                                                   local part; 60 an hour per account)
+DELETE /v1/groups/{id}/me                          leave (alliances stay; also works in an archived group)
 DELETE /v1/groups/{id}/participants/{user_id}      facilitators: remove
 PUT    /v1/groups/{id}/participants/{user_id}/role facilitators: {facilitator: bool}; true offers the role
                                                    (409 facilitator_offer_pending while another is open),
                                                    false steps a facilitator down or withdraws the offer
 POST   /v1/groups/{id}/facilitator-offer/accept|decline   the person offered the role answers
-PUT    /v1/groups/{id}/me/sharing                  {share_status, share_allies}
-POST   /v1/groups/{id}/suggestions                 facilitators: [{a, b}]
 
+-- Invitations
+POST   /v1/groups/{id}/invites                     facilitators, or anyone when who_can_invite allows: {emails[]?, user_ids[]?};
+                                                   answers with the invitations made and a `skipped` count
+GET    /v1/groups/{id}/invites                     who was invited and whether they answered (pending until it would have expired)
+GET    /v1/me/group-invites                        invitations waiting for the caller (at most 100)
+GET    /v1/group-invites/{token}                   who invited, group name, facilitators, meeting (after sign-in only)
+POST   /v1/group-invites/{token}/accept|decline
+
+-- Listing and join requests
 GET    /v1/group-directory?q=&cursor=              signed-in users: listed groups, listing fields only
 POST   /v1/groups/{id}/join-requests               {note?}        (listed groups only)
 DELETE /v1/groups/{id}/join-requests/me            withdraw
-GET    /v1/groups/{id}/join-requests               facilitators
+GET    /v1/groups/{id}/join-requests?cursor=       facilitators: open requests
+GET    /v1/me/join-requests                        the caller's own requests
 POST   /v1/join-requests/{id}/accept|decline       facilitators
+PUT    /v1/groups/{id}/me/meeting-reminders        {reminders?, email?}: fields left out stay as they are
 
-POST   /v1/groups/{id}/proposals                   {to, kind, note?}
+-- Alliances (§7)
+POST   /v1/groups/{id}/proposals                   {to, kind, ally_key?, note?}: `ally_key` is the sender's new key when
+                                                   an offer or partnership needs one; `note` is a signed, sealed message
 GET    /v1/me/proposals                            incoming and outgoing
 POST   /v1/proposals/{id}/accept                   request/partnership: AllyKeyUpload or existing key;
                                                    offer: creates the pending link.
@@ -578,18 +598,33 @@ POST   /v1/proposals/{id}/accept                   request/partnership: AllyKeyU
                                                    POST /v1/me/allies/{ally_id}/approve
 POST   /v1/proposals/{id}/decline
 DELETE /v1/proposals/{id}                          withdraw
+GET    /v1/me/proposal-blocks                      who the caller stopped from proposing
 PUT|DELETE /v1/me/proposal-blocks/{user_id}
 
-POST   /v1/me/reach-outs                           {recipients[] | audience, group_id?, sig, ciphertext?, envelopes?}
+-- Sharing and pairing suggestions (§8.2, §8.5)
+PUT    /v1/groups/{id}/me/sharing                  {share_status, share_allies}
+GET    /v1/groups/{id}/participants/{user_id}/allies   a person's allies in this group, if they chose to show them
+POST   /v1/groups/{id}/suggestions                 facilitators: [{a, b}], at most 200 pairs
+GET    /v1/groups/{id}/suggestions                 facilitators: what they posted (never whether anyone acted on it)
+DELETE /v1/groups/{id}/suggestions/{suggestion_id} facilitators: withdraw one
+GET    /v1/groups/{id}/me/suggestions              the caller's own cards
+POST   /v1/groups/{id}/me/suggestions/{suggestion_id}/dismiss
+
+-- Reach out (§8.3)
+POST   /v1/me/reach-outs                           {audience?, group_id?, user_ids[], message?}: `audience` is allies (the
+                                                   default), facilitators, people (up to 32 named) or group (32 or fewer,
+                                                   sealed with the epoch key); `message` is the signed, sealed message,
+                                                   left out for a content-free reach out
 POST   /v1/devices/self/reach-out                  {} device-signed: content-free, to the member's allies
 POST   /v1/reach-outs/{id}/answer                  {answer}
-PUT|DELETE /v1/me/quiet-hours-bypass/{user_id}
 GET    /v1/me/reach-outs                           incoming (others' answer counts) and outgoing (who answered)
 GET    /v1/me/message-recipients?for=&audience=&group_id=&user_ids=   who a message goes to, with keys
 GET    /v1/group-messages/{id}                     a signed message, for its author and recipients only
-GET    /v1/me/reach-out-settings                   PUT /v1/me/reach-out-prefs/{user_id} {mode}
+GET    /v1/me/reach-out-settings                   everyone the caller changed a setting for
+PUT    /v1/me/reach-out-prefs/{user_id}            {mode}
+PUT|DELETE /v1/me/quiet-hours-bypass/{user_id}
 
--- Phase C
+-- Phase C: the roster log, epoch keys and check-ins
 GET    /v1/groups/{id}/roster?after_seq=           log entries, paged, with the head and latest snapshot seq
 GET    /v1/groups/{id}/roster/snapshot?max_seq=    latest signed snapshot (clients cap it at 8 MiB)
 GET    /v1/groups/{id}/roster/pending              changes a facilitator's browser should sign next
@@ -601,21 +636,11 @@ GET|PUT /v1/me/group-sign-key                      an ally-only facilitator's si
 POST   /v1/groups/{id}/posts                       {audience?, user_ids?, message}: a check-in or a reply
 GET    /v1/groups/{id}/posts?before=               the feed the caller may read, 50 a page
 
-GET    /admin/api/groups?limit=&offset=            metadata only (name, size, facilitators, listed, dates, flags), paged: {groups, next_offset}
+-- Admin (metadata only)
+GET    /admin/api/groups?limit=&offset=            name, size, facilitators, listed, dates, flags; limit 1 to 500 (100 by default),
+                                                   answers {groups, next_offset}
 PUT    /admin/api/groups/{id}/listed               {listed: false}   (admin log + notice to facilitators)
 DELETE /admin/api/groups/{id}                      archive (admin log + notices)
-```
-
-Added for the web app (§17):
-
-```
-GET /v1/groups/{id}/participants        each entry has `relationship` (partners | your_ally | their_ally | waiting | null);
-                                        people the caller is linked with come first, on every page
-GET /v1/groups/{id}/me/allies           the people in this group the caller is linked with (the leave dialog)
-GET /v1/groups/{id}/user-search?q=      facilitators: instance users by display name (id and name only; never matches email,
-                                        never lists an account still named after its address's local part; 60 an hour per account)
-GET /v1/group-invites/{token}           also `facilitators` (names) and `meeting`
-GET /v1/groups/{id}                     also `group_who_can_invite` (null until chosen) and `instance_who_can_invite`
 ```
 
 Authorization is checked on every route against `group_participants` (state `active`) and role. Someone who isn't in a group gets `404`, not `403`, so group ids can't be probed. The only exceptions are a listed group's directory entry, its join-request route, and the recipients of a join request's note (`GET /v1/me/message-recipients?for=join_request_note`: the facilitators' ids and encryption keys, which the note is sealed to), which any signed-in user can reach while the group is listed.
@@ -637,24 +662,24 @@ Authorization is checked on every route against `group_participants` (state `act
 
 ## 18. Retention and deletion
 
-- **Proposals and join requests:** pruned 90 days after they are decided. Encrypted notes go with them.
+- **Proposals:** pruned 90 days after they **expire** (14 days after they were sent), whether they were decided earlier or not. That is deliberate: a decline is then never pruned sooner than an expiry would be, so the cool-down and the privacy of the answer (principle 5) don't depend on when it was decided. **Join requests:** pruned 90 days after they are decided. Encrypted notes go with them.
 - **Reach-outs:** follow the instance's alert retention (default 90 days).
 - **Check-ins (Phase C):** follow blob retention (default 30 days). Members can choose shorter, as with reports. An epoch key is pruned once no stored item uses it.
 - **Group history and the roster log:** kept while the group exists. Log entries before the latest snapshot may be pruned after 90 days, since a snapshot replaces them for new joiners.
 - **Archived groups:** deleted 30 days after archiving, with their rows, invites, join requests, suggestions, roster log and posts. The admin log keeps the archive entry.
-- **Account purge** (ARCHITECTURE.md §12): removes the person's participant rows, invites, join requests, proposals, blocks, quiet-hours bypasses, suggestions, reach-outs, posts and sealed epoch keys, through the same retention code path. Their entries in group history are kept, with the user id removed ("Someone left"). Signed roster-log entries keep their opaque user id and public keys, as other members' signed headers already do (ARCHITECTURE.md §12, "What remains").
+- **Account purge** (ARCHITECTURE.md §12): removes the person's participant rows, invites, join requests, proposals, blocks, quiet-hours bypasses, suggestions, reach-outs, posts and sealed epoch keys, through the same retention code path. Their entries in group history are kept, with the user id removed ("Someone left"). Signed roster-log entries and snapshots keep their opaque user id and public keys, as other members' signed headers already do, and so does `group_roster_members`, the unsigned mirror of the roster's head: the mirror row is needed to check the facilitator's signed removal that follows a purge, and it holds no name (ARCHITECTURE.md §12, "What remains").
 
 ---
 
 ## 19. Testing
 
 - **Authorization matrix:** for every route, facilitator, participant, ex-participant, requester, non-participant, signed-out visitor and admin, with the expected outcome. In particular, no admin or facilitator can create, accept or see another person's proposal, and no participant can see join requests.
-- **Invariant test:** no code path other than `approve` moves an `ally_links` row to `active`. Every group route is exercised and the link states are checked afterwards.
+- **Invariant test:** no code path other than `approve` moves an `ally_links` row to `active`. Two runtime tests in `server/tests/proposals.rs` drive the proposal, block, leave, remove and archive routes (`no_route_but_approve_activates_a_link`), and invitations, the directory and join requests, search, sharing, roles and the offer, the roster and history reads and the admin routes (`no_other_group_route_activates_a_link_either`), checking the link states afterwards. Posts, reach outs, suggestions, meeting reminders and the roster's writes are not in them; `only_approve_calls_the_one_statement_that_activates_a_link` scans the source, which covers every route's code.
 - **Directory tests:** nothing is served signed out. Listings never contain participant ids, names or counts. An unlisted group returns `404` from the directory and join-request routes.
 - **Email content test:** no outgoing email body or subject contains a group's name or description.
 - **Lifecycle tests:** leave, remove, unlist, archive and purge each leave alliances untouched and void open proposals and requests.
 - **Decline privacy tests:** the sender's API responses are byte-identical for declined, expired and void proposals, and the same for join requests.
-- **Playwright:** a request, an offer, a partnership and a join request end to end, including the safety-code comparison, on SQLite and Postgres.
+- **Playwright (planned, not built):** a request, an offer, a partnership and a join request end to end, including the safety-code comparison, on SQLite and Postgres. Today the server's integration tests and the web app's unit tests cover these without a browser.
 - **Phase C:** roster-log fork, rollback, a forged signature, a signer who wasn't a facilitator, and a withheld entry, using the same cases as the recipient-manifest tests; epoch rotation on join and leave; a removed participant can't fetch items posted after their removal.
 - **Scale:** a seeded group of 1,000 participants: roster paging, snapshot fetch within the 8 MiB cap, epoch rotation time in a headless browser, and notifier throughput for a meeting reminder.
 
@@ -668,9 +693,9 @@ Authorization is checked on every route against `group_participants` (state `act
 | **B: Support** | Reach out (to allies, facilitators and named people) with quiet-hours bypass, signed and encrypted notes on proposals and join requests, opt-in status and ally sharing, pairing suggestions, proposal blocks. | Signatures and sealing with existing keys |
 | **C: Shared** | Participant keys (and signing keys for ally-only facilitators), the signed roster log with snapshots, epoch keys, the group safety code, check-ins and replies, whole-group reach out in groups of 32 or fewer. | Roster log (`faro/group-roster/v1`), epoch keys |
 
-Phase A fits the ARCHITECTURE.md Phase 2 slot that "groups" held. B and C can follow independently.
+All three phases are built (the tests in §19 are the evidence). They were planned to follow independently, and shipped in order. Phase A took the place ARCHITECTURE.md's old roadmap gave groups.
 
-**Docs to update when Phase A ships:** ARCHITECTURE.md §4.3 (replace "Optional groups"), §4.4, §4.5, §5.4 (new alert kinds), §13 (roadmap); PROTOCOL.md (Phase C only); the operator privacy notice; ALLY-GUIDE.md and MEMBER-GUIDE.md; SELF-HOSTING.md (settings, and email volume from large groups).
+**Docs that Phase A to C asked for**, with where each stands: ARCHITECTURE.md §4.3 (the groups paragraph; done), §4.4 and §4.5 (regenerated from the migrations and the router, done), §5.4 (the group notices are not tamper-class; done), §13 (the roadmap; done); PROTOCOL.md §10 and §11 (done); the operator privacy notice and SELF-HOSTING.md (settings and email volume; these belong to the operator documents and are tracked with them); ALLY-GUIDE.md and MEMBER-GUIDE.md (a Groups section each; the guides' own review).
 
 ---
 
@@ -734,7 +759,7 @@ These aren't limits on size. A group of 500 works fully. They change behaviour t
 | Above 32 participants | Why |
 |---|---|
 | No whole-group **reach out** | A reach out is an urgent alert. Sent to hundreds of people, it would mostly be noise, and it is the easiest way to harass a whole group. Reach outs to allies, facilitators or up to 32 named people still work. Encryption isn't the reason: an epoch key could carry it. |
-| **Meeting reminders** default to in-app and Web Push, with email off by default (each person can turn it on) | A weekly reminder to 500 people is 500 emails a week from the instance's SMTP account. Hosted providers (church Google Workspace, Microsoft 365) cap daily sends, and a large group could use up the allowance that tamper alerts also need. |
+| **Meeting reminders** default to the in-app notice, with email off by default above 32 (each person can turn it on; Web Push is planned) | A weekly reminder to 500 people is 500 emails a week from the instance's SMTP account. Hosted providers (church Google Workspace, Microsoft 365) cap daily sends, and a large group could use up the allowance that tamper alerts also need. |
 | **Join and leave notices** to facilitators come as one daily summary | In a busy large group, a notice for every change would bury facilitators. |
 
 ### C. Limits against pressure and spam
