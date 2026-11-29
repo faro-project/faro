@@ -383,5 +383,39 @@ tick
     --timestamp-key "$t/new/timestamp.key.json" --out "$t/ts-new" > /dev/null
 "$here/publish-layout.sh" push "$t/ts-new" "Re-sign the timestamp"
 
+step "the root a release ships is checked (release/check-root.sh)"
+# The throwaway root needs one root signature: refused.
+fails "$here/check-root.sh" "$t/keys/update-root.json"
+grep -q "at least 2" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+# Shaped like the ceremony's root (KEY-CEREMONY.md §3.5): accepted.
+mkdir -p "$t/shape"
+for k in a b c t s; do "$FARO_RELEASE" keygen --out "$t/shape/$k.key.json" > "$t/shape/$k.pub"; done
+shape() { # expiry in days, then the targets key's name
+    jq -n --argjson e "$(expires_ms $(($1 * 24)))" \
+        --arg a "$(cut -d' ' -f1 "$t/shape/a.pub")" --arg ap "$(cut -d' ' -f2 "$t/shape/a.pub")" \
+        --arg b "$(cut -d' ' -f1 "$t/shape/b.pub")" --arg bp "$(cut -d' ' -f2 "$t/shape/b.pub")" \
+        --arg c "$(cut -d' ' -f1 "$t/shape/c.pub")" --arg cp "$(cut -d' ' -f2 "$t/shape/c.pub")" \
+        --arg t "$(cut -d' ' -f1 "$t/shape/$2.pub")" --arg tp "$(cut -d' ' -f2 "$t/shape/$2.pub")" \
+        --arg s "$(cut -d' ' -f1 "$t/shape/s.pub")" --arg sp "$(cut -d' ' -f2 "$t/shape/s.pub")" \
+        '{version: 1, expires_ms: $e,
+          keys: {($a): $ap, ($b): $bp, ($c): $cp, ($t): $tp, ($s): $sp},
+          roles: {root: {keyids: [$a, $b, $c], threshold: 2},
+                  targets: {keyids: [$t], threshold: 1},
+                  timestamp: {keyids: [$s], threshold: 1}}}' > "$t/shape/root.json"
+    rm -f "$t/shape/root.signed.json"
+    "$FARO_RELEASE" sign-root --metadata "$t/shape/root.json" --key "$t/shape/a.key.json" \
+        --key "$t/shape/b.key.json" --key "$t/shape/c.key.json" --out "$t/shape/root.signed.json" > /dev/null
+}
+shape 365 t
+"$here/check-root.sh" "$t/shape/root.signed.json" > /dev/null
+# About to expire: refused.
+shape 30 t
+fails "$here/check-root.sh" "$t/shape/root.signed.json"
+grep -q "expires in" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+# A root key as the targets key: refused.
+shape 365 a
+fails "$here/check-root.sh" "$t/shape/root.signed.json"
+grep -q "uses root key" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+
 echo
 echo "release scripts: all checks passed"

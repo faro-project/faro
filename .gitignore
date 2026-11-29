@@ -27,3 +27,7 @@ node_modules/
 /apps/ios/uniffi-bindgen/target/
 /apps/ios/FaroKit/.build/
 /apps/ios/FaroKit/.swiftpm/
+
+# Update signing keys (faro-release keygen, release/throwaway-keys.sh):
+# never commit one.
+*.key.json

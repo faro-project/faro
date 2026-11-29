@@ -123,6 +123,12 @@ jobs:
               echo "::error::Tag $REF_NAME is not on main. Releases are cut from main only."
               exit 1
             fi
+            # The root every package and image ships: two root signatures
+            # needed, online keys apart from root keys, not about to expire.
+            if [[ ! -f release/update-root.json ]] || ! release/check-root.sh release/update-root.json; then
+              echo "::error title=Root of trust::release/update-root.json is missing or can't ship (release/check-root.sh, docs/KEY-CEREMONY.md)."
+              exit 1
+            fi
           fi
           prerelease=false
           [[ "${version%%+*}" == *-* ]] && prerelease=true
