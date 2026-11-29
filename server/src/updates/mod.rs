@@ -229,12 +229,11 @@ impl Mirror {
         *self.served.write().unwrap_or_else(|p| p.into_inner()) = s;
     }
 
-    /// The trust state on disk, or the configured root when there is none
-    /// (or when the configured root is newer than the stored one, or a
-    /// different root of the same version: the admin installed a new root
-    /// file, which wins).
+    /// The trust state on disk, or the configured root when
+    /// [`Updater::resume`]'s rule says it replaces it: nothing stored, or
+    /// the admin installed a newer root file, or a different root of the
+    /// same version.
     fn load_trust(&self) -> Result<Updater, MirrorError> {
-        let configured = Updater::bootstrap(&self.root).map_err(MirrorError::BadRoot)?;
         let path = self.dir.join(TRUST_FILE);
         let stored = match std::fs::read(&path) {
             Ok(b) => match serde_json::from_slice::<TrustedState>(&b) {
@@ -247,22 +246,19 @@ impl Mirror {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(io_err(&path)(e)),
         };
-        let Some(stored) = stored else {
-            return Ok(configured);
-        };
-        let (have, want) = (stored.root().version, configured.state().root().version);
-        if have < want
-            || (have == want
-                && stored.root_payload_hash() != configured.state().root_payload_hash())
-        {
+        let had = stored
+            .as_ref()
+            .map(|s| (s.root().version, s.root_payload_hash()));
+        let u = Updater::resume(&self.root, stored).map_err(MirrorError::BadRoot)?;
+        let now = (u.state().root().version, u.state().root_payload_hash());
+        if let Some((stored, _)) = had.filter(|h| *h != now) {
             tracing::info!(
-                stored = have,
-                configured = want,
+                stored,
+                configured = now.0,
                 "starting update trust from the configured root"
             );
-            return Ok(configured);
         }
-        Ok(Updater::from_state(stored))
+        Ok(u)
     }
 
     fn save_trust(&self, u: &Updater) -> Result<(), MirrorError> {
