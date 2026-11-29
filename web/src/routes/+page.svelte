@@ -4,8 +4,12 @@
 	import { api } from '#lib/api.ts';
 	import { ago } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
-	import { pendingGroupInvite } from '#lib/groups.ts';
-	import { inviteIsFor, pendingInvite, type PendingInvite } from '#lib/keys/pending-invite.ts';
+	import {
+		inviteIsFor,
+		inviteMayBeFor,
+		pendingInvite,
+		type PendingInvite
+	} from '#lib/keys/pending-invite.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, MyAllies, SetupStatus, SupportedMember } from '#lib/types.ts';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -38,7 +42,7 @@
 	let allies = $state<MyAllies | null>(null);
 	let supporting = $state<SupportedMember[] | null>(null);
 	let invite = $state<PendingInvite | null>(null);
-	let hasGroupInvite = $state(false);
+	let groupInvite = $state<PendingInvite | null>(null);
 	let loadedFor = '';
 
 	onMount(async () => {
@@ -50,7 +54,7 @@
 			history.replaceState(history.state, '', location.pathname + query + location.hash);
 		}
 		invite = pendingInvite();
-		hasGroupInvite = !!pendingGroupInvite();
+		groupInvite = pendingInvite('group');
 		try {
 			needsSetup = (await api.get<SetupStatus>('/v1/setup')).needs_setup;
 		} catch {
@@ -149,7 +153,7 @@
 		</div>
 	{/if}
 
-	{#if hasGroupInvite}
+	{#if inviteMayBeFor(groupInvite, u.email)}
 		<div class="notice info">
 			<p>
 				You were opening a group invitation. <a href={resolve('/group-invite')}>Continue</a>

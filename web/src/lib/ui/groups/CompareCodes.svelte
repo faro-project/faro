@@ -17,6 +17,14 @@
 		approveErrorMessage,
 		codeForAlly
 	} from '#lib/keys/approve.ts';
+	import {
+		beginReview,
+		isTicked,
+		keyChanged,
+		keyToApprove,
+		setTick,
+		type KeyReview
+	} from '#lib/keys/compared.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { ensureManifest } from '#lib/keys/member.ts';
 	import type { AllyLink, MyAllies, SupportedMember, User } from '#lib/types.ts';
@@ -42,7 +50,8 @@
 	let base = $state<Signed<RecipientManifest> | null>(null);
 	let baseFor = '';
 	let error = $state('');
-	let match = $state(false);
+	/** The tick, tied to the key whose code was on screen (#226). */
+	let review = $state<KeyReview | null>(null);
 	let busy = $state(false);
 	let approved = $state(false);
 
@@ -55,6 +64,10 @@
 			]);
 			mine = allies?.allies.find((a) => a.ally_id === person.id && a.state === 'pending') ?? null;
 			theirs = members?.find((m) => m.member_id === person.id && m.state === 'pending') ?? null;
+			// A reload that finds another key keeps the first as the one the
+			// review started with, so the page can say it changed.
+			if (!mine) review = null;
+			else if (review?.id !== person.id) review = beginReview(person.id, mine.ally_enc_pubkey);
 		} catch (e) {
 			error = approveErrorMessage(e);
 		}
@@ -89,15 +102,17 @@
 	async function approve() {
 		const link = mine;
 		const inst = instance.info;
-		if (!link || !keys || !inst || !base) return;
+		// The key whose code is on screen, and only if the box was ticked for it.
+		const allyPk = keyToApprove(review, link?.ally_enc_pubkey);
+		if (!link || !keys || !inst || !base || !allyPk) return;
 		busy = true;
 		error = '';
 		try {
-			await approveAlly(keys, inst.instance_id, link, base);
+			await approveAlly(keys, inst.instance_id, { ...link, ally_enc_pubkey: allyPk }, base);
 			base = null;
 			baseFor = '';
 			approved = true;
-			match = false;
+			review = null;
 			ondone?.();
 			await load();
 		} catch (e) {
@@ -159,15 +174,29 @@
 				{:else}
 					<p class="muted" role="status">Checking your recipient list…</p>
 				{/if}
+				{#if keyChanged(review, mine.ally_enc_pubkey)}
+					<div class="notice warn" role="alert">
+						<p>
+							The key this server lists for {person.name} changed while you were looking at it, so the
+							code above is new. Compare it with them again before you approve.
+						</p>
+					</div>
+				{/if}
 				<label class="check">
-					<input type="checkbox" bind:checked={match} />
+					<input
+						type="checkbox"
+						checked={isTicked(review, mine.ally_enc_pubkey)}
+						onchange={(e) => {
+							review = setTick(review!, e.currentTarget.checked, mine?.ally_enc_pubkey);
+						}}
+					/>
 					{person.name}'s code is the same
 				</label>
 				<div class="actions">
 					<button
 						class="primary"
 						type="button"
-						disabled={!match || busy || !next}
+						disabled={!isTicked(review, mine.ally_enc_pubkey) || busy || !next}
 						onclick={approve}
 					>
 						{busy ? 'Approving…' : `Approve ${person.name}`}
