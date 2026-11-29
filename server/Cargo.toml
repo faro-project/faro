@@ -69,6 +69,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 # Instance logos: decoded and re-encoded to PNG before they are stored
 # (docs/SELF-HOSTING.md "Branding your instance"). Pure-Rust decoders only.
 image = { workspace = true, features = ["jpeg", "webp"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

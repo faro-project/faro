@@ -867,6 +867,12 @@ export interface QuietHours {
 	start_min: number;
 	end_min: number;
 	tz_offset_min: number;
+	/**
+	 * The IANA time zone the hours were saved in (`America/Chicago`). The
+	 * instance follows daylight saving itself with it. Missing on hours saved
+	 * before the instance stored zones: `tz_offset_min` applies then.
+	 */
+	time_zone?: string;
 }
 
 /** `GET /v1/me/notification-prefs?member_id=` */

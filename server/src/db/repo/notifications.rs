@@ -534,7 +534,7 @@ pub async fn get_prefs<'e>(
     member: &UserId,
 ) -> Result<RecipientPrefs, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT urgency, mode, quiet_start_min, quiet_end_min, tz_offset_min
+        "SELECT urgency, mode, quiet_start_min, quiet_end_min, tz_offset_min, tz_name
          FROM notification_prefs WHERE user_id = $1 AND member_id = $2 AND channel = 'email'",
     )
     .bind(user.as_str())
@@ -553,11 +553,13 @@ pub async fn get_prefs<'e>(
         let start: Option<i64> = r.try_get("quiet_start_min")?;
         let end: Option<i64> = r.try_get("quiet_end_min")?;
         let tz: Option<i64> = r.try_get("tz_offset_min")?;
+        let tz_name: Option<String> = r.try_get("tz_name")?;
         if let (Some(s), Some(e)) = (start, end) {
             let q = QuietHours {
                 start_min: u16::try_from(s).unwrap_or(0),
                 end_min: u16::try_from(e).unwrap_or(0),
                 tz_offset_min: i16::try_from(tz.unwrap_or(0)).unwrap_or(0),
+                time_zone: tz_name,
             };
             // Stored values were validated on write; anything else is
             // corruption and is ignored rather than mis-scheduling mail.
@@ -581,19 +583,21 @@ pub async fn put_prefs(
     for (u, m) in modes {
         sqlx::query(
             "INSERT INTO notification_prefs (user_id, member_id, urgency, channel, mode,
-                                             quiet_start_min, quiet_end_min, tz_offset_min)
-             VALUES ($1, $2, $3, 'email', $4, $5, $6, $7)
+                                             quiet_start_min, quiet_end_min, tz_offset_min, tz_name)
+             VALUES ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
              ON CONFLICT (user_id, member_id, urgency, channel) DO UPDATE SET
                 mode = excluded.mode, quiet_start_min = excluded.quiet_start_min,
-                quiet_end_min = excluded.quiet_end_min, tz_offset_min = excluded.tz_offset_min",
+                quiet_end_min = excluded.quiet_end_min, tz_offset_min = excluded.tz_offset_min,
+                tz_name = excluded.tz_name",
         )
         .bind(user.as_str())
         .bind(member.as_str())
         .bind(u.as_str())
         .bind(m.as_str())
-        .bind(quiet.map(|q| i64::from(q.start_min)))
-        .bind(quiet.map(|q| i64::from(q.end_min)))
-        .bind(quiet.map(|q| i64::from(q.tz_offset_min)))
+        .bind(quiet.as_ref().map(|q| i64::from(q.start_min)))
+        .bind(quiet.as_ref().map(|q| i64::from(q.end_min)))
+        .bind(quiet.as_ref().map(|q| i64::from(q.tz_offset_min)))
+        .bind(quiet.as_ref().and_then(|q| q.time_zone.clone()))
         .execute(&mut *conn)
         .await?;
     }
