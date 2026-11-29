@@ -151,7 +151,7 @@ On a computer, a root service and a per-user agent are two processes (ARCHITECTU
 
 - **Classifier.** The same OpenNSFW int8 model as the desktop clients, run by **ONNX Runtime for Android**. Status: the official AAR's `libonnxruntime.so` (1.22.0, pinned by digest) is linked dynamically by the `ort` crate and ships next to `libfaro_android.so`, and the model is packaged in the APK; no thin binding was needed (§18). The packaged model must load: a missing, changed or unloadable one is an urgent `integrity_failure`, as on desktop. Inference speed and the effect on battery on real phones are still spike S7.
 - **Same flags and reasons.** Thresholds, explainable reasons and the blurred thumbnail for a flagged frame are the desktop's, unchanged.
-- **Domain bundle.** The same domain category bundle as on desktop, used to classify the host of the foreground browser (§7.3), through `faro_detect::load_domains`.
+- **Domain bundle.** The same domain category bundle as on desktop, used to classify the host of the foreground browser (§7.3), through `faro_detect::load_domains`. It is packaged in the APK (`crates/faro-android/build-domains.sh`, `-Pfaro.domainsDir`) and copied to app storage at startup; an APK built with it reports a copy that is missing or doesn't load as an urgent `integrity_failure`, as for the model. A release build without the model or the list fails.
 
 ### 7.3 Foreground app and browser address
 

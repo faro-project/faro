@@ -120,12 +120,16 @@ jobs:
         with:
           name: faro-android-model
           path: ${{ runner.temp }}/models
+      # The domain list, from the pinned sources (as release.yml builds it for
+      # the update channel), packaged into the APK.
+      - name: Build the domain list
+        run: crates/faro-android/build-domains.sh "$RUNNER_TEMP/domains"
       # The committed wrapper pins Gradle 8.10.2 by checksum; setup-gradle
       # also validates the wrapper jar and caches Gradle's downloads.
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests and a debug APK
         working-directory: apps/android
-        run: ./gradlew --no-daemon -Pfaro.modelDir="$RUNNER_TEMP/models" :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew --no-daemon -Pfaro.modelDir="$RUNNER_TEMP/models" -Pfaro.domainsDir="$RUNNER_TEMP/domains" :app:testDebugUnitTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: faro-android-debug-${{ github.sha }}

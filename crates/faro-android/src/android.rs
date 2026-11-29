@@ -14,6 +14,7 @@ use faro_core::Outbox;
 use faro_detect::Classifier;
 use faro_ipc::MemberStatus;
 use faro_proto::api::Platform;
+use faro_proto::body::TamperSignal;
 use faro_proto::SignPublicKey;
 use faro_service::client::{ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
@@ -41,8 +42,14 @@ pub const MIN_SERVER_VERSION: &str = "0.1.0-beta.1";
 /// the app passes in (not the core's own state directory, `<data_dir>/faro`):
 /// `models/opennsfw/manifest.json`, next to the `opennsfw-int8.onnx` it
 /// names. The app copies both there from its assets before it creates
-/// [`FaroAndroid`] (`ModelAssets` in the Kotlin app).
+/// [`FaroAndroid`] (`PackagedAssets` in the Kotlin app).
 pub const MODEL_MANIFEST: &str = "models/opennsfw/manifest.json";
+
+/// Where the packaged domain list's manifest is, under the data directory:
+/// `domains/domains.manifest.json`, next to the `domains.bin` it names. The
+/// app copies both there from its assets (`PackagedAssets` in the Kotlin
+/// app), as it does the model.
+pub const DOMAINS_MANIFEST: &str = "domains/domains.manifest.json";
 
 /// Left in the state directory once the instance has retired this phone
 /// (its member removed or refused it, or the account was deleted) and its
@@ -123,6 +130,12 @@ pub struct AndroidOptions {
     /// ONNX Runtime counts as unloadable. Not set (a development build with
     /// no model), the core rates from context signals and raises nothing.
     pub model_packaged: bool,
+    /// The app was built with the domain list in its assets. Then the list
+    /// at [`DOMAINS_MANIFEST`] must be there and load: missing or unloadable
+    /// is an urgent `integrity_failure` (`domain list (missing)` or
+    /// `(changed)`), as for a desktop package. Not set (a development
+    /// build), the core rates without it and raises nothing.
+    pub domains_packaged: bool,
     pub configure: Option<Configure>,
     /// For the secure-window debounce.
     pub mono: MonoClock,
@@ -140,6 +153,7 @@ impl Default for AndroidOptions {
             tick: Duration::from_secs(1),
             classifier: None,
             model_packaged: false,
+            domains_packaged: false,
             configure: None,
             mono: mono_clock(),
             clock: Arc::new(SystemClock::new()),
@@ -218,18 +232,21 @@ impl FaroAndroid {
     /// Open Faro on `data_dir` (the app's no-backup files directory; the
     /// state lives in `<data_dir>/faro`, created 0700). `model_packaged` is
     /// whether the app carries the image model (its manifest is in the
-    /// assets); the app has then copied it to `<data_dir>/faro/models/opennsfw`
+    /// assets); the app has then copied it to `<data_dir>/models/opennsfw`
     /// ([`MODEL_MANIFEST`]), and the core treats a model that isn't there,
-    /// or doesn't match its manifest, as tamper.
+    /// or doesn't match its manifest, as tamper. `domains_packaged` is the
+    /// same for the domain list ([`DOMAINS_MANIFEST`]).
     #[uniffi::constructor]
     pub fn new(
         data_dir: String,
         platform: Arc<dyn AndroidPlatform>,
         model_packaged: bool,
+        domains_packaged: bool,
     ) -> Result<Arc<Self>, FaroAndroidError> {
         crate::logging::init();
         let opts = AndroidOptions {
             model_packaged,
+            domains_packaged,
             ..AndroidOptions::default()
         };
         Self::with_options(PathBuf::from(data_dir), platform, opts)
@@ -799,8 +816,20 @@ impl Inner {
             // or unloadable raises `integrity_failure`.
             b = b.model_manifest(self.data_dir.join(MODEL_MANIFEST));
         }
+        // A list that is there but doesn't load is the service's own
+        // `domain list (changed)`. One that isn't there the service only
+        // reports for a desktop package, so the core does it here.
+        let manifest = self.data_dir.join(DOMAINS_MANIFEST);
+        let domains_missing = self.opts.domains_packaged && !manifest.is_file();
+        b = b.domains_manifest(manifest);
         let service = b.build().map_err(service_err)?;
         let signals = service.signals();
+        if domains_missing {
+            tracing::error!("the packaged domain list is missing");
+            signals.tamper(TamperSignal::IntegrityFailure {
+                component: faro_service::update::artifacts::BLOCKLIST_MISSING.into(),
+            });
+        }
         let _enter = self.rt().enter();
         Ok((service.spawn(), signals))
     }

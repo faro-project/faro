@@ -33,6 +33,34 @@ val modelDir: File? = (providers.gradleProperty("faro.modelDir").orNull ?: Syste
     ?.takeIf { it.isNotBlank() && withOnnx }
     ?.let { rootProject.layout.projectDirectory.asFile.resolve(it).canonicalFile }
 
+// -Pfaro.domainsDir=<dir> (or FARO_DOMAINS_DIR) packages the domain list: the directory that
+// crates/faro-android/build-domains.sh writes (domains.bin, domains.manifest.json, NOTICE.txt).
+// Without it the core rates browser addresses without domain categories.
+val domainsDir: File? = (providers.gradleProperty("faro.domainsDir").orNull ?: System.getenv("FARO_DOMAINS_DIR"))
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.layout.projectDirectory.asFile.resolve(it).canonicalFile }
+
+// A release build must carry what it would otherwise report as missing at run time (#214): the
+// image model and the domain list, with ONNX Runtime and without the dev thresholds. Checked when
+// the task graph is known, so debug builds and unit tests stay free.
+gradle.taskGraph.whenReady {
+    val release = allTasks.any {
+        it.project == project && it.name.contains("Release") &&
+            (it.name.startsWith("assemble") || it.name.startsWith("bundle") || it.name.startsWith("package"))
+    }
+    if (release) {
+        val missing = listOfNotNull(
+            "ONNX Runtime (not -Pfaro.onnx=false)".takeIf { !withOnnx },
+            "the image model (-Pfaro.modelDir)".takeIf { modelDir == null },
+            "the domain list (-Pfaro.domainsDir)".takeIf { domainsDir == null },
+            "no dev thresholds (not -Pfaro.dev=true)".takeIf { withDev },
+        )
+        if (missing.isNotEmpty()) {
+            throw GradleException("a release build needs ${missing.joinToString(", ")}")
+        }
+    }
+}
+
 // The shell that runs build-android.sh. On Windows `bash` on PATH is often
 // WSL's (System32\bash.exe), which can't see this toolchain, so prefer Git
 // Bash; -Pfaro.bash=<path> overrides it.
@@ -66,14 +94,30 @@ val buildFaroCore = tasks.register<Exec>("buildFaroCore") {
     onlyIf { !prebuilt.isPresent }
 }
 
-// The assets: ONNX Runtime's notices (from the core build) and, with -Pfaro.modelDir, the image
-// model (assets/model/opennsfw/) and its notice. ModelAssets copies the model to app-private
-// storage at startup.
+// The assets: ONNX Runtime's notices (from the core build); with -Pfaro.modelDir, the image
+// model (assets/model/opennsfw/) and its notice; with -Pfaro.domainsDir, the domain list
+// (assets/domains/) and its notice. PackagedAssets copies both to app-private storage at startup.
 val faroAssets = layout.buildDirectory.dir("generated/faro-assets")
 val prepareFaroAssets = tasks.register<Sync>("prepareFaroAssets") {
     val dir = modelDir
+    val domains = domainsDir
     into(faroAssets)
     from(faroGenerated.map { it.dir("notices") }) { into("notices") }
+    if (domains != null) {
+        for (f in listOf("domains.manifest.json", "domains.bin", "NOTICE.txt")) {
+            if (!domains.resolve(f).isFile) {
+                throw GradleException("faro.domainsDir $domains has no $f (crates/faro-android/build-domains.sh writes it)")
+            }
+        }
+        from(domains) {
+            include("domains.manifest.json", "domains.bin")
+            into("domains")
+        }
+        from(domains.resolve("NOTICE.txt")) {
+            into("notices")
+            rename { "domains.txt" }
+        }
+    }
     if (dir != null) {
         for (f in listOf("manifest.json", "opennsfw-int8.onnx")) {
             if (!dir.resolve(f).isFile) {
@@ -108,6 +152,7 @@ val prepareFaroAssets = tasks.register<Sync>("prepareFaroAssets") {
         }
     }
     inputs.property("modelDir", dir?.path ?: "")
+    inputs.property("domainsDir", domains?.path ?: "")
     dependsOn(buildFaroCore)
 }
 

@@ -76,6 +76,21 @@ At startup the app copies the model to `noBackupFilesDir/faro/models/opennsfw/` 
 or different). An APK built with a model reports an urgent `integrity_failure` to the allies if that
 copy goes missing, is changed or won't load.
 
+## The domain list
+
+The core names the category of the site a browser shows from the same domain list as the desktop
+clients. `crates/faro-android/build-domains.sh <dir>` builds it from the pinned sources in
+`crates/faro-detect/domains/sources.toml` (downloading them once into `target/domains/sources`);
+pass that directory with `-Pfaro.domainsDir=<dir>` or `FARO_DOMAINS_DIR`. Its `domains.bin` and
+`domains.manifest.json` go to `assets/domains/` and its notice to `assets/notices/domains.txt`. At
+startup the app copies them to `noBackupFilesDir/faro/domains/`. An APK built with the list reports
+an urgent `integrity_failure` (`domain list (missing)` or `(changed)`) if that copy is missing or
+doesn't load; one built without it rates addresses without categories and raises nothing.
+
+**A release build needs both** (and ONNX Runtime, and no `-Pfaro.dev=true`): `assembleRelease` and
+`bundleRelease` stop with an error that says what is missing, rather than ship an app that would
+look healthy while it checks less.
+
 ## Setting up a phone
 
 1. Install the APK and open Faro.
@@ -108,8 +123,9 @@ pull-request code). It runs on pushes to `main`, on manual dispatch and on pull 
   passes it on as an artifact.
 - `android` (`ubuntu-24.04`) sets up JDK 17, the Android SDK (`platforms;android-35`, build-tools
   35.0.0) and the NDK `ndk;30.0.16248370` with `android-actions/setup-android`, installs Rust and
-  cargo-ndk, runs `cargo test -p faro-android`, then Gradle's `:app:testDebugUnitTest` and
-  `:app:assembleDebug`, and keeps the debug APK for 14 days.
+  cargo-ndk, runs `cargo test -p faro-android`, builds the domain list, then Gradle's
+  `:app:testDebugUnitTest` and `:app:assembleDebug` with the model and the list, and keeps the
+  debug APK for 14 days.
 
 **Status:** this workflow has never completed. Hosted runners have been blocked by billing since
 2026-11-25 ([CI status](../../docs/DEVELOPMENT.md#ci-runners)), so the Gradle build in CI is untried

@@ -361,7 +361,7 @@ async fn a_packaged_model_that_is_missing_is_an_urgent_integrity_failure() {
     support::init_logging();
     let w = World::new().await;
     let tmp = tempfile::tempdir().unwrap();
-    let core = phone_core_with(tmp.path(), FakePhone::new(), None, true);
+    let core = phone_core_with(tmp.path(), FakePhone::new(), None, true, false);
     let link = w.link(Some(&w.member_key_id())).await;
     let c = core.clone();
     let enrolled = blocking(move || {
@@ -398,6 +398,64 @@ async fn a_packaged_model_that_is_missing_is_an_urgent_integrity_failure() {
         tamper.3
     );
     core.stop();
+}
+
+/// An app built with the domain list, whose list is missing from its data
+/// directory, or there but unloadable: one urgent `integrity_failure`
+/// naming it, as a desktop package reports it (#214).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packaged_domain_list_missing_or_changed_is_an_urgent_integrity_failure() {
+    support::init_logging();
+    let w = World::new().await;
+    for (case, component) in [
+        ("missing", "domain list (missing)"),
+        ("changed", "domain list (changed)"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        if case == "changed" {
+            let manifest = tmp.path().join(faro_android::android::DOMAINS_MANIFEST);
+            std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            std::fs::write(&manifest, b"{ not a manifest").unwrap();
+        }
+        let core = phone_core_with(tmp.path(), FakePhone::new(), None, false, true);
+        let link = w.link(Some(&w.member_key_id())).await;
+        let c = core.clone();
+        let enrolled = blocking(move || {
+            c.preview_enrollment(link.clone())?;
+            c.enroll(link, DEVICE_NAME.into())
+        })
+        .await
+        .expect("enrolled");
+        w.endorse(&enrolled.device_id, &enrolled.device_fingerprint)
+            .await;
+        let c = core.clone();
+        assert_eq!(
+            blocking(move || c.poll_approval()).await.unwrap(),
+            ApprovalState::Active
+        );
+        core.start().unwrap();
+        let dev = enrolled.device_id.clone();
+        let events = eventually("an integrity failure", async || {
+            let ev = w.events(&dev).await;
+            ev.iter().any(|e| e.1 == EventKind::Tamper).then_some(ev)
+        })
+        .await;
+        let tamper: Vec<_> = events.iter().filter(|e| e.1 == EventKind::Tamper).collect();
+        assert_eq!(tamper.len(), 1, "{case}: {events:?}");
+        assert_eq!(tamper[0].2, Urgency::Urgent);
+        assert!(
+            matches!(
+                &tamper[0].3,
+                EventBody::Tamper {
+                    signal: TamperSignal::IntegrityFailure { component: c },
+                    ..
+                } if c == component
+            ),
+            "{case}: {:?}",
+            tamper[0].3
+        );
+        core.stop();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
