@@ -560,7 +560,8 @@ async fn a_heartbeat_naming_a_different_chain_is_a_fork() {
     assert!(urgent_alerts(&t.alerts(&member).await, "chain_gap", "heartbeat_fork").is_empty());
     // A different one: the device holds a rewritten chain.
     for _ in 0..2 {
-        let r = heartbeat_at(&t, &dev, Some(1), Some(Hash32::ZERO)).await;
+        // (Not the all-zero hash: that signs as no hash and is refused.)
+        let r = heartbeat_at(&t, &dev, Some(1), Some(Hash32([7; 32]))).await;
         assert_eq!(r.status, StatusCode::OK);
     }
     assert_eq!(
