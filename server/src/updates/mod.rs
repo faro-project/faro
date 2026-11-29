@@ -10,7 +10,16 @@
 //! and runs the same [`Updater`] state machine as a client: it walks root
 //! rotations, verifies the timestamp and the targets it commits to, and
 //! only stores artifacts whose signed length and BLAKE3 match. What it
-//! serves is exactly the bytes it verified.
+//! serves is exactly the bytes it verified, except roots older than its own
+//! (below).
+//!
+//! **Roots.** A client that shipped with an older root than the mirror's
+//! asks for the rotations in between. Each refresh or import keeps the
+//! mirror's trusted root and the chain below it, down to root 2, in
+//! `meta/roots` (`Mirror::sync_roots`). Those older than the configured
+//! root can't be verified by the mirror; it keeps only a chain in which
+//! each root's keys signed the next, and the client verifies them itself.
+//! Nothing is fetched from upstream when a client asks.
 //!
 //! **What is cached.** Each refresh prefetches, for every kind, platform
 //! and arch the release lists, the artifact the instance's channel selects
@@ -19,7 +28,9 @@
 //! whatever its `min_client`. Any other listed artifact (an older release
 //! for an older OS, or a model for clients below a newer one's
 //! `min_client`) is fetched from upstream the first time a client asks
-//! for it. Artifacts are stored by BLAKE3, so a
+//! for it, at most [`MAX_ON_DEMAND`] at a time, and an artifact whose
+//! on-demand fetch failed is not asked for again for
+//! [`ON_DEMAND_RETRY_AFTER`]. Artifacts are stored by BLAKE3, so a
 //! name reused across releases can never serve stale bytes, and anything no
 //! longer listed is deleted after the next successful refresh. Server
 //! releases (`kind = server`) are listed but never fetched: no client
@@ -72,8 +83,15 @@ pub const MIRROR_DIR: &str = "updates";
 /// Largest artifact the mirror stores (an int8 model or a client package is
 /// far below this).
 pub const MAX_ARTIFACT_BYTES: u64 = 1 << 30;
-/// Most root rotations walked in one refresh.
+/// Most root rotations walked in one refresh, and most older roots
+/// fetched in one.
 const MAX_ROOT_STEPS: u64 = 64;
+/// Upstream downloads for client requests running at once. A refresh's
+/// prefetch doesn't count.
+pub const MAX_ON_DEMAND: usize = 2;
+/// After an on-demand fetch fails, or finds upstream without the artifact,
+/// requests for it get that answer for this long without asking upstream.
+pub const ON_DEMAND_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 const TRUST_FILE: &str = "trust.json";
 const STATUS_FILE: &str = "status.json";
@@ -99,6 +117,19 @@ pub enum MirrorError {
     },
     #[error("background fetch failed: {0}")]
     Task(String),
+    /// An on-demand fetch was refused: too many are running, or this
+    /// artifact's last one failed moments ago ([`ON_DEMAND_RETRY_AFTER`]).
+    #[error("upstream fetches are limited; try again later")]
+    Throttled,
+}
+
+/// How an on-demand fetch went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// Upstream doesn't have it.
+    Missing,
+    /// Any other error (transport, a hash mismatch, disk).
+    Failed,
 }
 
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> MirrorError + '_ {
@@ -123,7 +154,8 @@ pub enum Prefetch {
 pub struct Served {
     pub timestamp: Bytes,
     pub targets: Bytes,
-    /// Root rotations the mirror holds, by version.
+    /// The roots the mirror holds, by version: its trusted root and the
+    /// chain below it (`Mirror::sync_roots`).
     pub roots: BTreeMap<u64, Bytes>,
     /// The mirror's trusted root version.
     pub root_version: u64,
@@ -182,6 +214,11 @@ pub struct Mirror {
     served: RwLock<Option<Arc<Served>>>,
     /// One download per artifact at a time.
     fetches: KeyedLocks,
+    /// Permits for on-demand fetches ([`MAX_ON_DEMAND`]).
+    on_demand: Arc<tokio::sync::Semaphore>,
+    /// Recent on-demand failures by BLAKE3, with when they happened. Only
+    /// listed artifacts get here, so it is bounded by the listing.
+    failures: std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Failure)>>,
     /// One refresh per process at a time (the file lock covers processes).
     refreshing: tokio::sync::Mutex<()>,
 }
@@ -205,6 +242,8 @@ impl Mirror {
             upstream,
             served: RwLock::new(None),
             fetches: KeyedLocks::default(),
+            on_demand: Arc::new(tokio::sync::Semaphore::new(MAX_ON_DEMAND)),
+            failures: Default::default(),
             refreshing: tokio::sync::Mutex::new(()),
         })
     }
@@ -427,6 +466,8 @@ impl Mirror {
             write_atomic(&self.dir.join("meta").join(&path), &bytes)?;
             tracing::info!(version = next, "update root rotated");
         }
+        //    And the older roots a client may still need.
+        let mut failed = self.sync_roots(upstream, u.state()).await;
 
         // 2. Timestamp.
         let ts_bytes = upstream
@@ -456,9 +497,8 @@ impl Mirror {
                 .filter(|t| t.custom.kind != TargetKind::Server)
                 .collect(),
         };
-        let mut failed = Vec::new();
         for info in &wanted {
-            match self.ensure_cached(upstream, info).await {
+            match self.ensure_cached(upstream, info, false).await {
                 Ok(true) => {}
                 Ok(false) => failed.push(format!("{}: not found upstream", info.name)),
                 Err(e) => {
@@ -483,6 +523,117 @@ impl Mirror {
         Ok((served, failed))
     }
 
+    /// Make `meta/roots` hold the roots a client may ask for: the trusted
+    /// root and every earlier one upstream has, down to root 2 (root 1
+    /// ships with everything, so no client asks for it). A client that
+    /// shipped with an older root than the mirror's own needs them to
+    /// catch up, online or air-gapped.
+    ///
+    /// Roots above the configured root were verified when the mirror
+    /// rotated to them. Older ones can't be: the mirror trusts nothing
+    /// before its own root. Each is kept only if it is signed by its own
+    /// root keys, has the right number, and its root keys signed the next
+    /// one (a rotation's check, run down from the trusted root). That keeps
+    /// another or a broken chain out; the client still verifies every root
+    /// against the one it holds (invariant 5).
+    ///
+    /// Copies already on disk are checked the same way and fetched again
+    /// if they fail. Other files (another chain's roots, after a new root of
+    /// trust) are removed. Returns what went wrong, for the status.
+    async fn sync_roots(&self, upstream: &Upstream, trusted: &TrustedState) -> Vec<String> {
+        let dir = self.dir.join("meta/roots");
+        let path = |n: u64| dir.join(format!("{n}.json"));
+        let top = trusted.root().version;
+        let mut failed = Vec::new();
+        let mut keep = BTreeSet::new();
+        let is_trusted = |b: &[u8]| {
+            Updater::bootstrap(b).is_ok_and(|u| {
+                u.state().root().version == top
+                    && u.state().root_payload_hash() == trusted.root_payload_hash()
+            })
+        };
+        // The trusted root: on disk after a rotation, or the configured one.
+        let mut next: Option<Vec<u8>> = None;
+        if top >= 2 {
+            let disk = read_optional(&path(top)).ok().flatten();
+            if let Some(b) = disk.filter(|b| is_trusted(b)) {
+                next = Some(b);
+            } else if is_trusted(&self.root) {
+                next = Some(self.root.clone());
+            } else if let Ok(Some(b)) = upstream
+                .get_meta(&format!("roots/{top}.json"), MAX_ROOT_BYTES)
+                .await
+            {
+                next = Some(b).filter(|b| is_trusted(b));
+            }
+            match &next {
+                Some(b) => match write_if_changed(&path(top), b) {
+                    Ok(()) => {
+                        keep.insert(top);
+                    }
+                    Err(e) => failed.push(format!("roots/{top}.json: {e}")),
+                },
+                None => failed.push(format!("roots/{top}.json: not found")),
+            }
+        }
+        // Down from there while each one leads to the next.
+        let mut fetches = 0;
+        for n in (2..top).rev() {
+            let Some(above) = next.take() else { break };
+            let links = |b: &[u8]| {
+                let Ok(mut u) = Updater::bootstrap(b) else {
+                    return false;
+                };
+                u.state().root().version == n && u.update_root(&above).is_ok()
+            };
+            let rel = format!("roots/{n}.json");
+            let disk = read_optional(&path(n)).ok().flatten();
+            let bytes = if let Some(b) = disk.filter(|b| links(b)) {
+                b
+            } else {
+                if fetches == MAX_ROOT_STEPS {
+                    break;
+                }
+                fetches += 1;
+                match upstream.get_meta(&rel, MAX_ROOT_BYTES).await {
+                    Ok(Some(b)) if links(&b) => b,
+                    Ok(Some(_)) => {
+                        failed.push(format!("{rel}: does not lead to root {}", n + 1));
+                        break;
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        failed.push(format!("{rel}: {e}"));
+                        break;
+                    }
+                }
+            };
+            if let Err(e) = write_if_changed(&path(n), &bytes) {
+                failed.push(format!("{rel}: {e}"));
+                break;
+            }
+            keep.insert(n);
+            next = Some(bytes);
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let n = e
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.strip_suffix(".json"))
+                    .and_then(|s| s.parse::<u64>().ok());
+                if n.is_some_and(|n| !keep.contains(&n)) {
+                    tracing::info!(file = ?e.file_name(), "removing a root that is not in the trusted chain");
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        for f in &failed {
+            tracing::warn!(problem = %f, "could not mirror an older update root");
+        }
+        failed
+    }
+
     fn artifact_path(&self, hash: &Hash32) -> PathBuf {
         self.dir
             .join("artifacts")
@@ -491,16 +642,40 @@ impl Mirror {
 
     /// Make sure `info` is in the cache, fetching it from `upstream` if
     /// not. `Ok(false)`: upstream doesn't have it.
+    ///
+    /// With `on_demand` (a client asked for it), the fetch is bounded: an
+    /// artifact whose last on-demand fetch failed, or that upstream lacked,
+    /// within [`ON_DEMAND_RETRY_AFTER`] is answered with that outcome
+    /// without asking upstream again, and at most [`MAX_ON_DEMAND`] such
+    /// fetches run at once (another is [`MirrorError::Throttled`]). Clients
+    /// asking for the same artifact wait for the one download.
     async fn ensure_cached(
         &self,
         upstream: &Upstream,
         info: &TargetInfo,
+        on_demand: bool,
     ) -> Result<bool, MirrorError> {
         let path = self.artifact_path(&info.blake3);
-        let _one = self.fetches.lock(&info.blake3.to_prefixed_hex()).await;
+        let key = info.blake3.to_prefixed_hex();
+        let _one = self.fetches.lock(&key).await;
         if tokio::fs::try_exists(&path).await.unwrap_or(false) {
             return Ok(true);
         }
+        let _permit = if on_demand {
+            match self.recent_failure(&key) {
+                Some(Failure::Missing) => return Ok(false),
+                Some(Failure::Failed) => return Err(MirrorError::Throttled),
+                None => {}
+            }
+            Some(
+                self.on_demand
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| MirrorError::Throttled)?,
+            )
+        } else {
+            None
+        };
         let tmp = self.dir.join("tmp").join(format!(
             "{}.{}",
             hex::encode(info.blake3.as_bytes()),
@@ -509,13 +684,13 @@ impl Mirror {
         let fetched = upstream
             .fetch_artifact(info, MAX_ARTIFACT_BYTES, &tmp)
             .await;
-        match fetched {
+        let result = match fetched {
             Ok(true) => {
                 tokio::fs::rename(&tmp, &path)
                     .await
                     .map_err(io_err(&path))?;
                 tracing::info!(target = %info.name, bytes = info.length, "mirrored artifact");
-                Ok(true)
+                return Ok(true);
             }
             Ok(false) => {
                 let _ = tokio::fs::remove_file(&tmp).await;
@@ -525,12 +700,36 @@ impl Mirror {
                 let _ = tokio::fs::remove_file(&tmp).await;
                 Err(e.into())
             }
+        };
+        if on_demand {
+            let failure = match result {
+                Ok(_) => Failure::Missing,
+                Err(_) => Failure::Failed,
+            };
+            self.note_failure(key, failure);
         }
+        result
+    }
+
+    /// How the last on-demand fetch of `key` went wrong, if it did within
+    /// [`ON_DEMAND_RETRY_AFTER`].
+    fn recent_failure(&self, key: &str) -> Option<Failure> {
+        let map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(key)
+            .filter(|(at, _)| at.elapsed() < ON_DEMAND_RETRY_AFTER)
+            .map(|(_, f)| *f)
+    }
+
+    fn note_failure(&self, key: String, failure: Failure) {
+        let mut map = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < ON_DEMAND_RETRY_AFTER);
+        map.insert(key, (std::time::Instant::now(), failure));
     }
 
     /// The cached file for a served artifact, fetching it from upstream on
-    /// first request. `None`: not listed, a server release, or not
-    /// available (no upstream to fetch it from, or upstream lacks it).
+    /// first request (bounded: see [`Self::ensure_cached`]). `None`: not
+    /// listed, a server release, or not available (no upstream to fetch it
+    /// from, or upstream lacks it).
     pub async fn artifact(self: &Arc<Self>, name: &str) -> Result<Option<PathBuf>, MirrorError> {
         let Some(info) = self.served().and_then(|s| s.client_target(name)) else {
             return Ok(None);
@@ -545,7 +744,7 @@ impl Mirror {
         // A task of its own, so a client that gives up doesn't abort a
         // download the next client will want.
         let me = self.clone();
-        let task = tokio::spawn(async move { me.ensure_cached(&up, &info).await });
+        let task = tokio::spawn(async move { me.ensure_cached(&up, &info, true).await });
         match task.await {
             Ok(Ok(true)) => Ok(Some(path)),
             Ok(Ok(false)) => Ok(None),
@@ -664,6 +863,14 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, MirrorError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io_err(path)(e)),
     }
+}
+
+/// [`write_atomic`], unless `path` already holds `bytes`.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), MirrorError> {
+    if read_optional(path)?.as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    write_atomic(path, bytes)
 }
 
 /// Replace `path` with `bytes` so that readers see the old or the new
