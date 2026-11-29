@@ -199,6 +199,20 @@ final class FaroKitTests: TemporaryRootTestCase {
         }
         XCTAssertEqual(counter.value(), UInt64(8 * rounds))
     }
+
+    /// The one lock helper the counters, the tamper ledger and the pending
+    /// changes share: it creates the lock file, and each store keeps its
+    /// own error.
+    func testTheFileLockCreatesItsFileAndThrowsTheCallersError() throws {
+        struct Refused: Error, Equatable {}
+        let lock = root.appendingPathComponent("a.lock")
+        XCTAssertEqual(try withFileLock(lock, failure: Refused()) { fd in fd >= 0 }, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path))
+        let nowhere = root.appendingPathComponent("missing/a.lock")
+        XCTAssertThrowsError(try withFileLock(nowhere, failure: Refused()) { _ in }) {
+            XCTAssertEqual($0 as? Refused, Refused())
+        }
+    }
 }
 
 final class DomainUpdateScheduleTests: XCTestCase {
