@@ -19,13 +19,22 @@ mkdir -p "$stubs"
 for cmd in launchctl pkgutil pfctl dscacheutil killall; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\n' "$cmd" > "$stubs/$cmd"
 done
-# Wi-Fi still points at Faro's resolver; Ethernet has the member's own.
+# Wi-Fi and the Thunderbolt Bridge still point at Faro's resolver (in either
+# order); Ethernet has the member's own; USB mixes a loopback with a real
+# server, and Bluetooth has none set.
 cat > "$stubs/networksetup" <<'EOF'
 #!/bin/bash
 echo "networksetup $*" >> "$CALLS"
 case "$1" in
-    -listallnetworkservices) printf 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Ethernet\n' ;;
-    -getdnsservers) if [[ "$2" == Wi-Fi ]]; then printf '127.0.0.1\n::1\n'; else echo 192.0.2.53; fi ;;
+    -listallnetworkservices) printf 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Ethernet\nThunderbolt Bridge\nUSB\nBluetooth PAN\n' ;;
+    -getdnsservers)
+        case "$2" in
+            Wi-Fi) printf '127.0.0.1\n::1\n' ;;
+            "Thunderbolt Bridge") printf '::1\n127.0.0.1\n' ;;
+            USB) printf '127.0.0.1\n192.0.2.1\n' ;;
+            "Bluetooth PAN") echo "There aren't any DNS Servers set on Bluetooth PAN." ;;
+            *) echo 192.0.2.53 ;;
+        esac ;;
 esac
 EOF
 printf '#!/bin/bash\necho 0\n' > "$stubs/id"
@@ -151,7 +160,10 @@ unset RESTORE_RC
 (( status == 0 )) || fail "restore_failed: exit $status"
 removed restore_failed
 grep -q "^networksetup -setdnsservers Wi-Fi Empty" <<< "$calls" || fail "restore_failed: Wi-Fi not restored: $calls"
-if grep -q "^networksetup -setdnsservers Ethernet" <<< "$calls"; then fail "restore_failed: changed the member's own DNS"; fi
+grep -q "^networksetup -setdnsservers Thunderbolt Bridge Empty" <<< "$calls" || fail "restore_failed: ::1-first service not restored: $calls"
+for svc in Ethernet USB "Bluetooth PAN"; do
+    if grep -q "^networksetup -setdnsservers $svc" <<< "$calls"; then fail "restore_failed: changed $svc's own DNS"; fi
+done
 grep -q "^pfctl -a com.apple/faro -F all" <<< "$calls" || fail "restore_failed: the anchor was not flushed"
 
 run declined 0 "n"
