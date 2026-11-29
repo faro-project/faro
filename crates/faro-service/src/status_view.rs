@@ -402,7 +402,8 @@ impl StatusView {
 
         let d = &r.detection;
         let model = match (&d.model, &d.model_missing) {
-            (Some(m), _) => artifact(m),
+            (Some(m), Some(why)) => format!("{} ({why})", artifact(m)),
+            (Some(m), None) => artifact(m),
             (None, Some(why)) => format!("none: {why}"),
             (None, None) => "none".to_owned(),
         };

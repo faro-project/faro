@@ -297,12 +297,13 @@ async fn real_agent_capture_impostor_and_silent_stop() {
         "an answered capture is not a failure: {st:?}"
     );
 
-    // An impostor running as the same user gets no Welcome, and the real
-    // agent stays connected.
+    // An impostor running as the same user, claiming the connected agent's
+    // own session (a listed one, so only the one-agent-per-session check
+    // can refuse it), gets no Welcome, and the real agent stays connected.
     let mut impostor = IpcClient::connect(&socket).await.expect("connect");
     let r = hello(
         &mut impostor,
-        AgentHello::new("impostor", "s1", "me"),
+        AgentHello::new("impostor", session_of("alex"), "me"),
         Duration::from_secs(5),
     )
     .await;

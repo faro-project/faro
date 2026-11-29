@@ -27,6 +27,9 @@ thiserror.workspace = true
 tokio = { workspace = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Only to read the host out of an opened enrollment link before anything is
+# looked up (enroll.rs, `link_host`).
+url = "2.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -47,4 +50,3 @@ windows = { version = "0.62", features = [
 # Only to check that the reach-out web link is the one every app opens.
 faro-client.workspace = true
 tempfile.workspace = true
-url = "2.5"

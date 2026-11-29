@@ -387,12 +387,13 @@ fn frame_is_zeroized_on_clean_and_error_paths() {
     assert!(o.thumbnail.is_none());
     assert_clean_report(&report, 1);
 
-    // Classifier error: the `?` path must still destroy the frame.
+    // Classifier error: rated from context, and the frame is still
+    // destroyed.
     let mut c = ScriptedClassifier::new(ImageScores::empty());
     c.push_error("boom");
     let mut d = Detector::new(&DetectorConfig::default(), Box::new(c), None).unwrap();
     let (out, report) = audited(|frame| d.process(frame, &ContextSignals::default()));
-    assert!(out.is_err());
+    assert!(out.unwrap().model_error.is_some());
     assert_clean_report(&report, 1);
 }
 

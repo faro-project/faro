@@ -484,11 +484,17 @@ impl Blocker {
 
     /// The clock, the pending state, the choices and the list, at once.
     fn save(&self) {
-        if let Err(e) = self.p.dir.write_json(BLOCK_STATE_FILE, &self.state) {
-            tracing::error!(error = %e, "cannot save the block list state");
-            self.p
+        match self.p.dir.write_json(BLOCK_STATE_FILE, &self.state) {
+            Ok(()) => self
+                .p
                 .status
-                .update(|s| s.last_error = Some(short_reason(&e.to_string())));
+                .update_if(|s| s.clear_error(super::status::ErrorSource::BlockState)),
+            Err(e) => {
+                tracing::error!(error = %e, "cannot save the block list state");
+                self.p
+                    .status
+                    .update(|s| s.set_error(super::status::ErrorSource::BlockState, &e));
+            }
         }
     }
 

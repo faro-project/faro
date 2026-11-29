@@ -1,7 +1,10 @@
 //! Service configuration (`service.toml`).
 //!
-//! The file is owned by root (or SYSTEM) and lives next to, but not inside,
-//! the state directory. Everything in it has a platform default, so a fresh
+//! The file is owned by root (or SYSTEM). By default it is in the state
+//! directory (`/Library/Application Support/Faro/service.toml`, or
+//! `%ProgramData%\Faro\service.toml`), but it is not state: the service
+//! only reads it, and `--config` can put it anywhere. Everything in it has
+//! a platform default, so a fresh
 //! install runs with no file at all; enrollment writes its results to the
 //! state directory, never back into this file.
 //!

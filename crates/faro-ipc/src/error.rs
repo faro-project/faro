@@ -101,6 +101,13 @@ pub enum IpcError {
         len: usize,
         max: usize,
     },
+    /// A handshake string field holds characters it may not
+    /// ([`crate::handshake::valid_session_id`]).
+    #[error("handshake field `{field}` {why}")]
+    BadField {
+        field: &'static str,
+        why: &'static str,
+    },
     /// The service told the agent to stop.
     #[error("peer requested shutdown: {0:?}")]
     PeerShutdown(ShutdownReason),

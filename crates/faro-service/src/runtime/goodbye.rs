@@ -21,11 +21,15 @@
 //!    is nothing left to say ([`GoodbyeOutcome::AlreadyRetired`]): the
 //!    uninstaller goes ahead.
 //! 3. Write the `goodbye` event (urgent; its kind floor makes it so anyway).
-//! 4. Upload it, and anything still queued before it, until the deadline.
-//!    A goodbye that was written but not delivered is
+//! 4. Upload it, and anything still queued before it, until the deadline
+//!    (`faro_client::uplink::deliver_through`, which the iPhone's goodbye
+//!    uses too). A goodbye that was written but not delivered is
 //!    [`GoodbyeOutcome::Queued`]: the uninstaller goes ahead (a service
 //!    restarted after a goodbye would contradict it), and allies see the
-//!    missed check-in instead.
+//!    missed check-in instead. One the instance refused because it already
+//!    holds another event at that seq (the state directory was put back to
+//!    an older copy, so the chain moved past the instance's head, #202) is
+//!    written again once, at the new head, and delivered.
 //!
 //! No heartbeat follows the goodbye: the instance treats any heartbeat as
 //! the device being back (`goodbye_at` is cleared), which would re-arm the
@@ -33,13 +37,13 @@
 
 use super::net::{IdentityGate, ManifestRefresher, OutboxHandle, UploadStop, Uploader};
 use super::status::StatusTx;
-use crate::backoff::Backoff;
 use crate::client::{ClientError, ClientOptions, Retired};
 use crate::config::Config;
 use crate::enroll::{self, EnrollError};
 use crate::state::{self, StateDir, StateError, StateLock};
+use faro_client::uplink::{self, Delivery, DeliveryPass};
 use faro_core::clock::{Clock, SystemClock};
-use faro_core::{EventWriter, Outbox, OutboxError, PrunePolicy, WriterError};
+use faro_core::{EventWriter, Outbox, OutboxError, PrunePolicy, RecipientSet, WriterError};
 use faro_proto::body::{EventBody, GoodbyeReason};
 use faro_proto::Urgency;
 use std::sync::Arc;
@@ -144,7 +148,6 @@ pub async fn say_goodbye(
     if outbox.manifest_checkpoint()?.is_none() {
         return Ok(GoodbyeOutcome::NotActivated);
     }
-    let head = outbox.head()?;
     let outbox = OutboxHandle::new(outbox);
     let key = state::load_device_key(&dir)?;
     let clock = opts
@@ -193,20 +196,14 @@ pub async fn say_goodbye(
         .ok_or(OutboxError::NotBootstrapped)?;
 
     // ---- 3. write ---------------------------------------------------------
-    let writer = EventWriter::new(
-        key,
-        enrollment.instance_id.clone(),
-        enrollment.device_id.clone(),
-        head,
-        clock.clone(),
-    );
-    let body = EventBody::Goodbye {
+    let goodbye = Goodbye {
+        key: key.to_bytes(),
+        enrollment: enrollment.clone(),
+        clock: clock.clone(),
+        recipients,
         reason: opts.reason.clone(),
     };
-    let prepared = writer.prepare(&body, Urgency::Urgent, &recipients)?;
-    let seq = prepared.event().header.seq;
-    outbox.run(move |o| o.commit(&prepared)).await?;
-    tracing::info!(seq, reason = ?opts.reason, "goodbye written");
+    let seq = goodbye.write(&outbox).await?;
 
     // ---- 4. deliver; from here on every path is an outcome ---------------
     let uploader = Uploader {
@@ -220,7 +217,60 @@ pub async fn say_goodbye(
         deferral: Default::default(),
         last_refused: Default::default(),
     };
-    Ok(deliver(&uploader, &outbox, seq, opts.deliver_within).await)
+    let outcome = deliver(&uploader, &outbox, seq, opts.deliver_within).await;
+    let Delivered::Refused {
+        diverged: true,
+        error,
+    } = &outcome
+    else {
+        return Ok(outcome.into_outcome(seq));
+    };
+    // The instance holds another event at this seq, and the upload moved
+    // the chain past its head: the goodbye written again lands after it.
+    tracing::warn!(seq, %error, "the goodbye was refused at a seq the instance holds; writing it again");
+    let seq = match goodbye.write(&outbox).await {
+        Ok(seq) => seq,
+        Err(e) => {
+            return Ok(GoodbyeOutcome::Queued {
+                seq,
+                error: format!("{error}; writing it again failed: {e}"),
+            })
+        }
+    };
+    Ok(deliver(&uploader, &outbox, seq, opts.deliver_within)
+        .await
+        .into_outcome(seq))
+}
+
+/// What a goodbye is written from, so it can be written again.
+struct Goodbye {
+    key: faro_crypto::Zeroizing<[u8; 32]>,
+    enrollment: Arc<state::Enrollment>,
+    clock: Arc<dyn Clock>,
+    recipients: RecipientSet,
+    reason: GoodbyeReason,
+}
+
+impl Goodbye {
+    /// Seal, sign and commit a goodbye at the outbox's head; its seq.
+    async fn write(&self, outbox: &OutboxHandle) -> Result<u64, GoodbyeError> {
+        let head = outbox.run(|o| o.head()).await?;
+        let writer = EventWriter::new(
+            faro_crypto::SigningKey::from_bytes(&self.key),
+            self.enrollment.instance_id.clone(),
+            self.enrollment.device_id.clone(),
+            head,
+            self.clock.clone(),
+        );
+        let body = EventBody::Goodbye {
+            reason: self.reason.clone(),
+        };
+        let prepared = writer.prepare(&body, Urgency::Urgent, &self.recipients)?;
+        let seq = prepared.event().header.seq;
+        outbox.run(move |o| o.commit(&prepared)).await?;
+        tracing::info!(seq, reason = ?self.reason, "goodbye written");
+        Ok(seq)
+    }
 }
 
 /// Retry the state lock until `wait` has passed: `launchctl bootout` can
@@ -241,63 +291,68 @@ async fn lock_within(dir: &StateDir, wait: Duration) -> Result<StateLock, Goodby
     }
 }
 
-/// Upload until the instance has acknowledged `seq` or `within` runs out.
+/// How one delivery of a goodbye ended.
+enum Delivered {
+    Outcome(GoodbyeOutcome),
+    /// Refused for good and dropped from the outbox: never delivered.
+    Refused {
+        diverged: bool,
+        error: String,
+    },
+}
+
+impl Delivered {
+    fn into_outcome(self, seq: u64) -> GoodbyeOutcome {
+        match self {
+            Delivered::Outcome(o) => o,
+            Delivered::Refused { error, .. } => GoodbyeOutcome::Queued { seq, error },
+        }
+    }
+}
+
+/// Upload until the instance has acknowledged `seq` or `within` runs out
+/// (acknowledged even if a queued report then failed: the goodbye is what
+/// matters here).
 async fn deliver(
     uploader: &Uploader,
     outbox: &OutboxHandle,
     seq: u64,
     within: Duration,
-) -> GoodbyeOutcome {
-    let deadline = Instant::now() + within;
-    let mut backoff = Backoff::new(Duration::from_millis(500), Duration::from_secs(10));
-    loop {
-        let error = match uploader.drain().await {
-            Ok(()) => None,
-            Err(UploadStop::Client(e)) => Some(e.to_string()),
-            Err(UploadStop::Outbox(e)) => Some(e.to_string()),
-            Err(UploadStop::Gated) => Some("the instance identity no longer matches".into()),
-            Err(UploadStop::Deferred(left)) => Some(format!(
-                "the instance asked to wait {}s before uploading",
-                left.as_secs()
-            )),
+) -> Delivered {
+    let pass = || async {
+        let (error, retired) = match uploader.drain().await {
+            Ok(()) => (None, None),
+            Err(UploadStop::Client(e)) => (Some(e.to_string()), e.retired()),
+            Err(UploadStop::Outbox(e)) => (Some(e.to_string()), None),
+            Err(UploadStop::Gated) => {
+                (Some("the instance identity no longer matches".into()), None)
+            }
+            Err(UploadStop::Deferred(left)) => (
+                Some(format!(
+                    "the instance asked to wait {}s before uploading",
+                    left.as_secs()
+                )),
+                None,
+            ),
         };
-        // Refused for good and dropped from the outbox: never delivered.
         let refused = uploader
             .last_refused
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .filter(|r| r.seq == seq);
-        if let Some(r) = refused {
-            return GoodbyeOutcome::Queued {
-                seq,
-                error: format!("the instance refused the goodbye: {}", r.reason),
-            };
+            .take();
+        DeliveryPass {
+            error,
+            refused: refused.into_iter().collect(),
+            retired,
         }
-        // Acknowledged even if a queued report then failed: the goodbye is
-        // what matters here.
-        match acked(outbox, seq).await {
-            Ok(true) => return GoodbyeOutcome::Delivered { seq },
-            Ok(false) => {}
-            Err(e) => {
-                return GoodbyeOutcome::Queued {
-                    seq,
-                    error: e.to_string(),
-                }
-            }
-        }
-        let error = error.unwrap_or_else(|| "the instance did not acknowledge it".into());
-        let now = Instant::now();
-        if now >= deadline {
-            return GoodbyeOutcome::Queued { seq, error };
-        }
-        tracing::info!(%error, "goodbye not delivered yet; retrying");
-        tokio::time::sleep(backoff.next_delay().min(deadline - now)).await;
+    };
+    match uplink::deliver_through(outbox, seq, within, pass).await {
+        Delivery::Acked => Delivered::Outcome(GoodbyeOutcome::Delivered { seq }),
+        Delivery::Retired(why) => Delivered::Outcome(GoodbyeOutcome::AlreadyRetired(why)),
+        Delivery::Refused { reason, diverged } => Delivered::Refused {
+            diverged,
+            error: format!("the instance refused the goodbye: {reason}"),
+        },
+        Delivery::NotYet(error) => Delivered::Outcome(GoodbyeOutcome::Queued { seq, error }),
     }
-}
-
-/// Whether nothing at or before `seq` is still pending.
-async fn acked(outbox: &OutboxHandle, seq: u64) -> Result<bool, OutboxError> {
-    let first = outbox.run(|o| o.pending(1)).await?;
-    Ok(first.first().is_none_or(|e| e.header.seq > seq))
 }
