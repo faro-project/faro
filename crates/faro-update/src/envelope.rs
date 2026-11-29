@@ -34,8 +34,9 @@ pub const MAX_SIGNATURES: usize = 32;
 
 /// One signature entry. Both fields are kept as raw strings so that a
 /// malformed entry is *ignored* during threshold counting rather than making
-/// the whole envelope unparseable: a mirror appending garbage must not be
-/// able to invalidate otherwise good metadata.
+/// the whole envelope unparseable: a mirror appending a few garbage entries
+/// must not be able to invalidate otherwise good metadata. (More than
+/// [`MAX_SIGNATURES`] entries reject the whole envelope.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvelopeSignature {

@@ -56,7 +56,7 @@ These come from ARCHITECTURE.md §3.5, §4.3, §5 and §12, and invariant 7 from
 ## Dependency notes
 
 - **The crypto stack is pinned to the `rand_core` 0.6 generation:** `ed25519-dalek` 2, `crypto_box` 0.9 (sealed boxes), `chacha20poly1305` 0.10 and `argon2` 0.5. Newer major versions exist (dalek 3, `rand_core` 0.10, `crypto_box` 0.10 is still a pre-release), but mixing generations means duplicated RNG traits and awkward glue. Upgrade the whole set together in one PR, and keep the libsodium interop properties (sealed boxes; Argon2id with `p = 1`) covered by tests.
-- **Internal workspace dependencies carry `version = "0.1.0-beta.1"`** (the workspace version) next to `path`. `cargo-deny`'s wildcard ban requires it. A requirement without a pre-release suffix doesn't match a pre-release crate, so when the workspace version changes, change these with it (root `Cargo.toml` and `faro-server` in `crates/faro-service/Cargo.toml`).
+- **Internal workspace dependencies carry `version = "0.1.0-beta.1"`** (the workspace version) next to `path`. `cargo-deny`'s wildcard ban requires it. A requirement without a pre-release suffix doesn't match a pre-release crate, so when the workspace version changes, change these with it: the root `Cargo.toml`, `faro-server` in `crates/faro-service/Cargo.toml` and `crates/faro-mobile/Cargo.toml`, and `faro-service` and `faro-server` in `crates/faro-android/Cargo.toml`. Change the apps' versions too: `versionName` in `apps/android/app/build.gradle.kts`, and `MARKETING_VERSION` in `apps/ios/project.yml` (without the pre-release suffix). `release/check-versions.sh` (in CI's `release-scripts` job) fails on any of them that differs.
 - **UniFFI** (`faro-mobile`) is MPL-2.0, which `deny.toml` allows for unmodified dependencies only: use it from crates.io as it is, never patched or vendored with changes. It is pinned at 0.29 and used in proc-macro mode (no UDL, no build script). The `uniffi-bindgen` that generates the Swift bindings must be the same version, so upgrade the two together.
 - **HTTP and TLS on every client** is `reqwest` 0.12 on rustls with the ring provider and the OS trust store (`rustls-tls-native-roots`), in `faro-client`. No OpenSSL or native-tls. All of it builds for `aarch64-apple-ios` as well as the desktop targets; on iOS and macOS the trust store is the Security framework's.
 - **Versions are semver, and a pre-release sorts below its release:** `0.1.0-beta.1 < 0.1.0`. The updater never installs a lower version than the one running, so the workspace version must never be ahead of the release being built. `MIN_CLIENT_VERSION` in `server/src/api/well_known.rs` must not be above it either. The macOS app bundle gets the version without its suffix (`0.1.0`), because bundle versions must be plain integers.
@@ -160,7 +160,7 @@ Every target fails on a panic. Beyond that, every faro-proto decoder must round-
 - **Seeds.** `faro-update`'s seeds are documents signed by `ToyProject::from_seed`, a toy project with fixed keys whose first root every target trusts, so a seed written by one process verifies in another. `faro-proto`'s are sample values of each type. `faro-dnsfilter`'s are query packets (IPv4 and IPv6, blocked, allowed, malformed), the same queries as bare messages, answers and saved state. Each is written by the crate's `seed_corpus` example, and `corpus/` is not checked in. The `src/lib.rs` tests check that the seeds still decode and reach as far into the verifier as they should, so run them after changing a type. `faro-dnsfilter`'s also run the target checks on random mutations of the seeds, which needs no nightly (`FARO_FUZZ_ITERS=1000000 cargo test --release --lib` for a longer run).
 - **A shared machine.** libFuzzer uses one process unless asked for more; keep it that way (`-jobs=1`) and fuzz one target at a time.
 - **Findings.** Fix the bug with a regression test in the crate's normal test suite, not only in the corpus. A finding in `faro-update` is a security issue: describe it in the pull request that fixes it, never in a public issue.
-- **CI.** `.github/workflows/fuzz.yml` runs every target nightly and on demand (`workflow_dispatch`, with the seconds per target as input; 300 by default) on `ubuntu-24.04`, and never on pull requests. Each run starts from the corpus the previous one grew (kept in the Actions cache), and a crashing input is uploaded as the `fuzz-crashes-<crate>-<run id>` artifact, kept for 30 days.
+- **CI.** `.github/workflows/fuzz.yml` runs every target nightly and on demand (`workflow_dispatch`, with the seconds per target as input; 300 by default) on `ubuntu-24.04`, and never on pull requests. Each run starts from the corpus the previous one grew (kept in the Actions cache). This repository's logs and artifacts are public, so libFuzzer's output (which shows the crashing input and the panic) goes to a file, and the log shows only each target's final stats and whether it failed. The crashing inputs and that output are uploaded only encrypted, as the `fuzz-crashes-<crate>-<run id>.age` artifact (kept for 30 days), to the [age](https://age-encryption.org) public key in the repository variable `FARO_FUZZ_AGE_RECIPIENT`; without the variable nothing is uploaded. The download holds `fuzz-crashes.tar.gz.age`: `age -d -i <your key file> fuzz-crashes.tar.gz.age | tar -xzf -`.
 
 ## The domain category bundle
 
@@ -303,13 +303,13 @@ Classes are the policy's kinds, not a model's labels, so one set measures models
 
 **The gate** exits 1 when recall on `explicit` drops by more than `--max-recall-drop` (absolute, default 0.02) or p95 latency rises by more than `--max-p95-increase` (relative, default 0.25). It exits 2 when the reports can't be compared: the set's digest differs (an image was added, removed, edited or moved to another class) or a report has no explicit images. A different model, preprocessing (`resize`), policy or machine is printed as a note. Latency only compares on the same machine and build, so the baseline comes from the CI runner.
 
-**The baseline** is `models/eval-baseline.json`: a results file from the macOS runner, metrics only, so it is safe to commit. There is none until the maintainer picks a model and the set is on the runner; until then the CI job warns and passes. To create or update it, download the `model-eval-metrics-<sha>` artifact of the run you accept and commit its `results.json` as the baseline, in the same pull request that changes the model, the set or the policy (or accepts a regression), and say why.
+**The baseline** is `models/eval-baseline.json`: a results file from the model-eval runner, metrics only, so it is safe to commit. There is none until the maintainer picks a model and the set is on the runner; until then the CI job warns and passes. To create or update it, download the `model-eval-metrics-<sha>` artifact of the run you accept and commit its `results.json` as the baseline, in the same pull request that changes the model, the set or the policy (or accepts a regression), and say why.
 
-**In CI.** The harness itself is tested on every pull request against a synthetic set the tests generate (solid colours and UI-like windows) and a tiny ONNX graph they encode by hand (`classifier/test_onnx.rs`), so no model or image is downloaded or committed: `cargo test -p faro-detect` on every runner uses a pure-Rust stand-in for the graph, and the macOS `test` job also runs `cargo test -p faro-detect --features onnx` (the `onnx` feature's build script downloads ONNX Runtime). The `model-eval` job runs the gate on the real set. It runs on `main` only (each push, or a manual run from the Actions tab), never on a pull request, so a change to the harness is reviewed before it touches the set. To gate a candidate model before merging, run the tool locally. The job also runs only when the runner's environment sets the variables below. GitHub's runners never have the set, so **the job is skipped on every run today**; it needs a runner of the project's own that holds the set.
+**In CI.** The harness itself is tested on every pull request against a synthetic set the tests generate (solid colours and UI-like windows) and a tiny ONNX graph they encode by hand (`classifier/test_onnx.rs`), so no model or image is downloaded or committed: `cargo test -p faro-detect` on every runner uses a pure-Rust stand-in for the graph, and the macOS `test` job also runs `cargo test -p faro-detect --features onnx` (the `onnx` feature's build script downloads ONNX Runtime). The `model-eval` job runs the gate on the real set. It runs on `main` only (each push, or a manual run from the Actions tab), never on a pull request, so a change to the harness is reviewed before it touches the set. To gate a candidate model before merging, run the tool locally. GitHub's runners never have the set, so the job runs only when the repository variable `FARO_MODEL_EVAL_RUNNER` names a runner (as JSON, `["self-hosted", "model-eval"]` say) whose environment sets the variables below; it fails if that runner lacks them. Unset, as today, **the job is skipped** (and shows as skipped, not passed). The repository is public, so such a runner must be in a runner group that only this repository's `main` branch can use: see the last point under "Handling the real set".
 
 | Variable | Value |
 |---|---|
-| `FARO_MODEL_EVAL_SET` | the set's directory; unset, the job is skipped |
+| `FARO_MODEL_EVAL_SET` | the set's directory |
 | `FARO_MODEL_EVAL_MANIFEST` | the manifest of the model under test, with the model next to it |
 
 It uploads `results.json` and nothing else.
@@ -319,7 +319,7 @@ It uploads `results.json` and nothing else.
 - **Never commit it,** and never copy it into the repository, a worktree, `target/`, an issue, a pull request or a CI artifact. Keep it on an encrypted volume outside the repository, readable by no account but yours and the runner's.
 - **Adults only, obtained lawfully.** Anything that might depict a minor stays out of the set, without exception.
 - **The tool writes metrics only.** Images enter through `Frame`, one at a time, and are zeroized when dropped (`privacy_tests::benchmark_frames_are_zeroized`); no image, thumbnail or per-image result is written, and the set appears only as a digest. It deliberately doesn't list which images were missed. File names can appear in error messages, and so in CI logs: name files neutrally (`0001.png`).
-- **The runner can read it.** Keeping `model-eval` off pull requests stops unreviewed harness changes from running on the set, but it is not a sandbox: anyone who can push a branch can run any code on a runner that holds the set, and so read it. Keep push access to maintainers, and remove `FARO_MODEL_EVAL_SET` (and the set itself) from the runner before the repository goes public or that changes.
+- **The runner can read it.** Keeping `model-eval` off pull requests stops unreviewed harness changes from running on the set, but it is not a sandbox: anyone who can push a branch can run any code on a runner that holds the set, and so read it. Keep push access to maintainers. The repository is public, so a runner with the set must also be out of reach of forks: in a runner group limited to this repository and to `ci.yml` on `main`, never the default group.
 
 ### Comparing preprocessing
 
@@ -588,7 +588,7 @@ A release is built, signed and published by `.github/workflows/release.yml`, fro
 ### Where a release goes
 
 - **The update layout** (PROTOCOL.md §8.1) goes to `https://updates.faro-project.org/`, as plain files: `timestamp.json`, `targets.json`, `roots/<n>.json` and `targets/<name>`. Instances mirror it from there (`updates.upstream`). It is served by GitHub Pages from the public repository `faro-project/updates`. `release/publish-layout.sh` is the only code that knows this: to move the layout, change that script.
-- **The GitHub Release** (`vX.Y.Z` in this repository) is for people: release notes, the `.pkg`, the `faro-server` binaries and `SHA256SUMS`. While this repository is private, only its collaborators can download from it.
+- **The GitHub Release** (`vX.Y.Z` in this repository) is for people: release notes, the `.pkg`, the `.msi` (when the release has a Windows signing provider), the `faro-server` binaries and `SHA256SUMS`.
 - **The container image** `ghcr.io/faro-project/faro-server` gets the tags `X.Y.Z`, plus `X.Y` and `latest` for a release that isn't a pre-release. `container.yml` no longer runs on tags.
 
 Every publish only adds files. Older releases stay listed in `targets.json` (so `stable-1` has something to select) and their artifacts stay served. A published artifact name never gets new bytes.
@@ -599,7 +599,7 @@ A GitHub Release is a flat list of files, so it can't serve the layout's paths. 
 
 | | Pages on this repository | Public `faro-project/updates` with Pages (chosen) | Object storage behind a CDN (Cloudflare R2) |
 |---|---|---|---|
-| Works now | No: Pages on a private repository needs a paid plan | Yes | Yes |
+| Works now | Not while the repository was private (Pages there needs a paid plan) | Yes | Yes |
 | New accounts | None | None | Cloudflare, and the domain's DNS moves to it |
 | Largest file | 100 MB (Git) | 100 MB (Git) | 5 GB |
 | Total size | 1 GB site | 1 GB site | 10 GB free, then paid per GB |
@@ -621,7 +621,7 @@ Pages caches files for about 10 minutes. That is fine: the timestamp is re-signe
    - The Developer ID Application and Developer ID Installer certificates in a keychain, and a notary profile: `xcrun notarytool store-credentials faro-notary --apple-id … --team-id … --password <app-specific password>`.
    - The Actions variables (not secrets: they are names) `FARO_SIGN_IDENTITY` (`Developer ID Application: … (TEAMID)`), `FARO_INSTALLER_IDENTITY` (`Developer ID Installer: … (TEAMID)`), `FARO_TEAM_ID` and `FARO_NOTARY_PROFILE` (`faro-notary`).
    - The old self-hosted setup, for reference: the certificates in their own keychain, locked except while a release builds. Create it with `security create-keychain -p <password> faro-release.keychain-db`, import both certificates into it, allow `codesign` to use them without a prompt (`security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k <password> faro-release.keychain-db`), add it to the search list (`security list-keychains -d user -s login.keychain-db faro-release.keychain-db`) and lock it (`security lock-keychain faro-release.keychain-db`). Then set the variable `FARO_MACOS_KEYCHAIN` to its path and the secret `FARO_MACOS_KEYCHAIN_PASSWORD` to its password.
-4. **Runners.** Every job runs on GitHub's runners ([CI runners](#ci-runners)), and the jobs that read a signing key on `ubuntu-24.04` (KEY-CEREMONY.md §4.2). **None can start while the org's Actions spending limit is reached**, so a release and the timestamp job are blocked until it is raised. The signing jobs build `faro-release` with a fresh `CARGO_HOME` and delete the key files.
+4. **Runners.** Every job runs on GitHub's runners ([CI runners](#ci-runners)), and the jobs that read a signing key on `ubuntu-24.04` (KEY-CEREMONY.md §4.2). The signing jobs build `faro-release` with the runner's `rustup` and a fresh `CARGO_HOME` (`release/build-faro-release.sh`) and delete the key files.
 5. **Tags.** Add a tag ruleset so only you can create `v*` tags: a tag push is what starts a release.
 6. **Later, when the plan allows environments:** move the secrets into environments and set `FARO_RELEASE_ENVIRONMENT` (for example `release`, limited to `v*` tags and `main`, with your approval) and `FARO_TIMESTAMP_ENVIRONMENT` (for example `timestamp`, limited to `main`). The jobs that read each key then run in its environment. `main` must be allowed for the targets key, because the scheduled job renews `targets.json` from it (about once every three weeks).
 
@@ -654,7 +654,7 @@ It builds everything from `main`, but:
 
 - the package is the unsigned development package (`--dev`, with a warning in the run): never install it on anyone;
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
-- it publishes no layout and no image. It makes a **draft** GitHub Release named `dry-run-<version>-<run>` with the artifacts, `SHA256SUMS` and `update-layout.tar.gz` (the verified layout and its throwaway root, `dry-run-root.json`). It deletes the previous dry-run draft. Never publish it.
+- it publishes no layout and no image. It makes a **draft** GitHub Release named `dry-run-<version>-<run>` with the artifacts, `SHA256SUMS` and `update-layout.tar.gz` (the verified layout and its throwaway root, `dry-run-root.json`). It deletes the previous dry-run draft. Never publish it. Its artifacts (which anyone can download from a public repository) are kept for a day at most, and `publish` deletes them once the draft has them.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
 
@@ -671,7 +671,7 @@ To try changes to `release.yml` or `release/` before merging them, run a dry run
 
 The workflow then:
 
-1. **prepare:** checks that the tag is `v` plus the workspace version and that the commit is on `main`. A pre-release (`0.1.0-beta.1`) goes to the `beta` channel only. A release (`0.1.0`) goes to `stable` and `beta`.
+1. **prepare:** checks that the tag is `v` plus the workspace version, that the commit is on `main`, and that `release/update-root.json` can ship (`release/check-root.sh`: at least 2 of its root keys needed, online keys apart from root keys, and at least 60 days before it expires). A pre-release (`0.1.0-beta.1`) goes to the `beta` channel only. A release (`0.1.0`) goes to `stable` and `beta`.
 2. **macos-pkg:** builds the universal `.pkg` with `FARO_UPDATE_ROOT=release/update-root.json`, signs and notarizes it, and checks it (`check-pkg.sh`, `pkgutil --check-signature`, `stapler validate`, `spctl`). It fails if an identity is missing: an unsigned package is never published. It also keeps the image model the package ships (`data-model`), for the update channel, and the SHA-256 of the domain list manifest it ships.
 3. **blocklist:** fetches the approved, pinned sources and compiles the domain list (`data-blocklist`). `layout` fails unless its manifest is the one in the package.
 4. **server:** builds the container image natively on each architecture, pushes it by digest only, and takes the `faro-server` binary out of it. Both architectures are required.
@@ -691,15 +691,22 @@ If a job fails, use **Re-run failed jobs**, which keeps the artifacts already bu
 
 Before the first release it finds nothing published and stops. Run it by hand with `gh workflow run update-timestamp.yml`.
 
+#### What was published, recorded here
+
+The signing jobs read what is published from `faro-project/updates`, so on its own, someone who can write only there (its deploy key or its collaborators) could put back an older, validly signed `targets.json` and `timestamp.json`, and the next run would sign a fresh timestamp for it, or re-sign it as new. Or they could delete both, and the next release would start again from `targets.json` version 1, which every client refuses.
+
+So the last `targets.json` published is also recorded in this repository: its version and SHA-256 in `floor.json` on the `release-floor` branch (`release/floor.sh`). After every publish, a `record-floor` job (the only one whose token can write here, and it holds no key) records it, and never lowers it. `layout` in `release.yml` and both signing jobs in `update-timestamp.yml` refuse to build on a published `targets.json` below the record, or of the same version with other bytes (`check_floor` in `release/lib.sh`), and once a release is recorded, finding nothing published is an error. Only this repository's writers can change the branch. Delete it only when starting a new root of trust (KEY-CEREMONY.md §6.6): `release/floor.sh reset`.
+
 #### If the timestamp job fails
 
 It opens an issue, "Update metadata re-signing failed" (or comments on the open one), and GitHub emails you about the failed run. A timestamp is good for 24 hours from the last good run, so there are usually two more tries before it expires.
 
 1. Open the run linked in the issue and find the failed step.
-   - **The job didn't start:** GitHub's runners are blocked (spending limit). Raise the limit, or set `FARO_SIGNING_RUNNER`.
+   - **The job didn't start:** GitHub's runners are down or blocked (see [githubstatus.com](https://www.githubstatus.com)). Run it again when they are back, or set `FARO_SIGNING_RUNNER`.
    - **No timestamp key / no deploy key:** a secret is missing or was replaced. Set it again (KEY-CEREMONY.md §4.3).
    - **verify failed:** read its error. A timestamp version that went backwards means a runner clock is wrong. A threshold error right after a root rotation means the secret still holds the old key.
    - **check-served timed out:** the files were pushed, but the site doesn't serve them. Look at the Pages build in `faro-project/updates` and at the DNS record.
+   - **"was rolled back", "was wiped or replaced", or "is not the … that was published":** `faro-project/updates` was changed by something other than the release jobs ([What was published, recorded here](#what-was-published-recorded-here)). Treat its deploy key and collaborators as compromised: replace the deploy key (`FARO_UPDATES_DEPLOY_KEY`) and check who has access. Then put back the newest published metadata: `git show origin/release-floor:floor.json` in this repository gives its version and SHA-256; in a clone of `faro-project/updates`, find the commit whose `targets.json` has that SHA-256 (`git log -p -- targets.json`, `shasum -a 256`), restore its `timestamp.json`, `targets.json` and `roots/` in a new commit (`git checkout <commit> -- timestamp.json targets.json roots`), and push it. The next run re-signs the timestamp.
 2. Fix it, run `gh workflow run update-timestamp.yml`, and close the issue once a run passes.
 
 If the timestamp does expire, nothing breaks for good: instances and computers keep running, they just take no update until the next good run.
@@ -717,7 +724,7 @@ The image copies `release/update-root.json` to `/usr/share/faro/update-root.json
 
 ### Testing the scripts
 
-`release/test-release.sh` runs the scripts end to end with throwaway keys, fake artifacts and a local Git repository standing in for `faro-project/updates`: a first release, re-signing, renewal, a root rotation that replaces the online keys, a second release, and the refusals. CI runs it in the `release-scripts` job. Locally:
+`release/test-release.sh` runs the scripts end to end with throwaway keys, fake artifacts and a local Git repository standing in for `faro-project/updates`: a first release, re-signing, renewal, a root rotation that replaces the online keys, a second release, the refusals, the record of what was published (a rolled-back, changed or wiped publishing location is refused) with a second local repository standing in for this one, and a new root of trust (KEY-CEREMONY.md §6.6). CI runs it in the `release-scripts` job. Locally:
 
 ```sh
 cargo build --release --locked -p faro-update --example faro-release
@@ -881,23 +888,27 @@ The app's Gradle build runs `crates/faro-android/build-android.sh <out-dir>`, wh
 
 ## CI runners
 
-**CI status (2026-11-27).** The repository is public, so GitHub's standard hosted runners are free and the Actions billing block ([#201](https://github.com/faro-project/faro/issues/201)) no longer stops jobs.
+**CI status (2026-11-28).** The repository is public, so GitHub's standard hosted runners are free and the Actions billing block ([#201](https://github.com/faro-project/faro/issues/201)) no longer stops jobs. CI on `main` passes on every runner below. Requiring the checks before a merge (branch protection) is still to be set up.
 
-Every workflow runs on GitHub's hosted runners. The project has one self-hosted runner registered (a maintainer's Mac), and **no workflow may use it**: a pull request's code runs on a workflow's runner, so a self-hosted runner would run anyone's code with write access, and a fork's code if the repository goes public. A job that runs on a pull request must name a hosted runner; the `build (linux/amd64)` test job of `container.yml` ignores `FARO_LINUX_X64_RUNNER` for that reason, and the variables below apply only to pushes, manual runs, tags and schedules. Anything that has to run on the project's own hardware (the real model set, `model-eval`) runs on `push` to `main` only.
+Every workflow runs on GitHub's hosted runners, and **no workflow may use a self-hosted one**: a pull request's code runs on a workflow's runner, and the repository is public, so a self-hosted runner would run a fork's code. A job that runs on a pull request must name a hosted runner; the `build (linux/amd64)` test job of `container.yml` ignores `FARO_LINUX_X64_RUNNER` for that reason, and the variables below apply only to pushes, manual runs, tags and schedules. The one exception is the model gate (`model-eval`): it needs the real model set, which GitHub's runners don't have: it runs only on `main` (pushes and manual runs) and only when the repository variable `FARO_MODEL_EVAL_RUNNER` names a runner that has the set; otherwise it shows as skipped.
 
 | Runner | Jobs |
 |---|---|
-| `macos-15` (Apple Silicon) | `test (macos)` (also `faro-detect` with ONNX Runtime), `macos-pkg`, `model-eval`, the release package (`release.yml`), `model` in `android.yml` (the image model) |
+| `macos-15` (Apple Silicon) | `test (macos)` (also `faro-detect` with ONNX Runtime), `macos-pkg`, the release package (`release.yml`), `model` in `android.yml` (the image model) |
 | `macos-15-intel` | `test (macos-intel)` (also `faro-detect` with ONNX Runtime), `macos-pkg-intel` |
-| `ubuntu-24.04` | `android` (`android.yml`: the Android app and its Rust core, on pushes to `main` and pull requests that touch them), `fmt`, `test (linux)`, `web`, `deny`, `release-scripts`, the amd64 container build and the multi-arch publish, the nightly `fuzz` workflow; in `release.yml` everything else on Linux, including the signing jobs; all of `update-timestamp.yml` |
+| `ubuntu-24.04` | `android` (`android.yml`: the Android app and its Rust core, on pushes to `main` and pull requests that touch them), `workflows`, `fmt`, `test (linux)`, `web`, `deny`, `release-scripts`, the amd64 container build and the multi-arch publish, the nightly `fuzz` workflow; in `release.yml` everything else on Linux, including the signing jobs; all of `update-timestamp.yml` |
 | `xcode-27` (Xcode 27 on macOS 27, Apple Silicon) | `ios` |
 | `ubuntu-24.04-arm` | the arm64 container build, and the arm64 server build in `release.yml` |
 | `windows-2025` | `test (windows)`, `windows-msi`, the release MSI (`release.yml`) |
 
 Both container platforms build natively, never under QEMU. The repository variables `FARO_LINUX_X64_RUNNER` (the amd64 build) and `FARO_SIGNING_RUNNER` (the jobs that read the update signing keys, [Releasing](#releasing)) take a runner as JSON, for example `"ubuntu-24.04"`, if either needs to move.
 
-**Cost.** The repository is private, so jobs use the org's Actions minutes, and macOS minutes count ten times (Windows twice). The macOS jobs are most of a CI run's cost. A new push to a pull request cancels its older CI run. **While the org's spending limit is reached, no job can start**, including the timestamp re-signing ([If the timestamp job fails](#if-the-timestamp-job-fails)).
+**Cost.** The repository is public, so GitHub's standard hosted runners cost nothing; larger runners would. A new push to a pull request still cancels its older CI run.
+
+**Artifacts and logs are public.** Anyone signed in to GitHub can read a run's log and download its artifacts. So nothing that only the project should see goes in either: the unsigned development packages (whose service accepts any program as the agent) are uploaded only when a manual CI run asks for them (`dev_packages`, kept 3 days), and otherwise only as a one-day handoff from `macos-pkg` to `macos-pkg-intel`, which deletes it; a release dry run deletes its artifacts once its draft has them; and fuzzing crashes are uploaded only encrypted ([Fuzzing](#fuzzing)).
 
 **Registry credentials.** The image is pushed with the job's `GITHUB_TOKEN`; there is no other registry secret. Only the `build` job (pushes to `main` and manual runs) and the `publish multi-arch image` job have `packages: write`, and only they log in to `ghcr.io`, logging out when the job ends. On a pull request the `test` job builds and smoke-tests both platforms with a read-only token, and pushes nothing. Both jobs show as `build (linux/amd64)` and `build (linux/arm64)`.
 
-The workflows install Rust (`dtolnay/rust-toolchain`), Node (`actions/setup-node`), cargo-about, cargo-deny and WiX themselves; everything else comes with GitHub's runner images. The `ios` job installs `xcodegen` with Homebrew.
+The workflows install Rust (`dtolnay/rust-toolchain`), Node (`actions/setup-node`), cargo-about, cargo-deny and WiX themselves; everything else comes with GitHub's runner images. The `ios` job installs `xcodegen` with Homebrew. The jobs that read an update signing key (`layout` in `release.yml`, `timestamp` and `renew-targets` in `update-timestamp.yml`) use the runner's own `rustup` instead (`release/build-faro-release.sh`), so the only actions in them are checkout and the artifact actions.
+
+**Pinned actions.** Every `uses:` names a full commit SHA, with the release it is in as a comment (`actions/checkout@<sha> # v5.1.0`), so a tag or branch moved upstream can't change what runs here. `dtolnay/rust-toolchain` has no releases: it is pinned to a commit of its `master` branch, which needs the `toolchain:` input. The `workflows` job in `ci.yml` runs `.github/check-workflows.sh`, which fails on an unpinned action and runs actionlint over every workflow (a workflow GitHub can't parse runs nothing, and nothing says so on the pull request). Dependabot (`.github/dependabot.yml`) proposes new SHAs once a month. To pin a new action, look up the commit of its release tag with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.

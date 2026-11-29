@@ -97,7 +97,7 @@ impl TrustedState {
 /// Verifies update metadata against a [`TrustedState`].
 ///
 /// Expected call sequence on every check (see the crate docs):
-/// 1. loop [`update_root`](Self::update_root) with `root/{v+1}.json` until
+/// 1. loop [`update_root`](Self::update_root) with `roots/{v+1}.json` until
 ///    the mirror has no newer root;
 /// 2. [`verify_timestamp`](Self::verify_timestamp);
 /// 3. fetch the targets document with a length cap of
