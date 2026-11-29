@@ -19,6 +19,8 @@ tracing.workspace = true
 # Everything else is Windows-only; on other targets this crate is only
 # `layout` and the pure half of `dns`.
 [target.'cfg(windows)'.dependencies]
+# The longest enrollment link (`ui::url`).
+faro-proto.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 windows = { version = "0.62", features = [

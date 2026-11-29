@@ -85,6 +85,11 @@ impl Platform {
     }
 }
 
+/// Longest `faro://enroll` link a device accepts (a real one is ~100
+/// bytes). `faro_client::link` parses links up to this, and the Windows
+/// agent forwards none longer to the agent already running.
+pub const MAX_ENROLL_LINK_LEN: usize = 4096;
+
 /// `POST /v1/devices/enroll`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollRequest {

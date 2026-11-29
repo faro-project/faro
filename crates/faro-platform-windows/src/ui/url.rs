@@ -83,8 +83,8 @@ pub const URL_OPEN_COMMAND: &str = r#""C:\Program Files\Faro\faro-agent.exe" ope
 pub const INSTANCE_MUTEX: &str = r"Local\FaroAgentUi";
 /// `COPYDATASTRUCT::dwData` of a forwarded link ("FARO").
 pub const COPYDATA_LINK: usize = 0x4641_524F;
-/// The longest link accepted (as `faro_ipc::MAX_TARGET_LEN`).
-pub const MAX_LINK_LEN: usize = 4096;
+/// The longest link accepted, the same as `faro_client::link::MAX_LINK_LEN`.
+pub const MAX_LINK_LEN: usize = faro_proto::api::MAX_ENROLL_LINK_LEN;
 /// How long `open-url` waits for an agent that is still starting.
 pub const FORWARD_WAIT: Duration = Duration::from_secs(15);
 
