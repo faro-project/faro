@@ -195,7 +195,7 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 
 ### 3.4 Capture scheduling
 
-- **Randomized interval**: exponential distribution with a mean of about 60 s, bounded to 15–180 s. The mean is configurable per member (30–300 s), and changing it notifies allies. *Status: today it is set in the service's `service.toml`; no web or menu control exists yet.*
+- **Randomized interval**: exponential distribution with a mean of about 60 s, clamped to `[max(15 s, mean/4), min(3 × mean, 900 s)]`: 15–180 s at the default mean, 75–900 s at a mean of 300 s (`faro_core::scheduler::interval_bounds_ms`). The mean is configurable per member (30–300 s), and changing it notifies allies. *Status: today it is set in the service's `service.toml`; no web or menu control exists yet.*
 - **Burst mode**: after a borderline or flagged result, sample every 5–10 s for 2 minutes.
 - **Skip unchanged frames**: if the perceptual hash (dHash) matches the last frame, reuse the previous result.
 - **Pause** while the screen is locked or the display is asleep, and record these states so gaps in the timeline are explained.
@@ -254,7 +254,7 @@ frame ─▶ dHash dedupe ─▶ preprocess
 
 - **Hash chain**: if events are deleted or reordered locally, the chain breaks. The instance checks continuity on headers only and raises an urgent `chain_gap` alert.
 - **Device signing**: Ed25519 over every header (so `urgency` can't be forged or downgraded in transit). Keys live in the Keychain / Secure Enclave on macOS, TPM via CNG on Windows, and a root-only file or TPM2 on Linux. *Status: Keychain, Secure Enclave, TPM and CNG keys are planned for desktop and Android. On macOS and Windows the key is a file in the protected state directory (`device.key`). Only the iOS app uses the Keychain.*
-- **Outbox**: SQLite in the service's protected directory. It only holds encrypted bodies, keeps about 30 days of data while offline and prunes oldest-clean-first.
+- **Outbox**: SQLite in the service's protected directory. It only holds encrypted bodies. While offline it drops clean (`none`) events after about 30 days by an age clock that never goes back; flags, settings changes, pauses and tamper events are never dropped for age, only oldest-first by class (`none`, then `normal`, then `urgent`) when the outbox passes 256 MB, and the newest 60 queued reports are kept. The member controls the wall clock, so setting it ahead must not erase anything allies are waiting for (`faro_core::Outbox::prune`).
 - **Clock tampering**: wall-clock and monotonic deltas are compared with each other and with the server's `Date` header.
 - **Which OS account**: flag and tamper bodies record the OS account the event came from, as a short local label (the account's short name). It lives inside the encrypted body only, so the instance never sees it, while allies and the member can tell accounts apart. Reports group the timeline by account.
 
