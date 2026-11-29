@@ -297,26 +297,7 @@ fn wide_to_string(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..len])
 }
 
-/// Largest size, preserving aspect ratio, whose longest side is at most
-/// `max_side`; never upscales, never rounds a side to zero.
-pub fn fit_within(width: u32, height: u32, max_side: u32) -> (u32, u32) {
-    let max_side = max_side.max(1);
-    let (w, h) = (width.max(1), height.max(1));
-    let longest = w.max(h);
-    if longest <= max_side {
-        return (w, h);
-    }
-    let scale = |side: u32| -> u32 {
-        let v =
-            (u64::from(side) * u64::from(max_side) + u64::from(longest) / 2) / u64::from(longest);
-        (v as u32).clamp(1, max_side)
-    };
-    if w >= h {
-        (max_side, scale(h))
-    } else {
-        (scale(w), max_side)
-    }
-}
+pub use faro_platform::fit_within;
 
 /// The deepest mip level of a `width`×`height` texture whose longest side
 /// is still at least `max_side` (level 0 when the texture is already
@@ -1267,15 +1248,6 @@ mod tests {
             "hash ids can't collide with GDI numbers"
         );
         assert_eq!(odd, display_id_from_device_name(r"\\?\VIRTUAL#1"), "stable");
-    }
-
-    #[test]
-    fn fit_keeps_aspect() {
-        assert_eq!(fit_within(1920, 1080, 768), (768, 432));
-        assert_eq!(fit_within(1080, 1920, 768), (432, 768));
-        assert_eq!(fit_within(640, 480, 768), (640, 480));
-        assert_eq!(fit_within(10000, 1, 768), (768, 1));
-        assert_eq!(fit_within(0, 0, 768), (1, 1));
     }
 
     #[test]
