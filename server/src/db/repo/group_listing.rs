@@ -30,6 +30,11 @@ pub const REQUEST_TTL_MS: i64 = 14 * 24 * 3600 * 1000;
 pub const COOLDOWN_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Open requests one person may have at once.
 pub const MAX_OPEN_REQUESTS: i64 = 5;
+/// New requests one person may make in a day, in all groups together, and
+/// to one group. Withdrawn and ended requests count: asking and withdrawing
+/// in a loop notifies the facilitators each time.
+pub const MAX_NEW_REQUESTS_PER_DAY: i64 = 10;
+pub const MAX_NEW_REQUESTS_PER_GROUP_PER_DAY: i64 = 2;
 /// Decided requests are deleted this long after they were decided.
 pub const KEEP_MS: i64 = 90 * 24 * 3600 * 1000;
 
@@ -99,6 +104,25 @@ pub async fn void_open(
     Ok(r.rows_affected())
 }
 
+/// `user`'s account is disabled or in its deletion hold: their open requests
+/// end, without a cool-down (GROUPS.md §9), so a facilitator is never told
+/// something about the account by `cannot_accept`.
+pub async fn void_for_user(
+    conn: &mut sqlx::AnyConnection,
+    user: &UserId,
+    now_ms: i64,
+) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE group_join_requests SET state = 'void', decided_at = $1
+         WHERE user_id = $2 AND state = 'open'",
+    )
+    .bind(now_ms)
+    .bind(user.as_str())
+    .execute(&mut *conn)
+    .await?;
+    Ok(r.rows_affected())
+}
+
 pub async fn count_open<'e>(
     e: impl Executor<'e, Database = Any>,
     user: &UserId,
@@ -159,6 +183,26 @@ pub async fn open_of<'e>(
     .as_ref()
     .map(request_from_row)
     .transpose()
+}
+
+/// How many requests `user` made since `since_ms` (to `group` if given, in
+/// any state, withdrawn ones too), and when the oldest of them was made.
+pub async fn made_since<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+    group: Option<&str>,
+    since_ms: i64,
+) -> Result<(i64, Option<i64>), sqlx::Error> {
+    let r = sqlx::query(
+        "SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM group_join_requests
+         WHERE user_id = $1 AND created_at > $2 AND ($3 = '' OR group_id = $3)",
+    )
+    .bind(user.as_str())
+    .bind(since_ms)
+    .bind(group.unwrap_or_default())
+    .fetch_one(e)
+    .await?;
+    Ok((r.try_get("n")?, r.try_get("oldest")?))
 }
 
 pub async fn insert<'e>(
@@ -554,6 +598,8 @@ pub async fn set_prefs<'e>(
 pub struct Remindee {
     pub user_id: UserId,
     pub prefs: MeetingPrefs,
+    /// Their reminder for this meeting is already written.
+    pub reminded: bool,
 }
 
 /// Groups with a meeting schedule that are still open: `(id, meeting_json)`.
@@ -571,18 +617,27 @@ pub async fn groups_with_meetings<'e>(
     .collect()
 }
 
-/// Active participants of `group` with their reminder choices.
+/// Active participants of `group` with their reminder choices, and whether
+/// the reminder for the meeting starting at `start_ms` is already written
+/// (the notice's `dedupe_key`, see `groups::tell_meeting_reminder`), so the
+/// pass can skip a group it has finished without opening a write transaction.
 pub async fn remindees<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
+    start_ms: i64,
 ) -> Result<Vec<Remindee>, sqlx::Error> {
     sqlx::query(
-        "SELECT p.user_id, m.reminders, m.email
+        "SELECT p.user_id, m.reminders, m.email,
+                CASE WHEN EXISTS (SELECT 1 FROM group_notices n
+                        WHERE n.dedupe_key = 'meeting_reminder:' || p.group_id || ':'
+                                             || p.user_id || ':' || $2)
+                     THEN 1 ELSE 0 END AS reminded
          FROM group_participants p
          LEFT JOIN group_meeting_prefs m ON m.group_id = p.group_id AND m.user_id = p.user_id
          WHERE p.group_id = $1 AND p.state = 'active' ORDER BY p.joined_at, p.id",
     )
     .bind(group)
+    .bind(start_ms.to_string())
     .fetch_all(e)
     .await?
     .iter()
@@ -593,6 +648,7 @@ pub async fn remindees<'e>(
                 reminders: r.try_get::<Option<i64>, _>("reminders")?.unwrap_or(1) != 0,
                 email: r.try_get::<Option<i64>, _>("email")?.map(|v| v != 0),
             },
+            reminded: r.try_get::<i64, _>("reminded")? != 0,
         })
     })
     .collect()

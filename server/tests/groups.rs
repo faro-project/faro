@@ -968,9 +968,30 @@ async fn invite_flow_binding_and_single_use() {
         "{states:?}"
     );
     assert!(
-        states.contains(&("cat".to_owned(), json!("not_accepted"))),
-        "{states:?}"
+        states.contains(&("cat".to_owned(), json!("pending"))),
+        "a decline reads as pending until it would have expired (#229): {states:?}"
     );
+    // And it counts for de-duplication until then: cat isn't invited again.
+    let again = t
+        .post(
+            &format!("/v1/groups/{gid}/invites"),
+            json!({ "user_ids": [c.id] }),
+            Some(&a.s),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CREATED, "{:?}", again.body);
+    assert_eq!(again.body["skipped"], 1, "{:?}", again.body);
+    t.clock.advance_ms(8 * DAY);
+    let list = t
+        .get(&format!("/v1/groups/{gid}/invites"), Some(&a.s))
+        .await;
+    assert!(list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["invited"] == "cat")
+        .all(|i| i["state"] == "not_accepted"));
     assert!(
         states.contains(&("new@example.org".to_owned(), json!("pending"))),
         "{states:?}"
@@ -1144,6 +1165,9 @@ async fn archive_is_read_only_then_deleted_and_never_touches_allies() {
     join(&t, &a, &gid, &b).await;
 
     let g = format!("/v1/groups/{gid}");
+    let share = json!({ "share_status": true, "share_allies": false });
+    let r = put(&t, &format!("{g}/me/sharing"), share.clone(), &b.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let r = del(&t, &g, &a.s).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let delete_after = r.body["delete_after_ms"].as_i64().unwrap();
@@ -1164,12 +1188,29 @@ async fn archive_is_read_only_then_deleted_and_never_touches_allies() {
         patch(&t, &g, json!({ "name": "x" }), &a.s).await,
         invite(&t, &a, &gid, &["x@example.org"]).await,
         del(&t, &g, &a.s).await,
-        del(&t, &format!("{g}/me"), &b.s).await,
         del(&t, &format!("{g}/participants/{}", b.id), &a.s).await,
+        // Starting to share is refused (#231).
+        put(
+            &t,
+            &format!("{g}/me/sharing"),
+            json!({ "share_status": true, "share_allies": true }),
+            &b.s,
+        )
+        .await,
     ] {
         assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
         assert_eq!(r.error_code(), "group_archived");
     }
+    // But stopping is not, nor is leaving: nobody keeps serving a status
+    // they can't turn off (#231).
+    let r = put(
+        &t,
+        &format!("{g}/me/sharing"),
+        json!({ "share_status": false, "share_allies": false }),
+        &b.s,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let l = t.get("/v1/groups", Some(&b.s)).await;
     assert_eq!(l.body[0]["delete_after_ms"], delete_after);
     // An archived group doesn't count against the per-user limit.
@@ -1177,6 +1218,21 @@ async fn archive_is_read_only_then_deleted_and_never_touches_allies() {
         repo::count_live_groups_of(t.state.db().pool(), &b.id)
             .await
             .unwrap(),
+        0
+    );
+
+    // Leaving works in an archived group, even for the last facilitator.
+    let r = del(&t, &format!("{g}/me"), &b.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["group_archived"], true);
+    let r = del(&t, &format!("{g}/me"), &a.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        count(
+            &t,
+            "SELECT COUNT(*) AS n FROM group_participants WHERE state = 'active'"
+        )
+        .await,
         0
     );
 
@@ -1680,4 +1736,118 @@ async fn offer_email_never_names_the_group() {
     for m in t.mailer.sent() {
         assert!(!m.text.contains("Zebra") && !m.subject.contains("Zebra"));
     }
+}
+
+/// #230: each invitation is an email from the instance, so a sender and an
+/// address are limited, across groups.
+#[tokio::test]
+async fn invitations_are_limited_per_sender_and_per_address() {
+    let t = TestApp::new().await;
+    let a = person(&t, "ann").await;
+    let gids = [
+        group_by(&t, &a).await,
+        group_by(&t, &a).await,
+        group_by(&t, &a).await,
+        group_by(&t, &a).await,
+    ];
+    let send = |gid: &str, emails: Vec<String>| {
+        let path = format!("/v1/groups/{gid}/invites");
+        let s = a.s.clone();
+        let t = &t;
+        async move { t.post(&path, json!({ "emails": emails }), Some(&s)).await }
+    };
+
+    // One address is invited at most 3 times a day, whoever asks and
+    // whichever group: the fourth is skipped like a repeat.
+    for (i, gid) in gids.iter().enumerate() {
+        let r = send(gid, vec!["target@example.org".to_owned()]).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+        let made = r.body["invites"].as_array().unwrap().len();
+        assert_eq!(made, usize::from(i < 3), "group {i}: {:?}", r.body);
+        assert_eq!(r.body["skipped"], usize::from(i >= 3));
+    }
+    t.clock.advance_ms(DAY);
+    let r = send(&gids[3], vec!["target@example.org".to_owned()]).await;
+    assert_eq!(
+        r.body["invites"].as_array().unwrap().len(),
+        1,
+        "{:?}",
+        r.body
+    );
+
+    // One person has at most 200 open at once, in all groups together.
+    let batch = |from: usize| -> Vec<String> {
+        (from..from + 50)
+            .map(|i| format!("u{i}@example.org"))
+            .collect()
+    };
+    // 4 are open already: 196 more fit.
+    for (gid, from) in [(&gids[0], 0), (&gids[1], 50), (&gids[2], 100)] {
+        let r = send(gid, batch(from)).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    }
+    let r = send(&gids[3], batch(150)).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+    assert_eq!(r.error_code(), "too_many_invites");
+    let r = send(&gids[3], batch(150)[..46].to_vec()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+
+    // Answered invitations free the slots but not the day's allowance: the
+    // invitations sent since the bucket last refilled are spent.
+    sqlx::query(
+        "UPDATE group_invites SET used_at = $1, used_by = inviter_id, outcome = 'declined'",
+    )
+    .bind(t.clock_ms())
+    .execute(t.state.db().pool())
+    .await
+    .unwrap();
+    let r = send(&gids[3], batch(300)).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{:?}", r.body);
+    t.clock.advance_ms(DAY);
+    let r = send(&gids[3], batch(300)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+}
+
+/// #231: archived or switched off, a person can still leave and stop sharing.
+#[tokio::test]
+async fn in_a_read_only_group_a_person_can_leave_and_stop_sharing() {
+    let t = TestApp::new().await;
+    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let a = person(&t, "ann").await;
+    let b = person(&t, "bob").await;
+    let gid = group_by(&t, &a).await;
+    join(&t, &a, &gid, &b).await;
+    let g = format!("/v1/groups/{gid}");
+    let on = json!({ "share_status": true, "share_allies": true });
+    let off = json!({ "share_status": false, "share_allies": false });
+    let status_only = json!({ "share_status": true, "share_allies": false });
+    assert_eq!(
+        put(&t, &format!("{g}/me/sharing"), status_only, &b.s)
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    admin_patch_groups(&t, &admin_s, json!({ "enabled": false })).await;
+    // Turning one more thing on is refused; what is on can go off.
+    let r = put(&t, &format!("{g}/me/sharing"), on, &b.s).await;
+    assert_eq!(r.error_code(), "groups_disabled");
+    let r = put(&t, &format!("{g}/me/sharing"), off, &b.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    // Nothing of bob's status is served any more.
+    let roster = t.get(&format!("{g}/participants"), Some(&a.s)).await;
+    let bob = roster.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["user_id"] == json!(b.id))
+        .unwrap();
+    assert_eq!(bob["status"], "not_shared", "{bob:?}");
+    // Leaving works, and the only facilitator too, with no one left to hand to.
+    let r = del(&t, &format!("{g}/me"), &b.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["group_archived"], false);
+    let r = del(&t, &format!("{g}/me"), &a.s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["group_archived"], true);
 }
