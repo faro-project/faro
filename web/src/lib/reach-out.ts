@@ -11,6 +11,8 @@
 
 import { equal, unb64Fixed } from './crypto/bytes.ts';
 import {
+	MAX_MESSAGE_CHARS,
+	MAX_MESSAGE_RECIPIENTS,
 	messageText,
 	newItemId,
 	openGroupMessageBytes,
@@ -25,8 +27,10 @@ import type { RosterState } from './crypto/roster.ts';
 import { verification, type Verification } from './keys/verified.ts';
 import type { AllyKey, MemberKeys } from './keys/keyring.svelte.ts';
 
-export const MAX_NOTE_CHARS = 500;
-export const MAX_NAMED = 32;
+/** The longest note, in characters: a group message's limit. */
+export const MAX_NOTE_CHARS = MAX_MESSAGE_CHARS;
+/** The most people one message names: a group message's limit. */
+export const MAX_NAMED = MAX_MESSAGE_RECIPIENTS;
 
 export type Audience = 'allies' | 'facilitators' | 'people' | 'group';
 export type Answer = 'call' | 'here';
