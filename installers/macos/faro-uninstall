@@ -118,12 +118,24 @@ fi
 # originals. Without the program, or if it fails, every network service
 # still pointing at Faro's resolver goes back to automatic DNS, so the
 # computer is never left without DNS.
+# A service points at Faro when it has DNS servers and every one is a
+# loopback address, in any order (sorting would depend on the locale: in
+# en_US "::1" sorts before "127.0.0.1").
+points_at_faro() {
+    local line any=0
+    while IFS= read -r line; do
+        case "$line" in
+            127.0.0.1 | ::1) any=1 ;;
+            *) return 1 ;;
+        esac
+    done
+    (( any ))
+}
 restore_dns_fallback() {
-    local svc servers
+    local svc
     networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | sed 's/^\*//' | while IFS= read -r svc; do
         [[ -n "$svc" ]] || continue
-        servers="$(networksetup -getdnsservers "$svc" 2>/dev/null | sort | tr '\n' ' ')"
-        if [[ "$servers" == "127.0.0.1 ::1 " || "$servers" == "127.0.0.1 " ]]; then
+        if networksetup -getdnsservers "$svc" 2>/dev/null | points_at_faro; then
             networksetup -setdnsservers "$svc" Empty || true
         fi
     done
