@@ -84,7 +84,7 @@ clients. `crates/faro-android/build-domains.sh <dir>` builds it from the pinned 
 pass that directory with `-Pfaro.domainsDir=<dir>` or `FARO_DOMAINS_DIR`. Its `domains.bin` and
 `domains.manifest.json` go to `assets/domains/` and its notice to `assets/notices/domains.txt`. At
 startup the app copies them to `noBackupFilesDir/faro/domains/`. An APK built with the list reports
-an urgent `integrity_failure` (`domain list (missing)` or `(changed)`) if that copy is missing or
+an urgent `integrity_failure` (`domain list (missing)`, `(changed)` or `(cannot load)`) if that copy is missing or
 doesn't load; one built without it rates addresses without categories and raises nothing.
 
 **A release build needs both** (and ONNX Runtime, and no `-Pfaro.dev=true`): `assembleRelease` and
