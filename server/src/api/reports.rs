@@ -250,6 +250,9 @@ async fn store(
             reports::insert_recipient(&mut *tx, report_id, &env.recipient, &env.key_id).await?;
         }
     }
+    // The liveness monitor expects one a day (`crate::liveness`); a re-sent
+    // duplicate never gets here, so it can't stand in for a new one.
+    crate::db::repo::devices::record_report(&mut *tx, &h.device_id, now).await?;
     tx.commit().await?;
     Ok(())
 }

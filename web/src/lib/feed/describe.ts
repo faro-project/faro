@@ -194,6 +194,14 @@ function describeAlert(
 				tone
 			};
 		case 'upload_stalled':
+			if ('reports_lapsed' in d) {
+				// It checks in but its daily report stopped arriving.
+				return {
+					title: `${device} isn't sending its reports`,
+					text: 'It is online, but no daily report has arrived for more than a day. Something may be blocking Faro.',
+					tone
+				};
+			}
 			return {
 				title: `${device} isn't sending what it records`,
 				text: 'It is online but holding back events. Something may be blocking Faro.',

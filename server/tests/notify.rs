@@ -437,7 +437,7 @@ async fn reports_notify_only_when_opted_in() {
     let t = TestApp::new().await;
     let (member, ms, _mkeys, dev) = t.active_device().await;
     // Default: reports (urgency none) are not notified.
-    upload_report(&t, &dev).await;
+    t.upload_report(&dev).await;
     t.notify_now().await;
     t.digest_now().await;
     assert!(t
@@ -453,42 +453,11 @@ async fn reports_notify_only_when_opted_in() {
     )
     .await;
     t.clock.advance_ms(1000);
-    upload_report(&t, &dev).await;
+    t.upload_report(&dev).await;
     t.digest_now().await;
     let d = t.digests_to("sam@example.org");
     assert_eq!(d.len(), 1);
     assert!(d[0].text.contains("1 new report"), "{}", d[0].text);
-}
-
-async fn upload_report(t: &TestApp, dev: &TestDevice) {
-    use faro_proto::report::{ReportHeader, ReportUpload};
-    let body = faro_crypto::seal_item(
-        b"report",
-        b"aad",
-        &[faro_crypto::Recipient {
-            user_id: dev.member_id.clone(),
-            pubkey: dev.member_enc,
-        }],
-    )
-    .unwrap();
-    let now = t.clock_ms();
-    let header = ReportHeader {
-        v: 1,
-        instance_id: t.instance_id(),
-        member_id: dev.member_id.clone(),
-        device_id: dev.id.clone(),
-        period_start_ms: now - 3600 * 1000,
-        period_end_ms: now,
-        first_seq: None,
-        last_seq: None,
-        body_hash: body.body_hash(),
-        body_len: body.ciphertext.len() as u64,
-    };
-    let sig = dev.key.sign(&header);
-    let r = t
-        .device_post(dev, "/v1/reports", &ReportUpload { header, sig, body })
-        .await;
-    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
 }
 
 #[tokio::test]

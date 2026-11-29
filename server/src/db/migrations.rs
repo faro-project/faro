@@ -119,6 +119,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "device_inbox_keys",
                     include_str!("../../migrations/0020_device_inbox_keys.sql"),
                 ),
+                (
+                    21,
+                    "report_cadence",
+                    include_str!("../../migrations/0021_report_cadence.sql"),
+                ),
             ]
         }
     }
