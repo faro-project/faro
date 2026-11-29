@@ -24,6 +24,9 @@ pub enum Seen {
     /// app or refused it, or the account was deleted. Its enrollment is
     /// cleared, so it shows as not enrolled and can be enrolled again.
     Removed,
+    /// The member left Faro on purpose (`leave`): the enrollment is
+    /// cleared.
+    Left,
     /// Approved, but the runtime isn't running: `error` if starting it
     /// failed.
     NotRunning {
@@ -95,6 +98,17 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
             false,
             false,
             Some("removed"),
+        ),
+        Seen::Left => status(
+            "You left Faro",
+            Some(
+                "Faro no longer monitors this phone, and your allies were told. You can \
+                 uninstall the app now, or enroll the phone again with a new code."
+                    .into(),
+            ),
+            false,
+            false,
+            Some("left"),
         ),
         Seen::NotRunning { error: Some(e) } => status(
             "Faro couldn't start",
@@ -243,6 +257,9 @@ mod tests {
         let s = android_status(&Seen::Removed);
         assert_eq!(s.problem.as_deref(), Some("removed"));
         // Not enrolled any more: the app offers to enroll it again.
+        assert!(!s.enrolled && !s.active);
+        let s = android_status(&Seen::Left);
+        assert_eq!(s.problem.as_deref(), Some("left"));
         assert!(!s.enrolled && !s.active);
         let s = android_status(&Seen::NotRunning { error: None });
         assert!(s.active && s.problem.is_none());

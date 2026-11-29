@@ -6,7 +6,7 @@ use crate::platform::{map_tamper, mono_clock, MonoClock, Shared, ACCESSIBILITY};
 use crate::status::{android_status, Seen};
 use crate::types::{
     AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, EnrollPreview, EnrolledDevice,
-    FaroAndroidError, ReachOutResult, SessionEvent,
+    FaroAndroidError, LeaveOutcome, ReachOutResult, SessionEvent,
 };
 use faro_client::reach_out::{web_reach_out_url, ReachOutOutcome};
 use faro_core::clock::{Clock, SystemClock};
@@ -14,15 +14,15 @@ use faro_core::Outbox;
 use faro_detect::Classifier;
 use faro_ipc::MemberStatus;
 use faro_proto::api::Platform;
-use faro_proto::body::TamperSignal;
+use faro_proto::body::{GoodbyeReason, TamperSignal};
 use faro_proto::SignPublicKey;
 use faro_service::client::{ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
 use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, EnrollLink};
 use faro_service::state::{self, StateDir, StateError, StateLock, ENDORSEMENT_FILE, LOCK_FILE};
 use faro_service::{
-    Config, InProcessFrameSource, Phase, Service, ServiceError, ServiceHandle, ServiceSignals,
-    ServiceStatus,
+    say_goodbye, Config, GoodbyeError, GoodbyeOptions, GoodbyeOutcome, InProcessFrameSource, Phase,
+    Service, ServiceError, ServiceHandle, ServiceSignals, ServiceStatus,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,10 +51,11 @@ pub const MODEL_MANIFEST: &str = "models/opennsfw/manifest.json";
 /// app), as it does the model.
 pub const DOMAINS_MANIFEST: &str = "domains/domains.manifest.json";
 
-/// Left in the state directory once the instance has retired this phone
-/// (its member removed or refused it, or the account was deleted) and its
-/// enrollment was cleared: the status says it was removed, and the phone
-/// can be enrolled again. The next enrollment removes it.
+/// Left in the state directory once the enrollment was cleared because
+/// the instance retired this phone (its member removed or refused it, or
+/// the account was deleted) or the member left Faro: the status says
+/// which, and the phone can be enrolled again. The next enrollment removes
+/// it.
 pub const RETIRED_FILE: &str = "retired.json";
 
 /// What [`RETIRED_FILE`] holds.
@@ -62,7 +63,17 @@ pub const RETIRED_FILE: &str = "retired.json";
 struct RetiredMark {
     /// When the enrollment was cleared (Unix ms).
     cleared_at_ms: i64,
+    /// The member left on purpose ([`FaroAndroid::leave`]), rather than
+    /// the instance retiring the phone.
+    #[serde(default)]
+    left: bool,
 }
+
+/// How long [`FaroAndroid::leave`] waits for the instance to acknowledge
+/// the goodbye.
+const GOODBYE_DELIVER: Duration = Duration::from_secs(20);
+/// How long it waits for the runtime to let go of the state.
+const GOODBYE_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// A `dev` build's lowered detection thresholds, under the data directory:
 /// a `[dev_thresholds]` section as in a desktop service.toml. Read only by a
@@ -194,6 +205,9 @@ struct Inner {
     approved: AtomicBool,
     /// The member removed the device (or the account was deleted).
     retired: Arc<AtomicBool>,
+    /// [`FaroAndroid::leave`] is saying goodbye: nothing may start the
+    /// runtime meanwhile.
+    leaving: AtomicBool,
     run: Mutex<Run>,
 }
 
@@ -480,6 +494,54 @@ impl FaroAndroid {
         self.inner.report_tamper_now(signal);
     }
 
+    /// Leave Faro on purpose (Settings → Leave Faro, docs/ANDROID.md §13):
+    /// monitoring stops, the allies get an urgent `goodbye` ("Faro was
+    /// removed from this phone"), and the enrollment is cleared, so the app
+    /// can be uninstalled or the phone enrolled again. Leaving is always
+    /// allowed and never silent: if the instance can't be reached nothing
+    /// changes (a `Network` error, and monitoring goes on), so the member
+    /// tries again online. Kotlin then deactivates the device admin.
+    /// Blocks for up to about half a minute; call it off the main thread.
+    pub fn leave(&self) -> Result<LeaveOutcome, FaroAndroidError> {
+        let i = &self.inner;
+        if i.dir.enrollment().is_err() {
+            return Ok(LeaveOutcome::NotEnrolled);
+        }
+        i.leaving.store(true, Ordering::SeqCst);
+        let result = self.say_goodbye();
+        i.leaving.store(false, Ordering::SeqCst);
+        let outcome = match result? {
+            Ok(GoodbyeOutcome::Delivered { .. }) => LeaveOutcome::Told,
+            Ok(GoodbyeOutcome::Queued { error, .. }) => {
+                tracing::warn!(%error, "the goodbye wasn't acknowledged");
+                LeaveOutcome::NotConfirmed
+            }
+            Ok(GoodbyeOutcome::NotActivated) => LeaveOutcome::NotApproved,
+            Ok(GoodbyeOutcome::AlreadyRetired(_)) => LeaveOutcome::AlreadyRemoved,
+            Ok(GoodbyeOutcome::NotEnrolled) => return Ok(LeaveOutcome::NotEnrolled),
+            Err(e) => {
+                // Nothing was written: monitoring goes on.
+                tracing::warn!(error = %e, "cannot leave now");
+                let _ = Inner::start(i);
+                return Err(match e {
+                    GoodbyeError::Unreachable(c) | GoodbyeError::Refused(c) => {
+                        crate::error::client_err(c)
+                    }
+                    GoodbyeError::State(e) => state_err(e),
+                    GoodbyeError::Enroll(e) => enroll_err(e),
+                    e => FaroAndroidError::Storage(e.to_string()),
+                });
+            }
+        };
+        if !forget_enrollment_as(&i.dir, i.opts.clock.wall_ms(), None, true) {
+            tracing::error!("left, but the enrollment couldn't be cleared");
+        }
+        i.retired.store(false, Ordering::SeqCst);
+        i.approved.store(false, Ordering::SeqCst);
+        tracing::info!(?outcome, "the member left Faro");
+        Ok(outcome)
+    }
+
     /// The screen locked or unlocked, or the display slept or woke. The
     /// runtime sees it at its next poll (within two seconds).
     pub fn session_changed(&self, change: SessionEvent) {
@@ -488,6 +550,33 @@ impl FaroAndroid {
 }
 
 impl FaroAndroid {
+    /// Stop the runtime, wait for it, and say goodbye.
+    fn say_goodbye(&self) -> Result<Result<GoodbyeOutcome, GoodbyeError>, FaroAndroidError> {
+        let i = &self.inner;
+        i.stop();
+        let stopping = lock(&i.run).stopping.take();
+        let mut cfg = Config {
+            state_dir: i.dir.path().to_owned(),
+            ..Config::default()
+        };
+        if let Some(c) = &i.opts.configure {
+            c(&mut cfg);
+        }
+        let mut opts = GoodbyeOptions::new(GoodbyeReason::Uninstalled);
+        opts.deliver_within = GOODBYE_DELIVER;
+        opts.lock_wait = GOODBYE_LOCK_WAIT;
+        opts.clock = Some(i.opts.clock.clone());
+        let client = i.opts.client.clone();
+        let goodbye = async move {
+            if let Some(s) = stopping {
+                let _ = s.await;
+            }
+            cfg.network.ca_file = cfg.network.ca_file.or(client.ca_file);
+            say_goodbye(&cfg, opts).await
+        };
+        i.block_on(goodbye)
+    }
+
     /// [`Self::new`] with other options (tests).
     pub fn with_options(
         data_dir: PathBuf,
@@ -517,6 +606,7 @@ impl FaroAndroid {
                 preview: Mutex::default(),
                 approved: AtomicBool::new(approved),
                 retired: Arc::new(AtomicBool::new(false)),
+                leaving: AtomicBool::new(false),
                 run: Mutex::default(),
             }),
         }))
@@ -569,6 +659,11 @@ fn is_retired(e: &EnrollError) -> bool {
 /// this does nothing and returns false; the runtime stops on the same
 /// refusal and clears it then.
 fn forget_enrollment(dir: &StateDir, now_ms: i64, held: Option<&StateLock>) -> bool {
+    forget_enrollment_as(dir, now_ms, held, false)
+}
+
+/// [`forget_enrollment`], marked as `left` on purpose or retired.
+fn forget_enrollment_as(dir: &StateDir, now_ms: i64, held: Option<&StateLock>, left: bool) -> bool {
     let _taken = match held {
         Some(_) => None,
         None => match dir.try_lock() {
@@ -608,11 +703,12 @@ fn forget_enrollment(dir: &StateDir, now_ms: i64, held: Option<&StateLock>) -> b
         RETIRED_FILE,
         &RetiredMark {
             cleared_at_ms: now_ms,
+            left,
         },
     ) {
         tracing::warn!(error = %e, "cannot write {RETIRED_FILE}");
     }
-    tracing::info!("the instance retired this phone; its enrollment is cleared");
+    tracing::info!(left, "the enrollment is cleared");
     true
 }
 
@@ -719,6 +815,9 @@ impl Inner {
 
     fn start(this: &Arc<Inner>) -> Result<(), FaroAndroidError> {
         this.dir.enrollment().map_err(state_err)?;
+        if this.leaving.load(Ordering::SeqCst) {
+            return Err(FaroAndroidError::State("leaving Faro".into()));
+        }
         if this.retired.load(Ordering::SeqCst) {
             return Err(FaroAndroidError::State(
                 "the member removed this phone; enroll it again".into(),
@@ -845,10 +944,15 @@ impl Inner {
 
     fn status(&self) -> AndroidStatus {
         let Ok(e) = self.dir.enrollment() else {
-            return android_status(if self.dir.exists(RETIRED_FILE) {
-                &Seen::Removed
-            } else {
-                &Seen::NotEnrolled
+            let mark = self
+                .dir
+                .read_json::<RetiredMark>(RETIRED_FILE)
+                .ok()
+                .flatten();
+            return android_status(match mark {
+                Some(m) if m.left => &Seen::Left,
+                Some(_) => &Seen::Removed,
+                None => &Seen::NotEnrolled,
             });
         };
         if self.retired.load(Ordering::SeqCst) {

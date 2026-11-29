@@ -61,7 +61,7 @@ The constraints that shape this design:
 
 ## 4. Principles (invariants)
 
-These add to the six invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep), and would join that list when Phase A ships.
+These add to the seven invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep), and would join that list when Phase A ships.
 
 1. **Filtering never leaves the phone.** Every block decision is made on the device from a project-signed list. No DNS query, URL or hostname is sent to the instance, the project or a third party in order to decide whether to block it.
 2. **Every protection layer is watched by another.** A layer that can be switched off has at least one other Faro component that notices and raises an urgent tamper event. When nothing is left to notice, the heartbeats stop.

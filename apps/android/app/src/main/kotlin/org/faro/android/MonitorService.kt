@@ -80,6 +80,11 @@ class MonitorService : Service() {
                 status = core.status()
             }
             if (status.enrolled && status.active) core.start()
+            if (status.problem == "left") {
+                // The member left Faro: nothing more to run or show.
+                stopSelf()
+                return
+            }
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(Notifications.ID_MONITOR, Notifications.monitoring(this, status.headline, status.enrolled))
         } catch (e: Exception) {

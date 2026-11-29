@@ -159,6 +159,10 @@ pub fn map_tamper(t: &AndroidTamper) -> Option<TamperSignal> {
             permission: DEVICE_ADMIN.into(),
             never_granted: false,
         },
+        AndroidTamper::DeviceAdminInactive { never_granted } => TamperSignal::PermissionRevoked {
+            permission: DEVICE_ADMIN.into(),
+            never_granted: *never_granted,
+        },
         AndroidTamper::BatteryOptimizationOn => TamperSignal::BatteryOptimizationOn,
         AndroidTamper::UsbDebuggingOn => TamperSignal::UsbDebuggingOn,
         AndroidTamper::SecureWindow { .. } => return None,

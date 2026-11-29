@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Faro's eyes: screenshots on demand, the app in front, and the address bar of a known browser.
@@ -96,6 +97,10 @@ class FaroAccessibilityService : AccessibilityService() {
         lastCaptureAt = SystemClock.elapsedRealtime()
 
         val latch = CountDownLatch(1)
+        val lock = Any()
+        // Set once the wait below has given up: a screenshot that arrives later is closed unread, or
+        // wiped if it was already being packed, so no pixels stay on the heap with nobody to zero them.
+        val abandoned = AtomicBoolean(false)
         var outcome: CaptureOutcome = CaptureOutcome.Unavailable("no answer")
         try {
             takeScreenshot(
@@ -103,7 +108,11 @@ class FaroAccessibilityService : AccessibilityService() {
                 executor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        outcome = try {
+                        if (abandoned.get()) {
+                            screenshot.hardwareBuffer.close()
+                            return
+                        }
+                        val result = try {
                             process(screenshot)
                         } catch (e: Exception) {
                             Log.w(TAG, "screenshot processing failed: ${e.javaClass.simpleName}")
@@ -111,11 +120,18 @@ class FaroAccessibilityService : AccessibilityService() {
                         } catch (_: OutOfMemoryError) {
                             CaptureOutcome.Unavailable("out of memory")
                         }
+                        synchronized(lock) {
+                            if (abandoned.get()) {
+                                (result as? CaptureOutcome.Frame)?.rgba?.fill(0)
+                            } else {
+                                outcome = result
+                            }
+                        }
                         latch.countDown()
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        outcome = failure(errorCode)
+                        synchronized(lock) { outcome = failure(errorCode) }
                         latch.countDown()
                     }
                 },
@@ -124,9 +140,13 @@ class FaroAccessibilityService : AccessibilityService() {
             return CaptureOutcome.Unavailable("takeScreenshot failed: ${e.javaClass.simpleName}")
         }
         if (!latch.await(CAPTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            synchronized(lock) {
+                abandoned.set(true)
+                (outcome as? CaptureOutcome.Frame)?.rgba?.fill(0)
+            }
             return CaptureOutcome.Unavailable("timed out")
         }
-        return outcome
+        return synchronized(lock) { outcome }
     }
 
     private fun failure(code: Int): CaptureOutcome = when (code) {

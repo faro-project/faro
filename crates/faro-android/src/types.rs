@@ -134,6 +134,12 @@ pub enum AndroidTamper {
     /// Device admin `onDisableRequested` / `onDisabled`:
     /// `permission_revoked` (`device_admin`), urgent.
     DeviceAdminDisableRequested,
+    /// Faro isn't an active device admin, so it could be uninstalled or
+    /// force-stopped with nothing said until the missed check-in:
+    /// `permission_revoked` (`device_admin`, `never_granted` when it never
+    /// was), urgent. Kotlin raises it once the member has had time to
+    /// finish setup.
+    DeviceAdminInactive { never_granted: bool },
     /// A `FLAG_SECURE` window of `app` (its package) is in front. Rust
     /// debounces it like a capture refused for it.
     SecureWindow { app: String },
@@ -183,6 +189,27 @@ pub enum ApprovalState {
     /// The member removed the device (or the account was deleted). Final:
     /// enroll again with a new code.
     Refused,
+}
+
+/// How [`crate::FaroAndroid::leave`] ended. In each case monitoring has
+/// ended and the enrollment is cleared: the app can be uninstalled, or the
+/// phone enrolled again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LeaveOutcome {
+    /// The instance acknowledged the `goodbye`: the allies are told that
+    /// Faro was removed from this phone.
+    Told,
+    /// The `goodbye` was written but the instance didn't acknowledge it in
+    /// time; the allies will see that the phone stopped checking in.
+    NotConfirmed,
+    /// The member never approved this phone, so there were no allies to
+    /// tell.
+    NotApproved,
+    /// The instance had already retired this phone; the allies were told
+    /// then.
+    AlreadyRemoved,
+    /// The phone wasn't enrolled.
+    NotEnrolled,
 }
 
 /// What happened when the member tapped Reach out
@@ -236,7 +263,7 @@ pub struct AndroidStatus {
     pub paused_until_ms: Option<i64>,
     /// A stable code for what is wrong, if anything, so the app can offer
     /// the fix: `accessibility_off`, `capture_failing`, `unreachable`,
-    /// `identity_mismatch`, `removed`, `start_failed`.
+    /// `identity_mismatch`, `removed`, `left`, `start_failed`.
     pub problem: Option<String>,
 }
 

@@ -4,7 +4,7 @@
 mod support;
 
 use faro_android::{
-    AndroidTamper, ApprovalState, FaroAndroidError, PermissionState, ReachOutResult,
+    AndroidTamper, ApprovalState, FaroAndroidError, LeaveOutcome, PermissionState, ReachOutResult,
 };
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
@@ -621,4 +621,65 @@ async fn a_removed_or_refused_phone_can_be_enrolled_again() {
     })
     .await;
     core.stop();
+}
+
+/// Leave Faro on purpose: monitoring stops, the allies get one urgent
+/// goodbye, the enrollment is cleared and stays cleared after a restart,
+/// and the phone can be enrolled again (#216).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_says_goodbye_and_clears_the_enrollment() {
+    support::init_logging();
+    let w = World::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let phone = FakePhone::new();
+
+    // Not enrolled: nothing to leave.
+    let core = phone_core(tmp.path(), phone.clone(), None);
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.leave()).await.unwrap(),
+        LeaveOutcome::NotEnrolled
+    );
+    drop(core);
+
+    let (core, dev) = approved(&w, tmp.path(), phone.clone(), None).await;
+    core.start().unwrap();
+    eventually("the boot", async || {
+        (!w.stored_kinds(&dev).await.is_empty()).then_some(())
+    })
+    .await;
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.leave()).await.unwrap(),
+        LeaveOutcome::Told
+    );
+    let events = w.events(&dev).await;
+    let goodbyes: Vec<_> = events
+        .iter()
+        .filter(|e| e.1 == EventKind::Goodbye)
+        .collect();
+    assert_eq!(goodbyes.len(), 1, "{events:?}");
+    assert_eq!(goodbyes[0].2, Urgency::Urgent);
+    let s = core.status();
+    assert_eq!(s.problem.as_deref(), Some("left"), "{s:?}");
+    assert!(!s.enrolled && !s.active);
+    assert!(!core.state_dir().join("enrollment.json").exists());
+    assert!(matches!(core.start(), Err(FaroAndroidError::State(_))));
+    // Nothing follows the goodbye.
+    let after = w.stored_seqs(&dev).await.len();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(w.stored_seqs(&dev).await.len(), after);
+    drop(core);
+    let core = phone_core(tmp.path(), phone.clone(), None);
+    assert_eq!(core.status().problem.as_deref(), Some("left"));
+
+    // Enrolled again, then left before approval: nobody to tell.
+    enroll(&w, &core).await;
+    assert!(core.status().enrolled);
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.leave()).await.unwrap(),
+        LeaveOutcome::NotApproved
+    );
+    assert!(!core.status().enrolled);
 }

@@ -125,4 +125,41 @@
     <!-- Notice screen -->
     <string name="notice_title">Notice from Faro</string>
     <string name="notice_ok">OK</string>
+    <!-- Errors from the core (ErrorText) -->
+    <string name="error_certificate_title">Couldn\'t verify this instance\'s certificate</string>
+    <string name="error_certificate_body">The address answered, but with a certificate this phone doesn\'t trust, so Faro sent nothing to it. If the address is right, tell whoever runs your instance: the certificate may have expired, or be for another name.</string>
+    <string name="error_network_title">Couldn\'t reach your instance</string>
+    <string name="error_network_body">Check that this phone is online and that the address is right, then try again.</string>
+    <string name="error_instance_title">Your instance said no</string>
+    <string name="error_instance_body">The instance refused, or it isn\'t a Faro instance this app can use. The details are below.</string>
+    <string name="error_integrity_title">Something didn\'t check out</string>
+    <string name="error_integrity_body">What the instance sent doesn\'t match what Faro expected, so Faro trusted nothing and stored nothing. Start again with a new link. If it happens again, tell whoever runs your instance.</string>
+    <string name="error_invalid_title">That didn\'t work</string>
+    <string name="error_invalid_body">Check the link or the code, and try again.</string>
+    <string name="error_state_title">Faro can\'t do that now</string>
+    <string name="error_state_body">The details are below.</string>
+    <string name="error_other_title">Something went wrong</string>
+    <string name="error_other_body">Try again. If it keeps happening, restart the phone.</string>
+
+    <!-- Leave Faro -->
+    <string name="leave_heading">Leave Faro</string>
+    <string name="leave_intro">You can leave at any time. Your allies are told first: they get a message that Faro was removed from this phone. Then Faro turns its device protection off, and you can uninstall the app.</string>
+    <string name="leave_button">Leave Faro…</string>
+    <string name="leave_confirm_title">Leave Faro?</string>
+    <string name="leave_confirm_message">Faro stops monitoring this phone, and your allies are told that Faro was removed from it. If this phone is offline, nothing changes until it can reach your instance.</string>
+    <string name="leave_confirm_yes">Tell my allies and leave</string>
+    <string name="leave_confirm_stay">Stay</string>
+    <string name="leave_working">Telling your allies…</string>
+    <string name="leave_done_title">You left Faro</string>
+    <string name="leave_done_told">Your allies were told, and Faro\'s device protection is off on this phone.</string>
+    <string name="leave_done_not_confirmed">Faro told your instance, but it didn\'t confirm in time. If the message didn\'t reach your allies, they\'ll see that this phone stopped checking in. Faro\'s device protection is off on this phone.</string>
+    <string name="leave_done_not_approved">This phone was never approved, so there were no allies to tell. Faro\'s device protection is off on this phone.</string>
+    <string name="leave_done_already_removed">This phone had already been removed in the web app, and your allies were told then. Faro\'s device protection is off on this phone.</string>
+    <string name="leave_done_not_enrolled">This phone wasn\'t enrolled, so there was nobody to tell.</string>
+    <string name="leave_done_uninstall">You can uninstall Faro now: touch and hold its icon, then choose Uninstall. To use Faro again, enroll this phone with a new code.</string>
+    <string name="leave_failed_title">Faro couldn\'t leave yet</string>
+    <string name="leave_failed_body">Nothing has changed: Faro is still on and still reporting. Try again when this phone is online.</string>
+    <string name="enroll_no_screen_lock">This phone has no screen lock, so Faro can\'t check that it\'s you, and anyone holding it could enroll it. Consider setting a screen lock first.</string>
+    <string name="enroll_credential_title">Confirm it\'s you</string>
+    <string name="enroll_credential_subtitle">Faro is about to enroll this phone with “%1$s”.</string>
 </resources>

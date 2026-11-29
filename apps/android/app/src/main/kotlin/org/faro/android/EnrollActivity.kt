@@ -87,7 +87,16 @@ class EnrollActivity : Activity() {
         screen.title(getString(R.string.enroll_confirm_title, p.instanceName))
         screen.body(getString(R.string.enroll_confirm_body, p.instanceUrl))
         p.memberFingerprint?.let { screen.body(getString(R.string.enroll_member_fingerprint, it)) }
-        screen.button(getString(R.string.enroll_confirm_yes)) { enroll() }
+        if (!CredentialCheck.hasScreenLock(this)) screen.small(getString(R.string.enroll_no_screen_lock))
+        screen.button(getString(R.string.enroll_confirm_yes)) {
+            CredentialCheck.confirm(
+                this,
+                getString(R.string.enroll_credential_title),
+                getString(R.string.enroll_credential_subtitle, p.instanceName),
+                onConfirmed = { enroll() },
+                onCancelled = {},
+            )
+        }
         screen.button(getString(R.string.enroll_cancel)) { finish() }
     }
 
@@ -98,6 +107,7 @@ class EnrollActivity : Activity() {
         worker.execute {
             try {
                 val device = FaroCore.get(this).enroll(link, name)
+                Leaving.clear(this)
                 MonitorService.start(this)
                 runOnUiThread { if (!isDestroyed) showWaiting(device.deviceFingerprint) }
                 startPolling()
@@ -162,7 +172,10 @@ class EnrollActivity : Activity() {
     private fun showFailure(e: Exception) {
         screen.clear()
         screen.title(getString(R.string.enroll_title))
-        screen.body(getString(R.string.enroll_failed, e.message ?: e.javaClass.simpleName))
+        val text = ErrorText.of(this, e)
+        screen.section(text.title)
+        screen.body(text.body)
+        text.detail?.let { screen.small(it) }
         screen.button(getString(R.string.enroll_try_again)) { showInput(null, null) }
     }
 

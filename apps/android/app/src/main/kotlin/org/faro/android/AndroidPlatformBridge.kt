@@ -97,6 +97,22 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
         val off = !connected && accessibilitySeen() && now - missingSince >= ACCESSIBILITY_GRACE_MS
         tamper.level("accessibility", off, AndroidTamper.AccessibilityDisabled)
 
+        // Device protection (device admin). Turned off: the receiver reports it at once; this also
+        // covers a removal it didn't hear. Never turned on: reported once the member has had
+        // ADMIN_GRACE_MS to finish setup, since uninstalling would otherwise be silent.
+        val admin = Permissions.isAdminActive(context)
+        val wall = System.currentTimeMillis()
+        if (admin) {
+            markSeen(KEY_ADMIN_SEEN)
+            prefs().edit().remove(KEY_ADMIN_MISSING_SINCE).apply()
+        } else if (prefs().getLong(KEY_ADMIN_MISSING_SINCE, 0L) == 0L) {
+            prefs().edit().putLong(KEY_ADMIN_MISSING_SINCE, wall).apply()
+        }
+        val adminSeen = seen(KEY_ADMIN_SEEN)
+        val missingFor = wall - prefs().getLong(KEY_ADMIN_MISSING_SINCE, wall)
+        val adminOff = !admin && !Leaving.hasLeft(context) && (adminSeen || missingFor >= ADMIN_GRACE_MS)
+        tamper.level("device_admin", adminOff, AndroidTamper.DeviceAdminInactive(!adminSeen))
+
         val batteryOptimised = !Permissions.isBatteryExempt(context)
         tamper.level("battery", batteryOptimised, AndroidTamper.BatteryOptimizationOn)
 
@@ -108,11 +124,15 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
 
     private fun prefs() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun accessibilitySeen(): Boolean = prefs().getBoolean(KEY_ACCESSIBILITY_SEEN, false)
+    private fun seen(key: String): Boolean = prefs().getBoolean(key, false)
 
-    private fun markAccessibilitySeen() {
-        if (!accessibilitySeen()) prefs().edit().putBoolean(KEY_ACCESSIBILITY_SEEN, true).apply()
+    private fun markSeen(key: String) {
+        if (!seen(key)) prefs().edit().putBoolean(key, true).apply()
     }
+
+    private fun accessibilitySeen(): Boolean = seen(KEY_ACCESSIBILITY_SEEN)
+
+    private fun markAccessibilitySeen() = markSeen(KEY_ACCESSIBILITY_SEEN)
 
     override fun showNotice(text: String) {
         NoticeStore.show(context, text)
@@ -125,5 +145,9 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
         // Set the first time Faro's accessibility service is seen connected; kept across restarts,
         // so a service that is off after a reboot still counts as turned off.
         const val KEY_ACCESSIBILITY_SEEN = "accessibility_seen"
+        // The same for device protection, and since when it has been off (wall clock, ms).
+        const val KEY_ADMIN_SEEN = "device_admin_seen"
+        const val KEY_ADMIN_MISSING_SINCE = "device_admin_missing_since"
+        const val ADMIN_GRACE_MS = 15 * 60_000L
     }
 }
