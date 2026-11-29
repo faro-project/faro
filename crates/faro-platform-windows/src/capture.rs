@@ -52,19 +52,25 @@
 //! user switching away from it, a disconnected RDP client), capture fails
 //! with [`CaptureError::SecureDesktop`], [`CaptureError::Locked`] or
 //! [`CaptureError::Disconnected`], which become
-//! [`PlatformError::Unavailable`]: an expected pause, never tamper. The
-//! checks run before each capture and again after a failure, because the
-//! desktop can switch mid-capture (that is what `ACCESS_LOST` usually means).
+//! [`PlatformError::Unavailable`]. The checks run before each capture and
+//! again after a failure, because the desktop can switch mid-capture (that
+//! is what `ACCESS_LOST` usually means). These are failed captures all the
+//! same: the agent reports every one as `CaptureFailed`, and the service
+//! counts them all towards `capture_failing` (ARCHITECTURE.md §3.7). A lock
+//! or sleep pauses the schedule itself, so a locked screen is rarely
+//! captured at all; a UAC prompt is usually gone within a capture or two.
 //!
-//! Only the secure desktop (which a user process can't open) and the
-//! system's own desktops count as a pause. A desktop the user created with
-//! `CreateDesktop` + `SwitchDesktop` can be opened, so it is **captured**:
-//! the platform thread attaches to it with `SetThreadDesktop` for the
-//! duration of the capture ([`session::attach_input_desktop`]) and goes
-//! back afterwards. If it can't, the capture fails with
-//! [`CaptureError::OtherDesktop`], a failure (not `Unavailable`), so the
-//! service counts it toward `CaptureFailing` instead of treating it as a
-//! pause. The foreground, browser and hidden-window reads attach the same way.
+//! Only desktops that are the system's count as the secure desktop: one a
+//! user process can't open, or one SYSTEM owns
+//! ([`session::InputDesktop::is_benign_pause`]). A desktop's name proves
+//! nothing (a user can create one called `Screen-saver`). A desktop the
+//! user created with `CreateDesktop` + `SwitchDesktop` is owned by that
+//! user, so it is **captured**: the platform thread attaches to it with
+//! `SetThreadDesktop` for the duration of the capture
+//! ([`session::attach_input_desktop`]) and goes back afterwards. If it
+//! can't, the capture fails with [`CaptureError::OtherDesktop`], which
+//! names the desktop. The foreground, browser and hidden-window reads
+//! attach the same way, and read nothing while the system's desktop is up.
 //!
 //! # Physical pixels
 //!
@@ -162,8 +168,9 @@ pub enum CaptureBackend {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
     /// The secure desktop (UAC, Ctrl+Alt+Del, lock or logon screen) or
-    /// another desktop has the input.
-    #[error("the secure desktop is showing")]
+    /// another desktop of the system's has the input; or a desktop this
+    /// process can't open at all, which a user can also make.
+    #[error("the secure desktop, or a desktop Faro can't open, is showing")]
     SecureDesktop,
     /// A desktop a user created (`CreateDesktop` + `SwitchDesktop`) has the
     /// input and this thread could not follow it, so nothing can be seen.

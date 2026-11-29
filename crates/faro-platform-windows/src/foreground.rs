@@ -267,8 +267,9 @@ impl WinForeground {
 /// `Some(None)` means already on it.
 fn follow_input_desktop() -> Option<Option<crate::session::DesktopGuard>> {
     if crate::session::input_desktop().is_benign_pause() {
-        // Secure desktop: reads there are the same as before (nothing useful).
-        return Some(None);
+        // The system's desktop: nothing to read there, and this thread's
+        // own desktop would give the window from before it came up.
+        return None;
     }
     crate::session::attach_input_desktop().ok()
 }
