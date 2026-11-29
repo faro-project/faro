@@ -60,6 +60,8 @@ pub mod capture;
 #[cfg(target_os = "macos")]
 mod cf;
 #[cfg(target_os = "macos")]
+pub mod codesign;
+#[cfg(target_os = "macos")]
 pub mod command;
 #[cfg(target_os = "macos")]
 pub mod convert;

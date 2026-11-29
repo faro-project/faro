@@ -19,6 +19,13 @@
 # its log file, and neither launchd job may send output to a file. A
 # release package's service must ignore [dev_thresholds] in service.toml.
 #
+# A release package must be signed as the service and Gatekeeper check it:
+# the agent satisfies the default config's agent_requirement, the agent and
+# the service are signed by the team with their identifiers and the
+# hardened runtime in every slice, without entitlements that let other
+# code in, and the package with a Developer ID Installer certificate of
+# that team.
+#
 # The domain list must be there with its manifest, at the bundle_version
 # of crates/faro-detect/domains/sources.toml and with no refused source,
 # and notices/domains.txt with every source's attribution and the licence
@@ -60,6 +67,30 @@ refused_sources="$(awk -F'"' '/^\[\[source\]\]/ { name = "" } /^name = / { name 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 fail() { echo "check-pkg: $*" >&2; exit 1; }
+# check_hardened PROGRAM IDENTIFIER TEAM: validly signed, with that signing
+# identifier and Team ID, and in every slice the hardened runtime and none
+# of the entitlements that would let other code into it
+# (faro_platform_macos::codesign::INJECTION_ENTITLEMENTS). Without them, a
+# user could load code of their own into the signed agent, and the
+# service's signature check would still pass.
+check_hardened() {
+    local prog="$1" want_id="$2" want_team="$3" name a info flags ents e
+    name="$(basename "$prog")"
+    codesign --verify --strict "$prog" || fail "$name: invalid signature"
+    for a in ${want_archs//,/ }; do
+        info="$(codesign -dv --arch "$a" "$prog" 2>&1)" || fail "$name ($a): cannot read the signature"
+        [[ "$(sed -n 's/^Identifier=//p' <<< "$info")" == "$want_id" ]] || fail "$name ($a): signing identifier is not $want_id"
+        [[ "$(sed -n 's/^TeamIdentifier=//p' <<< "$info")" == "$want_team" ]] || fail "$name ($a): not signed by team $want_team"
+        flags="$(sed -n 's/.* flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<< "$info")"
+        [[ ",$flags," == *,runtime,* ]] || fail "$name ($a): not signed with the hardened runtime (flags: ${flags:-none})"
+        ents="$(codesign -d --arch "$a" --entitlements - --xml "$prog" 2>/dev/null || true)"
+        for e in com.apple.security.cs.disable-library-validation \
+            com.apple.security.cs.allow-dyld-environment-variables \
+            com.apple.security.get-task-allow; do
+            if grep -qF "$e" <<< "$ents"; then fail "$name ($a): has the entitlement $e"; fi
+        done
+    done
+}
 
 pkgutil --expand "$pkg" "$work/x"
 component="$work/x/faro-component.pkg"
@@ -304,8 +335,26 @@ info="$work/payload/Library/Faro/Faro Agent.app/Contents/Info.plist"
 [[ "$(plutil -extract LSMinimumSystemVersion raw "$info")" == "$min_os" ]] || fail "agent LSMinimumSystemVersion (want $min_os)"
 [[ "$(plutil -extract LimitLoadToSessionType raw "$work/payload/Library/LaunchAgents/org.faro.agent.plist")" == Aqua ]] \
     || fail "the agent must load in every GUI session"
-codesign --verify --strict "$work/payload/Library/Faro/Faro Agent.app" || fail "agent signature"
-[[ "$(codesign -dv "$work/payload/Library/Faro/Faro Agent.app" 2>&1 | sed -n 's/^Identifier=//p')" == org.faro.agent ]] \
+agent_app="$work/payload/Library/Faro/Faro Agent.app"
+codesign --verify --strict "$agent_app" || fail "agent signature"
+[[ "$(codesign -dv "$agent_app" 2>&1 | sed -n 's/^Identifier=//p')" == org.faro.agent ]] \
     || fail "agent signing identifier"
+
+# A release package's signatures, as the service and Gatekeeper will
+# check them (a --dev package is signed ad hoc and has none of this).
+if [[ "$(basename "$pkg")" != *-dev.pkg ]]; then
+    # The packaged agent satisfies the requirement the packaged config
+    # makes the service check (crates/faro-service/src/source/codesign.rs).
+    req="$(sed -n "s/^agent_requirement = '\(.*\)'\$/\1/p" "$work/payload/Library/Faro/service.toml.default")"
+    [[ -n "$req" ]] || fail "service.toml.default has no agent_requirement"
+    codesign --verify --strict --test-requirement="=$req" "$agent_app" \
+        || fail "the packaged agent does not satisfy service.toml.default's agent_requirement"
+    check_hardened "$agent_app" org.faro.agent "$team"
+    check_hardened "$service" org.faro.service "$team"
+    # The installer itself: Faro's Developer ID Installer certificate.
+    signature="$(pkgutil --check-signature "$pkg")" || fail "the package is not signed"
+    grep -qE "^ *1\. Developer ID Installer: .* \($team\)" <<< "$signature" \
+        || fail "the package is not signed with a Developer ID Installer certificate of team $team: $signature"
+fi
 
 echo "check-pkg: $pkg is well-formed"

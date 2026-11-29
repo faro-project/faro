@@ -124,6 +124,14 @@ else
     # faro-service compiles it in (option_env!) to check update packages'
     # signatures, so every cargo run below must see it.
     export FARO_TEAM_ID
+    # What the service requires of the agent (`ipc.agent_requirement`):
+    # Faro's identifier, signed with a Developer ID Application certificate
+    # (the two marker extensions Apple puts on the intermediate and the
+    # leaf, so another kind of certificate of the same team doesn't pass)
+    # of this team. The service also requires the hardened runtime, which
+    # the requirement language can't express
+    # (crates/faro-service/src/source/codesign.rs).
+    agent_requirement="anchor apple generic and identifier \"org.faro.agent\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$FARO_TEAM_ID\""
 fi
 
 # Every slice is built for the oldest macOS the package installs on.
@@ -258,7 +266,7 @@ plutil -lint -s "$app/Contents/Info.plist"
     else
         echo
         echo "[ipc]"
-        echo "agent_requirement = 'anchor apple generic and identifier \"org.faro.agent\" and certificate leaf[subject.OU] = \"$FARO_TEAM_ID\"'"
+        echo "agent_requirement = '$agent_requirement'"
     fi
 } > "$root/Library/Faro/service.toml.default"
 chmod 644 "$root/Library/Faro/service.toml.default"
@@ -277,8 +285,7 @@ fi
 codesign --verify --strict --verbose=1 "$app"
 codesign --verify --strict --verbose=1 "$root/Library/Faro/bin/faro-service"
 if (( ! dev )); then
-    req="anchor apple generic and identifier \"org.faro.agent\" and certificate leaf[subject.OU] = \"$FARO_TEAM_ID\""
-    codesign --verify --test-requirement="=$req" "$app"
+    codesign --verify --strict --test-requirement="=$agent_requirement" "$app"
 fi
 
 echo "==> building the package"

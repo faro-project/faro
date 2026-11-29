@@ -333,17 +333,14 @@ pub use live::{on_screen_windows, read_now, resolve_process};
 
 mod live {
     use super::*;
+    use crate::cf;
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::NSRunningApplication;
-    use objc2_core_foundation::{CFDictionary, CFString};
+    use objc2_core_foundation::CFDictionary;
     use objc2_core_graphics::{
         kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName,
         kCGWindowOwnerPID, kCGWindowSharingState, CGWindowListCopyWindowInfo, CGWindowListOption,
     };
-    use std::ffi::c_void;
-    use std::ptr;
-
-    use crate::cf;
 
     /// Every on-screen window, front to back. Titles are not read.
     pub fn on_screen_windows() -> Vec<WindowInfo> {
@@ -396,108 +393,23 @@ mod live {
         String::from_utf8(buf).ok()
     }
 
-    type CFTypeRef = *const c_void;
-
-    #[link(name = "Security", kind = "framework")]
-    extern "C" {
-        static kSecGuestAttributePid: CFTypeRef;
-        fn SecCodeCopyGuestWithAttributes(
-            host: CFTypeRef,
-            attributes: CFTypeRef,
-            flags: u32,
-            guest: *mut CFTypeRef,
-        ) -> i32;
-        fn SecRequirementCreateWithString(
-            text: CFTypeRef,
-            flags: u32,
-            requirement: *mut CFTypeRef,
-        ) -> i32;
-        fn SecCodeCheckValidity(code: CFTypeRef, flags: u32, requirement: CFTypeRef) -> i32;
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        static kCFTypeDictionaryKeyCallBacks: c_void;
-        static kCFTypeDictionaryValueCallBacks: c_void;
-        fn CFNumberCreate(alloc: CFTypeRef, the_type: isize, value: *const c_void) -> CFTypeRef;
-        fn CFDictionaryCreate(
-            alloc: CFTypeRef,
-            keys: *const CFTypeRef,
-            values: *const CFTypeRef,
-            count: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> CFTypeRef;
-        fn CFRelease(cf: CFTypeRef);
-    }
-
-    extern "C" {
-        fn csops(pid: i32, ops: u32, useraddr: *mut c_void, usersize: usize) -> i32;
-    }
-
-    const CS_OPS_STATUS: u32 = 0;
-    /// `CS_PLATFORM_BINARY`: the kernel treats the code as part of the OS.
-    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
-    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
-
     /// Whether `pid` is a platform binary (kernel flag) whose code
     /// satisfies `anchor apple and identifier "<identifier>"` (checked by
     /// Security.framework against the live process, so a copy of the file
     /// elsewhere, or a process that merely claims the bundle id, fails).
     pub fn is_platform_binary(pid: i32, identifier: &str) -> bool {
-        let mut flags: u32 = 0;
-        // SAFETY: `flags` is a writable u32 and the size passed is 4.
-        let rc = unsafe { csops(pid, CS_OPS_STATUS, (&raw mut flags).cast(), 4) };
-        if rc != 0 || flags & CS_PLATFORM_BINARY == 0 {
+        use crate::codesign::{flags::CS_PLATFORM_BINARY, kernel_status, Guest, Requirement};
+        if kernel_status(pid).is_none_or(|s| s & CS_PLATFORM_BINARY == 0) {
             return false;
         }
         if identifier.contains(['"', '\\']) {
             return false;
         }
-        let text = CFString::from_str(&format!("anchor apple and identifier \"{identifier}\""));
-        let mut req: CFTypeRef = ptr::null();
-        // SAFETY: `text` is a valid CFString; `req` receives a +1 reference.
-        let status = unsafe {
-            SecRequirementCreateWithString((&*text as *const CFString).cast(), 0, &mut req)
-        };
-        if status != 0 || req.is_null() {
+        let Ok(req) = Requirement::parse(&format!("anchor apple and identifier \"{identifier}\""))
+        else {
             return false;
-        }
-        let mut ok = false;
-        // SAFETY: every object created below is released before returning;
-        // the key and callbacks are immutable framework statics.
-        unsafe {
-            let num = CFNumberCreate(
-                ptr::null(),
-                K_CF_NUMBER_SINT32_TYPE,
-                (&raw const pid).cast(),
-            );
-            if !num.is_null() {
-                let keys = [kSecGuestAttributePid];
-                let values = [num];
-                let attrs = CFDictionaryCreate(
-                    ptr::null(),
-                    keys.as_ptr(),
-                    values.as_ptr(),
-                    1,
-                    &raw const kCFTypeDictionaryKeyCallBacks,
-                    &raw const kCFTypeDictionaryValueCallBacks,
-                );
-                if !attrs.is_null() {
-                    let mut code: CFTypeRef = ptr::null();
-                    if SecCodeCopyGuestWithAttributes(ptr::null(), attrs, 0, &mut code) == 0
-                        && !code.is_null()
-                    {
-                        ok = SecCodeCheckValidity(code, 0, req) == 0;
-                        CFRelease(code);
-                    }
-                    CFRelease(attrs);
-                }
-                CFRelease(num);
-            }
-            CFRelease(req);
-        }
-        ok
+        };
+        Guest::by_pid(pid).is_ok_and(|g| g.check(Some(&req)).is_ok())
     }
 
     /// Bundle id, display name and executable path of `pid`, and whether it

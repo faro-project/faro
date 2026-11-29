@@ -160,7 +160,10 @@ pub struct IpcConfig {
     pub allowed_uids: Vec<u32>,
     /// The code-signing *designated requirement* the agent binary must
     /// satisfy (macOS), e.g. `anchor apple generic and identifier
-    /// "org.faro.agent" and certificate leaf[subject.OU] = "TEAMID"`.
+    /// "org.faro.agent" and certificate leaf[subject.OU] = "TEAMID"` (the
+    /// package's adds the Developer ID markers, `installers/macos/
+    /// build-pkg.sh`). On macOS the agent must also run with the hardened
+    /// runtime, whatever this says (`source::codesign`).
     /// Required for a root service: without it any program the user runs
     /// could pose as the agent (§3.1). Only `dev` builds accept agents by
     /// uid alone.
