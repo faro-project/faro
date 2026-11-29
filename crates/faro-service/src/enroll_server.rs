@@ -154,15 +154,33 @@ fn euid() -> u32 {
 
 /// The text of the administrator prompt: the instance as the service
 /// discovered it, never as the agent described it.
+///
+/// The host comes first, on a line of its own: the name is the instance's
+/// own choice, so it could otherwise pose as another host (quotes, a long
+/// name pushing the real host out of sight, bidi overrides reordering what
+/// follows). The name is cleaned like an ally's name (controls, bidi and
+/// other invisible format characters removed, at most 64 characters;
+/// `faro_proto::keys::sanitize_ally_name`) and loses its quotes.
 pub fn approval_prompt(name: &str, url: &Url) -> String {
-    let clean = |s: &str| -> String { s.chars().filter(|c| !c.is_control()).collect() };
-    let host = url.host_str().unwrap_or("");
+    let host: String = url
+        .host_str()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let name: String = faro_proto::keys::sanitize_ally_name(name)
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '"' | '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{ab}' | '\u{bb}'
+            )
+        })
+        .collect();
     format!(
-        "Faro wants to enroll this computer with \u{201c}{}\u{201d} ({}). Faro will then \
-         monitor every account on this computer. Enter an administrator\u{2019}s name and \
-         password to allow this.",
-        clean(name),
-        clean(host)
+        "Faro wants to enroll this computer with the Faro instance at {host}\n\n\
+         It calls itself \u{201c}{name}\u{201d}. Faro will then monitor every account on \
+         this computer. Enter an administrator\u{2019}s name and password to allow this."
     )
 }
 
@@ -798,12 +816,39 @@ mod tests {
     fn the_prompt_names_the_instance_without_control_characters() {
         let url = Url::parse("https://faro.example.org/").unwrap();
         let p = approval_prompt("Sam\u{7}'s Faro", &url);
+        let (first, rest) = p.split_once("\n\n").expect("the host on its own line");
+        assert!(first.ends_with("at faro.example.org"), "{p}");
+        assert!(rest.contains("\u{201c}Sam's Faro\u{201d}"), "{p}");
+        assert!(p.contains("every account"));
+        assert!(!p.chars().any(|c| c.is_control() && c != '\n'));
+    }
+
+    /// #255: a name can't pose as another host: the real host comes
+    /// first, and quotes, bidi overrides and length are taken out.
+    #[test]
+    fn the_prompt_cannot_be_spoofed_by_the_instance_name() {
+        let url = Url::parse("https://evil.example/").unwrap();
+        let name = format!(
+            "Church\u{201d} (faro.church.org).{}\u{202e}gro.hcruhc",
+            " ".repeat(100)
+        );
+        let p = approval_prompt(&name, &url);
         assert!(
-            p.contains("\u{201c}Sam's Faro\u{201d} (faro.example.org)"),
+            p.starts_with(
+                "Faro wants to enroll this computer with the Faro instance at evil.example\n"
+            ),
             "{p}"
         );
-        assert!(p.contains("every account"));
-        assert!(!p.chars().any(char::is_control));
+        assert!(!p.contains('\u{202e}'), "{p}");
+        let quoted = p
+            .split('\u{201c}')
+            .nth(1)
+            .unwrap()
+            .split('\u{201d}')
+            .next()
+            .unwrap();
+        assert!(quoted.chars().count() <= 64, "{quoted:?}");
+        assert!(!quoted.contains('"'), "{quoted:?}");
     }
 
     #[test]
