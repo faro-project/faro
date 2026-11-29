@@ -521,16 +521,51 @@ async fn set_account_disabled(
     }))
 }
 
-/// `GET /admin/api/groups`: every group as **metadata only**: name, size,
-/// facilitators, whether listed, dates, and whether it has no facilitator
-/// (GROUPS.md §11). Never a roster beyond the facilitators, a description,
-/// or anything inside a group.
+/// Groups per page of `GET /admin/api/groups` when `limit` is left out.
+const ADMIN_GROUPS_PAGE: i64 = 100;
+/// The most groups one page may ask for.
+const ADMIN_GROUPS_PAGE_MAX: i64 = 500;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupsQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// One page of `GET /admin/api/groups`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AdminGroupsPage {
+    pub groups: Vec<groups::AdminGroupRow>,
+    /// The `offset` of the next page; absent on the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<i64>,
+}
+
+/// `GET /admin/api/groups?limit=&offset=`: groups, newest first, as
+/// **metadata only**: name, size, facilitators, whether listed, dates, and
+/// whether it has no facilitator (GROUPS.md §11). Never a roster beyond the
+/// facilitators, a description, or anything inside a group. Paged: `limit`
+/// (default 100, at most 500) and `offset`.
 pub async fn list_groups(
     State(state): State<AppState>,
     s: SessionUser,
-) -> AppResult<Json<Vec<groups::AdminGroupRow>>> {
+    axum::extract::Query(q): axum::extract::Query<GroupsQuery>,
+) -> AppResult<Json<AdminGroupsPage>> {
     s.require_admin()?;
-    Ok(Json(groups::list_for_admin(state.db().pool()).await?))
+    let limit = q.limit.unwrap_or(ADMIN_GROUPS_PAGE);
+    let offset = q.offset.unwrap_or(0);
+    if !(1..=ADMIN_GROUPS_PAGE_MAX).contains(&limit) || offset < 0 {
+        return Err(AppError::bad_request(
+            "invalid_paging",
+            format!("limit is 1 to {ADMIN_GROUPS_PAGE_MAX} and offset is 0 or more"),
+        ));
+    }
+    let (groups, more) = groups::list_for_admin(state.db().pool(), limit, offset).await?;
+    Ok(Json(AdminGroupsPage {
+        next_offset: more.then(|| offset + limit),
+        groups,
+    }))
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]

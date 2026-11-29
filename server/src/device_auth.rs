@@ -145,7 +145,8 @@ pub async fn authenticate(
     let sig = header_str(headers, auth_headers::SIGNATURE)
         .and_then(|v| Signature::from_b64(v.trim()))
         .ok_or(AppError::Unauthorized)?;
-    if (state.now_ms() - ts).abs() > REQUEST_MAX_SKEW_MS {
+    // `abs_diff`, not `now - ts`: `ts` is the client's and may be `i64::MIN`.
+    if state.now_ms().abs_diff(ts) > REQUEST_MAX_SKEW_MS.unsigned_abs() {
         return Err(AppError::AuthFailed("clock_skew"));
     }
 

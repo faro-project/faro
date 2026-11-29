@@ -35,9 +35,16 @@
 # Prebuilt amd64 + arm64 images are published to ghcr.io/faro-project/faro-server
 # by .github/workflows/container.yml. See docs/SELF-HOSTING.md.
 
+# Base images are pinned by digest (the multi-arch index, so amd64 and arm64
+# both resolve), with the tag kept for people to read. A digest never changes
+# under a build, so the published image can't pick up a different base by
+# accident. It also stops a rebuild from taking Debian's security updates: the
+# weekly Docker update in .github/dependabot.yml opens a pull request to move
+# each digest, and a release should be built after merging those.
+
 # Web app: plain static files, the same on every platform, so it is built
 # once on the build machine's own platform rather than under emulation.
-FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS web
+FROM --platform=$BUILDPLATFORM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/.npmrc ./
@@ -52,7 +59,7 @@ RUN npm run build
 # Third-party notices for faro-server's Rust crates, from Cargo.lock
 # (release/notices/third-party.sh). The same for every platform, so made
 # once on the build machine's own, like the web app.
-FROM --platform=$BUILDPLATFORM rust:1.99.1-slim-trixie AS notices
+FROM --platform=$BUILDPLATFORM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS notices
 
 WORKDIR /src
 COPY release/notices/third-party.sh /tmp/third-party.sh
@@ -66,7 +73,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Builder: Rust 1.99.1 on Debian 13 (trixie). The workspace needs Rust >= 1.94.
 # The runtime stage below must use the same Debian release, because the
 # binary links against that release's glibc.
-FROM rust:1.99.1-slim-trixie AS builder
+FROM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS builder
 
 WORKDIR /src
 COPY . .
@@ -97,7 +104,7 @@ RUN mkdir -p /out/share/faro \
 # Runtime: Debian 13 slim, matching the builder's glibc. Kept to Debian
 # rather than distroless so `docker compose exec faro faro-server backup`,
 # restore with tar, and the bash health check all work in the container.
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # faro-server itself verifies TLS (SMTP, Postgres, ACME) against root
 # certificates compiled into the binary; the OS store is installed for any

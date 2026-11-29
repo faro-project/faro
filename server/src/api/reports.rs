@@ -76,7 +76,7 @@ fn check_shape(state: &AppState, device: &AuthedDevice, up: &ReportUpload) -> Ap
         ));
     }
     if h.period_end_ms < h.period_start_ms
-        || h.period_end_ms - h.period_start_ms > MAX_REPORT_PERIOD_MS
+        || h.period_end_ms.abs_diff(h.period_start_ms) > MAX_REPORT_PERIOD_MS.unsigned_abs()
     {
         return Err(bad("invalid_period", "report period is invalid"));
     }

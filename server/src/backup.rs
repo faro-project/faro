@@ -137,6 +137,13 @@ pub async fn run(
         Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
         _ => PathBuf::from("."),
     };
+    let partial = parent.join(format!(
+        ".{}.partial",
+        out.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "backup.tar".to_owned())
+    ));
+    sweep_stale(&parent, &partial, STALE_AFTER);
     let scratch_dir = parent.join(format!(".faro-backup-{}", crate::tokens::new_hex_id()));
     // Not `_all`: the random name must be new, so nothing else can have
     // planted a file where the snapshot goes. Private: it holds a full copy
@@ -175,10 +182,17 @@ pub async fn run(
          created (unix ms): {}\n\n\
          Restore:\n\
          1. Stop faro-server.\n\
-         2. Extract into the data directory: tar -xf <this file> -C <data_dir>\n\
+         2. Delete faro.db, faro.db-wal and faro.db-shm from the data directory. A leftover\n\
+            -wal file would be replayed onto the restored database.\n\
+         3. Extract into the data directory: tar -xf <this file> -C <data_dir>\n\
             (faro.db is the SQLite database; if you use a custom database_url, move it there.)\n\
-         3. Make sure identity.key is mode 0600 and the directory 0700.\n\
-         4. Start faro-server. It refuses to start if identity.key does not match the database.\n\
+         4. Make sure identity.key is mode 0600 and the directory 0700, and that both belong\n\
+            to the user faro-server runs as.\n\
+         5. Start faro-server. It refuses to start if identity.key does not match the database.\n\
+         \n\
+         Devices that uploaded after this backup was made raise a chain-gap alert on their\n\
+         next upload, and their allies are told. Warn members and allies before restoring.\n\
+         See the self-hosting guide, section 9.\n\
          {}\n",
         crate::SERVER_VERSION,
         inst.id,
@@ -189,12 +203,7 @@ pub async fn run(
 
     let job = TarJob {
         out: out.to_owned(),
-        partial: parent.join(format!(
-            ".{}.partial",
-            out.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "backup.tar".to_owned())
-        )),
+        partial,
         snapshot,
         identity,
         config: config_path.map(Path::to_owned),
@@ -255,12 +264,11 @@ impl TarJob {
             .map_err(io(&self.partial))?;
 
         if let Some(s) = &self.snapshot {
-            tar.append_path_with_name(s, "faro.db").map_err(io(s))?;
+            append_file(&mut tar, s, "faro.db")?;
         }
-        tar.append_path_with_name(&self.identity, IDENTITY_FILE)
-            .map_err(io(&self.identity))?;
+        append_file(&mut tar, &self.identity, IDENTITY_FILE)?;
         if let Some(c) = &self.config {
-            tar.append_path_with_name(c, "faro.toml").map_err(io(c))?;
+            append_file(&mut tar, c, "faro.toml")?;
         }
         let mut n = 0;
         // Canonical layout only: blobs/aa/bb/<id>; the tmp dir is skipped.
@@ -276,11 +284,12 @@ impl TarJob {
                         continue;
                     }
                     let p = d2.join(&name);
-                    match tar.append_path_with_name(&p, format!("blobs/{l1}/{l2}/{name}")) {
+                    match append_file(&mut tar, &p, &format!("blobs/{l1}/{l2}/{name}")) {
                         Ok(()) => n += 1,
                         // Deleted by retention while we were copying.
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(io(&p)(e)),
+                        Err(BackupError::Io { source, .. })
+                            if source.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
                     }
                 }
             }
@@ -289,6 +298,62 @@ impl TarJob {
         file.flush().map_err(io(&self.partial))?;
         file.sync_all().map_err(io(&self.partial))?;
         Ok(n)
+    }
+}
+
+/// Add the file at `path` under `name`, storing the bytes the path leads to.
+/// A symlinked `identity.key` or config (a Kubernetes or Docker secret mount
+/// is one) would otherwise be archived as a link to a path that doesn't exist
+/// after a restore, and the backup would look fine without holding the key.
+/// The file is opened (which follows links) and the header is made from the
+/// open file, so what is archived is what was read.
+fn append_file(tar: &mut tar::Builder<File>, path: &Path, name: &str) -> Result<(), BackupError> {
+    let mut f = File::open(path).map_err(io(path))?;
+    if !f.metadata().map_err(io(path))?.is_file() {
+        return Err(io(path)(std::io::Error::other("not a regular file")));
+    }
+    tar.append_file(name, &mut f).map_err(io(path))
+}
+
+/// How old a leftover must be before a new backup removes it, so a backup
+/// that is still running (a slow one, or an overlapping cron job) is left
+/// alone.
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Remove what a killed backup (SIGKILL, a container restart) left in
+/// `dir`: `.faro-backup-<id>` scratch folders (each holds a full copy of the
+/// database) and `.faro-*.partial` archives or `own_partial`, when older than
+/// `max_age`. Best effort: failures are ignored.
+fn sweep_stale(dir: &Path, own_partial: &Path, max_age: std::time::Duration) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let is_dir = name.starts_with(".faro-backup-");
+        let is_partial =
+            name.ends_with(".partial") && (name.starts_with(".faro-") || e.path() == own_partial);
+        if !is_dir && !is_partial {
+            continue;
+        }
+        let Ok(md) = e.path().symlink_metadata() else {
+            continue;
+        };
+        let old = md
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= max_age);
+        if !old {
+            continue;
+        }
+        if md.is_dir() && is_dir {
+            let _ = std::fs::remove_dir_all(e.path());
+        } else if md.is_file() && is_partial {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
@@ -379,6 +444,49 @@ mod tests {
             Path::new(&t).parent().unwrap().join("a").join("faro.db")
         );
         assert!(snapshot_target(&d.path().join("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_is_archived_as_its_bytes() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real-key");
+        std::fs::write(&real, b"seed-bytes").unwrap();
+        let link = d.path().join("identity.key");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let out = d.path().join("x.tar");
+        let mut tar = tar::Builder::new(File::create(&out).unwrap());
+        append_file(&mut tar, &link, "identity.key").unwrap();
+        // A directory is refused, not archived empty.
+        assert!(append_file(&mut tar, d.path(), "dir").is_err());
+        tar.into_inner().unwrap();
+        let mut ar = tar::Archive::new(File::open(&out).unwrap());
+        let mut e = ar.entries().unwrap().next().unwrap().unwrap();
+        assert!(e.header().entry_type().is_file());
+        let mut body = String::new();
+        std::io::Read::read_to_string(&mut e, &mut body).unwrap();
+        assert_eq!(body, "seed-bytes");
+    }
+
+    #[test]
+    fn sweeping_removes_only_old_backup_leftovers() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = d.path().join(".faro-backup-abc");
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::write(scratch.join("faro.db"), b"x").unwrap();
+        let own = d.path().join(".mine.tar.partial");
+        let other = d.path().join(".faro-2026.tar.partial");
+        let keep = d.path().join("faro-2026.tar");
+        let unrelated = d.path().join(".other.partial");
+        for f in [&own, &other, &keep, &unrelated] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        // Fresh: left alone, since a backup may be running.
+        sweep_stale(d.path(), &own, STALE_AFTER);
+        assert!(scratch.exists() && own.exists() && other.exists());
+        sweep_stale(d.path(), &own, std::time::Duration::ZERO);
+        assert!(!scratch.exists() && !own.exists() && !other.exists());
+        assert!(keep.exists() && unrelated.exists());
     }
 
     #[test]

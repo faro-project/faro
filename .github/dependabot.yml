@@ -1,9 +1,15 @@
-# Dependabot version updates for the GitHub Actions the workflows use.
-# Every action is pinned to a commit SHA with its release in a comment
-# (.github/check-workflows.sh); Dependabot moves both together, once a
-# month, in one pull request. Cargo and npm updates stay manual.
+# Dependabot version updates for what is pinned by digest or commit, which
+# nothing else moves. Cargo and npm updates stay manual.
 version: 2
 updates:
+  # The Docker base images in deploy/Dockerfile, pinned by digest.
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+  # The GitHub Actions the workflows use. Every action is pinned to a
+  # commit SHA with its release in a comment (.github/check-workflows.sh);
+  # Dependabot moves both together, once a month, in one pull request.
   - package-ecosystem: github-actions
     directory: /
     schedule:

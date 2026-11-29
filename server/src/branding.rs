@@ -174,7 +174,7 @@ impl BrandingSettings {
 /// Unicode bidirectional controls, zero-width characters and other format
 /// characters. They could make operator text read differently from what it
 /// says, or hide part of it.
-fn is_hidden_format_char(c: char) -> bool {
+pub(crate) fn is_hidden_format_char(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'                // soft hyphen

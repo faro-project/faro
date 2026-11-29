@@ -28,6 +28,8 @@ behind_proxy = true
 
 # Development only: allows http:// public URLs and prints emails to the console. FARO_DEV
 dev = false
+# Allow dev together with an https:// public_url (refused otherwise).                FARO_DEV_ALLOW_HTTPS
+# dev_allow_https = false
 
 [instance]
 # Shown to members when they enroll a device.                                   FARO_INSTANCE_NAME
