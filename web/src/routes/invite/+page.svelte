@@ -275,7 +275,10 @@
 			<p class="muted">
 				As an ally you're told when something needs attention, and you can read what
 				{info.inviter_display_name} shares with you after unlocking it with your own passphrase. The people
-				who run this server can't read it. Valid until {date(info.expires_at_ms)}.
+				who run this server can't read it, with one limit: you unlock it in a page this server sends you
+				(<a href={resolve('/privacy')}>What this instance can see</a> says more). Valid until {date(
+					info.expires_at_ms
+				)}.
 			</p>
 
 			{#if !session.loaded}

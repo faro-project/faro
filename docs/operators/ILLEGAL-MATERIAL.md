@@ -1,5 +1,7 @@
 # If you see what looks like child sexual abuse material
 
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`.*
+
 > **This is not legal advice.** The Faro project is not your lawyer, and the law is different from country to country and state to state. **Operators: have a lawyer check this guidance, and add your own local details, before you rely on it or hand it to allies.**
 
 > **If a child is in danger right now, call your local emergency number** (for example 911 in the US, 999 in the UK, or 112 across the European Union). Do that before anything else in this guide.
@@ -71,7 +73,7 @@ This section explains what evidence exists, so that you, the hotline or the poli
 
 ### There is no clear picture anywhere
 
-Faro never saves a clear screenshot. Not on the member's computer, not on the server, not anywhere. The full picture exists only in the computer's memory for a moment, while Faro checks it and makes a blurred copy, and is then wiped. What Faro keeps of a flagged moment is a **small blurred picture**: about 320 pixels wide, strongly blurred and then pixelated, on the member's computer, before anything is saved or sent. It is made to show the general idea ("a video with a person in it") without the explicit detail. **Nobody can un-blur it**, and there is no setting that keeps clear pictures.
+Faro never saves a clear screenshot. Not on the member's computer, not on the server, not anywhere. The full picture exists only in the computer's memory for a moment, while Faro checks it and makes a blurred copy, and is then wiped. What Faro keeps of a flagged moment is a **small blurred picture**: about 320 pixels wide, strongly blurred and then pixelated, on the member's computer, before anything is saved or sent. It is made to show the general idea ("a video with a person in it") without the explicit detail. Faro can't un-blur it, and there is no setting that keeps clear pictures, so Faro never shows anyone a clear image. A blurred picture can still be recognisable, and it can still be upsetting.
 
 So an ally will usually suspect CSAM from the **context** (a website name, an app, a window title) rather than from the picture itself. Faro's image check rates a screen as explicit or not; it has no "suggestive" rating ([BETA.md §4.2](../BETA.md#42-what-faro-doesnt-flag)), so it misses much borderline content. Its flags say nothing about anyone's age, and Faro doesn't look for child abuse material specifically.
 
@@ -106,7 +108,7 @@ Faro deletes old data automatically, once a day, on the instance's schedule. Far
 
 - **This instance's settings:** [FILL IN: your retention periods, from Admin → Settings].
 - **A member can shorten** how long their own items are kept, to as little as 7 days. The change only applies to items that arrive after it, and their allies are told.
-- **If the member deletes their account**, their allies are emailed at once, and after a 7-day hold everything about them is deleted from the server, including all their encrypted items.
+- **If the member deletes their account**, their allies are emailed straight away, or in their next digest, and after a 7-day hold everything about them is deleted from the server, including all their encrypted items.
 - **Backups** made by the operator hold a copy of the server's data, still encrypted, until those backups are deleted.
 - **An ally can't keep anything.** When an item is deleted from the server, it is gone for allies too: Faro says "The details are no longer stored".
 
@@ -125,9 +127,9 @@ So **time matters**. Encrypted items may be deleted within days or weeks. Tell t
 
 Several actions in Faro **always email the member and their allies**. That is by design, so Faro can never be used to monitor anyone secretly. In this situation it matters:
 
-- **Disabling the member's account** emails the member and every ally straight away. Those emails can't be switched off. It also doesn't stop monitoring: the member's computers keep reporting to their allies.
+- **Disabling the member's account** emails the member and every ally straight away, or in an ally's next digest. Those emails can't be switched off, only moved to the digest. It also doesn't stop monitoring: the member's computers keep reporting to their allies.
 - **Requesting the account's deletion** is the other thing an admin can do to a member's account. It emails the member and everyone in a partnership with them, and after 7 days it **destroys all of the member's encrypted items** on the server. This is the most damaging thing you could do here. **Do not do it** while a report is open.
-- Admins have no other way to act on a member's account: they can't remove allies or computers, and they can't see content.
+- Admins have no other way to act on a member's account: they can't remove allies or computers, and they can't read content (see the limit in section 5).
 
 Before you disable an account, request or confirm a deletion, change settings, delete backups, or do anything else that touches the member's data, **ask the police or the hotline, and your lawyer**. Don't delete or change anything once you know about a report.
 

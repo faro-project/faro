@@ -1,5 +1,7 @@
 # Developing Faro
 
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`.*
+
 **Audience:** contributors working on the Rust workspace, the web app, and the iPhone and Android apps.
 
 **Contents**

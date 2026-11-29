@@ -320,7 +320,10 @@
 			<h1>Your allies</h1>
 			<p>
 				Allies are people you trust to see your reports and alerts. Everything is encrypted to them
-				and to you only; the people who run this server can't read it.
+				and to you only. The people who run this server can't read it, with one limit: you unlock it
+				in a page this server sends you (<a href={resolve('/privacy')}>
+					What this instance can see
+				</a> says more).
 			</p>
 		</div>
 

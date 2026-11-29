@@ -233,7 +233,7 @@ struct NoticeView: View {
                     }
                 }
                 if let code = model.status?.memberFingerprint {
-                    LabeledContent("Safety code", value: code)
+                    LabeledContent("Member key fingerprint", value: code)
                 }
             } header: {
                 Eyebrow("Faro instance")
@@ -266,10 +266,10 @@ struct NoticeView: View {
                         }
                     }
                     if r.allies.isEmpty || MonthlyNotice.namesEveryAlly(r.allies.map(\.name)) {
-                        Text("This list comes from the one you signed in the web app, names included, so the instance can't add anyone to it or change what they are called. Each safety code is the one your web app shows next to that ally. You can change your allies there at any time.")
+                        Text("This list comes from the one you signed in the web app, names included, so the instance can't add anyone to it or change what they are called. Each safety code is the one you compared with that ally before you approved them. The web app shows it only while an ally is waiting for your approval. You can change your allies there at any time.")
                             .font(.footnote).foregroundStyle(Theme.muted)
                     } else {
-                        Text("This list comes from the one you signed in the web app, so the instance can't add anyone to it. It was signed before Faro put names in the list, so it holds each ally's key, not their name: your web app shows each ally's name next to the same safety code. The names appear here after the next change to your allies. You can change them there at any time.")
+                        Text("This list comes from the one you signed in the web app, so the instance can't add anyone to it. It was signed before Faro put names in the list, so it holds each ally's key, not their name: your web app shows each ally's name. Each safety code is the one you compared with that ally when you approved them. The names appear here after the next change to your allies. You can change them there at any time.")
                             .font(.footnote).foregroundStyle(Theme.muted)
                     }
                     LabeledContent(

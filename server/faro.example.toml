@@ -1,7 +1,10 @@
 # Faro instance configuration.
 #
-# Every setting can also be overridden with an environment variable
-# (shown next to each one), which is convenient in docker-compose.
+# Most settings can also be overridden with an environment variable (shown next
+# to each one), which is convenient in docker-compose. Two have none:
+# rate_limit.magic_links_per_email_per_hour and tls.acme_directory. FARO_LOG
+# (log detail) and FARO_CONFIG (the path of this file) exist only as variables,
+# and so do the per-device limits (docs/SELF-HOSTING.md, "Device limits").
 # Start with `faro-server init --config faro.toml`, then `faro-server serve --config faro.toml`.
 
 # Where the identity key, the SQLite database and encrypted blobs are stored.   FARO_DATA_DIR
@@ -73,6 +76,8 @@ magic_links_per_email_per_hour = 5
 # acme_domain = "faro.example.org"
 # acme_contact = "admin@example.org"
 # acme_production = true
+# Another certificate authority or a test one (set only in this file, no variable):
+# acme_directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 # 2) A certificate you manage yourself (PEM chain + key; reloaded on restart). FARO_TLS_CERT_PATH / _KEY_PATH
 # cert_path = "/etc/faro/fullchain.pem"
 # key_path = "/etc/faro/privkey.pem"
