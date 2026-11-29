@@ -403,6 +403,63 @@ pub(crate) fn v4_packet(dns: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
+// ---- Messages, for answer_tests and message_tests ----
+
+pub(crate) fn addr(s: &str) -> std::net::SocketAddr {
+    s.parse().unwrap()
+}
+
+/// A query for `name`, id 0x7777, as a message.
+pub(crate) fn ask(name: &str) -> Vec<u8> {
+    let labels: Vec<&[u8]> = name.split('.').map(str::as_bytes).collect();
+    query(0x0100, 1, &labels)
+}
+
+/// A name in wire form, uncompressed.
+pub(crate) fn wire(name: &str) -> Vec<u8> {
+    let mut w = vec![];
+    for l in name.split('.').filter(|l| !l.is_empty()) {
+        w.push(l.len() as u8);
+        w.extend_from_slice(l.as_bytes());
+    }
+    w.push(0);
+    w
+}
+
+/// A pointer to the question's name (offset 12).
+pub(crate) const PTR_Q: &[u8] = &[0xc0, 0x0c];
+
+/// One record: owner (wire form, possibly a pointer such as [`PTR_Q`]),
+/// type, rdata.
+pub(crate) fn rr(owner: &[u8], rtype: u16, rdata: &[u8]) -> Vec<u8> {
+    let mut r = owner.to_vec();
+    r.extend_from_slice(&rtype.to_be_bytes());
+    r.extend_from_slice(&[0, 1, 0, 0, 0x0e, 0x10]);
+    r.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    r.extend_from_slice(rdata);
+    r
+}
+
+/// The response to `q` (a DNS query message) with these answer records:
+/// `QR`, `RD` and `RA` set, the question copied.
+pub(crate) fn response(q: &[u8], answers: &[Vec<u8>]) -> Vec<u8> {
+    let parsed = crate::dns::parse_query(q).unwrap();
+    let mut m = q[..2].to_vec();
+    m.extend_from_slice(&[0x81, 0x80, 0, 1]);
+    m.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    m.extend_from_slice(&[0, 0, 0, 0]);
+    m.extend_from_slice(parsed.question_bytes());
+    for a in answers {
+        m.extend_from_slice(a);
+    }
+    m
+}
+
+/// An engine over the test bundle with `config`.
+pub(crate) fn engine_for(config: FilterConfig) -> Engine {
+    Engine::new(Filter::new(categorizer(), &config).unwrap())
+}
+
 /// A DNS query for `labels` with the given header fields.
 pub(crate) fn query(flags: u16, qdcount: u16, labels: &[&[u8]]) -> Vec<u8> {
     let mut m = vec![0x77, 0x77];
