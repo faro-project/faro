@@ -770,6 +770,9 @@ mod listener {
         have_slot: bool,
         ctx: &Ctx,
     ) {
+        // A request holds a link and a few short strings (faro_ipc::enroll's
+        // limits): nothing near a capture's size is read for one (#249).
+        conn.set_max_payload(Some(64 * 1024));
         let req = match conn
             .recv_timeout(REQUEST_TIMEOUT, "an enroll request")
             .await

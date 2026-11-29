@@ -32,14 +32,24 @@ pub enum Command {
     },
 }
 
+/// `--session`: refused here rather than by the service at every connect.
+fn session_id(s: &str) -> Result<String, String> {
+    if faro_ipc::valid_session_id(s) {
+        Ok(s.to_owned())
+    } else {
+        Err("a session id holds only letters, digits, `:`, `_` and `-`".into())
+    }
+}
+
 #[derive(Debug, clap::Args)]
 pub struct RunArgs {
     /// The service's Unix socket (Windows: its base named pipe).
     #[arg(long, env = "FARO_AGENT_SOCKET", default_value = crate::DEFAULT_SOCKET_PATH)]
     pub socket: PathBuf,
 
-    /// Session identifier to announce (default: `uid:<uid>`).
-    #[arg(long)]
+    /// Session identifier to announce (default: `uid:<uid>`): letters,
+    /// digits, `:`, `_` and `-`, as the service accepts.
+    #[arg(long, value_parser = session_id)]
     pub session: Option<String>,
 
     /// Login name to announce (default: from the user database).

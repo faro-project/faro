@@ -85,6 +85,14 @@ where
         }
     }
 
+    /// Cap the payload of the next messages received at `max` bytes (never
+    /// above [`codec::MAX_PAYLOAD_LEN`]; `None` restores that). A longer
+    /// message is refused from its header, before anything is allocated
+    /// ([`FrameDecoder::set_limit`]).
+    pub fn set_max_payload(&mut self, max: Option<usize>) {
+        self.decoder.set_limit(max);
+    }
+
     /// Kernel-reported credentials of the peer, if known.
     pub fn peer(&self) -> Option<&PeerInfo> {
         self.peer.as_ref()

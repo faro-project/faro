@@ -2303,7 +2303,7 @@ impl Core {
                 account,
                 agent_version,
             } => {
-                tracing::info!(%agent_version, %account, "agent connected");
+                tracing::info!(?agent_version, ?account, "agent connected");
                 self.agents.insert(session.clone(), account);
                 self.agent_versions.insert(session.clone(), agent_version);
                 self.absence.remove(&session);
