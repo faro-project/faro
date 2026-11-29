@@ -29,8 +29,9 @@ const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 const WINDOWS_NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
-/// A string value under `HKEY_LOCAL_MACHINE`.
-fn reg_string(subkey: &str, value: &str) -> Option<String> {
+/// A string value under `HKEY_LOCAL_MACHINE` (also the update check's
+/// Windows version, `crate::update`).
+pub(crate) fn reg_string(subkey: &str, value: &str) -> Option<String> {
     let (k, v) = (HSTRING::from(subkey), HSTRING::from(value));
     let mut buf = [0u16; 1024];
     let mut bytes = std::mem::size_of_val(&buf) as u32;
@@ -54,7 +55,7 @@ fn reg_string(subkey: &str, value: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..end]))
 }
 
-fn reg_dword(subkey: &str, value: &str) -> Option<u32> {
+pub(crate) fn reg_dword(subkey: &str, value: &str) -> Option<u32> {
     let (k, v) = (HSTRING::from(subkey), HSTRING::from(value));
     let mut data = 0u32;
     let mut bytes = 4u32;
