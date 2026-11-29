@@ -1363,6 +1363,211 @@
     "recipient_secret": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
     "sealed": "yz1fTHBA-96gDL2c-52Jv605IGBKrv1IDRp1B1hipgtbm34yk7Meap-nqFwT-WfCguQ_0QcMdAnQGYjnc1gQ5pWv39zfoZAMtCnyJMOlJ9Y"
   },
+  "thumbnails": {
+    "cases": [
+      {
+        "height": 200,
+        "name": "largest side",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": true,
+        "width": 320
+      },
+      {
+        "height": 1,
+        "name": "smallest",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": true,
+        "width": 1
+      },
+      {
+        "height": 320,
+        "name": "square",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAAFACAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": true,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "width too long",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUEAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 321
+      },
+      {
+        "height": 321,
+        "name": "height too long",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAMgAAAFBCAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 200
+      },
+      {
+        "height": 200,
+        "name": "zero width",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAAAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 0
+      },
+      {
+        "height": 200,
+        "name": "header names another size",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "header swaps the sides",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAMgAAAFACAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "not a PNG signature",
+        "pad": 0,
+        "png_head": "iFBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "signature only",
+        "pad": 0,
+        "png_head": "iVBORw0KGgo",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "IHDR cut short",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "IHDR not first",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSURBVAAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "IHDR of the wrong length",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAAOSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "empty",
+        "pad": 0,
+        "png_head": "",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "at the size limit",
+        "pad": 524255,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": true,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "over the size limit",
+        "pad": 524256,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss12+pix8",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "no transform",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "longest transform",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "valid": true,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "transform too long",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "transform with a space",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss 12",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "transform not ASCII",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gäuss12",
+        "valid": false,
+        "width": 320
+      },
+      {
+        "height": 200,
+        "name": "transform with a tab",
+        "pad": 0,
+        "png_head": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAAAAAA",
+        "transform": "gauss\t12",
+        "valid": false,
+        "width": 320
+      }
+    ],
+    "max_png_bytes": 524288,
+    "max_side": 320,
+    "max_transform_bytes": 32
+  },
   "wrapped": [
     {
       "passphrase": "correct horse battery",
