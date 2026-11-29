@@ -83,7 +83,9 @@ pub use classifier::{
     ALLOWED_MODEL_LICENSES,
 };
 pub use context::{AppRule, ContextAnalyzer, ContextConfig, ContextFinding, ContextSignals};
-pub use dhash::{dhash, hamming, DedupeDecision, Deduper, DEFAULT_DEDUPE_THRESHOLD};
+pub use dhash::{
+    dhash, hamming, DedupeDecision, Deduper, DEFAULT_DEDUPE_MAX_REUSE, DEFAULT_DEDUPE_THRESHOLD,
+};
 pub use domain_manifest::{
     load_domains, DomainSource, DomainsBundleInfo, DomainsManifest, LoadedDomains,
     DOMAINS_MANIFEST_FORMAT,

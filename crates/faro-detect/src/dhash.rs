@@ -18,7 +18,18 @@ use zeroize::Zeroize;
 use crate::resample::rgb_offsets;
 
 /// Default maximum Hamming distance at which two frames count as unchanged.
-pub const DEFAULT_DEDUPE_THRESHOLD: u32 = 4;
+///
+/// The grid is 9×8 and a bit compares only horizontally adjacent cells, so a
+/// change confined to about two cells can flip only two or three bits. Lossless
+/// captures of a still screen differ by 0 bits, so a small tolerance is enough;
+/// 2 absorbs a blinking cursor or a clock without hiding a small video window.
+pub const DEFAULT_DEDUPE_THRESHOLD: u32 = 2;
+
+/// Default number of consecutive reuses of one classification on a display.
+/// The next capture after that is classified again, whatever its hash. At the
+/// default mean interval (60 s) that is at most about 6 minutes of a stale
+/// result, and at the idle rate (3×) about 18 minutes.
+pub const DEFAULT_DEDUPE_MAX_REUSE: u32 = 5;
 
 /// Default number of displays the deduper remembers (least recently used
 /// entries are evicted beyond this).
@@ -97,6 +108,8 @@ struct Entry<T> {
     hash: u64,
     value: T,
     last_used: u64,
+    /// Times `value` was reused since it was recorded.
+    reuses: u32,
 }
 
 /// Remembers, per display, the hash of the last *classified* frame and its
@@ -106,10 +119,13 @@ struct Entry<T> {
 /// frame was actually classified, never on an `Unchanged` hit. Otherwise a
 /// slow drift (each step within the threshold) could carry a stale result
 /// arbitrarily far from what was classified, e.g. a page slowly scrolling
-/// from harmless to explicit content.
+/// from harmless to explicit content. For the same reason a result is reused
+/// at most `max_reuse` times in a row, so a change too small to move the hash
+/// is picked up within a bounded number of captures.
 #[derive(Debug)]
 pub struct Deduper<T> {
     threshold: u32,
+    max_reuse: u32,
     capacity: usize,
     tick: u64,
     entries: Vec<Entry<T>>,
@@ -130,10 +146,18 @@ impl<T: Clone> Deduper<T> {
     pub fn with_capacity(threshold: u32, capacity: usize) -> Self {
         Deduper {
             threshold,
+            max_reuse: DEFAULT_DEDUPE_MAX_REUSE,
             capacity: capacity.max(1),
             tick: 0,
             entries: Vec::new(),
         }
+    }
+
+    /// Cap how many consecutive captures may reuse one classification.
+    #[must_use]
+    pub fn with_max_reuse(mut self, max_reuse: u32) -> Self {
+        self.max_reuse = max_reuse;
+        self
     }
 
     pub fn threshold(&self) -> u32 {
@@ -145,12 +169,13 @@ impl<T: Clone> Deduper<T> {
     pub fn check(&mut self, display_id: u32, hash: u64) -> DedupeDecision<T> {
         self.tick += 1;
         let tick = self.tick;
-        let threshold = self.threshold;
+        let (threshold, max_reuse) = (self.threshold, self.max_reuse);
         match self.entries.iter_mut().find(|e| e.display_id == display_id) {
             Some(e) => {
                 let distance = hamming(e.hash, hash);
-                if distance <= threshold {
+                if distance <= threshold && e.reuses < max_reuse {
                     e.last_used = tick;
+                    e.reuses += 1;
                     DedupeDecision::Unchanged {
                         previous: e.value.clone(),
                         distance,
@@ -171,6 +196,7 @@ impl<T: Clone> Deduper<T> {
             e.hash = hash;
             e.value = value;
             e.last_used = tick;
+            e.reuses = 0;
             return;
         }
         if self.entries.len() >= self.capacity {
@@ -189,6 +215,7 @@ impl<T: Clone> Deduper<T> {
             hash,
             value,
             last_used: tick,
+            reuses: 0,
         });
     }
 
@@ -316,6 +343,30 @@ mod tests {
             }
         );
         assert_eq!(d.check(0, 0b11111), DedupeDecision::Changed);
+    }
+
+    #[test]
+    fn reuse_is_capped_then_reclassified() {
+        let mut d = Deduper::new(2).with_max_reuse(3);
+        d.record(0, 0, 'a');
+        for _ in 0..3 {
+            assert!(matches!(d.check(0, 0), DedupeDecision::Unchanged { .. }));
+        }
+        // The fourth identical frame is classified again, and recording
+        // starts a new run.
+        assert_eq!(d.check(0, 0), DedupeDecision::Changed);
+        d.record(0, 0, 'b');
+        assert!(matches!(
+            d.check(0, 0),
+            DedupeDecision::Unchanged { previous: 'b', .. }
+        ));
+    }
+
+    #[test]
+    fn zero_max_reuse_never_reuses() {
+        let mut d = Deduper::new(2).with_max_reuse(0);
+        d.record(0, 0, 'a');
+        assert_eq!(d.check(0, 0), DedupeDecision::Changed);
     }
 
     #[test]
