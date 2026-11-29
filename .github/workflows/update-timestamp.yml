@@ -49,7 +49,7 @@ jobs:
       renew: ${{ steps.check.outputs.renew }}
       key_changed: ${{ steps.check.outputs.key_changed }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: check
         run: |
           if [[ ! -f release/update-root.json ]]; then
@@ -100,15 +100,12 @@ jobs:
     environment: ${{ vars.FARO_TIMESTAMP_ENVIRONMENT }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      # A fresh CARGO_HOME: see release.yml.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The runner's rustup, not an action, and a fresh CARGO_HOME.
       - name: Build faro-release
-        run: |
-          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
-          rm -rf "$CARGO_HOME" && mkdir -p "$CARGO_HOME"
-          cargo build --release --locked -p faro-update --example faro-release
-          rm -rf "$CARGO_HOME"
+        run: release/build-faro-release.sh
       - name: Re-sign the timestamp
         env:
           FARO_TIMESTAMP_KEY: ${{ secrets.FARO_TIMESTAMP_KEY }}
@@ -145,14 +142,12 @@ jobs:
     environment: ${{ vars.FARO_RELEASE_ENVIRONMENT }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The runner's rustup, not an action, and a fresh CARGO_HOME.
       - name: Build faro-release
-        run: |
-          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
-          rm -rf "$CARGO_HOME" && mkdir -p "$CARGO_HOME"
-          cargo build --release --locked -p faro-update --example faro-release
-          rm -rf "$CARGO_HOME"
+        run: release/build-faro-release.sh
       - name: Renew targets.json
         env:
           FARO_TARGETS_KEY: ${{ secrets.FARO_TARGETS_KEY }}

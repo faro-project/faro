@@ -40,6 +40,10 @@
 #   real release, which runs on a GitHub-hosted runner unless
 #   FARO_SIGNING_RUNNER says otherwise. A dry run never maps a real secret
 #   and signs with throwaway keys on ubuntu-24.04.
+# - Every action is pinned to a commit SHA (.github/check-workflows.sh). The
+#   jobs that read a signing key run no action but checkout and the
+#   artifact actions: Rust comes from the runner's rustup
+#   (release/build-faro-release.sh).
 # - Once the plan allows environments, set FARO_RELEASE_ENVIRONMENT
 #   (`release`, limited to v* tags and main) and move the secrets into it; jobs that
 #   read secrets then run in it.
@@ -84,7 +88,7 @@ jobs:
       environment: ${{ steps.v.outputs.environment }}
       signing_runner: ${{ steps.v.outputs.signing_runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - id: v
@@ -156,9 +160,10 @@ jobs:
       # checks it is the one `blocklist` built for the update channel.
       domains_manifest_sha256: ${{ steps.domains.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       # No build cache: a release builds from clean sources.
       # For the package's third-party notices (release/notices/third-party.sh).
@@ -239,7 +244,7 @@ jobs:
         env:
           KEYCHAIN: ${{ vars.FARO_MACOS_KEYCHAIN }}
         run: security lock-keychain "$KEYCHAIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-pkg
           path: dist/Faro-*.pkg
@@ -254,7 +259,7 @@ jobs:
           rm -rf data "$RUNNER_TEMP/models" && mkdir -p data/model
           crates/faro-detect/models/opennsfw/build.sh "$RUNNER_TEMP/models"
           cp "$RUNNER_TEMP/models/manifest.json" "$RUNNER_TEMP/models/opennsfw-int8.onnx" "$RUNNER_TEMP/models/NOTICE.txt" data/model/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: data-model
           path: data
@@ -286,10 +291,12 @@ jobs:
       built: ${{ steps.mode.outputs.mode != 'skip' }}
       domains_manifest_sha256: ${{ steps.domains.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - shell: powershell
         run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
       - name: Signing configuration
         id: mode
         shell: bash
@@ -317,7 +324,7 @@ jobs:
           fi
           echo "mode=release" >> "$GITHUB_OUTPUT"
       - if: steps.mode.outputs.mode != 'skip'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: data-model
           path: ${{ runner.temp }}/model
@@ -382,7 +389,7 @@ jobs:
           $h = (Get-FileHash -Algorithm SHA256 $m).Hash.ToLowerInvariant()
           "sha256=$h" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - if: steps.mode.outputs.mode != 'skip'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-msi
           path: dist/Faro-*.msi
@@ -402,8 +409,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
       - name: Build the domain list
         run: |
           rm -rf data target/domains
@@ -412,7 +421,7 @@ jobs:
           cargo run --locked -p faro-detect --example domains-compile -- build --config "$c" \
             --out data/blocklist/domains.bin
           ls -l data/blocklist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: data-blocklist
           path: data
@@ -449,16 +458,16 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: env.DRY_RUN == 'false'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
       # A release pushes the image by digest only; `publish` tags it after
@@ -471,7 +480,7 @@ jobs:
             echo "spec=type=docker,name=faro-server:release-$ARCH" >> "$GITHUB_OUTPUT"
           fi
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: deploy/Dockerfile
@@ -502,14 +511,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.DRY_RUN == 'false'
         with:
           name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-server-${{ matrix.arch }}
           path: dist/faro-server-*
@@ -540,25 +549,20 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      # A fresh CARGO_HOME, so the signing tool is built from sources
-      # downloaded and checked against Cargo.lock now, not from a registry
-      # cache that another job on this runner could have changed.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The runner's rustup, not an action, and a fresh CARGO_HOME.
       - name: Build faro-release
-        run: |
-          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
-          rm -rf "$CARGO_HOME" && mkdir -p "$CARGO_HOME"
-          cargo build --release --locked -p faro-update --example faro-release
-          rm -rf "$CARGO_HOME"
-      - uses: actions/download-artifact@v4
+        run: release/build-faro-release.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
       # Not release-*: they go into the update channel, not the GitHub
       # Release's downloads.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: data-*
           path: ${{ runner.temp }}/data
@@ -666,14 +670,14 @@ jobs:
       - name: Delete the keys
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
           if-no-files-found: error
           retention-days: 30
       # For publish-layout, on the same kind of runner.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-release-tool
           path: target/release/examples/faro-release
@@ -692,12 +696,14 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: faro-release-tool
           path: ${{ runner.temp }}/tool
@@ -753,27 +759,27 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
 
       # The container image: join the two digests and tag them, as
       # container.yml did for tags before. Both platforms or nothing.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: env.DRY_RUN == 'false'
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         if: env.DRY_RUN == 'false'
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: env.DRY_RUN == 'false'
         with:
           registry: ghcr.io
@@ -781,7 +787,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         if: env.DRY_RUN == 'false'
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: |

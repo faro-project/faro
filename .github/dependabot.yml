@@ -1,0 +1,15 @@
+# Dependabot version updates for the GitHub Actions the workflows use.
+# Every action is pinned to a commit SHA with its release in a comment
+# (.github/check-workflows.sh); Dependabot moves both together, once a
+# month, in one pull request. Cargo and npm updates stay manual.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: CI
