@@ -79,7 +79,7 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
             "Waiting for approval in the web app",
             Some(format!(
                 "This phone is enrolled with {}. Open the Computers page of the web app, \
-                 check that it shows the same code this phone showed, and approve the phone. \
+                 check that it shows the same key fingerprint this phone showed, and approve the phone. \
                  Monitoring starts then.",
                 instance(instance_name)
             )),
@@ -145,7 +145,7 @@ fn running(m: &MemberStatus) -> AndroidStatus {
             Some(format!(
                 "{name} doesn't have the identity this phone was enrolled with, so Faro \
                  sends it nothing. Your allies will see that this phone stopped checking in. \
-                 Tell whoever runs your instance."
+                 Tell your instance's operator."
             )),
             Some("identity_mismatch"),
         )
@@ -164,8 +164,8 @@ fn running(m: &MemberStatus) -> AndroidStatus {
             "Faro can't take screenshots",
             Some(
                 "Screenshots keep failing on this phone, and your allies are told if this \
-                 goes on. Restart the phone. If it still says so, tell whoever runs your \
-                 instance."
+                 goes on. Restart the phone. If it still says so, tell your instance's \
+                 operator."
                     .into(),
             ),
             Some("capture_failing"),

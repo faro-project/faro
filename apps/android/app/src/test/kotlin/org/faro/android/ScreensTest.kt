@@ -106,7 +106,7 @@ class ScreensTest {
             EnrollUi.Failed(
                 ErrorText(
                     "Couldn't verify this instance's certificate",
-                    "The address answered, but with a certificate this phone doesn't trust, so Faro sent nothing to it. If the address is right, tell whoever runs your instance: the certificate may have expired, or be for another name.",
+                    "The address answered, but with a certificate this phone doesn't trust, so Faro sent nothing to it. If the address is right, tell your instance's operator: the certificate may have expired, or be for another name.",
                     "couldn't verify the instance's certificate (invalid peer certificate: UnknownIssuer)",
                 ),
             ),
@@ -117,14 +117,14 @@ class ScreensTest {
     @Test
     fun enrollConfirm() = both {
         EnrollScreen(
-            EnrollUi.Confirm("Home", "https://faro.example.org/", "mk_7Q2K-M9XD-4H3P-JW8C", noScreenLock = false),
+            EnrollUi.Confirm("Home", "https://faro.example.org/", "7Q2KM9XD4H3PJW8C", noScreenLock = false),
             EnrollActions(),
         )
     }
 
     @Test
     fun enrollWaiting() = both {
-        EnrollScreen(EnrollUi.Waiting("dk_3F9A-21CE-77B0-5D4E"), EnrollActions())
+        EnrollScreen(EnrollUi.Waiting("3F9A21CE77B05D4E"), EnrollActions())
     }
 
     @Test

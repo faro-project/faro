@@ -281,7 +281,7 @@ pub enum FaroAndroidError {
     Network(String),
     /// The instance answered, but its TLS certificate couldn't be verified
     /// (an issuer this phone doesn't trust, an expired certificate, another
-    /// name). Not the phone's network; whoever runs the instance fixes it.
+    /// name). Not the phone's network; the instance's operator fixes it.
     #[error("{0}")]
     Certificate(String),
     /// The instance refused, isn't a Faro instance this app can use, or is

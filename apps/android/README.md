@@ -97,7 +97,8 @@ look healthy while it checks less.
 2. In your Faro web app open Computers, choose Add a computer and create an enrollment code. On the
    phone tap Open in Faro, or copy the link, choose "Enroll this phone" in Faro and paste it (or the
    address and the code). Check the instance name, then confirm with your screen lock.
-3. Compare the code Faro shows with the one in the web app, and approve the device there.
+3. Compare the phone's key fingerprint Faro shows with the one in the web app, and approve the
+   phone there.
 4. Follow the setup steps:
    - Allow notifications (Android 13 and later).
    - Turn on Faro in Accessibility. Faro isn't from the Play Store, so on Android 13 and later the switch

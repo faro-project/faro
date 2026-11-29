@@ -29,7 +29,7 @@
     <string name="status_this_phone">This phone</string>
     <string name="status_nothing_to_do">Faro is working on this phone. There is nothing to do.</string>
     <string name="status_unavailable_title">Faro isn\'t running</string>
-    <string name="status_unavailable_detail">Faro couldn\'t start on this phone. Restart the phone. If it still says so, tell whoever runs your instance.</string>
+    <string name="status_unavailable_detail">Faro couldn\'t start on this phone. Restart the phone. If it still says so, tell your instance\'s operator.</string>
     <string name="status_unread_notice">There is a notice from Faro you haven\'t read.</string>
     <string name="status_read_notice">Read the notice</string>
     <string name="status_enroll">Enroll this phone</string>
@@ -107,9 +107,9 @@
     <string name="enroll_checking">Asking the instance who it is…</string>
     <string name="enroll_confirm_heading">Is this your instance?</string>
     <string name="enroll_confirm_body">This phone will be monitored by Faro for as long as it is enrolled, and your allies will be told if that stops. Faro remembers this instance: if it ever shows a different identity, Faro stops talking to it.</string>
-    <string name="enroll_member_fingerprint">Safety code</string>
-    <string name="enroll_member_fingerprint_hint">The link names your member key. Faro refuses any other key, so this phone can only report to you.</string>
-    <string name="enroll_no_member_key">This link doesn\'t name your member key, so when you approve the phone, check that the web app shows the code below.</string>
+    <string name="enroll_member_fingerprint">Member key fingerprint</string>
+    <string name="enroll_member_fingerprint_hint">The link names your member key by its fingerprint. Faro refuses any other key, so this phone can only report to you.</string>
+    <string name="enroll_no_member_key">This link doesn\'t name your member key fingerprint, so Faro can\'t check which key approves this phone. When you approve it, compare this phone\'s key fingerprint carefully.</string>
     <string name="enroll_no_screen_lock">This phone has no screen lock, so Faro can\'t check that it\'s you, and anyone holding it could enroll it. Consider setting a screen lock first.</string>
     <string name="enroll_confirm_yes">Yes, add this phone</string>
     <string name="enroll_use_another_link">Use a different link</string>
@@ -118,8 +118,8 @@
     <string name="enroll_enrolling">Adding this phone…</string>
     <string name="enroll_waiting_title">Waiting for you to approve</string>
     <string name="enroll_waiting_body">This phone is added but doesn\'t count yet. Open the Faro web app, go to Computers, and approve it there.</string>
-    <string name="enroll_fingerprint_label">This phone\'s code</string>
-    <string name="enroll_waiting_compare">Check that the web app shows the same code before you approve.</string>
+    <string name="enroll_fingerprint_label">This phone\'s key fingerprint</string>
+    <string name="enroll_waiting_compare">Check that the web app shows the same device key fingerprint before you approve.</string>
     <string name="enroll_waiting_checking">Checking every few seconds</string>
     <string name="enroll_refused_title">The phone wasn\'t approved</string>
     <string name="enroll_refused_body">It was refused or removed in the web app, so Faro monitors nothing on this phone. To try again, create a new enrollment code.</string>
@@ -131,13 +131,13 @@
 
     <!-- Errors from the core (ErrorText) -->
     <string name="error_certificate_title">Couldn\'t verify this instance\'s certificate</string>
-    <string name="error_certificate_body">The address answered, but with a certificate this phone doesn\'t trust, so Faro sent nothing to it. If the address is right, tell whoever runs your instance: the certificate may have expired, or be for another name.</string>
+    <string name="error_certificate_body">The address answered, but with a certificate this phone doesn\'t trust, so Faro sent nothing to it. If the address is right, tell your instance\'s operator: the certificate may have expired, or be for another name.</string>
     <string name="error_network_title">Couldn\'t reach your instance</string>
     <string name="error_network_body">Check that this phone is online and that the address is right, then try again.</string>
     <string name="error_instance_title">Your instance said no</string>
     <string name="error_instance_body">The instance refused, or it isn\'t a Faro instance this app can use. The details are below.</string>
     <string name="error_integrity_title">Something didn\'t check out</string>
-    <string name="error_integrity_body">What the instance sent doesn\'t match what Faro expected, so Faro trusted nothing and stored nothing. Start again with a new link. If it happens again, tell whoever runs your instance.</string>
+    <string name="error_integrity_body">What the instance sent doesn\'t match what Faro expected, so Faro trusted nothing and stored nothing. Start again with a new link. If it happens again, tell your instance\'s operator.</string>
     <string name="error_invalid_title">That didn\'t work</string>
     <string name="error_invalid_body">Check the link or the code, and try again.</string>
     <string name="error_state_title">Faro can\'t do that now</string>

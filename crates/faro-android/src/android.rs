@@ -108,7 +108,7 @@ fn check_instance(info: &InstanceInfo) -> Result<(), FaroAndroidError> {
     } else {
         Err(FaroAndroidError::Instance(format!(
             "{} runs Faro {}, which is too old for Android phones (it needs {MIN_SERVER_VERSION} \
-             or later). Ask whoever runs it to update.",
+             or later). Ask its operator to update it.",
             info.name,
             info.well_known
                 .server_version

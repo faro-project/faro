@@ -5,7 +5,7 @@ import org.faro.core.FaroAndroidException
 
 /**
  * What a failed call to the core says to the member: a plain headline for the kind of failure, what
- * to do, and the core's own words for whoever runs the instance. A certificate that couldn't be
+ * to do, and the core's own words for the instance's operator. A certificate that couldn't be
  * verified is never called a network error.
  */
 data class ErrorText(val title: String, val body: String, val detail: String?) {
