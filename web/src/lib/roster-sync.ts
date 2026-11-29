@@ -2,7 +2,8 @@
 // GROUPS.md §10.3 item 4), without trusting it.
 //
 // The client persists a checkpoint, the `(seq, hash)` of the last entry it
-// accepted, with the roster as of that entry. Each sync fetches only the
+// accepted and a digest of the roster as of that entry, with the roster
+// itself when it fits. Each sync fetches only the
 // entries after it and applies each one (`applyEntry`). When something is
 // refused (a fork, a rollback, a missing entry, a bad signature, a signer who
 // wasn't a facilitator) the client keeps everything it accepted before it,
@@ -12,7 +13,13 @@
 // `CheckpointStore`), so `npm test` can run this against a hostile source.
 // `roster-api.ts` binds them to the API and to localStorage.
 
-import { checkHead, checkpointOf, cloneRoster, emptyRoster } from './crypto/roster.ts';
+import {
+	checkHead,
+	checkpointOf,
+	cloneRoster,
+	emptyRoster,
+	rosterStateDigest
+} from './crypto/roster.ts';
 import {
 	applyEntry,
 	RosterError,
@@ -45,8 +52,20 @@ export interface RosterSource {
 /** What is persisted per user and group. */
 export interface Stored {
 	head: RosterHead;
+	/**
+	 * `rosterStateDigest` of the roster as of `head`. The head alone doesn't
+	 * pin the member list, so a roster rebuilt from a snapshot must match
+	 * this. Missing only in checkpoints saved before it existed.
+	 */
+	digest?: string;
 	/** The roster as of `head`; may be missing if it didn't fit in storage. */
 	state?: RosterState;
+}
+
+/** What to persist for `state`, or null before the first entry. */
+function storedOf(state: RosterState): Required<Stored> | null {
+	const head = checkpointOf(state);
+	return head ? { head, digest: rosterStateDigest(state), state } : null;
 }
 
 export interface CheckpointStore {
@@ -158,18 +177,26 @@ function checkSnapshot(s: RosterState, instanceId: string, groupId: string): Ros
 /**
  * The roster as of the stored checkpoint, rebuilt when only the head was
  * stored: from the latest snapshot at or below it (or from the first entry),
- * replayed up to the checkpoint, which must then match exactly.
+ * replayed up to the checkpoint, which must then match exactly, head and
+ * digest. A snapshot vouches only for itself (its signer is listed in it),
+ * and the entries' hashes don't commit to the member list, so the head alone
+ * would let the instance serve any members at the head's seq. Without a
+ * stored digest (a checkpoint saved before there was one) the roster is
+ * replayed from the first entry, which the head does pin.
  */
 async function rebuild(
 	src: RosterSource,
-	head: RosterHead,
+	saved: Stored,
 	instanceId: string,
 	groupId: string
 ): Promise<RosterState> {
-	const snap = await src.snapshot(head.seq);
+	const head = saved.head;
 	let base = emptyRoster(instanceId, groupId);
-	if (snap && snap.seq <= head.seq) {
-		base = checkSnapshot(stateFromSnapshot(snap), instanceId, groupId);
+	if (saved.digest) {
+		const snap = await src.snapshot(head.seq);
+		if (snap && snap.seq <= head.seq) {
+			base = checkSnapshot(stateFromSnapshot(snap), instanceId, groupId);
+		}
 	}
 	const r = await advance(src, base, { checkHeads: false, stopAt: head.seq });
 	if (r.error) throw r.error;
@@ -177,7 +204,7 @@ async function rebuild(
 	if (!c || c.seq < head.seq) {
 		throw new RosterError('rollback', 'the server no longer has the entries this browser checked');
 	}
-	if (c.hash !== head.hash) {
+	if (c.hash !== head.hash || (saved.digest && rosterStateDigest(r.state) !== saved.digest)) {
 		throw new RosterError('fork', "the roster's history differs from the one this browser checked");
 	}
 	return r.state;
@@ -206,9 +233,9 @@ export async function syncRoster(
 			state =
 				c && c.seq === saved.head.seq && c.hash === saved.head.hash
 					? saved.state
-					: await rebuild(src, saved.head, instanceId, groupId);
+					: await rebuild(src, saved, instanceId, groupId);
 		} else if (saved) {
-			state = await rebuild(src, saved.head, instanceId, groupId);
+			state = await rebuild(src, saved, instanceId, groupId);
 		} else {
 			const first = await src.page(null);
 			state = emptyRoster(instanceId, groupId);
@@ -258,21 +285,24 @@ export function storageStore(
 				if (!raw) return null;
 				const v = JSON.parse(raw) as Stored;
 				if (typeof v?.head?.seq !== 'number' || typeof v.head.hash !== 'string') return null;
+				if (v.digest !== undefined && typeof v.digest !== 'string') delete v.digest;
 				return v;
 			} catch {
 				return null;
 			}
 		},
 		save(state) {
-			const head = checkpointOf(state);
-			if (!head || !storage) return;
+			const full = storedOf(state);
+			if (!full || !storage) return;
 			try {
-				storage.setItem(key, JSON.stringify({ head, state } satisfies Stored));
+				storage.setItem(key, JSON.stringify(full satisfies Stored));
 			} catch {
-				// Too big for the quota: the head alone still guards against a
-				// rollback or a fork; the roster is rebuilt next time.
+				// Too big for the quota: the head and digest still guard against
+				// a rollback, a fork or a forged member list; the roster is
+				// rebuilt next time and must match both.
 				try {
-					storage.setItem(key, JSON.stringify({ head } satisfies Stored));
+					const { head, digest } = full;
+					storage.setItem(key, JSON.stringify({ head, digest } satisfies Stored));
 				} catch {
 					// Storage is off; nothing persists.
 				}
@@ -287,8 +317,8 @@ export function memoryStore(): CheckpointStore & { stored: Stored | null } {
 		stored: null,
 		load: () => (m.stored ? structuredClone(m.stored) : null),
 		save(state) {
-			const head = checkpointOf(state);
-			if (head) m.stored = { head, state: structuredClone(state) };
+			const full = storedOf(state);
+			if (full) m.stored = structuredClone(full);
 		}
 	};
 	return m;

@@ -430,6 +430,34 @@ export function checkpointOf(s: RosterState): RosterHead | null {
 }
 
 /**
+ * A hash of everything a roster state holds about the group as of its
+ * checkpoint: the head, the epoch, its key check and every member with
+ * their role and keys (PROTOCOL.md §10.4). Not the older epochs' checks,
+ * which a state rebuilt from a snapshot doesn't have. It never leaves the
+ * browser: a checkpoint keeps it beside the head, because the entries'
+ * hash chain doesn't commit to the member list, so a roster rebuilt from a
+ * snapshot the instance serves must be compared with it.
+ */
+export function rosterStateDigest(s: RosterState): string {
+	const c = new Canonical('faro/group-roster-state/v1')
+		.str(s.instance_id)
+		.str(s.group_id)
+		.u64(s.next_seq)
+		.fixed(hashFromString(s.head))
+		.u64(s.epoch)
+		.fixed(hashFromString(s.epoch_key_check));
+	const members = sortedMembers(s);
+	c.u64(members.length);
+	for (const m of members) {
+		c.str(m.user_id)
+			.str(m.role)
+			.fixed(key32(m.enc_pubkey, 'enc_pubkey'))
+			.bytes(optKey(m.sign_pubkey));
+	}
+	return hashToString(hash(c.finish()));
+}
+
+/**
  * Compare a head the instance reports with the state: an older seq is a
  * rollback, the same seq with another hash a fork (both throw).
  */

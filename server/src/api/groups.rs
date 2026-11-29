@@ -33,12 +33,13 @@ use crate::db::repo::group_listing;
 use crate::db::repo::group_notices::NoticeKind;
 use crate::db::repo::groups::{
     self, Ended, Group, GroupUpdate, HistoryEntry, HistoryKind, Invite, InviteForMe, InviteStatus,
-    JoinedVia, Page, Participant, Person, Role, RosterEntry, MAX_FACILITATORS,
+    JoinedVia, Page, Participant, Person, Role, RosterEntry, MAX_FACILITATORS, OFFER_TTL_MS,
 };
 use crate::db::repo::{is_unique_violation, users};
 use crate::error::{AppError, AppResult};
 use crate::mailer::Email;
 use crate::meetings::{self, Meeting, MeetingInput};
+use crate::ratelimit::Limit;
 use crate::settings::{GroupSettings, WhoCanCreateGroups, WhoCanInvite};
 use crate::state::AppState;
 use crate::tokens::{is_token_shaped, new_token, TokenPurpose};
@@ -132,6 +133,22 @@ fn can_invite(settings: &GroupSettings, group: &Group, me: &Participant) -> bool
         || effective_who_can_invite(settings, group) == WhoCanInvite::Participants
 }
 
+/// Whether an invitation `inviter` sent still stands: they are still in the
+/// group and may still invite under today's settings. A participant's
+/// invitation dies when the group or the instance narrows inviting to
+/// facilitators, or when they step down from facilitating, so nobody joins
+/// on the word of someone who couldn't invite them now.
+async fn inviter_still_may_invite(
+    conn: &mut sqlx::AnyConnection,
+    settings: &GroupSettings,
+    group: &Group,
+    inviter: &UserId,
+) -> AppResult<bool> {
+    Ok(groups::active_participant(&mut *conn, &group.id, inviter)
+        .await?
+        .is_some_and(|p| can_invite(settings, group, &p)))
+}
+
 pub(crate) fn parse_json_field(raw: &Option<String>) -> Option<serde_json::Value> {
     raw.as_deref().and_then(|s| serde_json::from_str(s).ok())
 }
@@ -203,14 +220,23 @@ pub struct GroupView {
     pub delete_after_ms: Option<i64>,
     /// No facilitator: nobody can invite, remove or edit.
     pub no_facilitator: bool,
-    /// The caller is offered the facilitator role until this time (the last
-    /// facilitator's account was deleted).
+    /// The caller is offered the facilitator role until this time: a
+    /// facilitator asked them, or the last facilitator's account was deleted.
     pub facilitator_offer_until_ms: Option<i64>,
+    /// For facilitators: the participant a facilitator offered the role to,
+    /// who hasn't answered yet. `null` for everyone else.
+    pub pending_facilitator_offer: Option<PendingOffer>,
     /// Groups are switched off on this instance: read-only.
     pub groups_disabled: bool,
     /// What the caller shows this group (§8.2). Only their own choices:
     /// nobody is ever told how many others have shared anything.
     pub my_sharing: MySharing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingOffer {
+    pub user_id: UserId,
+    pub until_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -228,10 +254,16 @@ pub(crate) async fn view(
     let settings = group_settings(state);
     let facilitators = groups::facilitators(pool, &group.id).await?;
     let participant_count = groups::count_active(pool, &group.id).await?;
-    let offer = (group.facilitator_offer_user.as_ref() == Some(&me.user_id))
-        .then_some(group.facilitator_offer_until_ms)
-        .flatten()
-        .filter(|until| *until > state.now_ms());
+    let live = live_offer(group, state.now_ms());
+    let offer = live
+        .filter(|(user, _)| **user == me.user_id)
+        .map(|(_, until)| until);
+    let pending_facilitator_offer =
+        live.filter(|_| me.role == Role::Facilitator)
+            .map(|(user, until_ms)| PendingOffer {
+                user_id: user.clone(),
+                until_ms,
+            });
     Ok(GroupView {
         id: group.id.clone(),
         name: group.name.clone(),
@@ -259,6 +291,7 @@ pub(crate) async fn view(
         archived_at_ms: group.archived_at_ms,
         delete_after_ms: group.delete_after_ms,
         facilitator_offer_until_ms: offer,
+        pending_facilitator_offer,
         groups_disabled: !settings.enabled,
         my_sharing: MySharing {
             share_status: me.share_status,
@@ -360,8 +393,8 @@ pub async fn list_mine(
     Ok(Json(
         mine.into_iter()
             .map(|m| GroupSummary {
-                facilitator_offer: m.group.facilitator_offer_user.as_ref() == Some(&s.user.id)
-                    && m.group.facilitator_offer_until_ms.is_some_and(|u| u > now),
+                facilitator_offer: live_offer(&m.group, now)
+                    .is_some_and(|(user, _)| *user == s.user.id),
                 meeting: parse_json_field(&m.group.meeting_json),
                 id: m.group.id,
                 name: m.group.name,
@@ -459,12 +492,19 @@ pub struct UserSearchQuery {
 
 /// Shortest search text: one letter would list half the instance.
 const USER_SEARCH_MIN_CHARS: usize = 2;
+/// Searches one account may run per hour, across all its groups (anyone can
+/// create a group and so be a facilitator): enough to find the people to
+/// invite as they type, not to page through the instance's accounts.
+pub const USER_SEARCHES_PER_HOUR: u32 = 60;
 
 /// `GET /v1/groups/{id}/user-search?q=`: a facilitator looks for people on
 /// the instance to invite, by display name. Returns only an id and a name
 /// (at most 20), never an email address, and doesn't match addresses at
 /// all, so it can't be used to learn whether an address has an account.
-/// People already in the group and accounts that can't join are left out.
+/// People already in the group, accounts that can't join, and accounts
+/// still named after their address's local part (the default, which would
+/// give the address away) are left out. Rate-limited per account
+/// ([`USER_SEARCHES_PER_HOUR`]).
 pub async fn user_search(
     State(state): State<AppState>,
     s: SessionUser,
@@ -478,6 +518,14 @@ pub async fn user_search(
     if text.trim().chars().count() < USER_SEARCH_MIN_CHARS {
         return Ok(Json(Vec::new()));
     }
+    state
+        .rate_limiter()
+        .check_account(
+            &format!("user-search:{}", s.user.id),
+            Limit::per_hour(USER_SEARCHES_PER_HOUR),
+            state.now_ms(),
+        )
+        .map_err(|retry_after_secs| AppError::TooManyRequests { retry_after_secs })?;
     Ok(Json(
         groups::search_users(state.db().pool(), &id, &text).await?,
     ))
@@ -784,12 +832,25 @@ pub struct SetRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoleSet {
     pub user_id: UserId,
+    /// Their role now. Offering someone the facilitator role doesn't change it.
     pub role: Role,
+    /// Set when the call offered them the role (or they already had the
+    /// offer): when it ends unless they accept.
+    pub offered_until_ms: Option<i64>,
 }
 
-/// `PUT /v1/groups/{id}/participants/{user_id}/role`: a facilitator makes
-/// someone a facilitator (at most 32), or steps someone down, themself
-/// included, as long as another facilitator remains.
+/// `PUT /v1/groups/{id}/participants/{user_id}/role`: a facilitator offers
+/// someone the facilitator role, or steps someone down, themself included,
+/// as long as another facilitator remains (GROUPS.md §6).
+///
+/// Nobody becomes a facilitator without their own yes: a listed group names
+/// its facilitators to everyone on the instance, and the last facilitator
+/// can't leave. So `{facilitator: true}` for a participant only offers the
+/// role, for [`OFFER_TTL_MS`], and tells them; they answer with
+/// [`accept_facilitator_offer`] or [`decline_facilitator_offer`]. A group
+/// has at most one open offer (`409 facilitator_offer_pending` while
+/// another person's is open), and `{facilitator: false}` for the person
+/// offered withdraws it.
 pub async fn set_role(
     State(state): State<AppState>,
     s: SessionUser,
@@ -806,43 +867,85 @@ pub async fn set_role(
     let current = groups::active_participant(&mut *tx, &id, &target)
         .await?
         .ok_or(AppError::NotFound)?;
-    let want = if req.facilitator {
-        Role::Facilitator
-    } else {
-        Role::Participant
+    let live = live_offer(&group, now);
+    let offered_until = live
+        .filter(|(user, _)| **user == target)
+        .map(|(_, until)| until);
+    let mut out = RoleSet {
+        user_id: target.clone(),
+        role: current.role,
+        offered_until_ms: None,
     };
-    if current.role != want {
-        let count = groups::count_active_facilitators(&mut *tx, &id).await?;
-        if want == Role::Facilitator && count >= MAX_FACILITATORS {
-            return Err(AppError::conflict(
-                "too_many_facilitators",
-                format!("a group has at most {MAX_FACILITATORS} facilitators"),
-            ));
+    match (current.role, req.facilitator) {
+        (Role::Participant, true) => {
+            if let Some(until) = offered_until {
+                out.offered_until_ms = Some(until);
+                return Ok(Json(out));
+            }
+            if groups::count_active_facilitators(&mut *tx, &id).await? >= MAX_FACILITATORS {
+                return Err(too_many_facilitators());
+            }
+            if live.is_some() {
+                return Err(AppError::conflict(
+                    "facilitator_offer_pending",
+                    "someone else has been offered the facilitator role: wait for their answer, \
+                     or withdraw it first",
+                ));
+            }
+            let until = now.saturating_add(OFFER_TTL_MS);
+            groups::set_facilitator_offer(&mut *tx, &id, &target, until).await?;
+            crate::groups::tell_offered(&mut tx, &target, Some(&s.user.id), now).await?;
+            out.offered_until_ms = Some(until);
         }
-        if want == Role::Participant && count <= 1 {
-            return Err(AppError::conflict(
-                "last_facilitator",
-                "a group needs a facilitator: make someone else one first",
-            ));
+        (Role::Participant, false) => {
+            if offered_until.is_some() {
+                groups::clear_facilitator_offer(&mut *tx, &id).await?;
+            }
         }
-        groups::set_role(&mut *tx, &id, &target, want).await?;
-        let kind = if want == Role::Facilitator {
-            HistoryKind::FacilitatorAdded
-        } else {
-            HistoryKind::FacilitatorRemoved
-        };
-        groups::add_history(&mut *tx, &id, kind, Some(&target), Some(&s.user.id), now).await?;
+        (Role::Facilitator, false) => {
+            if groups::count_active_facilitators(&mut *tx, &id).await? <= 1 {
+                return Err(AppError::conflict(
+                    "last_facilitator",
+                    "a group needs a facilitator: make someone else one first",
+                ));
+            }
+            groups::set_role(&mut *tx, &id, &target, Role::Participant).await?;
+            groups::add_history(
+                &mut *tx,
+                &id,
+                HistoryKind::FacilitatorRemoved,
+                Some(&target),
+                Some(&s.user.id),
+                now,
+            )
+            .await?;
+            out.role = Role::Participant;
+        }
+        (Role::Facilitator, true) => {}
     }
     tx.commit().await?;
-    Ok(Json(RoleSet {
-        user_id: target,
-        role: want,
-    }))
+    Ok(Json(out))
+}
+
+fn too_many_facilitators() -> AppError {
+    AppError::conflict(
+        "too_many_facilitators",
+        format!("a group has at most {MAX_FACILITATORS} facilitators"),
+    )
+}
+
+/// Who is offered the facilitator role, and until when, if that is still
+/// open at `now`.
+fn live_offer(group: &Group, now: i64) -> Option<(&UserId, i64)> {
+    let user = group.facilitator_offer_user.as_ref()?;
+    let until = group.facilitator_offer_until_ms.filter(|u| *u > now)?;
+    Some((user, until))
 }
 
 /// `POST /v1/groups/{id}/facilitator-offer/accept`: the participant offered
-/// the facilitator role after the last facilitator's account was deleted
-/// (GROUPS.md §9) takes it, within 14 days.
+/// the facilitator role (by a facilitator, [`set_role`], or after the last
+/// facilitator's account was deleted, GROUPS.md §9) takes it, within 14
+/// days.
 pub async fn accept_facilitator_offer(
     State(state): State<AppState>,
     s: SessionUser,
@@ -854,6 +957,9 @@ pub async fn accept_facilitator_offer(
     let (group, me) = load_in_tx(&mut tx, &s.user.id, &id).await?;
     require_writable(&state, &group)?;
     require_offer(&group, &me, now)?;
+    if groups::count_active_facilitators(&mut *tx, &id).await? >= MAX_FACILITATORS {
+        return Err(too_many_facilitators());
+    }
     groups::set_role(&mut *tx, &id, &s.user.id, Role::Facilitator).await?;
     groups::clear_facilitator_offer(&mut *tx, &id).await?;
     groups::add_history(
@@ -870,9 +976,9 @@ pub async fn accept_facilitator_offer(
     Ok(Json(view(&state, &group, &me).await?))
 }
 
-/// `POST /v1/groups/{id}/facilitator-offer/decline`: the group then goes on
-/// without facilitators until someone else is made one (nobody can: see
-/// GROUPS.md §9), and stays unlisted.
+/// `POST /v1/groups/{id}/facilitator-offer/decline`. Nobody is told. A group
+/// whose last facilitator's account was deleted then goes on without
+/// facilitators (nobody can make anyone one: see GROUPS.md §9), unlisted.
 pub async fn decline_facilitator_offer(
     State(state): State<AppState>,
     s: SessionUser,
@@ -888,9 +994,7 @@ pub async fn decline_facilitator_offer(
 }
 
 fn require_offer(group: &Group, me: &Participant, now: i64) -> AppResult<()> {
-    let live = group.facilitator_offer_user.as_ref() == Some(&me.user_id)
-        && group.facilitator_offer_until_ms.is_some_and(|u| u > now);
-    if live {
+    if live_offer(group, now).is_some_and(|(user, _)| *user == me.user_id) {
         Ok(())
     } else {
         Err(AppError::NotFound)
@@ -920,8 +1024,10 @@ pub struct InviteCreated {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvitesCreated {
     pub invites: Vec<InviteCreated>,
-    /// People already in the group, already invited, or not invitable. Not
-    /// told apart, so an address can't be probed for an account.
+    /// Repeats, the inviter themself, people already invited the same way
+    /// (by that address, or as that user), and user ids that can't be
+    /// invited. Never decided by whose address is whose, or by whether an
+    /// address's account is in the group, so an address can't be probed.
     pub skipped: usize,
 }
 
@@ -1001,19 +1107,15 @@ pub async fn create_invites(
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
     let mut skipped = 0;
+    // An address is invited whether or not its account is in the group (it
+    // then can't be used, as for anyone already in), and an invitation by
+    // id is sent even if the same person was just invited by address: the
+    // first one accepted closes the other ([`accept_invite`]). Skipping
+    // either would tell the inviter something about an address.
     for email in emails {
         if !seen.insert(email.clone()) || email == s.user.email {
             skipped += 1;
             continue;
-        }
-        if let Some(u) = users::by_email(&mut *tx, &email).await? {
-            if groups::active_participant(&mut *tx, &id, &u.id)
-                .await?
-                .is_some()
-            {
-                skipped += 1;
-                continue;
-            }
         }
         if groups::live_invite_exists(&mut *tx, &id, Some(&email), None, now).await? {
             skipped += 1;
@@ -1039,10 +1141,9 @@ pub async fn create_invites(
             skipped += 1;
             continue;
         };
-        if seen.contains(&u.email)
-            || groups::active_participant(&mut *tx, &id, &uid)
-                .await?
-                .is_some()
+        if groups::active_participant(&mut *tx, &id, &uid)
+            .await?
+            .is_some()
             || groups::live_invite_exists(&mut *tx, &id, None, Some(&uid), now).await?
         {
             skipped += 1;
@@ -1221,13 +1322,26 @@ pub async fn my_invites(
     s: SessionUser,
 ) -> AppResult<Json<Vec<InviteInfo>>> {
     let now = state.now_ms();
+    let settings = group_settings(&state);
+    let mut conn = state.db().pool().acquire().await?;
     let mut out = Vec::new();
-    for i in groups::live_invites_for(state.db().pool(), &s.user.id, &s.user.email, now).await? {
+    for i in groups::live_invites_for(&mut *conn, &s.user.id, &s.user.email, now).await? {
         if i.group_archived {
             continue;
         }
-        let group = groups::by_id(state.db().pool(), &i.invite.group_id).await?;
-        out.push(invite_info(&state, i, group).await?);
+        let Some(group) = groups::by_id(&mut *conn, &i.invite.group_id).await? else {
+            continue;
+        };
+        if groups::active_participant(&mut *conn, &group.id, &s.user.id)
+            .await?
+            .is_some()
+        {
+            continue;
+        }
+        if !inviter_still_may_invite(&mut conn, &settings, &group, &i.invite.inviter_id).await? {
+            continue;
+        }
+        out.push(invite_info(&state, i, Some(group)).await?);
     }
     Ok(Json(out))
 }
@@ -1249,8 +1363,15 @@ pub async fn get_invite(
         .find(|i| i.invite.token_hash == inv.token_hash)
         .filter(|i| !i.group_archived)
         .ok_or(AppError::NotFound)?;
-    let group = groups::by_id(&mut *conn, &inv.group_id).await?;
-    Ok(Json(invite_info(&state, mine, group).await?))
+    let group = groups::by_id(&mut *conn, &inv.group_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !inviter_still_may_invite(&mut conn, &group_settings(&state), &group, &inv.inviter_id)
+        .await?
+    {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(invite_info(&state, mine, Some(group)).await?))
 }
 
 /// `POST /v1/group-invites/{token}/accept`: join. Only the invited address
@@ -1282,11 +1403,9 @@ pub async fn accept_invite(
             "you are already in this group",
         ));
     }
-    // The inviter must still be someone who may invite.
-    if groups::active_participant(&mut *tx, &group.id, &inv.inviter_id)
-        .await?
-        .is_none()
-    {
+    // The inviter must still be someone who may invite, under today's
+    // settings and their role today.
+    if !inviter_still_may_invite(&mut tx, &settings, &group, &inv.inviter_id).await? {
         return Err(AppError::NotFound);
     }
     ensure_room(&mut tx, &group).await?;
@@ -1298,6 +1417,18 @@ pub async fn accept_invite(
     if !groups::close_invite(&mut *tx, &inv.token_hash, &s.user.id, "accepted", now).await? {
         return Err(AppError::NotFound);
     }
+    // Any other invitation to them (by address and by id, from someone
+    // else) is spent too: none may bring them back after they leave or are
+    // removed.
+    groups::close_invites_to(
+        &mut tx,
+        &group.id,
+        &s.user.id,
+        Some(&s.user.email),
+        "accepted",
+        now,
+    )
+    .await?;
     match groups::add_participant(
         &mut *tx,
         &group.id,

@@ -906,7 +906,7 @@ export interface GroupSummary {
 	meeting: Meeting | null;
 	archived_at_ms: number | null;
 	delete_after_ms: number | null;
-	/** The last facilitator's account was deleted and this person is offered the role. */
+	/** This person is offered the facilitator role (a facilitator asked, or the last one's account was deleted). */
 	facilitator_offer: boolean;
 }
 
@@ -936,7 +936,10 @@ export interface GroupView {
 	archived_at_ms: number | null;
 	delete_after_ms: number | null;
 	no_facilitator: boolean;
+	/** The caller is offered the facilitator role until then. */
 	facilitator_offer_until_ms: number | null;
+	/** Facilitators only: who was offered the role and hasn't answered. */
+	pending_facilitator_offer: { user_id: string; until_ms: number } | null;
 	groups_disabled: boolean;
 	my_sharing: MySharing;
 }

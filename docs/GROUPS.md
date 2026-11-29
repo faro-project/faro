@@ -94,13 +94,15 @@ Every change that implements groups must keep these. They extend the six invaria
 
 | Role | Can | Cannot |
 |---|---|---|
-| **Facilitator** | Rename the group and edit its description. Set the meeting schedule. Invite people (by email, or by picking existing users on the instance). List or unlist the group, and accept or decline join requests (§8.8). Set an optional participant limit. Remove a participant (they are told). Make another participant a facilitator, or step down. Archive the group. Post pairing suggestions (§8.5). Everything a participant can. | See anyone's reports, alerts, device health or status unless that person shares it with the whole group. See proposals between other people. Create, accept or decline a proposal for anyone else. Add someone without their acceptance. Read check-ins not addressed to them. |
+| **Facilitator** | Rename the group and edit its description. Set the meeting schedule. Invite people (by email, or by picking existing users on the instance). List or unlist the group, and accept or decline join requests (§8.8). Set an optional participant limit. Remove a participant (they are told). Ask another participant to be a facilitator (they become one only if they accept), or step down. Archive the group. Post pairing suggestions (§8.5). Everything a participant can. | See anyone's reports, alerts, device health or status unless that person shares it with the whole group. See proposals between other people. Create, accept or decline a proposal for anyone else. Add someone, or make someone a facilitator, without their acceptance. Read check-ins not addressed to them. |
 | **Participant** | See the group's name, description, meeting and roster. Send and answer proposals. Reach out. Choose what to share with the group (§8.2). Leave at any time. Invite people too, if the facilitators allow it. | Everything a facilitator can't do, plus the facilitator actions. See join requests. |
 | **Instance admin** | See groups as **metadata**: name, size, facilitators, whether listed, created and archived dates (§11). Unlist or archive a group, for example over an abusive name (participants are told and it goes into the admin log). Create a group and invite people as a normal user, then hand the facilitator role on. Set instance-wide group settings (§13). | Join a group without an invite or an accepted request. See rosters beyond counts and facilitators, or anything inside a group. Everything in the facilitator's "Cannot" column. |
 
 Admins are users (ARCHITECTURE.md §4.3). An admin who is also a participant has a participant's view of that group, and the admin role adds nothing inside it.
 
 **Every group has at least one facilitator, and at most 32.** The upper limit keeps "send to the facilitators" within one item's recipient limit (§10.5). It doesn't limit the group's size. The last facilitator can't leave without first making someone else a facilitator, unless they are the last participant, in which case leaving archives the group. For what happens when the last facilitator's account is deleted, see §9.
+
+**Nobody becomes a facilitator without saying yes.** A facilitator's "Ask to facilitate" is an offer: the person is told (*"Sam asked you to facilitate a group"*, never naming it) and becomes a facilitator only by accepting, within 14 days. Until then nothing changes, and they aren't named anywhere as a facilitator. The role carries weight: a listed group names its facilitators to everyone on the instance, and the last facilitator can't leave. A group has one open offer at a time, and a facilitator can withdraw it. Declining tells nobody. The offer after the last facilitator's account is deleted (§9) is the same offer.
 
 ---
 
@@ -255,6 +257,7 @@ A facilitator can invite several people at once, by pasting email addresses or p
 - **Existing users** get an in-app notification and an email: *"Sam invited you to join a group on faro.example.org."*
 - **New people** get the same email with a 7-day link. Under `invite-only` registration, a group invite lets that address create an account, like an ally invite does today, unless the admin turns that off (§13).
 - Accepting shows the group's name, description, facilitators, meeting, a plain explanation that joining shares nothing about their computer, and the "What this group can see about me" settings, all off.
+- **An invitation stands only while its sender could send it now.** It stops working when the sender leaves or is removed, or when inviting is narrowed so that they no longer may (the group or the instance limits it to facilitators, or they step down). Someone can hold more than one invitation to a group (by address and by account, from different people). Joining spends all of them, and so does leaving or being removed, so nobody comes back on a leftover one.
 
 For a new person who wants to be monitored, the group page links them to the normal member onboarding (MEMBER-GUIDE.md). Joining a group doesn't require being a member or an ally.
 
@@ -404,11 +407,11 @@ Groups bring institutional settings (churches, colleges) closer to individual ac
 
 | Risk | Mitigation |
 |---|---|
-| A facilitator or institution pressures people into being monitored, or into accepting particular allies | Facilitators can't create, accept or see proposals (principles 3, 5). Joining a group doesn't require being monitored. Nothing in Faro shows a facilitator who is or isn't monitored, unless each person chooses to share it. |
+| A facilitator or institution pressures people into being monitored, or into accepting particular allies | Facilitators can't create, accept or see proposals (principles 3, 5). Joining a group doesn't require being monitored. Nothing in Faro shows a facilitator who is or isn't monitored, unless each person chooses to share it. What people in a group can tell is whether someone has **member keys**, that is, set Faro up to have allies of their own: an offer to be their ally needs them (`409 cannot_propose` otherwise), a message's recipient list says which kind of key it is sealed to, and the verified roster lists each person's keys. Member keys say nothing about whether a computer is enrolled, monitored or healthy (the status dot, §8.2, is shared only by choice). |
 | A "compliance dashboard" by the back door | No facilitator view aggregates anyone's status beyond what each person shares with the whole group. There are no counts across people who haven't opted in, since in a group of eight, "7 of 8" names the eighth. |
 | Social pressure to accept a proposal | Declines look like expiry. Cool-downs, private blocks and a daily rate limit. No public list of pending proposals. |
 | Being outed by group membership | Unlisted by default. Listings never show who is in a group or how many. The directory is for signed-in users only. Join requests are seen only by facilitators. Emails never name the group. Leaving is one step and tells only the facilitators. |
-| Browsing the directory to work out who is struggling | The directory shows groups, never people. Facilitators are the only names in a listing, and they chose to list it. |
+| Browsing the directory to work out who is struggling | The directory shows groups, never people. Facilitators are the only names in a listing: each accepted the role (§6), and they chose to list it. |
 | Someone using a listed group to get close to vulnerable people | Every join needs a facilitator's yes (principle 9). Facilitators are named in the listing. Joining shares nothing about anyone's computer, and the sharing settings start off. Admins can unlist or archive any group, and participants can block proposals from a person. |
 | An unwanted person joining unseen | Joins need an accepted invite or an accepted request, appear in the group history, and (Phase C) need a facilitator's signature that every client checks. |
 | Groups used to get around consent for monitoring | Impossible by construction. Monitoring still needs the member to install Faro and enroll their own computer, and an ally still needs the member's signature (ARCHITECTURE.md §12). |
@@ -446,6 +449,7 @@ All new kinds use the existing alert and notifier pipeline (ARCHITECTURE.md §5.
 | `group_removed` | The removed person | normal | "You were removed from a group." |
 | `group_unlisted` | Facilitators (admin unlist only) | normal | "An admin removed your group from the directory." |
 | `group_archived` | Everyone in it | normal | "A group you're in was closed." |
+| `group_facilitator_offered` | The person offered the role | normal | "*Sam* asked you to facilitate a group." (or, §9: "A group you're in has no facilitator.") |
 | `alliance_requested` | Recipient | normal | "*Sam* asked you to be their ally." |
 | `alliance_offered` | Recipient | normal | "*Sam* offered to be your ally." |
 | `alliance_partnership` | Recipient | normal | "*Sam* asked to partner up." |
@@ -552,7 +556,10 @@ GET    /v1/group-invites/{token}                   who invited, group name (afte
 POST   /v1/group-invites/{token}/accept|decline
 DELETE /v1/groups/{id}/me                          leave
 DELETE /v1/groups/{id}/participants/{user_id}      facilitators: remove
-PUT    /v1/groups/{id}/participants/{user_id}/role facilitators: {facilitator: bool}
+PUT    /v1/groups/{id}/participants/{user_id}/role facilitators: {facilitator: bool}; true offers the role
+                                                   (409 facilitator_offer_pending while another is open),
+                                                   false steps a facilitator down or withdraws the offer
+POST   /v1/groups/{id}/facilitator-offer/accept|decline   the person offered the role answers
 PUT    /v1/groups/{id}/me/sharing                  {share_status, share_allies}
 POST   /v1/groups/{id}/suggestions                 facilitators: [{a, b}]
 
@@ -604,12 +611,15 @@ Added for the web app (§17):
 GET /v1/groups/{id}/participants        each entry has `relationship` (partners | your_ally | their_ally | waiting | null);
                                         people the caller is linked with come first, on every page
 GET /v1/groups/{id}/me/allies           the people in this group the caller is linked with (the leave dialog)
-GET /v1/groups/{id}/user-search?q=      facilitators: instance users by display name (id and name only; never matches email)
+GET /v1/groups/{id}/user-search?q=      facilitators: instance users by display name (id and name only; never matches email,
+                                        never lists an account still named after its address's local part; 60 an hour per account)
 GET /v1/group-invites/{token}           also `facilitators` (names) and `meeting`
 GET /v1/groups/{id}                     also `group_who_can_invite` (null until chosen) and `instance_who_can_invite`
 ```
 
-Authorization is checked on every route against `group_participants` (state `active`) and role. Someone who isn't in a group gets `404`, not `403`, so group ids can't be probed. The only exceptions are a listed group's directory entry and its join-request route, which any signed-in user can reach while the group is listed.
+Authorization is checked on every route against `group_participants` (state `active`) and role. Someone who isn't in a group gets `404`, not `403`, so group ids can't be probed. The only exceptions are a listed group's directory entry, its join-request route, and the recipients of a join request's note (`GET /v1/me/message-recipients?for=join_request_note`: the facilitators' ids and encryption keys, which the note is sealed to), which any signed-in user can reach while the group is listed.
+
+**Invitations reveal nothing about addresses.** `POST /v1/groups/{id}/invites` answers with the invitations it made and a `skipped` count, and neither depends on whose address is whose: an address is invited whether or not its account is already in the group, and an invitation by account is made even when the same person was just invited by address (accepting either closes the other, §8.7). Only repeats, the inviter themself, people already invited the same way and accounts that can't be invited are skipped.
 
 ---
 

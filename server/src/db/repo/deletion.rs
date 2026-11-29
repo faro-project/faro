@@ -332,7 +332,7 @@ pub async fn delete_rows(
     // Groups first: a group the person was the last facilitator of is
     // offered to its earliest participant (GROUPS.md §9), who is told.
     for (_, offered) in super::groups::before_user_purge(&mut *conn, user, now_ms).await? {
-        crate::groups::tell_offered(&mut *conn, &offered, now_ms).await?;
+        crate::groups::tell_offered(&mut *conn, &offered, None, now_ms).await?;
     }
     for &sql in PURGE_BY_ID {
         sqlx::query(sql)

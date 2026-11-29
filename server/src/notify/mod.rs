@@ -1216,6 +1216,18 @@ pub(crate) fn group_notice_text(
              not affected."
                 .to_owned(),
         ),
+        (Some(NoticeKind::GroupFacilitatorOffered), _)
+            if g.detail.as_deref() == Some(crate::groups::OFFER_ASKED_DETAIL) =>
+        {
+            let who = g.actor_name.as_deref().unwrap_or("A facilitator");
+            (
+                format!("{who} asked you to facilitate a group on {instance}"),
+                format!(
+                    "{who} asked you to become a facilitator of a group you're in. Open Faro to \
+                     accept or decline, within 14 days."
+                ),
+            )
+        }
         (Some(NoticeKind::GroupFacilitatorOffered), _) => (
             format!("You were offered to facilitate a group on {instance}"),
             "A group you're in has no facilitator. Open Faro to take it on, within 14 days."

@@ -14,6 +14,7 @@ import {
 	signSnapshot,
 	type RosterChange,
 	type RosterEntry,
+	type RosterMember,
 	type RosterSnapshot,
 	type RosterState
 } from './crypto/roster.ts';
@@ -39,6 +40,12 @@ function joinOf(id: string, n: number, sign?: Uint8Array): RosterChange {
 		enc_pubkey: b64(encPublicKey(new Uint8Array(32).fill(n))),
 		sign_pubkey: sign ? b64(signPublicKey(sign)) : null
 	};
+}
+
+function memberOf(c: RosterChange): RosterMember {
+	if (c.kind !== 'join') throw new Error('not a join');
+	const { user_id, role, enc_pubkey, sign_pubkey } = c;
+	return { user_id, role, enc_pubkey, sign_pubkey };
 }
 
 /** A log of `n` entries: the facilitator, then one join per entry. */
@@ -172,7 +179,7 @@ test('a forged entry is refused, and everything before it kept', async () => {
 	assert.deepEqual(store.stored?.head, checkpointOf(states[2]));
 });
 
-test('with only the head stored, the roster is rebuilt from a snapshot below it', async () => {
+test('with only a head stored (an older checkpoint), the roster is replayed from the first entry', async () => {
 	const { log, states } = makeLog(6);
 	remember(log, states);
 	const snaps = [signSnapshot(states[2], F, fSeed, 7000)];
@@ -186,6 +193,57 @@ test('with only the head stored, the roster is rebuilt from a snapshot below it'
 	store2.stored = { head: { seq: 3, hash: states[2].head } };
 	const bad = await syncRoster(source(log, snaps), store2, INST, G);
 	assert.equal(bad.problem, 'fork');
+});
+
+test('with only the head and digest stored, a forged snapshot at the head is refused', async () => {
+	const { log, states } = makeLog(6);
+	remember(log, states);
+	// What the store keeps when the roster doesn't fit.
+	const full = memoryStore();
+	full.save(states[3]);
+	const headOnly = { head: full.stored!.head, digest: full.stored!.digest };
+	assert.ok(headOnly.digest);
+
+	// The instance's own key as the only facilitator, at the real head's seq
+	// and hash, with a member nobody let in. It verifies by itself, and
+	// replaying nothing on top of it reaches the head exactly.
+	const eSeed = new Uint8Array(32).fill(9);
+	const forgedState: RosterState = {
+		...states[3],
+		members: {
+			usr_evil: memberOf(joinOf('usr_evil', 99, eSeed)),
+			usr_spy: memberOf(joinOf('usr_spy', 98))
+		}
+	};
+	const forged = signSnapshot(forgedState, 'usr_evil', eSeed, 7000);
+
+	const store = memoryStore();
+	store.stored = structuredClone(headOnly);
+	const r = await syncRoster(source(log, [forged]), store, INST, G);
+	assert.equal(r.problem, 'fork');
+	assert.deepEqual(store.stored, headOnly, 'the checkpoint is kept');
+	assert.ok(!('usr_spy' in r.state.members));
+
+	// A genuine snapshot below the head rebuilds the same roster and syncs on.
+	const good = memoryStore();
+	good.stored = structuredClone(headOnly);
+	const ok = await syncRoster(
+		source(log, [signSnapshot(states[2], F, fSeed, 7000)]),
+		good,
+		INST,
+		G
+	);
+	assert.equal(ok.problem, null, ok.warning ?? '');
+	assert.deepEqual(checkpointOf(ok.state), checkpointOf(states[5]));
+
+	// A checkpoint saved before digests existed never uses a snapshot: it
+	// replays from the first entry, which the head pins.
+	const legacy = memoryStore();
+	legacy.stored = { head: headOnly.head };
+	const old = await syncRoster(source(log, [forged]), legacy, INST, G);
+	assert.equal(old.problem, null, old.warning ?? '');
+	assert.deepEqual(Object.keys(old.state.members).sort(), Object.keys(states[5].members).sort());
+	assert.ok(legacy.stored?.digest, 'the next save adds the digest');
 });
 
 test('a new browser starts from the latest snapshot', async () => {
