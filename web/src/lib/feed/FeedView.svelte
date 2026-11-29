@@ -12,7 +12,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { describeError } from '../api.ts';
 	import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
-	import { dateTime } from '../format.ts';
+	import { count, dateTime } from '../format.ts';
 	import { instance } from '../instance.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { verifiedKey } from '../keys/verified.ts';
@@ -532,9 +532,13 @@
 		</p>
 	</div>
 {:else}
-	{#if truncated}
+	{#if truncated && items?.length}
 		<div class="notice warn">
-			<p>Showing the most recent 5,000 items. Choose a shorter range to see all of it.</p>
+			<p>
+				Showing the most recent {count(items.length)} items, back to {dateTime(
+					items[items.length - 1].received_at_ms
+				)}. Older items in this range aren't shown.
+			</p>
 		</div>
 	{/if}
 	{#each groups as g (g.label)}

@@ -863,6 +863,73 @@ async fn feed_pages_never_skip_items_sharing_a_millisecond() {
     assert!(f.items.is_empty());
 }
 
+/// Newest first (#225): a reader that stops paging early must have the
+/// newest items, not the oldest, and `since_ms` bounds every page.
+#[tokio::test]
+async fn feed_pages_newest_first_down_to_since_ms() {
+    let t = TestApp::new().await;
+    let (member, ms, _k, mut dev) = t.active_device().await;
+    // Three batches at three receive times, 9 events each, so pages of 4
+    // cut through batches that share a millisecond.
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        t.clock.advance_ms(1000);
+        times.push(t.clock_ms());
+        let evs: Vec<_> = (0..9)
+            .map(|_| dev.next_event(EventKind::SettingsChange, Urgency::Normal))
+            .collect();
+        t.post_events(&dev, &evs).await;
+    }
+    let read = |since: i64| {
+        let t = &t;
+        let member = &member;
+        let ms = &ms;
+        async move {
+            let mut seen = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..20 {
+                let mut path =
+                    format!("/v1/ally/feed?member_id={member}&limit=4&order=desc&since_ms={since}");
+                if let Some(c) = &cursor {
+                    path.push_str(&format!("&cursor={c}"));
+                }
+                let f = feed_of(&t.get(&path, Some(ms)).await);
+                for e in &f.items {
+                    if let FeedItem::Event { seq, .. } = e.item {
+                        seen.push((e.received_at_ms, seq));
+                    }
+                }
+                cursor = f.next_cursor.clone();
+                if !f.has_more {
+                    break;
+                }
+            }
+            seen
+        }
+    };
+    let all = read(0).await;
+    // The first page is the newest batch; nothing is skipped or repeated.
+    assert_eq!(
+        all.iter().map(|(_, s)| *s).collect::<Vec<u64>>(),
+        (0..27).rev().collect::<Vec<u64>>()
+    );
+    assert!(all[..4].iter().all(|(at, _)| *at == times[2]));
+    // `since_ms` is exclusive and applies to every page, not just the first.
+    let recent = read(times[0]).await;
+    assert_eq!(
+        recent.iter().map(|(_, s)| *s).collect::<Vec<u64>>(),
+        (9..27).rev().collect::<Vec<u64>>()
+    );
+    // An unknown order is refused.
+    let r = t
+        .get(
+            &format!("/v1/ally/feed?member_id={member}&order=up"),
+            Some(&ms),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn the_feed_says_which_devices_are_iphones_to_those_who_can_read_it() {
     let t = TestApp::new().await;
