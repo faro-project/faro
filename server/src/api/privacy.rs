@@ -63,11 +63,20 @@ pub fn build(
          who wrote them, in which group and when. Pairing suggestions: which two people a \
          facilitator suggested, in which group."
             .to_owned(),
+        "Website blocking: for each member who blocks websites, the encrypted list, its \
+         version number and when each version was saved; which version each computer last \
+         applied; and each computer's public key the list is encrypted to. So the operator \
+         can see how often a member's list changed, and when."
+            .to_owned(),
         "Network addresses of devices and browsers, as any web server does. This server \
          keeps them only in memory, for rate limiting."
             .to_owned(),
     ];
     let cannot_see = vec![
+        "Which websites a member blocks. The list is encrypted in the member's own browser \
+         for their computers and for them; lookups are filtered on the computer and never \
+         sent here."
+            .to_owned(),
         "Screenshots. Full screenshots never leave the device; only blurred thumbnails do, \
          and only encrypted."
             .to_owned(),
@@ -182,6 +191,10 @@ mod tests {
         );
         assert_eq!(n.registration_mode, "open");
         assert!(n.text.contains("Reach outs") && n.text.contains("Check-ins"));
+        assert!(
+            n.text.contains("Website blocking")
+                && n.text.contains("Which websites a member blocks")
+        );
         assert!(
             n.text.contains("Pairing suggestions")
                 && n.text.contains("Devices (computers and phones)")

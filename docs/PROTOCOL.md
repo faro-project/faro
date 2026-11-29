@@ -703,11 +703,13 @@ Devices send it **once per tap and never retry it**: a retry after a lost answer
 
 ## 12. Block lists
 
-A member chooses which websites their computers and Android phones block (docs/BLOCKING.md). The choice is a member-signed, versioned document, sealed to the member's devices: the instance stores and serves it, and sees how often it changes and when, never what is in it. The Rust reference is `faro_proto::block` and `faro_crypto::{verify_inbox_key, seal_block_list, open_block_list}`; the web app's port is in `web/src/lib/crypto/proto.ts`, checked against the `device_inbox_key`, `block_list`, `block_list_v2` and `block_list_sealed` test vectors (and `from_web` the other way).
+A member chooses which websites their computers (and, later, Android phones) block (docs/BLOCKING.md). The choice is a member-signed, versioned document, sealed to the member's devices: the instance stores and serves it, and sees how often it changes and when, never what is in it. The Rust reference is `faro_proto::block` and `faro_crypto::{verify_inbox_key, seal_block_list, open_block_list}`; the web app's port is in `web/src/lib/crypto/proto.ts`, checked against the `device_inbox_key`, `block_list`, `block_list_v2` and `block_list_sealed` test vectors (and `from_web` the other way).
 
 **Status: new in this version, awaiting maintainer sign-off** before it reaches `main`.
 
 ### 12.1 Device inbox keys
+
+The design is in [BLOCKING.md §6.1](BLOCKING.md#61-device-inbox-keys).
 
 Nothing could be sealed to a device before: devices hold signing keys only. Each device makes an X25519 **inbox key** and publishes it, signed with its own Ed25519 device key (not the member's), as `PUT /v1/devices/self/inbox-key` (a signed device request, §6). The member's device list returns it.
 
@@ -724,6 +726,8 @@ Nothing could be sealed to a device before: devices hold signing keys only. Each
 A browser seals to an inbox key only if, in order: the ids are well formed; the device's `DeviceEndorsement` (§5) verifies under the member key it trusts; the inbox key names the same instance, member and device; its signature verifies under that endorsement's `device_sign_pubkey`; and it isn't a small-order point. The instance holds neither the member key nor the device key, so it can't substitute a key of its own. This needs no change to `DeviceEndorsement` and no new approval: an enrolled device makes its inbox key the first time it runs a version with blocking. The secret is kept with the device signing key.
 
 ### 12.2 The list
+
+The design is in [BLOCKING.md §6.2](BLOCKING.md#62-the-list), and how a device applies it in [§7](BLOCKING.md#7-applying-a-list-on-the-device).
 
 `BlockList`, signed by the **member signing key**:
 
@@ -748,6 +752,8 @@ Hosts are labels of 1 to 63 bytes of `a-z`, `0-9`, `-` and `_`, joined by dots, 
 
 ### 12.3 Sealing and storage
 
+The server's storage and the re-issue on approval are in [BLOCKING.md §6.2](BLOCKING.md#62-the-list) and [§6.4](BLOCKING.md#64-new-devices-and-concurrent-edits).
+
 The member's browser signs the list, then seals `Signed<BlockList>` (its UTF-8 JSON) as one item (§4.1):
 
 - `aad = Canonical("faro/block-list-body/v1").str(instance_id).str(member_id).u64(version)`;
@@ -764,12 +770,16 @@ A reader (`open_block_list`, `openBlockList`) accepts a sealed list only if, in 
 
 ### 12.4 Heartbeats
 
+The lag warning and how a device reaches the latest list are in [BLOCKING.md §6.3](BLOCKING.md#63-reaching-the-device).
+
 - `HeartbeatResponse.block_list_version` (optional, left out when there is none): the latest version the instance holds for the device's member. A device holding a lower one fetches `GET /v1/devices/self/block-list`. Devices that predate it ignore it.
 - `Heartbeat.block_list_applied` (optional, signed): the version the device enforces. When present, `.str("block_list_applied").u64(version)` is appended to the heartbeat's signing bytes (§7), after `last_hash`; when absent nothing is, so every existing heartbeat signs the same bytes. The label keeps the optional part apart from anything before it. The web app compares it with the latest version and shows when a device lags ("New-Mac has block list 4; the latest is 5").
 
 An instance that predates the field would ignore it, verify the heartbeat without it and refuse the signature. A device therefore sends it only once it holds a list, which it can only have fetched from an instance that knows the field.
 
 ### 12.5 Events
+
+The `block.*` keys are rendered in [BLOCKING.md §7](BLOCKING.md#7-applying-a-list-on-the-device). The tamper signals, with the layer that raises each one, are in [BLOCKING.md §11](BLOCKING.md#11-how-the-layers-watch-each-other).
 
 Everything here is inside encrypted bodies and additive, as in §3.4: readers accept bodies without the new fields and ignore what they don't know, and no signed or hashed encoding changes.
 

@@ -24,7 +24,7 @@ There is **no central Faro service.** A church, a college, a ministry, a small g
 ### Non-goals for v1
 
 - Mobile (iOS and Android). The iOS client is specified in [IOS.md](IOS.md), the Android client in [ANDROID.md](ANDROID.md): an Android phone watches like a computer.
-- Content **blocking** or filtering. iOS blocks: an iPhone's client is the one exception, and [IOS.md](IOS.md#1-summary) (§1) says what it does. The desktop and Android clients don't block.
+- Content **blocking** or filtering, except that a member may block websites for themselves. iOS blocks: an iPhone's client is one exception, and [IOS.md](IOS.md#1-summary) (§1) says what it does. A member's Mac and Windows computers block the websites the member chose, in two layers ([BLOCKING.md](BLOCKING.md), §1). Android will too, once its client is built (BLOCKING.md §10). Nothing else is blocked: not apps on computers, and never anything an ally or admin chooses.
 - Live viewing of the screen. That will never be built.
 - Any ML on the server.
 - **Storing unblurred images anywhere.** That includes the member's own device (§3.5).
@@ -643,13 +643,13 @@ Institutions running instances (churches, colleges) make consent even more impor
 6. `faro-server` skeleton on SQLite with built-in ACME, running on a Raspberry Pi.
 
 **Phase 1: MVP (macOS + Windows clients, self-hostable server)**
-Service and agent, scheduler, classifier v1, in-memory blur and zeroize, hash chain, outbox, E2EE, urgency flags and notifier (SMTP, immediate and digest), liveness monitor with downtime awareness, `faro-server` (SQLite and Postgres, local disk and S3, ACME, setup wizard, admin console, backups, update mirror), ally and member web app, tray UI, project-signed installers and updates, docker-compose and self-hosting docs. Closed beta with 2–3 pilot instances (an individual, a church, a college). *Not all of Phase 1 as listed is built: Postgres, S3 storage and backup, Web Push, the tray app and reproducible builds are planned ([STATUS.md](STATUS.md)). Status of the tray UI: on macOS, the agent's menu-bar status menu ([#89](https://github.com/faro-project/faro/issues/89), §3.1); no separate tray app. On Windows the agent's tray icon has the same menu.*
+Service and agent, scheduler, classifier v1, in-memory blur and zeroize, hash chain, outbox, E2EE, urgency flags and notifier (SMTP, immediate and digest), liveness monitor with downtime awareness, `faro-server` (SQLite and Postgres, local disk and S3, ACME, setup wizard, admin console, backups, update mirror), ally and member web app, tray UI, project-signed installers and updates, docker-compose and self-hosting docs. Closed beta with 2–3 pilot instances (an individual, a church, a college). Website blocking on the Mac and Windows clients, with an unblock delay and alerts to allies ([BLOCKING.md](BLOCKING.md)), is built in beta and untested on real computers, and the Android client's blocking is still to come. *Not all of Phase 1 as listed is built: Postgres, S3 storage and backup, Web Push, the tray app and reproducible builds are planned ([STATUS.md](STATUS.md)). Status of the tray UI: on macOS, the agent's menu-bar status menu ([#89](https://github.com/faro-project/faro/issues/89), §3.1); no separate tray app. On Windows the agent's tray icon has the same menu.*
 
 **Phase 2: Hardening, Linux, institutions**
 Linux client, browser extension, DNS/ETW signals, full tamper table, CLIP-head model, OCR, Web Push, Faro Ally desktop app, signed web bundles, OIDC/SAML SSO, groups ([GROUPS.md §20](GROUPS.md#20-rollout) for the phases), `faro-server doctor`, reproducible builds, crypto audit, an opt-in public list of instances for people who don't want to host their own (§14).
 
 **Phase 3: Beyond**
-Optional DNS-level blocking, ChromeOS, Android (specified in [ANDROID.md](ANDROID.md)), a limited iOS client (Screen Time / content filter, specified in [IOS.md](IOS.md)), Helm chart, and possibly federation between instances.
+ChromeOS, Android (specified in [ANDROID.md](ANDROID.md), with its website blocking in [BLOCKING.md](BLOCKING.md) §10), a limited iOS client (Screen Time / content filter, specified in [IOS.md](IOS.md)), Helm chart, and possibly federation between instances.
 
 ---
 
