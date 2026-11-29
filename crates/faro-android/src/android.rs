@@ -353,7 +353,7 @@ impl FaroAndroid {
         let key = state::load_device_key(&i.dir).map_err(state_err)?;
         Ok(EnrolledDevice {
             device_id: enrollment.device_id.to_string(),
-            device_fingerprint: enroll::device_fingerprint(&key.public()),
+            device_fingerprint: enroll::key_fingerprint(&key.public()),
         })
     }
 
