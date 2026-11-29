@@ -14,7 +14,9 @@ use crate::enroll::Enrollment;
 use faro_core::outbox::PendingReport;
 use faro_core::{ChainSkip, Clock, OutboxError};
 use faro_crypto::{ChainHead, SigningKey};
-use faro_proto::api::{DeviceState, EventResult, EventsBatchRequest, Heartbeat, HeartbeatResponse};
+use faro_proto::api::{
+    DeviceState, EventResult, EventsBatchRequest, Heartbeat, HeartbeatResponse, RETRY_LATER,
+};
 use faro_proto::{EventKind, Hash32, SignedEvent};
 use reqwest::StatusCode;
 use std::future::Future;
@@ -25,8 +27,6 @@ pub const UPLOAD_BATCH: usize = 200;
 /// per batch request; half leaves room for the request's own framing.
 pub const UPLOAD_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
-/// The reason the instance gives for "try this event again later".
-const RETRY_LATER: &str = "retry_later";
 /// Longest refusal reason kept from the instance's answer.
 const MAX_REASON: usize = 64;
 

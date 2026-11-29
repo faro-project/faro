@@ -12,6 +12,7 @@
 //! entries from several lists are OR-ed together.
 
 use crate::error::DetectError;
+use faro_proto::block::{MAX_HOST_LEN, MAX_LABEL_LEN};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,8 +26,6 @@ const BUILTIN_BITS: u8 = 4;
 pub const MAX_CUSTOM_CATEGORY: u8 = 63 - BUILTIN_BITS;
 
 const BUNDLE_MAGIC: &[u8; 8] = b"FARODOM\x01";
-const MAX_HOST_LEN: usize = 253;
-const MAX_LABEL_LEN: usize = 63;
 const MAX_CUSTOM_NAME_LEN: usize = 64;
 
 /// Host names that appear in hosts files but are not real domains.
