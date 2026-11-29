@@ -56,18 +56,10 @@ pub struct UpdateFetcher {
 impl UpdateFetcher {
     /// `base` is the enrolled instance URL.
     pub fn new(base: Url, opts: &ClientOptions) -> Result<Self, FetchError> {
-        let mut b = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(opts.timeout.min(Duration::from_secs(15)))
+        let http = crate::tls::builder(&base, opts)?
             .read_timeout(READ_TIMEOUT)
-            .user_agent(opts.user_agent())
-            .https_only(base.scheme() == "https");
-        if let Some(path) = &opts.ca_file {
-            for cert in crate::client::load_ca_file(path)? {
-                b = b.add_root_certificate(cert);
-            }
-        }
-        let http = b.build().map_err(|e| ClientError::Build(e.to_string()))?;
+            .build()
+            .map_err(|e| ClientError::Build(e.to_string()))?;
         Ok(UpdateFetcher { http, base })
     }
 
