@@ -66,6 +66,11 @@ rand_core = { version = "0.6", features = ["getrandom", "std"] }
 getrandom = "0.2"
 zeroize = { version = "1.7", features = ["derive"] }
 subtle = "2.5"
+# Point arithmetic and SHA-512 for faro-crypto's Ed25519 test vectors only
+# (both already in the tree through ed25519-dalek); never runtime
+# dependencies.
+curve25519-dalek = "4"
+sha2 = "0.10"
 
 # Errors / misc
 thiserror = "2"

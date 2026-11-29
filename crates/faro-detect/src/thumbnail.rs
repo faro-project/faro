@@ -24,8 +24,9 @@ use faro_proto::body::BlurredThumbnail;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 
-/// Target width (and maximum height) of a thumbnail, in pixels.
-pub const THUMBNAIL_SIDE: u32 = 320;
+/// Target width (and maximum height) of a thumbnail, in pixels: the most
+/// a [`BlurredThumbnail`] may have.
+pub const THUMBNAIL_SIDE: u32 = faro_proto::body::MAX_THUMBNAIL_SIDE;
 /// Gaussian σ in thumbnail pixels.
 pub const BLUR_SIGMA: f32 = 12.0;
 /// Pixelation block size in thumbnail pixels.
@@ -160,12 +161,8 @@ pub fn blur_thumbnail(frame: &Frame) -> Result<BlurredThumbnail, DetectError> {
         .write_image(&rgb, tw, th, ExtendedColorType::Rgb8)
         .map_err(|e| DetectError::Thumbnail(e.to_string()))?;
 
-    Ok(BlurredThumbnail {
-        width: tw,
-        height: th,
-        transform: THUMBNAIL_TRANSFORM.to_owned(),
-        png,
-    })
+    BlurredThumbnail::new(tw, th, THUMBNAIL_TRANSFORM, png)
+        .map_err(|e| DetectError::Thumbnail(e.to_string()))
 }
 
 #[cfg(test)]

@@ -23,7 +23,8 @@ use faro_service::model::{ModelLoad, ModelRuntime};
 use faro_service::state::StateDir;
 use faro_service::update::artifacts::{
     ArtifactConfig, ArtifactOutcome, Artifacts, PackagedDomains, Start, BLOCKLIST_NOTICE,
-    BLOCKLIST_UPDATE_CHANGED, MODEL_NOTICE, MODEL_UPDATE_CHANGED, RECORD_FILE, STORE_DIR,
+    BLOCKLIST_UPDATE_CHANGED, MAX_LOAD_ATTEMPTS, MODEL_NOTICE, MODEL_UPDATE_CHANGED, RECORD_FILE,
+    STORE_DIR,
 };
 use faro_service::update::fetch::UpdateFetcher;
 use faro_service::update::{CheckError, ClientSpec, ClientUpdater};
@@ -635,7 +636,7 @@ async fn older_artifacts_are_never_installed() {
 /// A signed bundle that fails the checks the packaged copy passes (a
 /// licence that isn't on the allowlist, missing attribution, a manifest
 /// that contradicts the listing, weights that don't match, a model this
-/// client can't read or run, an unapproved list) is refused, recorded, and
+/// client can't read, an unapproved list) is refused, recorded, and
 /// never downloaded again. What is in use stays.
 #[tokio::test]
 async fn signed_but_unusable_artifacts_are_refused_once() {
@@ -702,16 +703,6 @@ async fn signed_but_unusable_artifacts_are_refused_once() {
         assert_eq!(inst.downloads(), before, "{v}: not downloaded again");
     }
 
-    // ONNX Runtime refuses the weights.
-    dev.runtime.fail.store(true, Ordering::SeqCst);
-    inst.publish(&[model("2.0.0")]);
-    let r = check(&u, &a).await;
-    assert!(matches!(
-        outcome(&r, TargetKind::Model),
-        ArtifactOutcome::Rejected { reason, .. } if reason.contains("doesn't load")
-    ));
-    dev.runtime.fail.store(false, Ordering::SeqCst);
-
     // Lists that couldn't have shipped.
     for (b, why) in [
         (
@@ -743,12 +734,65 @@ async fn signed_but_unusable_artifacts_are_refused_once() {
     assert!(a.swaps().take_model().is_none() && a.swaps().take_blocklist().is_none());
     let rec = a.record();
     assert_eq!(rec.model.current.unwrap().version, "1.1.0");
-    assert_eq!(rec.model.rejected.len(), 8);
+    assert_eq!(rec.model.rejected.len(), 7);
     assert!(rec.blocklist.current.is_none());
     assert_eq!(store(&dev, "model").len(), 1);
     assert!(store(&dev, "blocklist").is_empty());
     assert!(store(&dev, "downloads").is_empty());
     assert_eq!(start(&dev, Some("1.0.0")).model_label, "test 1.1.0");
+}
+
+/// A verified model that ONNX Runtime refuses is a local failure, not the
+/// bundle's proven fault: it is tried again a few times, then left alone
+/// until the client changes. At a start it is not reported as changed.
+#[tokio::test]
+async fn a_model_the_runtime_refuses_is_retried_then_left_alone() {
+    let mut inst = FakeInstance::start().await;
+    let dev = device();
+    let u = updater(&inst, &dev, "1.0.0");
+    let a = start(&dev, Some("1.0.0")).artifacts;
+    dev.runtime.fail.store(true, Ordering::SeqCst);
+    inst.publish(&[model("1.1.0")]);
+    for n in 1..=MAX_LOAD_ATTEMPTS {
+        let r = check(&u, &a).await;
+        match outcome(&r, TargetKind::Model) {
+            ArtifactOutcome::NotLoaded {
+                reason, attempts, ..
+            } => {
+                assert!(reason.contains("doesn't load"), "{reason}");
+                assert_eq!(*attempts, n);
+            }
+            o => panic!("{o:?}"),
+        }
+    }
+    let before = inst.downloads();
+    let r = check(&u, &a).await;
+    assert!(matches!(
+        outcome(&r, TargetKind::Model),
+        ArtifactOutcome::GaveUp { reason, .. } if reason.contains("doesn't load")
+    ));
+    assert_eq!(inst.downloads(), before, "not downloaded again");
+    assert!(a.record().model.rejected.is_empty());
+    assert!(a.swaps().take_model().is_none());
+
+    // Another client version tries again, and installs it once it loads.
+    dev.runtime.fail.store(false, Ordering::SeqCst);
+    let newer = updater(&inst, &dev, "1.0.1");
+    let r = check(&newer, &a).await;
+    assert_eq!(outcome(&r, TargetKind::Model), &installed("1.1.0"));
+    assert!(a.record().model.failed.is_empty());
+
+    // A start where the runtime refuses it: the packaged model, no tamper,
+    // and the installed one kept for the next start.
+    dev.runtime.fail.store(true, Ordering::SeqCst);
+    let s = start(&dev, Some("1.0.0"));
+    assert_eq!(s.model_label, "test 1.0.0");
+    assert!(s.tamper.is_empty(), "{:?}", s.tamper);
+    assert_eq!(store(&dev, "model").len(), 1);
+    dev.runtime.fail.store(false, Ordering::SeqCst);
+    let s = start(&dev, Some("1.0.0"));
+    assert_eq!(s.model_label, "test 1.1.0");
+    assert!(s.tamper.is_empty());
 }
 
 /// A model that needs a newer client is left to newer clients; this one
@@ -918,12 +962,12 @@ mod onnx {
         let scores = m.classify(&red).unwrap();
         assert!(scores.get("nsfw").unwrap() > scores.get("other").unwrap());
 
-        // Verified bytes that ONNX Runtime can't load.
+        // Verified bytes that ONNX Runtime can't load: tried again later.
         inst.publish(&[graph_model("1.2.0", b"not a graph")]);
         let r = check(&u, &a).await;
         assert!(matches!(
             outcome(&r, TargetKind::Model),
-            ArtifactOutcome::Rejected { reason, .. } if reason.contains("doesn't load")
+            ArtifactOutcome::NotLoaded { reason, attempts: 1, .. } if reason.contains("doesn't load")
         ));
         // At the next start the channel's model loads on ONNX Runtime again.
         let s = Artifacts::start(

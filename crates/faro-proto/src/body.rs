@@ -73,11 +73,28 @@ impl std::fmt::Display for Reason {
     }
 }
 
+/// Longest side of a [`BlurredThumbnail`], in pixels: `faro-detect`'s
+/// `THUMBNAIL_SIDE`.
+pub const MAX_THUMBNAIL_SIDE: u32 = 320;
+/// Largest PNG a [`BlurredThumbnail`] carries: more than an uncompressed
+/// 320 × 320 RGB image needs (about 300 KiB), so any encoder's output fits.
+pub const MAX_THUMBNAIL_PNG: usize = 512 * 1024;
+/// Longest transform marker, in bytes.
+pub const MAX_THUMBNAIL_TRANSFORM: usize = 32;
+
 /// A heavily blurred and pixelated PNG thumbnail (~320 px wide, σ≈12 blur).
 ///
-/// Can only be constructed by `faro-detect`'s thumbnail builder in practice;
-/// this type carries already-blurred bytes and a marker of the transform used.
+/// It carries already-blurred bytes and a marker of the transform used.
+/// The blur itself is `faro-detect`'s (`blur_thumbnail`), which this crate
+/// can't check. What it does check, everywhere one is made or decoded
+/// ([`BlurredThumbnail::new`], and `Deserialize` through the same checks),
+/// is the shape: a PNG of at most [`MAX_THUMBNAIL_SIDE`] a side whose
+/// header matches `width` and `height`, so no full-size frame fits in one.
+/// The fields can be read but not set outside this crate
+/// (`#[non_exhaustive]`): the constructor is the only way to make one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ThumbnailFields")]
+#[non_exhaustive]
 pub struct BlurredThumbnail {
     pub width: u32,
     pub height: u32,
@@ -85,6 +102,88 @@ pub struct BlurredThumbnail {
     pub transform: String,
     #[serde(with = "b64")]
     pub png: Vec<u8>,
+}
+
+/// Why bytes can't be a [`BlurredThumbnail`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ThumbnailError {
+    #[error("thumbnail is {0}×{1}; a side must be 1 to {MAX_THUMBNAIL_SIDE} px")]
+    Size(u32, u32),
+    #[error(
+        "thumbnail transform must be 1 to {MAX_THUMBNAIL_TRANSFORM} printable ASCII characters"
+    )]
+    Transform,
+    #[error("thumbnail is not a PNG")]
+    NotPng,
+    #[error("thumbnail PNG is {0}×{1}, not the size it claims")]
+    PngSize(u32, u32),
+    #[error("thumbnail PNG is larger than {MAX_THUMBNAIL_PNG} bytes")]
+    TooLarge,
+}
+
+impl BlurredThumbnail {
+    /// A thumbnail from the blur's output: `png` is its PNG encoding,
+    /// `width × height` its size and `transform` names the transform. Only
+    /// the blur (`faro_detect::blur_thumbnail`) should call this; it checks
+    /// the shape, not the blur.
+    pub fn new(
+        width: u32,
+        height: u32,
+        transform: &str,
+        png: Vec<u8>,
+    ) -> Result<Self, ThumbnailError> {
+        let side = 1..=MAX_THUMBNAIL_SIDE;
+        if !side.contains(&width) || !side.contains(&height) {
+            return Err(ThumbnailError::Size(width, height));
+        }
+        if transform.is_empty()
+            || transform.len() > MAX_THUMBNAIL_TRANSFORM
+            || !transform.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(ThumbnailError::Transform);
+        }
+        if png.len() > MAX_THUMBNAIL_PNG {
+            return Err(ThumbnailError::TooLarge);
+        }
+        // The signature, then the IHDR chunk, which PNG requires first:
+        // length 13, type, width and height (big-endian).
+        const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let ihdr = png
+            .strip_prefix(SIGNATURE)
+            .and_then(|r| r.strip_prefix(&[0, 0, 0, 13]))
+            .and_then(|r| r.strip_prefix(b"IHDR"))
+            .filter(|r| r.len() >= 8)
+            .ok_or(ThumbnailError::NotPng)?;
+        let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        let (pw, ph) = (be(&ihdr[..4]), be(&ihdr[4..8]));
+        if (pw, ph) != (width, height) {
+            return Err(ThumbnailError::PngSize(pw, ph));
+        }
+        Ok(BlurredThumbnail {
+            width,
+            height,
+            transform: transform.to_owned(),
+            png,
+        })
+    }
+}
+
+/// The JSON fields of a [`BlurredThumbnail`], before its checks.
+#[derive(Deserialize)]
+struct ThumbnailFields {
+    width: u32,
+    height: u32,
+    transform: String,
+    #[serde(with = "b64")]
+    png: Vec<u8>,
+}
+
+impl TryFrom<ThumbnailFields> for BlurredThumbnail {
+    type Error = ThumbnailError;
+
+    fn try_from(f: ThumbnailFields) -> Result<Self, ThumbnailError> {
+        BlurredThumbnail::new(f.width, f.height, &f.transform, f.png)
+    }
 }
 
 /// Foreground application info.
@@ -449,6 +548,72 @@ impl EventBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The start of a PNG of `w × h`: signature and IHDR.
+    fn png_head(w: u32, h: u32) -> Vec<u8> {
+        let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        v.extend(w.to_be_bytes());
+        v.extend(h.to_be_bytes());
+        v.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        v
+    }
+
+    #[test]
+    fn a_thumbnail_is_a_thumbnail_sized_png() {
+        let t = BlurredThumbnail::new(320, 200, "gauss12+pix8", png_head(320, 200)).unwrap();
+        // The JSON is what it always was, and it decodes through the checks.
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(
+            v.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["height", "png", "transform", "width"]
+        );
+        assert_eq!(
+            serde_json::from_value::<BlurredThumbnail>(v.clone()).unwrap(),
+            t
+        );
+
+        let bad = |w, h, tr: &str, png| BlurredThumbnail::new(w, h, tr, png).unwrap_err();
+        // A full-size frame doesn't fit, nor does an empty one.
+        assert_eq!(
+            bad(1920, 1080, "gauss12+pix8", png_head(1920, 1080)),
+            ThumbnailError::Size(1920, 1080)
+        );
+        assert_eq!(bad(0, 1, "x", png_head(0, 1)), ThumbnailError::Size(0, 1));
+        // The PNG must say the size the fields say.
+        assert_eq!(
+            bad(320, 200, "x", png_head(321, 200)),
+            ThumbnailError::PngSize(321, 200)
+        );
+        assert_eq!(
+            bad(320, 200, "x", b"GIF89a".to_vec()),
+            ThumbnailError::NotPng
+        );
+        assert_eq!(
+            bad(320, 200, "x", png_head(320, 200)[..20].to_vec()),
+            ThumbnailError::NotPng
+        );
+        let mut big = png_head(320, 200);
+        big.resize(MAX_THUMBNAIL_PNG + 1, 0);
+        assert_eq!(bad(320, 200, "x", big), ThumbnailError::TooLarge);
+        for tr in [
+            "",
+            "two words",
+            "\u{e9}",
+            &"x".repeat(MAX_THUMBNAIL_TRANSFORM + 1),
+        ] {
+            assert_eq!(
+                bad(320, 200, tr, png_head(320, 200)),
+                ThumbnailError::Transform
+            );
+        }
+        // Decoding applies the same checks.
+        let mut v2 = v.clone();
+        v2["width"] = serde_json::json!(1920);
+        assert!(serde_json::from_value::<BlurredThumbnail>(v2).is_err());
+        let mut v3 = v;
+        v3["png"] = serde_json::json!(crate::encoding::b64_encode(&png_head(1920, 1080)));
+        assert!(serde_json::from_value::<BlurredThumbnail>(v3).is_err());
+    }
 
     #[test]
     fn reason_display() {

@@ -27,6 +27,13 @@ A canonical byte string is built by appending, in order:
 | Fixed-size value (hash, key) | Raw bytes, no length prefix |
 | `Option<u64>` | `u64`: `0` for none, `n + 1` for `Some(n)` |
 
+Encoded values have exactly one JSON form, and both implementations parse the same way:
+
+- **`Option<u64>`** can't hold `2^64 - 1`: `n + 1` has no room for it. A signed field of this kind that carries it is refused when parsed (`faro_proto::encoding::signed_opt_u64`; the web app's `optU64` refuses to encode it). An optional hash written as 32 zero bytes for none (a heartbeat's `last_hash`, §7) refuses the all-zero hash the same way.
+- **Hashes** are `b3:` and 64 **lowercase** hex digits. Upper case is refused.
+- **Integers** are JSON numbers. The web app reads them as JavaScript numbers, so it signs and checks only integers up to `2^53 - 1` in magnitude and refuses larger ones (JSON parsing has already rounded them), and anything else that isn't an integer. Values Faro uses (milliseconds, sequence numbers, versions) stay far below that.
+- **A field that may be left out** reads the same left out or `null`, except where a table says a missing field has a value: a recipient manifest's `format` (§5.1) is `1` when left out and refused when `null`.
+
 Tags in use:
 
 | Tag | Structure |
@@ -223,10 +230,12 @@ The AAD binds a ciphertext to its context, so the instance cannot swap bodies be
 | Event body | `Canonical("faro/event-body/v1").str(instance_id).str(device_id).u64(seq)` |
 | Report body | `Canonical("faro/report-body/v1").str(instance_id).str(device_id).i64(period_start_ms).i64(period_end_ms)` |
 
-The plaintext is UTF-8 JSON of `EventBody` (tagged by `"type"`) or `DailyReport`. The only image type that can appear in it is `BlurredThumbnail`, a PNG that was blurred before encryption.
+The plaintext is UTF-8 JSON of `EventBody` (tagged by `"type"`) or `DailyReport`. The only image type that can appear in it is `BlurredThumbnail` (`{width, height, transform, png}`, the PNG in base64url), a PNG that was blurred before encryption. Rust makes and reads one only through its checks (`BlurredThumbnail::new`): at most 320 px a side, `width` and `height` equal to the PNG header's, a `transform` of 1 to 32 printable ASCII characters and at most 512 KiB of PNG.
 
-### 4.2 Key identifiers and safety codes
+### 4.2 Keys, signatures, key identifiers and safety codes
 
+- **Signing keys** are accepted only as the canonical encoding (`y < p`) of an Ed25519 point that is not of small order (`faro_crypto::validate_sign_pubkey`, the web app's `isUsableSignKey`).
+- **Signature verification is strict** everywhere (`faro_crypto::verify`, which is ed25519-dalek's `verify_strict`, and the web app's `verify`): the key is accepted as above, `s` is below the group order `L`, `R` decodes canonically and is not of small order, and `[s]B - [k]A` with `k = SHA-512(R ‖ A ‖ msg) mod L` encodes to exactly `R`. That last check is the cofactorless equation. A verifier that checks the cofactored equation instead (RFC 8032 allows either, and `@noble/curves`' own `verify` does) also accepts an `R` with a torsion component, so it accepts signatures Rust refuses. The vectors' `ed25519_strict` cases are where the two differ.
 - `key_id(pk)` is the first 8 bytes of `BLAKE3(Canonical("faro/key-id/v1").bytes(pk))`, as lowercase hex.
 - `safety_code(a, b)`: sort the two keys bytewise, compute `h = BLAKE3(Canonical("faro/safety-code/v1").bytes(lo).bytes(hi))`, then take 60 bytes of BLAKE3 XOF output from `h`. Map each byte `b` to the digit `b mod 10` and print the result as 12 groups of 5 digits.
 
@@ -456,14 +465,14 @@ A client trusts the root it shipped with, never the instance. On each check it:
 
 1. fetches `roots/<v+1>.json` until a 404, verifying each rotation against the previous root;
 2. fetches and verifies `timestamp.json`, then `targets.json`, which must match the timestamp's commitment byte for byte (a mirror that switches release between the two requests is retried later);
-3. selects for its platform, arch and OS version in the instance's channel, never below its installed version;
+3. selects for its platform, arch and OS version (macOS's product version; on Windows `10.0.<build>`, the build number the MSI's launch condition reads) in the instance's channel, never below its installed version;
 4. downloads the artifact, reading at most the signed length plus one byte, and keeps it only if length and BLAKE3 match;
 5. on macOS, checks the package's own signature before installing it: a Developer ID Installer certificate that chains to Apple's Developer ID CA, from the Team ID the installed client was built with, and notarized (Gatekeeper accepts it as "Notarized Developer ID");
 6. on macOS, reads the version inside the package and installs it only if that version equals the target's `version` and is above the installed version (semver precedence, so `0.1.0-beta.1 < 0.1.0`).
 
 On Windows, steps 5 and 6 check the MSI instead, before `msiexec` runs: its Authenticode signature must chain to a trusted root, and its signer must meet the requirement the installed service was built with (a certificate subject plus a pinned leaf or issuing-CA thumbprint, never taken from the update, the mirror or the config); its `UpgradeCode` must be Faro's; and its `FaroVersion` property must equal the target's `version` and be above the installed version, with `ProductVersion` its numeric part. The signature covers the `Property` table, and it is checked first, so the version read is the signed one.
 
-It persists its trust state after every step, including failed ones. The instance chooses the channel, so it can hold clients back or move them between channels, but it can't make them install anything the project didn't sign or go back to an older release.
+It persists its trust state after every step, including failed ones. The instance chooses the channel, so it can hold clients back or move them between channels, but it can't make them install anything the project didn't sign or go back to an older release. It can also offer nothing (`available: false`); a desktop client that has had nothing for 7 days past the expiry of the last metadata it verified (or since its first check, if it never verified any) reports its update check as failing in its status, so the member sees it is being held back.
 
 **Models and blocklists** use the same steps 1 to 4, the same trust state and the same channel, after the client package (not while a client install has just started). A client checks for models only if it can run them (ONNX Runtime), and for blocklists always. It selects kind `model` or `blocklist` with `min_client` against its own version, and installs the target only if its version is above the copy its package ships, above the one it installed before, and not below the highest it ever installed: a model or a blocklist never goes back. Then, instead of steps 5 and 6:
 
@@ -472,7 +481,7 @@ It persists its trust state after every step, including failed ones. The instanc
 3. only then it moves the directory into place, writes the notice next to the packaged ones, and records it (`update-artifacts.json`, with the manifest's BLAKE3);
 4. it hands the model or list to the detector, which switches between two captures without a restart. No frame is involved.
 
-A bundle that fails step 2 was signed but can't be used: it is not installed, it is recorded by BLAKE3 and never downloaded again, and nothing else changes. It is not tamper (nothing on the computer changed), so it is logged, not reported. At each start the service uses the installed copy if it is newer than the packaged one and its manifest still has the recorded BLAKE3 and passes step 2 again; otherwise it uses the packaged copy. An installed copy that no longer matches is reported as an urgent `integrity_failure` (`image model update (changed)`, `domain list update (changed)`) and removed, and the next check installs it again. One that is no newer than the packaged copy (the client was updated since) is removed quietly.
+A bundle that fails step 2 was signed but can't be used: it is not installed, it is recorded by BLAKE3 and never downloaded again, and nothing else changes. It is not tamper (nothing on the computer changed), so it is logged, not reported. The exception is ONNX Runtime refusing a model that passed every other check (or the check crashing): that may be this computer, not the bundle, so it is tried again at later checks, up to 3 times per client version, and then left until the client is updated or another bundle is published. At each start the service uses the installed copy if it is newer than the packaged one and its manifest still has the recorded BLAKE3 and passes step 2 again; otherwise it uses the packaged copy. An installed model that only ONNX Runtime refuses is kept and tried again at the next start, and is not reported. An installed copy that no longer matches is reported as an urgent `integrity_failure` (`image model update (changed)`, `domain list update (changed)`) and removed, and the next check installs it again. One that is no newer than the packaged copy (the client was updated since) is removed quietly.
 
 There is no second layer like steps 5 and 6 for models: the metadata alone decides. ONNX Runtime parses the model, so a model signed with leaked targets and timestamp keys reaches a parser that is not built for hostile input (KEY-CEREMONY.md §4.2).
 
@@ -493,7 +502,7 @@ There is no second layer like steps 5 and 6 for models: the metadata alone decid
 
 ### 8.3 What the mirror does
 
-The mirror is configured with the same root of trust (`updates.root`) and runs the same verification before it stores anything. It serves exactly the bytes it verified. Artifacts are cached by BLAKE3. For each kind, platform and arch, an online mirror prefetches what its channel selects (models and blocklists included, the newest whatever its `min_client`) and fetches other listed artifacts on first request. `kind = server` artifacts are never fetched or served. A root older than the mirror's own (when the mirror started from a newer root file than a client) is passed through from upstream unverified, because the client verifies it.
+The mirror is configured with the same root of trust (`updates.root`) and runs the same verification before it stores anything. It serves exactly the bytes it verified. Artifacts are cached by BLAKE3. For each kind, platform and arch, an online mirror prefetches what its channel selects (models and blocklists included, the newest whatever its `min_client`) and fetches other listed artifacts on first request: at most two such fetches at a time (another request gets 503 `upstream_unavailable`), and an artifact whose fetch just failed, or that upstream lacked, gets the same answer for 10 minutes without asking upstream again. `kind = server` artifacts are never fetched or served. Each refresh or import also keeps the roots a client with an older root needs (when the mirror started from a newer root file than the client): the mirror's own root and every earlier one down to root 2, from upstream or the import directory. The mirror can't verify roots older than its own, so it keeps only a chain in which each root is self-signed and its root keys signed the next one, ending at its own root; the client verifies each root against the one it holds. Roots are served only from what the mirror holds, never fetched when a client asks.
 
 ## 9. Deviations from ARCHITECTURE.md v0.2
 
@@ -530,7 +539,7 @@ A `RosterEntry` is one facilitator-signed change set:
 |---|---|---|
 | `instance_id` | string | |
 | `group_id` | string | 1 to 64 of `[A-Za-z0-9_-]` |
-| `seq` | u64 | 0 for the first entry, then +1 each |
+| `seq` | u64 | 0 for the first entry, then +1 each. Never `2^64 - 1`, in an entry or a snapshot: it has no next `seq` |
 | `prev_hash` | 32 bytes | The previous entry's hash, or the genesis hash for `seq = 0` |
 | `at_ms` | i64 | The signer's clock; informational, not checked for order |
 | `signer` | string | `usr_…` |

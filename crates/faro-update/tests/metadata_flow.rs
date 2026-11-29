@@ -522,6 +522,106 @@ fn rotation_keeping_online_keys_keeps_rollback_records() {
     ));
 }
 
+// ----------------------------------------- shipped root vs. stored state
+
+/// The state after verifying one release under `keys`' root 1.
+fn stored_after_a_release(keys: &KeySet) -> TrustedState {
+    let mut up = updater(keys);
+    let r = release(keys, 3, 3, T0 + 7 * DAY);
+    up.verify_timestamp(&r.timestamp, T0).unwrap();
+    up.verify_targets(&r.targets, T0).unwrap();
+    up.into_state()
+}
+
+#[test]
+fn resume_without_stored_state_starts_from_the_shipped_root() {
+    let keys = KeySet::new();
+    let shipped = sign_root(&keys.root_meta(1, T0 + 365 * DAY), &keys.root_refs());
+    let up = Updater::resume(&shipped, None).unwrap();
+    assert_eq!(up.state(), Updater::bootstrap(&shipped).unwrap().state());
+}
+
+#[test]
+fn resume_keeps_stored_state_for_the_same_root() {
+    let keys = KeySet::new();
+    let stored = stored_after_a_release(&keys);
+    let shipped = sign_root(&keys.root_meta(1, T0 + 365 * DAY), &keys.root_refs());
+    let up = Updater::resume(&shipped, Some(stored.clone())).unwrap();
+    assert_eq!(
+        up.state(),
+        &stored,
+        "rollback records and the time mark kept"
+    );
+
+    // The same root payload with another set of signatures is the same root.
+    let fewer = sign_root(&keys.root_meta(1, T0 + 365 * DAY), &keys.root_refs()[..2]);
+    assert_ne!(fewer, shipped);
+    let up = Updater::resume(&fewer, Some(stored.clone())).unwrap();
+    assert_eq!(up.state(), &stored);
+}
+
+#[test]
+fn resume_keeps_a_stored_root_newer_than_the_shipped_one() {
+    let keys = KeySet::new();
+    let mut up = updater(&keys);
+    let root2 = sign_root(&keys.root_meta(2, T0 + 365 * DAY), &keys.root_refs());
+    up.update_root(&root2).unwrap();
+    let r = release(&keys, 3, 3, T0 + 7 * DAY);
+    up.verify_timestamp(&r.timestamp, T0).unwrap();
+    let stored = up.into_state();
+
+    let shipped = sign_root(&keys.root_meta(1, T0 + 365 * DAY), &keys.root_refs());
+    let up = Updater::resume(&shipped, Some(stored.clone())).unwrap();
+    assert_eq!(up.state(), &stored);
+    assert_eq!(up.state().root().version, 2);
+}
+
+#[test]
+fn resume_starts_again_from_a_newer_shipped_root() {
+    let keys = KeySet::new();
+    let stored = stored_after_a_release(&keys);
+    let shipped = sign_root(&keys.root_meta(2, T0 + 365 * DAY), &keys.root_refs());
+    let up = Updater::resume(&shipped, Some(stored)).unwrap();
+    assert_eq!(up.state().root().version, 2);
+    assert!(up.state().timestamp().is_none());
+    assert!(up.state().targets().is_none());
+    assert_eq!(up.state(), Updater::bootstrap(&shipped).unwrap().state());
+
+    // A new root of trust (KEY-CEREMONY.md §6.6): other keys, a higher number.
+    let other = KeySet::new();
+    let shipped = sign_root(&other.root_meta(1000, T0 + 365 * DAY), &other.root_refs());
+    let up = Updater::resume(&shipped, Some(stored_after_a_release(&keys))).unwrap();
+    assert_eq!(up.state(), Updater::bootstrap(&shipped).unwrap().state());
+}
+
+#[test]
+fn resume_starts_again_from_a_different_shipped_root_of_the_same_version() {
+    let keys = KeySet::new();
+    let stored = stored_after_a_release(&keys);
+    let other = KeySet::new();
+    let shipped = sign_root(&other.root_meta(1, T0 + 365 * DAY), &other.root_refs());
+    let up = Updater::resume(&shipped, Some(stored.clone())).unwrap();
+    assert_eq!(up.state(), Updater::bootstrap(&shipped).unwrap().state());
+
+    // Same keys, other content (a later expiry) at the same number.
+    let shipped = sign_root(&keys.root_meta(1, T0 + 400 * DAY), &keys.root_refs());
+    let up = Updater::resume(&shipped, Some(stored)).unwrap();
+    assert_eq!(up.state().root().expires_ms, T0 + 400 * DAY);
+    assert!(up.state().timestamp().is_none());
+}
+
+#[test]
+fn resume_refuses_an_invalid_shipped_root_even_with_stored_state() {
+    let keys = KeySet::new();
+    let stored = stored_after_a_release(&keys);
+    let unsigned = sign_root(&keys.root_meta(1, T0 + 365 * DAY), &keys.root_refs()[..1]);
+    assert!(matches!(
+        Updater::resume(&unsigned, Some(stored)),
+        Err(UpdateError::ThresholdNotMet { .. })
+    ));
+    assert!(Updater::resume(b"not a root", None).is_err());
+}
+
 // ----------------------------------------------------------------- expiry
 
 #[test]

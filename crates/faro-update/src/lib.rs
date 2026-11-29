@@ -65,7 +65,8 @@
 //!
 //! The caller persists a [`TrustedState`] (current root, newest accepted
 //! timestamp and targets versions with payload hashes, and the highest time
-//! observed) and drives an [`Updater`]:
+//! observed) and drives an [`Updater`], resumed at startup with
+//! [`Updater::resume`] from that state and the root it shipped with:
 //!
 //! 1. **Root rotation** — [`Updater::update_root`] with `roots/{v+1}.json`,
 //!    repeated until the mirror has none newer. Each new root must have
