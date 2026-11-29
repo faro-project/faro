@@ -393,8 +393,8 @@ pub async fn list_mine(
     Ok(Json(
         mine.into_iter()
             .map(|m| GroupSummary {
-                facilitator_offer: m.group.facilitator_offer_user.as_ref() == Some(&s.user.id)
-                    && m.group.facilitator_offer_until_ms.is_some_and(|u| u > now),
+                facilitator_offer: live_offer(&m.group, now)
+                    .is_some_and(|(user, _)| *user == s.user.id),
                 meeting: parse_json_field(&m.group.meeting_json),
                 id: m.group.id,
                 name: m.group.name,
