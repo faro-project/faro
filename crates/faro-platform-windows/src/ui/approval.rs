@@ -27,7 +27,9 @@
 //!
 //! **Agent** ([`ApprovalRequest::generate`], [`request_admin_approval`]):
 //! after the person confirms the instance, generate a request, run
-//! [`HELPER_PROGRAM`] elevated with [`ApprovalRequest::helper_arguments`],
+//! [`HELPER_PROGRAM`] elevated with [`ApprovalRequest::helper_arguments`]
+//! (from a short-lived launcher, `faro-agent.exe request-approval`, so the
+//! shell never runs inside the agent),
 //! wait for it, then send `EnrollRequest::Enroll` with the request bytes as
 //! `authorization` (its 32 bytes, [`REQUEST_LEN`], are
 //! `faro_ipc::AUTHORIZATION_LEN`). In `faro_agent::enroll::Authorizer`
@@ -283,13 +285,110 @@ pub enum ApprovalError {
     TimedOut,
     #[error("could not start the approval helper: {0}")]
     Launch(windows::core::Error),
+    #[error("could not run the approval launcher: {0}")]
+    Launcher(String),
 }
 
-/// Run `program` (normally [`HELPER_PROGRAM`]) elevated through UAC with
-/// `request`'s arguments, and wait for it. `Ok` once the service has
-/// recorded the approval. Blocks through the UAC prompt: never call it
-/// from the UI thread.
+/// The agent's subcommand that runs [`elevate_and_wait`] in a process of
+/// its own: `faro-agent.exe request-approval <program> <helper arguments>`.
+pub const LAUNCHER_COMMAND: &str = "request-approval";
+
+/// The launcher's exit codes for what isn't the helper's own outcome (the
+/// helper's [`exit`] codes are passed through).
+pub mod launcher_exit {
+    /// The person cancelled the UAC prompt.
+    pub const DECLINED: u32 = 20;
+    /// The helper didn't finish within [`super::HELPER_TIMEOUT`].
+    pub const TIMED_OUT: u32 = 21;
+    /// UAC couldn't start the helper.
+    pub const LAUNCH_FAILED: u32 = 22;
+    /// The launcher's own arguments didn't parse.
+    pub const BAD_ARGUMENTS: u32 = 23;
+}
+
+/// Run `program` (normally [`HELPER_PROGRAM`]) elevated with `request`'s
+/// arguments and wait for it, from a short-lived launcher process
+/// (`faro-agent.exe request-approval`, [`run_approval_launcher`]). `Ok` once
+/// the service has recorded the approval. Blocks through the UAC prompt:
+/// never call it from the UI thread.
+///
+/// The launcher is there because `ShellExecuteEx` runs the shell, and with
+/// it handlers the member may have registered in their own registry (a
+/// `DelegateExecute` class for the `runas` verb, for one), which must not
+/// be loaded into the agent's process (`crate::harden`). In the launcher
+/// they can do nothing the member couldn't do anyway: the service checks
+/// the elevated helper's token, not the launcher.
 pub fn request_admin_approval(
+    program: &Path,
+    request: &ApprovalRequest,
+    subject: &ApprovalSubject,
+) -> Result<(), ApprovalError> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let launcher = std::env::current_exe().map_err(|e| ApprovalError::Launcher(e.to_string()))?;
+    let hex: String = request.0.iter().map(|b| format!("{b:02x}")).collect();
+    let status = std::process::Command::new(launcher)
+        .arg(LAUNCHER_COMMAND)
+        .arg(program)
+        .args([APPROVE_ENROLL_COMMAND, REQUEST_FLAG, &hex, NAME_FLAG])
+        .arg(&subject.name)
+        .arg(URL_FLAG)
+        .arg(&subject.url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| ApprovalError::Launcher(e.to_string()))?;
+    let code = status
+        .code()
+        .ok_or_else(|| ApprovalError::Launcher("ended without an exit code".into()))?
+        as u32;
+    outcome(code)
+}
+
+/// What the launcher's exit code says.
+fn outcome(code: u32) -> Result<(), ApprovalError> {
+    match code {
+        exit::APPROVED => Ok(()),
+        exit::REFUSED => Err(ApprovalError::Refused),
+        exit::NO_SERVICE => Err(ApprovalError::NoService),
+        exit::BAD_ARGUMENTS => Err(ApprovalError::BadArguments),
+        launcher_exit::DECLINED => Err(ApprovalError::Declined),
+        launcher_exit::TIMED_OUT => Err(ApprovalError::TimedOut),
+        launcher_exit::LAUNCH_FAILED => Err(ApprovalError::Launcher(
+            "UAC could not start the approval helper".into(),
+        )),
+        launcher_exit::BAD_ARGUMENTS => Err(ApprovalError::Launcher(
+            "the launcher didn't understand its arguments".into(),
+        )),
+        other => Err(ApprovalError::Helper(other)),
+    }
+}
+
+/// `faro-agent.exe request-approval <program> <helper arguments>`: run the
+/// helper through UAC ([`elevate_and_wait`]) and return the exit code for
+/// the launcher to end with.
+pub fn run_approval_launcher<S: AsRef<str>>(args: &[S]) -> u32 {
+    let Some((program, rest)) = args.split_first() else {
+        return launcher_exit::BAD_ARGUMENTS;
+    };
+    let Some((request, subject)) = ApprovalRequest::parse_helper_arguments(rest) else {
+        return launcher_exit::BAD_ARGUMENTS;
+    };
+    match elevate_and_wait(Path::new(program.as_ref()), &request, &subject) {
+        Ok(()) => exit::APPROVED,
+        Err(ApprovalError::Refused) => exit::REFUSED,
+        Err(ApprovalError::NoService) => exit::NO_SERVICE,
+        Err(ApprovalError::BadArguments) => exit::BAD_ARGUMENTS,
+        Err(ApprovalError::Helper(code)) => code,
+        Err(ApprovalError::Declined) => launcher_exit::DECLINED,
+        Err(ApprovalError::TimedOut) => launcher_exit::TIMED_OUT,
+        Err(ApprovalError::Launch(_) | ApprovalError::Launcher(_)) => launcher_exit::LAUNCH_FAILED,
+    }
+}
+
+/// Run `program` elevated through UAC with `request`'s arguments, in this
+/// process, and wait for it. Only the launcher calls this (see
+/// [`request_admin_approval`]).
+pub fn elevate_and_wait(
     program: &Path,
     request: &ApprovalRequest,
     subject: &ApprovalSubject,
@@ -529,6 +628,32 @@ mod tests {
             let _ = LocalFree(Some(HLOCAL(argv.cast())));
             out
         }
+    }
+
+    #[test]
+    fn launcher_codes_round_trip() {
+        assert!(outcome(exit::APPROVED).is_ok());
+        assert!(matches!(
+            outcome(exit::REFUSED),
+            Err(ApprovalError::Refused)
+        ));
+        assert!(matches!(
+            outcome(launcher_exit::DECLINED),
+            Err(ApprovalError::Declined)
+        ));
+        assert!(matches!(
+            outcome(launcher_exit::TIMED_OUT),
+            Err(ApprovalError::TimedOut)
+        ));
+        assert!(matches!(outcome(99), Err(ApprovalError::Helper(99))));
+        assert_eq!(
+            run_approval_launcher::<&str>(&[]),
+            launcher_exit::BAD_ARGUMENTS
+        );
+        assert_eq!(
+            run_approval_launcher(&["C:\\x.exe", "approve-enroll"]),
+            launcher_exit::BAD_ARGUMENTS
+        );
     }
 
     #[test]

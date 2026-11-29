@@ -617,7 +617,7 @@ fn default_source(config: &Config) -> Result<Box<dyn FrameSource>, ServiceError>
     let allowed = std::iter::empty();
     let source = crate::source::ipc::IpcFrameSource::new(&config.ipc.socket_path, allowed)
         .with_ping(ping, faro_ipc::DEFAULT_PING_TIMEOUT.min(ping))
-        .with_code_requirement(config.ipc.agent_requirement.clone());
+        .with_code_requirement(config.ipc.effective_agent_requirement());
     // Refuse to start rather than run a service no agent can connect to
     // (or, worse, one any program can pose as the agent to).
     source

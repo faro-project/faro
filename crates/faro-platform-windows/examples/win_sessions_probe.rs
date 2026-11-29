@@ -3,13 +3,13 @@
 //! session or checks a file's Authenticode signer.
 //!
 //! ```text
-//! cargo run -p faro-platform-windows --example sessions_probe
-//! cargo run -p faro-platform-windows --example sessions_probe -- --verify <file> [requirement]
-//! cargo run -p faro-platform-windows --example sessions_probe -- --spawn <session-id> <program> [args...]
+//! cargo run -p faro-platform-windows --example win_sessions_probe
+//! cargo run -p faro-platform-windows --example win_sessions_probe -- --verify <file> [requirement]
+//! cargo run -p faro-platform-windows --example win_sessions_probe -- --spawn <session-id> <program> [args...]
 //! ```
 //!
 //! `--spawn` needs LocalSystem (`WTSQueryUserToken`). To run it as SYSTEM
-//! for a test, from an elevated prompt: `psexec -s -i <path>\sessions_probe.exe
+//! for a test, from an elevated prompt: `psexec -s -i <path>\win_sessions_probe.exe
 //! --spawn 1 C:\Windows\System32\notepad.exe`, or register it as a one-shot
 //! scheduled task running as SYSTEM.
 
@@ -87,5 +87,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("sessions_probe is Windows-only");
+    eprintln!("win_sessions_probe is Windows-only");
 }

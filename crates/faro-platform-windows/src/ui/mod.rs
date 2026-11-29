@@ -82,7 +82,11 @@
 //! must not block logoff) and then `WM_ENDSESSION`, after which it may end
 //! the process at any time. The window calls the `on_quit` hook (the agent
 //! treats it like SIGTERM and says `Goodbye`), then waits up to
-//! [`ENDSESSION_GRACE`] for the agent thread to end the process. `WM_CLOSE`
+//! [`ENDSESSION_GRACE`] for the agent thread to end the process. Any program
+//! on the desktop can send the window `WM_ENDSESSION` too, so it is acted on
+//! only while Windows really is ending the session (`SM_SHUTTINGDOWN`);
+//! otherwise it is ignored. The service doesn't rely on this either: it
+//! takes an agent's exit as expected only when it sees the session end. `WM_CLOSE`
 //! (for example `taskkill` without `/F`) is ignored: it is not how a
 //! session ends, and the service watches for agents that disappear.
 //! `faro-agent.exe` must be a GUI-subsystem binary for this
