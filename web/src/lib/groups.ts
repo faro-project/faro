@@ -245,10 +245,7 @@ export function isInviteToken(t: string): boolean {
 	return TOKEN_SHAPE.test(t);
 }
 
-/** `#token=…` from a location hash. */
-export function tokenFromHash(hash: string): string {
-	return (new URLSearchParams(hash.replace(/^#/, '')).get('token') ?? '').trim();
-}
+export { tokenFromHash } from './link-token.ts';
 
 // ---- Sharing and pairing suggestions (GROUPS.md §8.2, §8.5) ---------------
 
