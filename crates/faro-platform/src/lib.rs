@@ -18,6 +18,7 @@ pub mod hidden_windows;
 pub mod logfile;
 pub mod session;
 pub mod synthetic;
+pub mod ui;
 
 pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
 pub use display_health::{DisplayHealth, DISPLAY_FAIL_AFTER};

@@ -104,18 +104,12 @@ use objc2_foundation::{
     NSRect, NSSize, NSString, NSURL,
 };
 
+pub use faro_platform::ui::{
+    ReachOutMenu, ReachOutResult, ReportProblem, SettingsNotice, StatusFix, StatusMenu, TwoFields,
+    WebMenuLine, ABOUT, DEFAULT_NOTICE_BODY, ENROLL, MONITORED, OPEN_FARO, REPORT_PROBLEM,
+    SHOW_NOTICE, SHOW_NOTICES, STATUS_STARTING, WEB_LINES,
+};
 pub use objc2::MainThreadMarker;
-
-/// The menu's first line and the icon's tooltip.
-pub const MONITORED: &str = "This computer is monitored by Faro";
-
-/// Shown by "Show the monitoring notice…" until the service has sent its
-/// own notice, which names the instance and counts the allies.
-pub const DEFAULT_NOTICE_BODY: &str = "Every account on this computer is monitored by Faro. \
-     Screenshots are blurred on this computer and shared, encrypted, only with the member \
-     and their allies. Switching to or creating another account does not turn monitoring off. \
-     If websites are blocked, they are blocked for every account on this computer, and \
-     unblocking one waits first.";
 
 /// The Faro mark in the menu bar, 18 pt square, at 1x and 2x: black on
 /// transparent, drawn as a template image. Built from the brand SVG by
@@ -132,31 +126,6 @@ const MENU_BAR_ICON: [(&[u8], f64); 2] = [
 ];
 /// The menu-bar icon's size in points.
 const MENU_BAR_ICON_POINTS: f64 = 18.0;
-
-/// What the menu shows for "Show the monitoring notice…".
-const SHOW_NOTICE: &str = "Show the monitoring notice\u{2026}";
-
-/// What the menu shows for enrolling.
-const ENROLL: &str = "Enroll this computer\u{2026}";
-
-/// The menu item that opens the instance's web app.
-pub const OPEN_FARO: &str = "Open Faro";
-
-/// The menu item that shows the About window.
-pub const ABOUT: &str = "About Faro\u{2026}";
-
-/// The About window's button that shows the third-party notices.
-pub const SHOW_NOTICES: &str = "Show Third-Party Notices";
-
-/// The menu item that explains how to make a problem report.
-pub const REPORT_PROBLEM: &str = "Report a problem\u{2026}";
-
-/// The status line before the agent has told the UI anything.
-const STATUS_STARTING: &str = "Connecting to the Faro service\u{2026}";
-
-/// How many website blocking lines the menu has room for: the web filter,
-/// and the unblocks waiting.
-pub const WEB_LINES: usize = 2;
 
 /// The status menu's items, once the menu exists.
 struct StatusItems {
@@ -713,137 +682,6 @@ fn run_modal_in_front(mtm: MainThreadMarker, alert: &NSAlert) -> NSModalResponse
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     alert.runModal()
-}
-
-/// The words of a notice that offers to open a System Settings pane (see
-/// [`UiHandle::show_settings_notice`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsNotice {
-    pub title: String,
-    pub body: String,
-    /// The first button: opens `url`.
-    pub open: String,
-    /// The second button: only closes the notice.
-    pub later: String,
-    pub url: String,
-}
-
-/// A menu item that fixes a problem: its title and the URL it opens (a
-/// System Settings pane, the web app's Computers page).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusFix {
-    pub label: String,
-    pub url: String,
-}
-
-/// What the status menu shows (see [`UiHandle::set_status`]). The words
-/// come from `faro_agent::status_menu`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusMenu {
-    /// The status line ("Monitoring").
-    pub line: String,
-    /// What it means and what to do, shown when the line is clicked.
-    pub detail: String,
-    /// Shown as a warning.
-    pub problem: bool,
-    /// The item that fixes it, if any.
-    pub fix: Option<StatusFix>,
-    /// "Open Faro" opens this; hidden without one.
-    pub web_app: Option<String>,
-    /// The About window.
-    pub about_title: String,
-    pub about_body: String,
-    /// "Report a problem…"; hidden without one.
-    pub report: Option<ReportProblem>,
-    /// "Reach out to my allies…"; hidden without one (and without
-    /// [`SessionUi::on_reach_out`]).
-    pub reach_out: Option<ReachOutMenu>,
-    /// Website blocking lines under the status line (at most
-    /// [`WEB_LINES`]); none while the computer has no block list.
-    pub web: Vec<WebMenuLine>,
-}
-
-/// A website blocking line of the status menu: the line, and what it means
-/// (shown when it is clicked).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WebMenuLine {
-    pub line: String,
-    pub detail: String,
-    /// Shown as a warning.
-    pub problem: bool,
-}
-
-/// The words and state of "Reach out to my allies…" and the question it
-/// asks (see the module docs).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReachOutMenu {
-    /// The menu item.
-    pub label: String,
-    /// It can be chosen (the service is connected).
-    pub enabled: bool,
-    /// The question.
-    pub title: String,
-    pub body: String,
-    /// The default button: reach out.
-    pub send: String,
-    /// The second button: opens `choose_url`, sends nothing. Not offered
-    /// without one.
-    pub choose: String,
-    pub cancel: String,
-    pub choose_url: Option<String>,
-}
-
-/// What happened to a reach out (see [`UiHandle::show_reach_out_result`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReachOutResult {
-    pub title: String,
-    pub body: String,
-    pub warning: bool,
-    /// The first button: only closes it.
-    pub ok: String,
-    /// The second button, which opens the web app, if any.
-    pub open: Option<StatusFix>,
-}
-
-/// The words of "Report a problem…": how to make a report, and the
-/// command its first button copies.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportProblem {
-    pub title: String,
-    pub body: String,
-    /// The button that copies `command` to the clipboard.
-    pub copy: String,
-    pub command: String,
-}
-
-impl StatusMenu {
-    fn starting() -> Self {
-        StatusMenu {
-            line: STATUS_STARTING.to_owned(),
-            detail: String::new(),
-            problem: false,
-            fix: None,
-            web_app: None,
-            about_title: "About Faro".to_owned(),
-            about_body: String::new(),
-            report: None,
-            reach_out: None,
-            web: Vec::new(),
-        }
-    }
-}
-
-/// The words of a two-field window (see [`UiHandle::ask_enroll_target`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TwoFields {
-    pub title: String,
-    pub body: String,
-    pub first_label: String,
-    pub first_placeholder: String,
-    pub second_label: String,
-    pub second_placeholder: String,
-    pub ok: String,
-    pub cancel: String,
 }
 
 fn two_field_alert(mtm: MainThreadMarker, t: &TwoFields) -> Option<(String, String)> {
