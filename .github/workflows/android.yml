@@ -22,6 +22,9 @@ on:
     branches: [main]
     paths:
       - "apps/android/**"
+      # The app's fonts and brand marks are built from these.
+      - "apps/ios/Faro/Fonts/**"
+      - "assets/brand/**"
       - "crates/faro-android/**"
       - "crates/faro-client/**"
       - "crates/faro-core/**"
@@ -41,6 +44,9 @@ on:
   pull_request:
     paths:
       - "apps/android/**"
+      # The app's fonts and brand marks are built from these.
+      - "apps/ios/Faro/Fonts/**"
+      - "assets/brand/**"
       - "crates/faro-android/**"
       - "crates/faro-client/**"
       - "crates/faro-core/**"
