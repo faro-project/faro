@@ -3,7 +3,13 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeBlockSetting, lagText, lagWarnings, unblockTitle } from './block-settings.ts';
+import {
+	anyBehind,
+	describeBlockSetting,
+	lagText,
+	lagWarnings,
+	unblockTitle
+} from './block-settings.ts';
 import { bodyTitle, describeBody } from './describe.ts';
 import type { EventBody } from '../types.ts';
 
@@ -169,4 +175,17 @@ test('the lag warning names the device and both versions', () => {
 			'Phone has not reported a block list yet; the latest is 5.'
 		]
 	);
+});
+
+test('a computer behind the latest list makes the page check for new keys', () => {
+	const mac = { status: 'active', platform: 'macos', block_list_version: 1 };
+	assert.equal(anyBehind([]), false);
+	assert.equal(anyBehind([{ ...mac, block_list_applied: 1 }]), false);
+	// The case a key appeared after the list was saved: nothing reported yet.
+	assert.equal(anyBehind([mac]), true);
+	assert.equal(anyBehind([{ ...mac, block_list_applied: 0 }]), true);
+	// No list, a waiting device, or an iPhone (its own list until #323).
+	assert.equal(anyBehind([{ status: 'active', platform: 'macos' }]), false);
+	assert.equal(anyBehind([{ ...mac, status: 'pending_endorsement' }]), false);
+	assert.equal(anyBehind([{ ...mac, platform: 'ios' }]), false);
 });
