@@ -73,7 +73,7 @@ jobs:
       # filters (for a documentation address).
       - name: Windows DNS filter measurements
         if: runner.os == 'Windows'
-        run: cargo test -p faro-platform-windows --lib dns:: -- --nocapture --test-threads 1
+        run: "cargo test -p faro-platform-windows --lib dns:: -- --nocapture --test-threads 1"
       # The updater's package signature policy in the other kinds of build:
       # a development build may skip the check, a build with a Team ID
       # never does (crates/faro-service/src/update/signature.rs). The
