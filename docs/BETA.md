@@ -30,6 +30,7 @@ Which platforms can you use today?
 - **Windows: not yet.** The Windows client is built, but no installer is published until the project has chosen a company to sign it, and an unsigned one is not safe to use on anyone ([3.1](#31-download-only-the-signed-package)). When it is published, it is a Windows installer file (an MSI) for Windows 10 22H2 (build 19045) and Windows 11, on 64-bit (x64) PCs. Windows on ARM comes later.
 - **iPhone: not yet.** The app is built to be installed through Apple's TestFlight, but that needs Apple's approval for each part of the app first, and some things about iPhones haven't been checked on real phones ([3.9](#39-on-an-iphone), [4.6](#46-on-an-iphone)). It blocks rather than watches.
 - **Android: not in this beta.** The app is still being built and no package is published. Nothing about Android below applies yet.
+- **Website blocking is new in this beta.** On a Mac, and on Windows once its installer is published, a member can block websites for themselves from the web app ([the member guide](MEMBER-GUIDE.md#blocking-websites)). It is built and is being tested first on real computers, so expect rough edges ([4.4](#44-not-yet-tested-on-real-macs), [4.5](#45-on-windows)). Blocking on Android and the iPhone's sharing the same list are not built yet.
 
 Also in this beta:
 
@@ -69,7 +70,8 @@ The Windows items below describe the client as built. No Windows package is publ
 - **An allowlist for apps that hide their windows.** Every third-party app that does it is reported by name ([4.3](#43-a-window-was-hidden-from-faro)).
 - **A desktop app for allies.** Allies read their alerts in the instance's web app.
 - **Sending a problem report from the menu.** **Report a problem…** explains how to make one in Terminal and copies the command; it doesn't make or send the report itself.
-- **Android.** The app is still being built and has no installable package ([ANDROID.md](ANDROID.md)).
+- **Android.** The app is still being built and has no installable package ([ANDROID.md](ANDROID.md)). Its website blocking is not built either.
+- **An iPhone on the shared block list.** The iPhone keeps its own choices until the shared list is built ([BLOCKING.md §15](BLOCKING.md#15-rollout)).
 - **Hiding the icon.** On macOS 26 and later, the member can switch off the Faro icon in the menu bar (System Settings → Menu Bar) and Faro doesn't notice. On Windows, hiding the tray icon in the notification area's overflow isn't noticed either. Monitoring keeps running. The icon is for people who use the computer, not a tamper signal.
 
 ---
@@ -307,11 +309,14 @@ The Faro project tests a lot automatically, but some things can only be checked 
 - **`faro-service diagnose`** with `sudo` on an installed Mac, including writing to the Desktop ([section 5](#5-reporting-problems)).
 - **The log files** written by the installed Faro, rotation, and the logs showing in the Console app. If Faro Agent's log is missing, its output went nowhere: say so in your report.
 - **The uninstaller** on a real Mac.
+- **Website blocking** on a real Mac. Its DNS and `pf` settings, the restore when Faro is stopped or removed, the block screen's window over the browser and its **Go back** button, the 500 ms address-bar reads, and the unblock delay after a restart are compiled and tested only with fakes. If the Mac loses its internet connection after you turn blocking on, an administrator can run `sudo /Library/Faro/bin/faro-service restore-dns`, which puts the Mac's own DNS settings back, and then tell whoever runs your instance.
 - **Older Macs and Intel:** macOS 13.0 to 13.2 hasn't been tried, and Intel Macs have only been checked by the project's automated tests.
 
 ### 4.5 On Windows
 
 The same kinds of alert apply to a Windows PC, with these differences.
+
+- **Website blocking** has not run on a Windows PC. The name-resolution rule, the per-adapter DNS fallback, the firewall rules that stop encrypted DNS, the hosts-file check and the block screen are tested with fakes only. There is no installer in this beta to try them with.
 
 - **Tamper alerts.** The service stopped (its check-ins stop, so allies get a missed check-in alert), an agent is killed, the clock is changed, or Faro's program files are made writable by someone who isn't an administrator. A VPN is not an alert, as on a Mac: the daily report's **Health** may mention it ([4.1](#41-alerts-you-may-see-while-a-member-is-setting-up)). A virtual machine is treated the same as on a Mac.
 - **Hidden windows.** A window excluded from capture is reported by app name, as on a Mac ([4.3](#43-a-window-was-hidden-from-faro)). Windows' own programs in `System32` and `SystemApps` are allowed, except script hosts.

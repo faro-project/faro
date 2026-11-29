@@ -176,6 +176,44 @@ Every computer has its own enrollment. Your allies are told about each change.
 - **A wiped or reinstalled computer.** Faro is gone from it, and it can't tell your allies. They will see **"*Computer* stopped checking in"** after a few hours. Remove the old entry on the **Computers** page (**Remove…**; your allies get **"*Computer* was removed"**), then install Faro and enroll again with a new code. A computer where Faro is still installed says it is already enrolled, and won't enroll again until Faro is uninstalled.
 - **A lost or stolen computer.** Open **Computers** and choose **Remove…** for it. Its key stops working on the instance, so it can't report. Tell your allies why, so the alerts don't alarm them.
 
+## Blocking websites
+
+On a Mac or a Windows PC you can block websites for yourself. Blocking is new and in the closed beta, so read [BETA.md](BETA.md#4-known-limitations-and-false-alarms) first. It isn't on Android yet. An iPhone blocks differently: see [Choose what is blocked](#8-choose-what-is-blocked).
+
+### Choosing what is blocked
+
+Open **Blocking** in the web app, from the **Computers** page. Unlock your key if the page asks. You can choose:
+
+- **Websites to block.** Type a name such as `example.com`, or paste a link. It blocks that site and everything under it.
+- **Kinds of website.** Adult and gambling sites, from a list Faro keeps. Nothing is blocked until you turn a kind on. The page recommends adult sites, but doesn't turn them on for you.
+- **Websites to allow.** A site that a kind blocks but that you need, such as a work site. A site you block yourself stays blocked.
+- **Wait before unblocking.** From 0 to 72 hours. It starts at 24.
+
+Tap **Save**. Each save makes a new version of your list, signed with your member key, and sends it to each of your computers. Blocking more takes effect within a few minutes. The page warns you when a computer is behind the latest version. Nothing is blocked on a computer until you save a list.
+
+### Unblocking waits
+
+Removing a site, turning a kind off, allowing a site, or shortening the wait all unblock something, so they wait. The wait is the one set before your save, and it runs on each computer from the moment that computer receives the change.
+
+- **Your allies are told at once** when you ask. They get the alert within about a minute, and they can talk with you before it takes effect. They can't stop it.
+- **The old blocking stays** until the wait is over. The Blocking page lists each waiting site, with the time it will unblock. **Keep it blocked** saves a list that puts it back.
+- **The wait runs on a clock you can't set.** It counts the time the computer has been running and waiting, not the date and time on the computer. Changing the clock, forward or back, doesn't shorten or lengthen the wait.
+- **A restart can make the wait longer, never shorter.** If the computer was off or asleep and restarted, the time it was off counts only once Faro can be sure it passed.
+
+Your allies are also told when the wait is over, or when you cancel it.
+
+### The block screen
+
+A blocked site doesn't load: the browser says it can't find it. In the browsers Faro can read the address bar of (see [BETA.md](BETA.md#4-known-limitations-and-false-alarms)), Faro also covers the page with a screen that says **Blocked by Faro. You chose to block** *the site*. It has one button, **Go back**, which goes back a page in the browser. The screen goes away when you leave that site.
+
+Faro also drops encrypted DNS to known public resolvers, so a browser that uses its own secure DNS falls back to Faro's filter. The Faro icon's menu shows whether the web filter is on and whether an unblock is waiting.
+
+If something turns the filter off, such as switching on encrypted DNS for the whole computer, a VPN that sets its own DNS, or a changed DNS setting, Faro says so, and your allies are told. A blocked site that opens anyway also alerts them.
+
+### Every account on the computer
+
+Blocking covers every account on the computer, including guest accounts and accounts added later. The computer's DNS is shared, so the filter can't be set per account. Anyone who uses the computer can see the block screen. Tell them before you turn blocking on, as you would about monitoring ([what other people who use this computer see](#what-other-people-who-use-this-computer-see)).
+
 ## Groups
 
 A **group** is a place for people doing this together, such as a recovery group or a small group at church. Groups are in the web app under **Groups**. Being in one shares nothing about your Mac or your reports, and nobody in a group sees them.
