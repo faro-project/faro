@@ -555,6 +555,31 @@ impl MemberStatus {
     }
 }
 
+/// A session's captures failing this many times in a row is shown as a
+/// problem, by the computer's status menu (`faro_agent::status_menu`) and
+/// the phone's status screen (`faro_android`'s `status`). A single failure
+/// is often a display waking up.
+pub const FAILING_AFTER: u32 = 3;
+
+impl MemberStatus {
+    /// Captures keep failing: [`Self::consecutive_failures`] reached
+    /// [`FAILING_AFTER`].
+    pub fn captures_failing(&self) -> bool {
+        self.consecutive_failures >= FAILING_AFTER
+    }
+}
+
+/// How the status words name an instance: its name in quotes, or "your
+/// Faro instance" when it has none. Shared by the computer's status menu
+/// and the phone's status screen.
+pub fn instance_words(name: &str) -> String {
+    if name.trim().is_empty() {
+        "your Faro instance".to_owned()
+    } else {
+        format!("\u{201c}{name}\u{201d}")
+    }
+}
+
 /// `s`, cut to at most [`MAX_MEMBER_TEXT`] bytes on a character boundary.
 fn clip(s: &str) -> String {
     let mut end = s.len().min(MAX_MEMBER_TEXT);
@@ -567,6 +592,23 @@ fn clip(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_words_quote_a_name_and_fill_in_a_missing_one() {
+        assert_eq!(instance_words("Hope Church"), "\u{201c}Hope Church\u{201d}");
+        assert_eq!(instance_words(""), "your Faro instance");
+        assert_eq!(instance_words("  "), "your Faro instance");
+    }
+
+    #[test]
+    fn captures_fail_from_the_threshold_on() {
+        let at = |n| MemberStatus {
+            consecutive_failures: n,
+            ..MemberStatus::default()
+        };
+        assert!(!at(FAILING_AFTER - 1).captures_failing());
+        assert!(at(FAILING_AFTER).captures_failing());
+    }
 
     fn sample() -> StatusReport {
         StatusReport {
