@@ -17,6 +17,8 @@ class Session {
 	loaded = $state(false);
 	/** Whether the user has set up member keys (from `/v1/me`). */
 	hasMemberKeys = $state(false);
+	/** The display name is still the default one (`name_is_default`). */
+	nameIsDefault = $state(false);
 	/** The pending deletion of this account, if any (from `/v1/me`). */
 	deletion = $state<PendingDeletion | null>(null);
 	/** When this session signed in (from `/v1/me`; 0 until known). */
@@ -36,6 +38,7 @@ class Session {
 					if (me.user.id !== this.user?.id) keyring.lock();
 					this.user = me.user;
 					this.hasMemberKeys = me.has_member_keys;
+					this.nameIsDefault = me.name_is_default;
 					this.deletion = me.deletion;
 					this.startedAt = me.session_started_at_ms;
 				}
@@ -87,6 +90,7 @@ class Session {
 		this.generation++;
 		this.user = null;
 		this.hasMemberKeys = false;
+		this.nameIsDefault = false;
 		this.deletion = null;
 	}
 

@@ -193,8 +193,7 @@ pub fn unwrap_with_passphrase(
     }
 }
 
-/// Crockford base32 alphabet (no I, L, O, U).
-const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+use faro_proto::crockford::ALPHABET as CROCKFORD;
 
 /// Generate a human-transcribable recovery code: 160 random bits as 32
 /// Crockford-base32 characters in 8 groups of 4, e.g. `7K2M-…`.

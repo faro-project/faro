@@ -43,14 +43,7 @@ import {
 	type RosterSource,
 	type SyncResult
 } from './roster-sync.ts';
-
-function storage(): Storage | null {
-	try {
-		return globalThis.localStorage ?? null;
-	} catch {
-		return null;
-	}
-}
+import { localStore } from './storage.ts';
 
 export function apiSource(groupId: string): RosterSource {
 	const base = `/v1/groups/${seg(groupId)}/roster`;
@@ -78,7 +71,7 @@ export async function loadRoster(groupId: string, userId: string): Promise<SyncR
 	const inst = await instance.load();
 	return syncRoster(
 		apiSource(groupId),
-		storageStore(storage(), userId, groupId),
+		storageStore(localStore(), userId, groupId),
 		inst.instance_id,
 		groupId
 	);
@@ -231,7 +224,7 @@ export async function signPendingWork(
 			signed++;
 		}
 		state = r.state;
-		storageStore(storage(), signer.userId, groupId).save(state);
+		storageStore(localStore(), signer.userId, groupId).save(state);
 		pending = await rosterPending(groupId);
 		split = splitPending(pending.changes, me);
 	}

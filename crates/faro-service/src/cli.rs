@@ -598,9 +598,9 @@ async fn cmd_enroll(
     println!("Enrolled as device {}.", enrollment.device_id);
     println!(
         "Device key fingerprint: {}  (check that the web app shows the same before approving)",
-        enroll::device_fingerprint(&key.public())
+        enroll::key_fingerprint(&key.public())
     );
-    let member = enroll::member_fingerprint(&enrollment.member_sign_pubkey);
+    let member = enroll::key_fingerprint(&enrollment.member_sign_pubkey);
     if member_key.is_some() {
         println!("Member key:             {member}  (matches the enrollment link)");
     } else {

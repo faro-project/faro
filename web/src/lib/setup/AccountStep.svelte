@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api, ApiError, describeError } from '#lib/api.ts';
+	import { isRandomToken } from '#lib/link-token.ts';
 	import type { SetupRequest, SetupResponse, User } from '#lib/types.ts';
 
 	let {
@@ -17,14 +18,11 @@
 	let formError = $state('');
 	let fieldErrors = $state<{ token?: string; email?: string; displayName?: string }>({});
 
-	// Setup tokens are 32 random bytes, base64url without padding.
-	const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-
 	function validate(): boolean {
 		const errs: typeof fieldErrors = {};
 		const t = token.trim();
 		if (!t) errs.token = 'Paste the setup token from the server log.';
-		else if (!TOKEN_SHAPE.test(t))
+		else if (!isRandomToken(t))
 			errs.token = 'A setup token is 43 letters, digits, - and _. Check that you copied all of it.';
 		if (!/^[^\s@]+@[^\s@]+$/.test(email.trim())) errs.email = 'Enter an email address.';
 		const n = displayName.trim();

@@ -50,7 +50,9 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::Json;
 use faro_crypto::chain::{verify_next, ChainError, ChainHead, Link};
-use faro_proto::api::{EventResult, EventsBatchRequest, EventsBatchResponse, ServerAlertKind};
+use faro_proto::api::{
+    EventResult, EventsBatchRequest, EventsBatchResponse, ServerAlertKind, RETRY_LATER,
+};
 use faro_proto::{EventKind, SignedEvent, Urgency, UserId};
 
 /// Events accepted per request.
@@ -61,8 +63,6 @@ pub const MAX_EVENT_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_ENVELOPES: usize = 64;
 /// Longest accepted `boot_id`.
 pub const MAX_BOOT_ID_LEN: usize = 128;
-
-const RETRY_LATER: &str = "retry_later";
 
 /// `max(signed urgency, per-kind floor)`.
 pub fn effective_urgency(ev: &SignedEvent) -> Urgency {

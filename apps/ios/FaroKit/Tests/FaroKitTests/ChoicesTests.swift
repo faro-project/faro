@@ -87,6 +87,18 @@ final class ChoicesTests: XCTestCase {
         XCTAssertEqual(base(delay: 500).loosenDelaySecs, 72 * 3600)
     }
 
+    /// One rule for a delay wherever it is read: the saved settings, a
+    /// change applied, and a change compared.
+    func testADelayIsHeldToZeroToSeventyTwoHours() {
+        for (hours, held) in [(-3, 0), (0, 0), (24, 24), (72, 72), (73, 72), (500, 72)] {
+            XCTAssertEqual(FaroSettings.clampDelayHours(hours), held, "\(hours)")
+            XCTAssertEqual(base(delay: hours).loosenDelaySecs, Int64(held) * 3600, "\(hours)")
+            var applied = base(delay: 24)
+            applied.apply(SettingOp(field: .delayHours, value: String(hours)))
+            XCTAssertEqual(applied.loosenDelayHours, held, "\(hours)")
+        }
+    }
+
     func testSwappingAnAppIsBothAndTheCountsChain() {
         var old = FaroSettings.default
         old.shieldApps = ["a", "b"]
@@ -406,20 +418,10 @@ final class ChoicesTests: XCTestCase {
 }
 
 /// The store: the lock, the files, and the hand-off between processes.
-final class ChoicesStoreTests: XCTestCase {
-    private var root: URL!
+final class ChoicesStoreTests: TemporaryRootTestCase {
+    override var rootPrefix: String { "faro-choices" }
     private let t0: Int64 = 1_800_000_000_000
     private let hour: Int64 = 3600 * 1000
-
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("faro-choices-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: root)
-    }
 
     private func store(settings: FaroSettings? = FaroSettings(loosenDelayHours: 24)) throws -> ChoicesStore {
         let group = AppGroup(root: root)

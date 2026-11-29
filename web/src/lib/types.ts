@@ -56,6 +56,8 @@ export interface Me {
 	session_started_at_ms: number;
 	/** The pending deletion of this account, if the person asked for one. */
 	deletion: PendingDeletion | null;
+	/** The display name is still the one signing in gave the account. */
+	name_is_default: boolean;
 }
 
 // ---- Account deletion ------------------------------------------------------

@@ -65,7 +65,37 @@ pub(crate) fn parse_opt_col<T>(
     }
 }
 
+/// The `LIKE` pattern for "contains `q`", for a search box: trimmed and
+/// lowercased (compare it with a `LOWER(…)` column), with `%`, `_` and `\`
+/// taken literally. Use it with `LIKE $n ESCAPE '\'`.
+pub(crate) fn contains_pattern(q: &str) -> String {
+    let mut out = String::from("%");
+    for c in q.trim().to_lowercase().chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}
+
 /// Whether an error is a UNIQUE / PRIMARY KEY violation.
 pub fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.is_unique_violation())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_is_trimmed_lowercased_and_literal() {
+        assert_eq!(contains_pattern("  Sam "), "%sam%");
+        assert_eq!(contains_pattern(""), "%%");
+        assert_eq!(contains_pattern("100%"), "%100\\%%");
+        assert_eq!(contains_pattern("a_b"), "%a\\_b%");
+        assert_eq!(contains_pattern("c:\\d"), "%c:\\\\d%");
+        assert_eq!(contains_pattern("ÉLAN"), "%élan%");
+    }
 }

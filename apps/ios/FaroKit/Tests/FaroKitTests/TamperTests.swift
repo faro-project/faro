@@ -4,19 +4,9 @@ import XCTest
 
 /// The watchers' decisions (docs/IOS.md §10.2): staleness, dedupe, causes,
 /// the monitor's schedule and Leave Faro's order.
-final class TamperTests: XCTestCase {
-    private var root: URL!
+final class TamperTests: TemporaryRootTestCase {
+    override var rootPrefix: String { "faro-tamper" }
     private let minute: Int64 = 60_000
-
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("faro-tamper-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: root)
-    }
 
     // MARK: One cause, one signal
 

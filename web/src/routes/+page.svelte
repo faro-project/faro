@@ -138,7 +138,7 @@
 		<p>{instance.info?.name ?? 'Faro'}</p>
 	</div>
 
-	{#if u.display_name === u.email.split('@')[0]}
+	{#if session.nameIsDefault}
 		<div class="notice info">
 			<p>
 				People you're connected with see you as “{u.display_name}”.

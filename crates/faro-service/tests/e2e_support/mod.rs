@@ -342,7 +342,7 @@ impl World {
     /// The member key fingerprint the member's browser puts into the
     /// enrollment link (`m`).
     pub fn member_key_id(&self) -> String {
-        enroll::member_fingerprint(&self.member_keys.sign.public())
+        enroll::key_fingerprint(&self.member_keys.sign.public())
     }
 
     /// The member creates an enroll code and the device enrolls with it,
@@ -647,7 +647,7 @@ impl Device {
     /// The fingerprint the device displays for the member to compare.
     pub fn fingerprint(&self) -> String {
         let key = state::load_device_key(&self.dir).expect("device key");
-        enroll::device_fingerprint(&key.public())
+        enroll::key_fingerprint(&key.public())
     }
 
     /// Build and spawn the service on this state dir (again, after

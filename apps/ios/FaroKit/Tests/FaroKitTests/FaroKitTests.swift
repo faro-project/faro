@@ -2,18 +2,8 @@ import XCTest
 @testable import FaroKit
 @testable import FaroKitApp
 
-final class FaroKitTests: XCTestCase {
-    private var root: URL!
-
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("faro-kit-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: root)
-    }
+final class FaroKitTests: TemporaryRootTestCase {
+    override var rootPrefix: String { "faro-kit" }
 
     func testAppGroupPaths() throws {
         let group = AppGroup(root: root)

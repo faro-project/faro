@@ -14,6 +14,7 @@
 
 use crate::client::{ClientError, ClientOptions};
 use faro_proto::api::{UpdatesInfo, UPDATES_PATH};
+pub use faro_update::metadata::MAX_ROOT_STEPS;
 use faro_update::metadata::{MAX_ROOT_BYTES, MAX_TARGETS_BYTES, MAX_TIMESTAMP_BYTES};
 use faro_update::{
     StreamError, TargetInfo, TargetVerifier, TrustedState, UpdateError, Updater, VerifiedTargets,
@@ -159,9 +160,6 @@ impl UpdateFetcher {
         Ok(true)
     }
 }
-
-/// Most root rotations walked in one check.
-pub const MAX_ROOT_STEPS: u64 = 64;
 
 /// Why [`verify_metadata`] stopped.
 #[derive(Debug, thiserror::Error)]

@@ -31,9 +31,6 @@ pub const MAX_INSTANCE_URL_LEN: usize = 2048;
 /// Longest link accepted (a real one is ~100 bytes).
 pub const MAX_LINK_LEN: usize = 4096;
 
-/// Crockford base32 alphabet, the same as the server's.
-const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
     #[error("link is too long")]
@@ -76,28 +73,14 @@ pub fn parse_member_key_id(input: &str) -> Result<String, LinkError> {
 pub struct EnrollCode(String);
 
 impl EnrollCode {
-    /// Parse a user-typed code with Crockford's decoding rules (as the
-    /// server does): case-insensitive, `I`/`L` read as `1`, `O` as `0`,
-    /// hyphens and spaces ignored.
+    /// Parse a user-typed code with Crockford's decoding rules, exactly as
+    /// the server does (`faro_proto::crockford::normalize_enroll_code`):
+    /// case-insensitive, `I`/`L` read as `1`, `O` as `0`, hyphens and
+    /// spaces ignored.
     pub fn parse(input: &str) -> Result<Self, LinkError> {
-        if input.len() > 32 {
-            return Err(LinkError::Code);
-        }
-        let mut out = String::with_capacity(8);
-        for c in input.chars() {
-            let c = match c.to_ascii_uppercase() {
-                '-' | ' ' => continue,
-                'I' | 'L' => '1',
-                'O' => '0',
-                c if c.is_ascii() && CROCKFORD.contains(&(c as u8)) => c,
-                _ => return Err(LinkError::Code),
-            };
-            out.push(c);
-        }
-        if out.len() != 8 {
-            return Err(LinkError::Code);
-        }
-        Ok(EnrollCode(out))
+        faro_proto::crockford::normalize_enroll_code(input)
+            .map(EnrollCode)
+            .ok_or(LinkError::Code)
     }
 
     /// The `XXXX-XXXX` form sent to the instance.

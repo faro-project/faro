@@ -29,6 +29,11 @@ pub const MAX_TARGETS_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ROOT_KEYS: usize = 64;
 /// Upper bound on entries in a targets document.
 pub const MAX_TARGETS: usize = 10_000;
+/// Most root rotations walked in one check: by a device
+/// (`faro_client::fetch`) and by the instance's update mirror, which must
+/// walk at least as far as a device will (and fetches at most this many
+/// older roots in one refresh).
+pub const MAX_ROOT_STEPS: u64 = 64;
 
 /// Name of the channel that `stable-1` pins relative to.
 pub const STABLE_CHANNEL: &str = "stable";
