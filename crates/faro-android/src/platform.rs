@@ -884,6 +884,9 @@ mod tests {
         *lock(&r.fake.tamper) = vec![
             AndroidTamper::AccessibilityDisabled,
             AndroidTamper::DeviceAdminDisableRequested,
+            AndroidTamper::DeviceAdminInactive {
+                never_granted: true,
+            },
             AndroidTamper::BatteryOptimizationOn,
             AndroidTamper::UsbDebuggingOn,
         ];
@@ -899,12 +902,16 @@ mod tests {
                     permission: "device_admin".into(),
                     never_granted: false
                 },
+                TamperSignal::PermissionRevoked {
+                    permission: "device_admin".into(),
+                    never_granted: true
+                },
                 TamperSignal::BatteryOptimizationOn,
                 TamperSignal::UsbDebuggingOn,
             ]
         );
-        assert!(!got[0].is_context_only() && !got[1].is_context_only());
-        assert!(got[2].is_context_only() && got[3].is_context_only());
+        assert!(got[..3].iter().all(|s| !s.is_context_only()));
+        assert!(got[3].is_context_only() && got[4].is_context_only());
         assert!(r.p.tamper.poll().is_empty(), "drained");
     }
 
