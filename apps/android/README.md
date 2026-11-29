@@ -59,7 +59,7 @@ the way you ask for them:
 
 - **ONNX Runtime** is on by default. `build-android.sh` downloads Microsoft's `onnxruntime-android`
   1.22.0 AAR from Maven Central (checked against a pinned SHA-256, cached in `FARO_ORT_CACHE`,
-  default `%LOCALAPPDATA%aro-onnxruntime` on Windows and `~/.cache/faro-onnxruntime` elsewhere) and
+  default `%LOCALAPPDATA%\faro-onnxruntime` on Windows and `~/.cache/faro-onnxruntime` elsewhere) and
   ships its `libonnxruntime.so` next to `libfaro_android.so`. `-Pfaro.onnx=false` builds without it.
 - **The model** is built on macOS only (`crates/faro-detect/models/opennsfw/build.sh <dir>`). Pass
   that directory with `-Pfaro.modelDir=<dir>` or `FARO_MODEL_DIR`:
@@ -94,8 +94,9 @@ look healthy while it checks less.
 ## Setting up a phone
 
 1. Install the APK and open Faro.
-2. In your Faro web app open Computers, add a device and copy the link. In Faro choose
-   "Enroll this phone", paste the link (or the address and the code), and check the instance name.
+2. In your Faro web app open Computers, choose Add a computer and create an enrollment code. On the
+   phone tap Open in Faro, or copy the link, choose "Enroll this phone" in Faro and paste it (or the
+   address and the code). Check the instance name, then confirm with your screen lock.
 3. Compare the code Faro shows with the one in the web app, and approve the device there.
 4. Follow the setup steps:
    - Allow notifications (Android 13 and later).
@@ -106,10 +107,60 @@ look healthy while it checks less.
    - Turn on device protection (device administrator), so that removing Faro is never silent.
    - Stop battery saving for Faro.
 
+## The look
+
+The app looks like the web app and the iPhone app: the same tokens, type, pieces and words. It is
+Jetpack Compose on Material 3, restyled rather than replaced: `ui/Theme.kt` maps the tokens onto
+Material's colour scheme, type scale and shapes, and `ui/Components.kt` has the shared pieces. Fira
+Code comes from `apps/ios/Faro/Fonts` and the brand mark and wordmark from `assets/brand`, converted
+by the build (`prepareFaroRes`), so there is one copy of each.
+
+| Token (`FaroColors`, `FaroDimens`, type) | Web (`web/src/app.css`) | iOS (`apps/ios/Faro/Theme.swift`) | Material 3 role |
+|---|---|---|---|
+| `bg` #F7F7F5 / #181818 | `--bg` | `Theme.bg` | `background` |
+| `surface` #FFFFFF / #202020 | `--surface` | `Theme.surface` | `surface`, `surfaceContainer` |
+| `surface2` #F2F1EE / #292929 | `--surface-2` | `Theme.surface2` | `surfaceVariant`, `surfaceContainerHigh` |
+| `text` #1B1A18 / #ECECEC | `--text` | `Theme.text` | `onBackground`, `onSurface` |
+| `muted` #5F5C56 / #A3A3A3 | `--muted` | `Theme.muted` | `onSurfaceVariant`, `secondary` |
+| `border` #E5E3DE / #2F2F2F | `--border` | `Theme.border` | `outlineVariant` |
+| `borderStrong` #CFCCC4 / #444444 | `--border-strong` | `Theme.borderStrong` | `outline` |
+| `accent` #A14A0C / #F19E4B | `--accent` | `Theme.accent` | `primary` |
+| `accentText` #FFFFFF / #1A1006 | `--accent-text` | `Theme.accentText` | `onPrimary` |
+| `accentSoft` #FCF1E5 / #2D2218 | `--accent-soft` | (none) | `primaryContainer` |
+| `brand` #F19E4B, `beam` #ED7043 | `--brand`, `--beam` | `Theme.brand` | `tertiary` (beam) |
+| `ok`, `warn`, `danger` (and `…Bg`) | `--ok`, `--warn`, `--danger` | `Theme.ok`, `.warn`, `.danger` | `error` = danger |
+| `focus` #C25A12 / #F6B779 | `--focus` | (none) | focused field border |
+| `radius` 6 dp, `radiusSmall` 4 dp | `--radius`, `--radius-sm` | `Theme.radius`, `.radiusSmall` | `shapes` medium+ / small |
+| `FiraCode` (titles, labels, buttons, codes) | `--mono` | `Font.mono` | `headline`, `title`, `label` styles |
+| `Sans` (prose) | `--font` | system font | `body` styles |
+
+| Piece (`ui/Components.kt`) | Web | iOS |
+|---|---|---|
+| `FaroPage`, `PageTitle`, `Subheading`, `Prose` | `.page-head h1`, `h2`, `p` | `StepPage`, `Subheading`, `Prose` |
+| `Eyebrow` | `.eyebrow` | `Eyebrow` |
+| `FaroCard`, `RowDivider` | `.card`, `.rows > li` | `Card`, list sections |
+| `Notice` (info, ok, warn, error; same icons) | `.notice` | `Notice` |
+| `CodeBox` | `.code-display` | `CodeBox` |
+| `StatusRow` | a row with a status dot | `StatusView.row` |
+| `Fact` | (none) | `LabeledContent` `.fact` |
+| `FaroButton` primary, secondary, danger; `LinkButton` | `button.primary`, `.secondary`, `.danger`, `a` | `.faroPrimary`, `.faroSecondary`, `.faroDanger`, `.faroLink` |
+| `FaroTextField` | `input` | `.faro` text field |
+| `StepProgress` | (none) | `SetupProgress` |
+
+The screens and their names follow the iPhone app: the status screen ("This phone", "Protection",
+"Struggling?"), "Add this phone" (link, "Is this your instance?", "Waiting for you to approve"),
+setup, and Settings with **Leave Faro** and the licences.
+
+**Screenshots.** `ScreensTest` renders every screen in light and dark with Paparazzi, on the JVM.
+`./gradlew :app:recordPaparazziDebug` writes them to `app/src/test/snapshots/images/` (ignored by
+git); `:app:testDebugUnitTest` writes them, unnamed, under `app/build/reports/paparazzi/`. In CI,
+download the `faro-android-screens-<commit>` artifact from the `Android` run.
+
 ## Tests
 
 `app/src/test` has JVM unit tests for the logic with no Android dependency: `OriginReducer`,
-`BrowserAddressBars`, `FrameMath`, `TamperQueue`, `SetupSteps`, `EnrollLink`.
+`BrowserAddressBars`, `FrameMath`, `TamperQueue`, `SetupSteps`, `EnrollLink`, and `ScreensTest` (the
+screenshots, above).
 They need the generated Kotlin to compile (the whole module builds together), so they run after the
 core is built: `./gradlew :app:testDebugUnitTest`.
 
@@ -123,10 +174,14 @@ pull-request code). It runs on pushes to `main`, on manual dispatch and on pull 
   passes it on as an artifact.
 - `android` (`ubuntu-24.04`) sets up JDK 17, the Android SDK (`platforms;android-35`, build-tools
   35.0.0) and the NDK `ndk;30.0.16248370` with `android-actions/setup-android`, installs Rust and
-  cargo-ndk, runs `cargo test -p faro-android`, builds the domain list, then Gradle's
-  `:app:testDebugUnitTest` and `:app:assembleDebug` with the model and the list, and keeps the
-  debug APK for 14 days.
+  cargo-ndk, runs `cargo test -p faro-android`, builds the domain list, then Gradle's unit tests
+  (`:app:recordPaparazziDebug`, which runs them all and records the screenshots) and
+  `:app:assembleDebug` with the model and the list. It keeps the debug APK
+  (`faro-android-debug-<commit>`) and the screenshots (`faro-android-screens-<commit>`) for 14
+  days.
 
-**Status:** this workflow has never completed. Hosted runners have been blocked by billing since
-2026-11-25 ([CI status](../../docs/DEVELOPMENT.md#ci-runners)), so the Gradle build in CI is untried
-and may need small fixes on its first run.
+**Status:** the workflow builds a debug APK on every pull request and push to `main` that touches
+the app or its crates. To try a branch on a phone, open its latest `Android` run in the Actions tab,
+download `faro-android-debug-<commit>`, unzip it and install `app-debug.apk` (allow installs from
+your browser or file manager once). A debug build is signed with the runner's debug key, so remove
+an earlier Faro signed with another key first.

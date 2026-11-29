@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#FFF8EF</color>
+    <!-- The page background (bg) in web/src/app.css (light); values-night has the graphite one. -->
+    <color name="faro_bg">#F7F7F5</color>
 </resources>

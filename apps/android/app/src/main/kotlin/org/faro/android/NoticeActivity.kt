@@ -1,42 +1,47 @@
 package org.faro.android
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.faro.android.ui.FaroTheme
+import org.faro.android.ui.NoticeScreen
 
 /**
  * A full-screen notice from Faro (`show_notice`), such as the monthly list of the member's allies. A
  * window with an OK button, not only a notification, so Focus modes can't silently drop it. It stays
  * pending until the member taps OK.
  */
-class NoticeActivity : Activity() {
-    private lateinit var screen: Screen
+class NoticeActivity : ComponentActivity() {
+    private var notices by mutableStateOf<List<String>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
-        screen = Screen(this)
-        render()
+        setContent {
+            FaroTheme {
+                NoticeScreen(notices) {
+                    NoticeStore.clear(this)
+                    finish()
+                }
+            }
+        }
+        load()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        render()
+        load()
     }
 
-    private fun render() {
-        screen.clear()
-        val notices = NoticeStore.pending(this)
-        screen.title(getString(R.string.notice_title))
-        if (notices.isEmpty()) {
-            finish()
-            return
-        }
-        notices.forEach { screen.body(it) }
-        screen.button(getString(R.string.notice_ok)) {
-            NoticeStore.clear(this)
-            finish()
-        }
+    private fun load() {
+        notices = NoticeStore.pending(this)
+        if (notices.isEmpty()) finish()
     }
 }

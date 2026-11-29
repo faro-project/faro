@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page background (bg) in web/src/app.css (dark). -->
+    <color name="faro_bg">#181818</color>
+</resources>

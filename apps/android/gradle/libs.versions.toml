@@ -2,15 +2,28 @@
 agp = "8.7.3"
 kotlin = "2.0.21"
 coreKtx = "1.15.0"
+# The UI: Jetpack Compose with Material 3 (restyled with Faro's tokens, app/src/main/kotlin/org/faro/android/ui).
+composeBom = "2024.12.01"
+activityCompose = "1.9.3"
 # UniFFI's generated Kotlin loads libfaro_android.so through JNA (Apache-2.0 / LGPL-2.1 dual).
 jna = "5.15.0"
 junit = "4.13.2"
+# Screenshot tests of the screens on the JVM (Apache-2.0); CI keeps the images.
+paparazzi = "1.3.5"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+paparazzi = { id = "app.cash.paparazzi", version.ref = "paparazzi" }
