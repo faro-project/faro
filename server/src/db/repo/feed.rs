@@ -11,7 +11,9 @@
 //!
 //! Paging uses a composite cursor `(received_at, rank, key1, key2)` so that
 //! rows sharing a millisecond (a batch upload) are never skipped or
-//! repeated across pages.
+//! repeated across pages. A page reads either forward from the cursor
+//! (oldest first, for polling) or backward (newest first, down to a floor
+//! time, so a reader that stops after a few pages has the newest rows).
 
 use super::parse_col;
 use faro_proto::{DeviceId, EventKind, Urgency, UserId};
@@ -34,6 +36,16 @@ impl Cursor {
     pub fn after_time(ts_ms: i64) -> Self {
         Cursor {
             ts_ms,
+            rank: u8::MAX,
+            key1: String::new(),
+            key2: 0,
+        }
+    }
+
+    /// After every row: a backward page from here starts with the newest.
+    pub fn newest() -> Self {
+        Cursor {
+            ts_ms: i64::MAX,
             rank: u8::MAX,
             key1: String::new(),
             key2: 0,
@@ -137,6 +149,65 @@ impl After {
     }
 }
 
+/// The mirror of [`After`] for a backward page. Every case also requires
+/// `ts > floor`; the floor is bound after the row keys, before the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// The source sorts before the cursor's source at equal time: equal
+    /// times qualify too (`ts <= $2`). Binds `$1, $2`, floor `$3`, limit `$4`.
+    SameOrEarlier,
+    /// The source sorts after the cursor's source: only strictly earlier
+    /// times qualify (`ts < $2`). Binds `$1, $2`, floor `$3`, limit `$4`.
+    Earlier,
+    /// The cursor is in this source: ties at `ts = $2` are broken by the
+    /// row keys. Then the floor, and the limit last.
+    Keyed,
+}
+
+impl Before {
+    fn of(rank: u8, c: &Cursor) -> Self {
+        match rank.cmp(&c.rank) {
+            Ordering::Less => Before::SameOrEarlier,
+            Ordering::Greater => Before::Earlier,
+            Ordering::Equal => Before::Keyed,
+        }
+    }
+}
+
+/// Which way [`page`] reads from its cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Oldest first: every row strictly after the cursor.
+    Forward,
+    /// Newest first: every row strictly before the cursor that was
+    /// received after `floor_ms`.
+    Backward { floor_ms: i64 },
+}
+
+/// One source's query for a page, and whether it binds the row keys.
+fn source_query(rank: u8, c: &Cursor, dir: Direction) -> (&'static str, bool) {
+    match dir {
+        Direction::Forward => {
+            let a = After::of(rank, c);
+            let sql = match rank {
+                0 => events_query(a),
+                1 => reports_query(a),
+                _ => alerts_query(a),
+            };
+            (sql, a == After::Keyed)
+        }
+        Direction::Backward { .. } => {
+            let b = Before::of(rank, c);
+            let sql = match rank {
+                0 => events_query_desc(b),
+                1 => reports_query_desc(b),
+                _ => alerts_query_desc(b),
+            };
+            (sql, b == Before::Keyed)
+        }
+    }
+}
+
 // Each feed source has one fixed query per `After` case. They are written
 // out (via `concat!` of literals) rather than formatted at run time so that
 // every statement is a `&'static str` and nothing dynamic, not even the page
@@ -144,13 +215,21 @@ impl After {
 
 macro_rules! events_sql {
     ($pred:literal, $limit:literal) => {
+        events_sql!(@ $pred, "received_at, device_id, seq", $limit)
+    };
+    (desc $pred:literal, $limit:literal) => {
+        events_sql!(@ $pred, "received_at DESC, device_id DESC, seq DESC", $limit)
+    };
+    (@ $pred:literal, $order:literal, $limit:literal) => {
         concat!(
             "SELECT device_id, seq, ts_ms, kind, effective_urgency, blob_id, header_json, sig,
                     received_at
              FROM events
              WHERE member_id = $1 AND effective_urgency IN ('normal', 'urgent') AND ",
             $pred,
-            " ORDER BY received_at, device_id, seq LIMIT ",
+            " ORDER BY ",
+            $order,
+            " LIMIT ",
             $limit
         )
     };
@@ -158,13 +237,21 @@ macro_rules! events_sql {
 
 macro_rules! reports_sql {
     ($pred:literal, $limit:literal) => {
+        reports_sql!(@ $pred, "received_at, id", $limit)
+    };
+    (desc $pred:literal, $limit:literal) => {
+        reports_sql!(@ $pred, "received_at DESC, id DESC", $limit)
+    };
+    (@ $pred:literal, $order:literal, $limit:literal) => {
         concat!(
             "SELECT id, device_id, period_start_ms, period_end_ms, blob_id, header_json, sig,
                     received_at
              FROM reports
              WHERE member_id = $1 AND blob_id IS NOT NULL AND ",
             $pred,
-            " ORDER BY received_at, id LIMIT ",
+            " ORDER BY ",
+            $order,
+            " LIMIT ",
             $limit
         )
     };
@@ -172,11 +259,19 @@ macro_rules! reports_sql {
 
 macro_rules! alerts_sql {
     ($pred:literal, $limit:literal) => {
+        alerts_sql!(@ $pred, "created_at, id", $limit)
+    };
+    (desc $pred:literal, $limit:literal) => {
+        alerts_sql!(@ $pred, "created_at DESC, id DESC", $limit)
+    };
+    (@ $pred:literal, $order:literal, $limit:literal) => {
         concat!(
             "SELECT id, device_id, kind, urgency, detail, created_at FROM alerts
              WHERE member_id = $1 AND source = 'server' AND ",
             $pred,
-            " ORDER BY created_at, id LIMIT ",
+            " ORDER BY ",
+            $order,
+            " LIMIT ",
             $limit
         )
     };
@@ -210,21 +305,62 @@ fn alerts_query(a: After) -> &'static str {
     }
 }
 
-/// Up to `limit` feed rows for `member` after `c`, merged in order.
+fn events_query_desc(b: Before) -> &'static str {
+    match b {
+        Before::SameOrEarlier => events_sql!(desc "received_at <= $2 AND received_at > $3", "$4"),
+        Before::Earlier => events_sql!(desc "received_at < $2 AND received_at > $3", "$4"),
+        Before::Keyed => events_sql!(desc
+            "(received_at < $2 OR (received_at = $2 AND
+              (device_id < $3 OR (device_id = $3 AND seq < $4)))) AND received_at > $5",
+            "$6"
+        ),
+    }
+}
+
+fn reports_query_desc(b: Before) -> &'static str {
+    match b {
+        Before::SameOrEarlier => reports_sql!(desc "received_at <= $2 AND received_at > $3", "$4"),
+        Before::Earlier => reports_sql!(desc "received_at < $2 AND received_at > $3", "$4"),
+        Before::Keyed => reports_sql!(desc
+            "(received_at < $2 OR (received_at = $2 AND id < $3)) AND received_at > $4",
+            "$5"
+        ),
+    }
+}
+
+fn alerts_query_desc(b: Before) -> &'static str {
+    match b {
+        Before::SameOrEarlier => alerts_sql!(desc "created_at <= $2 AND created_at > $3", "$4"),
+        Before::Earlier => alerts_sql!(desc "created_at < $2 AND created_at > $3", "$4"),
+        Before::Keyed => alerts_sql!(desc
+            "(created_at < $2 OR (created_at = $2 AND id < $3)) AND created_at > $4",
+            "$5"
+        ),
+    }
+}
+
+/// Up to `limit` feed rows for `member` from `c` in direction `dir`,
+/// merged in that order.
 pub async fn page(
     conn: &mut sqlx::AnyConnection,
     member: &UserId,
     c: &Cursor,
+    dir: Direction,
     limit: i64,
 ) -> Result<Vec<FeedRow>, sqlx::Error> {
     let mut out = Vec::new();
+    let floor = match dir {
+        Direction::Forward => None,
+        Direction::Backward { floor_ms } => Some(floor_ms),
+    };
 
-    let a = After::of(0, c);
-    let mut q = sqlx::query(events_query(a))
-        .bind(member.as_str())
-        .bind(c.ts_ms);
-    if a == After::Keyed {
+    let (sql, keyed) = source_query(0, c, dir);
+    let mut q = sqlx::query(sql).bind(member.as_str()).bind(c.ts_ms);
+    if keyed {
         q = q.bind(c.key1.clone()).bind(c.key2);
+    }
+    if let Some(f) = floor {
+        q = q.bind(f);
     }
     for r in q.bind(limit).fetch_all(&mut *conn).await? {
         let device: String = r.try_get("device_id")?;
@@ -255,12 +391,13 @@ pub async fn page(
         });
     }
 
-    let a = After::of(1, c);
-    let mut q = sqlx::query(reports_query(a))
-        .bind(member.as_str())
-        .bind(c.ts_ms);
-    if a == After::Keyed {
+    let (sql, keyed) = source_query(1, c, dir);
+    let mut q = sqlx::query(sql).bind(member.as_str()).bind(c.ts_ms);
+    if keyed {
         q = q.bind(c.key1.clone());
+    }
+    if let Some(f) = floor {
+        q = q.bind(f);
     }
     for r in q.bind(limit).fetch_all(&mut *conn).await? {
         let id: String = r.try_get("id")?;
@@ -288,12 +425,13 @@ pub async fn page(
         });
     }
 
-    let a = After::of(2, c);
-    let mut q = sqlx::query(alerts_query(a))
-        .bind(member.as_str())
-        .bind(c.ts_ms);
-    if a == After::Keyed {
+    let (sql, keyed) = source_query(2, c, dir);
+    let mut q = sqlx::query(sql).bind(member.as_str()).bind(c.ts_ms);
+    if keyed {
         q = q.bind(c.key1.clone());
+    }
+    if let Some(f) = floor {
+        q = q.bind(f);
     }
     for r in q.bind(limit).fetch_all(&mut *conn).await? {
         let id: String = r.try_get("id")?;
@@ -318,7 +456,10 @@ pub async fn page(
         });
     }
 
-    out.sort_by(|a, b| a.cursor.cmp_key(&b.cursor));
+    match dir {
+        Direction::Forward => out.sort_by(|a, b| a.cursor.cmp_key(&b.cursor)),
+        Direction::Backward { .. } => out.sort_by(|a, b| b.cursor.cmp_key(&a.cursor)),
+    }
     out.truncate(usize::try_from(limit).unwrap_or(0));
     Ok(out)
 }
@@ -445,6 +586,21 @@ mod tests {
                 assert!(sql.trim_end().ends_with(&format!("LIMIT ${n}")), "{sql}");
             }
         }
+        // Backward pages bind the floor too, just before the limit.
+        for b in [Before::SameOrEarlier, Before::Earlier, Before::Keyed] {
+            for (sql, keys) in [
+                (events_query_desc(b), 2),
+                (reports_query_desc(b), 1),
+                (alerts_query_desc(b), 1),
+            ] {
+                let n = max_param(sql);
+                let expected = if b == Before::Keyed { 4 + keys } else { 4 };
+                assert_eq!(n, expected, "{sql}");
+                assert!(sql.contains(&format!("> ${} ORDER BY", n - 1)), "{sql}");
+                assert!(sql.contains(" DESC LIMIT "), "{sql}");
+                assert!(sql.trim_end().ends_with(&format!("LIMIT ${n}")), "{sql}");
+            }
+        }
     }
 
     #[test]
@@ -468,5 +624,10 @@ mod tests {
         assert_eq!(a.cmp_key(&b), Ordering::Less);
         assert_eq!(b.cmp_key(&c), Ordering::Less);
         assert_eq!(Cursor::after_time(5).cmp_key(&c), Ordering::Greater);
+        assert_eq!(Cursor::newest().cmp_key(&c), Ordering::Greater);
+        // A backward page from the newest cursor reads every source.
+        for rank in 0..=2 {
+            assert_eq!(Before::of(rank, &Cursor::newest()), Before::SameOrEarlier);
+        }
     }
 }

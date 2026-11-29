@@ -12,7 +12,6 @@ import { encPublicKey, newEncryptionSecret } from '../crypto/keys.ts';
 import {
 	deriveWrapKey,
 	generateRecoveryCode,
-	unwrapSecret,
 	UnwrapError,
 	wrapWithKey,
 	type Progress
@@ -21,7 +20,7 @@ import { proveAllyKeyRewrap } from '../crypto/proto.ts';
 import { DecryptError, sealOpen } from '../crypto/seal.ts';
 import type { AllyKeyBlob, AllyKeyChallenge, AllyWrappedKey } from '../types.ts';
 import type { AllyKey } from './keyring.svelte.ts';
-import { rewrapAllyWrapped, type RewrapChoice } from './wrapping.ts';
+import { rewrapAllyWrapped, sameJson, type RewrapChoice } from './wrapping.ts';
 
 export function getAllyKey(): Promise<AllyKeyBlob | null> {
 	return api.get<AllyKeyBlob>('/v1/me/ally-key').catch((e) => {
@@ -60,30 +59,7 @@ export async function newAllyKey(
 	}
 }
 
-/** Open the ally key with the passphrase or (normalized) recovery code. */
-export async function unlockAllyKey(
-	blob: AllyKeyBlob,
-	userId: string,
-	secret: string,
-	recovery: boolean,
-	onProgress?: Progress
-): Promise<AllyKey> {
-	const w = blob.wrapped_privkey as AllyWrappedKey | null;
-	const target = recovery ? w?.recovery : w;
-	if (!target) {
-		throw new UnwrapError('unsupported', 'This key has no recovery copy.');
-	}
-	const encSecret = await unwrapSecret(target, secret, onProgress);
-	const encPk = encPublicKey(encSecret);
-	if (encSecret.length !== 32 || !equal(encPk, unb64Fixed(blob.enc_pubkey, 32))) {
-		wipe(encSecret);
-		throw new UnwrapError(
-			'unsupported',
-			'The key stored on the server does not match its public half.'
-		);
-	}
-	return { userId, encSecret, encPk };
-}
+export { unlockAllyKey } from './unlock.ts';
 
 /**
  * Re-wrap the unlocked ally key under a new passphrase and/or a new
@@ -132,7 +108,10 @@ export async function rewrapAllyKey(
 		if (e instanceof DecryptError) {
 			throw new UnwrapError('unsupported', "The server's challenge isn't for your key.");
 		}
-		throw e;
+		// The answer may be lost after the new copy was stored: then the old
+		// recovery code no longer works, so the new one must be shown.
+		const now = await getAllyKey().catch(() => null);
+		if (!now || !sameJson(now.wrapped_privkey, JSON.parse(wrapped))) throw e;
 	} finally {
 		wipe(challenge);
 	}

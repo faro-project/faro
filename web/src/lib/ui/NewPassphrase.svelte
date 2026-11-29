@@ -17,7 +17,10 @@
 	/** Validate; shows the problem and returns false if there is one. */
 	export function check(): boolean {
 		error = passphraseProblem(value) ?? '';
-		confirmError = !error && confirm !== value ? 'The two passphrases are different.' : '';
+		confirmError =
+			!error && confirm.normalize('NFC') !== value.normalize('NFC')
+				? 'The two passphrases are different.'
+				: '';
 		return !error && !confirmError;
 	}
 </script>

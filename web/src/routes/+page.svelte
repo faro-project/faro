@@ -5,7 +5,7 @@
 	import { ago } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import { pendingGroupInvite } from '#lib/groups.ts';
-	import { pendingInvite } from '#lib/keys/pending-invite.ts';
+	import { inviteIsFor, pendingInvite, type PendingInvite } from '#lib/keys/pending-invite.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, MyAllies, SetupStatus, SupportedMember } from '#lib/types.ts';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -37,7 +37,7 @@
 	let devices = $state<DeviceSummary[] | null>(null);
 	let allies = $state<MyAllies | null>(null);
 	let supporting = $state<SupportedMember[] | null>(null);
-	let hasInvite = $state(false);
+	let invite = $state<PendingInvite | null>(null);
 	let hasGroupInvite = $state(false);
 	let loadedFor = '';
 
@@ -49,7 +49,7 @@
 			const query = params.size ? `?${params}` : '';
 			history.replaceState(history.state, '', location.pathname + query + location.hash);
 		}
-		hasInvite = !!pendingInvite();
+		invite = pendingInvite();
 		hasGroupInvite = !!pendingGroupInvite();
 		try {
 			needsSetup = (await api.get<SetupStatus>('/v1/setup')).needs_setup;
@@ -143,7 +143,7 @@
 		</div>
 	{/if}
 
-	{#if hasInvite}
+	{#if inviteIsFor(invite, u.email)}
 		<div class="notice info">
 			<p>You were accepting an invitation. <a href={resolve('/invite')}>Continue</a></p>
 		</div>

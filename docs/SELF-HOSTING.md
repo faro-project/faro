@@ -739,7 +739,7 @@ Responsibilities that come with running an instance:
 
 If you prefer to run `faro-server` directly (for example on an existing Debian or Ubuntu server), build it from source and use the systemd unit in `deploy/faro-server.service`.
 
-1. **Build** (as your normal user). Building the web app (the setup page) needs **Node.js 22.17 or newer**. The `nodejs` packages in Debian and Ubuntu are older, so install a current version as [nodejs.org's download page](https://nodejs.org/en/download) shows for Linux, and check it with `node --version`. Then:
+1. **Build** (as your normal user). Building the web app (the setup page) needs **Node.js 22.18 or newer**. The `nodejs` packages in Debian and Ubuntu are older, so install a current version as [nodejs.org's download page](https://nodejs.org/en/download) shows for Linux, and check it with `node --version`. Then:
 
    ```sh
    sudo apt-get install -y build-essential git curl

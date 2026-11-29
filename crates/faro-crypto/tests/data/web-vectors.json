@@ -383,6 +383,22 @@
         }
       }
     ],
+    "passphrase_nfc_wrapped": {
+      "typed_hex": "546965cc82cc816e6720566965cca3cc8274206d61cc80752078616e68",
+      "plaintext_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "wrapped": {
+        "v": 1,
+        "kdf": "argon2id13",
+        "params": {
+          "m_cost_kib": 256,
+          "t_cost": 2,
+          "p_cost": 1
+        },
+        "salt": "f5D5_xhvrBDbkq0JmiocVA",
+        "nonce": "7xep6d8hkrJ6obPAaOOSA3KYwCHWVKov",
+        "ciphertext": "1FFfMyc13bRJ7nIMDLGBlvFGiVP4DsSg8_TR1mP4_6CoTnQ0KG5xo3SquqmwzGuw"
+      }
+    },
     "manifest": {
       "instance_id": "inst_0123456789abcdef",
       "member_id": "usr_member01",
@@ -1034,6 +1050,70 @@
     },
     "signing_bytes_hex": "6661726f2f6d656d6265722d656e632d6b65792f76310000000015696e73745f303132333435363738396162636465660000000c7573725f6d656d62657230310faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20000001a0c4506c00"
   },
+  "passphrase_nfc": {
+    "forms": [
+      {
+        "nfc_hex": "636166c3a9206175206c616974",
+        "typed_hex": "63616665cc81206175206c616974"
+      },
+      {
+        "nfc_hex": "ed959ceab880",
+        "typed_hex": "e18492e185a1e186abe18480e185b3e186af"
+      },
+      {
+        "nfc_hex": "5469e1babf6e67205669e1bb8774",
+        "typed_hex": "546965cc82cc816e6720566965cc82cca374"
+      },
+      {
+        "nfc_hex": "c3856e67737472c3b66d",
+        "typed_hex": "e284ab6e67737472c3b66d"
+      },
+      {
+        "nfc_hex": "efbca6efbd81efbd92efbd8f20efac81",
+        "typed_hex": "efbca6efbd81efbd92efbd8f20efac81"
+      },
+      {
+        "nfc_hex": "70c3a4737377c3b6726420e29c93",
+        "typed_hex": "70c3a4737377c3b6726420e29c93"
+      }
+    ]
+  },
+  "passphrase_nfc_wrapped": [
+    {
+      "as_typed": false,
+      "plaintext_hex": "abababababababababababababababababababababababababababababababab",
+      "typed_hex": "546965cc82cc816e6720566965cca3cc8274206d61cc80752078616e68",
+      "wrapped": {
+        "ciphertext": "lf2POM4yg2d9f7ORrjHSGAVFT-6oaDnUPpPlhov2olZCbBxk7_xf1g8u70rUE3iH",
+        "kdf": "argon2id13",
+        "nonce": "M_6ANmaxCYM0noI8dpVfMpdpDsMxXV7Q",
+        "params": {
+          "m_cost_kib": 256,
+          "p_cost": 1,
+          "t_cost": 2
+        },
+        "salt": "Fhm4rDUfB78byJIzwSamVQ",
+        "v": 1
+      }
+    },
+    {
+      "as_typed": true,
+      "plaintext_hex": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "typed_hex": "546965cc82cc816e6720566965cca3cc8274206d61cc80752078616e68",
+      "wrapped": {
+        "ciphertext": "i2fhy82H1qrnHRTIvF5I1QbsAbG06XOrwhQRS-fwOcm-8KLQZ8A9nM0iGlj2BTa-",
+        "kdf": "argon2id13",
+        "nonce": "QGwVr5ZmsfTSTadMorVdyhY6D3ZWJ6Sh",
+        "params": {
+          "m_cost_kib": 256,
+          "p_cost": 1,
+          "t_cost": 2
+        },
+        "salt": "UIpacvuz9MKdaUVu6B1DXQ",
+        "v": 1
+      }
+    }
+  ],
   "report_header": {
     "header": {
       "body_hash": "b3:600027953bc9c175f3f3e3337fb61cd2129bb2f143af6132edb1fe48aa5e939d",

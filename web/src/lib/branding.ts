@@ -14,6 +14,14 @@
 // - Links are built here, and only as `mailto:` or `https:`, whatever the
 //   server sent.
 //
+// The instance's *name* is not branding: it is the instance's identity, set
+// at setup (one line of at most 80 characters, no control characters,
+// checked by the server), which clients show to say where they are: the
+// agent's enrollment confirmation, page titles, the invitation and sign-in
+// pages. So pages may show it, always as plain text and never as a Faro
+// notice; the rules above are for the optional logo, welcome line and
+// support contact.
+//
 // This file has no Svelte runes so `npm test` can import it.
 
 import type { BrandingLogo, SupportContact } from './types.ts';

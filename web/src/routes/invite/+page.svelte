@@ -16,6 +16,7 @@
 	// in localStorage across the sign-in (see pending-invite.ts).
 
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
 	import { b64 } from '#lib/crypto/bytes.ts';
@@ -53,6 +54,8 @@
 	let progress = $state(0);
 	let acceptError = $state('');
 	let recoveryCode = $state('');
+	/** Set once the instance stored the acceptance, whatever fails after. */
+	let done = $state(false);
 	let accepted = $state<SupportedMember | null>(null);
 
 	async function load() {
@@ -62,7 +65,7 @@
 			token = (new URLSearchParams(location.hash.slice(1)).get('token') ?? '').trim();
 			history.replaceState(history.state, '', location.pathname + location.search);
 		}
-		if (!token) token = pendingInvite() ?? '';
+		if (!token) token = pendingInvite()?.token ?? '';
 		view = 'loading';
 		if (!token) {
 			view = 'missing';
@@ -75,7 +78,7 @@
 		try {
 			info = await api.get<InviteInfo>(`/v1/invites/${seg(token)}`);
 			view = 'ok';
-			if (info.kind === 'ally') savePendingInvite(token);
+			if (info.kind === 'ally') savePendingInvite(token, info.email);
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) {
 				clearPendingInvite();
@@ -109,15 +112,38 @@
 		}
 	});
 
+	/**
+	 * Accept with this key. Returns once the instance has stored it; what
+	 * follows (the session, the safety code) is best effort, so nothing after
+	 * the store can keep a new recovery code from being shown (#250).
+	 */
 	async function upload(encPk: Uint8Array, wrapped: unknown) {
-		const res = await api.post<InviteAccepted>(`/v1/invites/${seg(token)}/accept`, {
-			enc_pubkey: b64(encPk),
-			wrapped_privkey: wrapped
-		});
+		let memberId: string | null = null;
+		try {
+			const res = await api.post<InviteAccepted>(`/v1/invites/${seg(token)}/accept`, {
+				enc_pubkey: b64(encPk),
+				wrapped_privkey: wrapped
+			});
+			memberId = res.member_id;
+		} catch (e) {
+			// The answer may be lost after the instance stored the acceptance.
+			// A new key that is now stored can only have come from it.
+			const now = existingKey ? null : await getAllyKey().catch(() => null);
+			if (!now || now.enc_pubkey !== b64(encPk)) throw e;
+		}
+		done = true;
 		clearPendingInvite();
-		await session.refresh();
-		const members = await api.get<SupportedMember[]>('/v1/ally/members');
-		accepted = members.find((m) => m.member_id === res.member_id) ?? null;
+		void showAccepted(memberId);
+	}
+
+	async function showAccepted(memberId: string | null) {
+		try {
+			await session.refresh();
+			const members = await api.get<SupportedMember[]>('/v1/ally/members');
+			accepted = members.find((m) => m.member_id === memberId) ?? null;
+		} catch {
+			// The page links to People you support, which shows the code too.
+		}
 	}
 
 	function acceptMessage(err: unknown): string {
@@ -175,6 +201,12 @@
 	async function switchAccount() {
 		await session.signOut().catch(() => {});
 	}
+
+	/** Stop coming back here after signing in; the email link still works. */
+	async function notNow() {
+		clearPendingInvite();
+		await goto(resolve('/'));
+	}
 </script>
 
 <svelte:window onhashchange={() => location.hash && load()} />
@@ -187,7 +219,7 @@
 	<p class="muted" role="status">Opening the invitation…</p>
 {:else if view === 'ok' && info}
 	<h1>
-		{info.kind === 'ally' && accepted
+		{info.kind === 'ally' && done
 			? 'Invitation accepted'
 			: `You're invited to ${info.instance_name}`}
 	</h1>
@@ -221,6 +253,17 @@
 			{#if session.user}<AllySafetyCode member={accepted} viewer={session.user} />{/if}
 			<div class="actions">
 				<a class="button secondary" href={resolve('/supporting')}>People you support</a>
+			</div>
+		</section>
+	{:else if done}
+		<section class="card">
+			<p>
+				You accepted <strong>{info.inviter_display_name}</strong>'s invitation. Before you see
+				anything, they approve you, after you both compare a safety code. Find it under People you
+				support.
+			</p>
+			<div class="actions">
+				<a class="button primary" href={resolve('/supporting')}>People you support</a>
 			</div>
 		</section>
 	{:else}
@@ -302,6 +345,11 @@
 					</div>
 				</form>
 			{/if}
+			<p class="muted small not-now">
+				Not ready to decide?
+				<button class="link" type="button" onclick={notNow}>Not now</button>
+				The link in the email keeps working until {date(info.expires_at_ms)}.
+			</p>
 		</section>
 	{/if}
 {:else if view === 'invalid'}
@@ -334,5 +382,9 @@
 
 	progress {
 		margin-top: 0.5rem;
+	}
+
+	.not-now {
+		margin-top: 1.5rem;
 	}
 </style>

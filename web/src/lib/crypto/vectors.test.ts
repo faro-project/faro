@@ -11,8 +11,10 @@ import { fromUtf8, hex, unb64, unhex, utf8 } from './bytes.ts';
 import { Canonical, hashToString } from './canonical.ts';
 import { encPublicKey, isWeakX25519, keyId, safetyCode, signPublicKey, verify } from './keys.ts';
 import {
+	deriveFor,
 	generateRecoveryCode,
 	normalizeRecoveryCode,
+	passphraseBytes,
 	unwrapSecret,
 	wrapSecret
 } from './passphrase.ts';
@@ -175,6 +177,27 @@ test('wrapped secrets from Rust unwrap', async () => {
 	await assert.rejects(unwrapSecret(tooBig, 'x'), /unsupported/);
 	const lanes = { ...V.wrapped[0].wrapped, params: { m_cost_kib: 64, t_cost: 1, p_cost: 4 } };
 	await assert.rejects(unwrapSecret(lanes, 'x'), /unsupported/);
+});
+
+test('passphrases are normalized to NFC exactly as in Rust', async () => {
+	for (const f of V.passphrase_nfc.forms) {
+		const typed = fromUtf8(unhex(f.typed_hex));
+		assert.equal(hex(passphraseBytes(typed)), f.nfc_hex, typed);
+	}
+	for (const w of V.passphrase_nfc_wrapped) {
+		const typed = fromUtf8(unhex(w.typed_hex));
+		const nfc = typed.normalize('NFC');
+		assert.notEqual(typed, nfc);
+		// Opens with the text as typed either way, and says when only the
+		// as-typed fallback did (a copy wrapped before #228).
+		const k = await deriveFor(w.wrapped, typed);
+		assert.equal(k.asTyped, w.as_typed);
+		assert.equal(hex(await unwrapSecret(w.wrapped, typed)), w.plaintext_hex);
+		// Typed in NFC, the new copy opens and the old one doesn't: that is
+		// why an old copy is wrapped again after it opens.
+		if (w.as_typed) await assert.rejects(unwrapSecret(w.wrapped, nfc), /wrong passphrase/);
+		else assert.equal(hex(await unwrapSecret(w.wrapped, nfc)), w.plaintext_hex);
+	}
 });
 
 test('wrap and unwrap round trip', async () => {

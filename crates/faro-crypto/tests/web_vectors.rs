@@ -16,12 +16,15 @@
 //! and wrapped secrets are randomized, so blessing changes them; everything
 //! else is deterministic.
 
+// `generate`'s one `json!` is large enough to need more than the default 128.
+#![recursion_limit = "256"]
+
 use faro_crypto::roster::{apply_entry, open_epoch_key, verify_snapshot, SignedRosterEntry};
 use faro_crypto::{
-    open_block_list, open_group_message, open_group_message_with_epoch, open_item, seal_block_list,
-    seal_group_message, seal_group_message_to_epoch, seal_item, seal_to, unwrap_secret, verify,
-    verify_group_message, verify_inbox_key, verify_signed, wrap_secret, EncryptionKeypair,
-    KdfParams, Recipient, SigningKey, WrappedSecret,
+    open_block_list, open_group_message, open_group_message_with_epoch, open_item,
+    passphrase_bytes, seal_block_list, seal_group_message, seal_group_message_to_epoch, seal_item,
+    seal_to, unwrap_secret, unwrap_with_passphrase, verify, verify_group_message, verify_inbox_key,
+    verify_signed, wrap_secret, EncryptionKeypair, KdfParams, Recipient, SigningKey, WrappedSecret,
 };
 use faro_proto::block::{
     block_list_aad, device_recipient, BlockList, DeviceInboxKey, SealedBlockList,
@@ -66,6 +69,26 @@ const MEMBER: &str = "usr_member01";
 const ALLY_A: &str = "usr_ally_a";
 const ALLY_B: &str = "usr_ally_b";
 const DEVICE: &str = "dev_laptop01";
+
+/// Passphrases as a platform may send them, for the NFC rule (#228): both
+/// sides must normalize each to the same bytes.
+const NFC_FORMS: &[&str] = &[
+    // "é" decomposed.
+    "cafe\u{301} au lait",
+    // Hangul from conjoining jamo: 한글.
+    "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}",
+    // Vietnamese, decomposed and with the marks out of canonical order.
+    "Tie\u{302}\u{301}ng Vie\u{302}\u{323}t",
+    // The Angstrom sign, which NFC maps to "Å".
+    "\u{212b}ngstr\u{f6}m",
+    // Full-width letters and a ligature: NFC keeps them (NFKC would not).
+    "\u{ff26}\u{ff41}\u{ff52}\u{ff4f} \u{fb01}",
+    // Already NFC.
+    "pässwörd ✓",
+];
+
+/// A decomposed passphrase, for the wrapped vectors.
+const NFD_PASSPHRASE: &str = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t ma\u{300}u xanh";
 
 fn member_sign() -> SigningKey {
     SigningKey::from_bytes(&[0x11; 32])
@@ -514,7 +537,27 @@ fn generate() -> Value {
     .unwrap();
     let ck = [0x77u8; 32];
     let wrapped_cheap = wrap_secret(&ck, "correct horse battery".as_bytes(), cheap()).unwrap();
-    let wrapped_unicode = wrap_secret(&[0x99; 32], "pässwörd ✓".as_bytes(), cheap()).unwrap();
+    let wrapped_unicode =
+        wrap_secret(&[0x99; 32], &passphrase_bytes("pässwörd ✓"), cheap()).unwrap();
+    // A passphrase typed decomposed (#228): wrapped under its NFC form, and
+    // (`legacy`) as a copy made before normalization was, under the bytes as
+    // typed. Hex, so no editor can normalize the file's strings.
+    let typed = NFD_PASSPHRASE;
+    let nfc_wrapped = wrap_secret(&[0xab; 32], &passphrase_bytes(typed), cheap()).unwrap();
+    let legacy_wrapped = wrap_secret(&[0xcd; 32], typed.as_bytes(), cheap()).unwrap();
+    let passphrase_nfc = json!({
+        "forms": NFC_FORMS
+            .iter()
+            .map(|t| json!({
+                "typed_hex": hex::encode(t.as_bytes()),
+                "nfc_hex": hex::encode(&*passphrase_bytes(t)),
+            }))
+            .collect::<Vec<_>>(),
+    });
+    let passphrase_nfc_wrapped = json!([
+        { "typed_hex": hex::encode(typed.as_bytes()), "plaintext_hex": hex::encode([0xabu8; 32]), "as_typed": false, "wrapped": nfc_wrapped },
+        { "typed_hex": hex::encode(typed.as_bytes()), "plaintext_hex": hex::encode([0xcdu8; 32]), "as_typed": true, "wrapped": legacy_wrapped },
+    ]);
     let a = ally_a().public();
     let msg = b"faro test message";
     let gm = group_message();
@@ -606,6 +649,8 @@ fn generate() -> Value {
             { "passphrase": "correct horse battery", "plaintext_hex": hex::encode(ck), "wrapped": wrapped_cheap },
             { "passphrase": "pässwörd ✓", "plaintext_hex": hex::encode([0x99u8; 32]), "wrapped": wrapped_unicode },
         ],
+        "passphrase_nfc": passphrase_nfc,
+        "passphrase_nfc_wrapped": passphrase_nfc_wrapped,
         "manifest": {
             "signed": signed_json(m.clone(), ms.sign(&m)),
             "signing_bytes_hex": hex::encode(m.signing_bytes()),
@@ -771,6 +816,7 @@ fn web_vectors() {
     // Deterministic values match exactly.
     for ptr in [
         "/canonical",
+        "/passphrase_nfc",
         "/keys",
         "/key_id",
         "/safety_code",
@@ -842,6 +888,16 @@ fn web_vectors() {
         let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
         let pt = unwrap_secret(&ws, s(w, "/passphrase").as_bytes()).unwrap();
         assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+    }
+    // The NFC rule, spot-checked against hand-written forms.
+    assert_eq!(&*passphrase_bytes(NFC_FORMS[1]), "한글".as_bytes());
+    assert_eq!(&*passphrase_bytes(NFC_FORMS[3]), "Ångström".as_bytes());
+    for w in v["passphrase_nfc_wrapped"].as_array().unwrap() {
+        let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
+        let typed = String::from_utf8(h(w, "/typed_hex")).unwrap();
+        let (pt, as_typed) = unwrap_with_passphrase(&ws, &typed).unwrap();
+        assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+        assert_eq!(as_typed, w["as_typed"].as_bool().unwrap());
     }
     let gm: SealedGroupMessage =
         serde_json::from_value(v["group_message_sealed"]["sealed"].clone()).unwrap();
@@ -924,6 +980,15 @@ fn web_vectors() {
         let pt = unwrap_secret(&ws, s(w, "/passphrase").as_bytes()).unwrap();
         assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
     }
+    // The web app wrapped a decomposed passphrase under its NFC form, not
+    // the bytes as typed.
+    let w = &web["passphrase_nfc_wrapped"];
+    let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
+    let typed = String::from_utf8(h(w, "/typed_hex")).unwrap();
+    assert_ne!(&*passphrase_bytes(&typed), typed.as_bytes());
+    let pt = unwrap_secret(&ws, &passphrase_bytes(&typed)).unwrap();
+    assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+    assert!(unwrap_secret(&ws, typed.as_bytes()).is_err());
     let pk = faro_proto::SignPublicKey::from_b64(s(web, "/sign_pubkey")).unwrap();
     let sig = Signature::from_b64(s(web, "/sig")).unwrap();
     verify(&pk, &h(web, "/msg_hex"), &sig).unwrap();

@@ -7,6 +7,12 @@
 // 'wasm-unsafe-eval'), which takes well under a second at the default
 // 64 MiB / 3 passes on current hardware, and yields to the page while it
 // runs.
+//
+// A passphrase is wrapped under its UTF-8 in Unicode NFC (`passphraseBytes`),
+// so the same text typed or pasted in decomposed form on another platform
+// still opens it (#228). Opening also tries the text exactly as typed, for
+// copies wrapped before that rule; `deriveFor` says when that is what
+// worked, so the caller can wrap the copy again.
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
@@ -69,14 +75,23 @@ export interface WrapKey {
 	key: Bytes;
 }
 
-export async function deriveWrapKey(
-	passphrase: string,
-	params: KdfParams = DEFAULT_KDF,
-	salt: Bytes = randomBytes(16),
+/**
+ * The bytes a typed passphrase is wrapped under: its UTF-8 in Unicode NFC
+ * (PROTOCOL.md §4.3), as `faro_crypto::passphrase_bytes`. NFC, not NFKC:
+ * compatibility characters such as full-width letters stay as typed.
+ */
+export function passphraseBytes(passphrase: string): Bytes {
+	return utf8(passphrase.normalize('NFC'));
+}
+
+/** Derive from `pw` (wiped afterwards). */
+async function deriveFromBytes(
+	pw: Bytes,
+	params: KdfParams,
+	salt: Bytes,
 	onProgress?: Progress
 ): Promise<WrapKey> {
 	checkParams(params);
-	const pw = utf8(passphrase);
 	try {
 		const key = (await argon2idAsync(pw, salt, {
 			t: params.t_cost,
@@ -90,6 +105,17 @@ export async function deriveWrapKey(
 	} finally {
 		wipe(pw);
 	}
+}
+
+/** The wrapping key for a typed passphrase (its NFC form). */
+export function deriveWrapKey(
+	passphrase: string,
+	params: KdfParams = DEFAULT_KDF,
+	salt: Bytes = randomBytes(16),
+	onProgress?: Progress
+): Promise<WrapKey> {
+	checkParams(params);
+	return deriveFromBytes(passphraseBytes(passphrase), params, salt, onProgress);
 }
 
 /** Seal `secret` under an already derived key, with a fresh nonce. */
@@ -168,10 +194,43 @@ export function sameDerivation(w: unknown, k: WrapKey): boolean {
 	}
 }
 
-/** Derive the key for `w` from `passphrase` (to open `w` and its siblings). */
-export async function deriveFor(w: unknown, passphrase: string, onProgress?: Progress) {
+/** A key that opens a given wrapped copy. */
+export interface OpeningKey extends WrapKey {
+	/**
+	 * Only the passphrase exactly as typed opened it, not its NFC form: the
+	 * copy was wrapped before passphrases were normalized, and should be
+	 * wrapped again so the passphrase works however it is typed.
+	 */
+	asTyped: boolean;
+}
+
+/**
+ * Derive the key that opens `w` from `passphrase` (to open `w` and its
+ * siblings): its NFC form first, then, if that is different and fails,
+ * the text exactly as typed. Throws `wrong_passphrase` if neither opens it.
+ */
+export async function deriveFor(
+	w: unknown,
+	passphrase: string,
+	onProgress?: Progress
+): Promise<OpeningKey> {
 	const p = parseWrapped(w);
-	return deriveWrapKey(passphrase, p.params, p.salt, onProgress);
+	const forms = [passphraseBytes(passphrase)];
+	if (passphrase.normalize('NFC') !== passphrase) forms.push(utf8(passphrase));
+	try {
+		for (const [i, pw] of forms.entries()) {
+			const k = await deriveFromBytes(pw, p.params, p.salt, onProgress);
+			try {
+				wipe(xchacha20poly1305(k.key, p.nonce, AAD).decrypt(p.ct) as Bytes);
+				return { ...k, asTyped: i > 0 };
+			} catch {
+				wipe(k.key);
+			}
+		}
+	} finally {
+		wipe(...forms);
+	}
+	throw new UnwrapError('wrong_passphrase');
 }
 
 /** `faro_crypto::unwrap_secret`. Wrong passphrase and damage look the same. */

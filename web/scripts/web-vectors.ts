@@ -5,7 +5,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { b64, hex, unb64, utf8 } from '../src/lib/crypto/bytes.ts';
+import { b64, fromUtf8, hex, unb64, unhex, utf8 } from '../src/lib/crypto/bytes.ts';
 import {
 	checkInBytes,
 	sealGroupMessage,
@@ -88,6 +88,12 @@ const allyWrapped = {
 	...(await wrapSecret(allySecret, 'ally passphrase', cheap)),
 	recovery: await wrapSecret(allySecret, 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789', cheap)
 };
+// A passphrase typed decomposed (#228), which must be wrapped under its NFC
+// form: the same text as the Rust vectors use.
+const nfdTyped = fromUtf8(
+	unhex((v.passphrase_nfc_wrapped as { typed_hex: string }[])[0].typed_hex)
+);
+const nfdSecret = new Uint8Array(32).fill(0x5a);
 // Two secrets under one derivation, as member keys are stored.
 const k = await deriveWrapKey('member passphrase', cheap);
 const s1 = new Uint8Array(32).fill(0x21);
@@ -203,6 +209,11 @@ v.from_web = {
 		{ passphrase: 'member passphrase', plaintext_hex: hex(s1), wrapped: wrapWithKey(s1, k) },
 		{ passphrase: 'member passphrase', plaintext_hex: hex(s2), wrapped: wrapWithKey(s2, k) }
 	],
+	passphrase_nfc_wrapped: {
+		typed_hex: hex(utf8(nfdTyped)),
+		plaintext_hex: hex(nfdSecret),
+		wrapped: await wrapSecret(nfdSecret, nfdTyped, cheap)
+	},
 	manifest,
 	manifest_v2: manifestV2,
 	manifest_v2_raw_names_hex: rawNames.map((n) => hex(utf8(n))),

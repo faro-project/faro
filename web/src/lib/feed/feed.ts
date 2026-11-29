@@ -11,60 +11,22 @@
 
 import { api, seg } from '../api.ts';
 import { base64Std, unb64 } from '../crypto/bytes.ts';
-import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
 import type { EncryptedItem } from '../crypto/seal.ts';
 import { openFetched, type OpenFailure, type Opened } from './open.ts';
+import { pageFeed, type Loaded } from './paging.ts';
 import type {
 	BlurredThumbnail,
 	ChainLink,
 	ChainResponse,
 	FeedEntry,
-	FeedResponse,
-	Platform,
-	BlockListStatus
+	FeedResponse
 } from '../types.ts';
 
-export type { OpenFailure, Opened };
+export type { Loaded, OpenFailure, Opened };
 
-export const PAGE = 500;
-/** Pages fetched for one view at most (5,000 items). */
-export const MAX_PAGES = 10;
-
-export interface Loaded {
-	/** Newest first. */
-	items: FeedEntry[];
-	/** True if the window holds more than MAX_PAGES pages. */
-	truncated: boolean;
-	/** What the instance says each device in `items` is (older instances: none). */
-	platforms: Record<string, Platform>;
-	/** The member-signed endorsement of each device in `items`. */
-	endorsements: Record<string, Signed<DeviceEndorsement>>;
-	/** Which block list each device has, for the lag warning; absent until there is a list. */
-	blockLists?: BlockListStatus;
-}
-
-/** Everything received since `sinceMs`, newest first. */
-export async function loadFeed(memberId: string, sinceMs: number): Promise<Loaded> {
-	const items: FeedEntry[] = [];
-	const platforms: Record<string, Platform> = {};
-	const endorsements: Record<string, Signed<DeviceEndorsement>> = {};
-	let blockLists: BlockListStatus | undefined;
-	let cursor: string | null = null;
-	for (let page = 0; page < MAX_PAGES; page++) {
-		const q = new URLSearchParams({ member_id: memberId, limit: String(PAGE) });
-		if (cursor) q.set('cursor', cursor);
-		else q.set('since_ms', String(sinceMs));
-		const r: FeedResponse = await api.get<FeedResponse>(`/v1/ally/feed?${q}`);
-		items.push(...r.items);
-		Object.assign(platforms, r.device_platforms);
-		Object.assign(endorsements, r.device_endorsements);
-		// The status is the same on every page; keep the first (the newest).
-		blockLists ??= r.block_lists;
-		if (!r.has_more || !r.next_cursor)
-			return { items: items.reverse(), truncated: false, platforms, endorsements, blockLists };
-		cursor = r.next_cursor;
-	}
-	return { items: items.reverse(), truncated: true, platforms, endorsements, blockLists };
+/** Everything received since `sinceMs`, newest first (`paging.ts`). */
+export function loadFeed(memberId: string, sinceMs: number): Promise<Loaded> {
+	return pageFeed((path) => api.get<FeedResponse>(path), memberId, sinceMs);
 }
 
 export const CHAIN_PAGE = 1000;
