@@ -340,6 +340,9 @@ pub(crate) struct DnsParts {
     pub control: mpsc::Sender<Control>,
     /// Layer 2's bypass check.
     pub sink: Arc<dyn Layer1Sink>,
+    /// Where the keeper says whether layer 1 runs and why it is off
+    /// ([`faro_ipc::status::DnsReport`]).
+    pub status: super::status::StatusTx,
 }
 
 /// Start the resolver and, with a system DNS, the keeper, on `tasks`. Both
@@ -370,6 +373,7 @@ pub(crate) fn spawn(
                 every: p.setup.check_every,
                 released: released_tx,
                 sink: p.sink.clone(),
+                status: p.status.clone(),
             },
             stop.clone(),
         ));

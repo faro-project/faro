@@ -266,6 +266,7 @@ fn run_with_ui(args: RunArgs) -> ExitCode {
     let mut notices = MacNotices {
         ui: ui.handle(),
         instance_url: String::new(),
+        block_notice_done: false,
     };
     // The menu's About and "Report a problem…" are filled from the start;
     // the agent reports changes from here on.
@@ -328,6 +329,10 @@ fn reach_out_result(told: faro_agent::reach_out::Told) -> platform_ui::ReachOutR
 #[cfg(any(target_os = "macos", windows))]
 struct MacNotices {
     ui: platform_ui::UiHandle,
+    /// The account has been checked for the first block list notice
+    /// ([`faro_agent::first_list_notice`]): once it was shown, or the
+    /// account had been told before, there is nothing more to decide.
+    block_notice_done: bool,
     /// The instance the service last named, for the reach-out answer's
     /// web app button.
     instance_url: String,
@@ -387,6 +392,18 @@ impl faro_agent::NoticeSink for MacNotices {
         let report = report_problem();
         if let Seen::Connected(m) = seen {
             self.instance_url = m.instance_url.clone();
+            // The first time a list applies in this account: what is
+            // blocked, that it covers every account, that unblocking waits.
+            let blocking =
+                m.block_list_version.is_some() && (m.sites_blocked > 0 || m.categories_blocked > 0);
+            if blocking && !self.block_notice_done {
+                self.block_notice_done = true;
+                let marker = faro_agent::first_list_marker();
+                if let Some((title, body)) = faro_agent::first_list_notice(m, marker.as_deref()) {
+                    tracing::info!("telling the person the computer now blocks websites");
+                    self.ui.show_notice(&title, &body);
+                }
+            }
         }
         let confirm = reach_out::CONFIRM;
         // The status line is a state, never content: fine at `info`.
@@ -400,6 +417,15 @@ impl faro_agent::NoticeSink for MacNotices {
                 url: f.url,
             }),
             web_app: menu.web_app,
+            web: menu
+                .web
+                .into_iter()
+                .map(|w| platform_ui::WebMenuLine {
+                    line: w.line,
+                    detail: w.hint,
+                    problem: w.problem,
+                })
+                .collect(),
             about_title: about.title,
             about_body: about.body,
             report: Some(ReportProblem {

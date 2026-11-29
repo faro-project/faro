@@ -434,6 +434,9 @@ impl StatusView {
         };
         let _ = writeln!(o, "Updates:      {updates}");
         let _ = writeln!(o, "Blocking:     {}", blocking_text(&r.blocking));
+        if r.blocking.list_version.is_some() {
+            let _ = writeln!(o, "Web filter:   {}", dns_text(&r.dns));
+        }
         if let Some(w) = &r.blocking.list_warning {
             let _ = writeln!(o, "{PAD}refused the instance's list: {w}");
         }
@@ -480,6 +483,21 @@ fn remaining(ms: u64) -> String {
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// Layer 1 (BLOCKING.md §8): on, off and why, or not on yet.
+fn dns_text(d: &faro_ipc::status::DnsReport) -> String {
+    match (d.running, d.off_cause) {
+        (true, _) => "on".to_owned(),
+        (false, Some(cause)) => {
+            let name = serde_json::to_value(cause)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "unknown".to_owned());
+            format!("off ({name})")
+        }
+        (false, None) => "not on yet".to_owned(),
     }
 }
 
@@ -704,6 +722,29 @@ mod tests {
                 "1 unblock waiting (23 h 10 min left)"
             )
         );
+    }
+
+    #[test]
+    fn the_web_filter_line_says_on_off_and_why() {
+        use faro_ipc::status::DnsReport;
+        use faro_proto::body::FilterOffCause;
+        let on = DnsReport {
+            running: true,
+            off_cause: None,
+        };
+        assert_eq!(dns_text(&on), "on");
+        assert_eq!(dns_text(&DnsReport::default()), "not on yet");
+        let off = DnsReport {
+            running: false,
+            off_cause: Some(FilterOffCause::EncryptedDns),
+        };
+        assert_eq!(dns_text(&off), "off (encrypted_dns)");
+        let mut r = report();
+        assert!(!view(r.clone(), true).text(100_000).contains("Web filter"));
+        r.blocking.list_version = Some(1);
+        r.dns = off;
+        let t = view(r, true).text(100_000);
+        assert!(t.contains("Web filter:   off (encrypted_dns)"), "{t}");
     }
 
     #[test]

@@ -1138,6 +1138,7 @@ dependencies = [
  "faro-platform",
  "faro-platform-macos",
  "faro-platform-windows",
+ "faro-proto",
  "libc",
  "tempfile",
  "thiserror",

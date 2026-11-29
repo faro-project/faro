@@ -151,6 +151,18 @@ fn main() {
             cancel: "Cancel".into(),
             choose_url: Some("https://faro.example.org/?reach-out".into()),
         }),
+        web: vec![
+            ui::WebMenuLine {
+                line: "Web filter: on, 12 sites".into(),
+                detail: "Sample: the web filter is on.".into(),
+                problem: false,
+            },
+            ui::WebMenuLine {
+                line: "1 unblock waiting (until tomorrow 21:04)".into(),
+                detail: "Sample: one unblock waits.".into(),
+                problem: false,
+            },
+        ],
     });
     // "Reach out to my allies…" asks, then after a second shows a sample
     // answer (nothing is sent).

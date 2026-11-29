@@ -25,6 +25,7 @@
 //! service's clock saw them.
 
 use faro_proto::api::DeviceState;
+use faro_proto::body::FilterOffCause;
 use serde::{Deserialize, Serialize};
 
 use crate::messages::WirePermissionState;
@@ -66,6 +67,9 @@ pub struct StatusReport {
     pub instance_url: Option<String>,
     /// Website blocking: the list in force and the unblocks waiting.
     pub blocking: BlockingReport,
+    /// Layer 1 on a computer: whether the DNS filter runs and, if not,
+    /// why (runtime/dns/keeper.rs).
+    pub dns: DnsReport,
 }
 
 /// How often the service rewrites the status file when nothing changed.
@@ -90,6 +94,7 @@ impl Default for StatusReport {
             instance_name: None,
             instance_url: None,
             blocking: BlockingReport::default(),
+            dns: DnsReport::default(),
         }
     }
 }
@@ -365,6 +370,20 @@ pub struct BlockingReport {
     pub list_warning: Option<String>,
 }
 
+/// Layer 1 on a computer (BLOCKING.md §8, §11): the DNS filter, from the
+/// keeper's state. The same on every OS.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DnsReport {
+    /// The computer's lookups go through the resolver now: a list is in
+    /// force, the computer points at the resolver and nothing has reported
+    /// the filter off. `false` before the first list, too.
+    pub running: bool,
+    /// Why the filter is off, while it has been reported off (the cause
+    /// the `FilterOff` tamper signal carried).
+    pub off_cause: Option<FilterOffCause>,
+}
+
 /// One unblock waiting for the delay. Never what it unblocks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -439,6 +458,14 @@ pub struct MemberStatus {
     pub unblocks_waiting_ms: Vec<u64>,
     /// The delay clock is paused until this computer reaches its instance.
     pub unblock_clock_paused: bool,
+    /// Categories blocked now (the one-time notice says what is blocked).
+    pub categories_blocked: u32,
+    /// The unblock delay in force, in hours.
+    pub unblock_delay_hours: u32,
+    /// Layer 1 runs ([`DnsReport::running`]).
+    pub filter_running: bool,
+    /// Why layer 1 is off, if it was reported off ([`DnsReport::off_cause`]).
+    pub filter_off_cause: Option<FilterOffCause>,
 }
 
 /// The failure reason the agent's refused captures carry.
@@ -507,6 +534,10 @@ impl MemberStatus {
                 .collect(),
             unblock_clock_paused: report.blocking.clock_paused
                 && !report.blocking.waiting.is_empty(),
+            categories_blocked: report.blocking.categories,
+            unblock_delay_hours: report.blocking.delay_hours,
+            filter_running: report.dns.running,
+            filter_off_cause: report.dns.off_cause,
         }
     }
 }
@@ -706,9 +737,19 @@ mod tests {
                 })
                 .collect(),
             clock_paused: true,
+            categories: 2,
+            delay_hours: 24,
             ..BlockingReport::default()
         };
+        r.dns = DnsReport {
+            running: false,
+            off_cause: Some(FilterOffCause::DnsChanged),
+        };
         let m = MemberStatus::for_session(&r, "uid:502");
+        assert_eq!(m.categories_blocked, 2);
+        assert_eq!(m.unblock_delay_hours, 24);
+        assert!(!m.filter_running);
+        assert_eq!(m.filter_off_cause, Some(FilterOffCause::DnsChanged));
         assert_eq!(m.block_list_version, Some(4));
         assert_eq!(m.sites_blocked, 12);
         assert_eq!(m.unblocks_waiting_ms.len(), MAX_MEMBER_UNBLOCKS);

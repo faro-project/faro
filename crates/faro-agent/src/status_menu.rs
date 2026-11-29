@@ -18,9 +18,18 @@
 //! pause or hide anything. The one thing it can ask the service for is a
 //! reach out to the member's allies ([`crate::reach_out`]), enabled only
 //! while the service is connected.
+//!
+//! **Website blocking** adds up to two lines under the status line
+//! ([`StatusMenu::web`], BLOCKING.md §4 principle 7: never invisible): the
+//! web filter ("Web filter: on, 12 sites", or off and why) and the unblocks
+//! waiting ("1 unblock waiting (until tomorrow 21:04)"). They appear once
+//! the computer has a block list, say it covers every account on the
+//! computer (§18 D6) and never name a site. Like the status line they only
+//! explain; none offers to change anything.
 
 use faro_ipc::status::{CaptureState, ServicePhase};
 use faro_ipc::{EnrollStatus, MemberStatus, WirePermissionState};
+use faro_proto::body::FilterOffCause;
 
 use crate::notice::SCREEN_RECORDING_OFF;
 use crate::reach_out::{self, ReachOutItem};
@@ -89,6 +98,21 @@ pub struct StatusMenu {
     pub problem: bool,
     /// "Reach out to my allies…" ([`crate::reach_out`]).
     pub reach_out: ReachOutItem,
+    /// Website blocking, under the status line: the web filter, then the
+    /// unblocks waiting. Empty before the computer has a block list.
+    pub web: Vec<WebLine>,
+}
+
+/// A line of the menu about website blocking. It always explains itself:
+/// clicking it shows [`WebLine::hint`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebLine {
+    /// "Web filter: on, 12 sites".
+    pub line: String,
+    /// What it means and what to do.
+    pub hint: String,
+    /// The line is a problem (shown as a warning).
+    pub problem: bool,
 }
 
 /// What the computer is called in the menu's words.
@@ -148,6 +172,7 @@ fn plain(line: &str, hint: Option<String>) -> StatusMenu {
         web_app: None,
         problem: false,
         reach_out: ReachOutItem::default(),
+        web: Vec::new(),
     }
 }
 
@@ -159,6 +184,7 @@ fn problem(line: impl Into<String>, hint: impl Into<String>) -> StatusMenu {
         web_app: None,
         problem: true,
         reach_out: ReachOutItem::default(),
+        web: Vec::new(),
     }
 }
 
@@ -277,7 +303,174 @@ fn connected(m: &MemberStatus, now_ms: i64, offset: i64) -> StatusMenu {
         plain("Monitoring", None)
     };
     menu.web_app = web_app_url(&m.instance_url, "");
+    if !stopping {
+        menu.web = web_lines(m, now_ms, offset);
+    }
     menu
+}
+
+/// "12 sites", "12 sites and 2 categories", "1 category": what the block
+/// list blocks, in counts only. Never a site.
+pub fn blocked_words(sites: u32, categories: u32) -> String {
+    let n = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    match (sites, categories) {
+        (0, 0) => "nothing yet".to_owned(),
+        (s, 0) => n(s, "site", "sites"),
+        (0, c) => n(c, "category", "categories"),
+        (s, c) => format!(
+            "{} and {}",
+            n(s, "site", "sites"),
+            n(c, "category", "categories")
+        ),
+    }
+}
+
+/// "24 hours", "1 hour".
+fn hours(h: u32) -> String {
+    format!("{h} hour{}", if h == 1 { "" } else { "s" })
+}
+
+/// The web filter line, then the unblocks waiting, for a computer that has
+/// a block list; none without one (a member who blocks nothing sees nothing,
+/// BLOCKING.md §18 P3).
+fn web_lines(m: &MemberStatus, now_ms: i64, offset: i64) -> Vec<WebLine> {
+    if m.block_list_version.is_none() {
+        return Vec::new();
+    }
+    let mut out = vec![filter_line(m)];
+    out.extend(unblocks_line(m, now_ms, offset));
+    out
+}
+
+fn filter_line(m: &MemberStatus) -> WebLine {
+    let delay = if m.unblock_delay_hours == 0 {
+        String::new()
+    } else {
+        format!(
+            " Taking a site off the list waits {} first.",
+            hours(m.unblock_delay_hours)
+        )
+    };
+    if m.filter_running {
+        let hint = format!(
+            "Faro blocks the sites on its block list on this {COMPUTER}, for every account on              it, in every browser and app.{delay} Your allies are told when one is asked for."
+        );
+        return WebLine {
+            line: format!(
+                "Web filter: on, {}",
+                blocked_words(m.sites_blocked, m.categories_blocked)
+            ),
+            hint,
+            problem: false,
+        };
+    }
+    let (line, hint) = match m.filter_off_cause {
+        None => (
+            "Web filter: starting".to_owned(),
+            format!(
+                "Faro is getting its web filter ready on this {COMPUTER}. That takes a moment \
+                 after the {COMPUTER} starts or joins a network. If it lasts more than a few \
+                 minutes, restart the {COMPUTER}, and if it still says so, tell whoever runs \
+                 your instance."
+            ),
+        ),
+        Some(FilterOffCause::DnsChanged) => (
+            "Web filter: off, the network settings changed".to_owned(),
+            format!(
+                "Something changed this {COMPUTER}'s DNS settings, so its lookups no longer go \
+                 through Faro's web filter. Faro keeps putting them back, and your allies are \
+                 told. If you didn't change them, a VPN or network program may have. Tell \
+                 whoever runs your instance if this stays."
+            ),
+        ),
+        Some(FilterOffCause::EncryptedDns) => (
+            "Web filter: off, encrypted DNS is on".to_owned(),
+            format!(
+                "Encrypted DNS (DNS over HTTPS) is switched on for this {COMPUTER}, in the \
+                 network settings or in a browser, so lookups go around Faro's web filter. \
+                 Your allies are told. Switch encrypted DNS off to bring the filter back."
+            ),
+        ),
+        Some(FilterOffCause::ResolverDown) => (
+            "Web filter: off, another program is in the way".to_owned(),
+            format!(
+                "Another program is using the network port Faro's web filter needs (port 53), \
+                 so the filter can't start. Faro put this {COMPUTER}'s DNS back on its own \
+                 servers so the internet keeps working, and your allies are told. Close that \
+                 program, or restart the {COMPUTER}."
+            ),
+        ),
+        Some(FilterOffCause::OtherVpn) => (
+            "Web filter: off, a VPN is handling DNS".to_owned(),
+            format!(
+                "A VPN on this {COMPUTER} has taken over its DNS lookups, so they go around \
+                 Faro's web filter. Your allies are told. Switching that VPN off brings the \
+                 filter back."
+            ),
+        ),
+        Some(_) => (
+            "Web filter: off".to_owned(),
+            format!(
+                "Faro's web filter is off on this {COMPUTER}, and your allies are told. \
+                 Restart the {COMPUTER}. If it still says so, tell whoever runs your instance."
+            ),
+        ),
+    };
+    WebLine {
+        line,
+        hint,
+        // Starting up is no alarm; every reported cause is.
+        problem: m.filter_off_cause.is_some(),
+    }
+}
+
+/// "1 unblock waiting (until tomorrow 21:04)": what waits for the delay,
+/// never what it unblocks. `None` when nothing waits.
+fn unblocks_line(m: &MemberStatus, now_ms: i64, offset: i64) -> Option<WebLine> {
+    let n = m.unblocks_waiting_ms.len();
+    let soonest = *m.unblocks_waiting_ms.iter().min()?;
+    let (word, these) = if n == 1 {
+        ("unblock", "A site is")
+    } else {
+        ("unblocks", "Some sites are")
+    };
+    let when = if m.unblock_clock_paused {
+        "on hold".to_owned()
+    } else {
+        let at = now_ms.saturating_add(i64::try_from(soonest).unwrap_or(i64::MAX));
+        let next = if n == 1 { "" } else { "next " };
+        format!("{next}until {}", when_words(at, now_ms, offset))
+    };
+    let hint = if m.unblock_clock_paused {
+        format!(
+            "{these} waiting to be unblocked, and your allies were told. The wait is on hold \
+             until this {COMPUTER} reaches your instance again, and nothing is unblocked \
+             before then."
+        )
+    } else {
+        format!(
+            "{these} waiting to be unblocked, and your allies were told. {} stays blocked \
+             until its wait is over, whatever this {COMPUTER}'s clock says.",
+            if n == 1 { "It" } else { "Each one" }
+        )
+    };
+    Some(WebLine {
+        line: format!("{n} {word} waiting ({when})"),
+        hint,
+        problem: false,
+    })
+}
+
+/// [`clock_time`], with "tomorrow" for the next day.
+fn when_words(at_ms: i64, now_ms: i64, utc_offset_secs: i64) -> String {
+    let day = |ms: i64| (ms.div_euclid(1000) + utc_offset_secs).div_euclid(86_400);
+    let time = clock_time(at_ms, now_ms, utc_offset_secs);
+    if day(at_ms) - day(now_ms) == 1 {
+        let hm = time.rsplit(' ').next().unwrap_or(&time);
+        format!("tomorrow {hm}")
+    } else {
+        time
+    }
 }
 
 fn not_connected(e: &Enrollment) -> StatusMenu {
@@ -941,6 +1134,245 @@ mod tests {
             ..running()
         });
         assert_eq!(Some(s.detail()), s.hint.as_deref());
+        // Every website blocking line too: a hint, never empty.
+        for m in blocking_states() {
+            for w in menu(m).web {
+                assert!(w.hint.len() > 40, "{:?} has no real hint", w.line);
+            }
+        }
+    }
+
+    /// 2026-11-25 (a Wednesday) 14:00 UTC.
+    const NOW: i64 = 1_795_615_200_000;
+    const HOUR: i64 = 3_600_000;
+
+    fn blocking() -> MemberStatus {
+        MemberStatus {
+            block_list_version: Some(3),
+            sites_blocked: 12,
+            unblock_delay_hours: 24,
+            filter_running: true,
+            ..running()
+        }
+    }
+
+    /// Every way the website blocking lines can read.
+    fn blocking_states() -> Vec<MemberStatus> {
+        use FilterOffCause as C;
+        let mut v = vec![
+            blocking(),
+            MemberStatus {
+                categories_blocked: 2,
+                unblocks_waiting_ms: vec![HOUR as u64],
+                ..blocking()
+            },
+            MemberStatus {
+                unblocks_waiting_ms: vec![HOUR as u64, 30 * HOUR as u64],
+                unblock_clock_paused: true,
+                ..blocking()
+            },
+            MemberStatus {
+                filter_running: false,
+                ..blocking()
+            },
+        ];
+        for cause in [
+            C::DnsChanged,
+            C::EncryptedDns,
+            C::ResolverDown,
+            C::OtherVpn,
+            C::VpnDisconnected,
+            C::OnDemandOff,
+            C::ProfileRemoved,
+            C::Unknown,
+        ] {
+            v.push(MemberStatus {
+                filter_running: false,
+                filter_off_cause: Some(cause),
+                ..blocking()
+            });
+        }
+        v
+    }
+
+    #[test]
+    fn no_block_list_no_web_lines() {
+        // A member who blocks nothing sees nothing (BLOCKING.md §18 P3).
+        assert!(menu(running()).web.is_empty());
+        assert!(menu(MemberStatus {
+            filter_off_cause: Some(FilterOffCause::DnsChanged),
+            ..running()
+        })
+        .web
+        .is_empty());
+        assert!(status_menu(&Seen::Starting, 0, 0).web.is_empty());
+        assert!(
+            status_menu(&Seen::NotConnected(Enrollment::NoService), 0, 0)
+                .web
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_web_filter_line_counts_and_says_on() {
+        let w = menu(blocking()).web;
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].line, "Web filter: on, 12 sites");
+        assert!(!w[0].problem);
+        assert!(w[0].hint.contains("every account"), "{}", w[0].hint);
+        assert!(w[0].hint.contains("24 hours"), "{}", w[0].hint);
+        let line = |sites, categories| {
+            menu(MemberStatus {
+                sites_blocked: sites,
+                categories_blocked: categories,
+                ..blocking()
+            })
+            .web[0]
+                .line
+                .clone()
+        };
+        assert_eq!(line(1, 0), "Web filter: on, 1 site");
+        assert_eq!(line(0, 1), "Web filter: on, 1 category");
+        assert_eq!(line(12, 2), "Web filter: on, 12 sites and 2 categories");
+        assert_eq!(line(0, 0), "Web filter: on, nothing yet");
+        // The wait is named only when there is one.
+        let none = menu(MemberStatus {
+            unblock_delay_hours: 0,
+            ..blocking()
+        });
+        assert!(!none.web[0].hint.contains("hour"), "{}", none.web[0].hint);
+    }
+
+    #[test]
+    fn each_way_the_filter_is_off_is_said_in_words_with_a_hint() {
+        use FilterOffCause as C;
+        let off = |cause| {
+            menu(MemberStatus {
+                filter_running: false,
+                filter_off_cause: cause,
+                ..blocking()
+            })
+            .web
+            .remove(0)
+        };
+        let expect = [
+            (
+                C::DnsChanged,
+                "Web filter: off, the network settings changed",
+                "putting them back",
+            ),
+            (
+                C::EncryptedDns,
+                "Web filter: off, encrypted DNS is on",
+                "DNS over HTTPS",
+            ),
+            (
+                C::ResolverDown,
+                "Web filter: off, another program is in the way",
+                "port 53",
+            ),
+            (C::OtherVpn, "Web filter: off, a VPN is handling DNS", "VPN"),
+        ];
+        for (cause, line, hint) in expect {
+            let w = off(Some(cause));
+            assert_eq!(w.line, line);
+            assert!(w.problem, "{line}");
+            assert!(w.hint.contains(hint), "{}", w.hint);
+            assert!(
+                w.hint.to_lowercase().contains("your allies are told"),
+                "{}",
+                w.hint
+            );
+        }
+        // The causes only phones have are still said, without a guess.
+        for cause in [
+            C::VpnDisconnected,
+            C::OnDemandOff,
+            C::ProfileRemoved,
+            C::Unknown,
+        ] {
+            let w = off(Some(cause));
+            assert_eq!(w.line, "Web filter: off");
+            assert!(w.problem);
+        }
+        // List in force, nothing running and nothing reported: not an
+        // alarm, and not "on" either.
+        let w = off(None);
+        assert_eq!(w.line, "Web filter: starting");
+        assert!(!w.problem);
+    }
+
+    #[test]
+    fn unblocks_waiting_say_when_and_never_what() {
+        let waiting = |ms: Vec<u64>, paused| {
+            menu_at(
+                MemberStatus {
+                    unblocks_waiting_ms: ms,
+                    unblock_clock_paused: paused,
+                    ..blocking()
+                },
+                NOW,
+            )
+            .web
+        };
+        // Nothing waiting: only the filter line.
+        assert_eq!(waiting(vec![], false).len(), 1);
+        // From Wednesday 14:00.
+        let w = waiting(vec![7 * HOUR as u64], false);
+        assert_eq!(w[1].line, "1 unblock waiting (until 21:00)");
+        let w = waiting(vec![(7 + 48) * HOUR as u64], false);
+        assert_eq!(w[1].line, "1 unblock waiting (until Fri 21:00)");
+        let w = waiting(vec![11 * HOUR as u64], false);
+        assert_eq!(w[1].line, "1 unblock waiting (until tomorrow 01:00)");
+        let w = waiting(vec![(7 + 24) * HOUR as u64], false);
+        assert_eq!(w[1].line, "1 unblock waiting (until tomorrow 21:00)");
+        // Several: the soonest, whatever the order.
+        let w = waiting(vec![30 * HOUR as u64, 11 * HOUR as u64], false);
+        assert_eq!(w[1].line, "2 unblocks waiting (next until tomorrow 01:00)");
+        // The delay clock is paused: no time is promised.
+        let w = waiting(vec![HOUR as u64], true);
+        assert_eq!(w[1].line, "1 unblock waiting (on hold)");
+        assert!(w[1].hint.contains("reaches your instance"), "{}", w[1].hint);
+        assert!(!w[1].problem);
+    }
+
+    fn menu_at(m: MemberStatus, now_ms: i64) -> StatusMenu {
+        status_menu(&Seen::Connected(m), now_ms, 0)
+    }
+
+    #[test]
+    fn the_web_lines_follow_the_status_and_leave_it_alone() {
+        // The status line is what it was without a list.
+        for m in blocking_states() {
+            let with = menu(m.clone());
+            let without = menu(MemberStatus {
+                block_list_version: None,
+                ..m
+            });
+            assert_eq!(with.line, without.line);
+            assert_eq!(with.hint, without.hint);
+            assert_eq!(with.fix, without.fix);
+        }
+        // Not while Faro is stopping.
+        let s = menu(MemberStatus {
+            phase: ServicePhase::ShuttingDown,
+            ..blocking()
+        });
+        assert_eq!(s.line, "Faro is stopping");
+        assert!(s.web.is_empty());
+    }
+
+    #[test]
+    fn the_web_lines_name_this_computer_for_its_os() {
+        for m in blocking_states() {
+            for w in menu(m).web {
+                let t = format!("{} {}", w.line, w.hint);
+                #[cfg(windows)]
+                assert!(!t.contains("Mac"), "{t:?}");
+                #[cfg(not(windows))]
+                assert!(!t.contains("PC"), "{t:?}");
+            }
+        }
     }
 
     #[test]
@@ -967,11 +1399,21 @@ mod tests {
             texts.push(m.line);
             texts.extend(m.fix.map(|f| f.label));
         }
+        // The website blocking lines and their hints offer nothing either:
+        // the filter can't be paused, stopped or hidden from the menu.
+        for m in blocking_states() {
+            for w in status_menu(&Seen::Connected(m), NOW, 0).web {
+                texts.push(w.line);
+                texts.push(w.hint);
+            }
+        }
         texts.push(reach_out::MENU_ITEM.to_owned());
         texts.push(reach_out::CONFIRM.send.to_owned());
         texts.push(reach_out::CONFIRM.choose.to_owned());
         for t in texts {
             let lower = t.to_lowercase();
+            // "Switch encrypted DNS off" or "Switching that VPN off" is
+            // advice about another program, never about Faro.
             for word in ["pause", "stop", "quit", "hide", "turn off", "disable"] {
                 assert!(
                     !lower.contains(word)

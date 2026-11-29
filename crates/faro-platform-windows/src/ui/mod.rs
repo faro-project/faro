@@ -144,7 +144,9 @@ pub const MONITORED: &str = "This computer is monitored by Faro";
 /// own notice, which names the instance and counts the allies.
 pub const DEFAULT_NOTICE_BODY: &str = "Every account on this computer is monitored by Faro. \
      Screenshots are blurred on this computer and shared, encrypted, only with the member \
-     and their allies. Switching to or creating another account does not turn monitoring off.";
+     and their allies. Switching to or creating another account does not turn monitoring off. \
+     If websites are blocked, they are blocked for every account on this computer, and \
+     unblocking one waits first.";
 
 /// What the menu shows for "Show the monitoring notice…".
 pub const SHOW_NOTICE: &str = "Show the monitoring notice\u{2026}";
@@ -217,6 +219,20 @@ pub struct StatusMenu {
     /// "Reach out to my allies…"; hidden without one (and without
     /// [`SessionUi::on_reach_out`]).
     pub reach_out: Option<ReachOutMenu>,
+    /// Website blocking lines under the status line (the web filter, then
+    /// the unblocks waiting; docs/BLOCKING.md §4 principle 7); none while
+    /// the computer has no block list.
+    pub web: Vec<WebMenuLine>,
+}
+
+/// A website blocking line of the status menu: the line, and what it means
+/// (shown when it is chosen).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebMenuLine {
+    pub line: String,
+    pub detail: String,
+    /// Shown as a warning.
+    pub problem: bool,
 }
 
 /// The words and state of "Reach out to my allies…" and the question it
@@ -274,6 +290,7 @@ impl StatusMenu {
             about_body: String::new(),
             report: None,
             reach_out: None,
+            web: Vec::new(),
         }
     }
 }

@@ -582,8 +582,12 @@ fn layer_one_runs_only_while_pointed_here_and_not_reported_off() {
     let out = check(&mut k, &w, true, 4 * MIN);
     assert_eq!(out.signals, vec![filter_off(FilterOffCause::DnsChanged)]);
     assert!(!out.running, "reported off: no bypass alert on top");
+    // The status says why (the menu's words come from it).
+    assert_eq!(out.off_cause, Some(FilterOffCause::DnsChanged));
     assert!(!check(&mut k, &w, true, 5 * MIN).running);
-    assert!(check(&mut k, &w, true, 15 * MIN).running, "seen on again");
+    let on = check(&mut k, &w, true, 15 * MIN);
+    assert!(on.running, "seen on again");
+    assert_eq!(on.off_cause, None);
     let down = k.check(&Inputs {
         list: true,
         bound: None,
@@ -591,6 +595,7 @@ fn layer_one_runs_only_while_pointed_here_and_not_reported_off() {
         now_ms: 16 * MIN,
     });
     assert!(!down.running);
+    assert_eq!(down.off_cause, Some(FilterOffCause::ResolverDown));
 }
 
 #[test]
