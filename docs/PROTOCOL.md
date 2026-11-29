@@ -225,8 +225,10 @@ The AAD binds a ciphertext to its context, so the instance cannot swap bodies be
 
 The plaintext is UTF-8 JSON of `EventBody` (tagged by `"type"`) or `DailyReport`. The only image type that can appear in it is `BlurredThumbnail`, a PNG that was blurred before encryption.
 
-### 4.2 Key identifiers and safety codes
+### 4.2 Keys, signatures, key identifiers and safety codes
 
+- **Signing keys** are accepted only as the canonical encoding (`y < p`) of an Ed25519 point that is not of small order (`faro_crypto::validate_sign_pubkey`, the web app's `isUsableSignKey`).
+- **Signature verification is strict** everywhere (`faro_crypto::verify`, which is ed25519-dalek's `verify_strict`, and the web app's `verify`): the key is accepted as above, `s` is below the group order `L`, `R` decodes canonically and is not of small order, and `[s]B - [k]A` with `k = SHA-512(R ‖ A ‖ msg) mod L` encodes to exactly `R`. That last check is the cofactorless equation. A verifier that checks the cofactored equation instead (RFC 8032 allows either, and `@noble/curves`' own `verify` does) also accepts an `R` with a torsion component, so it accepts signatures Rust refuses. The vectors' `ed25519_strict` cases are where the two differ.
 - `key_id(pk)` is the first 8 bytes of `BLAKE3(Canonical("faro/key-id/v1").bytes(pk))`, as lowercase hex.
 - `safety_code(a, b)`: sort the two keys bytewise, compute `h = BLAKE3(Canonical("faro/safety-code/v1").bytes(lo).bytes(hi))`, then take 60 bytes of BLAKE3 XOF output from `h`. Map each byte `b` to the digit `b mod 10` and print the result as 12 groups of 5 digits.
 

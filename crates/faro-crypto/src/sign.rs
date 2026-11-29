@@ -83,13 +83,14 @@ impl SigningKey {
     }
 }
 
-/// Strict Ed25519 verification (rejects small-order keys and malleable signatures).
+/// Strict Ed25519 verification (PROTOCOL.md §4.2): the key is a canonical
+/// encoding of a point not of small order ([`crate::validate_sign_pubkey`]),
+/// `s` is below the group order, `R` is not of small order, and
+/// `[s]B - [k]A` encodes to exactly `R`. That is the cofactorless equation,
+/// so a signature whose `R` carries a torsion component never verifies.
+/// The web app's `verify` (`web/src/lib/crypto/keys.ts`) is the same check.
 pub fn verify(pk: &SignPublicKey, msg: &[u8], sig: &Signature) -> Result<(), CryptoError> {
-    let vk = ed25519_dalek::VerifyingKey::from_bytes(pk.as_bytes())
-        .map_err(|_| CryptoError::BadPublicKey)?;
-    if vk.is_weak() {
-        return Err(CryptoError::BadPublicKey);
-    }
+    let vk = crate::keycheck::sign_key(pk)?;
     let sig = ed25519_dalek::Signature::from_bytes(&sig.0);
     vk.verify_strict(msg, &sig)
         .map_err(|_| CryptoError::BadSignature)
