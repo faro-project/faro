@@ -677,3 +677,78 @@ async fn a_failing_model_is_a_model_fault_not_a_capture_failure() {
     assert_eq!(st.detection.model_missing, None, "{st:?}");
     s.dev.shutdown().await;
 }
+
+/// The account a `capture_failing` event `seq` names.
+async fn failing_account(w: &World, dev: &Device, seq: u64) -> Option<String> {
+    match ally_body(w, dev, seq).await {
+        EventBody::Tamper {
+            signal: TamperSignal::CaptureFailing { .. },
+            account,
+        } => account,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #255: capture failures are counted per capture target. alex's captures
+/// fail until allies are told; after a switch to bea, her failures are
+/// reported for her (before, alex's report kept hers quiet until a capture
+/// worked), and switching back to alex doesn't report his again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_failures_are_counted_per_capture_target() {
+    let mut s = setup().await;
+    let fail = |s: &Setup, n: usize| {
+        for _ in 0..n {
+            s.send(SourceEvent::CaptureFailed {
+                reason: "test".into(),
+            });
+        }
+    };
+    fail(&s, 5);
+    s.dev
+        .wait("alex reported", |st| st.tamper_events == 1)
+        .await;
+    let seq = s.dev.upload_all().await;
+    assert_eq!(
+        failing_account(&s.w, &s.dev, seq).await.as_deref(),
+        Some("alex")
+    );
+
+    s.sessions(&[(ALEX, "alex", false), (BEA, "bea", true)]);
+    s.connected(BEA, "bea");
+    s.target(Some((BEA, "bea")));
+    let st = s
+        .dev
+        .wait("capturing from bea", |st| {
+            st.capture_account.as_deref() == Some("bea")
+        })
+        .await;
+    assert_eq!(
+        st.capture.consecutive_failures, 0,
+        "bea's own count: {st:?}"
+    );
+    fail(&s, 5);
+    s.dev.wait("bea reported", |st| st.tamper_events == 2).await;
+    let seq = s.dev.upload_all().await;
+    assert_eq!(
+        failing_account(&s.w, &s.dev, seq).await.as_deref(),
+        Some("bea")
+    );
+
+    // Back to alex, whose run was reported: one more failure is not news.
+    s.sessions(&[(ALEX, "alex", true), (BEA, "bea", false)]);
+    s.target(Some((ALEX, "alex")));
+    let st = s
+        .dev
+        .wait("capturing from alex", |st| {
+            st.capture_account.as_deref() == Some("alex")
+        })
+        .await;
+    assert_eq!(
+        st.capture.consecutive_failures, 5,
+        "alex's own count: {st:?}"
+    );
+    fail(&s, 1);
+    settle().await;
+    assert_eq!(s.dev.status().tamper_events, 2);
+    s.dev.shutdown().await;
+}

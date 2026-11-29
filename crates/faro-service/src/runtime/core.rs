@@ -136,7 +136,8 @@ enum Latch {
     /// A session's absences added up within [`ABSENCE_WINDOW_MS`].
     AbsenceWindow(String),
     Stall,
-    CaptureFailing,
+    /// A capture target's failures were reported (its session id).
+    CaptureFailing(String),
     ScreenOff,
     AgentKilled,
     /// The image model failed on enough frames in a row.
@@ -295,6 +296,19 @@ impl SeenPermissions {
     fn granted_before(&self, account: &str) -> bool {
         self.screen_granted || self.screen_granted_accounts.contains(account)
     }
+}
+
+/// One capture target's recent capture attempts, kept per session (#255):
+/// after a user switch the new account's failures count from its own
+/// record, and switching back finds the old one's where it was.
+#[derive(Debug, Default)]
+struct CaptureHealth {
+    failures_in_row: u32,
+    /// The last [`CAPTURE_OUTCOME_WINDOW`] attempts: `true` failed.
+    outcomes: VecDeque<bool>,
+    /// `capture_failing` (or `permission_revoked`) was raised for the run
+    /// of failures in `outcomes`.
+    reported: bool,
 }
 
 /// How long one session has been without an agent.
@@ -508,10 +522,8 @@ pub struct Core {
     utc_offset_minutes: i32,
     guard: ClockGuard,
     supervisor: Supervisor,
-    failures_in_row: u32,
-    /// The last [`CAPTURE_OUTCOME_WINDOW`] capture attempts: `true` failed.
-    capture_outcomes: VecDeque<bool>,
-    capture_failing_reported: bool,
+    /// Each capture target's attempts, by session id.
+    capture_health: BTreeMap<String, CaptureHealth>,
     capture_failure_threshold: u32,
     /// [`CoreParts::capture_permission`].
     capture_permission: &'static str,
@@ -630,9 +642,7 @@ impl Core {
             utc_offset_minutes: p.utc_offset_minutes,
             guard: ClockGuard::default(),
             supervisor: p.supervisor,
-            failures_in_row: 0,
-            capture_outcomes: VecDeque::new(),
-            capture_failing_reported: false,
+            capture_health: BTreeMap::new(),
             capture_failure_threshold: p.capture_failure_threshold,
             capture_permission: p.capture_permission,
             screen_permission: None,
@@ -832,7 +842,7 @@ impl Core {
                 }
             }
             Latch::Stall => self.stall.reported = true,
-            Latch::CaptureFailing => self.capture_failing_reported = true,
+            Latch::CaptureFailing(id) => self.capture_health.entry(id).or_default().reported = true,
             Latch::ScreenOff => self.screen_off_reported = true,
             Latch::AgentKilled => self.supervisor.mark_reported(self.clock.mono_ms()),
             Latch::ModelFailing => self.model_failing_reported = true,
@@ -1396,9 +1406,15 @@ impl Core {
         self.accessibility = None;
         let connected = self.capturing();
         let account = self.target_account();
+        // The new target's own record (#255), not the previous one's.
+        let in_row = self
+            .capture_health
+            .get(&self.health_key())
+            .map_or(0, |h| h.failures_in_row);
         self.status.update(|s| {
             s.agent_connected = connected;
             s.capture_account = account.clone();
+            s.capture.consecutive_failures = in_row;
             s.permissions = PermissionsReport {
                 account,
                 ..PermissionsReport::default()
@@ -1899,14 +1915,33 @@ impl Core {
         .await;
     }
 
-    /// Record one capture attempt's outcome in the window; returns the
-    /// failures in it.
+    /// The session whose [`CaptureHealth`] the current attempt counts
+    /// towards: the capture target's.
+    fn health_key(&self) -> String {
+        self.target
+            .as_ref()
+            .map_or_else(|| IMPLICIT_SESSION.to_owned(), |t| t.session.clone())
+    }
+
+    fn health(&mut self) -> &mut CaptureHealth {
+        let key = self.health_key();
+        self.capture_health.entry(key).or_default()
+    }
+
+    /// Record one capture attempt's outcome in the target's window;
+    /// returns the failures in it.
     fn note_capture_outcome(&mut self, failed: bool) -> u32 {
-        if self.capture_outcomes.len() >= CAPTURE_OUTCOME_WINDOW {
-            self.capture_outcomes.pop_front();
+        let h = self.health();
+        if h.outcomes.len() >= CAPTURE_OUTCOME_WINDOW {
+            h.outcomes.pop_front();
         }
-        self.capture_outcomes.push_back(failed);
-        let n = self.capture_outcomes.iter().filter(|f| **f).count();
+        h.outcomes.push_back(failed);
+        if failed {
+            h.failures_in_row = h.failures_in_row.saturating_add(1);
+        } else {
+            h.failures_in_row = 0;
+        }
+        let n = h.outcomes.iter().filter(|f| **f).count();
         u32::try_from(n).unwrap_or(u32::MAX)
     }
 
@@ -1915,31 +1950,34 @@ impl Core {
     /// [`CAPTURE_OUTCOME_WINDOW`] attempts failed.
     async fn capture_failed(&mut self, reason: &str) {
         tracing::warn!(%reason, "capture failed");
-        self.failures_in_row = self.failures_in_row.saturating_add(1);
         let in_window = self.note_capture_outcome(true);
+        let key = self.health_key();
+        let (in_row, reported) = {
+            let h = self.health();
+            (h.failures_in_row, h.reported)
+        };
         self.journal.capture_failure();
         let failure = CaptureFailure {
             at_ms: self.clock.wall_ms(),
             reason: faro_ipc::status::short_reason(reason),
         };
-        let in_row = self.failures_in_row;
         self.status.update(|s| {
             s.capture_failures += 1;
             s.capture.consecutive_failures = in_row;
             s.capture.last_failure = Some(failure);
         });
         if in_window >= self.capture_failure_threshold
-            && !self.capture_failing_reported
-            && !self.latch_pending(&Latch::CaptureFailing)
+            && !reported
+            && !self.latch_pending(&Latch::CaptureFailing(key.clone()))
         {
             let account = self.target_account();
             let denied = reason.contains(&denied_reason(self.capture_permission))
                 || self.screen_permission == Some(PermissionState::Denied);
-            let mut latches = vec![Latch::CaptureFailing];
+            let mut latches = vec![Latch::CaptureFailing(key.clone())];
             let sig = match (denied, self.screen_off_reported) {
                 // Allies were already told Screen Recording is off.
                 (true, true) => {
-                    self.capture_failing_reported = true;
+                    self.health().reported = true;
                     return;
                 }
                 // Off without a revocation the service saw: never granted
@@ -1955,7 +1993,7 @@ impl Core {
                     }
                 }
                 (false, _) => TamperSignal::CaptureFailing {
-                    consecutive_failures: self.failures_in_row.max(in_window),
+                    consecutive_failures: in_row.max(in_window),
                 },
             };
             self.signal_latched(sig, account, latches).await;
@@ -2194,13 +2232,12 @@ impl Core {
             }
             return;
         };
-        self.failures_in_row = 0;
         if !continuation {
             let in_window = self.note_capture_outcome(false);
             // Re-armed once the window no longer holds enough failures.
             if in_window < self.capture_failure_threshold {
-                self.capture_failing_reported = false;
-                self.cancel_latch(&Latch::CaptureFailing);
+                self.health().reported = false;
+                self.cancel_latch(&Latch::CaptureFailing(self.health_key()));
             }
         }
         let mono = self.clock.mono_ms();
@@ -2303,6 +2340,13 @@ impl Core {
                     }
                 }
                 self.sessions = Some(list);
+                let target = self.health_key();
+                let (listed, agents) = (&self.sessions, &self.agents);
+                self.capture_health.retain(|id, _| {
+                    *id == target
+                        || agents.contains_key(id)
+                        || listed.iter().flatten().any(|s| &s.id == id)
+                });
                 if !self.capturing() && !self.someone_active() {
                     // Nobody to monitor (the login window).
                     self.set_activity(ActivityState::Off);
