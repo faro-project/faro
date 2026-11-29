@@ -152,6 +152,8 @@ enum Follow {
     Tamper { key: SignalKey, latches: Vec<Latch> },
     /// A settings change: it is now announced, so remember that.
     Settings(MemberSettings),
+    /// Nothing more than the report's record of the seq.
+    Seq,
 }
 
 struct Queued {
@@ -389,15 +391,21 @@ fn label(account: &str) -> Option<String> {
 pub struct PauseRequest {
     pub reason: Option<String>,
     /// Resume automatically after this long (measured on the monotonic
-    /// clock, so changing the wall clock can't extend it).
+    /// clock, so changing the wall clock can't extend it). At most
+    /// [`MAX_PAUSE`]; `None` is that.
     pub duration: Option<Duration>,
 }
+
+/// The longest a member pause lasts (#255): every pause ends by itself.
+pub const MAX_PAUSE: Duration = Duration::from_secs(24 * 3600);
 
 /// Control messages from the [`ServiceHandle`](super::ServiceHandle) and the
 /// network tasks.
 #[derive(Debug)]
 pub enum Control {
-    SetPause(Option<PauseRequest>),
+    /// Start (`Some`) or end a member pause; answered with whether it took
+    /// effect ([`Core::set_pause`]).
+    SetPause(Option<PauseRequest>, oneshot::Sender<bool>),
     UpdateSettings(MemberSettings, oneshot::Sender<bool>),
     /// Seal the current report up to now and start a new one.
     CloseReport(oneshot::Sender<bool>),
@@ -825,6 +833,7 @@ impl Core {
                 self.journal.seq(seq);
                 self.persist_settings(&new);
             }
+            Follow::Seq => self.journal.seq(seq),
         }
     }
 
@@ -1782,14 +1791,10 @@ impl Core {
     /// `unmonitored_user_session` for its account once that passes
     /// [`AGENT_ABSENT_MS`] in one go, or [`ABSENT_IN_WINDOW_MS`] within
     /// [`ABSENCE_WINDOW_MS`]; again every [`ABSENCE_RERAISE_MS`] while one
-    /// absence lasts. Only awake time counts, and none during a member
-    /// pause.
+    /// absence lasts. Only awake time counts (a member pause counts too).
     async fn check_agent_absence(&mut self, awake_ms: u64) {
-        // A member pause is announced to allies, so a missing agent during
-        // it hides nothing; the count resumes when the pause ends.
-        if self.member_pause.is_some() {
-            return;
-        }
+        // Counted during a member pause too (#255): the agent stays
+        // connected while paused, so a session without one is still news.
         let missing: Vec<(String, String, bool)> = match &self.sessions {
             Some(list) => list
                 .iter()
@@ -2543,47 +2548,60 @@ impl Core {
         .await;
     }
 
-    async fn set_pause(&mut self, req: Option<PauseRequest>) {
-        match (req, self.member_pause.is_some()) {
+    /// Start or end a member pause; whether the request took effect.
+    ///
+    /// A pause starts only once its `paused` event is committed (allies
+    /// are told before anything stops), always ends (at most
+    /// [`MAX_PAUSE`] later; a request without a duration gets that), and
+    /// is kept in memory only, so a restart ends it: towards monitoring.
+    /// Ending one never waits for the `resumed` event, which is retried
+    /// like a tamper event if it can't be committed.
+    async fn set_pause(&mut self, req: Option<PauseRequest>) -> bool {
+        let done = match (req, self.member_pause.is_some()) {
             (Some(r), _) => {
-                let until_mono = r.duration.map(|d| {
-                    self.clock
-                        .mono_ms()
-                        .saturating_add(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-                });
-                let until_ms = r.duration.map(|d| {
-                    self.clock
-                        .wall_ms()
-                        .saturating_add(i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-                });
-                if let Some((seq, _)) = self
-                    .emit(EventBody::Paused {
-                        reason: r.reason,
-                        until_ms,
-                    })
-                    .await
-                {
-                    self.journal.seq(seq);
+                let d = r.duration.unwrap_or(MAX_PAUSE).min(MAX_PAUSE);
+                let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+                let until_mono = self.clock.mono_ms().saturating_add(ms);
+                let until_ms = self
+                    .clock
+                    .wall_ms()
+                    .saturating_add(i64::try_from(ms).unwrap_or(i64::MAX));
+                let body = EventBody::Paused {
+                    reason: r.reason,
+                    until_ms: Some(until_ms),
+                };
+                match self.emit(body).await {
+                    Some((seq, _)) => {
+                        self.journal.seq(seq);
+                        self.member_pause = Some(MemberPause {
+                            until_mono: Some(until_mono),
+                            until_ms: Some(until_ms),
+                        });
+                        true
+                    }
+                    None => {
+                        tracing::warn!("the paused event can't be committed; not pausing");
+                        false
+                    }
                 }
-                self.member_pause = Some(MemberPause {
-                    until_mono,
-                    until_ms,
-                });
             }
             (None, true) => {
                 self.member_pause = None;
-                if let Some((seq, _)) = self.emit(EventBody::Resumed).await {
-                    self.journal.seq(seq);
-                }
+                self.emit_queued(EventBody::Resumed, Follow::Seq).await;
+                true
             }
-            (None, false) => {}
-        }
+            (None, false) => true,
+        };
         self.publish_state();
+        done
     }
 
     pub async fn on_control(&mut self, c: Control) {
         match c {
-            Control::SetPause(r) => self.set_pause(r).await,
+            Control::SetPause(r, reply) => {
+                let ok = self.set_pause(r).await;
+                let _ = reply.send(ok);
+            }
             Control::UpdateSettings(new, reply) => {
                 let old = self.settings.clone();
                 let ok = self.announce_settings(&old, &new, false, false).await;

@@ -23,7 +23,7 @@ use e2e_support::*;
 use faro_platform::{Frame, PixelFormat, SessionChange};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
-use faro_service::runtime::capture_stall_ms;
+use faro_service::runtime::{capture_stall_ms, AGENT_ABSENT_MS, MAX_PAUSE};
 use faro_service::source::{BoxFuture, CaptureTarget, SessionStatus};
 use faro_service::{
     FrameSource, PauseRequest, Phase, ServiceStatus, SourceCommand, SourceEvent, SourceIo,
@@ -783,5 +783,51 @@ async fn an_agent_killed_again_and_again_is_reported_once() {
         Some(TamperSignal::AgentKilledRepeatedly { count, .. }) => assert!(count >= threshold),
         other => panic!("{other:?}"),
     }
+    s.dev.shutdown().await;
+}
+
+/// #255: a pause asked for without an end still ends, after
+/// `MAX_PAUSE`, and a session without an agent during it is still
+/// reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_pause_ends_and_absence_is_counted_during_it() {
+    use faro_ipc::status::CaptureState;
+    let mut s = setup().await;
+    s.offline();
+    let started = s
+        .dev
+        .handle()
+        .pause(PauseRequest {
+            reason: None,
+            duration: None,
+        })
+        .await;
+    assert!(started, "the paused event committed");
+    let st = s
+        .dev
+        .wait("paused", |st| st.capture.state == CaptureState::Paused)
+        .await;
+    assert!(st.capture.paused_until_ms.is_some(), "{st:?}");
+
+    // alex's agent goes away during the pause: still reported.
+    s.disconnected(ALEX, "alex", false);
+    s.send(SourceEvent::Sessions(vec![SessionStatus {
+        id: ALEX.into(),
+        account: "alex".into(),
+        active: true,
+        agent: false,
+    }]));
+    let st = advance(&s.dev, AGENT_ABSENT_MS * 2, |st| st.agent_missing).await;
+    assert!(st.agent_missing, "{st:?}");
+
+    // The pause ends by itself.
+    s.dev
+        .clock
+        .advance(u64::try_from(MAX_PAUSE.as_millis()).expect("fits") + 60_000);
+    s.dev
+        .wait("the pause over", |st| {
+            st.capture.state != CaptureState::Paused
+        })
+        .await;
     s.dev.shutdown().await;
 }

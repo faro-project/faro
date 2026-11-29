@@ -36,7 +36,7 @@ mod updates;
 
 pub use self::core::{
     capture_stall_ms, PauseRequest, ABSENCE_RERAISE_MS, ABSENT_IN_WINDOW_MS, AGENT_ABSENT_MS,
-    SCREEN_RECORDING,
+    MAX_PAUSE, SCREEN_RECORDING,
 };
 pub use blocking::{EffectiveFilter, BLOCK_TICK};
 pub use dns::{DnsSetup, StandaloneResolver};
@@ -1305,14 +1305,25 @@ impl ServiceHandle {
         self.pokes.manifest.notify_one();
     }
 
-    /// Member pause (allies get a `paused` event).
-    pub async fn pause(&self, req: PauseRequest) {
-        let _ = self.control.send(Control::SetPause(Some(req))).await;
+    /// Member pause (allies get a `paused` event). Returns whether it
+    /// started: not if the `paused` event couldn't be committed. It ends by
+    /// itself after the request's duration, at most
+    /// [`MAX_PAUSE`](MAX_PAUSE), or at a restart.
+    pub async fn pause(&self, req: PauseRequest) -> bool {
+        self.set_pause(Some(req)).await
     }
 
     /// End a member pause (allies get a `resumed` event).
     pub async fn resume(&self) {
-        let _ = self.control.send(Control::SetPause(None)).await;
+        self.set_pause(None).await;
+    }
+
+    async fn set_pause(&self, req: Option<PauseRequest>) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if self.control.send(Control::SetPause(req, tx)).await.is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
     }
 
     /// Apply new member settings; allies get a `settings_change` event.
