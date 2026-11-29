@@ -752,3 +752,36 @@ async fn capture_failures_are_counted_per_capture_target() {
     assert_eq!(s.dev.status().tamper_events, 2);
     s.dev.shutdown().await;
 }
+
+/// #255: an agent killed again and again (each time it comes back within
+/// seconds, so no absence is long enough to report) is urgent
+/// `agent_killed_repeatedly` once the kill-loop threshold is reached, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_killed_again_and_again_is_reported_once() {
+    let mut s = setup().await;
+    let threshold = faro_service::config::CaptureConfig::default().agent_kill_threshold;
+    for _ in 0..threshold + 2 {
+        s.disconnected(ALEX, "alex", false);
+        s.connected(ALEX, "alex");
+        s.target(Some((ALEX, "alex")));
+        settle().await;
+    }
+    let st = s
+        .dev
+        .wait("the kill loop reported", |st| st.tamper_events >= 1)
+        .await;
+    settle().await;
+    assert_eq!(s.dev.status().tamper_events, 1, "once: {st:?}");
+    let seq = s.dev.upload_all().await;
+    let mut found = None;
+    for e in s.w.feed_events(&s.w.ally.session).await {
+        if e.seq <= seq && e.kind == EventKind::Tamper {
+            found = Some(tamper_at(&s.w, &s.dev, e.seq).await);
+        }
+    }
+    match found {
+        Some(TamperSignal::AgentKilledRepeatedly { count, .. }) => assert!(count >= threshold),
+        other => panic!("{other:?}"),
+    }
+    s.dev.shutdown().await;
+}

@@ -1457,14 +1457,79 @@ async fn a_problem_report_names_the_instance_and_holds_no_secret() {
         .read_secret(faro_service::state::DEVICE_KEY_FILE)
         .expect("read the key")
         .expect("a device key");
-    assert!(
-        !all.contains(&hex::encode(&key[..])),
-        "the device key is in the report"
-    );
+    // The key in the encodings Faro writes bytes in, and the token the
+    // device signs in with.
+    for (what, encoded) in [
+        ("hex", hex::encode(&key[..])),
+        ("base64url", faro_proto::encoding::b64_encode(&key[..])),
+        ("device token", dev.enrollment.device_token.clone()),
+    ] {
+        assert!(
+            !all.contains(&encoded),
+            "the {what} of the device key or token is in the report"
+        );
+    }
     for email in [MEMBER_EMAIL, ALLY_EMAIL, ADMIN_EMAIL] {
         assert!(!all.contains(email), "{email} is in the report");
     }
     let files = report.file("files.txt").expect("files.txt").contents();
     assert!(files.contains("outbox.sqlite3"), "{files}");
+    dev.shutdown().await;
+}
+
+/// #255: the wall clock set back while the service runs is urgent
+/// `clock_manipulation` for allies, with the jump in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setting_the_clock_back_is_clock_manipulation() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    let before = dev.status().tamper_events;
+    dev.clock.jump_wall(-2 * 3_600_000);
+    dev.drive_until("the jump reported", |s| s.tamper_events > before)
+        .await;
+    let signals = tamper_signals(&w, &dev).await;
+    assert!(
+        signals.iter().any(|s| matches!(
+            s,
+            TamperSignal::ClockManipulation { wall_delta_ms, .. } if *wall_delta_ms < -3_000_000
+        )),
+        "{signals:?}"
+    );
+    dev.shutdown().await;
+}
+
+/// #255: an `update-root.json` that doesn't load turns updates off and is
+/// reported as an urgent `integrity_failure`; it no longer stops the
+/// service from starting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unusable_update_root_turns_updates_off_not_the_service() {
+    let w = World::new().await;
+    let mut dev = w.enroll_device().await;
+    dev.updates.root = Some(b"{ not a signed root".to_vec());
+    dev.start(quiet_classifier());
+    let st = dev
+        .wait("awaiting endorsement", |s| {
+            s.phase == Phase::AwaitingEndorsement
+        })
+        .await;
+    assert!(!st.updates.enabled, "{st:?}");
+    assert!(
+        st.updates
+            .disabled_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("root of trust")),
+        "{st:?}"
+    );
+    w.endorse(&dev).await;
+    dev.wait("the root reported", |s| {
+        s.phase == Phase::Running && s.tamper_events >= 1
+    })
+    .await;
+    assert_eq!(
+        tamper_signals(&w, &dev).await,
+        vec![TamperSignal::IntegrityFailure {
+            component: faro_service::runtime::UPDATE_ROOT_UNUSABLE.into()
+        }]
+    );
     dev.shutdown().await;
 }

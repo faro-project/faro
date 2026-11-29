@@ -141,6 +141,10 @@ pub struct UpdateOverrides {
     pub notices_dir: Option<PathBuf>,
 }
 
+/// The `integrity_failure` component for a root of trust that exists but
+/// doesn't load (a damaged or replaced `update-root.json`).
+pub const UPDATE_ROOT_UNUSABLE: &str = "update root of trust (cannot load)";
+
 /// The packaged root of trust, if this platform ships one and it exists.
 fn packaged_update_root() -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
@@ -337,6 +341,10 @@ impl ServiceBuilder {
             &opts,
             self.base_url,
         )?;
+        // A root of trust that doesn't load turns updates off, never the
+        // service: it is reported as an integrity failure at start.
+        let mut updates_off: Option<String> = None;
+        let mut root_tamper: Option<TamperSignal> = None;
         let updater = match self.updates.root.clone().or_else(packaged_update_root) {
             Some(root) => {
                 let fetch = UpdateFetcher::new(client.base_url().clone(), &opts)
@@ -351,10 +359,19 @@ impl ServiceBuilder {
                     .spec
                     .clone()
                     .unwrap_or_else(ClientSpec::this_machine);
-                Some(
-                    ClientUpdater::new(dir.clone(), root, fetch, clock.clone(), spec, installer)
-                        .map_err(|e| ServiceError::Update(Box::new(e)))?,
-                )
+                match ClientUpdater::new(dir.clone(), root, fetch, clock.clone(), spec, installer) {
+                    Ok(u) => Some(u),
+                    Err(e) => {
+                        tracing::error!(error = %e, "the update root of trust doesn't load; running with updates off");
+                        updates_off = Some(faro_ipc::status::short_reason(&format!(
+                            "the update root of trust doesn't load: {e}"
+                        )));
+                        root_tamper = Some(TamperSignal::IntegrityFailure {
+                            component: UPDATE_ROOT_UNUSABLE.into(),
+                        });
+                        None
+                    }
+                }
             }
             None => None,
         };
@@ -419,6 +436,7 @@ impl ServiceBuilder {
         let mut detection = start_detection(&start, domains_tamper.as_ref());
         let mut model_tamper = start.tamper;
         model_tamper.extend(domains_tamper);
+        model_tamper.extend(root_tamper);
         let thresholds = crate::thresholds::build_use(self.config.dev_thresholds.as_ref());
         thresholds.log();
         detection.thresholds = thresholds.report();
@@ -451,9 +469,10 @@ impl ServiceBuilder {
         let (status, status_rx) = StatusTx::new();
         let updates = faro_ipc::status::UpdatesReport {
             enabled: updater.is_some(),
-            disabled_reason: updater
-                .is_none()
-                .then(|| "this build has no root of trust for updates".to_owned()),
+            disabled_reason: updater.is_none().then(|| {
+                updates_off
+                    .unwrap_or_else(|| "this build has no root of trust for updates".to_owned())
+            }),
             ..Default::default()
         };
         status.update(|s| {
@@ -624,8 +643,8 @@ pub struct Service {
     updater: Option<ClientUpdater>,
     update_first_check: Option<Duration>,
     /// The image model or domain list is missing, altered or unusable
-    /// ([`crate::model::ModelLoad::tamper`], [`Artifacts::start`]);
-    /// reported at start.
+    /// ([`crate::model::ModelLoad::tamper`], [`Artifacts::start`]), or the
+    /// update root of trust doesn't load; reported at start.
     model_tamper: Vec<TamperSignal>,
     /// Models and blocklists from the update channel.
     artifacts: Artifacts,
@@ -715,7 +734,9 @@ impl Service {
             clock.clone(),
             control_tx.clone(),
         );
-        let (hb_state_tx, hb_state_rx) = watch::channel(DeviceState::Active);
+        // Nothing is captured until the core runs and has a capture target
+        // (after the endorsement): until it says otherwise, `idle`.
+        let (hb_state_tx, hb_state_rx) = watch::channel(DeviceState::Idle);
         let heartbeater = Arc::new(Heartbeater {
             client: client.clone(),
             outbox: outbox.clone(),
