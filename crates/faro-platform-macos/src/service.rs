@@ -34,7 +34,8 @@
 //!    `.app` bundle containing both plists, because `SMAppService` resolves
 //!    plists relative to the main bundle and validates its code signature.
 //!    The daemon additionally needs one-time approval in System Settings →
-//!    General → Login Items, which surfaces as `PermissionDenied`.
+//!    General → Login Items, which surfaces as `PermissionDenied`. Nothing
+//!    calls it today: the package uses path 1.
 
 use std::path::{Component, Path, PathBuf};
 

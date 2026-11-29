@@ -157,11 +157,11 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 
 | Concern | Approach |
 |---|---|
-| Capture | **ScreenCaptureKit** (`SCScreenshotManager` on 14+, an `SCStream` single frame on 13), all displays. |
+| Capture | **ScreenCaptureKit** `SCScreenshotManager` on 14+; on 13, `CGDisplayCreateImage` (still supported there, deprecated from 14, and resolved at run time), drawn down to 768 px in memory. All displays. |
 | Permission | Needs Screen Recording (TCC). The agent checks `CGPreflightScreenCaptureAccess()` on every tick, and revocation sends an urgent `permission_revoked` event. |
 | ⚠ Risk | Recent macOS versions periodically ask users to re-confirm screen-capture access. A Phase 0 spike needs to confirm the current behavior. Worst case: the re-prompt is a normal step, and declining it reports as tamper. |
-| Service | A **LaunchDaemon** (`SMAppService.daemon`) plus a **global LaunchAgent** in `/Library/LaunchAgents`, so the agent starts in every account's session, including accounts created after install. `KeepAlive` on both. |
-| Active window | `NSWorkspace` for the frontmost app. Window titles go through `AXUIElement` (Accessibility permission, optional; revoking it is reported). |
+| Service | A **LaunchDaemon** plus a **global LaunchAgent** in `/Library/LaunchAgents`, so the agent starts in every account's session, including accounts created after install. `KeepAlive` on both. The package installs both plists and starts them with `launchctl bootstrap`; registering through `SMAppService` (`MacServiceHost::install`) is implemented but not used. |
+| Active window | The frontmost app is the owner of the frontmost normal window in the window list (`CGWindowListCopyWindowInfo`) that a freshly created `NSRunningApplication` says is active, not `NSWorkspace.frontmostApplication`, which goes stale off the main run loop. Window titles go through `AXUIElement` (Accessibility permission, optional; revoking it is reported). |
 | Browser URL | The browser extension is planned and isn't built; today the URL comes from Accessibility for Safari, Chrome, Edge, Brave and Arc (the page's `AXURL`, else the address field), with the same permission as window titles. Not AppleScript, which needs an Automation permission for each browser. Only `scheme://host/` leaves the agent, since domain categorization and the report use only the host. Private windows can't be told apart this way, so `incognito` is false until the extension reports it. |
 | Network signals (planned, Phase 2) | A Network Extension DNS proxy as a System Extension. Not built on desktop. |
 | Distribution | A Developer ID signed + notarized `.pkg`, built and signed **once by the Faro project**. The installer is the same for every instance (§3.8). It installs `/Library/Faro/bin/faro-uninstall`, which sends the `goodbye` (§3.7) before removing anything. |

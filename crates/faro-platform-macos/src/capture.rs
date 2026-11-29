@@ -15,8 +15,8 @@
 //!   memory. The symbol is resolved with `dlsym` at runtime rather than
 //!   linked, because Apple marks it obsoleted in the macOS 15 SDK; a hard link
 //!   would risk the whole agent failing to load on a future macOS that drops
-//!   it. ARCHITECTURE.md suggests a single-frame `SCStream` on 13; see the
-//!   crate docs for why this deviates.
+//!   it. A single-frame `SCStream` would also work on 13; see the crate docs
+//!   for why it isn't used.
 //!
 //! # Permission
 //!

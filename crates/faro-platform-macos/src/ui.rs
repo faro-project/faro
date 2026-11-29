@@ -75,11 +75,16 @@
 //! The agent thread then says goodbye and ends the process, which answers
 //! the request.
 //!
-//! # The icon cannot be hidden
+//! # Hiding the icon
 //!
 //! The status item has no removal behavior, so it can't be dragged out of
-//! the menu bar, and the menu has no Quit item. macOS 26 lets the user turn
-//! menu-bar items off in System Settings; detecting that is a follow-up.
+//! the menu bar, and the menu has no Quit item. But from macOS 26 the user
+//! can turn any app's menu-bar item off in System Settings (Menu Bar), and
+//! the agent doesn't notice: monitoring goes on and nobody is told, but the
+//! person no longer sees the icon or the status menu. The notices
+//! ([`UiHandle::show_notice`]) are alerts of their own and still show.
+//! Detecting it is not built; it needs checking on a Mac with the setting
+//! turned off.
 
 use std::cell::{Cell, OnceCell, RefCell};
 

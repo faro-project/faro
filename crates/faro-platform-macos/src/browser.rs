@@ -28,6 +28,14 @@
 //!    address. A focused address field is skipped: it holds what the member
 //!    is typing, not the page they are on.
 //!
+//!    Two limits, both of a context signal only (the frame is still
+//!    classified): an unfocused Chromium address field can still hold text
+//!    the member typed and left there, which is then taken for the page;
+//!    and while the address field has the focus, no URL is read at all, so
+//!    a member who leaves it focused gives no browser context. Telling the
+//!    two apart needs the page's own `AXURL`, which Chromium only exposes
+//!    once its web accessibility tree is on (see below), or the extension.
+//!
 //! Chromium builds its web accessibility tree only once an assistive app
 //! asks for it, so in Chrome, Edge, Brave and Arc step 3 is often the one
 //! that answers. We don't set `AXEnhancedUserInterface` or
