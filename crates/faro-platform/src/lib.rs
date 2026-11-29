@@ -16,6 +16,7 @@ pub mod dns;
 pub mod frame;
 pub mod hidden_windows;
 pub mod logfile;
+pub mod session;
 pub mod synthetic;
 
 pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
