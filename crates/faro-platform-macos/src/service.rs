@@ -425,6 +425,13 @@ pub struct ConsoleSession {
 /// logged-in user and `TRUE` for `_mbsetupuser` on current macOS, which
 /// would otherwise report the only real session as inactive. The per-session
 /// flag is used only when the console user is unknown.
+///
+/// So at most one session is `active`, and the service captures only from
+/// that one. A session someone uses over Screen Sharing ("log in as
+/// yourself", a virtual display) while another account is at the console
+/// is listed and has its agent, but is never the capture target (#210).
+/// Capturing it needs the service to capture from more than one session,
+/// and someone to check with a second Mac how macOS reports such a session.
 pub fn sessions_from_records(
     records: &[ConsoleSession],
     console_uid: Option<u32>,
