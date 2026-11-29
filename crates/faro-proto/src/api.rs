@@ -111,14 +111,17 @@ pub struct EnrollResponse {
 /// `POST /v1/devices/{id}/endorse` (from the member's web/tray session).
 pub type DeviceEndorseRequest = Signed<DeviceEndorsement>;
 
-/// `GET /v1/members/{id}/keys` — everything a device needs to encrypt.
+/// `GET /v1/members/{id}/keys`: a member's key directory, with the
+/// individual approvals the member signed. Devices don't pick recipients
+/// from it: endorsements can't express removal, so they use the
+/// [`SignedRecipientManifest`] (PROTOCOL.md §5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberKeysResponse {
     pub member_id: UserId,
     pub member_sign_pubkey: SignPublicKey,
     pub member_enc_key: Signed<MemberEncKeyBinding>,
-    /// Active allies only. Devices must verify every signature against the
-    /// pinned member key and ignore entries that fail.
+    /// Active allies only. Anyone who reads one checks its signature
+    /// against the member's key first.
     pub allies: Vec<Signed<AllyEndorsement>>,
 }
 

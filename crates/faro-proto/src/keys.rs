@@ -355,7 +355,7 @@ pub struct AllyEndorsement {
     pub member_id: UserId,
     pub ally_id: UserId,
     pub ally_enc_pubkey: EncPublicKey,
-    /// Unix ms when the member approved this key. Lets devices prefer the newest.
+    /// Unix ms when the member approved this key.
     pub endorsed_at_ms: i64,
 }
 
