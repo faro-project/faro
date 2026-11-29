@@ -113,15 +113,32 @@ pub const MAX_TZ_OFFSET_MIN: i64 = 14 * 60;
 ///
 /// `start_min` / `end_min` are minutes after local midnight in `0..1440`.
 /// `start > end` wraps midnight (22:00–07:00); `start == end` is an empty
-/// window (no quiet hours). `tz_offset_min` is a fixed offset east of UTC,
-/// supplied by the browser: we deliberately carry no time-zone database, so
-/// a DST change shifts quiet hours by an hour until the app refreshes the
-/// offset (it does so whenever preferences are opened).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// window (no quiet hours).
+///
+/// `time_zone` is an IANA name (`America/Chicago`) from the browser. The
+/// server applies it with a time-zone database (bundled with the server), so
+/// the window stays at the same wall-clock hours across a daylight-saving
+/// change. `tz_offset_min`, a fixed offset east of UTC, is what rows saved
+/// before zones were stored have, and what applies if the name is missing or
+/// is one this server's database does not know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuietHours {
     pub start_min: u16,
     pub end_min: u16,
     pub tz_offset_min: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+}
+
+/// Longest IANA zone name accepted.
+const MAX_ZONE_NAME_LEN: usize = 64;
+
+/// The zone for `name`, if the bundled database knows it.
+fn zone(name: &str) -> Option<jiff::tz::TimeZone> {
+    if name.len() > MAX_ZONE_NAME_LEN {
+        return None;
+    }
+    jiff::tz::TimeZone::get(name).ok()
 }
 
 impl QuietHours {
@@ -129,11 +146,52 @@ impl QuietHours {
         i64::from(self.start_min) < DAY_MIN
             && i64::from(self.end_min) < DAY_MIN
             && i64::from(self.tz_offset_min).abs() <= MAX_TZ_OFFSET_MIN
+            && self.time_zone.as_deref().is_none_or(|n| zone(n).is_some())
+    }
+
+    /// The zone to apply: the named one if this server knows it.
+    fn zone(&self) -> Option<jiff::tz::TimeZone> {
+        self.time_zone.as_deref().and_then(zone)
     }
 
     /// Local minute-of-day at `now_ms`.
     fn local_minute(&self, now_ms: i64) -> i64 {
-        (now_ms.div_euclid(60_000) + i64::from(self.tz_offset_min)).rem_euclid(DAY_MIN)
+        let offset_min = match self.zone() {
+            Some(tz) => jiff::Timestamp::from_millisecond(now_ms)
+                .map(|ts| i64::from(tz.to_offset(ts).seconds()).div_euclid(60))
+                .unwrap_or(i64::from(self.tz_offset_min)),
+            None => i64::from(self.tz_offset_min),
+        };
+        (now_ms.div_euclid(60_000) + offset_min).rem_euclid(DAY_MIN)
+    }
+
+    /// The instant of the next local `end_min` after `now_ms` (which is in
+    /// the window, so it is less than a day away). With a zone this follows
+    /// the clock: a daylight-saving change inside the window moves it.
+    fn next_end(&self, now_ms: i64) -> i64 {
+        if let Some(tz) = self.zone() {
+            let end = jiff::civil::time(
+                i8::try_from(self.end_min / 60).unwrap_or(0),
+                i8::try_from(self.end_min % 60).unwrap_or(0),
+                0,
+                0,
+            );
+            if let Ok(ts) = jiff::Timestamp::from_millisecond(now_ms) {
+                let now_local = ts.to_zoned(tz.clone());
+                let today = now_local.date();
+                for date in [Some(today), today.tomorrow().ok()].into_iter().flatten() {
+                    if let Ok(z) = date.to_datetime(end).to_zoned(tz.clone()) {
+                        let at = z.timestamp().as_millisecond();
+                        if at > now_ms {
+                            return at;
+                        }
+                    }
+                }
+            }
+        }
+        let m = self.local_minute(now_ms);
+        let delta_min = (i64::from(self.end_min) - m).rem_euclid(DAY_MIN);
+        now_ms - now_ms.rem_euclid(60_000) + delta_min * 60_000
     }
 
     /// Whether `now_ms` falls inside the quiet window.
@@ -161,10 +219,7 @@ pub fn quiet_until(now_ms: i64, q: Option<&QuietHours>) -> Option<i64> {
     if !q.contains(now_ms) {
         return None;
     }
-    let m = q.local_minute(now_ms);
-    let delta_min = (i64::from(q.end_min) - m).rem_euclid(DAY_MIN);
-    let minute_start = now_ms - now_ms.rem_euclid(60_000);
-    Some(minute_start + delta_min * 60_000)
+    Some(q.next_end(now_ms))
 }
 
 /// The longest quiet hours may hold back a tamper-class notification, from
@@ -340,6 +395,7 @@ mod tests {
             start_min: 22 * 60,
             end_min: 7 * 60,
             tz_offset_min: 0,
+            time_zone: None,
         };
         assert_eq!(quiet_until(MIDNIGHT + 21 * 60 * MIN, Some(&q)), None);
         assert_eq!(
@@ -365,6 +421,7 @@ mod tests {
             start_min: 22 * 60,
             end_min: 7 * 60,
             tz_offset_min: -300,
+            time_zone: None,
         };
         assert_eq!(quiet_until(MIDNIGHT + 2 * 60 * MIN, Some(&q)), None);
         assert_eq!(
@@ -375,8 +432,77 @@ mod tests {
             start_min: 600,
             end_min: 600,
             tz_offset_min: 0,
+            time_zone: None,
         };
         assert!(!empty.contains(MIDNIGHT + 600 * MIN));
+    }
+
+    fn ms(t: &str) -> i64 {
+        t.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+    }
+
+    fn chicago() -> QuietHours {
+        QuietHours {
+            start_min: 22 * 60,
+            end_min: 7 * 60,
+            tz_offset_min: -360,
+            time_zone: Some("America/Chicago".into()),
+        }
+    }
+
+    #[test]
+    fn a_named_zone_follows_daylight_saving() {
+        let q = chicago();
+        // Summer (CDT, UTC-5): 02:00Z is 21:00 local, 03:00Z is 22:00.
+        assert!(!q.contains(ms("2026-07-01T02:00:00Z")));
+        assert!(q.contains(ms("2026-07-01T03:00:00Z")));
+        assert_eq!(
+            quiet_until(ms("2026-07-01T05:00:00Z"), Some(&q)),
+            Some(ms("2026-07-01T12:00:00Z"))
+        );
+        // Winter (CST, UTC-6): the same wall-clock hours, an hour later in UTC.
+        assert!(!q.contains(ms("2026-12-01T03:00:00Z")));
+        assert!(q.contains(ms("2026-12-01T04:00:00Z")));
+        // The fixed offset the old rows carry is wrong in summer.
+        let fixed = QuietHours {
+            time_zone: None,
+            ..q.clone()
+        };
+        assert!(!fixed.contains(ms("2026-07-01T03:00:00Z")));
+    }
+
+    #[test]
+    fn the_end_follows_a_change_inside_the_window() {
+        // Clocks go forward at 02:00 on 2026-03-08 in Chicago, so the night
+        // is an hour shorter: 07:00 local is 12:00Z, not 13:00Z.
+        let q = chicago();
+        assert_eq!(
+            quiet_until(ms("2026-03-08T04:00:00Z"), Some(&q)),
+            Some(ms("2026-03-08T12:00:00Z"))
+        );
+        // Clocks go back on 2026-11-01: the night is an hour longer.
+        assert_eq!(
+            quiet_until(ms("2026-11-01T04:00:00Z"), Some(&q)),
+            Some(ms("2026-11-01T13:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn an_unknown_zone_is_invalid_and_falls_back_to_the_offset() {
+        let bad = QuietHours {
+            time_zone: Some("Mars/Olympus_Mons".into()),
+            ..chicago()
+        };
+        assert!(!bad.is_valid());
+        assert!(chicago().is_valid());
+        // If it is stored anyway, the fixed offset applies.
+        assert!(bad.contains(ms("2026-07-01T04:00:00Z")));
+        assert!(!bad.contains(ms("2026-07-01T03:00:00Z")));
+        assert!(!QuietHours {
+            time_zone: Some("x".repeat(100)),
+            ..chicago()
+        }
+        .is_valid());
     }
 
     #[test]
@@ -385,16 +511,17 @@ mod tests {
             start_min: 0,
             end_min: 1439,
             tz_offset_min: 840,
+            time_zone: None,
         };
         assert!(ok.is_valid());
         assert!(!QuietHours {
             start_min: 1440,
-            ..ok
+            ..ok.clone()
         }
         .is_valid());
         assert!(!QuietHours {
             tz_offset_min: -841,
-            ..ok
+            ..ok.clone()
         }
         .is_valid());
     }
@@ -417,7 +544,7 @@ mod tests {
             end in 0u16..1440,
             tz in -840i16..=840,
         ) {
-            let q = QuietHours { start_min: start, end_min: end, tz_offset_min: tz };
+            let q = QuietHours { start_min: start, end_min: end, tz_offset_min: tz, time_zone: None };
             match quiet_until(now, Some(&q)) {
                 None => prop_assert!(!q.contains(now)),
                 Some(t) => {
@@ -443,7 +570,7 @@ mod tests {
             end in 0u16..1440,
             tz in -840i16..=840,
         ) {
-            let q = QuietHours { start_min: start, end_min: end, tz_offset_min: tz };
+            let q = QuietHours { start_min: start, end_min: end, tz_offset_min: tz, time_zone: None };
             let now = created + waited;
             let quiet = quiet_until(now, Some(&q));
             match hold_until(now, created, quiet, true) {

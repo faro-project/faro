@@ -189,6 +189,46 @@ async fn tamper_alerts_cannot_be_turned_off_only_moved_to_digest() {
 }
 
 #[tokio::test]
+async fn quiet_hours_keep_their_time_zone() {
+    let t = TestApp::new().await;
+    let (member, ms, mkeys, _dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    let put = |zone: serde_json::Value| {
+        t.call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({
+                "member_id": member,
+                "quiet_hours": {"start_min": 1320, "end_min": 420,
+                                "tz_offset_min": -360, "time_zone": zone}
+            })),
+            Some(&pat.session),
+        )
+    };
+    let r = put(json!("America/Chicago")).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["quiet_hours"]["time_zone"], "America/Chicago");
+    let r = t
+        .get(
+            &format!("/v1/me/notification-prefs?member_id={member}"),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.body["quiet_hours"]["time_zone"], "America/Chicago");
+    // A zone this server does not know is refused, not stored.
+    let r = put(json!("Mars/Olympus_Mons")).await;
+    assert_eq!(r.error_code(), "invalid_quiet_hours", "{:?}", r.body);
+    // Without a zone (an older client) the offset applies and no zone is stored.
+    let r = put(json!(null)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(
+        r.body["quiet_hours"].get("time_zone").is_none(),
+        "{:?}",
+        r.body
+    );
+}
+
+#[tokio::test]
 async fn quiet_hours_defer_until_they_end() {
     let t = TestApp::new().await;
     let (member, ms, mkeys, mut dev) = t.active_device().await;

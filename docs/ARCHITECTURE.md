@@ -197,7 +197,7 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 
 - **Randomized interval**: exponential distribution with a mean of about 60 s, clamped to `[max(15 s, mean/4), min(3 × mean, 900 s)]`: 15–180 s at the default mean, 75–900 s at a mean of 300 s (`faro_core::scheduler::interval_bounds_ms`). The mean is configurable per member (30–300 s), and changing it notifies allies. *Status: today it is set in the service's `service.toml`; no web or menu control exists yet.*
 - **Burst mode**: after a borderline or flagged result, sample every 5–10 s for 2 minutes.
-- **Skip unchanged frames**: if the perceptual hash (dHash) matches the last frame, reuse the previous result.
+- **Skip unchanged frames**: if the perceptual hash (dHash, 64 bits) is within 2 bits of the last *classified* frame on that display, reuse that classification, re-fused with the current context. A result is reused at most 5 times in a row, so the sixth capture is classified again however still the screen is (a change too small to move the hash is picked up within about 6 minutes at the default interval). The cache is cleared when the model or the captured account changes.
 - **Pause** while the screen is locked or the display is asleep, and record these states so gaps in the timeline are explained.
 - **Input-idle is not a pause.** A video or slideshow keeps the display on with no input, so while the display is awake and unlocked capture continues. After 5 minutes without input (the scheduler's `idle_threshold_secs`) each regular interval is multiplied by `idle_interval_factor` (default 3, capped at `idle_interval_max_ms`, 15 minutes), and the unchanged-frame skip avoids repeated work on a still screen. Burst mode is unaffected, and the first input restores the normal rate. The timeline calls this "idle" (display on, no input), distinct from locked, asleep and paused. On Android the idle time reported is 0 whenever the screen is on and unlocked.
 - **Event triggers**: a foreground-app change, a new URL or a watch-listed DNS domain causes a capture 1–3 s later. *Status: the DNS trigger is mapped in the scheduler and never raised on desktop (the DNS and network signals are planned).*
@@ -302,7 +302,7 @@ Every urgent signal in this table, and removing an ally, reaches people as a tam
 
 *Status (Windows): implemented for a stopped service (its heartbeats stop, so the instance raises a missed check-in alert), a killed agent, a clock change (Windows tells the service), and program files made writable by a non-administrator (`IntegrityFailure`). A VPN and a virtual machine are context only, as on a Mac (the "Browser without extension, VPN, VM, RDP" row in the table above).*
 
-**Instance downtime vs. device tamper.** On a self-hosted instance, the server itself can go down (a power cut, a Pi reboot). The liveness monitor records its own uptime. After an instance restart it waits for the grace period before judging any device, and it never treats a gap that overlaps its own downtime as device silence. Devices queue events offline and upload them later, and the hash chain shows whether anything is missing.
+**Instance downtime vs. device tamper.** On a self-hosted instance, the server itself can go down (a power cut, a Pi reboot). The liveness monitor records its own uptime (`instance_uptime`). After an instance restart it waits for the grace period, counted from when the current run started, before judging any device, so a gap that overlaps its own downtime is not taken as device silence. That start is held in memory: the judging itself does not read the `instance_uptime` table. Devices queue events offline and upload them later, and the hash chain shows whether anything is missing.
 
 ### 3.8 Distribution and updates in a self-hosted world
 
@@ -333,7 +333,7 @@ It does **not** run ML, decrypt anything, build reports or hold any unblurred im
 | Concern | Default | Scales to | Status |
 |---|---|---|---|
 | Delivery | A `faro-server` binary and an official **container image** (multi-arch: amd64, arm64) | Helm chart | Binary and image built. The binary is glibc-linked, not static (`deploy/Dockerfile`). Helm chart planned. |
-| Database | **SQLite** (WAL, `sqlx`), a single file | **Postgres** for colleges or large ministries (same code via `sqlx`, chosen by `FARO_DATABASE_URL`) | SQLite built. Postgres is experimental and unsupported in the beta. |
+| Database | **SQLite** (WAL, `sqlx`), a single file | **Postgres** for colleges or large ministries (same code via `sqlx`, chosen by `FARO_DATABASE_URL`) | SQLite built. Postgres is experimental and unsupported in the beta: every write transaction takes one advisory lock first (`Db::begin_write`), which gives it SQLite's one-writer behaviour, but that path has not been run against a real server. |
 | Blob storage | **Local disk** directory | Any S3-compatible store (MinIO, R2, B2, AWS) | Local disk built. S3 planned (`server/src/blob.rs`). |
 | HTTPS | **Built-in ACME** (`rustls-acme`) when given a domain | Behind an existing reverse proxy (Caddy, nginx, Traefik) with `--behind-proxy` | Built. |
 | Email | Any **SMTP** server (church Google Workspace / Microsoft 365, Mailgun, SES) | n/a | Built. |
@@ -453,7 +453,7 @@ DELETE /admin/api/users/{id}     an admin asks for someone else's account to be 
 POST /admin/api/users/{id}/deletion/cancel   an admin cancels a deletion an admin asked for
 GET  /v1/branding                 instance logo id, welcome line, support contact (public; only what is switched on)
 GET  /v1/branding/logo/{id}.png   the logo, re-encoded by the server; the id changes with the logo
-GET /admin/api/groups             group names and counts, no rosters (admins only)
+GET /admin/api/groups             group names and counts, no rosters, paged (admins only)
 DELETE /admin/api/groups/{id}     close a group as an admin (logged)
 PUT /admin/api/groups/{id}/listed unlist or relist a group (logged)
 /admin/*                          admin console (instance admins only, metadata only)

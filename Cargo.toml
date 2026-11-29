@@ -70,6 +70,8 @@ subtle = "2.5"
 # Errors / misc
 thiserror = "2"
 anyhow = "1"
+# Punycode for the domains-compile build tool only; never a runtime dependency.
+idna = { version = "1", default-features = false, features = ["std", "compiled_data"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 rand = "0.8"

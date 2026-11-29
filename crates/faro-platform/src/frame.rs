@@ -243,8 +243,15 @@ mod tests {
     #[test]
     fn zeroize_clears_pixels() {
         let mut f = solid(4, 4, [9, 9, 9, 9]);
+        let (ptr, len) = (f.pixels().as_ptr(), f.pixels().len());
         f.zeroize();
-        assert!(f.pixels().iter().all(|&b| b == 0));
+        // `Vec::zeroize` wipes the bytes and then clears the length, so
+        // check the (still allocated) memory, not the empty slice.
+        assert!(f.pixels().is_empty());
+        // SAFETY: the buffer keeps its capacity, so `ptr` is still live.
+        let wiped = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert_eq!(len, 64);
+        assert!(wiped.iter().all(|&b| b == 0));
     }
 
     #[test]

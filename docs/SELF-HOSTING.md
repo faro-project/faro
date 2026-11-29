@@ -88,6 +88,9 @@ Faro limits how often one address may try sign-in links, setup, enrollment codes
    ```
 
    If a request arrives from the proxy without the header, all your users share one limit, and Faro logs `behind_proxy is set but a request arrived from the proxy without a usable X-Forwarded-For` once.
+
+   **Keep invitation links out of the proxy's logs.** The page link carries its token after a `#`, which browsers never send. But the page then asks Faro about it at `/v1/invites/TOKEN`, `/v1/group-invites/TOKEN` and their `/accept` and `/decline`, so your proxy's access log holds the token. A token works once, only for the invited address and for 7 days, so an old log line is of little use, but don't send access logs to anyone else without removing those paths (in nginx, `access_log off;` inside `location ~ ^/v1/(group-)?invites?/ { … }`, or in Caddy, a log filter on `request>uri`).
+
 2. **Only the proxy should reach Faro's port.** Keep Faro listening on loopback: `listen = "127.0.0.1:8080"` without Docker ([section 12](#12-without-docker-the-binary-and-systemd)), or the `127.0.0.1:8080:8080` port line in `docker-compose.yml`. Faro only believes `X-Forwarded-For` from loopback and private network addresses (your own machine, the Docker network, your LAN), so a request that reaches the port straight from the internet is limited by its own address and logged once; but anything on your local network could still make the header up.
 
 Run `faro-server doctor --behind-proxy` (or set `behind_proxy = true` in the config, `FARO_BEHIND_PROXY=true` in `faro.env`) so `doctor` checks the instance the way `serve` runs it.
@@ -212,6 +215,15 @@ sudo docker compose up -d
 
 Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.1.0`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
 
+**Check which code the image has.** The image records the commit it was built from. Compare it with the latest commit of `main` at <https://github.com/faro-project/faro/commits/main>:
+
+```sh
+sudo docker image inspect ghcr.io/faro-project/faro-server:main --format '{{ index .Config.Labels "org.opencontainers.image.revision" }} {{ index .Config.Labels "org.opencontainers.image.created" }}'
+sudo docker compose exec faro faro-server version
+```
+
+If the commit is old, `pull` again, or build from source (Path A). A server that was built from source and then switched to an image that is older than its database refuses to start, because the database has changes the image doesn't know about. Use an image from the same commit or newer, or restore a backup.
+
 If `pull` says `unauthorized` or `denied`, the image is private (it is while the Faro repository is private). Create a GitHub personal access token (classic) with only the `read:packages` scope, then log in once on the Pi and pull again:
 
 ```sh
@@ -248,14 +260,16 @@ You need a domain whose DNS is managed by Cloudflare (a free Cloudflare account 
 5. Save the token next to `docker-compose.yml`:
 
    ```sh
-   echo 'CLOUDFLARE_TUNNEL_TOKEN=PASTE-THE-TOKEN-HERE' > .env
+   echo 'CLOUDFLARE_TUNNEL_TOKEN=PASTE-THE-TOKEN-HERE' >> .env
    chmod 600 .env
    ```
+
+   (`>>` adds to the file. If you use the prebuilt image, `.env` already holds the `FARO_IMAGE=` line from [Path B](#4-path-b-a-raspberry-pi), and `>` would erase it.)
 
 6. Edit `docker-compose.yml` (`nano docker-compose.yml`):
    - In the `faro` service, put `#` in front of `- "443:8080"` and remove the `#` in front of `- "127.0.0.1:8080:8080"`.
    - In the `cloudflared:` section, remove the `# ` at the start of each line from `cloudflared:` down to `- faro`, keeping the indentation the same as the `faro:` service.
-7. Start it: `sudo docker compose up -d --build`, then check with `curl https://faro.yourchurch.org/.well-known/faro` as in Path A step 10.
+7. Start it: `sudo docker compose up -d --build` (leave out `--build` if you use the prebuilt image, or a Raspberry Pi compiles Faro from source, which takes about an hour), then check with `curl https://faro.yourchurch.org/.well-known/faro` as in Path A step 10.
 
 Don't put Cloudflare Access, "Under Attack" mode or other browser challenges in front of this hostname: the desktop app can't solve them, and members' computers would appear to go silent.
 
@@ -284,7 +298,7 @@ Your instance gets an address like `https://homeserver.tail1234.ts.net`, so you 
    - put a `#` in front of the two `FARO_TLS_ACME_…` lines;
    - remove the `#` in front of `FARO_BEHIND_PROXY=true`.
 5. In `docker-compose.yml`, in the `faro` service, put `#` in front of `- "443:8080"` and remove the `#` in front of `- "127.0.0.1:8080:8080"`.
-6. Start it: `sudo docker compose up -d --build`, then check `curl https://YOUR-NAME.ts.net/.well-known/faro`.
+6. Start it: `sudo docker compose up -d --build` (leave out `--build` if you use the prebuilt image), then check `curl https://YOUR-NAME.ts.net/.well-known/faro`.
 
 ---
 
@@ -622,11 +636,13 @@ In the Docker setup, your settings live in `faro.env`, which is **not** in the b
 sudo docker compose exec faro faro-server backup --out /backups/faro-$(date +%F).tar
 ```
 
-The file appears in the `faro/deploy/backups` folder on the server. Copy it off the server, for example from your own computer:
+The file appears in the `faro/deploy/backups` folder on the server. It is readable only by its owner (user 10001), so only root can copy it; that is why the command below logs in as root. If you log in as someone else, you can't read the file, and loosening its permissions would expose the identity key to other users on the server. Copy it off the server, for example from your own computer:
 
 ```sh
 scp root@YOUR.SERVER.IP:faro/deploy/backups/faro-2026-11-24.tar .
 ```
+
+If a backup is killed (the server restarts mid-backup), it can leave a `.faro-backup-…` folder or a `.….partial` file in the backups folder. The next backup removes ones older than an hour. A backup stores the bytes of `identity.key` even if the file is a link (a mounted secret), and fails if it can't read it, so check that the command's output says it succeeded.
 
 (Adjust the path if you cloned Faro somewhere other than the login user's home folder.)
 
@@ -665,6 +681,12 @@ This replaces the instance's current data with the backup. Use the name of your 
    sudo docker compose up -d
    sudo docker compose exec faro faro-server doctor
    ```
+
+**Tell your members and allies before you restore.** The backup is older than what members' computers have already uploaded and had acknowledged, and a computer does not re-send what it has pruned. After a restore, each computer that uploaded since the backup was made has a gap in its chain at the server, so its next upload is stored with an urgent "chain gap" alert, which goes to the member and their allies as a possible tampering alert. Expect one for every such computer, and tell people it is you. Also after a restore:
+
+- Reports uploaded after the backup are gone from the server (the member's computer still has the ones it hasn't pruned).
+- Notifications sent after the backup are pending again and are sent a second time.
+- Computers enrolled and allies approved after the backup do not exist on the server. They must enroll or be approved again.
 
 **Restoring brings deleted accounts back.** A backup made before someone's account was deleted still has their account, data and computers. Their computers would be accepted again if Faro is still installed on them. After a restore, check the People page in the admin console. If someone who deleted their account is listed again, tell them and ask them to delete it again. Their allies are told again when they do.
 

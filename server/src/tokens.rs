@@ -5,7 +5,8 @@
 //! stored as a keyed BLAKE3 hash ([`TokenHasher`]). The key is derived from the
 //! instance identity key, which lives in a 0600 file outside the database, so
 //! a leaked database or backup alone does not let anyone brute-force even the
-//! short (40-bit) enrollment codes offline.
+//! short (40-bit) enrollment codes offline. (A `backup` tarball does carry
+//! the key next to the database, so it is as sensitive as the key.)
 //!
 //! Each purpose gets its own domain-separation tag, so a session id can never
 //! be replayed as a device token even if the bytes collided.

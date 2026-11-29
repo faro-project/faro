@@ -523,6 +523,8 @@ pub struct Core {
     capture_in_flight: Option<(u64, CaptureInfo)>,
     /// The capture whose first batch was just answered: `(mono, info)`.
     last_answered: Option<(u64, CaptureInfo)>,
+    /// The account the detector's unchanged-frame cache was filled for.
+    detector_account: Option<String>,
     journal: ReportJournal,
     activity: ActivityState,
     /// The account recorded with `activity` on the timeline.
@@ -644,6 +646,7 @@ impl Core {
             noticed: BTreeSet::new(),
             capture_in_flight: None,
             last_answered: None,
+            detector_account: None,
             journal,
             activity: ActivityState::Off,
             activity_account: None,
@@ -2213,6 +2216,12 @@ impl Core {
             }
             return;
         };
+        // A result must not carry over from one account's screen to another's.
+        let account = self.target_account();
+        if account != self.detector_account {
+            det.clear_cache();
+            self.detector_account = account;
+        }
         let signals = self.context.clone();
         // Classification is CPU-bound (and ONNX later): off the async
         // threads. Each frame is moved into `process`, which zeroizes it.

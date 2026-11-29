@@ -1254,12 +1254,7 @@ pub async fn create_invites(
     tx.commit().await?;
     let mailer = state.mailer();
     for mail in mails {
-        let mailer = mailer.clone();
-        tokio::spawn(async move {
-            if let Err(e) = mailer.send(mail).await {
-                tracing::warn!(code = e.code(), "could not send group invitation email");
-            }
-        });
+        crate::mailer::send_detached(&mailer, mail, "group invitation");
     }
     tracing::info!(group = %id, invited = created.len(), skipped, "group invitations created");
     Ok((

@@ -129,6 +129,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "worker_status",
                     include_str!("../../migrations/0022_worker_status.sql"),
                 ),
+                (
+                    23,
+                    "quiet_hours_zone",
+                    include_str!("../../migrations/0023_quiet_hours_zone.sql"),
+                ),
             ]
         }
     }
