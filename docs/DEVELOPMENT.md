@@ -379,7 +379,7 @@ installers/macos/test-uninstall.sh                          # the uninstaller's 
 
 The Windows client is `faro-platform-windows`, which holds the capture, foreground-window, browser, session, tamper, service host (SCM), ACL, Authenticode and tray UI code. The binaries are `faro-service` and `faro-agent`, and they talk over named pipes in `faro-ipc`. It supports Windows 10 22H2 (build 19045) and Windows 11, x64 only.
 
-- **Pipes.** Each account's agent uses `\\.\pipe\faro\agent.<SID>`. Enrollment uses `\\.\pipe\faro\enroll`. Administrator approval uses `\\.\pipe\faro\enroll.S-1-5-32-544`, the Administrators group's SID.
+- **Pipes.** Each account's agent uses `\\.\pipe\faro\agent.<SID>`. Enrolling from each account's agent uses `\\.\pipe\faro\enroll.<SID>` (a development service that isn't SYSTEM binds `\\.\pipe\faro\enroll`). Administrator approval uses `\\.\pipe\faro\enroll.S-1-5-32-544`, the Administrators group's SID.
 - **Logs and state.** The service logs to `C:\ProgramData\Faro\logs\faro-service.log`, and each agent to `%LOCALAPPDATA%\Faro\Logs\faro-agent.log`. Both rotate at 5 MiB, with 3 old files kept. The state directory, `C:\ProgramData\Faro`, is readable by SYSTEM and Administrators only.
 - **Commands.** `install-service` and `uninstall-service` are for development and need an elevated shell. `run-service` is the entry point the SCM starts; from a console it runs in the foreground.
 
@@ -394,7 +394,7 @@ faro-agent open-url <link>
 ```
 
 - **What may load into the agent.** The service starts the agent with extension points (window hooks, AppInit DLLs, legacy IMEs) disabled and image loads restricted, and the agent then allows only images signed by Microsoft, the Store or WHQL (`faro_platform_windows::harden`). So a DLL of your own, a debugging hook or a third-party IME or screen reader can't load into it, and nothing in the agent may call `CoCreateInstance` for a class the member could re-register, or `ShellExecute`: the UI Automation client comes straight from `System32\UIAutomationCore.dll`, links and folders open through `explorer.exe`, and the UAC prompt runs in `faro-agent request-approval`.
-- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `capture_probe`, `browser_probe`, `hidden_window_probe`, `sessions_probe` or `session_ui`.
+- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `win_capture_probe`, `win_browser_probe`, `win_hidden_window_probe`, `win_sessions_probe` or `win_session_ui` (prefixed, so they don't share output names with the macOS crate's examples).
 - **Capture cost.** Spike results on one 2400×1600 monitor: DXGI takes about 17 ms, and under 16 ms of CPU, per warm capture; the first capture takes about 400 ms. The D3D driver adds about 70–80 MiB of working set (GDI alone adds about 27 MiB), which is significant against the 150 MB budget in ARCHITECTURE.md §3.4.
 
 ## The Windows installer
@@ -543,7 +543,7 @@ faro-service (root)                         agent (user session)
 - **Words.** `faro_agent::reach_out`, pure and tested there, for both platforms: the item, the question ("Reach out to your allies?", with **Reach out** as the default button, **Choose who, or write a message…**, which opens `{instance}/?reach-out` and sends nothing, and **Cancel**), and what each outcome tells the person (`told`). The dialogs are `faro_platform_macos::ui` and `faro_platform_windows::ui` (`SessionUi::on_reach_out`, `UiHandle::show_reach_out_result`).
 - **Enabled** only while the agent is connected to a running service (so the computer is enrolled and approved), and not while a reach out is on its way.
 - **Never retried.** One confirmed tap is one `ReachOut` and one request to the instance: a retry after a lost answer would alert every ally twice. The service sends it on a task of its own (captures and pings never wait for it), one at a time per agent connection (another `ReachOut` before the answer is ignored), not at all while the instance's identity doesn't match the pin (`Unreachable`), and answers only the connection that asked. The agent tells the person exactly once per request: the service's answer; `Unreachable` if it isn't connected (nothing was sent); or "can't tell whether your allies were told" if the connection drops, or no answer comes within `AgentConfig::reach_out_wait` (2 minutes), after it asked.
-- **Tests.** `faro_agent::reach_out` (the words), `crates/faro-agent/tests/agent_loop.rs` (once per tap, lost answers), `source::ipc`'s `a_reach_out_is_sent_once_and_answered_to_its_agent` and neighbours (the source), and `crates/faro-service/tests/agent_ipc.rs`'s `a_reach_out_from_the_menu_reaches_the_ally` (the real agent, service and instance). The dialogs are checked by hand with the `session_ui` examples.
+- **Tests.** `faro_agent::reach_out` (the words), `crates/faro-agent/tests/agent_loop.rs` (once per tap, lost answers), `source::ipc`'s `a_reach_out_is_sent_once_and_answered_to_its_agent` and neighbours (the source), and `crates/faro-service/tests/agent_ipc.rs`'s `a_reach_out_from_the_menu_reaches_the_ally` (the real agent, service and instance). The dialogs are checked by hand with the `session_ui` (macOS) and `win_session_ui` (Windows) examples.
 
 ## Problem reports
 

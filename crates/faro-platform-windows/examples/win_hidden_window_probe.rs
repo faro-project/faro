@@ -2,7 +2,7 @@
 //! report about them (ARCHITECTURE.md §3.7), for checking by hand:
 //!
 //! ```text
-//! cargo run -p faro-platform-windows --example hidden_window_probe [--hide [--hold SECS]]
+//! cargo run -p faro-platform-windows --example win_hidden_window_probe [--hide [--hold SECS]]
 //! ```
 //!
 //! `--hide` first opens a 500 × 400 window of the probe's own with
@@ -141,5 +141,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("hidden_window_probe is Windows-only");
+    eprintln!("win_hidden_window_probe is Windows-only");
 }

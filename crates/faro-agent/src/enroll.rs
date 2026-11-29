@@ -205,6 +205,35 @@ pub fn no_service_screen(detail: &str) -> Screen {
 }
 
 /// Something went wrong before or while enrolling.
+/// How an administrator enrolls the computer without the agent: macOS
+/// `sudo` in Terminal; Windows an administrator terminal (the `&` is
+/// PowerShell's call operator, needed to run a quoted path).
+pub const ENROLL_COMMAND: &str = if cfg!(windows) {
+    "& \"C:\\Program Files\\Faro\\faro-service.exe\" enroll --link '\u{2026}'"
+} else {
+    "sudo /Library/Faro/bin/faro-service enroll --link '\u{2026}'"
+};
+/// Where [`ENROLL_COMMAND`] is typed.
+const ENROLL_COMMAND_WHERE: &str = if cfg!(windows) {
+    "in Terminal (Admin)"
+} else {
+    "in Terminal"
+};
+
+/// The administrator's approval didn't happen (the UAC prompt was
+/// cancelled, or the helper couldn't record it): nothing was sent to the
+/// service, so this is not one of the service's failures.
+pub fn not_approved_screen(detail: &str) -> Screen {
+    with_detail(
+        Screen::new(
+            "Enrolling needs an administrator",
+            "Nothing was changed. Choose Enroll again, and have an administrator of this \
+             computer approve it.",
+        ),
+        detail,
+    )
+}
+
 pub fn failure_screen(kind: FailureKind, detail: &str) -> Screen {
     let s = match kind {
         FailureKind::BadInput => Screen::new(
@@ -253,8 +282,9 @@ pub fn failure_screen(kind: FailureKind, detail: &str) -> Screen {
         ),
         FailureKind::Unavailable => Screen::new(
             "This computer can't be enrolled from here",
-            "Ask an administrator to enroll it in Terminal with:\nsudo \
-             /Library/Faro/bin/faro-service enroll --link '\u{2026}'",
+            format!(
+                "Ask an administrator to enroll it {ENROLL_COMMAND_WHERE} with:\n{ENROLL_COMMAND}"
+            ),
         ),
         FailureKind::Failed => Screen::new("Enrollment didn't work", "Please try again."),
     };
@@ -441,7 +471,7 @@ mod flow {
         {
             Ok(a) => a,
             Err(e) => {
-                ui.show(&failure_screen(FailureKind::Unavailable, &e), true);
+                ui.show(&not_approved_screen(&e), true);
                 return;
             }
         };
@@ -469,6 +499,17 @@ mod flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #259: a cancelled UAC prompt showed the macOS `sudo` command.
+    #[test]
+    fn screens_name_this_platforms_command() {
+        let by_hand = failure_screen(FailureKind::Unavailable, "");
+        assert!(by_hand.body.contains(ENROLL_COMMAND));
+        assert_eq!(by_hand.body.contains("sudo"), !cfg!(windows));
+        let declined = not_approved_screen("the administrator approval was cancelled");
+        assert!(!declined.body.contains("sudo") && !declined.body.contains("Terminal"));
+        assert!(declined.body.contains("cancelled"));
+    }
 
     fn preview() -> EnrollPreview {
         EnrollPreview {

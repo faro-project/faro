@@ -394,13 +394,20 @@ impl Default for WinServiceHost {
 
 impl WinServiceHost {
     /// The production host: agents are `layout::AGENT_PROGRAM run`, and
-    /// [`ServiceHost::install`] registers `layout::SERVICE_PROGRAM run`.
+    /// [`ServiceHost::install`] registers `layout::SERVICE_PROGRAM
+    /// run-service` ([`layout::SERVICE_ARGUMENT`]), as the MSI does: `run`
+    /// would never reach the service dispatcher.
     pub fn new() -> Self {
         WinServiceHost {
             program: PathBuf::from(layout::AGENT_PROGRAM),
             args: vec!["run".into()],
-            service_args: vec!["run".into()],
+            service_args: vec![layout::SERVICE_ARGUMENT.into()],
         }
+    }
+
+    /// What [`ServiceHost::install`] registers after the program.
+    pub fn service_args(&self) -> &[String] {
+        &self.service_args
     }
 
     /// Launch `program args…` as the agent instead (tests, spike tools).
@@ -550,6 +557,47 @@ fn token_sid_string(token: &Handle) -> PlatformResult<String> {
     unsafe {
         windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(s.0.cast())))
     };
+    out
+}
+
+/// The SID (`S-1-5-21-…`) of the account `domain\user`, as
+/// `LookupAccountNameW` resolves it. Needs no privilege. `None` if the
+/// account can't be resolved (a domain account while off the network
+/// usually still resolves from the cached logon).
+pub fn account_sid(domain: &str, user: &str) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{LookupAccountNameW, PSID, SID_NAME_USE};
+    let name = if domain.is_empty() {
+        HSTRING::from(user)
+    } else {
+        HSTRING::from(format!("{domain}\\{user}"))
+    };
+    let mut sid = vec![0u64; 9]; // SECURITY_MAX_SID_SIZE (68 bytes)
+    let mut sid_len = (sid.len() * 8) as u32;
+    let mut dom = vec![0u16; 256];
+    let mut dom_len = dom.len() as u32;
+    let mut kind = SID_NAME_USE::default();
+    // SAFETY: the buffers are as large as the lengths passed.
+    unsafe {
+        LookupAccountNameW(
+            PCWSTR::null(),
+            &name,
+            Some(PSID(sid.as_mut_ptr().cast())),
+            &mut sid_len,
+            Some(PWSTR(dom.as_mut_ptr())),
+            &mut dom_len,
+            &mut kind,
+        )
+    }
+    .ok()?;
+    let mut s = PWSTR::null();
+    // SAFETY: a SID LookupAccountNameW wrote; `s` is freed below.
+    unsafe { ConvertSidToStringSidW(PSID(sid.as_mut_ptr().cast()), &mut s) }.ok()?;
+    // SAFETY: NUL-terminated string from ConvertSidToStringSidW.
+    let out = unsafe { s.to_string() }.ok();
+    // SAFETY: LocalAlloc'd by ConvertSidToStringSidW, freed once.
+    unsafe { LocalFree(Some(HLOCAL(s.0.cast()))) };
     out
 }
 
@@ -781,6 +829,29 @@ mod tests {
         assert!(t.ends_with(&format!("(A;;0x100800;;;{user})")));
     }
 
+    /// #259: the host registered `run`, which never reaches the dispatcher.
+    #[test]
+    fn the_service_is_registered_as_the_msi_does() {
+        assert_eq!(WinServiceHost::new().service_args(), ["run-service"]);
+        assert_eq!(
+            WinServiceHost::with_agent(r"C:\x.exe", vec![]).service_args(),
+            ["run-service"]
+        );
+    }
+
+    #[test]
+    fn accounts_resolve_to_their_sid() {
+        assert_eq!(
+            account_sid("NT AUTHORITY", "SYSTEM").as_deref(),
+            Some("S-1-5-18")
+        );
+        let user = std::env::var("USERNAME").unwrap();
+        let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+        let sid = account_sid(&domain, &user).expect("this account resolves");
+        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        assert_eq!(account_sid("", "no-such-account-faro-test"), None);
+    }
+
     #[test]
     fn session_ids_round_trip() {
         assert_eq!(session_id(3).0, "wts:3");
@@ -982,7 +1053,7 @@ mod tests {
             vec!["/c".into(), "exit".into()],
         );
         if crate::acl::running_as_system() {
-            eprintln!("running as SYSTEM: spawn test runs in sessions_probe instead");
+            eprintln!("running as SYSTEM: spawn test runs in win_sessions_probe instead");
             return;
         }
         let mut mine = 0u32;

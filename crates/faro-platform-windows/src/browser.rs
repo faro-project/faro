@@ -542,7 +542,7 @@ pub fn tab_url(hwnd: HWND, browser: Browser) -> Option<String> {
     })
 }
 
-/// For the `browser_probe` example: walk `hwnd` as [`tab_url`] does and
+/// For the `win_browser_probe` example: walk `hwnd` as [`tab_url`] does and
 /// report each visited node's depth, control type, class name, automation
 /// id and decision. Never names or values (those can be titles or page
 /// text). Returns whether the address field was found.

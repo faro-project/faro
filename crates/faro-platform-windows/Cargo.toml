@@ -77,5 +77,5 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 tempfile.workspace = true
-# The `session_ui` example logs to stderr.
+# The `win_session_ui` example logs to stderr.
 tracing-subscriber.workspace = true

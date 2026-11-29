@@ -38,6 +38,9 @@ pub const LOG_KEEP: u32 = 3;
 
 /// The SCM service name.
 pub const SERVICE_NAME: &str = "FaroService";
+/// The service's command-line argument, the subcommand the SCM starts
+/// (`faro-service.exe run-service`; the MSI's `ServiceInstall Arguments`).
+pub const SERVICE_ARGUMENT: &str = "run-service";
 /// The SCM display name.
 pub const SERVICE_DISPLAY_NAME: &str = "Faro Service";
 /// The service description shown in services.msc.

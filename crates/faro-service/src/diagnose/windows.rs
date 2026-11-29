@@ -243,10 +243,12 @@ pub fn agent_logs() -> (Vec<(String, LogSource)>, Vec<PathBuf>, String) {
     };
     let own = std::env::var("USERNAME").unwrap_or_default();
     let own_local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let profile_of_sid = |sid: &str| {
+        reg_string(&format!(r"{PROFILE_LIST}\{sid}"), "ProfileImagePath").map(PathBuf::from)
+    };
     let profiles: Vec<PathBuf> = reg_subkeys(PROFILE_LIST)
-        .into_iter()
-        .filter_map(|sid| reg_string(&format!(r"{PROFILE_LIST}\{sid}"), "ProfileImagePath"))
-        .map(PathBuf::from)
+        .iter()
+        .filter_map(|sid| profile_of_sid(sid))
         .collect();
     let mut seen: Vec<String> = Vec::new();
     for s in sessions {
@@ -257,9 +259,16 @@ pub fn agent_logs() -> (Vec<(String, LogSource)>, Vec<PathBuf>, String) {
         let local = if s.user.eq_ignore_ascii_case(&own) && own_local.is_some() {
             own_local.clone()
         } else {
-            profiles
-                .iter()
-                .find(|p| profile_matches(p, &s.user))
+            // The profile list is keyed by SID; a folder name only decides
+            // when the account doesn't resolve.
+            service::account_sid(&s.domain, &s.user)
+                .and_then(|sid| profile_of_sid(&sid))
+                .or_else(|| {
+                    profiles
+                        .iter()
+                        .find(|p| profile_matches(p, &s.user))
+                        .cloned()
+                })
                 .map(|p| p.join("AppData").join("Local"))
         };
         match local {
@@ -302,14 +311,14 @@ pub fn agent_logs() -> (Vec<(String, LogSource)>, Vec<PathBuf>, String) {
     (logs, dirs, notes)
 }
 
-/// `C:\Users\alex` (or `alex.DOMAIN`, which Windows makes when the name is
-/// taken) is the profile of the account `alex`.
+/// `C:\Users\alex` is the profile of the account `alex`. Only the exact
+/// name counts: `alex.smith` is another account's, and `alex.DOMAIN`
+/// (which Windows makes when the name is taken) is found by SID instead.
 fn profile_matches(profile: &std::path::Path, user: &str) -> bool {
-    let Some(leaf) = profile.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let (leaf, user) = (leaf.to_ascii_lowercase(), user.to_ascii_lowercase());
-    leaf == user || leaf.strip_prefix(&user).is_some_and(|r| r.starts_with('.'))
+    profile
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|leaf| leaf.eq_ignore_ascii_case(user))
 }
 
 /// Windows version, hardware, memory and disk space.
@@ -536,7 +545,22 @@ mod tests {
     fn a_profile_folder_belongs_to_its_account() {
         let p = |s| std::path::PathBuf::from(s);
         assert!(profile_matches(&p(r"C:\Users\Alex"), "alex"));
-        assert!(profile_matches(&p(r"C:\Users\alex.PC1"), "alex"));
+        // #259: another account's folder, and the `.DOMAIN` form, which is
+        // found by SID.
+        assert!(!profile_matches(&p(r"C:\Users\alex.smith"), "alex"));
+        assert!(!profile_matches(&p(r"C:\Users\alex.PC1"), "alex"));
         assert!(!profile_matches(&p(r"C:\Users\alexandra"), "alex"));
+    }
+
+    /// #259: `ProfileImagePath` is `REG_EXPAND_SZ`; it must read, expanded.
+    #[test]
+    fn expandable_profile_paths_are_read() {
+        let system = reg_string(&format!(r"{PROFILE_LIST}\S-1-5-18"), "ProfileImagePath")
+            .expect("the LocalSystem profile is listed");
+        assert!(!system.contains('%'), "{system}");
+        assert!(
+            system.to_ascii_lowercase().ends_with("systemprofile"),
+            "{system}"
+        );
     }
 }

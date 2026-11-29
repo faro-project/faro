@@ -941,7 +941,7 @@ mod windows {
             // The same argv the MSI registers.
             scm::install_service(
                 std::path::Path::new(layout::SERVICE_PROGRAM),
-                &["run-service".to_owned()],
+                &[layout::SERVICE_ARGUMENT.to_owned()],
             )
         } else {
             scm::uninstall_service()
