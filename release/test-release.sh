@@ -17,6 +17,10 @@ t="$(mktemp -d)"
 trap 'rm -rf "$t"' EXIT
 export FARO_UPDATES_GIT_URL="$t/updates.git"
 git init -q --bare "$FARO_UPDATES_GIT_URL"
+# Stands in for this repository, which holds the record of what was
+# published (release/floor.sh).
+export FARO_FLOOR_GIT_URL="$t/faro.git"
+git init -q --bare "$FARO_FLOOR_GIT_URL"
 unset GITHUB_OUTPUT
 
 step() { echo; echo "### $*"; }
@@ -68,6 +72,7 @@ step "first release: nothing published yet"
     --roots "$t/keys" --published "$t/pub1" "${keys[@]}" --out "$t/layout1"
 [[ ! -e "$t/layout1/roots" ]] || die "root 1 must not be published"
 "$here/publish-layout.sh" push "$t/layout1" "Faro 0.1.0-beta.1"
+first_release="$(git --git-dir="$FARO_UPDATES_GIT_URL" rev-parse main)"
 listed client/macos/Faro-0.1.0-beta.1.pkg
 listed client/windows/Faro-0.1.0-beta.1-x64.msi
 listed server/linux/faro-server-0.1.0-beta.1-linux-aarch64
@@ -166,16 +171,21 @@ targets_payload |
         and .version == 3' > /dev/null ||
     die "wrong channels, min_os or version"
 
-step "without roots/1.json the chain starts at update-root.json"
+step "the chain starts at the lowest root in roots/, or at update-root.json without one"
 mkdir -p "$t/ship2/roots"
 cp "$t/keys/roots/2.json" "$t/ship2/update-root.json"
-cp "$t/keys/roots/2.json" "$t/ship2/roots/2.json"
 root_args "$t/ship2"
 [[ "${ROOT_ARGS[*]}" == "--root $t/ship2/update-root.json" ]] || die "root 2 applied on top of itself"
+cp "$t/keys/roots/2.json" "$t/ship2/roots/2.json"
+root_args "$t/ship2"
+[[ "${ROOT_ARGS[*]}" == "--root $t/ship2/roots/2.json" ]] || die "the chain doesn't start at roots/2.json"
 "$FARO_RELEASE" verify "${ROOT_ARGS[@]}" --timestamp "$t/layout4/timestamp.json" \
     --targets "$t/layout4/targets.json" > /dev/null
 mv "$t/ship2/roots/2.json" "$t/ship2/roots/4.json"
-if (root_args "$t/ship2") > /dev/null 2>&1; then die "a gap in roots/ was accepted"; fi
+if (root_args "$t/ship2") > /dev/null 2>&1; then die "roots/4.json holding root 2 was accepted"; fi
+rm "$t/ship2/roots/4.json"
+cp "$t/keys/roots/1.json" "$t/ship2/roots/1.json"
+if (root_args "$t/ship2") > /dev/null 2>&1; then die "roots/ stopping below update-root.json was accepted"; fi
 
 step "replacing the targets and timestamp keys carries the entries forward"
 tick
@@ -267,6 +277,111 @@ root_args "$t/keys"
 published_args "$t/pub5"
 fails "$FARO_RELEASE" verify "${ROOT_ARGS[@]}" "${PUBLISHED_ARGS[@]}" \
     --timestamp "$t/ts7/timestamp.json" --targets "$t/pub5/targets.json"
+
+step "the record of what was published (release/floor.sh)"
+"$here/floor.sh" get "$t/floor0.json"
+[[ ! -s "$t/floor0.json" ]] || die "a record before anything was recorded"
+"$here/publish-layout.sh" pull "$t/pub-f"
+"$here/floor.sh" record "$t/pub-f/targets.json"
+"$here/floor.sh" get "$t/floor.json"
+[[ "$(jq .targets_version "$t/floor.json")" == "$(targets_payload | jq .version)" ]] ||
+    die "the record has the wrong version"
+"$here/floor.sh" record "$t/pub-f/targets.json" | grep -q "already recorded" || die "recording the same again"
+fails "$here/floor.sh" record "$t/layout1/targets.json"
+grep -q "refusing to lower" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+
+step "a rolled-back publishing location is refused (all its signatures valid)"
+latest="$(git --git-dir="$FARO_UPDATES_GIT_URL" rev-parse main)"
+git --git-dir="$FARO_UPDATES_GIT_URL" update-ref refs/heads/main "$first_release"
+"$here/publish-layout.sh" pull "$t/pub-rb"
+tick
+renew=(--renew-targets "$t/keys/targets-2.key.json" --timestamp-key "$t/keys/timestamp-2.key.json")
+# Without the record, the old listing would be signed again as new.
+FARO_TARGETS_RENEW_DAYS=1000 "$here/resign-timestamp.sh" --roots "$t/keys" --published "$t/pub-rb" \
+    "${renew[@]}" --out "$t/rb-unchecked" > /dev/null
+[[ -f "$t/rb-unchecked/targets.json" ]] || die "expected the unchecked renewal to sign"
+FARO_TARGETS_RENEW_DAYS=1000 fails "$here/resign-timestamp.sh" --roots "$t/keys" --published "$t/pub-rb" \
+    --floor "$t/floor.json" "${renew[@]}" --out "$t/rb-renew"
+grep -q "rolled back" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+[[ -z "$(ls -A "$t/rb-renew" 2> /dev/null)" ]] || die "something was signed"
+fails "$here/resign-timestamp.sh" --roots "$t/keys" --published "$t/pub-rb" \
+    --floor "$t/floor.json" --timestamp-key "$t/keys/timestamp-2.key.json" --out "$t/rb-ts"
+grep -q "rolled back" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+fails "$here/build-layout.sh" --version 0.2.0 \
+    --artifact "client:macos:any:13=$t/dist/Faro-0.1.1.pkg" \
+    --roots "$t/keys" --published "$t/pub-rb" --floor "$t/floor.json" "${keys[@]}" --out "$t/rb-layout"
+grep -q "rolled back" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+git --git-dir="$FARO_UPDATES_GIT_URL" update-ref refs/heads/main "$latest"
+
+step "the recorded version with other bytes is refused"
+mkdir -p "$t/pub-eq"
+targets_payload | jq '.expires_ms += 1000' > "$t/eq.unsigned.json"
+"$FARO_RELEASE" sign-targets --metadata "$t/eq.unsigned.json" --key "$t/keys/targets-2.key.json" \
+    --out "$t/pub-eq/targets.json" > /dev/null
+sign_timestamp "$t/pub-eq/targets.json" "$t/keys/timestamp-2.key.json" "$t/pub-eq/timestamp.json" > /dev/null
+fails "$here/resign-timestamp.sh" --roots "$t/keys" --published "$t/pub-eq" \
+    --floor "$t/floor.json" --timestamp-key "$t/keys/timestamp-2.key.json" --out "$t/eq-ts"
+grep -q "is not the" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+
+step "a wiped publishing location is refused once a release was recorded"
+mkdir -p "$t/pub-empty"
+fails "$here/resign-timestamp.sh" --roots "$t/keys" --published "$t/pub-empty" \
+    --floor "$t/floor.json" --timestamp-key "$t/keys/timestamp-2.key.json" --out "$t/wipe-ts"
+grep -q "wiped" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+fails "$here/build-layout.sh" --version 0.2.0 \
+    --artifact "client:macos:any:13=$t/dist/Faro-0.1.1.pkg" \
+    --roots "$t/keys" --published "$t/pub-empty" --floor "$t/floor.json" "${keys[@]}" --out "$t/wipe-layout"
+grep -q "wiped" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+
+step "a new root of trust (docs/KEY-CEREMONY.md §6.6)"
+# All new keys, and a root version above any the old keys could have signed.
+"$here/throwaway-keys.sh" "$t/new" > /dev/null
+jq -r .payload "$t/new/update-root.json" | b64url_decode | jq '.version = 1000' > "$t/root1000.json"
+mkdir -p "$t/trust/roots"
+"$FARO_RELEASE" sign-root --metadata "$t/root1000.json" --key "$t/new/root.key.json" \
+    --out "$t/trust/roots/1000.json" > /dev/null
+cp "$t/trust/roots/1000.json" "$t/trust/update-root.json"
+new_keys=(--targets-key "$t/new/targets.key.json" --timestamp-key "$t/new/timestamp.key.json")
+# The old roots left in roots/: refused, pointing at the runbook.
+mkdir -p "$t/stale/roots"
+cp "$t/keys/roots/"*.json "$t/stale/roots/"
+cp "$t/trust/update-root.json" "$t/stale/"
+if (root_args "$t/stale") > "$t/out.txt" 2>&1; then die "old roots under a new root were accepted"; fi
+grep -q "§6.6" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+root_args "$t/trust"
+[[ "${ROOT_ARGS[*]}" == "--root $t/trust/roots/1000.json" ]] || die "the new chain doesn't start at root 1000"
+# The metadata still published was signed under the old root.
+printf 'pkg new root' > "$t/dist/Faro-0.2.0.pkg"
+new_release=(--version 0.2.0 --artifact "client:macos:any:13=$t/dist/Faro-0.2.0.pkg" --roots "$t/trust")
+"$here/publish-layout.sh" pull "$t/pub-old"
+fails "$here/build-layout.sh" "${new_release[@]}" --published "$t/pub-old" --floor "$t/floor.json" \
+    "${new_keys[@]}" --out "$t/layout-old"
+"$here/publish-layout.sh" clear "Start a new root of trust"
+for f in timestamp.json targets.json roots/2.json roots/3.json; do
+    if git --git-dir="$FARO_UPDATES_GIT_URL" cat-file -e "main:$f" 2> /dev/null; then die "$f is still published"; fi
+done
+[[ "$(published targets/client/macos/Faro-0.1.0.pkg)" == "pkg two" ]] || die "clear removed an artifact"
+"$here/publish-layout.sh" pull "$t/pub-cleared"
+[[ -z "$(ls -A "$t/pub-cleared")" ]] || die "metadata left after clear"
+# The record of the old listing still stands until it is reset.
+fails "$here/build-layout.sh" "${new_release[@]}" --published "$t/pub-cleared" --floor "$t/floor.json" \
+    "${new_keys[@]}" --out "$t/layout-kept"
+grep -q "wiped" "$t/out.txt" || { cat "$t/out.txt"; die "wrong error"; }
+"$here/floor.sh" reset
+"$here/floor.sh" get "$t/floor-new.json"
+[[ ! -s "$t/floor-new.json" ]] || die "the record was not reset"
+"$here/build-layout.sh" "${new_release[@]}" --published "$t/pub-cleared" --floor "$t/floor-new.json" \
+    "${new_keys[@]}" --out "$t/layout-new"
+"$here/publish-layout.sh" push "$t/layout-new" "Faro 0.2.0, new root of trust"
+[[ "$(targets_payload | jq .version)" == 1 ]] || die "not the first listing under the new root"
+listed client/macos/Faro-0.2.0.pkg
+"$here/floor.sh" record "$t/layout-new/targets.json"
+tick
+"$here/publish-layout.sh" pull "$t/pub-new"
+"$here/floor.sh" get "$t/floor-new.json"
+"$here/resign-timestamp.sh" --roots "$t/trust" --published "$t/pub-new" --floor "$t/floor-new.json" \
+    --timestamp-key "$t/new/timestamp.key.json" --out "$t/ts-new" > /dev/null
+"$here/publish-layout.sh" push "$t/ts-new" "Re-sign the timestamp"
 
 echo
 echo "release scripts: all checks passed"

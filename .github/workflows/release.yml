@@ -27,6 +27,9 @@
 #                  the package's domain list is the one `blocklist` built
 #   publish-layout the layout to https://updates.faro-project.org/
 #                  (release/publish-layout.sh), then checks what is served
+#   record-floor   records the targets.json published in this repository
+#                  (release/floor.sh): `layout`, and the re-signing jobs,
+#                  refuse to build on anything older
 #   publish        the image tags, then the GitHub Release (notes and
 #                  downloads for people). A dry run makes a draft release of
 #                  the unsigned artifacts instead, and publishes nothing else
@@ -638,16 +641,22 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/published"
           # A dry run's throwaway root can't verify the real metadata, so it
-          # builds the layout as a first release.
+          # builds the layout as a first release. A release builds on what
+          # is published, which must be at least as new as the last
+          # targets.json recorded in this repository (release/floor.sh).
           if [[ "$DRY_RUN" == false ]]; then
             release/publish-layout.sh pull "$RUNNER_TEMP/published"
+            release/floor.sh get "$RUNNER_TEMP/floor.json"
+            echo "FLOOR=$RUNNER_TEMP/floor.json" >> "$GITHUB_ENV"
           fi
       - name: Sign and verify the layout
         run: |
           artifacts=()
           while IFS= read -r a; do artifacts+=("$a"); done < "$RUNNER_TEMP/artifact-args"
           rm -rf "$RUNNER_TEMP/layout"
-          release/build-layout.sh --version "$VERSION" "${artifacts[@]}" \
+          floor=()
+          [[ -z "${FLOOR:-}" ]] || floor=(--floor "$FLOOR")
+          release/build-layout.sh --version "$VERSION" "${artifacts[@]}" "${floor[@]}" \
             --roots "$ROOTS" --published "$RUNNER_TEMP/published" \
             --targets-key "$RUNNER_TEMP/keys/targets.key.json" \
             --timestamp-key "$RUNNER_TEMP/keys/timestamp.key.json" \
@@ -682,6 +691,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
     environment: ${{ needs.prepare.outputs.environment }}
     timeout-minutes: 30
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -713,6 +724,7 @@ jobs:
           "$FARO_RELEASE" verify "${ROOT_ARGS[@]}" "${PUBLISHED_ARGS[@]+"${PUBLISHED_ARGS[@]}"}" \
             --timestamp "$RUNNER_TEMP/layout/timestamp.json" --targets "$RUNNER_TEMP/layout/targets.json"
       - name: Publish
+        id: publish
         env:
           FARO_UPDATES_DEPLOY_KEY: ${{ secrets.FARO_UPDATES_DEPLOY_KEY }}
         run: |
@@ -721,10 +733,37 @@ jobs:
             exit 1
           fi
           release/publish-layout.sh push "$RUNNER_TEMP/layout" "Faro $VERSION"
+          echo "published=true" >> "$GITHUB_OUTPUT"
       - name: Check what is served
         run: release/check-served.sh "$RUNNER_TEMP/layout" release
       - if: always()
         run: rm -rf "$RUNNER_TEMP/layout" "$RUNNER_TEMP/published-now" "$RUNNER_TEMP/tool"
+
+  # Records the targets.json just published (release/floor.sh), so the next
+  # signing job refuses a publishing location rolled back below it. The
+  # only job here that can write to this repository's branches, and it
+  # holds no key.
+  record-floor:
+    needs: [prepare, publish-layout]
+    if: always() && needs.prepare.outputs.dry_run == 'false' && needs.publish-layout.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: update-layout
+          path: ${{ runner.temp }}/layout
+      - name: Record
+        env:
+          FARO_FLOOR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: release/floor.sh record "$RUNNER_TEMP/layout/targets.json"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/layout"
 
   publish:
     needs: [prepare, server, layout, publish-layout]

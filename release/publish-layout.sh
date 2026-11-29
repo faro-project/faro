@@ -4,6 +4,8 @@
 #   release/publish-layout.sh pull DIR          # the published timestamp.json and
 #                                               # targets.json into DIR (none at first)
 #   release/publish-layout.sh push DIR MESSAGE  # add DIR's files to the publishing location
+#   release/publish-layout.sh clear MESSAGE     # take timestamp.json, targets.json and
+#                                               # roots/ down (a new root of trust only)
 #
 # The layout is served as plain files at FARO_UPDATES_URL
 # (https://updates.faro-project.org/), which instances use as
@@ -19,6 +21,11 @@
 # metadata files (timestamp.json, targets.json, roots/) are. It works on
 # the repository without checking it out, so artifacts already published
 # are never downloaded.
+#
+# `clear` is for starting a new root of trust (docs/KEY-CEREMONY.md §6.6)
+# and nothing else: it removes the metadata signed under the old root, so
+# the next release builds as the first one under the new root. Artifacts
+# under targets/ stay. Every client still on the old root stops updating.
 #
 # Environment:
 #   FARO_UPDATES_REPO         owner/name (default faro-project/updates)
@@ -161,8 +168,36 @@ push() {
     echo "published $commit to $(git_url) ($branch); served at $url"
 }
 
+clear() {
+    local message="$1" tree commit
+    [[ -n "${FARO_UPDATES_DEPLOY_KEY:-}${FARO_UPDATES_GIT_URL:-}" ]] ||
+        die "clear needs FARO_UPDATES_DEPLOY_KEY or FARO_UPDATES_GIT_URL (git@github.com:$repo_name.git with your own access)"
+    open_repo
+    if (( ! HAVE_HEAD )); then
+        echo "nothing published at $(git_url) ($branch)"
+        return 0
+    fi
+    # Every file but the metadata, into an empty index.
+    export GIT_INDEX_FILE="$work/index"
+    git read-tree --empty
+    git ls-tree -r "origin/$branch" |
+        awk -F '\t' '$2 != "timestamp.json" && $2 != "targets.json" && $2 !~ /^roots\//' |
+        git update-index --index-info
+    tree="$(git write-tree)"
+    if [[ "$tree" == "$(git rev-parse "origin/$branch^{tree}")" ]]; then
+        echo "no metadata published: nothing to clear"
+        return 0
+    fi
+    commit="$(GIT_AUTHOR_NAME="Faro release" GIT_AUTHOR_EMAIL="release@faro-project.org" \
+        GIT_COMMITTER_NAME="Faro release" GIT_COMMITTER_EMAIL="release@faro-project.org" \
+        git commit-tree "$tree" -p "origin/$branch" -m "$message")"
+    git push -q origin "$commit:refs/heads/$branch"
+    echo "cleared the metadata at $(git_url) ($branch) in $commit"
+}
+
 case "${1:-}" in
     pull) [[ $# -eq 2 ]] || die "usage: $0 pull DIR"; pull "$2" ;;
     push) [[ $# -eq 3 ]] || die "usage: $0 push DIR MESSAGE"; push "$2" "$3" ;;
+    clear) [[ $# -eq 2 ]] || die "usage: $0 clear MESSAGE"; clear "$2" ;;
     *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

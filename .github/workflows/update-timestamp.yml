@@ -17,8 +17,15 @@
 # says otherwise. On failure, `alert` opens an issue (or comments on the open
 # one), on top of GitHub's usual email about a failed scheduled run.
 #
+# Neither builds on published metadata older than the last targets.json
+# the project published, as recorded in this repository (release/floor.sh,
+# the `release-floor` branch): someone who can write only to the
+# publishing location can't roll it back or wipe it unnoticed. After each
+# run, `record-floor` records what was published.
+#
 # Before the key ceremony (no release/update-root.json) or the first
-# release, nothing is published and the run stops after `check`.
+# release, nothing is published and the run stops after `check`. Once a
+# release is recorded, nothing published is an error.
 
 name: Update timestamp
 
@@ -62,6 +69,11 @@ jobs:
           # Fails (and alerts) if the publishing location can't be read.
           release/publish-layout.sh pull "$pub"
           if [[ ! -f "$pub/timestamp.json" ]]; then
+            release/floor.sh get "$RUNNER_TEMP/floor.json"
+            if [[ -s "$RUNNER_TEMP/floor.json" ]]; then
+              echo "::error title=Nothing published::targets.json v$(jq .targets_version "$RUNNER_TEMP/floor.json") was published (release/floor.sh), but nothing is published now: the publishing location was wiped or replaced. See docs/DEVELOPMENT.md, \"If the timestamp job fails\"."
+              exit 1
+            fi
             echo "Nothing is published yet: nothing to re-sign."
             echo "published=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -99,6 +111,8 @@ jobs:
     runs-on: ${{ fromJSON(vars.FARO_SIGNING_RUNNER || '"ubuntu-24.04"') }}
     environment: ${{ vars.FARO_TIMESTAMP_ENVIRONMENT }}
     timeout-minutes: 30
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -118,19 +132,33 @@ jobs:
           rm -rf "$keys" "$RUNNER_TEMP/published" "$RUNNER_TEMP/layout"
           (umask 077 && mkdir -p "$keys" && printf '%s' "$FARO_TIMESTAMP_KEY" > "$keys/timestamp.key.json")
           release/publish-layout.sh pull "$RUNNER_TEMP/published"
+          release/floor.sh get "$RUNNER_TEMP/floor.json"
           release/resign-timestamp.sh --roots release --published "$RUNNER_TEMP/published" \
+            --floor "$RUNNER_TEMP/floor.json" \
             --timestamp-key "$keys/timestamp.key.json" --out "$RUNNER_TEMP/layout"
       - name: Delete the key
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
       - name: Publish
+        id: publish
         env:
           FARO_UPDATES_DEPLOY_KEY: ${{ secrets.FARO_UPDATES_DEPLOY_KEY }}
-        run: release/publish-layout.sh push "$RUNNER_TEMP/layout" "Re-sign the timestamp"
+        run: |
+          release/publish-layout.sh push "$RUNNER_TEMP/layout" "Re-sign the timestamp"
+          # For record-floor: the targets.json this timestamp is for.
+          mkdir -p "$RUNNER_TEMP/floor-targets"
+          cp "$RUNNER_TEMP/published/targets.json" "$RUNNER_TEMP/floor-targets/"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: floor-targets
+          path: ${{ runner.temp }}/floor-targets/targets.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Check what is served
         run: release/check-served.sh "$RUNNER_TEMP/layout" release
       - if: always()
-        run: rm -rf "$RUNNER_TEMP/published" "$RUNNER_TEMP/layout"
+        run: rm -rf "$RUNNER_TEMP/published" "$RUNNER_TEMP/layout" "$RUNNER_TEMP/floor-targets"
 
   renew-targets:
     needs: check
@@ -141,6 +169,8 @@ jobs:
     # every three weeks).
     environment: ${{ vars.FARO_RELEASE_ENVIRONMENT }}
     timeout-minutes: 30
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -166,13 +196,16 @@ jobs:
            printf '%s' "$FARO_TARGETS_KEY" > "$keys/targets.key.json"
            printf '%s' "$FARO_TIMESTAMP_KEY" > "$keys/timestamp.key.json")
           release/publish-layout.sh pull "$RUNNER_TEMP/published"
+          release/floor.sh get "$RUNNER_TEMP/floor.json"
           release/resign-timestamp.sh --roots release --published "$RUNNER_TEMP/published" \
+            --floor "$RUNNER_TEMP/floor.json" \
             --renew-targets "$keys/targets.key.json" --timestamp-key "$keys/timestamp.key.json" \
             --out "$RUNNER_TEMP/layout"
       - name: Delete the keys
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
       - name: Publish
+        id: publish
         env:
           FARO_UPDATES_DEPLOY_KEY: ${{ secrets.FARO_UPDATES_DEPLOY_KEY }}
         run: |
@@ -181,12 +214,50 @@ jobs:
             exit 0
           fi
           release/publish-layout.sh push "$RUNNER_TEMP/layout" "Renew targets.json"
-          release/check-served.sh "$RUNNER_TEMP/layout" release
+          mkdir -p "$RUNNER_TEMP/floor-targets"
+          cp "$RUNNER_TEMP/layout/targets.json" "$RUNNER_TEMP/floor-targets/"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      - if: steps.publish.outputs.published == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: floor-targets
+          path: ${{ runner.temp }}/floor-targets/targets.json
+          if-no-files-found: error
+          retention-days: 1
+      - if: steps.publish.outputs.published == 'true'
+        run: release/check-served.sh "$RUNNER_TEMP/layout" release
       - if: always()
-        run: rm -rf "$RUNNER_TEMP/published" "$RUNNER_TEMP/layout"
+        run: rm -rf "$RUNNER_TEMP/published" "$RUNNER_TEMP/layout" "$RUNNER_TEMP/floor-targets"
+
+  # Records the targets.json just published (release/floor.sh): the only
+  # job here whose token can write to this repository, and it holds no
+  # signing key. It runs even when check-served failed: the files were
+  # published either way.
+  record-floor:
+    needs: [timestamp, renew-targets]
+    if: >-
+      always()
+      && (needs.timestamp.outputs.published == 'true'
+          || needs.renew-targets.outputs.published == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: floor-targets
+          path: ${{ runner.temp }}/floor-targets
+      - name: Record
+        env:
+          FARO_FLOOR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: release/floor.sh record "$RUNNER_TEMP/floor-targets/targets.json"
 
   alert:
-    needs: [check, timestamp, renew-targets]
+    needs: [check, timestamp, renew-targets, record-floor]
     if: failure()
     runs-on: ubuntu-24.04
     permissions:

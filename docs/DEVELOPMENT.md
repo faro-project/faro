@@ -691,6 +691,12 @@ If a job fails, use **Re-run failed jobs**, which keeps the artifacts already bu
 
 Before the first release it finds nothing published and stops. Run it by hand with `gh workflow run update-timestamp.yml`.
 
+#### What was published, recorded here
+
+The signing jobs read what is published from `faro-project/updates`, so on its own, someone who can write only there (its deploy key or its collaborators) could put back an older, validly signed `targets.json` and `timestamp.json`, and the next run would sign a fresh timestamp for it, or re-sign it as new. Or they could delete both, and the next release would start again from `targets.json` version 1, which every client refuses.
+
+So the last `targets.json` published is also recorded in this repository: its version and SHA-256 in `floor.json` on the `release-floor` branch (`release/floor.sh`). After every publish, a `record-floor` job (the only one whose token can write here, and it holds no key) records it, and never lowers it. `layout` in `release.yml` and both signing jobs in `update-timestamp.yml` refuse to build on a published `targets.json` below the record, or of the same version with other bytes (`check_floor` in `release/lib.sh`), and once a release is recorded, finding nothing published is an error. Only this repository's writers can change the branch. Delete it only when starting a new root of trust (KEY-CEREMONY.md §6.6): `release/floor.sh reset`.
+
 #### If the timestamp job fails
 
 It opens an issue, "Update metadata re-signing failed" (or comments on the open one), and GitHub emails you about the failed run. A timestamp is good for 24 hours from the last good run, so there are usually two more tries before it expires.
@@ -700,6 +706,7 @@ It opens an issue, "Update metadata re-signing failed" (or comments on the open 
    - **No timestamp key / no deploy key:** a secret is missing or was replaced. Set it again (KEY-CEREMONY.md §4.3).
    - **verify failed:** read its error. A timestamp version that went backwards means a runner clock is wrong. A threshold error right after a root rotation means the secret still holds the old key.
    - **check-served timed out:** the files were pushed, but the site doesn't serve them. Look at the Pages build in `faro-project/updates` and at the DNS record.
+   - **"was rolled back", "was wiped or replaced", or "is not the … that was published":** `faro-project/updates` was changed by something other than the release jobs ([What was published, recorded here](#what-was-published-recorded-here)). Treat its deploy key and collaborators as compromised: replace the deploy key (`FARO_UPDATES_DEPLOY_KEY`) and check who has access. Then put back the newest published metadata: `git show origin/release-floor:floor.json` in this repository gives its version and SHA-256; in a clone of `faro-project/updates`, find the commit whose `targets.json` has that SHA-256 (`git log -p -- targets.json`, `shasum -a 256`), restore its `timestamp.json`, `targets.json` and `roots/` in a new commit (`git checkout <commit> -- timestamp.json targets.json roots`), and push it. The next run re-signs the timestamp.
 2. Fix it, run `gh workflow run update-timestamp.yml`, and close the issue once a run passes.
 
 If the timestamp does expire, nothing breaks for good: instances and computers keep running, they just take no update until the next good run.
@@ -717,7 +724,7 @@ The image copies `release/update-root.json` to `/usr/share/faro/update-root.json
 
 ### Testing the scripts
 
-`release/test-release.sh` runs the scripts end to end with throwaway keys, fake artifacts and a local Git repository standing in for `faro-project/updates`: a first release, re-signing, renewal, a root rotation that replaces the online keys, a second release, and the refusals. CI runs it in the `release-scripts` job. Locally:
+`release/test-release.sh` runs the scripts end to end with throwaway keys, fake artifacts and a local Git repository standing in for `faro-project/updates`: a first release, re-signing, renewal, a root rotation that replaces the online keys, a second release, the refusals, the record of what was published (a rolled-back, changed or wiped publishing location is refused) with a second local repository standing in for this one, and a new root of trust (KEY-CEREMONY.md §6.6). CI runs it in the `release-scripts` job. Locally:
 
 ```sh
 cargo build --release --locked -p faro-update --example faro-release
