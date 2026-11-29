@@ -27,7 +27,7 @@
 //! computer (§18 D6) and never name a site. Like the status line they only
 //! explain; none offers to change anything.
 
-use faro_ipc::status::{CaptureState, ServicePhase};
+use faro_ipc::status::{instance_words as instance, CaptureState, ServicePhase};
 use faro_ipc::{EnrollStatus, MemberStatus, WirePermissionState};
 use faro_proto::body::FilterOffCause;
 
@@ -148,9 +148,7 @@ pub const NOTICES_DIR: &str = if cfg!(windows) {
 pub const ACCESSIBILITY_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
-/// Captures failing this many times in a row is shown as a problem. A
-/// single failure is often a display waking up.
-pub const FAILING_AFTER: u32 = 3;
+pub use faro_ipc::status::FAILING_AFTER;
 
 /// The status menu for `seen`. `now_ms` and `utc_offset_secs` (local time
 /// minus UTC) only format a pause's end.
@@ -185,15 +183,6 @@ fn problem(line: impl Into<String>, hint: impl Into<String>) -> StatusMenu {
         problem: true,
         reach_out: ReachOutItem::default(),
         web: Vec::new(),
-    }
-}
-
-/// The instance's name, or words for it when unknown.
-fn instance(name: &str) -> String {
-    if name.trim().is_empty() {
-        "your Faro instance".to_owned()
-    } else {
-        format!("\u{201c}{name}\u{201d}")
     }
 }
 
@@ -243,7 +232,7 @@ fn connected(m: &MemberStatus, now_ms: i64, offset: i64) -> StatusMenu {
                  from the Faro folder on the startup disk.",
             )
         }
-    } else if m.consecutive_failures >= FAILING_AFTER {
+    } else if m.captures_failing() {
         problem(
             "Faro can't take screenshots",
             format!(

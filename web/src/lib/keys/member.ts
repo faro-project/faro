@@ -11,7 +11,7 @@
 // * `recovery_wrapped`: `{sign, enc}`, the same two secrets wrapped under
 //   the recovery code, likewise sharing one derivation.
 
-import { api, ApiError, seg } from '../api.ts';
+import { api, nullOn404, seg } from '../api.ts';
 import { b64, equal, unb64Fixed, wipe } from '../crypto/bytes.ts';
 import {
 	encPublicKey,
@@ -120,10 +120,7 @@ export async function createMemberKeys(
 }
 
 export function getMemberKeys(): Promise<MemberKeysBlob | null> {
-	return api.get<MemberKeysBlob>('/v1/me/keys').catch((e) => {
-		if (e instanceof ApiError && e.status === 404) return null;
-		throw e;
-	});
+	return nullOn404(api.get<MemberKeysBlob>('/v1/me/keys'));
 }
 
 export { unlockMemberKeys, type Unlocked } from './unlock.ts';
@@ -154,12 +151,9 @@ export async function latestManifest(
 function apiSource(keys: MemberKeys): ManifestSource {
 	return {
 		latest: () =>
-			api
-				.get<Signed<RecipientManifest>>(`/v1/members/${seg(keys.userId)}/recipient-manifest`)
-				.catch((e) => {
-					if (e instanceof ApiError && e.status === 404) return null;
-					throw e;
-				}),
+			nullOn404(
+				api.get<Signed<RecipientManifest>>(`/v1/members/${seg(keys.userId)}/recipient-manifest`)
+			),
 		put: (m) => api.put('/v1/me/recipient-manifest', m)
 	};
 }

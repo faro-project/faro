@@ -16,7 +16,8 @@
 	import { onMount } from 'svelte';
 	import { api, ApiError, describeError } from '#lib/api.ts';
 	import { ago, count, date, dateTime } from '#lib/format.ts';
-	import { saveReturnTo } from '#lib/return-to.ts';
+	import { HOLD_MS } from '#lib/reauth.ts';
+	import { Reauth } from '#lib/reauth.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type {
 		AdminLogAccount,
@@ -26,14 +27,9 @@
 		DeletionCancelled,
 		DeletionRequested,
 		InstanceSettings,
-		InviteCreated,
-		MagicLinkResponse
+		InviteCreated
 	} from '#lib/types.ts';
 	import Icon from '#lib/ui/Icon.svelte';
-
-	/** Must match `REAUTH_WINDOW_MS` and `HOLD_MS` in server/src/api/account.rs. */
-	const REAUTH_MS = 10 * 60 * 1000;
-	const HOLD_MS = 7 * 24 * 3600 * 1000;
 
 	let users = $state<AdminUserRow[] | null>(null);
 	let settings = $state<InstanceSettings | null>(null);
@@ -62,27 +58,16 @@
 	// typed out, as when people delete their own account.
 	let confirmEmail = $state('');
 	let fieldError = $state('');
-	let linkSentAt = $state(0);
-	let now = $state(Date.now());
-	let fresh = $derived(session.startedAt > 0 && now - session.startedAt < REAUTH_MS);
+	const reauth = new Reauth();
 
-	$effect(() => {
-		const t = setInterval(() => (now = Date.now()), 15_000);
-		return () => clearInterval(t);
-	});
-
-	/** After signing in again in another tab, this one learns it on focus. */
-	function recheck() {
-		now = Date.now();
-		if (!fresh && linkSentAt) void session.refresh().catch(() => {});
-	}
+	$effect(() => reauth.watch());
 
 	function confirmChange(user: AdminUserRow, change: Change) {
 		pending = { user, change };
 		statusError = '';
 		fieldError = '';
 		confirmEmail = '';
-		now = Date.now();
+		reauth.tick();
 		dialog?.showModal();
 	}
 
@@ -91,9 +76,7 @@
 		statusError = '';
 		statusBusy = true;
 		try {
-			saveReturnTo('admin-people');
-			await api.post<MagicLinkResponse>('/v1/auth/magic-link', { email: session.user.email });
-			linkSentAt = Date.now();
+			await reauth.sendLink(session.user.email, 'admin-people');
 		} catch (e) {
 			statusError = describeError(e);
 		} finally {
@@ -323,7 +306,7 @@
 	}
 </script>
 
-<svelte:window onfocus={recheck} />
+<svelte:window onfocus={() => reauth.recheck()} />
 
 <svelte:head>
 	<title>People · Admin · Faro</title>
@@ -621,7 +604,7 @@
 			</p>
 			<p>
 				Nothing changes for 7 days: {name}'s computers are still monitored and their allies still
-				get alerts. Until {date(now + HOLD_MS)}, {name} or any admin can cancel.
+				get alerts. Until {date(reauth.now + HOLD_MS)}, {name} or any admin can cancel.
 				{#if pending.user.disabled}
 					{name}'s account is disabled, so they can't sign in to cancel. The email tells them to
 					contact you.
@@ -632,12 +615,12 @@
 				alerts, reports, keys, allies and settings. Copies in backups last until the backups are rotated
 				out.
 			</p>
-			{#if !fresh}
+			{#if !reauth.fresh}
 				<p>
 					To delete an account, first confirm it's you: Faro emails a sign-in link to
 					<strong>{session.user?.email}</strong>.
 				</p>
-				{#if linkSentAt}
+				{#if reauth.linkSentAt}
 					<div class="notice info" role="status">
 						<p>Check your email and open the link. It brings you back to this page.</p>
 					</div>
@@ -670,9 +653,9 @@
 			<div class="notice error" role="alert">{statusError}</div>
 		{/if}
 		<div class="actions">
-			{#if pending.change === 'delete' && !fresh}
+			{#if pending.change === 'delete' && !reauth.fresh}
 				<button class="primary" type="button" onclick={confirmItsYou} disabled={statusBusy}>
-					{statusBusy ? 'Sending…' : linkSentAt ? 'Send another link' : "Confirm it's you"}
+					{statusBusy ? 'Sending…' : reauth.linkSentAt ? 'Send another link' : "Confirm it's you"}
 				</button>
 			{:else}
 				<button

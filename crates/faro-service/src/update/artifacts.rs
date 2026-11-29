@@ -86,12 +86,14 @@ pub const BLOCKLIST_NOTICE: &str = "update-blocklist.txt";
 /// `integrity_failure` components for an installed artifact that no
 /// longer matches what was installed. Fixed strings, never manifest text.
 pub const MODEL_UPDATE_CHANGED: &str = "image model update (changed)";
-pub const BLOCKLIST_UPDATE_CHANGED: &str = "domain list update (changed)";
-/// A packaged domain bundle that is there but doesn't load.
-pub const BLOCKLIST_CHANGED: &str = "domain list (changed)";
+pub const BLOCKLIST_UPDATE_CHANGED: &str = faro_detect::DOMAINS_UPDATE_CHANGED;
+/// A packaged domain bundle that isn't the one its manifest pins.
+pub const BLOCKLIST_CHANGED: &str = faro_detect::DOMAINS_CHANGED;
+/// A packaged domain list that is there but can't be used.
+pub const BLOCKLIST_UNUSABLE: &str = faro_detect::DOMAINS_UNUSABLE;
 /// The packaged service's domain bundle is not there: the package ships
 /// one, so it was removed.
-pub const BLOCKLIST_MISSING: &str = "domain list (missing)";
+pub const BLOCKLIST_MISSING: &str = faro_detect::DOMAINS_MISSING;
 /// Checks that try a bundle this computer couldn't use, per client
 /// version, before it is left alone ([`Slot::failed`]).
 pub const MAX_LOAD_ATTEMPTS: u32 = 3;
@@ -388,7 +390,7 @@ pub fn load_packaged_domains(
         }
         Err(e) => {
             tracing::error!(error = %e, path = %path.display(), "the packaged domain list does not load");
-            (None, Some(integrity(BLOCKLIST_CHANGED)))
+            (None, Some(integrity(faro_detect::domains_failure(&e))))
         }
     }
 }
@@ -1157,6 +1159,13 @@ mod tests {
             let (d, t) = load_packaged_domains(&p, required);
             assert!(d.is_none());
             assert_eq!(component(t).as_deref(), Some(BLOCKLIST_CHANGED));
+        }
+        // A manifest that doesn't parse: there, but it can't be used.
+        std::fs::write(&p, b"{ not a manifest").unwrap();
+        for required in [false, true] {
+            let (d, t) = load_packaged_domains(&p, required);
+            assert!(d.is_none());
+            assert_eq!(component(t).as_deref(), Some(BLOCKLIST_UNUSABLE));
         }
     }
 

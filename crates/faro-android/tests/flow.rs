@@ -402,17 +402,17 @@ async fn a_packaged_model_that_is_missing_is_an_urgent_integrity_failure() {
 
 /// An app built with the domain list, whose list is missing from its data
 /// directory, or there but unloadable: one urgent `integrity_failure`
-/// naming it, as a desktop package reports it (#214).
+/// naming it, as a desktop package and an iPhone report it (#214).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_packaged_domain_list_missing_or_changed_is_an_urgent_integrity_failure() {
+async fn a_packaged_domain_list_missing_or_unusable_is_an_urgent_integrity_failure() {
     support::init_logging();
     let w = World::new().await;
     for (case, component) in [
         ("missing", "domain list (missing)"),
-        ("changed", "domain list (changed)"),
+        ("unusable", "domain list (cannot load)"),
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        if case == "changed" {
+        if case == "unusable" {
             let manifest = tmp.path().join(faro_android::android::DOMAINS_MANIFEST);
             std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
             std::fs::write(&manifest, b"{ not a manifest").unwrap();

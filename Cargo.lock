@@ -1378,11 +1378,11 @@ name = "faro-platform-windows"
 version = "0.1.0-beta.1"
 dependencies = [
  "faro-platform",
+ "faro-proto",
  "tempfile",
  "thiserror",
  "tracing",
  "tracing-subscriber",
- "url",
  "windows",
  "zeroize",
 ]

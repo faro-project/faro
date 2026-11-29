@@ -5,12 +5,10 @@
 //! text is tested here. State only: nothing here changes monitoring.
 
 use crate::types::AndroidStatus;
-use faro_ipc::status::{CaptureState, ServicePhase};
+use faro_ipc::status::{instance_words as instance, CaptureState, ServicePhase};
 use faro_ipc::{MemberStatus, WirePermissionState};
 
-/// Captures failing this many times in a row is shown as a problem (the
-/// desktop menu's threshold).
-pub const FAILING_AFTER: u32 = 3;
+pub use faro_ipc::status::FAILING_AFTER;
 
 /// What the app knows about the device and its runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,14 +32,6 @@ pub enum Seen {
     },
     /// The running runtime's view.
     Running(MemberStatus),
-}
-
-fn instance(name: &str) -> String {
-    if name.trim().is_empty() {
-        "your Faro instance".to_owned()
-    } else {
-        format!("\u{201c}{name}\u{201d}")
-    }
 }
 
 fn status(
@@ -159,7 +149,7 @@ fn running(m: &MemberStatus) -> AndroidStatus {
             ),
             Some("accessibility_off"),
         )
-    } else if m.consecutive_failures >= FAILING_AFTER {
+    } else if m.captures_failing() {
         on(
             "Faro can't take screenshots",
             Some(

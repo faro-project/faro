@@ -5,8 +5,9 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
+use common::roster::{entry, sealed_for};
 use common::*;
-use faro_crypto::roster::{apply_entry, new_epoch, open_epoch_key, seal_epoch_key};
+use faro_crypto::roster::{new_epoch, open_epoch_key};
 use faro_crypto::{EncryptionKeypair, SigningKey};
 use faro_proto::encoding::{b64_decode, b64_encode};
 use faro_proto::keys::Signed;
@@ -70,79 +71,13 @@ async fn enc_key(t: &TestApp, p: &Person) -> EncryptionKeypair {
     k.enc
 }
 
-/// The roster as a client sees it: every entry replayed and verified.
+/// The roster as `as_`'s client sees it (`common::roster::roster`).
 async fn roster(t: &TestApp, gid: &str, as_: &Person) -> RosterState {
-    let mut state = RosterState::new(t.instance_id(), gid.to_owned());
-    let mut after: Option<u64> = None;
-    loop {
-        let path = match after {
-            Some(a) => format!("/v1/groups/{gid}/roster?after_seq={a}"),
-            None => format!("/v1/groups/{gid}/roster"),
-        };
-        let r = t.get(&path, Some(&as_.s)).await;
-        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-        for e in r.body["entries"].as_array().unwrap() {
-            let signed: Signed<RosterEntry> = serde_json::from_value(e.clone()).unwrap();
-            apply_entry(&mut state, &signed).unwrap();
-            after = Some(signed.body.seq);
-        }
-        if !r.body["more"].as_bool().unwrap() {
-            return state;
-        }
-    }
+    common::roster::roster(t, gid, &as_.s).await
 }
 
 async fn pending(t: &TestApp, gid: &str, as_: &Person) -> Value {
-    let r = t
-        .get(&format!("/v1/groups/{gid}/roster/pending"), Some(&as_.s))
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    r.body
-}
-
-/// An entry extending `state` with `changes`, rotating if they need it.
-fn entry(
-    t: &TestApp,
-    state: &RosterState,
-    signer: &UserId,
-    changes: Vec<RosterChange>,
-) -> (RosterEntry, Option<[u8; 32]>) {
-    let rotate = changes.iter().any(RosterChange::needs_rotation);
-    let (key, epoch) = if rotate {
-        let (k, r) = new_epoch(&t.instance_id(), &state.group_id, state.epoch + 1);
-        (Some(*k), Some(r))
-    } else {
-        (None, None)
-    };
-    (
-        RosterEntry {
-            instance_id: t.instance_id(),
-            group_id: state.group_id.clone(),
-            seq: state.next_seq,
-            prev_hash: state.head,
-            at_ms: t.clock_ms(),
-            signer: signer.clone(),
-            changes,
-            epoch,
-        },
-        key,
-    )
-}
-
-/// Seal `key` to everyone in the roster after `e`.
-fn sealed_for(state: &RosterState, e: &Signed<RosterEntry>, key: &[u8; 32]) -> Vec<Value> {
-    let mut after = state.clone();
-    apply_entry(&mut after, e).unwrap();
-    after
-        .members
-        .values()
-        .map(|m| {
-            json!({
-                "user_id": m.user_id,
-                "sealed_key": b64_encode(&seal_epoch_key(key, &m.enc_pubkey).unwrap()),
-            })
-        })
-        .collect()
+    common::roster::pending(t, gid, &as_.s).await
 }
 
 async fn post_entry(
@@ -160,30 +95,10 @@ async fn post_entry(
     .await
 }
 
-/// What a facilitator's client does on opening the group: sign everything
-/// pending, one entry per round, until nothing is left. Returns the keys of
-/// the epochs it started.
+/// What `f`'s client does on opening the group
+/// (`common::roster::sign_pending`).
 async fn sign_pending(t: &TestApp, gid: &str, f: &Person, sk: &SigningKey) -> Vec<(u64, [u8; 32])> {
-    let mut keys = Vec::new();
-    for _ in 0..5 {
-        let p = pending(t, gid, f).await;
-        let changes: Vec<RosterChange> = serde_json::from_value(p["changes"].clone()).unwrap();
-        if changes.is_empty() {
-            break;
-        }
-        let state = roster(t, gid, f).await;
-        let (e, key) = entry(t, &state, &f.id, changes);
-        let signed = sk.endorse(e);
-        let sealed = key
-            .map(|k| sealed_for(&state, &signed, &k))
-            .unwrap_or_default();
-        let r = post_entry(t, gid, f, &signed, sealed).await;
-        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
-        if let (Some(k), Some(rot)) = (key, signed.body.epoch) {
-            keys.push((rot.epoch, k));
-        }
-    }
-    keys
+    common::roster::sign_pending(t, gid, (&f.id, &f.s), sk).await
 }
 
 async fn my_epoch_key(t: &TestApp, gid: &str, p: &Person, epoch: Option<u64>) -> Resp {

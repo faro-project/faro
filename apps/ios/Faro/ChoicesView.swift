@@ -236,13 +236,7 @@ struct ChoicesView: View {
             .compactMap { $0 }.joined(separator: ", ") + " chosen."
     }
 
-    private func delayText(_ hours: Int) -> String {
-        switch hours {
-        case 0: return "No wait"
-        case 1: return "1 hour"
-        default: return "\(hours) hours"
-        }
-    }
+    private func delayText(_ hours: Int) -> String { ChoiceText.delay(hours) }
 
     private func savedText(_ r: SubmitResult) -> String {
         var parts: [String] = []

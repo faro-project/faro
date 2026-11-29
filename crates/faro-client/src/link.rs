@@ -29,7 +29,7 @@ use url::Url;
 pub const MAX_INSTANCE_URL_LEN: usize = 2048;
 
 /// Longest link accepted (a real one is ~100 bytes).
-pub const MAX_LINK_LEN: usize = 4096;
+pub const MAX_LINK_LEN: usize = faro_proto::api::MAX_ENROLL_LINK_LEN;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {

@@ -92,8 +92,9 @@ pub use dhash::{
     dhash, hamming, DedupeDecision, Deduper, DEFAULT_DEDUPE_MAX_REUSE, DEFAULT_DEDUPE_THRESHOLD,
 };
 pub use domain_manifest::{
-    load_domains, DomainSource, DomainsBundleInfo, DomainsManifest, LoadedDomains,
-    DOMAINS_MANIFEST_FORMAT,
+    domains_failure, load_domains, DomainSource, DomainsBundleInfo, DomainsManifest, LoadedDomains,
+    DOMAINS_CHANGED, DOMAINS_MANIFEST_FORMAT, DOMAINS_MISSING, DOMAINS_UNUSABLE,
+    DOMAINS_UPDATE_CHANGED,
 };
 pub use domains::{Category, CompileStats, DomainCategorizer, DomainCategorizerBuilder};
 pub use error::DetectError;

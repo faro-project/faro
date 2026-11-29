@@ -16,12 +16,15 @@ pub mod dns;
 pub mod frame;
 pub mod hidden_windows;
 pub mod logfile;
+pub mod session;
 pub mod synthetic;
+pub mod ui;
+pub mod vpn;
 
 pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
 pub use display_health::{DisplayHealth, DISPLAY_FAIL_AFTER};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
-pub use frame::{Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
+pub use frame::{fit_within, Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
 
 /// OS permission state for screen capture (TCC on macOS, portal on Wayland).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

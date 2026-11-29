@@ -24,7 +24,7 @@
 //!   without one, allowed names get `SERVFAIL`.
 
 use crate::core::{lock, FaroCore};
-use crate::domains::{DOMAINS_LOAD_COMPONENTS, DOMAINS_MISSING, DOMAINS_UNUSABLE};
+use crate::domains::{DOMAINS_LOAD_COMPONENTS, DOMAINS_MISSING};
 use crate::error::FaroError;
 use crate::types::{BlockedHostRecord, BlockedSummaryRecord, MAX_SUMMARY_HOSTS};
 use faro_detect::{load_domains, DomainCategorizer, DomainCategorizerBuilder};
@@ -159,7 +159,7 @@ pub struct DnsFilterStatus {
     /// Why there is no domain list, or why the packaged one didn't load.
     pub domains_error: Option<String>,
     /// The `integrity_failure` component for running without a domain
-    /// list (`domain list (missing)`, `domain list (cannot load)`), which
+    /// list (`domain list (missing)`, `(changed)` or `(cannot load)`), which
     /// [`DnsFilter::flush_integrity`] reports: the filter then blocks only
     /// the always-blocked names and the member's list.
     pub integrity_failure: Option<String>,
@@ -327,7 +327,7 @@ impl DnsFilter {
                         None,
                         "none",
                         Some(format!("the packaged domain list didn't load: {e}")),
-                        Some(DOMAINS_UNUSABLE),
+                        Some(faro_detect::domains_failure(&e)),
                     ),
                 },
                 None => (

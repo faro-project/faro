@@ -32,6 +32,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 pub mod roster;
+pub mod served;
 
 pub const COOKIE: &str = "faro_session";
 

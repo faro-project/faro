@@ -55,9 +55,10 @@ const ID_ENROLL: u32 = 5;
 const ID_REPORT: u32 = 6;
 const ID_ABOUT: u32 = 7;
 const ID_REACH_OUT: u32 = 8;
-/// The website blocking lines: `ID_WEB + i`, for `i` in 0..[`MAX_WEB_LINES`].
+/// The website blocking lines: `ID_WEB + i`, for `i` in 0..[`MAX_WEB_LINES`]
+/// ([`super::WEB_LINES`]).
 const ID_WEB: u32 = 20;
-const MAX_WEB_LINES: u32 = 2;
+const MAX_WEB_LINES: u32 = super::WEB_LINES as u32;
 
 /// Called on the UI thread with a `faro:` link, or `None` from the menu.
 type EnrollHandler = Box<dyn Fn(Option<String>)>;

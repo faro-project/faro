@@ -102,6 +102,7 @@ pub use faro_platform::hidden_windows::{
     MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE, REARM_AFTER, REPORT_AGAIN_AFTER,
 };
 use faro_platform::hidden_windows::{apps_with_enough_area, non_empty_label, HiddenArea};
+use faro_platform::vpn::is_routable_tunnel_addr;
 use faro_platform::{TamperSignal, TamperSignals};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HWND, LPARAM, RECT};
@@ -287,19 +288,9 @@ pub struct AdapterInfo {
     pub addrs: Vec<IpAddr>,
 }
 
-fn is_routable(addr: &IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_loopback() && !v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            let link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
-            !v6.is_unspecified() && !v6.is_loopback() && !link_local
-        }
-    }
-}
-
 /// Whether one adapter looks like a VPN tunnel (see module docs).
 pub fn is_vpn_adapter(a: &AdapterInfo) -> bool {
-    if !a.up || !a.addrs.iter().any(is_routable) {
+    if !a.up || !a.addrs.iter().any(is_routable_tunnel_addr) {
         return false;
     }
     match a.if_type {

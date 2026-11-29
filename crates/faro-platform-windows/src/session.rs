@@ -32,8 +32,8 @@
 //!
 //! # Change detection
 //!
-//! [`SessionState::poll_changes`] diffs successive snapshots ([`diff`]),
-//! exactly as the macOS implementation does: the agent already ticks every
+//! [`SessionState::poll_changes`] diffs successive snapshots ([`diff`],
+//! shared with macOS in `faro_platform::session`): the agent already ticks every
 //! few seconds, and a poll needs no message window or service control
 //! handler (`WTSRegisterSessionNotification` needs a window and a message
 //! loop on the platform thread). A transition that reverts entirely between
@@ -61,6 +61,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use faro_platform::session::SessionWatch;
+pub use faro_platform::session::{diff, SessionSnapshot, SLEEP_DETECTION_THRESHOLD};
 use faro_platform::{SessionChange, SessionState};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
@@ -88,11 +90,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINF
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE, SM_REMOTESESSION,
 };
-
-/// Growth in accumulated sleep time between polls that counts as a system
-/// sleep. The two clocks are not read atomically and tick at different
-/// resolutions, so tiny differences are noise; real sleeps last seconds.
-pub const SLEEP_DETECTION_THRESHOLD: Duration = Duration::from_secs(2);
 
 /// `WTS_CONNECTSTATE_CLASS` values we care about.
 const WTS_ACTIVE: i32 = 0;
@@ -514,53 +511,19 @@ pub(crate) fn asleep_from(total_ms: u64, unbiased_100ns: u64) -> Duration {
         .saturating_sub(Duration::from_nanos(unbiased_100ns.saturating_mul(100)))
 }
 
-/// One observation of the session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionSnapshot {
-    pub locked: bool,
-    pub display_asleep: bool,
-    /// Total time the system has spent asleep since boot.
-    pub slept: Duration,
-}
-
-impl SessionSnapshot {
-    pub fn now() -> Self {
-        SessionSnapshot {
-            locked: screen_locked(),
-            display_asleep: display_asleep(),
-            slept: time_asleep_since_boot(),
-        }
+/// The session as it is now.
+pub fn snapshot() -> SessionSnapshot {
+    SessionSnapshot {
+        locked: screen_locked(),
+        display_asleep: display_asleep(),
+        slept: time_asleep_since_boot(),
     }
-}
-
-/// Changes between two snapshots, in the order they most plausibly happened:
-/// "going down" edges, then a sleep/wake pair, then "coming up" edges (the
-/// same rule as the macOS implementation).
-pub fn diff(prev: &SessionSnapshot, next: &SessionSnapshot) -> Vec<SessionChange> {
-    let mut out = Vec::new();
-    if !prev.locked && next.locked {
-        out.push(SessionChange::Locked);
-    }
-    if !prev.display_asleep && next.display_asleep {
-        out.push(SessionChange::DisplaySleep);
-    }
-    if next.slept.saturating_sub(prev.slept) >= SLEEP_DETECTION_THRESHOLD {
-        out.push(SessionChange::SystemSleep);
-        out.push(SessionChange::SystemWake);
-    }
-    if prev.locked && !next.locked {
-        out.push(SessionChange::Unlocked);
-    }
-    if prev.display_asleep && !next.display_asleep {
-        out.push(SessionChange::DisplayWake);
-    }
-    out
 }
 
 /// [`SessionState`] for Windows.
 #[derive(Debug)]
 pub struct WinSession {
-    last: SessionSnapshot,
+    watch: SessionWatch,
 }
 
 impl Default for WinSession {
@@ -576,16 +539,14 @@ impl WinSession {
     pub fn new() -> Self {
         ensure_display_watch();
         WinSession {
-            last: SessionSnapshot::now(),
+            watch: SessionWatch::new(snapshot()),
         }
     }
 
     /// Feed an externally taken snapshot (tests, or callers that already
     /// sampled the state this tick).
     pub fn observe(&mut self, next: SessionSnapshot) -> Vec<SessionChange> {
-        let changes = diff(&self.last, &next);
-        self.last = next;
-        changes
+        self.watch.observe(next)
     }
 }
 
@@ -603,7 +564,7 @@ impl SessionState for WinSession {
     }
 
     fn poll_changes(&mut self) -> Vec<SessionChange> {
-        self.observe(SessionSnapshot::now())
+        self.observe(snapshot())
     }
 }
 
@@ -666,16 +627,6 @@ mod tests {
         let _ = unsafe { CloseDesktop(desk) };
     }
 
-    use SessionChange::*;
-
-    fn snap(locked: bool, display_asleep: bool, slept_s: u64) -> SessionSnapshot {
-        SessionSnapshot {
-            locked,
-            display_asleep,
-            slept: Duration::from_secs(slept_s),
-        }
-    }
-
     #[test]
     fn idle_wraps() {
         assert_eq!(idle_ms(5_000, 2_000), 3_000);
@@ -703,61 +654,6 @@ mod tests {
         // Unbiased ahead of total (resolution noise) saturates at zero.
         assert_eq!(asleep_from(1_000, 20_000_000), Duration::ZERO);
         assert_eq!(asleep_from(0, u64::MAX), Duration::ZERO);
-    }
-
-    #[test]
-    fn no_change_no_events() {
-        let s = snap(false, false, 10);
-        assert!(diff(&s, &s).is_empty());
-        let l = snap(true, true, 10);
-        assert!(diff(&l, &l).is_empty());
-    }
-
-    #[test]
-    fn single_edges() {
-        assert_eq!(
-            diff(&snap(false, false, 0), &snap(true, false, 0)),
-            vec![Locked]
-        );
-        assert_eq!(
-            diff(&snap(true, false, 0), &snap(false, false, 0)),
-            vec![Unlocked]
-        );
-        assert_eq!(
-            diff(&snap(false, false, 0), &snap(false, true, 0)),
-            vec![DisplaySleep]
-        );
-        assert_eq!(
-            diff(&snap(false, true, 0), &snap(false, false, 0)),
-            vec![DisplayWake]
-        );
-    }
-
-    #[test]
-    fn sleep_gap_orders_down_then_sleep_then_up() {
-        assert_eq!(
-            diff(&snap(false, false, 5), &snap(true, false, 3605)),
-            vec![Locked, SystemSleep, SystemWake]
-        );
-        assert_eq!(
-            diff(&snap(true, true, 0), &snap(false, false, 600)),
-            vec![SystemSleep, SystemWake, Unlocked, DisplayWake]
-        );
-        assert!(
-            diff(&snap(false, false, 100), &snap(false, false, 0)).is_empty(),
-            "clock going backwards is ignored"
-        );
-        assert!(diff(&snap(false, false, 1), &snap(false, false, 2)).is_empty());
-    }
-
-    #[test]
-    fn observe_is_edge_triggered() {
-        let mut s = WinSession {
-            last: snap(false, false, 0),
-        };
-        assert_eq!(s.observe(snap(true, false, 0)), vec![Locked]);
-        assert!(s.observe(snap(true, false, 0)).is_empty(), "once");
-        assert_eq!(s.observe(snap(false, false, 0)), vec![Unlocked]);
     }
 
     #[test]

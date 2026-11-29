@@ -40,6 +40,7 @@
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use faro_platform::vpn::is_routable_tunnel_addr;
 use faro_platform::{DisplayHealth, PermissionState, TamperSignal, TamperSignals};
 
 use crate::capture::screen_capture_permission;
@@ -178,17 +179,6 @@ fn is_tunnel_name(name: &str) -> bool {
         name.strip_prefix(p)
             .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
     })
-}
-
-/// Addresses that indicate a routed tunnel (see module docs).
-fn is_routable_tunnel_addr(addr: &IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_loopback() && !v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            let link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
-            !v6.is_unspecified() && !v6.is_loopback() && !link_local
-        }
-    }
 }
 
 /// Pure VPN heuristic over an interface snapshot (see module docs).

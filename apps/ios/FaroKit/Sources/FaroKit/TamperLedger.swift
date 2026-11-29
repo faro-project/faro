@@ -328,11 +328,6 @@ public struct TamperLedger: Sendable {
     private func withLock<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(
             at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(lockURL.path, O_RDWR | O_CREAT, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { flock(fd, LOCK_UN) }
-        return try body()
+        return try withFileLock(lockURL, failure: CocoaError(.fileWriteUnknown)) { _ in try body() }
     }
 }

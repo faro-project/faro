@@ -46,11 +46,6 @@ pub use faro_client::enroll::{
     EndorsementPoll, InstanceInfo, MAX_INSTANCE_NAME,
 };
 
-/// The old name of [`key_fingerprint`], still called by `faro-android`.
-/// Remove it once that crate calls `key_fingerprint`.
-#[doc(hidden)]
-pub use faro_client::enroll::key_fingerprint as device_fingerprint;
-
 #[derive(Debug, thiserror::Error)]
 pub enum EnrollError {
     #[error(transparent)]

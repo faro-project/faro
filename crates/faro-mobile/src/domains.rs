@@ -35,17 +35,14 @@ pub const MAX_DOMAINS_BUNDLE_BYTES: u64 = 128 << 20;
 pub const DOMAINS_DIR: &str = "domains";
 /// The manifest's name in an installed bundle's directory.
 pub const DOMAINS_MANIFEST_FILE: &str = "domains.manifest.json";
-/// The `integrity_failure` component for an installed bundle that no
-/// longer matches what was installed (the desktop service's string).
-pub const DOMAINS_UPDATE_CHANGED: &str = "domain list update (changed)";
-/// The `integrity_failure` component for a tunnel with no packaged list
-/// (the desktop service's string).
-pub const DOMAINS_MISSING: &str = "domain list (missing)";
-/// The `integrity_failure` component for a packaged list that is there
-/// but fails its checks.
-pub const DOMAINS_UNUSABLE: &str = "domain list (cannot load)";
+/// The `integrity_failure` components, the same on every client
+/// (`faro_detect`): an installed bundle that no longer matches what was
+/// installed, and a packaged list that is missing, altered or can't be
+/// used ([`faro_detect::domains_failure`]).
+pub use faro_detect::{DOMAINS_CHANGED, DOMAINS_MISSING, DOMAINS_UNUSABLE, DOMAINS_UPDATE_CHANGED};
 /// The components a tunnel running without a domain list reports.
-pub(crate) const DOMAINS_LOAD_COMPONENTS: [&str; 2] = [DOMAINS_MISSING, DOMAINS_UNUSABLE];
+pub(crate) const DOMAINS_LOAD_COMPONENTS: [&str; 3] =
+    [DOMAINS_MISSING, DOMAINS_CHANGED, DOMAINS_UNUSABLE];
 
 /// One installed bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

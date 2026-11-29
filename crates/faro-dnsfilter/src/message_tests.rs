@@ -11,7 +11,7 @@ use crate::dns::{self, qtype, DnsError};
 use crate::framer::{message_upstream_addr, MAX_MESSAGE_REPLY};
 use crate::packet::parse_udp;
 use crate::session::{Skipped, MAX_QUERY, MAX_UPSTREAMS, TCP_TIMEOUT_MS, UDP_TIMEOUT_MS};
-use crate::tests::{categorizer, query, v4_packet};
+use crate::tests::{addr, ask, engine_for as engine, response, rr, v4_packet, wire, PTR_Q};
 use crate::*;
 use faro_detect::Category;
 use std::net::SocketAddr;
@@ -26,57 +26,8 @@ enum Client {
     Tcp(u64),
 }
 
-fn addr(s: &str) -> SocketAddr {
-    s.parse().unwrap()
-}
-
 fn udp_client() -> Client {
     Client::Udp(addr("127.0.0.1:53000"))
-}
-
-/// A query for `name`, id 0x7777, as a message.
-fn ask(name: &str) -> Vec<u8> {
-    let labels: Vec<&[u8]> = name.split('.').map(str::as_bytes).collect();
-    query(0x0100, 1, &labels)
-}
-
-/// A name in wire form, uncompressed.
-fn wire(name: &str) -> Vec<u8> {
-    let mut w = vec![];
-    for l in name.split('.').filter(|l| !l.is_empty()) {
-        w.push(l.len() as u8);
-        w.extend_from_slice(l.as_bytes());
-    }
-    w.push(0);
-    w
-}
-
-/// One record owned by the question's name (a pointer to offset 12).
-fn rr(rtype: u16, rdata: &[u8]) -> Vec<u8> {
-    let mut r = vec![0xc0, 0x0c];
-    r.extend_from_slice(&rtype.to_be_bytes());
-    r.extend_from_slice(&[0, 1, 0, 0, 0x0e, 0x10]);
-    r.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
-    r.extend_from_slice(rdata);
-    r
-}
-
-/// The response to `q` with these answer records.
-fn response(q: &[u8], answers: &[Vec<u8>]) -> Vec<u8> {
-    let parsed = dns::parse_query(q).unwrap();
-    let mut m = q[..2].to_vec();
-    m.extend_from_slice(&[0x81, 0x80, 0, 1]);
-    m.extend_from_slice(&(answers.len() as u16).to_be_bytes());
-    m.extend_from_slice(&[0, 0, 0, 0]);
-    m.extend_from_slice(parsed.question_bytes());
-    for a in answers {
-        m.extend_from_slice(a);
-    }
-    m
-}
-
-fn engine(config: FilterConfig) -> Engine {
-    Engine::new(Filter::new(categorizer(), &config).unwrap())
 }
 
 fn config() -> FilterConfig {
@@ -220,7 +171,7 @@ fn a_message_reply_to_wraps_only_its_answer() {
         panic!("not forwarded");
     };
     assert_eq!(reply_to.id(), 0x7777);
-    let a = response(&q, &[rr(qtype::A, &[93, 184, 216, 34])]);
+    let a = response(&q, &[rr(PTR_Q, qtype::A, &[93, 184, 216, 34])]);
     assert_eq!(reply_to.wrap(&a).unwrap(), a);
     assert_eq!(reply_to.wrap(&q), Err(WrapError::NotTheResponse));
     assert_eq!(reply_to.wrap(&a[..11]), Err(WrapError::NotTheResponse));
@@ -270,7 +221,7 @@ fn a_forwarded_message_gets_an_id_of_its_own_and_its_answer_goes_to_its_client()
     let (_, payload) = forward(&mut s, client, "www.wikipedia.org");
     let asked = ask("www.wikipedia.org");
     assert_eq!(&payload[2..], &asked[2..], "only the id changes");
-    let answer = response(&payload, &[rr(qtype::A, &[93, 184, 216, 34])]);
+    let answer = response(&payload, &[rr(PTR_Q, qtype::A, &[93, 184, 216, 34])]);
     let r = reply(s.answer(addr(UPSTREAM), &answer, false, T0 + 5, true));
     assert_eq!(r.client, client);
     assert_eq!(&r.message[..2], &asked[..2], "the client's id");
@@ -363,7 +314,7 @@ fn without_an_upstream_allowed_names_fail_fast() {
 fn a_blocked_alias_gets_nxdomain_and_an_unreadable_answer_servfail() {
     let mut s = session();
     let (_, payload) = forward(&mut s, udp_client(), "innocent.test");
-    let a = response(&payload, &[rr(qtype::CNAME, &wire("x.porn.test"))]);
+    let a = response(&payload, &[rr(PTR_Q, qtype::CNAME, &wire("x.porn.test"))]);
     let r = reply(s.answer(addr(UPSTREAM), &a, false, T0, true));
     assert_eq!(
         r.message,
@@ -374,7 +325,7 @@ fn a_blocked_alias_gets_nxdomain_and_an_unreadable_answer_servfail() {
         "x.porn.test"
     );
     let (_, payload) = forward(&mut s, udp_client(), "innocent.test");
-    let a = response(&payload, &[rr(qtype::CNAME, &[0xc0, 0xff])]);
+    let a = response(&payload, &[rr(PTR_Q, qtype::CNAME, &[0xc0, 0xff])]);
     let r = reply(s.answer(addr(UPSTREAM), &a, false, T0, true));
     assert_eq!(
         r.message,
@@ -404,7 +355,13 @@ fn a_truncated_answer_is_fetched_again_over_tcp_and_sent_whole() {
     );
     // Far larger than a tunnel's MTU: one message all the same.
     let records: Vec<Vec<u8>> = (0..300)
-        .map(|i| rr(16, &[vec![60u8], vec![b'a' + (i % 26) as u8; 60]].concat()))
+        .map(|i| {
+            rr(
+                PTR_Q,
+                16,
+                &[vec![60u8], vec![b'a' + (i % 26) as u8; 60]].concat(),
+            )
+        })
         .collect();
     let full = response(&payload, &records);
     assert!(full.len() > 20_000);
@@ -427,9 +384,9 @@ fn an_answer_too_large_for_a_datagram_gets_servfail() {
     ));
     // One TXT record that takes the answer just past the limit, as only
     // TCP can carry.
-    let head = response(&payload, &[rr(16, &[])]).len();
+    let head = response(&payload, &[rr(PTR_Q, 16, &[])]).len();
     let rdata = vec![0u8; MAX_MESSAGE_REPLY + 1 - head];
-    let full = response(&payload, &[rr(16, &rdata)]);
+    let full = response(&payload, &[rr(PTR_Q, 16, &rdata)]);
     assert_eq!(full.len(), MAX_MESSAGE_REPLY + 1);
     let r = reply(s.answer(addr(UPSTREAM), &full, true, T0, true));
     assert_eq!(
@@ -438,7 +395,7 @@ fn an_answer_too_large_for_a_datagram_gets_servfail() {
     );
     // One byte less passes.
     let (_, payload) = forward(&mut s, udp_client(), "huge.test");
-    let full = response(&payload, &[rr(16, &rdata[1..])]);
+    let full = response(&payload, &[rr(PTR_Q, 16, &rdata[1..])]);
     let r = reply(s.answer(addr(UPSTREAM), &full, false, T0, true));
     assert_eq!(r.message.len(), MAX_MESSAGE_REPLY);
 }
