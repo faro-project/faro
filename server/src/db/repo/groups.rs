@@ -1228,7 +1228,8 @@ pub async fn live_invite_for_email<'e>(
         "SELECT 1 AS x FROM group_invites i
          JOIN accountability_groups g ON g.id = i.group_id
          WHERE i.email = $1 AND i.used_at IS NULL AND i.expires_at > $2
-           AND g.archived_at IS NULL",
+           AND g.archived_at IS NULL
+           AND i.inviter_id IN (SELECT id FROM users WHERE disabled = 0)",
     )
     .bind(email)
     .bind(now_ms)

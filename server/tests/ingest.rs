@@ -311,7 +311,12 @@ async fn device_requests_need_fresh_timestamps_and_valid_signatures() {
     let now = t.clock_ms();
 
     // Stale and future timestamps.
-    for ts in [now - REQUEST_MAX_SKEW_MS - 1, now + REQUEST_MAX_SKEW_MS + 1] {
+    for ts in [
+        now - REQUEST_MAX_SKEW_MS - 1,
+        now + REQUEST_MAX_SKEW_MS + 1,
+        i64::MIN,
+        i64::MAX,
+    ] {
         let r = t
             .send(dev.request(Method::POST, "/v1/events:batch", &body, ts))
             .await;
@@ -517,6 +522,12 @@ async fn bad_heartbeats_are_rejected() {
         .sign_heartbeat(heartbeat(&t, &dev, now - 3_600_000, None));
     let r = t.device_post(&dev, "/v1/heartbeat", &hb).await;
     assert_eq!(r.error_code(), "stale_heartbeat");
+    // A timestamp at the edge of i64 is refused, not overflowed.
+    for ts in [i64::MIN, i64::MAX] {
+        let hb = dev.key.sign_heartbeat(heartbeat(&t, &dev, ts, None));
+        let r = t.device_post(&dev, "/v1/heartbeat", &hb).await;
+        assert!(r.status.is_client_error(), "{ts}: {:?}", r.body);
+    }
 
     use sqlx::Row;
     let seen: Option<i64> = sqlx::query("SELECT last_seen_at FROM devices WHERE id = $1")

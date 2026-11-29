@@ -298,7 +298,7 @@ Every urgent signal in this table, and removing an ally, reaches people as a tam
 
 *Status (Windows): implemented for a stopped service (its heartbeats stop, so the instance raises a missed check-in alert), a killed agent, a clock change (Windows tells the service), and program files made writable by a non-administrator (`IntegrityFailure`). A VPN and a virtual machine are context only, as on a Mac (the "Browser without extension, VPN, VM, RDP" row in the table above).*
 
-**Instance downtime vs. device tamper.** On a self-hosted instance, the server itself can go down (a power cut, a Pi reboot). The liveness monitor records its own uptime. After an instance restart it waits for the grace period before judging any device, and it never treats a gap that overlaps its own downtime as device silence. Devices queue events offline and upload them later, and the hash chain shows whether anything is missing.
+**Instance downtime vs. device tamper.** On a self-hosted instance, the server itself can go down (a power cut, a Pi reboot). The liveness monitor records its own uptime (`instance_uptime`). After an instance restart it waits for the grace period, counted from when the current run started, before judging any device, so a gap that overlaps its own downtime is not taken as device silence. That start is held in memory: the judging itself does not read the `instance_uptime` table. Devices queue events offline and upload them later, and the hash chain shows whether anything is missing.
 
 ### 3.8 Distribution and updates in a self-hosted world
 

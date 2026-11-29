@@ -1477,12 +1477,12 @@ async fn the_admin_group_list_is_paged() {
     // Newest first, one at a time, and the last page has no cursor.
     let p1 = t.get("/admin/api/groups?limit=1", Some(&admin_s)).await;
     assert_eq!(p1.status, StatusCode::OK, "{:?}", p1.body);
-    assert_eq!(ids(&p1), [second.to_string()]);
+    assert_eq!((ids(&p1).len(), ids(&p1)[0].as_str()), (1, second.as_str()));
     assert_eq!(p1.body["next_offset"], 1);
     let p2 = t
         .get("/admin/api/groups?limit=1&offset=1", Some(&admin_s))
         .await;
-    assert_eq!(ids(&p2), [first.to_string()]);
+    assert_eq!((ids(&p2).len(), ids(&p2)[0].as_str()), (1, first.as_str()));
     assert!(p2.body.get("next_offset").is_none(), "{:?}", p2.body);
     assert_eq!(
         p2.body["groups"][0]["facilitators"][0]["display_name"],

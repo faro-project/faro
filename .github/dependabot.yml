@@ -1,0 +1,8 @@
+# Only the Docker base images in deploy/Dockerfile (pinned by digest, which
+# nothing else moves). Cargo, npm and Actions updates are handled elsewhere.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly

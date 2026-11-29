@@ -88,6 +88,9 @@ Faro limits how often one address may try sign-in links, setup, enrollment codes
    ```
 
    If a request arrives from the proxy without the header, all your users share one limit, and Faro logs `behind_proxy is set but a request arrived from the proxy without a usable X-Forwarded-For` once.
+
+   **Keep invitation links out of the proxy's logs.** The page link carries its token after a `#`, which browsers never send. But the page then asks Faro about it at `/v1/invites/TOKEN`, `/v1/group-invites/TOKEN` and their `/accept` and `/decline`, so your proxy's access log holds the token. A token works once, only for the invited address and for 7 days, so an old log line is of little use, but don't send access logs to anyone else without removing those paths (in nginx, `access_log off;` inside `location ~ ^/v1/(group-)?invites?/ { … }`, or in Caddy, a log filter on `request>uri`).
+
 2. **Only the proxy should reach Faro's port.** Keep Faro listening on loopback: `listen = "127.0.0.1:8080"` without Docker ([section 12](#12-without-docker-the-binary-and-systemd)), or the `127.0.0.1:8080:8080` port line in `docker-compose.yml`. Faro only believes `X-Forwarded-For` from loopback and private network addresses (your own machine, the Docker network, your LAN), so a request that reaches the port straight from the internet is limited by its own address and logged once; but anything on your local network could still make the header up.
 
 Run `faro-server doctor --behind-proxy` (or set `behind_proxy = true` in the config, `FARO_BEHIND_PROXY=true` in `faro.env`) so `doctor` checks the instance the way `serve` runs it.
