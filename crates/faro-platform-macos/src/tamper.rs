@@ -279,7 +279,9 @@ impl TamperSignals for MacTamper {
         // Without Screen Recording every other window reads "not shared"
         // (see `hidden_windows`), so only read with it.
         if now.screen_recording {
-            out.extend(self.hidden.observe(&hidden_windows::read_now()));
+            let now = std::time::Instant::now();
+            let reading = hidden_windows::read_now(self.hidden.trusts_unreliable_at(now));
+            out.extend(self.hidden.observe_at(&reading, now));
         }
         out.extend(self.display_signals());
         out

@@ -56,9 +56,6 @@ const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
 const K_SEC_CS_REQUIREMENT_INFORMATION: u32 = 1 << 2;
 /// `kSecCSDynamicInformation`.
 const K_SEC_CS_DYNAMIC_INFORMATION: u32 = 1 << 3;
-/// `kSecCSBasicValidateOnly`: `kSecCSDoNotValidateExecutable |
-/// kSecCSDoNotValidateResources`.
-const K_SEC_CS_BASIC_VALIDATE_ONLY: u32 = (1 << 1) | (1 << 2);
 
 /// Code-signing flags (`<kern/cs_blobs.h>`). The same bits are used in a
 /// signature's static flags (`kSecCodeInfoFlags`) and the kernel's
@@ -296,26 +293,17 @@ impl Guest {
     }
 
     /// Whether the running code is validly signed and, if given, satisfies
-    /// `requirement`.
+    /// `requirement`. This is the dynamic check: the kernel's status of the
+    /// process (it checks the executable's pages as they load), the code
+    /// directory, signature and certificates, and the parts of the bundle
+    /// the code directory seals besides its resource files (Info.plist,
+    /// entitlements). It does not hash every file of the bundle, so it is
+    /// cheap enough to run on a poll.
     pub fn check(&self, requirement: Option<&Requirement>) -> Result<(), SecError> {
-        self.check_with(requirement, 0)
-    }
-
-    /// [`Guest::check`] without hashing the executable and the bundle's
-    /// resources on disk: the signature, its certificates and the
-    /// requirement are checked, and the kernel's own page checks stand for
-    /// the executable (callers check `CS_VALID` in
-    /// [`SigningInfo::dynamic_status`]). Cheap enough to run on every poll
-    /// for a large app.
-    pub fn check_signature(&self, requirement: Option<&Requirement>) -> Result<(), SecError> {
-        self.check_with(requirement, K_SEC_CS_BASIC_VALIDATE_ONLY)
-    }
-
-    fn check_with(&self, requirement: Option<&Requirement>, flags: u32) -> Result<(), SecError> {
         let req = requirement.map_or(ptr::null(), |r| as_ref(&r.0));
         // SAFETY: `self.0` is a valid SecCode and `req` null or a valid
         // SecRequirement.
-        match unsafe { SecCodeCheckValidity(as_ref(&self.0), flags, req) } {
+        match unsafe { SecCodeCheckValidity(as_ref(&self.0), 0, req) } {
             0 => Ok(()),
             s => Err(SecError::Status(s)),
         }
