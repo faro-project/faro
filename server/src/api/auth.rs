@@ -110,12 +110,7 @@ pub async fn request_link(
             token = token.as_str(),
         ),
     };
-    let mailer = state.mailer();
-    tokio::spawn(async move {
-        if let Err(e) = mailer.send(mail).await {
-            tracing::warn!(error = %e, "could not send sign-in email");
-        }
-    });
+    crate::mailer::send_detached(&state.mailer(), mail, "sign-in");
     Ok(accepted())
 }
 

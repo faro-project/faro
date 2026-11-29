@@ -372,7 +372,81 @@ impl StoredSettings {
     }
 }
 
+impl StoredSettings {
+    /// Each override on its own, by name: copies that one field of `from`
+    /// into `to`. The registration mode and the allowed domains are one unit
+    /// (open mode needs domains), as are the retention windows with
+    /// `retention_before`, which says which of them were shortened.
+    #[allow(clippy::type_complexity)]
+    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 9] {
+        [
+            ("registration", |t, f| {
+                t.registration_mode = f.registration_mode;
+                t.allowed_email_domains.clone_from(&f.allowed_email_domains);
+            }),
+            ("retention", |t, f| {
+                t.retention_event_header_days = f.retention_event_header_days;
+                t.retention_blob_days = f.retention_blob_days;
+                t.retention_alert_days = f.retention_alert_days;
+                t.retention_before = f.retention_before;
+            }),
+            ("liveness grace", |t, f| {
+                t.liveness_grace_secs = f.liveness_grace_secs;
+            }),
+            ("update channel", |t, f| {
+                t.update_channel.clone_from(&f.update_channel);
+            }),
+            ("groups on or off", |t, f| {
+                t.groups_enabled = f.groups_enabled
+            }),
+            ("who can create groups", |t, f| {
+                t.groups_who_can_create = f.groups_who_can_create;
+            }),
+            ("who can list and invite", |t, f| {
+                t.groups_who_can_list = f.groups_who_can_list;
+                t.groups_who_can_invite = f.groups_who_can_invite;
+            }),
+            ("invitations create accounts", |t, f| {
+                t.groups_invites_create_accounts = f.groups_invites_create_accounts;
+            }),
+            ("groups per person", |t, f| {
+                t.groups_max_per_user = f.groups_max_per_user;
+            }),
+        ]
+    }
+}
+
 impl InstanceSettings {
+    /// Like [`Self::resolve`], but a stored override that conflicts with the
+    /// config file is dropped on its own, and the rest still apply: an
+    /// unrelated setting (groups an admin turned off) must not come back on
+    /// because a retention value no longer validates. Returns the names of
+    /// the overrides that were dropped.
+    pub fn resolve_dropping_conflicts(
+        config: &Config,
+        stored: &StoredSettings,
+    ) -> (Self, Vec<&'static str>) {
+        if let Ok(s) = Self::resolve(config, stored) {
+            return (s, Vec::new());
+        }
+        let mut kept = StoredSettings::default();
+        let mut dropped = Vec::new();
+        for (name, copy) in StoredSettings::fields() {
+            let mut trial = kept.clone();
+            copy(&mut trial, stored);
+            if trial == kept {
+                continue;
+            }
+            if Self::resolve(config, &trial).is_ok() {
+                kept = trial;
+            } else {
+                dropped.push(name);
+            }
+        }
+        let settings = Self::resolve(config, &kept).unwrap_or_else(|_| Self::from_config(config));
+        (settings, dropped)
+    }
+
     /// The config file's values alone.
     pub fn from_config(c: &Config) -> Self {
         InstanceSettings {
@@ -469,6 +543,39 @@ mod tests {
         };
         c.validate().unwrap();
         c
+    }
+
+    #[test]
+    fn a_conflicting_override_is_dropped_alone() {
+        let c = cfg();
+        let stored = StoredSettings {
+            // Open registration with no domains does not validate...
+            registration_mode: Some(RegistrationMode::Open),
+            allowed_email_domains: Some(Vec::new()),
+            // ...and must not bring back what the admin turned off.
+            groups_enabled: Some(false),
+            retention_blob_days: Some(45),
+            ..StoredSettings::default()
+        };
+        assert!(InstanceSettings::resolve(&c, &stored).is_err());
+        let (s, dropped) = InstanceSettings::resolve_dropping_conflicts(&c, &stored);
+        assert_eq!(dropped, ["registration"]);
+        assert_eq!(s.registration, c.registration);
+        assert!(!s.groups.enabled);
+        assert_eq!(s.retention.blob_days, 45);
+        let (_, none) =
+            InstanceSettings::resolve_dropping_conflicts(&c, &StoredSettings::default());
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_config_file_has_the_same_upper_bounds() {
+        let mut c = cfg();
+        c.retention.blob_days = MAX_RETENTION_DAYS + 1;
+        assert!(c.validate().is_err());
+        let mut c = cfg();
+        c.liveness.grace_secs = MAX_GRACE_SECS + 1;
+        assert!(c.validate().is_err());
     }
 
     #[test]

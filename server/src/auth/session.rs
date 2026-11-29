@@ -6,7 +6,9 @@
 //!   the main CSRF defence), `Secure` and the `__Host-` prefix unless `--dev`.
 //! * State-changing endpoints additionally require a JSON body
 //!   ([`crate::api::ApiJson`]), which a cross-site form cannot produce
-//!   without a CORS preflight that we never approve.
+//!   without a CORS preflight that we never approve, and a request that
+//!   carries the cookie must be provably same-origin ([`crate::csrf`]), which
+//!   also covers the routes that take no body.
 
 use crate::db::repo::{sessions, users::User};
 use crate::error::AppError;

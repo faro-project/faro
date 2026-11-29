@@ -298,7 +298,7 @@ Every urgent signal in this table, and removing an ally, reaches people as a tam
 
 *Status (Windows): implemented for a stopped service (its heartbeats stop, so the instance raises a missed check-in alert), a killed agent, a clock change (Windows tells the service), and program files made writable by a non-administrator (`IntegrityFailure`). A VPN and a virtual machine are context only, as on a Mac (the "Browser without extension, VPN, VM, RDP" row in the table above).*
 
-**Instance downtime vs. device tamper.** On a self-hosted instance, the server itself can go down (a power cut, a Pi reboot). The liveness monitor records its own uptime. After an instance restart it waits for the grace period before judging any device, and it never treats a gap that overlaps its own downtime as device silence. Devices queue events offline and upload them later, and the hash chain shows whether anything is missing.
+**Instance downtime vs. device tamper.** On a self-hosted instance, the server itself can go down (a power cut, a Pi reboot). The liveness monitor records its own uptime (`instance_uptime`). After an instance restart it waits for the grace period, counted from when the current run started, before judging any device, so a gap that overlaps its own downtime is not taken as device silence. That start is held in memory: the judging itself does not read the `instance_uptime` table. Devices queue events offline and upload them later, and the hash chain shows whether anything is missing.
 
 ### 3.8 Distribution and updates in a self-hosted world
 
@@ -329,7 +329,7 @@ It does **not** run ML, decrypt anything, build reports or hold any unblurred im
 | Concern | Default | Scales to | Status |
 |---|---|---|---|
 | Delivery | A `faro-server` binary and an official **container image** (multi-arch: amd64, arm64) | Helm chart | Binary and image built. The binary is glibc-linked, not static (`deploy/Dockerfile`). Helm chart planned. |
-| Database | **SQLite** (WAL, `sqlx`), a single file | **Postgres** for colleges or large ministries (same code via `sqlx`, chosen by `FARO_DATABASE_URL`) | SQLite built. Postgres is experimental and unsupported in the beta. |
+| Database | **SQLite** (WAL, `sqlx`), a single file | **Postgres** for colleges or large ministries (same code via `sqlx`, chosen by `FARO_DATABASE_URL`) | SQLite built. Postgres is experimental and unsupported in the beta: every write transaction takes one advisory lock first (`Db::begin_write`), which gives it SQLite's one-writer behaviour, but that path has not been run against a real server. |
 | Blob storage | **Local disk** directory | Any S3-compatible store (MinIO, R2, B2, AWS) | Local disk built. S3 planned (`server/src/blob.rs`). |
 | HTTPS | **Built-in ACME** (`rustls-acme`) when given a domain | Behind an existing reverse proxy (Caddy, nginx, Traefik) with `--behind-proxy` | Built. |
 | Email | Any **SMTP** server (church Google Workspace / Microsoft 365, Mailgun, SES) | n/a | Built. |
@@ -449,7 +449,7 @@ DELETE /admin/api/users/{id}     an admin asks for someone else's account to be 
 POST /admin/api/users/{id}/deletion/cancel   an admin cancels a deletion an admin asked for
 GET  /v1/branding                 instance logo id, welcome line, support contact (public; only what is switched on)
 GET  /v1/branding/logo/{id}.png   the logo, re-encoded by the server; the id changes with the logo
-GET /admin/api/groups             group names and counts, no rosters (admins only)
+GET /admin/api/groups             group names and counts, no rosters, paged (admins only)
 DELETE /admin/api/groups/{id}     close a group as an admin (logged)
 PUT /admin/api/groups/{id}/listed unlist or relist a group (logged)
 /admin/*                          admin console (instance admins only, metadata only)

@@ -229,7 +229,7 @@ Reach out is not tamper-class: recipients can move it to the digest or switch it
 
 ### 8.4 Meetings
 
-Facilitators can set a meeting schedule: a weekly or fortnightly weekday, a time with a fixed UTC offset (the server has no time-zone database, as with quiet hours), and an optional free-text place ("Room 104" or "Zoom, see group chat"). Participants get a reminder before each meeting (default: 2 hours before, switchable per person). The reminder email doesn't name the group (principle 7): *"Your group on faro.example.org meets at 7:00 pm today."* In groups of more than 32 participants, reminders default to in-app and Web Push only, and each person can turn email on (§10.5).
+Facilitators can set a meeting schedule: a weekly or fortnightly weekday, a time with a fixed UTC offset (meetings do not use the time-zone database that quiet hours do, so a daylight-saving change moves them by an hour until a facilitator saves them again), and an optional free-text place ("Room 104" or "Zoom, see group chat"). Participants get a reminder before each meeting (default: 2 hours before, switchable per person). The reminder email doesn't name the group (principle 7): *"Your group on faro.example.org meets at 7:00 pm today."* In groups of more than 32 participants, reminders default to in-app and Web Push only, and each person can turn email on (§10.5).
 
 The meeting is what §7.5's "Compare at your next meeting" list and §8.6's check-in prompt are timed around. The place is plaintext and visible to the operator, and the form says so.
 
@@ -258,7 +258,7 @@ A facilitator can invite several people at once, by pasting email addresses or p
 - **New people** get the same email with a 7-day link. Under `invite-only` registration, a group invite lets that address create an account, like an ally invite does today, unless the admin turns that off (§13).
 - Accepting shows the group's name, description, facilitators, meeting, a plain explanation that joining shares nothing about their computer, and the "What this group can see about me" settings, all off.
 - **An invitation stands only while its sender could send it now.** It stops working when the sender leaves or is removed, or when inviting is narrowed so that they no longer may (the group or the instance limits it to facilitators, or they step down). Someone can hold more than one invitation to a group (by address and by account, from different people). Joining spends all of them, and so does leaving or being removed, so nobody comes back on a leftover one.
-- **Limits on invitations.** Each invitation is an email from the instance, so one person has at most 200 open at once (the same number as a group's), may send 200 a day in all groups, and one address gets at most 3 invitation emails a day from anyone. A request over the daily limit is refused (`429 rate_limited`); an address over its own is skipped like a repeat. A declined invitation counts as standing until it would have expired, so a person who said no isn't invited to the same group again at once, and the inviter sees it as `pending` until then, the same as an invitation nobody answered (then "Not accepted", whatever happened). Invitation emails go out directly, like ally invitations and sign-in links, since the address may have no account to hold preferences; they are not retried.
+- **Limits on invitations.** Each invitation is an email from the instance, so one person has at most 200 open at once (the same number as a group's), may send 200 a day in all groups, and one address gets at most 3 invitation emails a day from anyone. A request over the daily limit is refused (`429 rate_limited`); an address over its own is skipped like a repeat. A declined invitation counts as standing until it would have expired, so a person who said no isn't invited to the same group again at once, and the inviter sees it as `pending` until then, the same as an invitation nobody answered (then "Not accepted", whatever happened). Invitation emails go out directly, like ally invitations and sign-in links, since the address may have no account to hold preferences; they are not retried. All three go through one helper (`mailer::send_detached`), which sends in the background and logs only an error code on failure; the notification queue is keyed by an account, so it cannot hold mail to an address that has none.
 
 For a new person who wants to be monitored, the group page links them to the normal member onboarding (MEMBER-GUIDE.md). Joining a group doesn't require being a member or an ally.
 
@@ -601,7 +601,7 @@ GET|PUT /v1/me/group-sign-key                      an ally-only facilitator's si
 POST   /v1/groups/{id}/posts                       {audience?, user_ids?, message}: a check-in or a reply
 GET    /v1/groups/{id}/posts?before=               the feed the caller may read, 50 a page
 
-GET    /admin/api/groups                           metadata only: name, size, facilitators, listed, dates, flags
+GET    /admin/api/groups?limit=&offset=            metadata only (name, size, facilitators, listed, dates, flags), paged: {groups, next_offset}
 PUT    /admin/api/groups/{id}/listed               {listed: false}   (admin log + notice to facilitators)
 DELETE /admin/api/groups/{id}                      archive (admin log + notices)
 ```

@@ -62,6 +62,12 @@ pub struct Db {
     backend: Backend,
 }
 
+/// Advisory-lock key shared by every write transaction on Postgres ("FARO"
+/// in ASCII, so it is recognisable in `pg_locks`).
+pub const WRITE_LOCK_KEY: i64 = 0x4641_524F;
+
+const POSTGRES_WRITE_LOCK: &str = "SELECT pg_advisory_xact_lock(1178686031)";
+
 impl Db {
     /// Connect to `url`. For SQLite, applies WAL, foreign keys and a busy
     /// timeout to every pooled connection.
@@ -121,10 +127,24 @@ impl Db {
     /// with `SQLITE_BUSY` immediately (without honouring `busy_timeout`) if
     /// another writer committed in between; taking the lock first makes
     /// writers queue politely instead.
+    ///
+    /// On Postgres a plain `BEGIN` would let two writers both count rows and
+    /// both insert (the count-then-insert limits all over the API), because
+    /// the default isolation level does not stop that. So the transaction
+    /// first takes one transaction-scoped advisory lock, [`WRITE_LOCK_KEY`],
+    /// which the next writer waits on until this one commits or rolls back:
+    /// the same one-writer-at-a-time behaviour SQLite has, without needing
+    /// every caller to retry a serialization failure. Reads and writes made
+    /// outside `begin_write` are not covered, as on SQLite. (Postgres is
+    /// experimental and this path has not been run against a real server.)
     pub async fn begin_write(&self) -> Result<Transaction<'static, Any>, sqlx::Error> {
         match self.backend {
             Backend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await,
-            Backend::Postgres => self.pool.begin().await,
+            Backend::Postgres => {
+                let mut tx = self.pool.begin().await?;
+                sqlx::query(POSTGRES_WRITE_LOCK).execute(&mut *tx).await?;
+                Ok(tx)
+            }
         }
     }
 
@@ -148,4 +168,14 @@ pub fn to_i64(v: u64) -> Option<i64> {
 /// only come from corruption; treat them as such.
 pub fn to_u64(v: i64) -> Result<u64, sqlx::Error> {
     u64::try_from(v).map_err(|_| sqlx::Error::Decode("negative value in unsigned column".into()))
+}
+
+#[cfg(test)]
+mod write_lock_tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_statement_uses_the_documented_key() {
+        assert!(POSTGRES_WRITE_LOCK.contains(&WRITE_LOCK_KEY.to_string()));
+    }
 }
