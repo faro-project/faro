@@ -21,8 +21,6 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 thiserror.workspace = true
 zeroize.workspace = true
-# Reduces browser tab URLs to scheme and host (`browser`).
-url = "2.5"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",

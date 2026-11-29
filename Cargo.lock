@@ -1371,7 +1371,6 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-subscriber",
- "url",
  "windows",
  "zeroize",
 ]
