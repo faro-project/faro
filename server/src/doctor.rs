@@ -152,7 +152,8 @@ pub async fn run(cfg: &Config, check_smtp: bool) -> Report {
         r.push(
             "tls",
             Level::Ok,
-            "terminated by your reverse proxy / tunnel",
+            "terminated by your reverse proxy / tunnel; X-Forwarded-For is trusted only from \
+             loopback and private addresses, and the proxy must set it",
         );
     } else if cfg.dev {
         r.push("tls", Level::Warn, "plain HTTP (dev mode)");

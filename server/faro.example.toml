@@ -15,11 +15,15 @@ data_dir = "/var/lib/faro"
 # The address members and allies use to reach this instance.                   FARO_PUBLIC_URL
 public_url = "https://faro.example.org"
 
-# Address to listen on.                                                         FARO_LISTEN
-listen = "0.0.0.0:8080"
+# Address to listen on. Behind a proxy on this machine, keep it on loopback so  FARO_LISTEN
+# only the proxy can reach Faro. With built-in HTTPS (no proxy), use
+# "0.0.0.0:443" and set behind_proxy = false.
+listen = "127.0.0.1:8080"
 
 # Set when running behind Caddy/nginx/Traefik/Cloudflare Tunnel, so client IPs  FARO_BEHIND_PROXY
-# are taken from X-Forwarded-For (used for rate limiting).
+# are taken from X-Forwarded-For (used for rate limiting). The proxy must set or
+# overwrite that header (see docs/SELF-HOSTING.md, "Behind a reverse proxy");
+# Faro only trusts it from loopback and private addresses.
 behind_proxy = true
 
 # Development only: allows http:// public URLs and prints emails to the console. FARO_DEV
