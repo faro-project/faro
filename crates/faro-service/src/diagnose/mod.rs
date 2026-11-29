@@ -310,6 +310,15 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
             &[&env("USERNAME")],
         )
     };
+    // On a Mac (#255): the computer's name (as enrolled, and as macOS
+    // names it) and the accounts' short names, wherever they appear.
+    #[cfg(not(windows))]
+    let r = {
+        let (hosts, users) = local_names(sources, view.as_ref().ok());
+        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let users: Vec<&str> = users.iter().map(String::as_str).collect();
+        r.with_local_names(&hosts, &users)
+    };
     let name = format!("faro-report-{}", compact_utc(now_ms));
     let mut files = Vec::new();
 
@@ -739,6 +748,43 @@ fn command(program: &str, args: &[&str]) -> String {
         }
     }
     o
+}
+
+/// This computer's names and its accounts' short names, for
+/// [`Redactor::with_local_names`]: the device name it was enrolled with,
+/// macOS's computer and host names (when the system is asked), and every
+/// account the status or the agent logs name.
+#[cfg(not(windows))]
+fn local_names(
+    sources: &Sources,
+    view: Option<&crate::status_view::StatusView>,
+) -> (Vec<String>, Vec<String>) {
+    let mut hosts = Vec::new();
+    let mut users: Vec<String> = sources.agent_logs.iter().map(|(a, _)| a.clone()).collect();
+    if let Some(v) = view {
+        if let Some(e) = &v.enrollment {
+            hosts.push(e.device_name.clone());
+        }
+        if let Some(s) = &v.service {
+            users.extend(s.sessions.iter().map(|x| x.account.clone()));
+            users.extend(s.capture.target_account.clone());
+            users.extend(s.permissions.account.clone());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if sources.system {
+        for which in ["ComputerName", "LocalHostName", "HostName"] {
+            let out = std::process::Command::new("/usr/sbin/scutil")
+                .args(["--get", which])
+                .output();
+            if let Some(out) = out.ok().filter(|o| o.status.success()) {
+                hosts.push(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+            }
+        }
+    }
+    hosts.retain(|h| !h.is_empty());
+    users.retain(|u| !u.is_empty());
+    (hosts, users)
 }
 
 /// What `program` printed on stdout, or why not.

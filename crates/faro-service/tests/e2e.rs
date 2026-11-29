@@ -1558,6 +1558,11 @@ async fn a_problem_report_names_the_instance_and_holds_no_secret() {
     for email in [MEMBER_EMAIL, ALLY_EMAIL, ADMIN_EMAIL] {
         assert!(!all.contains(email), "{email} is in the report");
     }
+    // #255: the computer's name goes too, on a Mac as on Windows.
+    assert!(
+        !all.contains(DEVICE_NAME),
+        "the device name is in the report"
+    );
     let files = report.file("files.txt").expect("files.txt").contents();
     assert!(files.contains("outbox.sqlite3"), "{files}");
     dev.shutdown().await;

@@ -228,7 +228,7 @@ pub fn capture_stall_ms(mean_secs: u32) -> u64 {
 const IMPLICIT_SESSION: &str = "";
 /// Longest gap between ticks counted as awake time. A longer gap is the
 /// machine sleeping (the tick loop does not run), so it must not count
-/// towards "no agent for two minutes".
+/// towards [`AGENT_ABSENT_MS`] without an agent.
 const MAX_TICK_GAP_MS: u64 = 5_000;
 /// Awake time after which an agent's claim that the system sleeps is no
 /// longer believed: a sleeping machine does not keep running the service.
