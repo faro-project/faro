@@ -99,9 +99,10 @@ impl DnsSetup {
 
     /// The real thing for this computer, for the installed service: the
     /// resolver on [`RESOLVER_LISTEN`], and the platform's system DNS and
-    /// firewall. `None` where there is no platform implementation yet
-    /// (Windows until #318) or when not running as root, so a development
-    /// run never changes the computer's DNS.
+    /// firewall (macOS: `SCPreferences` and `pf`; Windows: the NRPT rule and
+    /// WFP). `None` where there is no platform implementation (Linux) or when
+    /// not running as root (`LocalSystem` on Windows), so a development run
+    /// never changes the computer's DNS.
     pub fn platform() -> Option<DnsSetup> {
         #[cfg(target_os = "macos")]
         {
@@ -122,7 +123,27 @@ impl DnsSetup {
                 check_every: DNS_CHECK_EVERY,
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            // The installed service runs as LocalSystem; a development run
+            // (even elevated) never changes the computer's DNS.
+            if !faro_platform_windows::acl::running_as_system() {
+                tracing::info!("not running as LocalSystem: the DNS filter is off");
+                return None;
+            }
+            use faro_platform_windows::dns::{wfp::WfpFirewall, win::system_dns, Method};
+            // NRPT until spike K3 says otherwise (Method::AdapterDns).
+            let system: Arc<dyn SystemDns> = Arc::new(system_dns(Method::Nrpt));
+            let firewall: Arc<dyn DohFirewall> = Arc::new(WfpFirewall::new());
+            Some(DnsSetup {
+                listen: RESOLVER_LISTEN.to_vec(),
+                system: Some(system),
+                firewall: Some(firewall),
+                upstreams: Vec::new(),
+                check_every: DNS_CHECK_EVERY,
+            })
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             None
         }

@@ -144,6 +144,12 @@
         <File Id="service.toml.default" Source="$(var.Payload)\service.toml.default" KeyPath="yes" />
       </Component>
 
+      <!-- The uninstall's fallback DNS restore (FaroRestoreDns below). In
+           Program Files, which only administrators can write. -->
+      <Component Id="RestoreDnsScript">
+        <File Id="restore_dns.ps1" Source="$(var.Payload)\restore-dns.ps1" KeyPath="yes" />
+      </Component>
+
 <?if $(var.HasModel) = 1 ?>
       <!-- ONNX Runtime, which faro-service (built with `onnx`) loads from
            its own directory. Microsoft's signed DLL, as fetched and checked
@@ -242,6 +248,30 @@
     <CustomAction Id="FaroStopAgents" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- Uninstall only (not an upgrade): put Windows' DNS back (BLOCKING.md
+         §8.2). The service does this when it stops cleanly; this is for when
+         it couldn't (it crashed, or was killed). First `faro-service
+         restore-dns`, which puts back exactly what the service saved in
+         dns.json (it takes the state lock, free once StopServices has run);
+         then restore-dns.ps1 as the fallback, which removes the web filter's
+         NRPT rule if it is still there (refreshing machine policy so the DNS
+         Client lets go of it), puts any adapter still on 127.0.0.1 / ::1 back
+         to automatic, and flushes the cache. Both run before the goodbye,
+         which needs working DNS to reach the instance, and before the state
+         directory is removed. Neither fails the uninstall; their output goes
+         to the MSI log. The WFP filters need no cleanup: they live in the
+         service's dynamic WFP session and went with it at StopServices. -->
+    <SetProperty Id="FaroRestoreDnsService"
+                 Value="&quot;[FaroProgramDir]faro-service.exe&quot; restore-dns"
+                 Before="FaroRestoreDnsService" Sequence="execute" />
+    <CustomAction Id="FaroRestoreDnsService" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="FaroRestoreDns"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[FaroProgramDir]restore-dns.ps1&quot;"
+                 Before="FaroRestoreDns" Sequence="execute" />
+    <CustomAction Id="FaroRestoreDns" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
     <!-- Uninstall only (not an upgrade): tell the allies first, as
          faro-uninstall does on macOS (ARCHITECTURE.md §3.7, §12). The service
          is stopped by then (StopServices), since `goodbye` takes the state
@@ -270,7 +300,11 @@
 
     <InstallExecuteSequence>
       <Custom Action="FaroStopAgents" After="StopServices" />
-      <Custom Action="FaroGoodbye" After="FaroStopAgents"
+      <Custom Action="FaroRestoreDnsService" After="FaroStopAgents"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="FaroRestoreDns" After="FaroRestoreDnsService"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="FaroGoodbye" After="FaroRestoreDns"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="FaroRemoveState" After="FaroGoodbye"
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
