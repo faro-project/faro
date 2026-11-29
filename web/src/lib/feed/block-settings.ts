@@ -138,6 +138,29 @@ export function lagText(name: string, applied: number | undefined, latest: numbe
 		: `${name} has block list ${applied}; the latest is ${latest}.`;
 }
 
+/**
+ * Whether any of these devices takes the web list and hasn't reported the
+ * latest version: then the member's browser checks whether a device's key
+ * appeared after the list was saved, and re-issues it if so (BLOCKING.md
+ * §6.4). An iPhone keeps its own list until #323.
+ */
+export function anyBehind(
+	devices: {
+		status: string;
+		platform: string;
+		block_list_applied?: number;
+		block_list_version?: number;
+	}[]
+): boolean {
+	return devices.some(
+		(d) =>
+			d.status === 'active' &&
+			d.platform !== 'ios' &&
+			d.block_list_version !== undefined &&
+			(d.block_list_applied === undefined || d.block_list_applied < d.block_list_version)
+	);
+}
+
 /** The lag warnings for a member's devices. Empty when there is no list. */
 export function lagWarnings(status: BlockListStatus | undefined): string[] {
 	if (!status) return [];

@@ -29,7 +29,7 @@
 	import { ago, date, dateTime } from '#lib/format.ts';
 	import { reissueIfNeeded } from '#lib/blocking-api.ts';
 	import { buildEnrollLink } from '#lib/enroll-link.ts';
-	import { lagText } from '#lib/feed/block-settings.ts';
+	import { anyBehind, lagText } from '#lib/feed/block-settings.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { ensureManifest, latestManifest } from '#lib/keys/member.ts';
@@ -90,6 +90,32 @@
 			loadedFor = u.id;
 			void load();
 		}
+	});
+
+	// A computer approved before it had a list key, or before blocking was on
+	// it, can't open a list saved earlier. Once its key appears, this browser
+	// re-issues the list with the same contents, sealed to it too
+	// (docs/BLOCKING.md §6.4), as the Blocking page does. Only a key that is
+	// missing from the latest list leads to a new version, and it's tried once
+	// per visit.
+	let reissueTried = false;
+	$effect(() => {
+		const keys = keyring.memberFor(session.user?.id);
+		const inst = instance.info;
+		if (reissueTried || !keys || !inst || !devices || deleting || !anyBehind(devices)) return;
+		reissueTried = true;
+		void (async () => {
+			try {
+				const r = await reissueIfNeeded(keys, inst.instance_id);
+				if (r.kind === 'issued') {
+					done = `Your block list (now version ${r.version}) was sent to a computer that had not had it yet.`;
+					await load();
+				}
+			} catch {
+				// Another tab saved first, or the instance is unreachable: the next
+				// visit here or to the Blocking page tries again.
+			}
+		})();
 	});
 
 	// While a code is showing, tick the clock and look for the new computer.
@@ -253,8 +279,9 @@
 	 * Approving a device re-issues the member's block list to include it
 	 * (docs/BLOCKING.md §6.4): the same contents as the next version, sealed to
 	 * the new device too. The approval stands whatever happens here. A device
-	 * with no verified inbox key yet gets its list on a later visit to the
-	 * Blocking page. Returns a sentence to add to the approval's message.
+	 * with no verified inbox key yet gets its list on a later visit to this
+	 * page or the Blocking page. Returns a sentence to add to the approval's
+	 * message.
 	 */
 	async function reissueList(
 		userId: string,
@@ -269,7 +296,7 @@
 			if (r.kind === 'none') return '';
 			const reach = r.reach[d.device_id];
 			if (reach && !reach.ok) {
-				return ' Its block list will follow: it has no list key we can check yet. Open the Blocking page once it has one.';
+				return ' Its block list will follow: it has no list key we can check yet. It is sent the next time you open this page after it has one.';
 			}
 			return r.kind === 'issued' ? ` Your block list (version ${r.version}) was sent to it.` : '';
 		} catch {
