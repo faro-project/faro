@@ -47,8 +47,10 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Concurrent in-progress handshakes.
 pub const MAX_PENDING_HANDSHAKES: usize = 256;
 /// Concurrent in-progress handshakes from one address (an IPv4 address or
-/// an IPv6 /64). A real client needs one or two at a time.
-pub const MAX_PENDING_HANDSHAKES_PER_ADDRESS: usize = 16;
+/// an IPv6 /64). A real client needs one or two at a time; this leaves room
+/// for a campus whose computers all reach the instance through one NAT
+/// address.
+pub const MAX_PENDING_HANDSHAKES_PER_ADDRESS: usize = 32;
 
 /// The handshake limits of a [`TlsListener`].
 #[derive(Debug, Clone, Copy)]

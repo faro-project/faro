@@ -62,7 +62,9 @@ pub struct ConnLimits {
     /// Connections served at once.
     pub max_connections: usize,
     /// Connections from one address (IPv4, or IPv6 /64) with built-in
-    /// HTTPS. Loopback and private peers share only the total.
+    /// HTTPS. Loopback and private peers share only the total. High, since
+    /// a college's computers may all come from one NAT address; the
+    /// timeouts are what keep a single client from holding many.
     pub max_per_address: usize,
     /// The TLS handshake limits (built-in HTTPS only).
     pub handshake: HandshakeLimits,
@@ -76,8 +78,8 @@ impl Default for ConnLimits {
         ConnLimits {
             header_timeout: Duration::from_secs(30),
             write_stall: Duration::from_secs(60),
-            max_connections: 1024,
-            max_per_address: 128,
+            max_connections: 4096,
+            max_per_address: 1024,
             handshake: HandshakeLimits::default(),
             exempt_local: true,
         }
