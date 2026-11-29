@@ -361,13 +361,14 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 - **D4. The delay is measured on a clock the member can't set** on computers and Android (§7), not the wall clock (2026-11-28).
 - **D5. `FilterBypassed` is urgent** (2026-11-28), like every `tamper` event: the urgency floor (PROTOCOL.md §3.3) applies and the instance can't tell signals apart. K8 decides how strict the check must be to keep false alerts rare.
 
+- **D6. Blocking covers every account on the computer** (2026-11-29). Layer 1 does already, since system DNS is shared, and layer 2 does too: the block screen shows in every account's sessions, not only the member's. So a second account isn't a way around it, and the two layers agree in every session, which the bypass check (§10) relies on. Setup, the status menu and the Blocking page say so.
+
 ### Proposed (need the maintainer's sign-off)
 
 - **P1.** An unblock asked for is **urgent**, on every platform including the iPhone (§12).
 - **P2.** Device inbox keys signed by the device key, not a new `DeviceEndorsement` (§6.1).
 - **P3.** Nothing is blocked on an existing device until the member saves a list; `adult` is recommended, not on by default (§5).
 - **P4.** The delay is shared by all of a member's devices and runs on each device from when it receives the change (§7).
-- **P5.** Blocking applies to **every account on the computer**, since system DNS is shared. Layer 2 acts only in the member's own sessions. Setup and the Blocking page say so.
 
 ### Open
 
