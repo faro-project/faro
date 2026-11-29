@@ -35,7 +35,7 @@ The paths are `faro_platform_windows::layout`'s.
 
 ## Decisions
 
-- **The service is registered by Windows Installer, not by a faro-service subcommand.** `ServiceInstall` (LocalSystem, automatic start, `faro-service.exe run-service`), `util:ServiceConfig` (restart after each of the first three failures, 10 s, reset after a day), a `PermissionEx` DACL (SYSTEM and Administrators full control; authenticated users may only query it, so an ordinary account can't stop Faro), and `ServiceControl` (start on install, stop on install and uninstall, `Wait="yes"`). Windows Installer rolls all of that back if the new service doesn't start, which is what a failed update relies on. Nothing in faro-service has to run during install.
+- **The service is registered by Windows Installer, not by a faro-service subcommand.** `ServiceInstall` (LocalSystem, automatic start, `faro-service.exe run-service`), `util:ServiceConfig` (restart after each of the first three failures, 10 s, reset after a day), `ServiceConfig FailureActionsWhen="failedToStopOrReturnedError"` (so a stop with an error code restarts it too, not only a crash; the service also ends without reporting it stopped when it fails on its own, which the SCM always treats as a crash), a `PermissionEx` DACL (Administrators full control; SYSTEM may start, stop and query it but not change it; interactive users and service accounts may only query it, so an ordinary account can't stop Faro), and `ServiceControl` (start on install, stop on install and uninstall, `Wait="yes"`). Windows Installer rolls all of that back if the new service doesn't start, which is what a failed update relies on. Nothing in faro-service has to run during install.
 - **Uninstall sends the goodbye first.** A deferred custom action runs `faro-service.exe goodbye --reason uninstalled --within 30` (the command `faro-uninstall` runs on macOS) as SYSTEM after `StopServices` (the command takes the state lock, which a running service holds) and before the service is deleted or any file is removed. It runs on a real uninstall only, not on an upgrade, and `Return="ignore"`: offline, nothing is delivered and allies see a missed check-in instead. Its output is in the MSI log. A third custom action stops every session's agent (`taskkill /F /T /IM faro-agent.exe`) so its file can be removed.
 - **A real uninstall puts Windows' DNS back first** (BLOCKING.md §8.2). The service undoes its changes when it stops cleanly; for when it couldn't, two deferred custom actions run as SYSTEM after the agents are stopped and before the goodbye (which needs DNS to reach the instance). First `faro-service.exe restore-dns`, which puts back exactly what the service saved in `dns.json` (removing the web filter's NRPT rule, `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig\FaroWebFilter`, or restoring adapters' servers if the adapter fallback was used). Then `restore-dns.ps1` as the fallback, for when the program can't run or `dns.json` is gone: it removes the rule if it is still there and refreshes machine policy so the DNS Client lets go of it, puts every adapter still on exactly `127.0.0.1` / `::1` back to automatic (as the macOS uninstaller's fallback does), and flushes the cache. Both log to the MSI log and never fail the uninstall. The web filter's WFP filters need no cleanup: they live in the service's dynamic WFP session, which the Base Filtering Engine ends (deleting them) when the service process stops, however it stops.
 - **A real uninstall removes the state directory** (the device key, outbox, downloaded updates, logs). After the goodbye, a deferred custom action runs `cmd /d /c rmdir /s /q "[FaroDataDir]"` as SYSTEM: `RemoveFolderEx` alone lists the files at costing, before the service stops, so the goodbye's `service.lock` and the service's last writes would be left behind. An upgrade never does: those components are permanent, and the old product is removed before the new one is installed.
@@ -49,7 +49,7 @@ The paths are `faro_platform_windows::layout`'s.
 
 ## Subcommands this package relies on
 
-The package assumes these exist in the programs it installs (the integration step adds the missing ones):
+The package assumes these exist in the programs it installs:
 
 - `faro-service.exe run-service`: runs as the Windows service (the SCM entry point).
 - `faro-service.exe restore-dns`: exists (`crates/faro-service/src/cli.rs`, #317); on Windows it uses `faro_platform_windows::dns` when run as SYSTEM.
@@ -69,6 +69,15 @@ A release MSI also needs `FARO_WINDOWS_SIGNER` (`subject="<certificate CN>"` plu
 
 - SignPath Foundation (its certificate names the foundation for every project it serves, so the leaf pin is what makes it yours): `subject="SignPath Foundation"; sha256=<64 hex digits>`.
 - Azure Trusted Signing (leaf certificates are renewed every few days, so pin the issuing CA, whose thumbprint is stable): `subject="<your validated name>"; issuer_sha256=<64 hex digits>`.
+
+The requirement lives only in the program, never in `service.toml` (which the MSI never replaces once it exists), so each update brings its own; a `service.toml` from an older package that still names `ipc.agent_requirement` is ignored with a warning in the service log. `check-msi.ps1` runs `faro-service.exe check-signer` on the MSI and both programs, so a release whose requirement doesn't match its own signature fails before it ships.
+
+**Renewing or replacing the certificate.** An installed service checks the next update against the requirement it was built with, and the new service checks its agent against its own. So the release that first ships a new certificate must still be signed with a certificate the *installed* requirement accepts, and its own requirement must accept the new one:
+
+1. One release before the switch, build with both pins, `subject="…"; sha256=<old>,<new>` (or `issuer_sha256=<old>,<new>`), and sign it with the old certificate.
+2. Once that release is installed everywhere that will update, sign with the new certificate; the requirement may then drop the old pin.
+
+A change of subject (moving between SignPath and Trusted Signing, whose certificates name different subjects) can't be bridged this way, since a requirement names one subject; it would need a requirement that accepts either of two, which isn't built.
 
 Also `FARO_UPDATE_ROOT` (`release/update-root.json`).
 

@@ -21,18 +21,23 @@ A canonical byte string is built by appending, in order:
 
 | Item | Encoding |
 |---|---|
-| Tag | ASCII bytes of the tag, then a single `0x00` byte |
+| Tag | ASCII bytes of the tag, then a single `0x00` byte (`faro_proto::encoding::Canonical::new`). Two uses of a tag are not a canonical encoding; see below |
 | `u16`, `u64`, `i64` | Big-endian, fixed width |
 | String / byte string | `u32` big-endian length, then the bytes (strings are UTF-8) |
 | Fixed-size value (hash, key) | Raw bytes, no length prefix |
-| `Option<u64>` | `u64`: `0` for none, `n + 1` for `Some(n)` |
+| `Option<u64>` | `u64`: `0` for none, `n + 1` for `Some(n)`; see the next list for `2^64 - 1` |
 
 Encoded values have exactly one JSON form, and both implementations parse the same way:
 
-- **`Option<u64>`** can't hold `2^64 - 1`: `n + 1` has no room for it. A signed field of this kind that carries it is refused when parsed (`faro_proto::encoding::signed_opt_u64`; the web app's `optU64` refuses to encode it). An optional hash written as 32 zero bytes for none (a heartbeat's `last_hash`, §7) refuses the all-zero hash the same way.
+- **`Option<u64>`** can't hold `2^64 - 1`: `n + 1` has no room for it. A signed field of this kind that carries it is refused when parsed (`faro_proto::encoding::signed_opt_u64`; the web app's `optU64` refuses to encode it), so no signed value reaches the encoder with it. If one did, Rust's `Canonical::opt_u64` would saturate (it would encode as `2^64 - 1`) and never wrap to the encoding of none. The roster `epoch` is the same kind of field and is refused at `2^64 - 1` too (§10.2). An optional hash written as 32 zero bytes for none (a heartbeat's `last_hash`, §7) refuses the all-zero hash the same way.
 - **Hashes** are `b3:` and 64 **lowercase** hex digits. Upper case is refused.
 - **Integers** are JSON numbers. The web app reads them as JavaScript numbers, so it signs and checks only integers up to `2^53 - 1` in magnitude and refuses larger ones (JSON parsing has already rounded them), and anything else that isn't an integer. Values Faro uses (milliseconds, sequence numbers, versions) stay far below that.
 - **A field that may be left out** reads the same left out or `null`, except where a table says a missing field has a value: a recipient manifest's `format` (§5.1) is `1` when left out and refused when `null`.
+
+Two tags are used outside this encoding:
+
+- **`faro/wrapped-secret/v1`** is the associated data of a passphrase-wrapped secret (§4.3) as the **bare 22 ASCII bytes** of the tag, with no `0x00` and no length prefix (`WRAP_AAD` in `crates/faro-crypto/src/passphrase.rs`). It is kept that way so that every copy ever wrapped still opens; both implementations pass the same bytes.
+- **`faro/update-envelope/v1`** begins the pre-authentication encoding of update metadata (§8), which is a `Canonical` string: `Canonical("faro/update-envelope/v1").str(payload_type).bytes(payload)`.
 
 Tags in use:
 
@@ -41,19 +46,20 @@ Tags in use:
 | `faro/event-header/v1` | Event header (§3) |
 | `faro/genesis/v1` | Genesis `prev_hash` |
 | `faro/event-body/v1` | Event body AAD |
-| `faro/report-header/v1` | Report header |
+| `faro/report-header/v1` | Report header (§3.6) |
 | `faro/report-body/v1` | Report body AAD |
-| `faro/heartbeat/v1` | Heartbeat |
-| `faro/request/v1` | Device request signature |
-| `faro/ally-endorsement/v1` | Member-signed ally key |
-| `faro/device-endorsement/v2` | Member-signed device key, with the `min_manifest` anchor |
-| `faro/member-enc-key/v1` | Member's own encryption key binding |
+| `faro/heartbeat/v1` | Heartbeat (§7) |
+| `faro/request/v1` | Device request signature (§6) |
+| `faro/update-envelope/v1` | Update metadata signing input (§8) |
+| `faro/ally-endorsement/v1` | Member-signed ally key (§5) |
+| `faro/device-endorsement/v2` | Member-signed device key, with the `min_manifest` anchor (§5) |
+| `faro/member-enc-key/v1` | Member's own encryption key binding (§5) |
 | `faro/recipient-manifest/v1` | Member-signed, versioned recipient list, format 1 (§5.1) |
 | `faro/recipient-manifest/v2` | The same list in format 2, with the allies' names (§5.1) |
 | `faro/recipient-manifest/v3` | The same list in format 3, with the names and the hash of the previous version (§5.1) |
 | `faro/key-id/v1` | Key identifier |
 | `faro/safety-code/v1` | Safety code |
-| `faro/wrapped-secret/v1` | AAD for passphrase-wrapped secrets |
+| `faro/wrapped-secret/v1` | AAD for passphrase-wrapped secrets, as the bare tag bytes (above) |
 | `faro/key-rewrap/v1` | Member-signed replacement of their wrapped keys (§4.3) |
 | `faro/ally-key-rewrap/v1` | Challenge-proven replacement of an ally's wrapped key (§4.3) |
 | `faro/group-roster/v1` | Facilitator-signed group roster entry (§10.2) |
@@ -202,6 +208,23 @@ The instance knows every recipient's public key and sealed boxes are anonymous, 
 - Fetching stops at 20,000 headers per device; the reader then says the history was checked only in part.
 - Headers expire after `event_header_days`. A member who chose a shorter header window than blob window can see gaps inside an old report's range.
 
+### 3.6 Report header
+
+A daily report is sealed like an event body (§4.1) and uploaded with `POST /v1/reports`. It is not a chain event: it has no `seq` and no `prev_hash`. The device signs a `ReportHeader` with its device key (strict Ed25519), flattened with `sig`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `v` | u16 | `1` |
+| `instance_id` | string | |
+| `member_id` | string | `usr_…` |
+| `device_id` | string | |
+| `period_start_ms`, `period_end_ms` | i64 | The report's day, in Unix milliseconds |
+| `first_seq`, `last_seq` | `Option<u64>` | The events the report counts; absent when it counts none. `2^64 - 1` is refused (§2) |
+| `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the report |
+| `body_len` | u64 | Ciphertext length |
+
+`signing_bytes = Canonical("faro/report-header/v1").u16(v).str(instance_id).str(member_id).str(device_id).i64(period_start_ms).i64(period_end_ms).opt_u64(first_seq).opt_u64(last_seq).fixed(body_hash).u64(body_len)`, with `opt_u64` as in §2. The body's AAD is in §4.1. The header is checked against the device's endorsement like an event header (§3.5).
+
 ## 4. Encryption
 
 ### 4.1 Items
@@ -300,9 +323,19 @@ The browser never sends the opened challenge itself, only a MAC keyed with it. O
 
 The member's Ed25519 signing key is the root of trust for their key directory. The instance stores endorsements but cannot forge them.
 
-- `DeviceEndorsement {instance_id, member_id, device_id, device_sign_pubkey, endorsed_at_ms}`: the member vouches for a device key.
+- `DeviceEndorsement {instance_id, member_id, device_id, device_sign_pubkey, endorsed_at_ms, min_manifest}`: the member vouches for a device key. `min_manifest` is a `ManifestRef {version, hash}` (§5.1): the manifest that was current when the member approved the device, which the device's first accepted manifest must match or exceed.
 - `AllyEndorsement {instance_id, member_id, ally_id, ally_enc_pubkey, endorsed_at_ms}`: the member approves an ally's encryption key.
 - `MemberEncKeyBinding {instance_id, member_id, member_enc_pubkey, endorsed_at_ms}`: the member binds their own encryption key.
+
+Each is signed with the member's Ed25519 key over its `signing_bytes` (strict verification, §4.2):
+
+| Structure | `signing_bytes` |
+|---|---|
+| `DeviceEndorsement` | `Canonical("faro/device-endorsement/v2").str(instance_id).str(member_id).str(device_id).fixed(device_sign_pubkey).i64(endorsed_at_ms).u64(min_manifest.version).fixed(min_manifest.hash)` |
+| `AllyEndorsement` | `Canonical("faro/ally-endorsement/v1").str(instance_id).str(member_id).str(ally_id).fixed(ally_enc_pubkey).i64(endorsed_at_ms)` |
+| `MemberEncKeyBinding` | `Canonical("faro/member-enc-key/v1").str(instance_id).str(member_id).fixed(member_enc_pubkey).i64(endorsed_at_ms)` |
+
+The device endorsement's tag is `v2` because `min_manifest` was added; there is no `v1` in use.
 
 On the wire, each one is the struct's JSON fields flattened together with `"sig"`.
 
@@ -329,7 +362,7 @@ A device **pins the member's signing key at enrollment**, and everything it trus
 - **Identity:** a manifest's identity is `hash = BLAKE3(signing_bytes)`. A `ManifestRef` is `{version, hash}`.
 - **Uploads:** the member signs a new version whenever they approve or remove an ally, an ally's key rotates, or their own encryption key rotates. The instance stores the latest version and serves it at `GET /v1/members/{id}/recipient-manifest`.
 
-**Ally names (formats 2 and 3).** Devices show the allies by name (the monthly notice, ARCHITECTURE.md §12), and the only ally list a device trusts is this one. So the names are inside the member's signature: an instance can't put a false name next to a real key, swap two names, or name anyone the member didn't sign.
+**Ally names (formats 2 and 3).** Devices show the allies by name (the monthly notice, ARCHITECTURE.md §12), and the only ally list a device trusts is this one. So the names are inside the member's signature: an instance can't put a false name next to a real key, swap two names, or name anyone the member didn't sign. That holds at a device, which checks every list against a checkpoint it keeps. A browser has the same protection only once it holds a checkpoint (the member's web app, below), and a browser that has never seen the member's list trusts the first one it is served.
 
 - **Where they come from.** The member's web app signs a new ally's display name as the instance gives it to that page, which shows it (the member approves "*name*"). Every other ally keeps the name the list it builds on signed, so an instance can't rename or swap allies by changing what it shows. The web app signs every new version in format 3.
 - **Renames** don't force a new version: the instance never compares the names with its own. When the member signs a new version for any reason, the page shows each ally whose name on the instance differs from the signed one, and signs the new name only if the member ticks it.
@@ -349,7 +382,7 @@ A device **pins the member's signing key at enrollment**, and everything it trus
 
 **Device rules.** The device keeps a persisted checkpoint: the highest `ManifestRef` it has accepted, **together with that signed manifest itself**. Both are stored atomically in the outbox database. Storing the document, not just its ref, is what lets a device that restarts while offline, or whose instance withholds manifests, keep using its last accepted manifest.
 
-**Bootstrapping (first manifest).** Version checks only protect a device that already has a checkpoint. A freshly enrolled or reinstalled device must not trust whatever the instance serves first, which could be a pre-removal manifest. So the member-signed `DeviceEndorsement` carries `min_manifest: ManifestRef`, the manifest current when the member approved the device. A device accepts its first manifest only if it is at or above that version, and, at exactly that version, has that hash. The device stays `pending` (it seals nothing) until it holds its endorsement. A client that has no anchor must opt into trust-on-first-use explicitly; it never falls into it by default.
+**Bootstrapping (first manifest).** Version checks only protect a device that already has a checkpoint. A freshly enrolled or reinstalled device must not trust whatever the instance serves first, which could be a pre-removal manifest. So the member-signed `DeviceEndorsement` carries `min_manifest: ManifestRef`, the manifest current when the member approved the device. A device accepts its first manifest only if it is at or above that version, and, at exactly that version, has that hash. The device stays `pending` (it seals nothing) until it holds its endorsement. A client that has no anchor must opt into trust-on-first-use explicitly; it never falls into it by default. This guarantee is the device's. A browser has no anchor of this kind (see the member's web app, below).
 
 A fetched manifest is accepted only if all of the following hold:
 
@@ -364,7 +397,7 @@ A fetched manifest is accepted only if all of the following hold:
    - exactly the next `version`, in format 3, with a `prev_hash` other than the checkpoint's `hash` is a **fork**: reject it;
    - a higher `version` is accepted, and the checkpoint advances. Further ahead than the next version, or in format 1 or 2, there is no link to check: the versions in between were never seen.
 
-On any rejection the device keeps using its last accepted manifest and surfaces a warning to the member. It **never** falls back to endorsements.
+On any rejection the device keeps using its last accepted manifest and surfaces a warning to the member: the desktop's and Android's status, and the iPhone's status and "Who Faro reports to" screens (the iPhone keeps a refusal until a manifest is accepted again, and a manifest it can't fetch or read adds a warning without stopping the upload). It **never** falls back to endorsements.
 
 **The member's web app** builds every new version on the latest one and anchors every new computer to it, so it holds the list it is given to the same rules as a device (`web/src/lib/keys/manifest-trust.ts`):
 
@@ -382,7 +415,7 @@ On any rejection the device keeps using its last accepted manifest and surfaces 
 **Limits** (documented, not solved by v1):
 
 - **Removal is forward-only.** A removed ally can still decrypt items sealed to them before the device accepted the new manifest. No scheme can take back a key that was already shared. The instance limits the damage: it serves an ally a blob only if the item was received while that ally held an active link. Being approved again later never opens items from the gap.
-- **Withholding.** A malicious instance can delay delivering a newer manifest, though it can't forge one or roll one back. The planned mitigations:
+- **Withholding.** A malicious instance can delay delivering a newer manifest, though it can't forge one or roll one back **for a device**, which keeps a checkpoint, or for a browser that holds one. The planned mitigations:
   - the tray UI and the monthly consent notice show the ally list the device is actually using;
   - the member's own client can hand a newly signed manifest to the device locally;
   - reports will carry the `ManifestRef` used, so the ally web app can flag a device still encrypting to an outdated list.
@@ -416,7 +449,7 @@ The last two are final. Allies were told when each happened (`device_removed`, `
 
 ## 7. Heartbeats
 
-Heartbeats are **not** chain events, so 288 pings a day don't grow the chain. A `Heartbeat` carries `{instance_id, device_id, ts_ms, mono_ms, boot_id, state, last_seq?, last_hash?, block_list_applied?}` and is signed under `faro/heartbeat/v1`. `state` is one of `active`, `idle`, `locked`, `paused`, `sleeping` or `shutting_down`. `block_list_applied` (§12.4) is left out of the JSON and of the signed bytes when the device holds no block list, so a heartbeat without it signs exactly the bytes it always did.
+Heartbeats are **not** chain events, so 288 pings a day don't grow the chain. A `Heartbeat` carries `{instance_id, device_id, ts_ms, mono_ms, boot_id, state, last_seq?, last_hash?, block_list_applied?}` and is signed under `faro/heartbeat/v1`: `signing_bytes = Canonical("faro/heartbeat/v1").str(instance_id).str(device_id).i64(ts_ms).u64(mono_ms).str(boot_id).str(state).opt_u64(last_seq).fixed(last_hash or 32 zero bytes)`, then, only when present, `.str("block_list_applied").u64(version)`. There is no `v` field and no length for the optional part. An absent `last_hash` signs as 32 zero bytes, and a `last_hash` that really is all zeros is refused when parsed, so the two can't be confused (§2). `state` is one of `active`, `idle`, `locked`, `paused`, `sleeping` or `shutting_down`. `block_list_applied` (§12.4) is left out of the JSON and of the signed bytes when the device holds no block list, so a heartbeat without it signs exactly the bytes it always did.
 
 The instance uses these fields for liveness and to tell the device which `seq` it holds (`acked_through`). It also returns `server_time_ms`, which the device compares with its own clock to detect clock tampering.
 
@@ -504,18 +537,13 @@ There is no second layer like steps 5 and 6 for models: the metadata alone decid
 
 The mirror is configured with the same root of trust (`updates.root`) and runs the same verification before it stores anything. It serves exactly the bytes it verified. Artifacts are cached by BLAKE3. For each kind, platform and arch, an online mirror prefetches what its channel selects (models and blocklists included, the newest whatever its `min_client`) and fetches other listed artifacts on first request: at most two such fetches at a time (another request gets 503 `upstream_unavailable`), and an artifact whose fetch just failed, or that upstream lacked, gets the same answer for 10 minutes without asking upstream again. `kind = server` artifacts are never fetched or served. Each refresh or import also keeps the roots a client with an older root needs (when the mirror started from a newer root file than the client): the mirror's own root and every earlier one down to root 2, from upstream or the import directory. The mirror can't verify roots older than its own, so it keeps only a chain in which each root is self-signed and its root keys signed the next one, ending at its own root; the client verifies each root against the one it holds. Roots are served only from what the mirror holds, never fetched when a client asks.
 
-## 9. Deviations from ARCHITECTURE.md v0.2
+## 9. (Unused)
 
-| Topic | ARCHITECTURE.md | Protocol v1 | Why |
-|---|---|---|---|
-| Timestamp | RFC 3339 `ts` | `ts_ms` (Unix ms) | Unambiguous canonical encoding, trivial in TS |
-| Hash chain input | header + ciphertext | header only, which commits to `body_hash` | Chain stays verifiable after body blobs expire |
-| `heartbeat` kind | An event kind | A separate signed message | Keeps the chain small, and liveness doesn't depend on upload order |
-| Context signals | Listed in the tamper table | Daily report only | The `tamper` kind is floored to `urgent` |
+This number is kept so that the section numbers below, which other documents cite, stay what they were. The table that was here recorded where the first protocol departed from the architecture sketch; ARCHITECTURE.md §3.6 now points to §3.1 instead of sketching a header, so there is nothing left to reconcile.
 
 ## 10. Group roster log
 
-**Status:** Phase C of [GROUPS.md](GROUPS.md) (§10.3, §10.5). Needs maintainer sign-off before it reaches `main`. Reference implementation: `faro_proto::roster` (structure) and `faro_crypto::roster` (signatures and epoch keys); the web app's port is `web/src/lib/crypto/roster.ts`, and both check the `roster` sections of the shared vectors.
+**Status:** Phase C of [GROUPS.md](GROUPS.md) (§10.3, §10.5), built and in the tree. Reference implementation: `faro_proto::roster` (structure) and `faro_crypto::roster` (signatures and epoch keys); the web app's port is `web/src/lib/crypto/roster.ts`, and both check the `roster` sections of the shared vectors.
 
 Sending to "the whole group" means sealing to keys the instance hands out, and an instance could slip in a key of its own. The roster log closes that the way recipient manifests do for devices (§5.1): the instance stores and serves a signed, versioned record of who may read, but can't add a reader, roll it back or fork it without clients noticing.
 
@@ -544,7 +572,7 @@ A `RosterEntry` is one facilitator-signed change set:
 | `at_ms` | i64 | The signer's clock; informational, not checked for order |
 | `signer` | string | `usr_…` |
 | `changes` | list | At most 256, sorted strictly by `user_id` (one change per person per entry) |
-| `epoch` | `{epoch, key_check}` or null | A new epoch key (§10.3) |
+| `epoch` | `{epoch, key_check}` or null | A new epoch key (§10.3). `epoch` is 1 to `2^64 - 2` |
 
 A change is one of:
 
@@ -646,8 +674,6 @@ While `posting_paused` (someone who left is still in the roster, or someone's ke
 
 Reach outs, the notes on alliance proposals and join requests, check-ins and replies to them (GROUPS.md §8.3, §8.6, §10.2) are written by one person for specific people, or for a whole group. The instance stores and routes them but can neither read nor forge them. They are made and read only by the web app (`web/src/lib/crypto/group.ts`); the Rust reference is `faro_proto::group` and `faro_crypto::{seal,verify,open}_group_message`.
 
-**Status: new in this version, awaiting maintainer sign-off** before it reaches `main`.
-
 ### 11.1 Header
 
 `GroupMessage`, signed by the author's **member signing key** and flattened with `sig` like an endorsement:
@@ -661,7 +687,7 @@ Reach outs, the notes on alliance proposals and join requests, check-ins and rep
 | `author_id` | string | |
 | `issued_at_ms` | i64 | Within 5 minutes of the instance's clock on upload |
 | `recipients` | list | `{user_id, enc_pubkey}`: 1 to 32 entries, sorted strictly ascending by `user_id`, never the author. A proposal note and a reply have exactly one. **Empty** in whole-group mode (`epoch` set) |
-| `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the body, or 32 zero bytes when there is none (a signed, content-free reach out) |
+| `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the body, or 32 zero bytes when there is none. The format allows a message with no body for **every** kind (`SealedGroupMessage::validate` accepts no body exactly when `body_hash` is zero, whatever the kind, and the web app's reader does the same); the web app writes one only for a signed, content-free reach out |
 | `epoch` | u64, optional | **Whole-group mode:** the group epoch (§10.3) whose key seals the body. Only a `reach_out` or a `check_in`, with a group, no recipients, and an epoch of at least 1. Omitted from the JSON otherwise |
 | `parent_id` | string, optional | 32 lowercase hex: the check-in a `check_in_reply` answers. Required for a reply, and for nothing else; not the reply's own id. Omitted from the JSON otherwise |
 
@@ -719,8 +745,6 @@ Devices send it **once per tap and never retry it**: a retry after a lost answer
 ## 12. Block lists
 
 A member chooses which websites their computers (and, later, Android phones) block (docs/BLOCKING.md). The choice is a member-signed, versioned document, sealed to the member's devices: the instance stores and serves it, and sees how often it changes and when, never what is in it. The Rust reference is `faro_proto::block` and `faro_crypto::{verify_inbox_key, seal_block_list, open_block_list}`; the web app's port is in `web/src/lib/crypto/proto.ts`, checked against the `device_inbox_key`, `block_list`, `block_list_v2` and `block_list_sealed` test vectors (and `from_web` the other way).
-
-**Status: new in this version, awaiting maintainer sign-off** before it reaches `main`.
 
 ### 12.1 Device inbox keys
 

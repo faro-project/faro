@@ -14,6 +14,7 @@ pub mod browser_url;
 pub mod display_health;
 pub mod dns;
 pub mod frame;
+pub mod hidden_windows;
 pub mod logfile;
 pub mod synthetic;
 

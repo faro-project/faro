@@ -13,16 +13,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyMenu, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, TrackPopupMenu, HICON, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_ENDSESSION,
-    WM_NULL, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyMenu, GetSystemMetrics, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    TrackPopupMenu, ASFW_ANY, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
+    SM_SHUTTINGDOWN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_QUERYENDSESSION, WM_TIMER,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use super::{
@@ -207,7 +208,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // Monitoring never blocks logoff or shutdown.
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
-            if wp.0 != 0 {
+            if wp.0 != 0 && !session_is_ending() {
+                // Any program on the desktop can send this; Windows only
+                // does while it ends the session (see the module docs).
+                tracing::warn!("ignoring a WM_ENDSESSION while the session isn't ending");
+            } else if wp.0 != 0 {
                 tracing::info!("the session is ending");
                 (ui.on_quit)();
                 // Windows may end the process once this returns; give the
@@ -567,6 +572,13 @@ pub(super) fn openable(url: &str) -> bool {
 }
 
 /// Open a web page or a Settings page with its default handler.
+/// Whether Windows is ending this session (logoff, restart or shutdown):
+/// `SM_SHUTTINGDOWN`, which no other program can set.
+fn session_is_ending() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
 fn open_url(url: &str) {
     if !openable(url) {
         tracing::warn!("refused to open a URL with an unexpected scheme");
@@ -581,22 +593,33 @@ fn open_folder(path: &str) {
     shell_open(path);
 }
 
+/// Open a link or folder with Explorer, in Explorer's process.
+/// `ShellExecute` here would run the shell inside the agent, and with it
+/// whatever handler the member registered in their own registry for the
+/// link's scheme or the folder (a `DelegateExecute` COM class, for one),
+/// which would put the member's code in the agent's process
+/// (`crate::harden`). Explorer opens a link in the default browser.
 fn shell_open(target: &str) {
-    // SAFETY: the strings outlive the call.
-    let r = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(target),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    // ShellExecute's documented success test.
-    if r.0 as isize <= 32 {
-        tracing::warn!(code = r.0 as isize, "could not open a link or folder");
-        tracing::debug!(target, "could not open");
+    let root = crate::tamper::system_root();
+    if root.is_empty() {
+        tracing::warn!("could not find the Windows folder to open a link or folder");
+        return;
+    }
+    let explorer = std::path::Path::new(&root).join("explorer.exe");
+    // Let what Explorer opens come to the front: the click was ours.
+    // SAFETY: no pointer arguments.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    match std::process::Command::new(&explorer).arg(target).spawn() {
+        // Explorer hands the work over and exits; reap it.
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "could not open a link or folder");
+            tracing::debug!(target, "could not open");
+        }
     }
 }
 

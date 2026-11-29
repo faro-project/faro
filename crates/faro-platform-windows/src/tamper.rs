@@ -13,7 +13,7 @@
 //!
 //! Every signal is **edge-triggered**, as in `MacTamper`: reported once when
 //! the condition starts, re-armed when it ends. The pure state machines are
-//! [`edges`] and [`HiddenWindowTracker`]; [`WinTamper`] feeds them live
+//! [`edges`] and the shared [`HiddenWindowTracker`]; [`WinTamper`] feeds them live
 //! observations. Context signals start from "not active", so a VPN or VM
 //! present at startup is reported once on the first poll of each agent run.
 //!
@@ -52,13 +52,23 @@
 //! drawn in it. Windows that are minimized or cloaked (on another virtual
 //! desktop, or a suspended Store app) aren't on screen and don't count.
 //!
-//! The rules follow macOS's `hidden_windows`: a hidden window counts when it
-//! is at least [`MIN_STRIP_SIDE`] pixels on its shorter side; an app is
-//! reported when its counting hidden windows add up to [`MIN_HIDDEN_AREA`]
-//! for [`FIRE_AFTER_POLLS`] polls in a row; each app is reported once, and
-//! again only after [`REARM_AFTER_POLLS`] polls without a hidden window.
-//! Sizes are in the agent's coordinate space (DPI-virtualized logical
-//! pixels unless the agent is DPI aware), which is close to macOS points.
+//! What counts, and when, is `faro_platform::hidden_windows`, shared with
+//! macOS: thin strips (under [`MIN_STRIP_SIDE`] pixels on the shorter
+//! side) count only once an app has [`MIN_STRIPS`] of them; an app is
+//! reported when its hidden windows add up to [`MIN_HIDDEN_AREA`] for
+//! [`FIRE_AFTER_POLLS`] polls in a row, again every [`REPORT_AGAIN_AFTER`]
+//! while it goes on, and as new after [`REARM_AFTER`] without one. Sizes
+//! are in the agent's coordinate space (DPI-virtualized logical pixels,
+//! since the agent's UI thread is not DPI aware), which is close to macOS
+//! points.
+//!
+//! Apps are told apart by who signed them: a valid embedded Authenticode
+//! signature's subject (read with cached revocation data only, and kept per
+//! executable until it changes) together with the executable's file name,
+//! else the executable's path, else the pid. The signal says who signed the
+//! app next to its name: "Viewer (signed by Example Inc.)" or "Viewer
+//! (unsigned)". An app can call itself anything in its version resource,
+//! but it can't sign itself as another publisher.
 //!
 //! Allowed: Windows' own binaries, an executable directly in
 //! `<Windows>\System32` (not a subfolder: `System32\spool\drivers\color`
@@ -87,6 +97,11 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
+pub use faro_platform::hidden_windows::{
+    app_label, HiddenApp, HiddenWindowTracker, Reading, FIRE_AFTER_POLLS, MAX_APP_LABEL,
+    MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE, REARM_AFTER, REPORT_AGAIN_AFTER,
+};
+use faro_platform::hidden_windows::{apps_with_enough_area, non_empty_label, HiddenArea};
 use faro_platform::{TamperSignal, TamperSignals};
 use windows::core::{BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HWND, LPARAM, RECT};
@@ -105,18 +120,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::capture::DisplayHealth;
 use crate::foreground::{display_name, file_description, process_image_path, window_pid};
-
-/// Hidden windows thinner than this (pixels) never count.
-pub const MIN_STRIP_SIDE: i32 = 64;
-/// Total hidden area (square pixels) at which an app is reported.
-pub const MIN_HIDDEN_AREA: i64 = 200 * 200;
-/// Polls in a row an app must hide windows before it is reported.
-pub const FIRE_AFTER_POLLS: u32 = 2;
-/// Polls without a hidden window before an app can be reported again (five
-/// minutes at the agent's 2 s poll).
-pub const REARM_AFTER_POLLS: u32 = 150;
-/// Longest app name the signal carries, in characters.
-pub const MAX_APP_LABEL: usize = 64;
 
 /// `WDA_MONITOR`, `WDA_EXCLUDEFROMCAPTURE`.
 pub const AFFINITY_MONITOR: u32 = 0x01;
@@ -459,7 +462,7 @@ impl WindowInfo {
     }
 
     fn counts(&self) -> bool {
-        self.pid != 0 && self.width.min(self.height) >= MIN_STRIP_SIDE
+        self.pid != 0 && self.width > 0 && self.height > 0
     }
 }
 
@@ -473,15 +476,9 @@ pub struct Process {
     /// writable by others ([`crate::acl`]). Only checked for paths that
     /// pass [`os_binary_location`].
     pub os_protected: bool,
-}
-
-/// An app with enough hidden window area this poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HiddenApp {
-    /// Stable identity: executable path (lowercase), else pid.
-    pub key: String,
-    /// What the signal says.
-    pub name: String,
+    /// The subject of the executable's valid embedded Authenticode
+    /// signature (`None`: unsigned, or a signature that doesn't check out).
+    pub signer: Option<String>,
 }
 
 /// Executables in the system folders that run the member's code.
@@ -545,128 +542,57 @@ pub fn is_allowed_os_process(p: &Process, system_root: &str) -> bool {
             .is_some_and(|e| os_binary_location(e, system_root))
 }
 
-/// Control characters removed, trimmed, at most [`MAX_APP_LABEL`] chars.
-pub fn app_label(name: &str) -> String {
-    let cut: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(MAX_APP_LABEL)
-        .collect();
-    cut.trim_end().to_owned()
-}
-
-fn hidden_app(pid: u32, p: &Process) -> HiddenApp {
-    let key = p
-        .exe_path
-        .as_deref()
-        .filter(|k| !k.is_empty())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| format!("pid:{pid}"));
-    let file = p
-        .exe_path
-        .as_deref()
-        .and_then(|e| e.rsplit(['\\', '/']).next())
-        .map(app_label)
-        .filter(|s| !s.is_empty());
-    let name = p
-        .name
-        .as_deref()
-        .map(app_label)
-        .filter(|s| !s.is_empty())
-        .or(file)
+/// The app's identity and what the signal calls it (see module docs).
+pub fn hidden_app(pid: u32, p: &Process) -> HiddenApp {
+    let exe = p.exe_path.as_deref().filter(|e| !e.is_empty());
+    let file = exe.and_then(|e| e.rsplit(['\\', '/']).next());
+    let signer = p.signer.as_deref().filter(|s| !s.trim().is_empty());
+    let key = match (signer, file) {
+        (Some(by), Some(file)) => format!("signer:{by}:{}", file.to_ascii_lowercase()),
+        _ => exe.map_or_else(
+            || format!("pid:{pid}"),
+            |e| format!("path:{}", e.to_ascii_lowercase()),
+        ),
+    };
+    let name = non_empty_label(p.name.as_deref())
+        .or_else(|| non_empty_label(file))
         .unwrap_or_else(|| "An unnamed app".to_owned());
-    HiddenApp { key, name }
+    let by = match non_empty_label(signer) {
+        Some(by) => format!("signed by {by}"),
+        None => "unsigned".to_owned(),
+    };
+    HiddenApp {
+        key,
+        name: format!("{name} ({by})"),
+    }
 }
 
 /// Apps hiding enough window area in `windows`, skipping `own_pid` and
 /// Windows' own binaries. `resolve` is only called for pids that own a
-/// counting hidden window.
+/// hidden window.
 pub fn read(
     windows: &[WindowInfo],
     own_pid: u32,
     system_root: &str,
     mut resolve: impl FnMut(u32) -> Process,
 ) -> Vec<HiddenApp> {
-    let mut per_pid: Vec<(u32, i64)> = Vec::new();
+    let mut per_pid: Vec<(u32, HiddenArea)> = Vec::new();
     for w in windows {
         if !w.is_hidden() || w.pid == own_pid || !w.counts() {
             continue;
         }
-        let area = i64::from(w.width) * i64::from(w.height);
+        let area = HiddenArea::of(f64::from(w.width), f64::from(w.height));
         match per_pid.iter_mut().find(|(pid, _)| *pid == w.pid) {
-            Some(e) => e.1 += area,
+            Some(e) => e.1.add(area),
             None => per_pid.push((w.pid, area)),
         }
     }
-    // Several processes of one app (same executable) add up.
-    let mut per_app: Vec<(HiddenApp, i64)> = Vec::new();
-    for (pid, area) in per_pid {
+    // Several processes of one app (one signer and executable name, or one
+    // executable) add up.
+    apps_with_enough_area(per_pid.into_iter().filter_map(|(pid, area)| {
         let p = resolve(pid);
-        if is_allowed_os_process(&p, system_root) {
-            continue;
-        }
-        let app = hidden_app(pid, &p);
-        match per_app.iter_mut().find(|(a, _)| a.key == app.key) {
-            Some(e) => e.1 += area,
-            None => per_app.push((app, area)),
-        }
-    }
-    per_app
-        .into_iter()
-        .filter(|(_, area)| *area >= MIN_HIDDEN_AREA)
-        .map(|(app, _)| app)
-        .collect()
-}
-
-#[derive(Debug)]
-struct AppState {
-    seen: u32,
-    absent: u32,
-    reported: bool,
-}
-
-/// Turns readings into edge-triggered signals (see module docs).
-#[derive(Debug, Default)]
-pub struct HiddenWindowTracker {
-    apps: HashMap<String, AppState>,
-}
-
-impl HiddenWindowTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feed one poll's reading.
-    pub fn observe(&mut self, apps: &[HiddenApp]) -> Vec<TamperSignal> {
-        let mut out = Vec::new();
-        for app in apps {
-            let s = self.apps.entry(app.key.clone()).or_insert(AppState {
-                seen: 0,
-                absent: 0,
-                reported: false,
-            });
-            s.seen = s.seen.saturating_add(1);
-            s.absent = 0;
-            if !s.reported && s.seen >= FIRE_AFTER_POLLS {
-                s.reported = true;
-                out.push(TamperSignal::WindowHiddenFromCapture {
-                    app: app.name.clone(),
-                });
-            }
-        }
-        self.apps.retain(|key, s| {
-            if apps.iter().any(|a| &a.key == key) {
-                return true;
-            }
-            s.seen = 0;
-            s.absent = s.absent.saturating_add(1);
-            s.reported && s.absent < REARM_AFTER_POLLS
-        });
-        out
-    }
+        (!is_allowed_os_process(&p, system_root)).then(|| (hidden_app(pid, &p), area))
+    }))
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {
@@ -732,21 +658,64 @@ pub fn on_screen_windows() -> Vec<WindowInfo> {
     out
 }
 
-/// Look up the owner of a hidden window.
-pub fn resolve_process(pid: u32) -> Process {
-    let Some(path) = process_image_path(pid) else {
-        return Process::default();
-    };
-    let name = display_name(file_description(&path), &path);
-    let exe_path = path.to_string_lossy().into_owned();
-    // Only a path that could be Windows' own is worth the ACL reads.
-    let os_protected =
-        os_binary_location(&exe_path, &system_root()) && is_protected_system_file(&path);
-    Process {
-        exe_path: Some(exe_path),
-        name,
-        os_protected,
+/// Looks up the owners of hidden windows, remembering each executable's
+/// signer until the file changes (its size or last-write time), so a window
+/// that stays hidden does not cost a signature check on every poll.
+#[derive(Debug, Default)]
+pub struct ProcessResolver {
+    signers: HashMap<String, (u64, u64, Option<String>)>,
+}
+
+/// Executables whose signer is remembered at most.
+const MAX_REMEMBERED_SIGNERS: usize = 64;
+
+impl ProcessResolver {
+    /// The owner of a hidden window.
+    pub fn resolve(&mut self, pid: u32) -> Process {
+        let Some(path) = process_image_path(pid) else {
+            return Process::default();
+        };
+        let name = display_name(file_description(&path), &path);
+        let exe_path = path.to_string_lossy().into_owned();
+        // Only a path that could be Windows' own is worth the ACL reads.
+        let os_protected =
+            os_binary_location(&exe_path, &system_root()) && is_protected_system_file(&path);
+        let signer = self.signer(&exe_path, &path);
+        Process {
+            exe_path: Some(exe_path),
+            name,
+            os_protected,
+            signer,
+        }
     }
+
+    fn signer(&mut self, key: &str, path: &Path) -> Option<String> {
+        let stamp = std::fs::metadata(path).ok().map(|m| {
+            use std::os::windows::fs::MetadataExt;
+            (m.file_size(), m.last_write_time())
+        });
+        let key = key.to_ascii_lowercase();
+        if let (Some((size, time)), Some((s, t, signer))) = (stamp, self.signers.get(&key)) {
+            if (*s, *t) == (size, time) {
+                return signer.clone();
+            }
+        }
+        let signer = crate::authenticode::signer_of_cached(path)
+            .ok()
+            .map(|s| s.subject);
+        if let Some((size, time)) = stamp {
+            if self.signers.len() >= MAX_REMEMBERED_SIGNERS {
+                self.signers.clear();
+            }
+            self.signers.insert(key, (size, time, signer.clone()));
+        }
+        signer
+    }
+}
+
+/// Look up the owner of a hidden window, without remembering anything.
+pub fn resolve_process(pid: u32) -> Process {
+    ProcessResolver::default().resolve(pid)
 }
 
 /// The file is owned by a trusted owner with no write access for others, and
@@ -775,12 +744,12 @@ pub fn system_root() -> String {
 }
 
 /// One live reading of hidden-window apps.
-pub fn read_now() -> Vec<HiddenApp> {
+pub fn read_now(resolver: &mut ProcessResolver) -> Vec<HiddenApp> {
     read(
         &on_screen_windows(),
         std::process::id(),
         &system_root(),
-        resolve_process,
+        |pid| resolver.resolve(pid),
     )
 }
 
@@ -793,6 +762,7 @@ pub fn read_now() -> Vec<HiddenApp> {
 pub struct WinTamper {
     last: TamperObservation,
     hidden: HiddenWindowTracker,
+    resolver: ProcessResolver,
     /// Written by the capture side; see [`DisplayHealth`].
     displays: DisplayHealth,
 }
@@ -822,11 +792,13 @@ impl TamperSignals for WinTamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
         let mut out = self.observe(observe());
         // Windows are per desktop: read the one that has the input.
+        // Any process may read another's affinity, so every reading is
+        // reliable.
         let apps = match crate::session::attach_input_desktop() {
-            Ok(_guard) => read_now(),
+            Ok(_guard) => read_now(&mut self.resolver),
             Err(_) => Vec::new(),
         };
-        out.extend(self.hidden.observe(&apps));
+        out.extend(self.hidden.observe(&Reading::Hidden(apps)));
         // A display that never captures while the others do (one monitor
         // failing both DXGI and GDI) would otherwise go unnoticed.
         out.extend(self.displays.take_edges().into_iter().map(|(_, n)| {
@@ -1002,6 +974,7 @@ mod tests {
             exe_path: Some(exe.into()),
             name: None,
             os_protected: true,
+            signer: None,
         }
     }
 
@@ -1074,26 +1047,34 @@ mod tests {
     }
 
     fn resolver(pid: u32) -> Process {
+        let viewer = |exe: &str| Process {
+            exe_path: Some(exe.into()),
+            name: Some("Viewer".into()),
+            os_protected: false,
+            signer: Some("Example Inc.".into()),
+        };
         match pid {
-            10 => Process {
-                exe_path: Some(r"C:\Program Files\Viewer\viewer.exe".into()),
-                name: Some("Viewer".into()),
-                os_protected: false,
-            },
-            11 => Process {
-                exe_path: Some(r"C:\Program Files\Viewer\VIEWER.exe".into()),
-                name: Some("Viewer".into()),
-                os_protected: false,
-            },
+            10 => viewer(r"C:\Program Files\Viewer\viewer.exe"),
+            // The same app, installed for one account.
+            11 => viewer(r"C:\Users\sam\AppData\Local\Viewer\VIEWER.exe"),
             20 => Process {
                 exe_path: Some(r"C:\Windows\System32\consent.exe".into()),
                 name: Some("Consent UI".into()),
                 os_protected: true,
+                signer: None,
             },
             30 => Process {
                 exe_path: Some(r"C:\Tools\nameless.exe".into()),
                 name: None,
                 os_protected: false,
+                signer: None,
+            },
+            // Calls itself "Viewer", but nobody signed it.
+            31 => Process {
+                exe_path: Some(r"C:\Tools\viewer.exe".into()),
+                name: Some("Viewer".into()),
+                os_protected: false,
+                signer: None,
             },
             _ => Process::default(),
         }
@@ -1105,7 +1086,7 @@ mod tests {
         let windows = vec![
             win(10, ex, 300, 200),               // 60 000: counts
             win(20, ex, 800, 600),               // OS process: allowed
-            win(30, AFFINITY_MONITOR, 50, 2000), // a strip
+            win(30, AFFINITY_MONITOR, 50, 2000), // one strip
             win(40, 0, 1000, 1000),              // not hidden
             win(99, ex, 1000, 1000),             // ourselves
             win(30, ex, 150, 150),               // 22 500: too small alone
@@ -1114,8 +1095,8 @@ mod tests {
         assert_eq!(
             apps,
             vec![HiddenApp {
-                key: r"c:\program files\viewer\viewer.exe".into(),
-                name: "Viewer".into()
+                key: "signer:Example Inc.:viewer.exe".into(),
+                name: "Viewer (signed by Example Inc.)".into()
             }]
         );
         // Two processes of one app add up; a nameless app uses its file.
@@ -1126,53 +1107,46 @@ mod tests {
         ];
         let apps = read(&windows, 99, ROOT, resolver);
         assert_eq!(apps.len(), 2);
-        assert_eq!(apps[0].name, "Viewer");
-        assert_eq!(apps[1].name, "nameless.exe");
+        assert_eq!(apps[0].name, "Viewer (signed by Example Inc.)");
+        assert_eq!(apps[1].name, "nameless.exe (unsigned)");
+        assert_eq!(apps[1].key, r"path:c:\tools\nameless.exe");
+        // An unsigned look-alike is its own app, and says so.
+        let apps = read(
+            &[win(10, ex, 300, 300), win(31, ex, 300, 300)],
+            99,
+            ROOT,
+            resolver,
+        );
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[1].name, "Viewer (unsigned)");
         // An unresolvable pid still counts, by pid.
         let apps = read(&[win(77, ex, 500, 500)], 99, ROOT, resolver);
         assert_eq!(apps[0].key, "pid:77");
-        assert_eq!(apps[0].name, "An unnamed app");
+        assert_eq!(apps[0].name, "An unnamed app (unsigned)");
     }
 
     #[test]
-    fn tracker_fires_once_and_rearms() {
-        let viewer = HiddenApp {
-            key: "v".into(),
-            name: "Viewer".into(),
-        };
-        let mut t = HiddenWindowTracker::new();
-        assert!(
-            t.observe(std::slice::from_ref(&viewer)).is_empty(),
-            "first poll waits"
-        );
-        assert_eq!(
-            t.observe(std::slice::from_ref(&viewer)),
-            vec![TamperSignal::WindowHiddenFromCapture {
-                app: "Viewer".into()
-            }]
-        );
-        assert!(t.observe(std::slice::from_ref(&viewer)).is_empty(), "once");
-        for _ in 0..REARM_AFTER_POLLS - 1 {
-            assert!(t.observe(&[]).is_empty());
-        }
-        // Back before re-arming: still silent.
-        assert!(t.observe(std::slice::from_ref(&viewer)).is_empty());
-        assert!(t.observe(std::slice::from_ref(&viewer)).is_empty());
-        for _ in 0..REARM_AFTER_POLLS {
-            t.observe(&[]);
-        }
-        assert!(t.observe(std::slice::from_ref(&viewer)).is_empty());
-        assert_eq!(
-            t.observe(std::slice::from_ref(&viewer)).len(),
-            1,
-            "re-armed"
-        );
+    fn many_strips_add_up_but_a_border_does_not() {
+        let ex = AFFINITY_EXCLUDE_FROM_CAPTURE;
+        let border: Vec<_> = (0..4).map(|_| win(10, ex, 2000, 40)).collect();
+        assert!(read(&border, 99, ROOT, resolver).is_empty());
+        let strips: Vec<_> = (0..5).map(|_| win(10, ex, 2000, 40)).collect();
+        assert_eq!(read(&strips, 99, ROOT, resolver).len(), 1);
     }
 
     #[test]
-    fn labels_are_clean() {
-        assert_eq!(app_label("  Vie\u{7}wer \n"), "Viewer");
-        assert_eq!(app_label(&"x".repeat(100)).chars().count(), MAX_APP_LABEL);
+    fn signers_are_remembered_per_executable() {
+        let mut r = ProcessResolver::default();
+        let exe = std::env::current_exe().unwrap();
+        let key = exe.to_string_lossy().into_owned();
+        // This test binary is unsigned.
+        assert_eq!(r.signer(&key, &exe), None);
+        assert_eq!(r.signers.len(), 1);
+        assert_eq!(r.signer(&key, &exe), None);
+        // A Windows binary with an embedded signature.
+        let explorer = std::path::PathBuf::from(system_root()).join("explorer.exe");
+        let _ = r.signer(&explorer.to_string_lossy(), &explorer);
+        assert!(r.signers.len() <= 2);
     }
 
     #[test]
@@ -1181,7 +1155,7 @@ mod tests {
         assert!(!a.is_empty(), "loopback is always listed");
         let _ = vpn_active(&a);
         let _ = running_in_vm();
-        let _ = on_screen_windows();
+        let _ = read_now(&mut ProcessResolver::default());
         let mut t = WinTamper::new();
         let first = t.poll();
         for s in &first {

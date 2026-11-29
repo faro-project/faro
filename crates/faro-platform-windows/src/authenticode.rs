@@ -339,6 +339,14 @@ pub fn signer_of(path: &Path) -> Result<SignerInfo, AuthenticodeError> {
     verify_handle(path, HANDLE(file.as_raw_handle()), Fetch::Network)
 }
 
+/// [`signer_of`] with revocation data from the cache only
+/// ([`Fetch::CacheOnly`]): no network wait, for naming the signer of an
+/// app on the agent's poll.
+pub fn signer_of_cached(path: &Path) -> Result<SignerInfo, AuthenticodeError> {
+    let file = open_locked(path).map_err(|e| AuthenticodeError::Os(format!("open: {e}")))?;
+    verify_handle(path, HANDLE(file.as_raw_handle()), Fetch::CacheOnly)
+}
+
 /// Open `path` for reading, sharing read access only, so nobody can write,
 /// delete or rename it while the handle is open. A running program's image
 /// can still be opened like this.

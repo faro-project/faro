@@ -22,7 +22,14 @@
 //! **Reparse points** (symbolic links, junctions, mount points) are refused
 //! anywhere in the tree: a privileged process rewriting ACLs through a link
 //! a user planted is a classic way to have it lock down, or hand over, a
-//! file of the attacker's choosing.
+//! file of the attacker's choosing. The tree is listed first, and each entry
+//! is checked again right before its ACL is set, through a handle opened
+//! without following links (`FILE_FLAG_OPEN_REPARSE_POINT`) and without
+//! `FILE_SHARE_DELETE`, which stays open while the ACL is set
+//! ([`Pinned`]): so the entry that is set is the one that was checked, and
+//! nobody can swap a junction in under its name in between. Entries are
+//! set top-down, so by the time an entry is reached its folder is already
+//! SYSTEM's and Administrators' alone.
 
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
@@ -149,7 +156,7 @@ fn protect_tree(dir: &Path, dacl_sddl: &str, skip: Option<&str>) -> std::io::Res
         info |= OWNER_SECURITY_INFORMATION;
     }
     let staging = SecurityDescriptor::from_sddl(&format!("{owner}{STATE_DIR_SDDL}"))?;
-    set_named(dir, info, &staging)?;
+    set_pinned(dir, info, &staging)?;
 
     // Children: an empty, unprotected DACL means "only what is inherited".
     let child = SecurityDescriptor::from_sddl(&format!("{owner}D:AI"))?;
@@ -158,7 +165,7 @@ fn protect_tree(dir: &Path, dacl_sddl: &str, skip: Option<&str>) -> std::io::Res
         info |= OWNER_SECURITY_INFORMATION;
     }
     for c in &children {
-        match set_named(c, info, &child) {
+        match set_pinned(c, info, &child) {
             // Gone since the listing (an atomic write's temporary file,
             // renamed or removed): nothing left to protect.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -172,9 +179,56 @@ fn protect_tree(dir: &Path, dacl_sddl: &str, skip: Option<&str>) -> std::io::Res
         if !owner.is_empty() {
             info |= OWNER_SECURITY_INFORMATION;
         }
-        set_named(dir, info, &root)?;
+        set_pinned(dir, info, &root)?;
     }
     Ok(())
+}
+
+/// An entry held open by handle, not followed if it is a link, and not
+/// deletable or renamable while held (see the module docs).
+struct Pinned(#[allow(dead_code)] std::fs::File);
+
+impl Pinned {
+    /// Open `path` itself (a link is opened, not followed) and refuse it if
+    /// it is a reparse point.
+    fn open(path: &Path) -> std::io::Result<Pinned> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        if is_reparse(&file.metadata()?) {
+            return Err(reparse_error(path));
+        }
+        Ok(Pinned(file))
+    }
+}
+
+/// [`set_named`] on an entry [`Pinned`] for the duration of the call. The
+/// service (SYSTEM) and an elevated administrator can always open it; an
+/// unprivileged owner (the tests) may not be able to read its attributes
+/// once its folder is locked, and then gets the check by name.
+fn set_pinned(
+    path: &Path,
+    info: OBJECT_SECURITY_INFORMATION,
+    sd: &SecurityDescriptor,
+) -> std::io::Result<()> {
+    let _pin = match Pinned::open(path) {
+        Ok(p) => Some(p),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if is_reparse(&std::fs::symlink_metadata(path)?) {
+                return Err(reparse_error(path));
+            }
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    set_named(path, info, sd)
 }
 
 /// The owner part of the SDDL for what this process may set as owner.
@@ -680,6 +734,45 @@ mod tests {
             protect_state_dir(&link).unwrap_err().kind(),
             std::io::ErrorKind::InvalidData
         );
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    /// #259: the entry whose ACL is set is checked by handle, so a link
+    /// swapped in after the listing is refused, not followed.
+    #[test]
+    fn a_link_is_refused_when_its_acl_would_be_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        let link = tmp.path().join("link");
+        let ok = std::process::Command::new("cmd.exe")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("skipped: mklink /J failed");
+            return;
+        }
+        let sd = SecurityDescriptor::from_sddl("D:P(A;OICI;FA;;;WD)").unwrap();
+        let before = dacl_sddl(&target);
+        let err = set_pinned(&link, DACL_SECURITY_INFORMATION, &sd).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+        assert_eq!(dacl_sddl(&target), before, "the link's target is untouched");
+        // A plain folder is pinned and set.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        set_pinned(
+            &plain,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            &sd,
+        )
+        .unwrap();
+        assert!(dacl_sddl(&plain).contains(";;;WD)"));
         std::fs::remove_dir(&link).unwrap();
     }
 

@@ -197,6 +197,17 @@ pub enum Command {
         #[arg(long)]
         url: String,
     },
+    /// Windows: check that each file's Authenticode signature satisfies
+    /// the signer requirement compiled into this build (`FARO_WINDOWS_SIGNER`),
+    /// the one agents and update packages are checked against. Prints each
+    /// file's signer; exits 1 if any fails or the build has none. The
+    /// release checks run it on both programs and the MSI.
+    #[cfg(windows)]
+    #[command(name = "check-signer", hide = true)]
+    CheckSigner {
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+    },
     /// Load the image model as `run` does (licence, attribution and
     /// digest checks), classify a few synthetic frames and time it. Reads
     /// no state and no screen.
@@ -426,6 +437,7 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
         Command::RunService
         | Command::InstallService
         | Command::UninstallService
+        | Command::CheckSigner { .. }
         | Command::ApproveEnroll { .. } => unreachable!("handled in main"),
         Command::ModelCheck { .. } | Command::DomainsCheck { .. } => {
             unreachable!("handled above")
@@ -882,7 +894,45 @@ mod windows {
                 Ok(ExitCode::from(code as u8))
             }
             Command::RunService => Ok(run_service(cli)),
+            Command::CheckSigner { files } => Ok(check_signer(files)),
             _ => Err(cli),
+        }
+    }
+
+    /// `check-signer`: every file must satisfy this build's requirement.
+    fn check_signer(files: &[std::path::PathBuf]) -> ExitCode {
+        use faro_platform_windows::authenticode::{verify_file, SignerRequirement};
+        let Some(text) = crate::update::msi::BUILD_SIGNER else {
+            eprintln!("this build has no signer requirement (FARO_WINDOWS_SIGNER)");
+            return ExitCode::FAILURE;
+        };
+        let req = match SignerRequirement::parse(text) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("this build's signer requirement is invalid: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("requirement: {req}");
+        let mut ok = true;
+        for f in files {
+            match verify_file(f, &req) {
+                Ok(s) => println!(
+                    "ok      {}: {} (sha256 {})",
+                    f.display(),
+                    s.subject,
+                    s.thumbprint_sha256
+                ),
+                Err(e) => {
+                    ok = false;
+                    println!("refused {}: {e}", f.display());
+                }
+            }
+        }
+        if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         }
     }
 
@@ -891,7 +941,7 @@ mod windows {
             // The same argv the MSI registers.
             scm::install_service(
                 std::path::Path::new(layout::SERVICE_PROGRAM),
-                &["run-service".to_owned()],
+                &[layout::SERVICE_ARGUMENT.to_owned()],
             )
         } else {
             scm::uninstall_service()

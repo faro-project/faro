@@ -11,13 +11,17 @@
 //! * **LocalSystem, own process, automatic start.** Faro must be running
 //!   before anyone logs on, and only LocalSystem may call
 //!   `WTSQueryUserToken` to start agents in user sessions.
-//! * **Recovery actions:** restart after 5 s, 10 s, then 30 s (and 30 s for
-//!   every later failure), with the failure count reset after a day without
-//!   one. `FailureActionsOnNonCrashFailures` is on, so exiting with a
-//!   non-zero code (what [`run_service_dispatcher`] reports when the service
-//!   main returns non-zero or panics) counts as a failure, not only a crash.
-//!   A member who manages to kill the service gets it back within seconds,
-//!   and its instance sees the gap in heartbeats.
+//! * **Recovery actions:** restart after 10 s, three times (and for every
+//!   later failure), with the failure count reset after a day without one,
+//!   as the MSI sets them (`util:ServiceConfig` in `Faro.wxs`).
+//!   `FailureActionsOnNonCrashFailures` is on, here and in the MSI, so a
+//!   `SERVICE_STOPPED` with a non-zero exit code counts as a failure, not
+//!   only a crash. [`run_service_dispatcher`] does not rely on it: when the
+//!   service main fails (returns non-zero or panics) without having been
+//!   asked to stop, it ends the process without reporting `SERVICE_STOPPED`
+//!   ([`report_stopped`]), which the SCM always treats as a crash. A member
+//!   who manages to kill the service gets it back within seconds, and its
+//!   instance sees the gap in heartbeats.
 //! * **A protective DACL** ([`SERVICE_SDDL`]): only SYSTEM and
 //!   Administrators may stop, pause, reconfigure or delete the service;
 //!   interactive users (and services running as other accounts) may only
@@ -65,7 +69,7 @@
 //!                 }
 //!             }
 //!             // ...flush and stop; call ctx.status.stop_pending(ms) if slow...
-//!             0 // exit code: non-zero triggers the recovery actions
+//!             0 // exit code: non-zero (unless asked to stop) is a crash
 //!         })
 //!     }) {
 //!         Ok(()) => Ok(()),
@@ -85,7 +89,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -133,8 +137,9 @@ pub const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)\
 (A;;CCLCSWLORC;;;IU)\
 (A;;CCLCSWLORC;;;SU)";
 
-/// Restart delays after the first, second and later failures.
-pub const RESTART_DELAYS_MS: [u32; 3] = [5_000, 10_000, 30_000];
+/// Restart delays after the first, second and later failures: what the
+/// MSI sets (`RestartServiceDelayInSeconds="10"` for each of the three).
+pub const RESTART_DELAYS_MS: [u32; 3] = [10_000, 10_000, 10_000];
 /// The failure count resets after this long without a failure.
 pub const FAILURE_RESET_SECS: u32 = 24 * 60 * 60;
 /// The wait hint reported with `SERVICE_STOP_PENDING` by the control
@@ -658,6 +663,19 @@ static SERVICE_MAIN: Mutex<Option<ServiceMain>> = Mutex::new(None);
 struct HandlerCtx {
     tx: Sender<ServiceControl>,
     status: StatusReporter,
+    /// The SCM sent stop, shutdown or preshutdown.
+    stop_requested: AtomicBool,
+}
+
+/// Whether the service main's end is reported as `SERVICE_STOPPED`. A
+/// clean exit is, and so is any exit after the SCM asked the service to
+/// stop (an administrator, the uninstaller or shutdown: no restart is
+/// wanted then). A failure the SCM did not ask for is not: the process
+/// ends without `SERVICE_STOPPED`, which the SCM treats as a crash and
+/// answers with the recovery actions, whatever the service's
+/// `FailureActionsOnNonCrashFailures` flag says.
+pub fn report_stopped(exit_code: u32, stop_requested: bool) -> bool {
+    exit_code == 0 || stop_requested
 }
 
 /// Run the service under the SCM: connects to the SCM's dispatcher (which
@@ -667,7 +685,9 @@ struct HandlerCtx {
 /// `main` receives the control channel and the status reporter, must call
 /// [`StatusReporter::running`] once started, and returns the exit code.
 /// Zero is a clean stop; non-zero (or a panic, reported as 1) is a failure
-/// that triggers the recovery actions.
+/// that triggers the recovery actions: unless the SCM had asked the
+/// service to stop, the process then exits with that code without
+/// reporting `SERVICE_STOPPED` ([`report_stopped`]).
 ///
 /// If the process was not started by the SCM this fails at once with os
 /// error [`ERROR_NOT_A_SERVICE`] (see [`is_not_a_service`]) without calling
@@ -730,17 +750,18 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
     let status = StatusReporter::new();
     // Leaked on purpose: the SCM may call the handler until the process
     // exits, and there is one per process.
-    let ctx: &'static HandlerCtx = Box::leak(Box::new(HandlerCtx {
+    let handler: &'static HandlerCtx = Box::leak(Box::new(HandlerCtx {
         tx,
         status: status.clone(),
+        stop_requested: AtomicBool::new(false),
     }));
     let name = wide(layout::SERVICE_NAME);
-    // SAFETY: NUL-terminated name; `ctx` lives forever.
+    // SAFETY: NUL-terminated name; `handler` lives forever.
     let handle = match unsafe {
         RegisterServiceCtrlHandlerExW(
             PCWSTR(name.as_ptr()),
             Some(control_handler),
-            Some(std::ptr::from_ref(ctx).cast()),
+            Some(std::ptr::from_ref(handler).cast()),
         )
     } {
         Ok(h) => h,
@@ -763,6 +784,14 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
             1
         }
     };
+    if !report_stopped(code, handler.stop_requested.load(Ordering::SeqCst)) {
+        tracing::error!(
+            code,
+            "the service failed; ending without reporting it stopped, so the service manager restarts it"
+        );
+        // The log writer is unbuffered; nothing else needs flushing.
+        std::process::exit(i32::try_from(code).unwrap_or(1).max(1));
+    }
     status.stopped(code);
 }
 
@@ -781,6 +810,7 @@ unsafe extern "system" fn control_handler(
                 c,
                 ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown
             ) {
+                ctx.stop_requested.store(true, Ordering::SeqCst);
                 ctx.status.stop_pending(STOP_WAIT_HINT_MS);
             }
             // The receiver is gone only after the main returned; then the
@@ -795,6 +825,17 @@ unsafe extern "system" fn control_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #223: a failure the SCM didn't ask for must end the process without
+    /// SERVICE_STOPPED, so the recovery actions run.
+    #[test]
+    fn only_clean_or_requested_ends_report_stopped() {
+        assert!(report_stopped(0, false));
+        assert!(report_stopped(0, true));
+        assert!(report_stopped(1, true), "asked to stop: no restart");
+        assert!(!report_stopped(1, false));
+        assert!(!report_stopped(1066, false));
+    }
 
     #[test]
     fn service_sddl_parses_and_restricts_users() {
@@ -949,7 +990,16 @@ mod tests {
             .output()
             .unwrap();
         let q = String::from_utf8_lossy(&out.stdout);
-        assert!(q.contains("86400") && q.contains("5000"), "{q}");
+        assert!(
+            q.contains("86400") && q.matches("Delay = 10000").count() == 3,
+            "{q}"
+        );
+        let out = std::process::Command::new("sc.exe")
+            .args(["qfailureflag", name])
+            .output()
+            .unwrap();
+        let f = String::from_utf8_lossy(&out.stdout);
+        assert!(f.contains("TRUE"), "{f}");
         uninstall_named(name, Duration::from_secs(10)).unwrap();
         assert_eq!(service_state(name).unwrap(), None);
         // Uninstalling what is not installed succeeds.

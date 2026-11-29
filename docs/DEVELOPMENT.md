@@ -1,6 +1,42 @@
 # Developing Faro
 
-**Audience:** contributors working on the Rust workspace and the web app.
+**Audience:** contributors working on the Rust workspace, the web app, and the iPhone and Android apps.
+
+**Contents**
+
+- [Toolchain](#toolchain)
+- [Everyday commands](#everyday-commands)
+- [Crate map](#crate-map)
+- [Invariants every change must keep](#invariants-every-change-must-keep)
+- [Dependency notes](#dependency-notes)
+- [The server](#the-server)
+- [The web app](#the-web-app)
+- [Update metadata in tests](#update-metadata-in-tests)
+- [Fuzzing](#fuzzing)
+- [The domain category bundle](#the-domain-category-bundle)
+- [The DNS filter](#the-dns-filter)
+- [Testing without real hardware](#testing-without-real-hardware)
+- [The image model](#the-image-model)
+- [Model benchmark](#model-benchmark)
+- [The macOS installer](#the-macos-installer)
+- [The Windows client](#the-windows-client)
+- [The Windows installer](#the-windows-installer)
+- [Testing the whole flag path](#testing-the-whole-flag-path)
+- [Third-party notices](#third-party-notices)
+- [Models and blocklists on the update channel](#models-and-blocklists-on-the-update-channel)
+- [The block list on a computer](#the-block-list-on-a-computer)
+- [The DNS filter on a computer](#the-dns-filter-on-a-computer)
+- [The service status](#the-service-status)
+- [The status menu](#the-status-menu)
+- [Problem reports](#problem-reports)
+- [Releasing](#releasing)
+- [The service](#the-service)
+- [Enrolling from the agent](#enrolling-from-the-agent)
+- [The iOS core](#the-ios-core)
+- [The iOS app](#the-ios-app)
+- [The Android core](#the-android-core)
+- [The Android app](#the-android-app)
+- [CI runners](#ci-runners)
 
 ## Toolchain
 
@@ -34,12 +70,13 @@ cargo deny check                                        # licenses, bans, source
 | `faro-core` | Scheduler, urgency, recipients, event writer, outbox, reports, the unblock delay and the clock it runs on (`loosening`, `loosening::delay_clock`, BLOCKING.md §7), the block list's checkpoint and applying it (`blocklist`) | `faro-proto`, `faro-crypto` |
 | `faro-update` | TUF-style signed update verification | `faro-proto`, `faro-crypto` |
 | `faro-client` | The device side of the instance API, shared by every client platform: the signed HTTP client, enrollment links, discovery, registration and endorsement checks, uploads and heartbeats, the update mirror's metadata walk, unpacking data bundles | `faro-proto`, `faro-crypto`, `faro-core`, `faro-update` |
-| `faro-service` / `faro-agent` | Client binaries | most of the above |
-| `faro-mobile` | The iOS core behind UniFFI (`lib` and `staticlib`): one database shared by the app and its extensions, the `KeyStore` the app implements over the Keychain, enrollment, events, heartbeats, uploads, the domain bundle ([The iOS core](#the-ios-core)) | `faro-client`, `faro-core`, `faro-crypto`, `faro-update`, `faro-detect` (domains only) |
-| `faro-android` | The Android core behind UniFFI (`cdylib` and `lib`): `faro-service`'s runtime in the app process over an in-process source whose platform calls go to Kotlin, enrollment and approval, the status screen's words ([The Android core](#the-android-core)) | `faro-service`, `faro-client`, `faro-core`, `faro-platform` |
-| `faro-server` (`server/`) | The self-hosted instance | `faro-proto`, `faro-crypto`, `faro-update` |
+| `faro-service` | The privileged service ([The service](#the-service)) | `faro-client`, `faro-core`, `faro-crypto`, `faro-detect`, `faro-dnsfilter`, `faro-ipc`, `faro-platform`, `faro-proto`, `faro-update`, and on each OS its platform crate |
+| `faro-agent` | The per-session agent | `faro-ipc`, `faro-platform`, `faro-proto`, and on each OS its platform crate |
+| `faro-mobile` | The iOS core behind UniFFI (`lib` and `staticlib`): one database shared by the app and its extensions, the `KeyStore` the app implements over the Keychain, enrollment, events, heartbeats, uploads, the domain bundle ([The iOS core](#the-ios-core)) | `faro-client`, `faro-core`, `faro-crypto`, `faro-detect` (domains only), `faro-dnsfilter`, `faro-proto`, `faro-update` |
+| `faro-android` | The Android core behind UniFFI (`cdylib` and `lib`): `faro-service`'s runtime in the app process over an in-process source whose platform calls go to Kotlin, enrollment and approval, the status screen's words ([The Android core](#the-android-core)) | `faro-service`, `faro-client`, `faro-core`, `faro-crypto`, `faro-detect`, `faro-ipc`, `faro-platform`, `faro-proto` |
+| `faro-server` (`server/`) | The self-hosted instance ([The server](#the-server)) | `faro-proto`, `faro-crypto`, `faro-update` |
 
-`faro-proto` and `faro-crypto` are the contract between the client, the server and the web app. Change them deliberately: any change to a `signing_bytes()` encoding or a domain-separation tag is a protocol change and needs a version bump and an update to `docs/PROTOCOL.md`.
+The dependency column is each crate's `[dependencies]` and target-specific dependencies in its `Cargo.toml`, internal crates only. There is no Linux platform crate yet. `faro-proto` and `faro-crypto` are the contract between the client, the server and the web app. Change them deliberately: any change to a `signing_bytes()` encoding or a domain-separation tag is a protocol change and needs a version bump and an update to `docs/PROTOCOL.md`.
 
 ## Invariants every change must keep
 
@@ -50,16 +87,49 @@ These come from ARCHITECTURE.md §3.5, §4.3, §5 and §12, and invariant 7 from
 3. **Devices encrypt only to member-endorsed keys,** checked against the member key pinned at enrollment.
 4. **Tamper can't be silenced.** The server floors urgency with `EventKind::min_urgency()`, and tamper-class alerts can only be moved to the digest, never turned off. `notify::policy::is_tamper_class` decides which alerts those are; ARCHITECTURE.md §5.4 lists them.
 5. **Clients trust project signatures for updates, never the instance.**
-6. **Disabling or deleting an account is never silent.** The person and every accountability partner are told, and the alerts can't be switched off: `account_disabled` and `ally_disabled` when an admin disables an account, `account_deleted` and `ally_deleted` when someone asks for theirs to be deleted (or an admin does: then the notices say "deleted by the instance administrator", and a disabled person is told too), and `account_deletion_cancelled` when it is cancelled. Disabling stops sign-in, never monitoring. Deleting stops monitoring only at the purge, after the 7-day hold and once every notice has been delivered. The purge removes every row that names the person: a migration that adds a reference to `users` must add it to `db::repo::deletion::USER_COLUMNS` too, or `every_reference_to_users_is_purged` fails.
-7. **Groups never grant access or activate a link.** Group membership never shows anyone's reports or alerts, and leaving, being removed or a group closing never ends an alliance. Only the member's own `POST /v1/me/allies/{ally_id}/approve` activates an `ally_links` row, after the safety-code check. Facilitators never act for someone else, declined proposals stay private, emails never name a group, and group content is encrypted to its recipients. Nobody joins without a yes. The full list is GROUPS.md [§4](GROUPS.md#4-principles-invariants). `no_route_but_approve_activates_a_link` in `server/tests/proposals.rs` checks at runtime that only `approve` activates a link, and `only_approve_calls_the_one_statement_that_activates_a_link` checks the source.
+6. **Disabling or deleting an account is never silent.** The person and every accountability partner are told, and the alerts can't be switched off: `account_disabled` and `ally_disabled` when an admin disables an account, `account_deleted` and `ally_deleted` when someone asks for theirs to be deleted (or an admin does: then the notices say "deleted by the instance administrator", and a disabled person is told too), and `account_deletion_cancelled` when it is cancelled. Disabling stops sign-in, never monitoring. Deleting stops monitoring only at the purge, after the 7-day hold and once every notice has been delivered. The purge removes every row that names the person: a migration that adds a foreign key to `users` must add it to `db::repo::deletion::USER_COLUMNS` too, or `every_reference_to_users_is_purged` fails. That test sees only foreign keys. A column that holds a user id without one is caught only if it is named `user_id` or `signer_id`, by `ids_without_a_foreign_key_are_the_documented_ones`, which fails on any such column that is neither purged nor listed under "What remains" in ARCHITECTURE.md §12 (today the group roster's three).
+7. **Groups never grant access or activate a link.** Group membership never shows anyone's reports or alerts, and leaving, being removed or a group closing never ends an alliance. Only the member's own `POST /v1/me/allies/{ally_id}/approve` activates an `ally_links` row, after the safety-code check. Facilitators never act for someone else, declined proposals stay private, emails never name a group, and group content is encrypted to its recipients. Nobody joins without a yes. The full list is GROUPS.md [§4](GROUPS.md#4-principles-invariants). In `server/tests/proposals.rs`, `no_route_but_approve_activates_a_link` (the proposal, block, leave, remove and archive routes) and `no_other_group_route_activates_a_link_either` (invitations, the directory and join requests, search, sharing, roles and the facilitator offer, the reads and the admin routes) check at runtime that nothing else activates a link, and `only_approve_calls_the_one_statement_that_activates_a_link` checks the source, which covers every route's code. A new group route that writes anything near `ally_links` belongs in the second test.
 
 ## Dependency notes
 
 - **The crypto stack is pinned to the `rand_core` 0.6 generation:** `ed25519-dalek` 2, `crypto_box` 0.9 (sealed boxes), `chacha20poly1305` 0.10 and `argon2` 0.5. Newer major versions exist (dalek 3, `rand_core` 0.10, `crypto_box` 0.10 is still a pre-release), but mixing generations means duplicated RNG traits and awkward glue. Upgrade the whole set together in one PR, and keep the libsodium interop properties (sealed boxes; Argon2id with `p = 1`) covered by tests.
 - **Internal workspace dependencies carry `version = "0.1.0-beta.1"`** (the workspace version) next to `path`. `cargo-deny`'s wildcard ban requires it. A requirement without a pre-release suffix doesn't match a pre-release crate, so when the workspace version changes, change these with it: the root `Cargo.toml`, `faro-server` in `crates/faro-service/Cargo.toml` and `crates/faro-mobile/Cargo.toml`, and `faro-service` and `faro-server` in `crates/faro-android/Cargo.toml`. Change the apps' versions too: `versionName` in `apps/android/app/build.gradle.kts`, and `MARKETING_VERSION` in `apps/ios/project.yml` (without the pre-release suffix). `release/check-versions.sh` (in CI's `release-scripts` job) fails on any of them that differs.
-- **UniFFI** (`faro-mobile`) is MPL-2.0, which `deny.toml` allows for unmodified dependencies only: use it from crates.io as it is, never patched or vendored with changes. It is pinned at 0.29 and used in proc-macro mode (no UDL, no build script). The `uniffi-bindgen` that generates the Swift bindings must be the same version, so upgrade the two together.
+- **UniFFI** (`faro-mobile` for Swift, `faro-android` for Kotlin) is MPL-2.0, which `deny.toml` allows for unmodified dependencies only: use it from crates.io as it is, never patched or vendored with changes. It is pinned at 0.29 and used in proc-macro mode (no UDL, no build script). The `uniffi-bindgen` that generates the Swift and Kotlin bindings must be the same version, so upgrade the two together.
 - **HTTP and TLS on every client** is `reqwest` 0.12 on rustls with the ring provider and the OS trust store (`rustls-tls-native-roots`), in `faro-client`. No OpenSSL or native-tls. All of it builds for `aarch64-apple-ios` as well as the desktop targets; on iOS and macOS the trust store is the Security framework's.
 - **Versions are semver, and a pre-release sorts below its release:** `0.1.0-beta.1 < 0.1.0`. The updater never installs a lower version than the one running, so the workspace version must never be ahead of the release being built. `MIN_CLIENT_VERSION` in `server/src/api/well_known.rs` must not be above it either. The macOS app bundle gets the version without its suffix (`0.1.0`), because bundle versions must be plain integers.
+
+## The server
+
+`server/` is `faro-server`, one binary: the instance's API, its background workers, the admin console and the embedded web app. Its design is ARCHITECTURE.md §4. The module table is at the top of `server/src/lib.rs`, and this is how the pieces fit.
+
+```text
+server/
+├── migrations/      the schema, 0001_init.sql … 0023_quiet_hours_zone.sql
+├── src/
+│   ├── main.rs, cli.rs        serve | init | backup | doctor | updates | admin | version
+│   ├── bootstrap.rs, config.rs, state.rs     open the data directory, database and identity; AppState
+│   ├── router.rs              every route, and the layers around them
+│   ├── api/                   handlers, one module per area (ARCHITECTURE.md §4.5)
+│   ├── db/                    the pool, migrations.rs, and repo/: all SQL, one module per area
+│   ├── auth/, device_auth.rs, csrf.rs, ratelimit.rs, conn_limit.rs, tls.rs, server.rs
+│   ├── groups.rs, meetings.rs, messages.rs, deletion.rs, roles.rs, branding.rs, settings.rs
+│   ├── notify/, liveness.rs, retention.rs, workers.rs, mailer.rs     background work
+│   ├── updates/               the update mirror (PROTOCOL.md §8)
+│   └── web.rs                 serves web/build, with the page CSP
+└── tests/           integration tests; common/ builds the real router in-process
+```
+
+- **A request.** `router.rs` matches the path and wraps the handler in the layers listed at the top of that file (body limit and idle timeout, security headers, CSRF for cookie requests, the per-address rate limit for routes that need no session). The handler lives in `api/<area>.rs`, takes an extractor for who is asking (`auth::session` for a browser, `device_auth` for a device: token plus signature) and calls `db/repo/<area>.rs`. The handlers hold the rules; the repo holds SQL as `&'static str` with every value bound, and a test checks the parameter numbering. Nothing in the server can decrypt anything (invariant 2), so a handler checks signatures and shapes, never content.
+- **Adding a route.** Write the handler in the `api` module for its area, register it in `router.rs` (a route that takes a secret before any session exists, or sends email, also gets the rate-limit layer), add a test in `server/tests`, and add the type to `web/src/lib/types.ts` if the web app calls it. Then update the area table in ARCHITECTURE.md §4.5 (and GROUPS.md §16 for a group route). A new device route must be idempotent, or carry a nonce: signed requests have none (PROTOCOL.md §6).
+- **Adding a migration.**
+  1. Write `server/migrations/NNNN_what_it_does.sql`, the next number. Keep it portable: `BIGINT` for every integer and flag, `TEXT` for ids and for keys and signatures in base64url, Unix milliseconds for every time, ids made by the server, nothing dialect-specific (the rules are at the top of `0001_init.sql`). Never edit a migration that has shipped; sqlx checks them against the database.
+  2. Register it in `sources()` in `server/src/db/migrations.rs`, in order.
+  3. If it adds a foreign key to `users`, add the column to `USER_COLUMNS` (and `PURGE_BY_ID` if it needs a statement of its own) in `db/repo/deletion.rs`. Without that, `every_reference_to_users_is_purged` fails: an account deletion must remove every row that names the person (invariant 6).
+  4. Add the new tables to the map in ARCHITECTURE.md §4.4, which is a list of every table the migrations create, so it stays in step with the files.
+- **Groups.** The rules shared by the API, the admin console and the purge are `groups.rs` (with `meetings.rs` for schedules and `messages.rs` for reach outs); the routes are `api/groups.rs`, `proposals.rs`, `group_listing.rs`, `group_sharing.rs`, `group_posts.rs`, `group_roster.rs` and `reach_outs.rs`, over `db/repo/group*.rs`. The server stores and routes; the signed roster log, the epoch keys, the notes and the check-ins are made and read in the browser (`web/src/lib/crypto/roster.ts` and `group.ts`, `roster-sync.ts`, `groups.ts`, `proposals.ts`, `reach-out.ts`, `check-in.ts`), and pages are `/groups`, `/groups/view` and `/group-invite`. The design is GROUPS.md, the formats PROTOCOL.md §10 and §11.
+- **Background work.** `workers.rs` runs each worker (`uptime`, `notifier`, `digest`, `meeting-reminders`, `liveness`, `retention`, `deletion` and `updates`) as a cancellable loop that records its passes in `worker_status`; a failed row or a panic is caught per pass, and the admin overview and `doctor` report a worker that fails or stops. `serve` locks `serve.lock` in the data directory, so a second `serve` on the same data refuses to start.
+- **Tests.** `server/tests/*.rs` build the whole router in-process on a temporary SQLite database (`common::TestApp`), with a clock the test can move (`ManualClock`) and a mailer that records what it sent. Workers are driven by calling a pass directly (`purge_pass`, the liveness and notifier passes), never by waiting. `cargo test -p faro-server` runs them. The instance is SQLite-only in tests; Postgres isn't supported in the beta.
+- **`doctor`.** `faro-server doctor` is read-only. With `--behind-proxy` it checks the instance as `serve --behind-proxy` runs it, so a proxy setup isn't reported as `FAIL tls` (SELF-HOSTING.md, "Behind a reverse proxy"). `--no-smtp-check` skips the connection to the mail server.
 
 ## The web app
 
@@ -72,7 +142,7 @@ npm run dev         # http://localhost:5173, API proxied to faro-server on :8080
 npm run check       # svelte-check (types)
 npm run lint        # prettier --check; `npm run format` fixes
 npm run build       # web/build, which the next `cargo build -p faro-server` embeds
-npm test            # the crypto port against the Rust test vectors, and key re-wrapping
+npm test            # the crypto port against the Rust test vectors, key re-wrapping, and the browser's trust rules
 npm run vectors     # rewrite the vectors' from_web part after changing web/src/lib/crypto
 ```
 
@@ -85,12 +155,15 @@ npm run vectors     # rewrite the vectors' from_web part after changing web/src/
 | `/keys` | members | Create member keys (passphrase and recovery code), sign the first recipient list |
 | `/computers` | members | Enrollment codes and links (with `m`), approving and removing computers |
 | `/allies` | members | Inviting allies, safety codes, approving and removing them, re-signing after one leaves |
+| `/blocking` | members | The website block list, its categories, the unblock delay, and which computers have the latest version (BLOCKING.md §6) |
 | `/activity` | members | Their own feed, decrypted with their key: what their allies see |
 | `/supporting`, `/supporting/member?id=` | allies | The members they support, each member's feed, notification settings, safety code, leaving |
+| `/groups`, `/groups/view?id=` | everyone | Their groups, the directory of listed groups and join requests; one group's people, meetings, reach out, check-ins, sharing and (for facilitators) management (GROUPS.md) |
+| `/group-invite` | invitees | Read and answer a group invitation |
 | `/settings` | everyone | Name, key fingerprints, changing the passphrase or getting a new recovery code (member and ally keys), a member's retention and own notifications, deleting the account (every page then shows the hold, with Cancel deletion) |
 | `/privacy` | everyone | The operator privacy notice |
 | `/licenses` | everyone | The licences of the npm packages in the bundle (`/third-party-licenses.txt`, [Third-party notices](#third-party-notices)) |
-| `/admin/…` | admins | Overview, people (with granting the admin role, deleting accounts or cancelling that, and the admin log), settings, branding, email |
+| `/admin/…` | admins | Overview (with the background workers' status), people (with granting the admin role, deleting accounts or cancelling that, and the admin log), groups (names and counts, closing, listing; no rosters), settings, branding, email |
 
 **Keys in the browser.** Private keys are created, wrapped and unwrapped in the page (`web/src/lib/keys`), held in memory only (`keyring.svelte.ts`: forgotten on reload, sign-out, "Lock" or after 30 idle minutes) and never sent anywhere unwrapped. Everything the browser builds on is checked first: a recipient manifest the server returns must verify against the member's own key, enrollment links take the member key fingerprint from the unlocked key, and safety codes are computed from the viewer's own key, never the server's copy. A new passphrase or recovery code replaces only the wrapped copies (`web/src/lib/keys/wrapping.ts`): each new copy is opened again and checked against the stored public key before it is uploaded. The storage formats are in PROTOCOL.md §4.3.
 
@@ -147,7 +220,7 @@ cargo test --release --lib                              # the seeds still decode
 | | `report` | Report uploads (`ReportUpload`) and decrypted `DailyReport`s |
 | | `api` | The HTTP API types the server reads from devices and browsers and the client reads from its instance; the first byte picks the type |
 | | `group` | Group messages (`SealedGroupMessage`) and the roster log (`Signed<RosterEntry>`, `Signed<RosterSnapshot>`); the first byte picks the type. A message or entry that validates must keep what its checks promise, a first entry that passes `RosterState::check` must become the checkpoint, and a state restored from a snapshot must match it |
-| `faro-ipc` | `decode_agent_msg`, `decode_service_msg`, `stream_decoder` | Agent ↔ service messages |
+| `faro-ipc` | `decode_agent_msg`, `decode_service_msg`, `decode_enroll_msg`, `stream_decoder` | Agent ↔ service messages, and the messages on the enroll socket |
 | `faro-dnsfilter` | `packet` | A raw IP packet from the tunnel through the engine. A reply must be a well-formed `NXDOMAIN` packet back to the sender, a forwarded query must be the payload unchanged, and an allowed name must never be counted. The packets are read back by the harness's own parser and checksum, not the crate's |
 | | `response` | An upstream answer wrapped back to the client |
 | | `answer` | An upstream answer to an allowed query through the `Session`: CNAME, DNAME, SVCB and HTTPS records and truncation. A blocked alias (by the harness's own parser) must never pass, an answer that passes must come back unchanged but for its id, a truncated one must be fetched again over TCP, and only blocked names are counted. Fragments are reassembled by the harness |
@@ -382,7 +455,7 @@ installers/macos/test-uninstall.sh                          # the uninstaller's 
 
 The Windows client is `faro-platform-windows`, which holds the capture, foreground-window, browser, session, tamper, service host (SCM), ACL, Authenticode and tray UI code. The binaries are `faro-service` and `faro-agent`, and they talk over named pipes in `faro-ipc`. It supports Windows 10 22H2 (build 19045) and Windows 11, x64 only.
 
-- **Pipes.** Each account's agent uses `\\.\pipe\faro\agent.<SID>`. Enrollment uses `\\.\pipe\faro\enroll`. Administrator approval uses `\\.\pipe\faro\enroll.S-1-5-32-544`, the Administrators group's SID.
+- **Pipes.** Each account's agent uses `\\.\pipe\faro\agent.<SID>`. Enrolling from each account's agent uses `\\.\pipe\faro\enroll.<SID>` (a development service that isn't SYSTEM binds `\\.\pipe\faro\enroll`). Administrator approval uses `\\.\pipe\faro\enroll.S-1-5-32-544`, the Administrators group's SID.
 - **Logs and state.** The service logs to `C:\ProgramData\Faro\logs\faro-service.log`, and each agent to `%LOCALAPPDATA%\Faro\Logs\faro-agent.log`. Both rotate at 5 MiB, with 3 old files kept. The state directory, `C:\ProgramData\Faro`, is readable by SYSTEM and Administrators only.
 - **Commands.** `install-service` and `uninstall-service` are for development and need an elevated shell. `run-service` is the entry point the SCM starts; from a console it runs in the foreground.
 
@@ -396,7 +469,8 @@ faro-agent run
 faro-agent open-url <link>
 ```
 
-- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `capture_probe`, `browser_probe`, `hidden_window_probe`, `sessions_probe` or `session_ui`.
+- **What may load into the agent.** The service starts the agent with extension points (window hooks, AppInit DLLs, legacy IMEs) disabled and image loads restricted, and the agent narrows its DLL search as it starts (`faro_platform_windows::harden`), so a global hook, an AppInit DLL or a legacy IME no longer loads into it. There is no signature policy (it would block graphics drivers; see the module docs), so nothing in the agent may call `CoCreateInstance` for a class the member could re-register, or `ShellExecute`: the UI Automation client comes straight from `System32\UIAutomationCore.dll`, links and folders open through `explorer.exe`, and the UAC prompt runs in `faro-agent request-approval`.
+- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `win_capture_probe`, `win_browser_probe`, `win_hidden_window_probe`, `win_sessions_probe` or `win_session_ui` (prefixed, so they don't share output names with the macOS crate's examples).
 - **Capture cost.** Spike results on one 2400×1600 monitor: DXGI takes about 17 ms, and under 16 ms of CPU, per warm capture; the first capture takes about 400 ms. The D3D driver adds about 70–80 MiB of working set (GDI alone adds about 27 MiB), which is significant against the 150 MB budget in ARCHITECTURE.md §3.4.
 
 ## The Windows installer
@@ -411,7 +485,7 @@ installers\windows\check-msi.ps1 target\msi\Faro-*-dev-x64.msi
 
 - **The image model** ships in release MSIs; the release job builds them with the macOS job's model (`-ModelDir`). CI has no model build, so its per-PR MSI is `-NoOnnx`, but the Windows `test` job lints and tests the classifier with `installers/windows/test-onnx.ps1`, which links Microsoft's `onnxruntime.dll` and copies it next to each test binary: Windows' own older copy in `System32` would otherwise load first and fail with "Failed to initialize ORT API". The installed service isn't affected, since the MSI puts the DLL in its own directory.
 
-- **Signing** is behind `installers/windows/sign.ps1`, chosen by the Actions variable `FARO_WINDOWS_SIGNING`: `signpath` (SignPath Foundation) or `trusted-signing` (Azure Trusted Signing); the variables each needs are in the script's help. A release also needs `FARO_WINDOWS_SIGNER` (the signer requirement compiled into the service; see the README) and `release/update-root.json`. With no provider, `release.yml`'s `windows-msi` job warns "UNSIGNED BUILD" and a real release has no Windows package; a dry run builds the unsigned `-Dev` MSI. No signing provider is chosen yet.
+- **Signing** is behind `installers/windows/sign.ps1`, chosen by the Actions variable `FARO_WINDOWS_SIGNING`: `signpath` (SignPath Foundation) or `trusted-signing` (Azure Trusted Signing); the variables each needs are in the script's help. A release also needs `FARO_WINDOWS_SIGNER` (the signer requirement compiled into the service; see the README) and `release/update-root.json`. `check-msi.ps1` runs `faro-service check-signer <files>` (a hidden, Windows-only subcommand) on a release's two programs and the MSI: it prints each file's signer and exits 1 if any doesn't satisfy that requirement, or the build has none. With no provider, `release.yml`'s `windows-msi` job warns "UNSIGNED BUILD" and a real release has no Windows package; a dry run builds the unsigned `-Dev` MSI. No signing provider is chosen yet.
 - **Updates.** The service installs the MSI with `msiexec`, started detached so it outlives the service the MSI stops. Before installing, `crates/faro-service/src/update/msi.rs` checks the Authenticode signer, Faro's UpgradeCode and the version inside the MSI. `release/build-layout.sh` lists the MSI as the target `client/windows/Faro-<version>-x64.msi` (`client:windows:x86_64:10.0.19045`).
 - **Runner.** The `windows-msi` job runs on `windows-2025`, an elevated, throwaway VM, so it sets `FARO_CHECK_MSI_INSTALL=1` and the install half always runs. It does not run for pull requests from forks. On your own machine, leave `FARO_CHECK_MSI_INSTALL` unset unless it is a disposable test machine.
 
@@ -467,11 +541,11 @@ Most licences of the software Faro is built from (MIT, Apache-2.0, BSD, ISC, Zli
 `crates/faro-service/src/update/artifacts.rs`, PROTOCOL.md §8.1 and §8.2. After each client update check, the service checks the same mirror, with the same trust state, for `model` and `blocklist` targets.
 
 - **What is installed.** The newest target of each kind in the instance's channel that this client may install (`min_client`), if its version is above the packaged copy's, above the one installed before, and not below the highest ever installed. Models only if the build has ONNX Runtime (`--features onnx`, `model::default_runtime`).
-- **Where.** `artifacts/model/<blake3>/` and `artifacts/blocklist/<blake3>/` in the state directory (`/Library/Application Support/Faro` on macOS, root only), next to the packaged copy in `/Library/Faro`, which is never changed. `update-artifacts.json` there records what is in use, the highest version ever installed, and rejected bundles. Downloads go to `artifacts/downloads/` and are removed after the install.
+- **Where.** `artifacts/model/<blake3>/` and `artifacts/blocklist/<blake3>/` in the state directory (`/Library/Application Support/Faro` on macOS, `C:\ProgramData\Faro` on Windows; root or SYSTEM and Administrators only), next to the packaged copy in `/Library/Faro` (Windows: `C:\Program Files\Faro`), which is never changed. `update-artifacts.json` there records what is in use, the highest version ever installed, and rejected bundles. Downloads go to `artifacts/downloads/` and are removed after the install.
 - **Checks.** The same as for the packaged copy (`load_model`, `load_domains`), plus: the manifest's version is the target's, and a model has a label the default policy reads as explicit. A bundle that fails them is recorded and never downloaded again; nothing else changes.
 - **The switch.** The update task puts the new classifier or domain list in `Swaps`; the core takes it on its next tick or capture and calls `Detector::set_classifier` / `set_domains`. `ServiceStatus::model` and `blocklist` say what is in use, and the status report's `detection` says where it came from ([The service status](#the-service-status)). No frame is written or kept: the model is built from its files.
 - **At start.** The installed copy is used if it is newer than the packaged one and its manifest still has the recorded BLAKE3 and passes the checks. One that no longer matches is reported as an urgent `integrity_failure` (`image model update (changed)`, `domain list update (changed)`) and removed; the next check installs it again.
-- **Notices.** Each installed artifact's attribution and licence texts go to `update-model.txt` and `update-blocklist.txt` next to the packaged notices (`/Library/Faro/notices` for the packaged service; `notices/` in the state directory for any other build). They are removed when the artifact is no longer in use.
+- **Notices.** Each installed artifact's attribution and licence texts go to `update-model.txt` and `update-blocklist.txt` next to the packaged notices (`/Library/Faro/notices` on macOS and `C:\Program Files\Faro\notices` on Windows for the packaged service; `notices/` in the state directory for any other build). They are removed when the artifact is no longer in use.
 - **Publishing.** `release/build-layout.sh --data model=MANIFEST --data blocklist=MANIFEST` checks the file against its manifest (and that a domain list has no unapproved source), joins the two with `faro-release pack-data`, and lists the bundle under the manifest's version as `<kind>/any/<name>-<version>-<channel>.data`. `--data model:1.2.0=...` sets `min_client`. `release.yml` does this for the packaged model and the domain list in every release; a version already listed with the same bytes is simply listed again.
 
 ## The block list on a computer
@@ -545,7 +619,7 @@ faro-service (root)                         agent (user session)
 - **Words.** `faro_agent::reach_out`, pure and tested there, for both platforms: the item, the question ("Reach out to your allies?", with **Reach out** as the default button, **Choose who, or write a message…**, which opens `{instance}/?reach-out` and sends nothing, and **Cancel**), and what each outcome tells the person (`told`). The dialogs are `faro_platform_macos::ui` and `faro_platform_windows::ui` (`SessionUi::on_reach_out`, `UiHandle::show_reach_out_result`).
 - **Enabled** only while the agent is connected to a running service (so the computer is enrolled and approved), and not while a reach out is on its way.
 - **Never retried.** One confirmed tap is one `ReachOut` and one request to the instance: a retry after a lost answer would alert every ally twice. The service sends it on a task of its own (captures and pings never wait for it), one at a time per agent connection (another `ReachOut` before the answer is ignored), not at all while the instance's identity doesn't match the pin (`Unreachable`), and answers only the connection that asked. The agent tells the person exactly once per request: the service's answer; `Unreachable` if it isn't connected (nothing was sent); or "can't tell whether your allies were told" if the connection drops, or no answer comes within `AgentConfig::reach_out_wait` (2 minutes), after it asked.
-- **Tests.** `faro_agent::reach_out` (the words), `crates/faro-agent/tests/agent_loop.rs` (once per tap, lost answers), `source::ipc`'s `a_reach_out_is_sent_once_and_answered_to_its_agent` and neighbours (the source), and `crates/faro-service/tests/agent_ipc.rs`'s `a_reach_out_from_the_menu_reaches_the_ally` (the real agent, service and instance). The dialogs are checked by hand with the `session_ui` examples.
+- **Tests.** `faro_agent::reach_out` (the words), `crates/faro-agent/tests/agent_loop.rs` (once per tap, lost answers), `source::ipc`'s `a_reach_out_is_sent_once_and_answered_to_its_agent` and neighbours (the source), and `crates/faro-service/tests/agent_ipc.rs`'s `a_reach_out_from_the_menu_reaches_the_ally` (the real agent, service and instance). The dialogs are checked by hand with the `session_ui` (macOS) and `win_session_ui` (Windows) examples.
 
 ## Problem reports
 
@@ -622,7 +696,7 @@ Pages caches files for about 10 minutes. That is fine: the timestamp is re-signe
 3. **Apple signing.** **Not working yet on GitHub's runners:** `macos-pkg` expects the certificates and the notary profile to already be in the runner's keychain, which was true of the old self-hosted Mac but not of a fresh `macos-15` VM. Before a real release, the job needs a step that imports them from secrets into a temporary keychain (and `notarytool store-credentials` from an App Store Connect API key). What it needs:
    - The Developer ID Application and Developer ID Installer certificates in a keychain, and a notary profile: `xcrun notarytool store-credentials faro-notary --apple-id … --team-id … --password <app-specific password>`.
    - The Actions variables (not secrets: they are names) `FARO_SIGN_IDENTITY` (`Developer ID Application: … (TEAMID)`), `FARO_INSTALLER_IDENTITY` (`Developer ID Installer: … (TEAMID)`), `FARO_TEAM_ID` and `FARO_NOTARY_PROFILE` (`faro-notary`).
-   - The old self-hosted setup, for reference: the certificates in their own keychain, locked except while a release builds. Create it with `security create-keychain -p <password> faro-release.keychain-db`, import both certificates into it, allow `codesign` to use them without a prompt (`security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k <password> faro-release.keychain-db`), add it to the search list (`security list-keychains -d user -s login.keychain-db faro-release.keychain-db`) and lock it (`security lock-keychain faro-release.keychain-db`). Then set the variable `FARO_MACOS_KEYCHAIN` to its path and the secret `FARO_MACOS_KEYCHAIN_PASSWORD` to its password.
+   - Optionally the variable `FARO_MACOS_KEYCHAIN` (a keychain path) and the secret `FARO_MACOS_KEYCHAIN_PASSWORD`: when `FARO_MACOS_KEYCHAIN` is set, the `macos-pkg` job unlocks that keychain before it builds and locks it afterwards. That only helps on a runner that keeps a keychain between jobs. A hosted runner starts empty, and **no workflow may use a self-hosted one** ([CI runners](#ci-runners)), so with hosted runners the job needs the import step above instead, and these two settings stay unset.
 4. **Runners.** Every job runs on GitHub's runners ([CI runners](#ci-runners)), and the jobs that read a signing key on `ubuntu-24.04` (KEY-CEREMONY.md §4.2). The signing jobs build `faro-release` with the runner's `rustup` and a fresh `CARGO_HOME` (`release/build-faro-release.sh`) and delete the key files.
 5. **Tags.** Add a tag ruleset so only you can create `v*` tags: a tag push is what starts a release.
 6. **Later, when the plan allows environments:** move the secrets into environments and set `FARO_RELEASE_ENVIRONMENT` (for example `release`, limited to `v*` tags and `main`, with your approval) and `FARO_TIMESTAMP_ENVIRONMENT` (for example `timestamp`, limited to `main`). The jobs that read each key then run in its environment. `main` must be allowed for the targets key, because the scheduled job renews `targets.json` from it (about once every three weeks).
@@ -732,6 +806,19 @@ The image copies `release/update-root.json` to `/usr/share/faro/update-root.json
 cargo build --release --locked -p faro-update --example faro-release
 release/test-release.sh
 ```
+
+## The service
+
+`crates/faro-service` is the privileged service (ARCHITECTURE.md §3.1). The binary is a thin command line over a library, so tests drive everything in-process. `crates/faro-service/src/lib.rs` has the module table; the runtime in `runtime/` is the part that runs.
+
+- **`runtime/core.rs`** is the core actor: one task that owns the scheduler, the detector, the clock guard and the report journal, and writes events through `faro-core`'s `EventWriter` to the outbox, sealed to the current recipient manifest only. Everything else sends it messages.
+- **`runtime/net.rs`** does everything that talks to the instance once the device is active: uploading the outbox, heartbeats, and refreshing the recipient manifest. All three work offline.
+- **`source/`** is where frames and session context come from: the agent over IPC (`ipc.rs`, Unix sockets or named pipes, with the code-signature checks in `codesign.rs`), the OS's session list (`sessions.rs`), Windows agent launching (`win_agents.rs`), or an in-process platform (`in_process.rs`, which Android and the tests use).
+- **`runtime/supervisor.rs` and `spawn.rs`** watch for sessions without an agent and relaunch what the OS doesn't; `journal.rs` keeps the current report period replayable across a crash.
+- **Website blocking**: `runtime/blocking.rs` (the block list, the unblock delay and what is in force), `dns/` (the resolver and keeping the system's DNS pointed at it), `screen.rs` (layer 2, the block screen) and `bypass.rs` (the layers watching each other). See [The block list on a computer](#the-block-list-on-a-computer) and [The DNS filter on a computer](#the-dns-filter-on-a-computer).
+- **`update/`** is the client self-update (verify, download, install; `artifacts.rs` for models and blocklists, [below](#models-and-blocklists-on-the-update-channel)), and `runtime/updates.rs` is its timer.
+- **`enroll.rs`, `enroll_server.rs`, `enroll_approval.rs`** are enrolling; `runtime/goodbye.rs` is uninstalling and leaving; `diagnose/` makes the problem report; `status_view.rs` and `runtime/status.rs` are the status the menu and `faro-service status` show.
+- **Android** reuses this runtime in the app's process, with the desktop-only parts compiled out (see [The Android core](#the-android-core)); **iOS** shares `faro-client` and `faro-core` but not this runtime ([The iOS core](#the-ios-core)).
 
 ## Enrolling from the agent
 
@@ -869,7 +956,7 @@ The app's Gradle build runs `crates/faro-android/build-android.sh <out-dir>`, wh
 - **The adapter** (`faro_android::platform`) checks every frame (non-zero, longest side at most 768, exactly `width * height * 4` bytes; otherwise wiped and counted as a failed capture) and moves it into a zeroizing `Frame`. A capture refused for want of the accessibility service is the platform's permission error, and the source names the permission `accessibility_service` (`InProcessFrameSource::with_capture_permission`), so the service's `permission_revoked` rules apply as to Screen Recording on a Mac. A capture refused by a `FLAG_SECURE` window, or by the system's own secure UI (`Unavailable { reason: "system window" }`), is `SourceEvent::CaptureHidden`: counted as failed on the report and the status, never towards `capture_failing`. The same third-party app refusing two captures in a row is one `window_hidden_from_capture`, and again only after five minutes without it; the system's own packages never are. Browser addresses are reduced again to `scheme://host/`.
 - **Enrollment** is `faro_service::enroll`. `preview_enrollment` refuses an instance whose `server_version` is below `MIN_SERVER_VERSION` (`0.1.0-beta.1`, the first release that knows `android`; raise it if Android ships later), and `enroll` requires that preview and the same instance identity. `poll_approval` activates the device itself while the runtime isn't running, holding the state lock.
 - **Urgent signals.** `report_tamper_now` hands the signal to the running runtime (starting it if needed), waits until it is recorded, uploads, and returns when the instance has acknowledged it or after five seconds.
-- **The image model.** `build-android.sh` builds with `--features onnx` (`--no-onnx` leaves it off; the host tests never have it). pyke's prebuilt ONNX Runtime has no Android build, so `crates/faro-android/fetch-onnxruntime.sh` downloads Microsoft's own, the `onnxruntime-android` 1.22.0 AAR on Maven Central (the version `ort` 2.0.0-rc.10 is written for), checks its SHA-256 and unpacks `jni/<abi>/libonnxruntime.so` for `arm64-v8a` and `x86_64`. The AAR has no licence files, so those come from the same release's Python wheel, by digest, as in the macOS package. Downloads are cached by digest in `FARO_ORT_CACHE` (default `%LOCALAPPDATA%aro-onnxruntime` on Windows, `~/.cache/faro-onnxruntime` elsewhere) and checked again on every use. The script then runs cargo-ndk once per ABI, with `ORT_LIB_LOCATION` the directory of that ABI's library, `ORT_PREFER_DYNAMIC_LINK=1` and `ORT_CXX_STDLIB` empty (every other `ORT_*` variable is cleared). The library is a plain C API that needs only libc, libm, libdl and liblog, so `libfaro_android.so` links `libonnxruntime.so` dynamically and no `libc++_shared.so` ships; both go into `jniLibs/<abi>/`. To move to a new ONNX Runtime, change the pins here, in the macOS and Windows fetch scripts and `ort` together.
+- **The image model.** `build-android.sh` builds with `--features onnx` (`--no-onnx` leaves it off; the host tests never have it). pyke's prebuilt ONNX Runtime has no Android build, so `crates/faro-android/fetch-onnxruntime.sh` downloads Microsoft's own, the `onnxruntime-android` 1.22.0 AAR on Maven Central (the version `ort` 2.0.0-rc.10 is written for), checks its SHA-256 and unpacks `jni/<abi>/libonnxruntime.so` for `arm64-v8a` and `x86_64`. The AAR has no licence files, so those come from the same release's Python wheel, by digest, as in the macOS package. Downloads are cached by digest in `FARO_ORT_CACHE` (default `%LOCALAPPDATA%\faro-onnxruntime` on Windows, `~/.cache/faro-onnxruntime` elsewhere) and checked again on every use. The script then runs cargo-ndk once per ABI, with `ORT_LIB_LOCATION` the directory of that ABI's library, `ORT_PREFER_DYNAMIC_LINK=1` and `ORT_CXX_STDLIB` empty (every other `ORT_*` variable is cleared). The library is a plain C API that needs only libc, libm, libdl and liblog, so `libfaro_android.so` links `libonnxruntime.so` dynamically and no `libc++_shared.so` ships; both go into `jniLibs/<abi>/`. To move to a new ONNX Runtime, change the pins here, in the macOS and Windows fetch scripts and `ort` together.
   - **The model is packaged only when the build is given it.** The model is built on macOS only ([The image model](#the-image-model)); give Gradle that directory with `-Pfaro.modelDir=<dir>` or `FARO_MODEL_DIR` (`manifest.json`, `opennsfw-int8.onnx`, `NOTICE.txt`). It goes into the APK's `assets/model/opennsfw/`, with the notices in `assets/notices/` (ONNX Runtime's licence and third-party notices, and `opennsfw.txt`; without a `NOTICE.txt` Gradle writes it from the manifest). The About screen shows them.
   - **Where the core finds it.** At startup the app copies the packaged model to `<noBackupFilesDir>/faro/models/opennsfw/` (`ModelAssets`: only the files that are missing or differ, the manifest last) and then creates `FaroAndroid(dataDir, platform, modelPackaged)`. With `modelPackaged` the core gives `faro_android::android::MODEL_MANIFEST` to `ServiceBuilder::model_manifest`, so the service's own rules apply: `load_model`'s checks, CPU provider, one thread, and a model that is missing, altered or can't be loaded is an urgent `integrity_failure` (`image model (missing)`, `(changed)` or `(cannot load)`), with frames rated from context signals meanwhile. A core built without `onnx` counts as unable to load it. `modelPackaged` is true exactly when the APK has `assets/model/opennsfw/manifest.json`, so a development build without a model raises nothing; the assets of an installed APK can't be changed without breaking its signature, which is why the flag comes from the APK and not from a file in app storage.
 - **Logging** goes to logcat (tag `faro`) at `info`.
@@ -890,6 +977,21 @@ The app's Gradle build runs `crates/faro-android/build-android.sh <out-dir>`, wh
   ```
 
   The thresholds must keep `any_low <= explicit_medium <= explicit_high`, or the file is ignored with a warning. The core reads the file when its runtime starts, so restart the app; logcat then shows `DEVELOPMENT THRESHOLDS`, and ordinary screens arrive at the instance as `medium` flags with their blurred thumbnails. A build without `dev` never reads the file.
+
+## The Android app
+
+`apps/android` is the Kotlin shell around [the Android core](#the-android-core): the accessibility service that takes screenshots and reads the foreground app, the foreground service that runs the core, the device-admin receiver that makes removal never silent, enrollment and setup screens, and the status and notice screens. `apps/android/README.md` describes each class and the phone setup. What is built and what has been tried on a real phone is [ANDROID.md](ANDROID.md)'s status, which is the one place that says so; this page only says how to build it.
+
+You need JDK 17, the Android SDK (`platforms;android-35`, build tools 35.0.0, `ANDROID_HOME`), the NDK `30.0.16248370`, `cargo-ndk`, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. Gradle comes from the committed wrapper. The image model is built on macOS only, so give Gradle the directory `crates/faro-detect/models/opennsfw/build.sh` writes, or the app has no model and rates from context signals:
+
+```sh
+cd apps/android
+./gradlew :app:testDebugUnitTest                          # the pure-Kotlin tests
+./gradlew :app:assembleDebug -Pfaro.modelDir=<model dir>  # builds the Rust core too
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The Gradle task `buildFaroCore` runs `crates/faro-android/build-android.sh`, which builds the core for both ABIs and generates the Kotlin bindings (details under [The Android core](#the-android-core): ONNX Runtime, the model, `-Pfaro.generatedDir`, `-Pfaro.dev`). CI's `android` job does the same on a hosted Linux runner, runs the unit tests and uploads the debug APK (`.github/workflows/android.yml`); the `model` job in that workflow builds the model on macOS and hands it over. A phone, an emulator and `crates/faro-android/tests/emulator.rs` are how to try it ([The Android core](#the-android-core)).
 
 ## CI runners
 

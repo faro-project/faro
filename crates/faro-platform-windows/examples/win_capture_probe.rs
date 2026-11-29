@@ -10,7 +10,7 @@
 //! Window titles and URLs are never printed (only their length).
 //!
 //! ```text
-//! cargo run --release -p faro-platform-windows --example capture_probe -- [options]
+//! cargo run --release -p faro-platform-windows --example win_capture_probe -- [options]
 //!   --repeat N         capture N times (default 5)
 //!   --interval SECS    seconds between repeats (default 2; fractions allowed)
 //!   --gdi              use only the GDI fallback
@@ -29,14 +29,14 @@
 #[cfg(windows)]
 fn main() {
     if let Err(e) = probe::run() {
-        eprintln!("capture_probe: {e}");
+        eprintln!("win_capture_probe: {e}");
         std::process::exit(2);
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("capture_probe only runs on Windows");
+    eprintln!("win_capture_probe only runs on Windows");
 }
 
 #[cfg(windows)]

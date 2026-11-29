@@ -35,7 +35,11 @@
 //! 4. `CreateProcessAsUserW` on desktop `winsta0\default` (the user's
 //!    interactive desktop), with no inherited handles (nothing of the
 //!    service's leaks into a process the user controls), no console window
-//!    (`CREATE_NO_WINDOW`) and the program's directory as working directory.
+//!    (`CREATE_NO_WINDOW`), the program's directory as working directory,
+//!    and the mitigation policy of [`crate::harden::CREATION_MITIGATIONS`]
+//!    (no window hooks, AppInit DLLs or legacy IMEs; no images from shares
+//!    or with a low label; `System32` first). The agent sets the same
+//!    again as it starts ([`crate::harden::lock_down_agent`]).
 //!
 //! The program and its arguments default to [`layout::AGENT_PROGRAM`] and
 //! `run`, and can be replaced ([`WinServiceHost::with_agent`]) for tests
@@ -53,12 +57,18 @@
 //! duplicate its pipe handle or rewrite its DACL.
 //!
 //! The denied `PROCESS_TERMINATE` means Task Manager's "End task" fails with
-//! access denied for the user. That is deliberate: a killed agent is
-//! detected either way (the process handle is signalled and the agent's pipe
-//! closes), relaunched and reported as `agent_restarted` / tamper (§3.7), so
-//! the right to kill buys nothing but a gap in the screen record.
-//! Administrators can still stop it; that is an admin-level act the service
-//! also sees.
+//! access denied for the user. It does not make the agent unkillable: any
+//! process on the member's desktop can send its window `WM_ENDSESSION`, as
+//! Windows does at logoff (the agent ignores one that comes while Windows
+//! isn't ending the session, `crate::ui`, but other window messages can
+//! still upset a GUI program). So the denial is not what the service relies
+//! on: an agent that goes away is detected however it went (the process
+//! handle is signalled and the agent's pipe closes), and the service
+//! decides whether that was expected by whether the session really ended,
+//! never by what the agent said on its way out; otherwise it relaunches it
+//! and reports `agent_restarted` / tamper (§3.7). Killing it buys nothing
+//! but a gap in the screen record. Administrators can still stop it; that
+//! is an admin-level act the service also sees.
 //!
 //! # Session changes
 //!
@@ -91,8 +101,8 @@ use windows::Win32::System::RemoteDesktop::{
     WTS_INFO_CLASS, WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessAsUserW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-    STARTUPINFOW,
+    CreateProcessAsUserW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 use crate::layout;
@@ -384,13 +394,20 @@ impl Default for WinServiceHost {
 
 impl WinServiceHost {
     /// The production host: agents are `layout::AGENT_PROGRAM run`, and
-    /// [`ServiceHost::install`] registers `layout::SERVICE_PROGRAM run`.
+    /// [`ServiceHost::install`] registers `layout::SERVICE_PROGRAM
+    /// run-service` ([`layout::SERVICE_ARGUMENT`]), as the MSI does: `run`
+    /// would never reach the service dispatcher.
     pub fn new() -> Self {
         WinServiceHost {
             program: PathBuf::from(layout::AGENT_PROGRAM),
             args: vec!["run".into()],
-            service_args: vec!["run".into()],
+            service_args: vec![layout::SERVICE_ARGUMENT.into()],
         }
+    }
+
+    /// What [`ServiceHost::install`] registers after the program.
+    pub fn service_args(&self) -> &[String] {
+        &self.service_args
     }
 
     /// Launch `program args…` as the agent instead (tests, spike tools).
@@ -543,6 +560,47 @@ fn token_sid_string(token: &Handle) -> PlatformResult<String> {
     out
 }
 
+/// The SID (`S-1-5-21-…`) of the account `domain\user`, as
+/// `LookupAccountNameW` resolves it. Needs no privilege. `None` if the
+/// account can't be resolved (a domain account while off the network
+/// usually still resolves from the cached logon).
+pub fn account_sid(domain: &str, user: &str) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{LookupAccountNameW, PSID, SID_NAME_USE};
+    let name = if domain.is_empty() {
+        HSTRING::from(user)
+    } else {
+        HSTRING::from(format!("{domain}\\{user}"))
+    };
+    let mut sid = vec![0u64; 9]; // SECURITY_MAX_SID_SIZE (68 bytes)
+    let mut sid_len = (sid.len() * 8) as u32;
+    let mut dom = vec![0u16; 256];
+    let mut dom_len = dom.len() as u32;
+    let mut kind = SID_NAME_USE::default();
+    // SAFETY: the buffers are as large as the lengths passed.
+    unsafe {
+        LookupAccountNameW(
+            PCWSTR::null(),
+            &name,
+            Some(PSID(sid.as_mut_ptr().cast())),
+            &mut sid_len,
+            Some(PWSTR(dom.as_mut_ptr())),
+            &mut dom_len,
+            &mut kind,
+        )
+    }
+    .ok()?;
+    let mut s = PWSTR::null();
+    // SAFETY: a SID LookupAccountNameW wrote; `s` is freed below.
+    unsafe { ConvertSidToStringSidW(PSID(sid.as_mut_ptr().cast()), &mut s) }.ok()?;
+    // SAFETY: NUL-terminated string from ConvertSidToStringSidW.
+    let out = unsafe { s.to_string() }.ok();
+    // SAFETY: LocalAlloc'd by ConvertSidToStringSidW, freed once.
+    unsafe { LocalFree(Some(HLOCAL(s.0.cast()))) };
+    out
+}
+
 /// Quote one argument for the MSVC runtime's command-line parser (what
 /// Rust's and C's `main` use): wrap in quotes when it is empty or contains
 /// whitespace or a quote; double the backslashes that precede a quote or
@@ -682,10 +740,17 @@ fn spawn_as_session_user(
         .parent()
         .map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect());
     let mut desktop = wide_str(r"winsta0\default");
-    let si = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        lpDesktop: PWSTR(desktop.as_mut_ptr()),
-        ..Default::default()
+    // Extension points off and image loads restricted from the first
+    // instruction (crate::harden).
+    let mut mitigations = crate::harden::MitigationAttributes::new()
+        .map_err(|e| PlatformError::Os(format!("mitigation policy attribute: {e}")))?;
+    let si = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            ..Default::default()
+        },
+        lpAttributeList: mitigations.list(),
     };
     let user_sid = token_sid_string(&token)?;
     let mut pi = PROCESS_INFORMATION::default();
@@ -700,7 +765,8 @@ fn spawn_as_session_user(
         // SAFETY: every pointer is to a NUL-terminated buffer that outlives
         // the call; `env` is a Unicode environment block (flagged as such);
         // the security attributes point into descriptors that outlive the
-        // call; no handles are inherited.
+        // call; no handles are inherited; `si` is a STARTUPINFOEXW
+        // (flagged as such) whose attribute list outlives the call.
         result = unsafe {
             CreateProcessAsUserW(
                 Some(token.0),
@@ -709,10 +775,10 @@ fn spawn_as_session_user(
                 Some(&proc_sa),
                 Some(&thread_sa),
                 false,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
                 Some(env.0.cast_const()),
                 dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-                &si,
+                &*(&raw const si).cast::<STARTUPINFOW>(),
                 &mut pi,
             )
         };
@@ -761,6 +827,29 @@ mod tests {
         assert!(p.ends_with(&format!("(A;;0x101000;;;{user})")));
         let t = agent_sddl(user, AgentObject::Thread, true);
         assert!(t.ends_with(&format!("(A;;0x100800;;;{user})")));
+    }
+
+    /// #259: the host registered `run`, which never reaches the dispatcher.
+    #[test]
+    fn the_service_is_registered_as_the_msi_does() {
+        assert_eq!(WinServiceHost::new().service_args(), ["run-service"]);
+        assert_eq!(
+            WinServiceHost::with_agent(r"C:\x.exe", vec![]).service_args(),
+            ["run-service"]
+        );
+    }
+
+    #[test]
+    fn accounts_resolve_to_their_sid() {
+        assert_eq!(
+            account_sid("NT AUTHORITY", "SYSTEM").as_deref(),
+            Some("S-1-5-18")
+        );
+        let user = std::env::var("USERNAME").unwrap();
+        let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+        let sid = account_sid(&domain, &user).expect("this account resolves");
+        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        assert_eq!(account_sid("", "no-such-account-faro-test"), None);
     }
 
     #[test]
@@ -964,7 +1053,7 @@ mod tests {
             vec!["/c".into(), "exit".into()],
         );
         if crate::acl::running_as_system() {
-            eprintln!("running as SYSTEM: spawn test runs in sessions_probe instead");
+            eprintln!("running as SYSTEM: spawn test runs in win_sessions_probe instead");
             return;
         }
         let mut mine = 0u32;
