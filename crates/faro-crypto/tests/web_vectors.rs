@@ -3,8 +3,9 @@
 //!
 //! `tests/data/web-vectors.json` holds values produced by this crate:
 //! canonical encodings, key ids, safety codes, signatures, sealed boxes,
-//! encrypted items and passphrase-wrapped secrets, and which thumbnail shapes
-//! `BlurredThumbnail::new` accepts. This test checks that the
+//! encrypted items and passphrase-wrapped secrets, which thumbnail shapes
+//! `BlurredThumbnail::new` accepts, which host and category names a block
+//! list may carry, and the limits both sides enforce. This test checks that the
 //! file still matches the Rust implementation, and `npm test` in `web/`
 //! checks the TypeScript port against the same file.
 //!
@@ -791,6 +792,101 @@ fn thumbnails() -> Value {
     })
 }
 
+/// The protocol's limits the web app also enforces, by their Rust names
+/// (`web/src/lib/crypto/limits.test.ts` checks each TypeScript copy).
+fn limits() -> Value {
+    use faro_proto::{block, group, keys, roster};
+    json!({
+        "MAX_MESSAGE_RECIPIENTS": group::MAX_MESSAGE_RECIPIENTS,
+        "MAX_MESSAGE_CHARS": group::MAX_MESSAGE_CHARS,
+        "MAX_MESSAGE_CIPHERTEXT": group::MAX_MESSAGE_CIPHERTEXT,
+        "MAX_CHECK_IN_CIPHERTEXT": group::MAX_CHECK_IN_CIPHERTEXT,
+        "MAX_ROSTER_CHANGES": roster::MAX_ROSTER_CHANGES,
+        "MAX_ROSTER_MEMBERS": roster::MAX_ROSTER_MEMBERS,
+        "MAX_ROSTER_SNAPSHOT_BYTES": roster::MAX_ROSTER_SNAPSHOT_BYTES,
+        "MAX_MANIFEST_ALLIES": keys::MAX_MANIFEST_ALLIES,
+        "MAX_ALLY_NAME_CHARS": keys::MAX_ALLY_NAME_CHARS,
+        "MAX_ALLY_NAME_BYTES": keys::MAX_ALLY_NAME_BYTES,
+        "MAX_BLOCK_SITES": block::MAX_BLOCK_SITES,
+        "MAX_ALLOWED_SITES": block::MAX_ALLOWED_SITES,
+        "MAX_BLOCK_CATEGORIES": block::MAX_BLOCK_CATEGORIES,
+        "MAX_BLOCK_DELAY_SECS": block::MAX_BLOCK_DELAY_SECS,
+        "MAX_BLOCK_LIST_RECIPIENTS": block::MAX_BLOCK_LIST_RECIPIENTS,
+        "MAX_BLOCK_LIST_CIPHERTEXT": block::MAX_BLOCK_LIST_CIPHERTEXT,
+    })
+}
+
+/// Which host and category names a block list may carry
+/// (`is_valid_host`, `is_valid_category`), for the web's `isValidHost` and
+/// `isValidCategory`.
+fn block_names() -> Value {
+    use faro_proto::block::{
+        is_valid_category, is_valid_host, MAX_CATEGORY_LEN, MAX_HOST_LEN, MAX_LABEL_LEN,
+    };
+    let label = "a".repeat(MAX_LABEL_LEN);
+    let long_host = |len: usize| {
+        let mut h = String::new();
+        while h.len() < len {
+            if !h.is_empty() {
+                h.push('.');
+            }
+            h.push_str(&"b".repeat((len - h.len()).min(MAX_LABEL_LEN)));
+        }
+        h
+    };
+    let hosts: Vec<String> = vec![
+        "example.com".into(),
+        "a.b.c.example.co.uk".into(),
+        "xn--bcher-kva.example".into(),
+        "my_host-1.example".into(),
+        "localhost".into(),
+        "10.0.0.1".into(),
+        label.clone(),
+        format!("{label}a"),
+        format!("{label}.com"),
+        long_host(MAX_HOST_LEN),
+        long_host(MAX_HOST_LEN + 1),
+        String::new(),
+        ".".into(),
+        "example.com.".into(),
+        ".example.com".into(),
+        "a..b".into(),
+        "*.example.com".into(),
+        "Example.com".into(),
+        "bücher.example".into(),
+        "exa mple.com".into(),
+        "example.com/".into(),
+        "example.com:80".into(),
+        "https://example.com".into(),
+    ];
+    let categories: Vec<String> = vec![
+        "adult".into(),
+        "proxy_vpn".into(),
+        "custom_3".into(),
+        "a".into(),
+        "x".repeat(MAX_CATEGORY_LEN),
+        "x".repeat(MAX_CATEGORY_LEN + 1),
+        String::new(),
+        "3d".into(),
+        "_adult".into(),
+        "Adult".into(),
+        "adult-sites".into(),
+        "adult.sites".into(),
+        "adult sites".into(),
+        "ädult".into(),
+    ];
+    json!({
+        "hosts": hosts
+            .iter()
+            .map(|h| json!({ "name": h, "valid": is_valid_host(h) }))
+            .collect::<Vec<_>>(),
+        "categories": categories
+            .iter()
+            .map(|c| json!({ "name": c, "valid": is_valid_category(c) }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// The Rust-made part of the file.
 fn generate() -> Value {
     let ms = member_sign();
@@ -1045,6 +1141,8 @@ fn generate() -> Value {
         },
         "block_list_sealed": bl_sealed,
         "thumbnails": thumbnails(),
+        "limits": limits(),
+        "block_names": block_names(),
         "roster": {
             "group_id": GROUP,
             "genesis_prev_hash": genesis_prev_hash(&inst, GROUP),
@@ -1142,6 +1240,8 @@ fn web_vectors() {
         "/block_list",
         "/block_list_v2",
         "/thumbnails",
+        "/limits",
+        "/block_names",
     ] {
         assert_eq!(v.pointer(ptr), fresh.pointer(ptr), "{ptr} is stale");
     }

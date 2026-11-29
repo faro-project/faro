@@ -180,6 +180,160 @@
     },
     "signing_bytes_hex": "6661726f2f626c6f636b2d6c6973742f76310000000015696e73745f303132333435363738396162636465660000000c7573725f6d656d6265723031000000000000000234f1db733082a9c3187a2fe1dcb6edc53d314536d084b4b8b0c201ee1c96610f000001a0c45fae410000000000000e100000000000000002000000056164756c740000000867616d626c696e6700000000000000010000000b6578616d706c652e636f6d000000000000000100000010776f726b2e6578616d706c652e6f7267"
   },
+  "block_names": {
+    "categories": [
+      {
+        "name": "adult",
+        "valid": true
+      },
+      {
+        "name": "proxy_vpn",
+        "valid": true
+      },
+      {
+        "name": "custom_3",
+        "valid": true
+      },
+      {
+        "name": "a",
+        "valid": true
+      },
+      {
+        "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "valid": true
+      },
+      {
+        "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "valid": false
+      },
+      {
+        "name": "",
+        "valid": false
+      },
+      {
+        "name": "3d",
+        "valid": false
+      },
+      {
+        "name": "_adult",
+        "valid": false
+      },
+      {
+        "name": "Adult",
+        "valid": false
+      },
+      {
+        "name": "adult-sites",
+        "valid": false
+      },
+      {
+        "name": "adult.sites",
+        "valid": false
+      },
+      {
+        "name": "adult sites",
+        "valid": false
+      },
+      {
+        "name": "ädult",
+        "valid": false
+      }
+    ],
+    "hosts": [
+      {
+        "name": "example.com",
+        "valid": true
+      },
+      {
+        "name": "a.b.c.example.co.uk",
+        "valid": true
+      },
+      {
+        "name": "xn--bcher-kva.example",
+        "valid": true
+      },
+      {
+        "name": "my_host-1.example",
+        "valid": true
+      },
+      {
+        "name": "localhost",
+        "valid": true
+      },
+      {
+        "name": "10.0.0.1",
+        "valid": true
+      },
+      {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "valid": true
+      },
+      {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "valid": false
+      },
+      {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "valid": true
+      },
+      {
+        "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "valid": true
+      },
+      {
+        "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "valid": false
+      },
+      {
+        "name": "",
+        "valid": false
+      },
+      {
+        "name": ".",
+        "valid": false
+      },
+      {
+        "name": "example.com.",
+        "valid": false
+      },
+      {
+        "name": ".example.com",
+        "valid": false
+      },
+      {
+        "name": "a..b",
+        "valid": false
+      },
+      {
+        "name": "*.example.com",
+        "valid": false
+      },
+      {
+        "name": "Example.com",
+        "valid": false
+      },
+      {
+        "name": "bücher.example",
+        "valid": false
+      },
+      {
+        "name": "exa mple.com",
+        "valid": false
+      },
+      {
+        "name": "example.com/",
+        "valid": false
+      },
+      {
+        "name": "example.com:80",
+        "valid": false
+      },
+      {
+        "name": "https://example.com",
+        "valid": false
+      }
+    ]
+  },
   "canonical": {
     "event_body_aad_hex": "6661726f2f6576656e742d626f64792f76310000000015696e73745f303132333435363738396162636465660000000c6465765f6c6170746f7030310000000000000011",
     "layout_hex": "740000010000000261620000000000000002ffffffffffffffffaabb",
@@ -1017,6 +1171,24 @@
     "member_enc_secret": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
     "member_sign_pubkey": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
     "member_sign_seed": "ERERERERERERERERERERERERERERERERERERERERERE"
+  },
+  "limits": {
+    "MAX_ALLOWED_SITES": 2000,
+    "MAX_ALLY_NAME_BYTES": 256,
+    "MAX_ALLY_NAME_CHARS": 64,
+    "MAX_BLOCK_CATEGORIES": 64,
+    "MAX_BLOCK_DELAY_SECS": 259200,
+    "MAX_BLOCK_LIST_CIPHERTEXT": 1179648,
+    "MAX_BLOCK_LIST_RECIPIENTS": 64,
+    "MAX_BLOCK_SITES": 2000,
+    "MAX_CHECK_IN_CIPHERTEXT": 8192,
+    "MAX_MANIFEST_ALLIES": 32,
+    "MAX_MESSAGE_CHARS": 500,
+    "MAX_MESSAGE_CIPHERTEXT": 4096,
+    "MAX_MESSAGE_RECIPIENTS": 32,
+    "MAX_ROSTER_CHANGES": 256,
+    "MAX_ROSTER_MEMBERS": 100000,
+    "MAX_ROSTER_SNAPSHOT_BYTES": 8388608
   },
   "manifest": {
     "hash": "b3:0a7c32b0f8ec8d6ca0f57536ceaad99fef111c26f9ed4b83368da9b266aa53b6",
