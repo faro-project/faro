@@ -11,7 +11,7 @@
 
 import { BLOCK_SETTING } from '../crypto/proto.ts';
 import type { BlockListStatus, EventBody } from '../types.ts';
-import { moved, state, type SettingChangeEntry, type Tense } from './ios-settings.ts';
+import { hours, moved, state, type SettingChangeEntry, type Tense } from './ios-settings.ts';
 
 const CATEGORY_NAME: Record<string, string> = {
 	adult: 'Adult sites',
@@ -26,13 +26,6 @@ export function isBlockKey(key: string): boolean {
 /** The name of a bundle category, as the page words it. */
 export function categoryName(name: string): string {
 	return CATEGORY_NAME[name] ?? `${name.replaceAll('_', ' ')} sites`;
-}
-
-function hours(h: string | undefined): string {
-	const n = Number(h);
-	if (h === undefined || !Number.isFinite(n)) return h ?? 'unset';
-	if (n === 0) return 'no wait';
-	return `${n} hour${n === 1 ? '' : 's'}`;
 }
 
 /** A site being allowed, or no longer allowed, in the tense that fits. */

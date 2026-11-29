@@ -60,7 +60,12 @@ export function isIosKey(key: string): boolean {
 	return key.startsWith('ios.');
 }
 
-function hours(h: string | undefined): string {
+/**
+ * An unblock delay in hours, as a setting change carries it: "no wait",
+ * "1 hour", "24 hours", or the raw value if it isn't a number. Shared with
+ * the computers' block settings (`block-settings.ts`).
+ */
+export function hours(h: string | undefined): string {
 	const n = Number(h);
 	if (!Number.isFinite(n)) return h ?? 'unset';
 	return n === 0 ? 'no wait' : `${n} hour${n === 1 ? '' : 's'}`;
