@@ -440,7 +440,7 @@ fn deletion_text(instance: &str, n: &DueNotification, k: ServerAlertKind) -> (St
                  everything this server stores about you is permanently deleted: your \
                  computers, activity, alerts, reports, keys, allies and settings. Until then \
                  nothing changes: your computers are still monitored and your allies still \
-                 receive alerts. Everyone in an accountability partnership with you has been \
+                 receive alerts. Everyone allied with you has been \
                  told. You can cancel until then: sign in and choose Cancel deletion. After \
                  {date}, {instance} no longer accepts anything from your computers, so \
                  uninstall Faro from them. Copies in the operator's backups last until those \
@@ -481,8 +481,8 @@ fn deletion_text(instance: &str, n: &DueNotification, k: ServerAlertKind) -> (St
             format!("You cancelled the deletion of your Faro account on {instance}"),
             format!(
                 "You asked for your Faro account on {instance} to be deleted on {requested} \
-                 and cancelled it on {cancelled}. Nothing will be deleted. Everyone in an \
-                 accountability partnership with you has been told. If you didn't do this, \
+                 and cancelled it on {cancelled}. Nothing will be deleted. Everyone \
+                 allied with you has been told. If you didn't do this, \
                  contact the people who run {instance}."
             ),
         ),
@@ -559,7 +559,7 @@ fn admin_deletion_text(
                      everything this server stores about you is permanently deleted: your \
                      computers, activity, alerts, reports, keys, allies and settings. Until then \
                      nothing changes: your computers are still monitored and your allies still \
-                     receive alerts. Everyone in an accountability partnership with you has been \
+                     receive alerts. Everyone allied with you has been \
                      told. {keep} After {date}, {instance} no longer accepts anything from your \
                      computers, so uninstall Faro from them. Copies in the operator's backups \
                      last until those backups are rotated out."
@@ -615,7 +615,7 @@ fn admin_deletion_text(
                 format!(
                     "On {requested}, {ADMIN} asked for your Faro account on {instance} to be \
                      deleted. {canceller} cancelled it on {cancelled}. Nothing will be deleted. \
-                     Everyone in an accountability partnership with you has been told.\
+                     Everyone allied with you has been told.\
                      {unexpected}"
                 ),
             )
@@ -675,7 +675,7 @@ fn account_status_text(
             format!("Your account on {instance} was disabled"),
             format!(
                 "An administrator of {instance} disabled your Faro account, so you can no \
-                 longer sign in. Everyone in an accountability partnership with you has been \
+                 longer sign in. Everyone allied with you has been \
                  told. Your computers are still monitored, and your allies still receive alerts \
                  about them. If you think this is a mistake, contact the people who run \
                  {instance}."
@@ -756,7 +756,7 @@ fn admin_log_text(
     let people = format!("{url}/admin/people");
     let no_content = "Being an admin gives no access to anyone's reports, alerts or screenshots.";
     // Deletions (§12): only admins get these; the person and their
-    // partners have their own notices.
+    // allies have their own notices.
     match a.action {
         Action::DeletionRequested => {
             let date = utc_date(n.created_at_ms.saturating_add(crate::api::account::HOLD_MS));
@@ -764,7 +764,7 @@ fn admin_log_text(
                 format!("{person}'s account on {instance} is being deleted"),
                 format!(
                     "{who} asked for the Faro account of {person} ({email}) on {instance} to be \
-                     deleted. {person} and everyone in an accountability partnership with them \
+                     deleted. {person} and everyone allied with them \
                      have been told. It is deleted on {date}. Until then, {person} or any admin \
                      can cancel it. Every admin is told about deletions an admin asks for. If you \
                      didn't expect this, check the People page:"
@@ -787,7 +787,7 @@ fn admin_log_text(
                 format!("The deletion of {person}'s account on {instance} was cancelled"),
                 format!(
                     "{line}. An admin had asked for it. Nothing will be deleted. {person} and \
-                     everyone in an accountability partnership with them have been told. The \
+                     everyone allied with them have been told. The \
                      admin log on the People page shows who asked:"
                 ),
                 people,
@@ -815,14 +815,14 @@ fn admin_log_text(
             );
         }
         // Disabling and re-enabling: only the other admins get these; the
-        // person and their partners have their own notices (invariant 6).
+        // person and their allies have their own notices (invariant 6).
         Action::AccountDisabled => {
             return (
                 format!("{person}'s account on {instance} was disabled"),
                 format!(
                     "{who} disabled the Faro account of {person} ({email}) on {instance}. \
                      {person} can't sign in, but their computers keep reporting. {person} and \
-                     everyone in an accountability partnership with them have been told. Every \
+                     everyone allied with them have been told. Every \
                      admin is told when an account is disabled or re-enabled. If you didn't \
                      expect this, check the People page:"
                 ),
@@ -834,8 +834,7 @@ fn admin_log_text(
                 format!("{person}'s account on {instance} was re-enabled"),
                 format!(
                     "{who} re-enabled the Faro account of {person} ({email}) on {instance}. \
-                     {person} can sign in again. {person} and everyone in an accountability \
-                     partnership with them have been told. Every admin is told when an account \
+                     {person} can sign in again. {person} and everyone allied with them have been told. Every admin is told when an account \
                      is disabled or re-enabled. If you didn't expect this, check the People \
                      page:"
                 ),

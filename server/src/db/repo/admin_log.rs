@@ -26,7 +26,7 @@ pub enum Action {
     /// `faro-server admin grant --create` created the account (followed
     /// by `admin_granted`).
     AccountCreated,
-    /// An admin disabled the account. The person and their partners have
+    /// An admin disabled the account. The person and their allies have
     /// their own notices (invariant 6); this entry is for the admins.
     AccountDisabled,
     /// An admin re-enabled a disabled account.

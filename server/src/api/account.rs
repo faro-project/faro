@@ -4,7 +4,7 @@
 //! * `DELETE /v1/me` with `{"confirm_email": …}` asks for the deletion. It
 //!   needs a session signed in within [`REAUTH_WINDOW_MS`] and the
 //!   account's own address typed out. Nothing is removed yet: a **hold** of
-//!   [`HOLD_MS`] starts, and everyone in an accountability partnership with
+//!   [`HOLD_MS`] starts, and everyone allied with
 //!   the person is told at once, by alerts that can't be switched off:
 //!   `account_deleted` on the person (to them and their allies) and
 //!   `ally_deleted` on each member they are an ally for (to that member and

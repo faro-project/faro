@@ -59,7 +59,7 @@ pub fn default_mode(u: Urgency) -> Mode {
 ///   `device_removed` (retiring a monitored device stops its monitoring
 ///   just as directly), and `account_disabled` / `ally_disabled` (an admin
 ///   disabling an account is always told to that person and every
-///   accountability partner), and `account_deleted` / `ally_deleted` /
+///   ally), and `account_deleted` / `ally_deleted` /
 ///   `account_deletion_cancelled` (deleting an account, or cancelling the
 ///   deletion, is told to the same people).
 ///

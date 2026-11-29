@@ -104,11 +104,10 @@ pub fn build(
          is unreachable, and gaps in a device's log are visible to the member and allies."
             .to_owned(),
         "An admin can disable an account, which stops that person signing in. Faro then \
-         always emails the person and everyone in an accountability partnership with them, \
+         always emails the person and everyone allied with them, \
          and their computers keep being monitored and alerting their allies."
             .to_owned(),
-        "Anyone can delete their account. Faro first emails everyone in an accountability \
-         partnership with them, keeps everything for 7 days (they can cancel until then), \
+        "Anyone can delete their account. Faro first emails everyone allied with them, keeps everything for 7 days (they can cancel until then), \
          and then removes their data from this server. The operator's backups keep a copy \
          until they are rotated out."
             .to_owned(),
