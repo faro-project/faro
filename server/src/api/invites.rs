@@ -124,6 +124,7 @@ pub(crate) async fn create(
 
     let url = invite_url(state, &token);
     let instance = &state.config().instance.name;
+    let public_url = &state.config().public_url;
     let inviter_name = &inviter.display_name;
     let (subject, text) = match kind {
         InviteKind::Ally => (
@@ -132,7 +133,10 @@ pub(crate) async fn create(
                 "{inviter_name} has invited you to be an accountability ally on {instance}.\n\n\
                  As an ally you are told when something needs attention, and you can read \
                  what {inviter_name} shares with you after unlocking Faro with your own \
-                 passphrase. The people who run this server cannot read it.\n\n\
+                 passphrase. The people who run this server cannot read it, with one limit: \
+                 you unlock it in a web page that this server sends you, so you rely on \
+                 whoever runs it not to change that page. The notice at {public_url}/privacy \
+                 says more.\n\n\
                  Accept the invitation (sign in with this email address):\n{url}\n\n\
                  The invitation expires in 7 days. If you did not expect it, you can ignore \
                  this email.\n"

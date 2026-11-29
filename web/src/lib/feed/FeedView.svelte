@@ -620,7 +620,7 @@
 												<img
 													class="thumb"
 													src={url}
-													alt="Blurred screenshot"
+													alt="Blurred picture"
 													width={o.body.thumbnail.width}
 													height={o.body.thumbnail.height}
 												/>

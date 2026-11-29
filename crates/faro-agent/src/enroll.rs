@@ -180,10 +180,14 @@ pub fn confirm_screen(p: &EnrollPreview) -> Screen {
         p.instance_url, p.device_name
     );
     body.push_str(&accounts_notice(p.accounts.as_deref(), p.guest_enabled).join("\n"));
-    body.push_str(
+    body.push_str(if cfg!(windows) {
         "\n\nOnly continue if this is your Faro instance. Next, an administrator of this \
-         computer types their name and password to approve.",
-    );
+         computer approves in the Windows prompt, and then answers a second box, \
+         \"Faro: allow enrollment?\"."
+    } else {
+        "\n\nOnly continue if this is your Faro instance. Next, an administrator of this \
+         computer types their name and password to approve."
+    });
     Screen::new(
         format!(
             "Enroll this computer with \u{201c}{}\u{201d}?",
@@ -199,8 +203,8 @@ pub fn enrolled_screen(d: &EnrollDone) -> Screen {
         "Your member key matched the link.".to_owned()
     } else {
         format!(
-            "Also check that the web app shows this member key: {}. If it shows a different \
-             one, don't approve, and remove this computer in the web app.",
+            "Also check that the web app shows this member key fingerprint: {}. If it shows a \
+             different one, don't approve, and remove this computer in the web app.",
             d.member_fingerprint
         )
     };
@@ -208,8 +212,8 @@ pub fn enrolled_screen(d: &EnrollDone) -> Screen {
         "This computer is enrolled",
         format!(
             "Last step: approve it in your Faro web app, on the Computers page. Before you \
-             approve, check that the web app shows this code for the new computer:\n\n{}\n\n\
-             {member}\n\nMonitoring starts once you approve.",
+             approve, check that the web app shows this device key fingerprint for the new \
+             computer:\n\n{}\n\n{member}\n\nMonitoring starts once you approve.",
             d.device_fingerprint
         ),
     )

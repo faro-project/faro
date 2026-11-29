@@ -301,7 +301,7 @@ struct ConfirmInstanceView: View {
                 LabelledCode(label: "Instance key", code: p.identityFingerprint)
                 Prose("Faro remembers this key. If the instance ever shows a different one, Faro stops talking to it.")
                 if !p.linkNamesMemberKey {
-                    Notice(kind: .info, text: "This link doesn't name your member key, so after the next step compare the safety code with the one in the web app.")
+                    Notice(kind: .info, text: "This link doesn't name your member key, so after the next step compare the member key fingerprint with the one in the web app's Settings.")
                 }
                 ErrorText(message: model.flow.error)
                 Button("Yes, this is it") { model.confirmInstance() }
@@ -351,9 +351,9 @@ struct WaitingView: View {
         StepPage(title: "Waiting for you to approve") {
             Prose("This phone is added but doesn't count yet. Open the Faro web app on a computer and approve it there.")
             if let d = model.enrolledDevice {
-                LabelledCode(label: "This phone's code", code: d.deviceFingerprint)
-                LabelledCode(label: "Safety code", code: d.memberFingerprint)
-                Prose("Check that the web app shows the same codes before you approve.", muted: true)
+                LabelledCode(label: "Device key fingerprint", code: d.deviceFingerprint)
+                LabelledCode(label: "Member key fingerprint", code: d.memberFingerprint)
+                Prose("Before you approve, check that the web app shows the same device key fingerprint, and that the member key fingerprint matches the one under Your keys in Settings.", muted: true)
             }
             ErrorText(message: model.flow.error)
             Working(text: "Checking every few seconds")
