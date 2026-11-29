@@ -45,7 +45,7 @@ cargo deny check                                        # licenses, bans, source
 
 These come from ARCHITECTURE.md §3.5, §4.3, §5 and §12, and invariant 7 from GROUPS.md §4. Reviewers check them on every PR.
 
-1. **No unblurred image leaves memory.** `faro_platform::Frame` has no `Clone`, `Serialize` or pixel-printing `Debug`, and it is zeroized on drop. The only image type in any wire or storage format is `BlurredThumbnail`.
+1. **No unblurred image leaves memory.** `faro_platform::Frame` has no `Clone`, `Serialize` or pixel-printing `Debug`, and it is zeroized on drop. The only image type in any wire or storage format is `BlurredThumbnail`, which outside `faro-proto` can only be made through `BlurredThumbnail::new` (it is `#[non_exhaustive]`), and which refuses anything but a PNG of at most 320 px a side.
 2. **The instance only sees ciphertext and header metadata.** Nothing in `faro-server` can decrypt anything.
 3. **Devices encrypt only to member-endorsed keys,** checked against the member key pinned at enrollment.
 4. **Tamper can't be silenced.** The server floors urgency with `EventKind::min_urgency()`, and tamper-class alerts can only be moved to the digest, never turned off. `notify::policy::is_tamper_class` decides which alerts those are; ARCHITECTURE.md §5.4 lists them.

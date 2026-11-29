@@ -17,6 +17,7 @@ use faro_proto::block::{BlockList, DeviceInboxKey, SealedBlockList};
 use faro_proto::body::{
     account_label, AppInfo, BlurredThumbnail, BrowserContext, EventBody, FlagBody, GoodbyeReason,
     Rating, Reason, ReasonSource, SettingChange, TamperSignal, MAX_ACCOUNT_LABEL,
+    MAX_THUMBNAIL_PNG, MAX_THUMBNAIL_SIDE,
 };
 use faro_proto::encoding::{b64, b64_decode, b64_encode, b64_opt, Canonical};
 use faro_proto::event::{EventHeader, EVENT_HEADER_VERSION};
@@ -212,6 +213,11 @@ fn check_body(b: &EventBody) {
         EventBody::Flag(f) => {
             for r in &f.reasons {
                 let _ = r.to_string();
+            }
+            if let Some(t) = &f.thumbnail {
+                // Only a thumbnail-sized PNG decodes.
+                assert!(t.width <= MAX_THUMBNAIL_SIDE && t.height <= MAX_THUMBNAIL_SIDE);
+                assert!(t.png.starts_with(b"\x89PNG") && t.png.len() <= MAX_THUMBNAIL_PNG);
             }
         }
         EventBody::Tamper { signal, .. } => {
@@ -582,12 +588,12 @@ fn reasons() -> Vec<Reason> {
 }
 
 fn thumbnail() -> BlurredThumbnail {
-    BlurredThumbnail {
-        width: 320,
-        height: 200,
-        transform: "gauss12+pix8".into(),
-        png: vec![0x89, b'P', b'N', b'G'],
-    }
+    // A PNG's signature and header: all the checks read.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(320u32.to_be_bytes());
+    png.extend(200u32.to_be_bytes());
+    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    BlurredThumbnail::new(320, 200, "gauss12+pix8", png).expect("a well-formed sample")
 }
 
 fn bodies() -> Vec<EventBody> {

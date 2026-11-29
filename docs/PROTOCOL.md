@@ -230,7 +230,7 @@ The AAD binds a ciphertext to its context, so the instance cannot swap bodies be
 | Event body | `Canonical("faro/event-body/v1").str(instance_id).str(device_id).u64(seq)` |
 | Report body | `Canonical("faro/report-body/v1").str(instance_id).str(device_id).i64(period_start_ms).i64(period_end_ms)` |
 
-The plaintext is UTF-8 JSON of `EventBody` (tagged by `"type"`) or `DailyReport`. The only image type that can appear in it is `BlurredThumbnail`, a PNG that was blurred before encryption.
+The plaintext is UTF-8 JSON of `EventBody` (tagged by `"type"`) or `DailyReport`. The only image type that can appear in it is `BlurredThumbnail` (`{width, height, transform, png}`, the PNG in base64url), a PNG that was blurred before encryption. Rust makes and reads one only through its checks (`BlurredThumbnail::new`): at most 320 px a side, `width` and `height` equal to the PNG header's, a `transform` of 1 to 32 printable ASCII characters and at most 512 KiB of PNG.
 
 ### 4.2 Keys, signatures, key identifiers and safety codes
 
