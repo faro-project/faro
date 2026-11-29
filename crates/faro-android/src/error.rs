@@ -1,6 +1,7 @@
 //! From the errors of faro-service and faro-client to [`FaroAndroidError`].
 
 use crate::types::FaroAndroidError;
+use faro_client::Failure;
 use faro_core::OutboxError;
 use faro_service::client::ClientError;
 use faro_service::enroll::EnrollError;
@@ -9,18 +10,16 @@ use faro_service::ServiceError;
 
 pub(crate) fn client_err(e: ClientError) -> FaroAndroidError {
     let m = e.to_string();
-    if e.retired().is_some() {
-        FaroAndroidError::State(m)
-    } else if e.is_pending_endorsement() {
-        FaroAndroidError::State("the member hasn't approved this phone yet".into())
-    } else if matches!(e, ClientError::IdentityChanged { .. }) {
-        FaroAndroidError::Integrity(m)
-    } else if e.is_certificate() {
-        FaroAndroidError::Certificate(m)
-    } else if e.is_transient() || matches!(e, ClientError::Transport(_)) {
-        FaroAndroidError::Network(m)
-    } else {
-        FaroAndroidError::Instance(m)
+    // The classification faro-mobile (iOS) maps from too.
+    match e.failure() {
+        Failure::Retired => FaroAndroidError::State(m),
+        Failure::NotApproved => {
+            FaroAndroidError::State("the member hasn't approved this phone yet".into())
+        }
+        Failure::IdentityChanged => FaroAndroidError::Integrity(m),
+        Failure::Certificate => FaroAndroidError::Certificate(m),
+        Failure::Network => FaroAndroidError::Network(m),
+        Failure::Instance => FaroAndroidError::Instance(m),
     }
 }
 
