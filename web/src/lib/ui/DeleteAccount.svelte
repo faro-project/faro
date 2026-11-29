@@ -60,6 +60,9 @@
 
 	let fresh = $derived(session.startedAt > 0 && now - session.startedAt < REAUTH_MS);
 
+	/** Who an ally's deletion tells: "pat", "pat and lee", "pat, lee and kim". */
+	let supported = $derived(members?.length ? joinNames(members) : 'the people you support');
+
 	/** After signing in again in another tab, this one learns it on focus. */
 	function recheck() {
 		if (!fresh && linkSentAt) void session.refresh().catch(() => {});
@@ -160,10 +163,8 @@
 			{/if}
 			{#if user.roles.ally}
 				<li>
-					<strong>
-						Tells {members?.length ? joinNames(members) : 'the people you support'} now
-					</strong>, and their other allies. After 7 days you stop being their ally, and your ally
-					key, notification settings and account are deleted.
+					<strong>Tells {supported} now</strong>, and their other allies. After 7 days you stop
+					being their ally, and your ally key, notification settings and account are deleted.
 				</li>
 			{/if}
 			{#if !user.roles.member && !user.roles.ally}
