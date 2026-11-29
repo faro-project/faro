@@ -19,6 +19,14 @@ public enum TunnelWatch {
     /// depends on the monitor's schedule (`MonitorSchedule`), not on this.
     public static let staleAfterMs: Int64 = 20 * 60 * 1000
 
+    /// How long `tunnel_resting` is believed. A tunnel that stopped for a
+    /// reason that isn't the member's, or a phone asleep, comes back within
+    /// hours: on-demand restarts the tunnel when there is a network, and
+    /// the phone wakes. One resting for longer than a night is judged off
+    /// (`stale`), so a tunnel that rests and never comes back is reported
+    /// rather than waiting for the instance's missed check-in.
+    public static let restingForAtMostMs: Int64 = 12 * 60 * 60 * 1000
+
     public enum State: Equatable, Sendable {
         /// No marker yet: the tunnel never ran here (setup isn't done).
         case neverSeen
@@ -30,10 +38,16 @@ public enum TunnelWatch {
     }
 
     public static func judge(
-        aliveMs: Int64?, restingMs: Int64?, nowMs: Int64, staleAfterMs: Int64 = staleAfterMs
+        aliveMs: Int64?, restingMs: Int64?, nowMs: Int64, staleAfterMs: Int64 = staleAfterMs,
+        restingForAtMostMs: Int64 = restingForAtMostMs
     ) -> State {
         guard let alive = aliveMs else { return .neverSeen }
-        if let resting = restingMs, resting >= alive { return .resting }
+        if let resting = restingMs, resting >= alive {
+            // A marker from the future (the clock was set back): believed,
+            // as `alive` is below.
+            if resting > nowMs { return .resting }
+            return nowMs - resting > restingForAtMostMs ? .stale : .resting
+        }
         // A marker from the future (the clock was set back): judge from
         // now on rather than call it fresh forever.
         if alive > nowMs { return .alive }
@@ -72,13 +86,23 @@ public struct StoreSnapshot: Equatable, Sendable {
 public enum StoreCheck {
     /// Whether the store still holds what `plan` wrote. Anything that
     /// blocks less than the plan counts as changed; a setting the plan
-    /// leaves off may read as unset.
+    /// leaves off may read as unset, and one that blocks more than the plan
+    /// (a lower App Store rating) is intact. That is how the store reads
+    /// when a loosening came due and was applied to the settings file by a
+    /// process that can't write the store (the tunnel), before the monitor
+    /// or the app wrote it: it still holds the stricter settings from
+    /// before, which is no tamper.
     public static func intact(_ s: StoreSnapshot, plan: ScreenTimePlan) -> Bool {
         func holds(_ want: Bool, _ got: Bool?) -> Bool { !want || got == true }
+        func ratingHolds() -> Bool {
+            guard let want = plan.maximumAppRating else { return true }
+            guard let got = s.maximumAppRating else { return false }
+            return got <= want
+        }
         return s.webFilterOn
             && holds(plan.denyAppRemoval, s.denyAppRemoval)
             && holds(plan.denyExplicitContent, s.denyExplicitContent)
             && holds(plan.requireAutomaticDateAndTime, s.requireAutomaticDateAndTime)
-            && (plan.maximumAppRating == nil || s.maximumAppRating == plan.maximumAppRating)
+            && ratingHolds()
     }
 }

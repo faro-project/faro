@@ -198,6 +198,11 @@ struct CostsView: View {
 
     var body: some View {
         StepPage(title: "Faro on your iPhone") {
+            if model.status?.clearedWithoutKeys == true {
+                Notice(
+                    kind: .info,
+                    text: "Faro's files on this phone came from another phone's backup, without its keys, so Faro starts over here. Enroll this phone again: your allies will see it as a new device, and the old one go quiet.")
+            }
             Prose("Faro blocks adult content on this phone. If protection is ever turned off, loosened or removed, the allies you chose are told.")
             Subheading("What it costs you")
             Points(items: [

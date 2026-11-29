@@ -11,6 +11,15 @@ struct StatusView: View {
 
     var body: some View {
         List {
+            if let warning = ManifestWarning.text(model.status) {
+                Section {
+                    Notice(kind: .warn, text: warning)
+                } header: {
+                    Eyebrow("Your allies")
+                }
+                .faroRows()
+            }
+
             if reachOutAvailable { reachOutSection }
 
             Section {
@@ -186,6 +195,21 @@ struct StatusView: View {
 }
 
 /// The screen the monthly notification opens (docs/IOS.md §12).
+/// What the member is told when the phone refused a recipient list from
+/// the instance (PROTOCOL.md §5.1: rollback, equivocation, a bad
+/// signature). It keeps reporting to the last list the member signed.
+enum ManifestWarning {
+    static func text(_ status: CoreStatus?) -> String? {
+        guard let reason = status?.manifestWarning else { return nil }
+        let when = status?.manifestWarningAtMs.map {
+            " on " + Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .abbreviated, time: .shortened)
+        } ?? ""
+        return "The instance sent a list of allies that Faro can't trust, and Faro refused it\(when). "
+            + "It keeps reporting to the allies on the last list you signed. Check your allies in the web app. "
+            + "If you didn't change them, tell your allies and whoever runs the instance. (\(reason))"
+    }
+}
+
 struct NoticeView: View {
     @EnvironmentObject var model: AppModel
 
@@ -217,6 +241,9 @@ struct NoticeView: View {
             .faroRows()
             .labeledContentStyle(.fact)
             Section {
+                if let warning = ManifestWarning.text(model.status) {
+                    Notice(kind: .warn, text: warning)
+                }
                 if let r = model.recipients {
                     if r.allies.isEmpty {
                         Text("No allies yet. Faro reports to you only, until you add one in the web app.")

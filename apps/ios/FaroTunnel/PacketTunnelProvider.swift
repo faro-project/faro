@@ -17,10 +17,12 @@ private let log = Logger(subsystem: "org.faro.ios.tunnel", category: "tunnel")
 /// * a heartbeat every 5 minutes while awake, `sleeping` from `sleep`, and
 ///   a fresh one on `wake`, all through the Rust core, which signs them
 ///   (skipped while the keys are locked: the filter never waits for them);
-/// * the "tunnel alive" marker every minute, which the monitor extension
-///   and the app watch, and the "tunnel resting" marker on sleep and when
-///   it stops for a reason that isn't the member's;
-/// * every minute: bursts of blocked lookups recorded as `flag` events;
+/// * the "tunnel alive" marker every minute while awake and filtering,
+///   which the monitor extension and the app watch, and the "tunnel
+///   resting" marker on sleep and when it stops for a reason that isn't the
+///   member's;
+/// * every minute: bursts of blocked lookups recorded as `flag` events, and
+///   running without a domain list reported (`integrity_failure`, once);
 /// * every minute and on wake: Screen Time authorization read (the tunnel
 ///   watches layer 1, docs/IOS.md §10.2), and the tamper ledger's queued
 ///   requests recorded;
@@ -56,6 +58,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     private var pathMonitor: NWPathMonitor?
     private var pathKey: String?
     private var rereading = false
+    /// The tunnel's DNS settings are lifted (`rereadResolvers`): lookups
+    /// go around the filter until they are back.
+    private var dnsLifted = false
     private var lastReread: Date = .distantPast
     private var awake = true
     /// Only touched on `coreQueue`.
@@ -70,6 +75,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     static let stopReportWait: TimeInterval = 5
     /// How long after a first "not approved" reading the second one is made.
     static let screenTimeRecheck: TimeInterval = 5
+    /// How often, and after how long, putting the DNS settings back is
+    /// tried again before the tunnel gives up and stops (`readWhileLifted`).
+    static let dnsRestoreRetries: [TimeInterval] = [0.5, 1, 2, 4]
 
     // MARK: Lifecycle
 
@@ -285,8 +293,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         guard !rereading else { return }
         rereading = true
         lastReread = Date()
-        setTunnelNetworkSettings(settings(withDNS: false)) { _ in
-            self.queue.async { self.readWhileLifted(attempt: 0, reason: reason) }
+        setTunnelNetworkSettings(settings(withDNS: false)) { error in
+            self.queue.async {
+                // Not lifted: nothing to read, and nothing to put back.
+                if let error {
+                    log.error("DNS settings not lifted: \(String(describing: error), privacy: .public)")
+                    self.rereading = false
+                    return
+                }
+                self.dnsLifted = true
+                self.readWhileLifted(attempt: 0, reason: reason)
+            }
         }
     }
 
@@ -299,12 +316,36 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
             return
         }
         useResolvers(found, reason: reason)
+        restoreDNS(attempt: 0)
+    }
+
+    /// Put the tunnel's DNS settings back after `rereadResolvers` lifted
+    /// them. Until they are back every lookup goes to the network's
+    /// resolvers unfiltered, so a failure is tried again a few times, and
+    /// then the tunnel stops itself: Connect On Demand starts it again with
+    /// its settings, and if it doesn't come back, the monitor and the app
+    /// see `tunnel_alive` go quiet (it isn't touched while they are off).
+    private func restoreDNS(attempt: Int) {
         setTunnelNetworkSettings(settings(withDNS: true)) { error in
             self.queue.async {
-                self.rereading = false
-                if let error {
-                    log.error("DNS settings not restored: \(String(describing: error), privacy: .public)")
+                guard let error else {
+                    self.dnsLifted = false
+                    self.rereading = false
+                    if self.awake { self.touchMarker() }
+                    return
                 }
+                log.error("""
+                    DNS settings not restored (try \(attempt + 1, privacy: .public)): \
+                    \(String(describing: error), privacy: .public)
+                    """)
+                if attempt < Self.dnsRestoreRetries.count {
+                    self.queue.asyncAfter(deadline: .now() + Self.dnsRestoreRetries[attempt]) {
+                        self.restoreDNS(attempt: attempt + 1)
+                    }
+                    return
+                }
+                log.fault("DNS settings could not be restored: stopping, for Connect On Demand to start the filter again")
+                self.cancelTunnelWithError(error)
             }
         }
     }
@@ -324,6 +365,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
             let first = self.pathKey == nil
             self.pathKey = key
             guard !first, path.status == .satisfied else { return }
+            // The sockets belong to the old network, even to a resolver
+            // with the same address on the new one: open them again.
+            self.upstream?.reset()
             // Let the system finish configuring the new network first.
             self.queue.asyncAfter(deadline: .now() + 1) {
                 guard self.pathKey == key else { return }
@@ -340,7 +384,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         timers = [
             timer(every: Self.markerInterval) { [weak self] in
                 guard let self else { return }
-                self.touchMarker()
+                // Asleep, `tunnel_resting` stands: a tick between `sleep`
+                // and the process being suspended must not make it look
+                // older than `tunnel_alive` (docs/IOS.md §10.2).
+                if self.awake { self.touchMarker() }
                 self.checkScreenTime()
                 // No resolver yet: try again, at most every 5 minutes.
                 if self.filter?.status().upstreams == 0, Date().timeIntervalSince(self.lastReread) > 300 {
@@ -374,9 +421,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
 
     // MARK: The app group
 
-    /// The "tunnel alive" marker, and the filter layer seen on.
+    /// The "tunnel alive" marker, and the filter layer seen on. Not while
+    /// the DNS settings are lifted: the filter isn't in the way then.
     private func touchMarker() {
-        guard let group else { return }
+        guard let group, !dnsLifted else { return }
         // Fails before the first unlock (the container is protected); the
         // next minute tries again.
         try? Markers(group: group).touch(MarkerName.tunnelAlive, nowMs: Self.nowMs())
@@ -423,9 +471,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     private func flushCounters() {
         guard let group, let filter else { return }
         do {
-            try FileManager.default.createDirectory(
-                at: group.dnsCountersFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(filter.countersJson().utf8).write(to: group.dnsCountersFile, options: .atomic)
+            try Backups.directory(group.dnsCountersFile.deletingLastPathComponent())
+            try Backups.write(Data(filter.countersJson().utf8), to: group.dnsCountersFile)
         } catch {
             log.info("counters not saved yet: \(String(describing: error), privacy: .public)")
         }
@@ -584,6 +631,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         }
     }
 
+    /// Report running without a domain list as an urgent
+    /// `integrity_failure` (docs/IOS.md §7.2): the core records it once,
+    /// and again only after a list was in use in between.
+    func checkIntegrity() {
+        if core == nil {
+            refreshFromCore()
+        }
+        guard let core, let filter = queue.sync(execute: { self.filter }) else { return }
+        do {
+            if try filter.flushIntegrity(core: core) {
+                log.notice("reported running without a domain list")
+            }
+        } catch FaroError.KeysLocked {
+            log.info("keys locked: the integrity report waits")
+        } catch FaroError.NotEnrolled, FaroError.NotApproved {
+            // Nothing to report to yet.
+        } catch {
+            log.error("integrity failure not recorded: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     /// Everything that turns counts into events and the report: ended
     /// buckets, the shield counters, a protection sample and, once a day,
     /// the report. Each step is safe to repeat and to run from another
@@ -599,7 +667,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
             // as the app and the monitor last read it, else unknown.
             let reading = AuthorizationCenter.shared.authorizationStatus == .approved
             let screenTime = ledger?.read().screenTimeState(reading: reading, source: .tunnel)
-            try core.recordProtectionSample(screenTimeOn: screenTime, filterOn: filterOn)
+            // Without a domain list the filter blocks next to nothing: the
+            // report doesn't call that on.
+            let filtering = filterOn && filter.status().integrityFailure == nil
+            try core.recordProtectionSample(screenTimeOn: screenTime, filterOn: filtering)
             _ = try filter.flushSummaries(core: core, nowMs: now)
             let shown = (try? Counter(group: group, name: CounterName.shieldShown))?.value() ?? 0
             let closed = (try? Counter(group: group, name: CounterName.shieldClosed))?.value() ?? 0

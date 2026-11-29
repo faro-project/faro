@@ -170,6 +170,82 @@ impl Counters {
         }
     }
 
+    /// Add `s`, a bucket taken out earlier ([`Counters::take_closed`]), to
+    /// the bucket `now_ms` falls in: the lookups of a bucket that can't be
+    /// reported under its own start (a clock moved back into a bucket that
+    /// was reported already) are counted with the open one rather than
+    /// lost. A host that no longer fits is counted in `other_hosts`. A
+    /// summary that isn't one of these counters' buckets is refused.
+    pub fn merge_into_open(&mut self, s: BlockedSummary, now_ms: i64) -> Result<(), CountersError> {
+        let (_, b) = bucket_from(s)?;
+        self.merge(b, bucket_start(now_ms));
+        Ok(())
+    }
+
+    /// Put `s`, a bucket taken out earlier ([`Counters::take_closed`]), back
+    /// under its own start, adding to whatever was counted there since: for
+    /// a bucket that could not be recorded this time.
+    pub fn put_back(&mut self, s: BlockedSummary) -> Result<(), CountersError> {
+        let (start, b) = bucket_from(s)?;
+        self.merge(b, start);
+        Ok(())
+    }
+
+    /// Count every bucket that starts after the one `now_ms` falls in with
+    /// that one: lookups counted while the clock was set ahead would
+    /// otherwise wait in a bucket that only closes when real time reaches
+    /// it. Returns how many buckets were moved.
+    pub fn pull_forward(&mut self, now_ms: i64) -> usize {
+        let open = bucket_start(now_ms);
+        let Some(after) = open.checked_add(1) else {
+            return 0;
+        };
+        let ahead = self.buckets.split_off(&after);
+        let n = ahead.len();
+        for (_, b) in ahead {
+            self.host_entries = self.host_entries.saturating_sub(b.host_entries);
+            self.merge(b, open);
+        }
+        n
+    }
+
+    /// Add bucket `b`, which is not in the totals, to the bucket at
+    /// `start`, within every bound.
+    fn merge(&mut self, b: Bucket, start: i64) {
+        if !self.buckets.contains_key(&start) && self.buckets.len() >= MAX_BUCKETS {
+            match self.buckets.first_key_value() {
+                Some((&oldest, _)) if start < oldest => return,
+                Some(_) => {
+                    if let Some((_, gone)) = self.buckets.pop_first() {
+                        self.host_entries = self.host_entries.saturating_sub(gone.host_entries);
+                    }
+                }
+                None => {}
+            }
+        }
+        let total = &mut self.host_entries;
+        let into = self.buckets.entry(start).or_default();
+        for (c, n) in b.by_category {
+            let slot = into.by_category.entry(c).or_insert(0);
+            *slot = slot.saturating_add(n);
+        }
+        into.other_hosts = into.other_hosts.saturating_add(b.other_hosts);
+        for (cat, hosts) in b.hosts {
+            let list = into.hosts.entry(cat).or_default();
+            for (host, n) in hosts {
+                if let Some(have) = list.get_mut(&host) {
+                    *have = have.saturating_add(n);
+                } else if into.host_entries < MAX_HOSTS_PER_BUCKET && *total < MAX_HOSTS_TOTAL {
+                    list.insert(host, n);
+                    into.host_entries += 1;
+                    *total += 1;
+                } else {
+                    into.other_hosts = into.other_hosts.saturating_add(n);
+                }
+            }
+        }
+    }
+
     /// Every bucket, oldest first, without removing them.
     pub fn summaries(&self) -> Vec<BlockedSummary> {
         self.buckets
@@ -233,6 +309,49 @@ pub enum CountersError {
     BadEntry(i64),
 }
 
+/// A saved bucket as the counters hold it, with every bound but the
+/// counters' total checked.
+fn bucket_from(s: BlockedSummary) -> Result<(i64, Bucket), CountersError> {
+    let start = s.bucket_start;
+    if s.bucket_secs != BUCKET_SECS || bucket_start(start) != start {
+        return Err(CountersError::BadBucket(start));
+    }
+    if s.hosts.len() > MAX_HOSTS_PER_BUCKET {
+        return Err(CountersError::TooManyHosts);
+    }
+    let mut bucket = Bucket {
+        other_hosts: s.other_hosts,
+        ..Bucket::default()
+    };
+    for (c, n) in s.by_category {
+        let c = c.parse().map_err(|_| CountersError::BadEntry(start))?;
+        bucket.by_category.insert(c, n);
+    }
+    for h in s.hosts {
+        let cat = h
+            .category
+            .parse::<BlockCategory>()
+            .ok()
+            .filter(|c| itemises_hosts(*c))
+            .and_then(BlockCategory::bundle);
+        let host_ok = crate::filter::normalize_entry(&h.host).as_deref() == Some(h.host.as_str());
+        let (Some(cat), true) = (cat, host_ok) else {
+            return Err(CountersError::BadEntry(start));
+        };
+        if bucket
+            .hosts
+            .entry(cat)
+            .or_default()
+            .insert(h.host, h.count)
+            .is_some()
+        {
+            return Err(CountersError::BadEntry(start));
+        }
+        bucket.host_entries += 1;
+    }
+    Ok((start, bucket))
+}
+
 impl TryFrom<Vec<BlockedSummary>> for Counters {
     type Error = CountersError;
 
@@ -242,45 +361,9 @@ impl TryFrom<Vec<BlockedSummary>> for Counters {
         }
         let mut counters = Counters::default();
         for s in list {
-            let start = s.bucket_start;
-            if s.bucket_secs != BUCKET_SECS || bucket_start(start) != start {
-                return Err(CountersError::BadBucket(start));
-            }
-            if s.hosts.len() > MAX_HOSTS_PER_BUCKET
-                || counters.host_entries + s.hosts.len() > MAX_HOSTS_TOTAL
-            {
+            let (start, bucket) = bucket_from(s)?;
+            if counters.host_entries + bucket.host_entries > MAX_HOSTS_TOTAL {
                 return Err(CountersError::TooManyHosts);
-            }
-            let mut bucket = Bucket {
-                other_hosts: s.other_hosts,
-                ..Bucket::default()
-            };
-            for (c, n) in s.by_category {
-                let c = c.parse().map_err(|_| CountersError::BadEntry(start))?;
-                bucket.by_category.insert(c, n);
-            }
-            for h in s.hosts {
-                let cat = h
-                    .category
-                    .parse::<BlockCategory>()
-                    .ok()
-                    .filter(|c| itemises_hosts(*c))
-                    .and_then(BlockCategory::bundle);
-                let host_ok =
-                    crate::filter::normalize_entry(&h.host).as_deref() == Some(h.host.as_str());
-                let (Some(cat), true) = (cat, host_ok) else {
-                    return Err(CountersError::BadEntry(start));
-                };
-                if bucket
-                    .hosts
-                    .entry(cat)
-                    .or_default()
-                    .insert(h.host, h.count)
-                    .is_some()
-                {
-                    return Err(CountersError::BadEntry(start));
-                }
-                bucket.host_entries += 1;
             }
             counters.host_entries += bucket.host_entries;
             if counters.buckets.insert(start, bucket).is_some() {

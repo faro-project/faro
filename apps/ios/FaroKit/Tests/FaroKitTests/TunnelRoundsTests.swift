@@ -20,6 +20,11 @@ private final class FakeWork: TunnelWork {
         calls.append("bursts")
         if recordsBurst { pending = true; recordsBurst = false }
     }
+    var integrityFailure = false
+    func checkIntegrity() {
+        calls.append("integrity")
+        if integrityFailure { pending = true; integrityFailure = false }
+    }
     func flushReports(filterOn: Bool) { calls.append("reports \(filterOn)") }
     func noteDohDropped(_ count: UInt64) { calls.append("doh \(count)") }
     func hasPending() -> Bool { pending }
@@ -34,7 +39,15 @@ final class TunnelRoundsTests: XCTestCase {
         let w = FakeWork()
         w.recordsBurst = true
         TunnelRounds.run(.minute, on: w)
-        XCTAssertEqual(w.calls, ["tamper", "bursts", "upload"])
+        XCTAssertEqual(w.calls, ["tamper", "bursts", "integrity", "upload"])
+        XCTAssertFalse(w.pending)
+    }
+
+    func testAMissingDomainListIsReportedAndSentAtStart() {
+        let w = FakeWork()
+        w.integrityFailure = true
+        TunnelRounds.run(.start, on: w)
+        XCTAssertEqual(w.calls, ["refresh", "heartbeat active", "tamper", "integrity", "upload"])
         XCTAssertFalse(w.pending)
     }
 
@@ -56,7 +69,7 @@ final class TunnelRoundsTests: XCTestCase {
         w.online = true
         w.calls = []
         TunnelRounds.run(.minute, on: w)
-        XCTAssertEqual(w.calls, ["tamper", "bursts", "upload"])
+        XCTAssertEqual(w.calls, ["tamper", "bursts", "integrity", "upload"])
         XCTAssertFalse(w.pending)
     }
 

@@ -38,6 +38,9 @@ public protocol TunnelWork: AnyObject {
     /// Record what the watchers queued in the ledger as `tamper` events.
     func recordQueuedTamper()
     func flushBursts()
+    /// Report running without a domain list as an `integrity_failure`
+    /// (once; the core keeps track).
+    func checkIntegrity()
     func flushReports(filterOn: Bool)
     func noteDohDropped(_ count: UInt64)
     /// Whether the outbox holds an event or a report.
@@ -61,6 +64,7 @@ public enum TunnelRounds {
             work.refreshFromCore()
             work.heartbeat(.active)
             work.recordQueuedTamper()
+            work.checkIntegrity()
         case .wake:
             work.heartbeat(.active)
             work.recordQueuedTamper()
@@ -73,6 +77,7 @@ public enum TunnelRounds {
         case .minute:
             work.recordQueuedTamper()
             work.flushBursts()
+            work.checkIntegrity()
         case .heartbeat:
             work.heartbeat(.active)
         case .flush(let dohDropped):

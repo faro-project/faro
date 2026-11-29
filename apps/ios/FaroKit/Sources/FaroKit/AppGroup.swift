@@ -52,10 +52,19 @@ public struct AppGroup: Sendable {
     /// a release build reads it and ignores it. It can only lower thresholds.
     public var devThresholdsFile: URL { root.appendingPathComponent("dev_thresholds.json") }
 
-    /// Creates the directories above. Safe to call more than once.
+    /// Creates the directories above, and keeps everything in the
+    /// container out of backups (`Backups`): the directories, the files at
+    /// the top (which older builds wrote unmarked), and the container
+    /// itself where the system lets it be marked. Safe to call more than
+    /// once; the app and the tunnel call it each time they open the core.
     public func prepare(fileManager: FileManager = .default) throws {
         for dir in [coreDirectory, countersDirectory, markersDirectory] {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Backups.directory(dir, fileManager: fileManager)
+        }
+        try? Backups.exclude(root)
+        let entries = (try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for url in entries {
+            try? Backups.exclude(url)
         }
     }
 }

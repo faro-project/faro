@@ -139,9 +139,10 @@ targets:
       - path: Generated/FaroCore
         optional: true
       # The packaged domain list (domains.bin and its manifest), made by
-      # build-notices.sh. Optional so the project builds without it; the
+      # build-notices.sh. Optional so a Debug build works without it; the
       # tunnel then blocks only the always-blocked names and the member's
-      # list, and logs why. A release build must have it.
+      # list, and reports an integrity failure. A Release build without it
+      # fails (the script below).
       - path: Generated/Domains
         optional: true
         buildPhase: resources
@@ -178,8 +179,25 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    preBuildScripts:
+      # A release that ships without the domain list filters almost
+      # nothing while it reports "on" (docs/IOS.md §7.2). The script reads
+      # a file it can't declare as an input (a Debug build may lack it), so
+      # this target's scripts run unsandboxed.
+      - name: Require the domain list in a Release build
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ]; then
+            for f in domains.manifest.json domains.bin; do
+              if [ ! -s "$SRCROOT/Generated/Domains/$f" ]; then
+                echo "error: Generated/Domains/$f is missing: run apps/ios/build-notices.sh before a Release build"
+                exit 1
+              fi
+            done
+          fi
     settings:
       base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         PRODUCT_BUNDLE_IDENTIFIER: org.faro.ios.tunnel
         # libresolv's resolver configuration, which Swift can't import.
         SWIFT_OBJC_BRIDGING_HEADER: FaroTunnel/FaroTunnel-Bridging-Header.h

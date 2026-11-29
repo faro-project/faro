@@ -83,7 +83,9 @@ enum ScreenTimeEnforcer {
     /// and the tunnel each do this, whichever runs first), and checks the
     /// store first. It is judged against the settings in force before a
     /// loosening applied, so a loosening isn't mistaken for the store being
-    /// cleared. With no file (setup hasn't run), a file from a newer Faro or
+    /// cleared; one the tunnel applied earlier (it can't write the store)
+    /// leaves a store stricter than the file, which `StoreCheck` takes as
+    /// intact. With no file (setup hasn't run), a file from a newer Faro or
     /// a damaged one, it leaves the store alone and returns nil rather than
     /// guess.
     @discardableResult
