@@ -108,7 +108,9 @@ pub struct FeedResponse {
 pub struct BlockListStatus {
     /// The latest version the instance holds.
     pub latest_version: u64,
-    /// Each endorsed device that is not removed, oldest first.
+    /// Each endorsed device that is not removed and takes the web list,
+    /// oldest first. An iPhone keeps its own list (docs/IOS.md) until #323,
+    /// so it would never report one and is left out.
     pub devices: Vec<DeviceBlockList>,
 }
 
@@ -250,7 +252,10 @@ pub async fn get_feed(
             devices: devices::list_for_owner(&mut *conn, &member)
                 .await?
                 .into_iter()
-                .filter(|d| d.status == devices::DeviceStatus::Active)
+                .filter(|d| {
+                    d.status == devices::DeviceStatus::Active
+                        && d.platform != faro_proto::api::Platform::Ios
+                })
                 .map(|d| DeviceBlockList {
                     device_id: d.id,
                     name: d.name,

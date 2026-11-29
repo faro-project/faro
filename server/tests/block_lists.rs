@@ -682,3 +682,28 @@ async fn the_applied_version_is_stored_and_shown_to_the_member_and_allies() {
     let (_k, ks, _kk, _kd) = other_member(&t).await;
     assert_eq!(t.feed(&m, &ks).await.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn an_iphone_is_not_listed_as_behind_the_web_list() {
+    // An iPhone keeps its own list until #323, so it never reports one; in
+    // the ally's lag warning it would read "has not reported a block list
+    // yet" for ever.
+    let t = TestApp::new().await;
+    let (m, s, keys, mac) = t.active_device().await;
+    let pat = t.link_ally(&m, &keys, &s, "pat@elsewhere.net").await;
+    let code = t.enroll_code(&s).await;
+    let phone = t.enroll_as(&code, &keys.enc, "ios", "Sam's iPhone").await;
+    let r = t.endorse(&phone, &keys, &s).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    put_list(&t, &s, &sealed(&t, &m, &keys, 1, Hash32::ZERO)).await;
+
+    let f = t.feed(&m, &pat.session).await;
+    assert_eq!(f.status, StatusCode::OK);
+    let listed: Vec<&str> = f.body["block_lists"]["devices"]
+        .as_array()
+        .expect("devices")
+        .iter()
+        .map(|d| d["device_id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(listed, [mac.id.as_str()]);
+}

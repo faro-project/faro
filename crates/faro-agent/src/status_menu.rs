@@ -353,7 +353,7 @@ fn filter_line(m: &MemberStatus) -> WebLine {
     };
     if m.filter_running {
         let hint = format!(
-            "Faro blocks the sites on its block list on this {COMPUTER}, for every account on              it, in every browser and app.{delay} Your allies are told when one is asked for."
+            "Faro blocks the sites on its block list on this {COMPUTER}, for every account on it, in every browser and app.{delay} Your allies are told when one is asked for."
         );
         return WebLine {
             line: format!(
@@ -1138,6 +1138,9 @@ mod tests {
         for m in blocking_states() {
             for w in menu(m).web {
                 assert!(w.hint.len() > 40, "{:?} has no real hint", w.line);
+                for t in [&w.line, &w.hint] {
+                    assert!(!t.contains("  ") && t.trim() == t, "stray spaces in {t:?}");
+                }
             }
         }
     }
