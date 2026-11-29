@@ -103,7 +103,7 @@ pub use faro_platform::hidden_windows::{
 };
 use faro_platform::hidden_windows::{apps_with_enough_area, non_empty_label, HiddenArea};
 use faro_platform::{TamperSignal, TamperSignals};
-use windows::core::{BOOL, HSTRING, PCWSTR};
+use windows::core::BOOL;
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -112,7 +112,6 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowDisplayAffinity, GetWindowRect, IsIconic, IsWindowVisible,
@@ -173,38 +172,13 @@ pub fn bios_looks_virtual(manufacturer: &str, product: &str) -> bool {
         .any(|k| m.contains(k) || p.contains(k))
 }
 
-fn registry_string(subkey: &str, value: &str) -> Option<String> {
-    let (k, v) = (HSTRING::from(subkey), HSTRING::from(value));
-    let mut buf = [0u16; 256];
-    let mut bytes = std::mem::size_of_val(&buf) as u32;
-    // SAFETY: `buf` is valid for `bytes` bytes; the strings are
-    // NUL-terminated.
-    let err = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(k.as_ptr()),
-            PCWSTR(v.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut bytes),
-        )
-    };
-    if err.is_err() {
-        return None;
-    }
-    let n = (bytes as usize / 2).min(buf.len());
-    let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
-    Some(String::from_utf16_lossy(&buf[..end]))
-}
-
 /// `(SystemManufacturer, SystemProductName)` from the SMBIOS copy Windows
 /// keeps under `HKLM\HARDWARE\DESCRIPTION\System\BIOS` (readable by users).
 pub fn bios_strings() -> (String, String) {
     const KEY: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
     (
-        registry_string(KEY, "SystemManufacturer").unwrap_or_default(),
-        registry_string(KEY, "SystemProductName").unwrap_or_default(),
+        crate::registry::string(KEY, "SystemManufacturer").unwrap_or_default(),
+        crate::registry::string(KEY, "SystemProductName").unwrap_or_default(),
     )
 }
 

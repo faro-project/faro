@@ -49,6 +49,8 @@ pub mod foreground;
 pub mod harden;
 pub mod layout;
 #[cfg(windows)]
+pub mod registry;
+#[cfg(windows)]
 pub mod scm;
 #[cfg(windows)]
 pub mod service;
