@@ -149,12 +149,7 @@ pub(crate) async fn create(
         subject,
         text,
     };
-    let mailer = state.mailer();
-    tokio::spawn(async move {
-        if let Err(e) = mailer.send(mail).await {
-            tracing::warn!(code = e.code(), "could not send invitation email");
-        }
-    });
+    crate::mailer::send_detached(&state.mailer(), mail, "invitation");
     Ok(InviteCreated {
         email: email.to_owned(),
         expires_at_ms,

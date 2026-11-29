@@ -891,6 +891,34 @@ impl TestApp {
             0 => (None, None),
             n => (Some(n - 1), Some(dev.head.prev_hash)),
         };
+        self.heartbeat_claiming(dev, state, last_seq, last_hash)
+            .await
+    }
+
+    /// An `Active` heartbeat claiming whatever chain position the test wants
+    /// (a device that is behind, or one that claims a head it does not hold).
+    pub async fn heartbeat_at(
+        &self,
+        dev: &TestDevice,
+        last_seq: Option<u64>,
+        last_hash: Option<faro_proto::Hash32>,
+    ) -> Resp {
+        self.heartbeat_claiming(
+            dev,
+            faro_proto::api::DeviceState::Active,
+            last_seq,
+            last_hash,
+        )
+        .await
+    }
+
+    async fn heartbeat_claiming(
+        &self,
+        dev: &TestDevice,
+        state: faro_proto::api::DeviceState,
+        last_seq: Option<u64>,
+        last_hash: Option<faro_proto::Hash32>,
+    ) -> Resp {
         let hb = dev.key.sign_heartbeat(faro_proto::api::Heartbeat {
             instance_id: self.instance_id(),
             device_id: dev.id.clone(),
@@ -909,6 +937,45 @@ impl TestApp {
     pub async fn feed(&self, member: &UserId, session: &str) -> Resp {
         self.get(&format!("/v1/ally/feed?member_id={member}"), Some(session))
             .await
+    }
+
+    /// A signed daily report for 24 hours of 2027, sealed to `member`, covering
+    /// events 0 to 10. Not uploaded: tests post it, or change it first.
+    pub fn report(
+        &self,
+        dev: &TestDevice,
+        member: &faro_proto::UserId,
+        keys: &MemberKeys,
+    ) -> faro_proto::report::ReportUpload {
+        use faro_proto::report::{ReportHeader, ReportUpload};
+        let mut header = ReportHeader {
+            v: 1,
+            instance_id: self.instance_id(),
+            member_id: member.clone(),
+            device_id: dev.id.clone(),
+            period_start_ms: 1_800_000_000_000,
+            period_end_ms: 1_800_000_000_000 + 24 * 3600 * 1000,
+            first_seq: Some(0),
+            last_seq: Some(10),
+            body_hash: faro_proto::Hash32::ZERO,
+            body_len: 0,
+        };
+        let body = faro_crypto::seal_item(
+            b"{\"daily\":\"report\"}",
+            &header.body_aad(),
+            &[faro_crypto::Recipient {
+                user_id: member.clone(),
+                pubkey: keys.enc.public(),
+            }],
+        )
+        .unwrap();
+        header.body_hash = body.body_hash();
+        header.body_len = body.ciphertext.len() as u64;
+        ReportUpload {
+            sig: dev.key.sign(&header),
+            header,
+            body,
+        }
     }
 
     /// Upload a small report for the last hour from `dev`, sealed to its

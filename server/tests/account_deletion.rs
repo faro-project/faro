@@ -6,10 +6,8 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use faro_crypto::{seal_item, Recipient};
 use faro_proto::api::DeviceState;
-use faro_proto::report::{ReportHeader, ReportUpload};
-use faro_proto::{EventKind, Hash32, Urgency, UserId};
+use faro_proto::{EventKind, Urgency, UserId};
 use faro_server::db::repo::deletion::{Clears, EMAIL_COLUMNS, USER_COLUMNS};
 use faro_server::deletion;
 use serde_json::{json, Value};
@@ -55,37 +53,6 @@ async fn purge_pass(t: &TestApp) -> deletion::PurgeSummary {
     deletion::run_once(&t.state).await.expect("purge pass")
 }
 
-fn report(t: &TestApp, dev: &TestDevice, member: &UserId, keys: &MemberKeys) -> ReportUpload {
-    let mut header = ReportHeader {
-        v: 1,
-        instance_id: t.instance_id(),
-        member_id: member.clone(),
-        device_id: dev.id.clone(),
-        period_start_ms: 1_800_000_000_000,
-        period_end_ms: 1_800_000_000_000 + DAY,
-        first_seq: Some(0),
-        last_seq: Some(1),
-        body_hash: Hash32::ZERO,
-        body_len: 0,
-    };
-    let body = seal_item(
-        b"{\"daily\":\"report\"}",
-        &header.body_aad(),
-        &[Recipient {
-            user_id: member.clone(),
-            pubkey: keys.enc.public(),
-        }],
-    )
-    .unwrap();
-    header.body_hash = body.body_hash();
-    header.body_len = body.ciphertext.len() as u64;
-    ReportUpload {
-        sig: dev.key.sign(&header),
-        header,
-        body,
-    }
-}
-
 /// sam: a member with an active device (events, a report, blobs), a
 /// pending device, allies pat and lee, notification preferences, a
 /// shorter retention window, an open ally invitation and an unused enroll
@@ -127,7 +94,7 @@ async fn world() -> World {
     let r = t.post_events(&dev, &evs).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let r = t
-        .device_post(&dev, "/v1/reports", &report(&t, &dev, &sam, &keys))
+        .device_post(&dev, "/v1/reports", &t.report(&dev, &sam, &keys))
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     assert_eq!(
@@ -815,7 +782,7 @@ async fn the_purge_leaves_nothing_about_the_person_and_nothing_else_changes() {
         "account_deleted"
     );
     let r = t
-        .device_post(&w.dev, "/v1/reports", &report(t, &w.dev, &w.sam, &w.keys))
+        .device_post(&w.dev, "/v1/reports", &t.report(&w.dev, &w.sam, &w.keys))
         .await;
     assert_eq!(r.error_code(), "account_deleted");
     let grace = i64::try_from(t.state.settings().liveness.grace_secs).unwrap() * 1000;
