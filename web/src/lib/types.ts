@@ -1227,7 +1227,14 @@ export interface MyJoinRequest {
 	expires_at_ms?: number;
 }
 
-/** `GET /admin/api/groups`: metadata only. */
+/** `GET /admin/api/groups?limit=&offset=`: one page. */
+export interface AdminGroupsPage {
+	groups: AdminGroupRow[];
+	/** The `offset` of the next page; missing on the last. */
+	next_offset?: number;
+}
+
+/** One group in `GET /admin/api/groups`: metadata only. */
 export interface AdminGroupRow {
 	id: string;
 	name: string;
