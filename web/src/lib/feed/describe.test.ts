@@ -117,6 +117,26 @@ test('an iPhone coming back online reads the same as a computer', () => {
 	assert.equal(d.title, 'iPhone-X is back online');
 });
 
+test('a stall in reports reads differently from a stall in events', () => {
+	const stalled = (detail: string): FeedEntry =>
+		({ ...missed(detail), kind: 'upload_stalled' }) as FeedEntry;
+	const reports = describeEntry(
+		stalled(`reports_lapsed;last_report_ms=0;since_ms=0`),
+		() => undefined,
+		'Laptop',
+		'macos'
+	);
+	assert.equal(reports.title, "Laptop isn't sending its reports");
+	assert.equal(reports.tone, 'urgent');
+	const events = describeEntry(
+		stalled('upload_stalled;reported_seq=5;held_seq=0;since_ms=0'),
+		() => undefined,
+		'Laptop',
+		'macos'
+	);
+	assert.equal(events.title, "Laptop isn't sending what it records");
+});
+
 test('goodbye: an iPhone was removed, a computer was uninstalled', () => {
 	const bye: EventBody = { type: 'goodbye', reason: 'uninstalled' };
 	assert.equal(bodyTitle(bye, 'iPhone-X', 'ios'), 'Faro was removed from iPhone-X');

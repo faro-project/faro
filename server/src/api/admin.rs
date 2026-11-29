@@ -60,6 +60,10 @@ pub struct Overview {
     /// Accounts waiting to be deleted, and purges held up for more than 7
     /// days past their hold because their notices can't be delivered.
     pub deletions: users::DeletionCounts,
+    /// The background workers and how each is doing; any that isn't `ok`
+    /// needs the admin's attention (the notifier and the liveness monitor
+    /// are what tell allies about tamper).
+    pub workers: Vec<crate::workers::WorkerView>,
     pub smtp_configured: bool,
     pub settings: InstanceSettings,
 }
@@ -77,6 +81,7 @@ pub async fn overview(State(state): State<AppState>, s: SessionUser) -> AppResul
         storage: stats::storage(pool, state.db().backend()).await?,
         notifications: notifications::delivery_counts(pool).await?,
         deletions: users::deletion_counts(pool, state.now_ms()).await?,
+        workers: crate::workers::views(pool, state.now_ms()).await?,
         smtp_configured: state.config().smtp.is_configured(),
         settings: state.settings(),
     }))
@@ -119,6 +124,7 @@ pub async fn patch_settings(
     }
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let mut stored =
         StoredSettings::from_json(&instance::settings_json(&mut *tx).await?).unwrap_or_default();
     // What applies now, from the same stored overrides (not the in-memory
@@ -231,6 +237,9 @@ pub async fn invite_member(
             ));
         }
     }
+    // The invite is written on its own, not in a transaction of ours: check
+    // again just before it (the body has been read by now).
+    s.recheck_admin(state.db().pool()).await?;
     let created = super::invites::create(&state, &s.user, InviteKind::Member, &email).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -296,6 +305,7 @@ pub async fn delete_user(
         return Err(AppError::Forbidden("reauth_required"));
     }
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let user = users::by_id(&mut *tx, &target)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -331,6 +341,7 @@ pub async fn cancel_user_deletion(
     let target = UserId::new(id);
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let user = users::by_id(&mut *tx, &target)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -395,6 +406,7 @@ async fn set_account_disabled(
     }
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let user = users::by_id(&mut *tx, &target)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -549,6 +561,7 @@ pub async fn set_group_listed(
     s.require_admin()?;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let group = groups::by_id(&mut *tx, &id)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -632,6 +645,7 @@ pub async fn archive_group(
     s.require_admin()?;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let group = groups::by_id(&mut *tx, &id)
         .await?
         .ok_or(AppError::NotFound)?;

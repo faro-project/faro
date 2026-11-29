@@ -22,8 +22,13 @@ pub struct DeviceLiveness {
     pub reported_last_seq: Option<i64>,
     /// The verified head the instance holds.
     pub last_seq: Option<i64>,
-    /// Since when the claim has been ahead of the verified head.
+    /// Since when the claim has not matched the verified head.
     pub upload_behind_since_ms: Option<i64>,
+    /// When the instance last stored a report from the device.
+    pub last_report_at_ms: Option<i64>,
+    /// When the device's latest missed-check-in episode closed (it came
+    /// back online), if one ever did.
+    pub back_online_at_ms: Option<i64>,
 }
 
 /// Every active device the monitor judges. A device whose chain ended in an
@@ -35,8 +40,10 @@ pub async fn active_devices<'e>(
     let rows = sqlx::query(
         "SELECT d.id, d.owner_user_id, d.last_seen_at, d.last_state,
                 COALESCE(d.endorsed_at, d.enrolled_at) AS active_since,
-                d.reported_last_seq, d.last_seq, d.upload_behind_since,
-                e.id AS episode_id, e.silence_start_ms
+                d.reported_last_seq, d.last_seq, d.upload_behind_since, d.last_report_at,
+                e.id AS episode_id, e.silence_start_ms,
+                (SELECT MAX(c.closed_at) FROM liveness_episodes c
+                 WHERE c.device_id = d.id AND c.closed_at IS NOT NULL) AS back_online_at
          FROM devices d
          LEFT JOIN liveness_episodes e ON e.device_id = d.id AND e.closed_at IS NULL
          WHERE d.status = 'active' AND d.goodbye_at IS NULL
@@ -58,6 +65,8 @@ pub async fn active_devices<'e>(
                 reported_last_seq: r.try_get("reported_last_seq")?,
                 last_seq: r.try_get("last_seq")?,
                 upload_behind_since_ms: r.try_get("upload_behind_since")?,
+                last_report_at_ms: r.try_get("last_report_at")?,
+                back_online_at_ms: r.try_get("back_online_at")?,
             })
         })
         .collect()

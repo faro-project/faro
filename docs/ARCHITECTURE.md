@@ -272,7 +272,8 @@ frame ─▶ dHash dedupe ─▶ preprocess
 | The session at the screen has its agent connected, nothing pauses capture, and no capture is attempted for a few capture intervals (5 min at the default mean) | Service (`capture_failing`) | urgent | "Faro couldn't see the screen 5 times in a row", for that account |
 | A large on-screen window is hidden from capture (macOS `NSWindow.sharingType = .none`, Windows `WDA_EXCLUDEFROMCAPTURE` or `WDA_MONITOR`), so captures show what is behind it | Agent (`window_hidden_from_capture`, with the app's name) | urgent | "A window was hidden from Faro on Laptop-X": "*Viewer* kept a window out of Faro's screen captures" (on macOS the name says who signed the app: "*Viewer (signed by Example Inc.)*") |
 | Chain gap or invalid signature | Instance | urgent | Alert |
-| Heartbeats claim events the instance never received, for longer than the grace period | Instance (`upload_stalled`) | urgent | "Laptop-X isn't sending what it records" |
+| Heartbeats claim events the instance never received, or stop naming the head the instance holds, for longer than the grace period | Instance (`upload_stalled`) | urgent | "Laptop-X isn't sending what it records" |
+| The device keeps checking in, but no daily report arrives for a day plus the grace period | Instance (`upload_stalled`, `reports_lapsed`) | urgent | "Laptop-X isn't sending its reports" |
 | An active computer removed by its member | Instance (`device_removed`) | urgent | "Laptop-X was removed" |
 | Uninstall (`goodbye`) | Uninstaller | urgent | "Faro was uninstalled from Laptop-X" |
 | Binary or model integrity failure (*partly built*: Windows checks program-file ACLs; macOS doesn't check the binaries) | Service | urgent | Alert |
@@ -500,7 +501,7 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
 
 - Server-generated alerts (missed check-in, chain gap) set their own urgency.
 - **Allies choose** per member and urgency level: immediate, digest or off, with quiet hours. The member makes the same choice for their own alerts. The exception is **tamper-class alerts** (listed below): they **can't be turned off, only moved to the digest**, so tamper can't be silenced quietly.
-- **Tamper-class alerts** are the ones `notify::policy::is_tamper_class` picks out. If a recipient chose off for the alert's urgency, the server sends them in the hourly digest instead (`notify::policy::effective_mode`). Any other choice is kept. Quiet hours still hold them back, and the feed shows them at once. This applies to every recipient: the member and each ally. The list is:
+- **Tamper-class alerts** are the ones `notify::policy::is_tamper_class` picks out. If a recipient chose off for the alert's urgency, the server sends them in the hourly digest instead (`notify::policy::effective_mode`). Any other choice is kept. Quiet hours still hold them back, but for at most 12 hours from when they were queued (`notify::policy::hold_until`), however long the quiet hours are and even when a retry lands back inside them; the feed shows them at once. Ending an alliance doesn't stop them either: a tamper-class alert raised while someone was an ally still reaches them if the link ends before it is delivered, including in the seconds before it is fanned out, and its email says they can no longer view it. This applies to every recipient: the member and each ally. The list is:
 
   | Kind | Source | Urgency | Why it can't be switched off |
   |---|---|---|---|
@@ -509,7 +510,7 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
   | `chain_gap` | server | urgent | Events are missing, were rewritten, or the device's history forked (§3.6, PROTOCOL.md §7). |
   | `invalid_signature` | server | urgent | An event or report arrived that the device's key didn't sign. |
   | `missed_checkin` | server | urgent only | The device went silent past the grace period. The normal-urgency "back online" alert of the same kind is not tamper-class. |
-  | `upload_stalled` | server | urgent | The device is alive but not uploading what it records (PROTOCOL.md §7). |
+  | `upload_stalled` | server | urgent | The device is alive but not uploading what it records, or not sending its daily reports (PROTOCOL.md §7). |
   | `alerts_coalesced` | server | urgent | A device or member exceeded the alert rate limit; the alerts beyond it are counted on this one (`folded=N`) instead of each paging allies. The events themselves are stored and visible. |
   | `storage_quota` | server | urgent | A device is over its storage quota: new event bodies are not stored (headers are) and new reports are refused. |
   | `device_removed` | server | urgent | The member removed an active computer, which stops its monitoring. |

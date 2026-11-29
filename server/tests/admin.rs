@@ -16,6 +16,59 @@ const ADMIN_GETS: [&str; 3] = [
 ];
 
 #[tokio::test]
+async fn an_admin_demoted_while_a_request_is_parked_cannot_finish_it() {
+    // #240: the session is resolved before the body is read. A request
+    // whose body arrives only after the admin lost the role must fail.
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    let t = TestApp::new().await;
+    let (admin, admin_s) = t.setup_admin("admin@example.org").await;
+    for (disable, expect) in [
+        (false, StatusCode::FORBIDDEN),
+        (true, StatusCode::UNAUTHORIZED),
+    ] {
+        sqlx::query("UPDATE users SET is_admin = 1, disabled = 0 WHERE id = $1")
+            .bind(admin.as_str())
+            .execute(t.state.db().pool())
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(1);
+        let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|chunk| (chunk, rx))
+        }));
+        let req = Request::builder()
+            .method(Method::PATCH)
+            .uri("/admin/api/settings")
+            .header(header::COOKIE, format!("{COOKIE}={admin_s}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .unwrap();
+        let app = t.app.clone();
+        let parked = tokio::spawn(async move {
+            use tower::ServiceExt;
+            app.oneshot(req).await.unwrap().status()
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let sql = if disable {
+            "UPDATE users SET disabled = 1 WHERE id = $1"
+        } else {
+            "UPDATE users SET is_admin = 0 WHERE id = $1"
+        };
+        sqlx::query(sql)
+            .bind(admin.as_str())
+            .execute(t.state.db().pool())
+            .await
+            .unwrap();
+        tx.send(Ok(br#"{"registration_mode": "closed"}"#.to_vec()))
+            .await
+            .unwrap();
+        drop(tx);
+        assert_eq!(parked.await.unwrap(), expect, "disabled: {disable}");
+        assert_ne!(t.state.settings().registration.mode.as_str(), "closed");
+    }
+}
+
+#[tokio::test]
 async fn admin_endpoints_require_the_admin_role() {
     let t = TestApp::new().await;
     t.setup_admin("admin@example.org").await;

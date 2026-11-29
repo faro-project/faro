@@ -409,7 +409,8 @@ The instance uses these fields for liveness and to tell the device which `seq` i
 
 `last_seq` and `last_hash` are checked against what the instance holds:
 
-- **Upload stall.** If `last_seq` stays ahead of the highest event the instance has verified for longer than the liveness grace period, the device is alive but not uploading what it records. The instance raises one urgent `upload_stalled` alert per stall.
+- **Upload stall.** If `last_seq` stays ahead of the highest event the instance has verified for longer than the liveness grace period, the device is alive but not uploading what it records. The instance raises one urgent `upload_stalled` alert per stall. Once the instance holds part of the device's chain, a heartbeat that leaves `last_seq` out or names a `seq` below the verified head counts as behind too, and an upload doesn't end that: only a heartbeat naming the head does. A device always names its own head, which is never below what it uploaded.
+- **Report cadence.** A device seals a daily report at local midnight, or when it next wakes, and uploads it at once. If a device keeps checking in but the instance stores no new report from it for a day plus the grace period, the instance raises one urgent `upload_stalled` alert with `reports_lapsed` in its detail. A device back from a missed check-in first gets a grace period to upload what it sealed while it was away, and the instance's own downtime never counts. A re-sent report the instance already holds doesn't count as a new one.
 - **Fork.** If `last_seq` names an event the instance holds but `last_hash` differs from that event's chain hash, the device's history differs from what it uploaded. The instance raises an urgent `chain_gap` alert. So `last_hash` must be the `chain_hash` of the event at `last_seq`.
 
 Both alerts are tamper-class: allies can move them to the digest but not turn them off.
