@@ -205,14 +205,6 @@ jobs:
           fi
           echo "mode=release" >> "$GITHUB_OUTPUT"
           echo "root=release/update-root.json" >> "$GITHUB_OUTPUT"
-      # Optional: the Developer ID certificates in their own keychain, kept
-      # locked except during this job (docs/DEVELOPMENT.md "Releasing").
-      - name: Unlock the signing keychain
-        if: steps.sign.outputs.mode == 'release' && vars.FARO_MACOS_KEYCHAIN != ''
-        env:
-          KEYCHAIN: ${{ vars.FARO_MACOS_KEYCHAIN }}
-          KEYCHAIN_PASSWORD: ${{ secrets.FARO_MACOS_KEYCHAIN_PASSWORD }}
-        run: security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
       - name: Build the package
         env:
           MODE: ${{ steps.sign.outputs.mode }}
@@ -248,11 +240,6 @@ jobs:
           m="$x/faro-component.pkg/Payload/Library/Faro/domains/domains.manifest.json"
           echo "sha256=$(shasum -a 256 "$m" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           rm -rf "$x"
-      - name: Lock the signing keychain
-        if: always() && steps.sign.outputs.mode == 'release' && vars.FARO_MACOS_KEYCHAIN != ''
-        env:
-          KEYCHAIN: ${{ vars.FARO_MACOS_KEYCHAIN }}
-        run: security lock-keychain "$KEYCHAIN"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-pkg

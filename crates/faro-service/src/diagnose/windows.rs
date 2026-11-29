@@ -19,8 +19,7 @@ use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
@@ -29,50 +28,8 @@ const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 const WINDOWS_NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
-/// A string value under `HKEY_LOCAL_MACHINE` (also the update check's
-/// Windows version, `crate::update`).
-pub(crate) fn reg_string(subkey: &str, value: &str) -> Option<String> {
-    let (k, v) = (HSTRING::from(subkey), HSTRING::from(value));
-    let mut buf = [0u16; 1024];
-    let mut bytes = std::mem::size_of_val(&buf) as u32;
-    // SAFETY: `buf` is valid for `bytes` bytes; the strings are NUL-terminated.
-    let err = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(k.as_ptr()),
-            PCWSTR(v.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut bytes),
-        )
-    };
-    if err != ERROR_SUCCESS {
-        return None;
-    }
-    let n = (bytes as usize / 2).min(buf.len());
-    let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
-    Some(String::from_utf16_lossy(&buf[..end]))
-}
-
-pub(crate) fn reg_dword(subkey: &str, value: &str) -> Option<u32> {
-    let (k, v) = (HSTRING::from(subkey), HSTRING::from(value));
-    let mut data = 0u32;
-    let mut bytes = 4u32;
-    // SAFETY: `data` is valid for 4 bytes.
-    let err = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(k.as_ptr()),
-            PCWSTR(v.as_ptr()),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut data).cast()),
-            Some(&mut bytes),
-        )
-    };
-    (err == ERROR_SUCCESS).then_some(data)
-}
+// The shared registry readers (also the update check's Windows version).
+pub(crate) use faro_platform_windows::registry::{dword as reg_dword, string as reg_string};
 
 /// The names of the subkeys of `subkey` under `HKEY_LOCAL_MACHINE`.
 fn reg_subkeys(subkey: &str) -> Vec<String> {

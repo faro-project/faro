@@ -158,8 +158,8 @@
 			</div>
 			{#if quietStale}
 				<p class="notice warn small">
-					The clocks changed since these hours were saved, so emails are held an hour off. Save to
-					keep them at these times.
+					These hours were saved before Faro recorded a time zone, and the clocks have changed
+					since, so emails are held an hour off. Save to keep them at these times.
 				</p>
 			{/if}
 		{/if}
