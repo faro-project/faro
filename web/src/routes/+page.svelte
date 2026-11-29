@@ -166,7 +166,7 @@
 			<div>
 				<h2 id="h-reach">Struggling?</h2>
 				<p class="muted small">
-					Reach out to your allies or your group. They're told right away, without any details.
+					Reach out to your allies. They're told right away, without any details. To reach a group's facilitators or people, use the Struggling? card on that group's page.
 				</p>
 			</div>
 			<ReachOut user={u} openNow={reachOutNow} onsent={() => reachOutVersion++} />
