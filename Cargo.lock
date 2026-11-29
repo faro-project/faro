@@ -1252,6 +1252,7 @@ dependencies = [
  "faro-proto",
  "fst",
  "hex",
+ "idna",
  "image",
  "ort",
  "proptest",

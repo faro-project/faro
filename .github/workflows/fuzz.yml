@@ -40,6 +40,8 @@ jobs:
             targets: decode_agent_msg decode_service_msg stream_decoder decode_enroll_msg
           - crate: faro-dnsfilter
             targets: packet response answer state dns
+          - crate: faro-detect
+            targets: domains_bundle domains_load
     defaults:
       run:
         working-directory: crates/${{ matrix.crate }}/fuzz

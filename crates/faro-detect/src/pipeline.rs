@@ -15,7 +15,9 @@
 
 use crate::classifier::{Classifier, ImageScores, ModelInfo};
 use crate::context::{ContextAnalyzer, ContextConfig, ContextSignals};
-use crate::dhash::{dhash, DedupeDecision, Deduper, DEFAULT_DEDUPE_THRESHOLD};
+use crate::dhash::{
+    dhash, DedupeDecision, Deduper, DEFAULT_DEDUPE_MAX_REUSE, DEFAULT_DEDUPE_THRESHOLD,
+};
 use crate::domains::DomainCategorizer;
 use crate::error::DetectError;
 use crate::fusion::{PolicyConfig, PolicyEngine};
@@ -30,6 +32,9 @@ use serde::{Deserialize, Serialize};
 pub struct DetectorConfig {
     /// Max dHash Hamming distance that counts as "unchanged" (§3.4).
     pub dedupe_threshold: u32,
+    /// Most consecutive captures on a display that may reuse one
+    /// classification; the next one is classified again (§3.4).
+    pub dedupe_max_reuse: u32,
     /// Minimum rating for which a blurred thumbnail is produced. Must be at
     /// least `low`: Faro does not keep pictures of clean screens, blurred
     /// or not.
@@ -42,6 +47,7 @@ impl Default for DetectorConfig {
     fn default() -> Self {
         DetectorConfig {
             dedupe_threshold: DEFAULT_DEDUPE_THRESHOLD,
+            dedupe_max_reuse: DEFAULT_DEDUPE_MAX_REUSE,
             thumbnail_min_rating: Rating::Medium,
             policy: PolicyConfig::default(),
             context: ContextConfig::default(),
@@ -111,7 +117,7 @@ impl Detector {
             classifier,
             context: ContextAnalyzer::new(&config.context, domains)?,
             policy: PolicyEngine::new(config.policy.clone())?,
-            dedupe: Deduper::new(config.dedupe_threshold),
+            dedupe: Deduper::new(config.dedupe_threshold).with_max_reuse(config.dedupe_max_reuse),
             thumbnail_min_rating: config.thumbnail_min_rating,
         })
     }
@@ -168,6 +174,12 @@ impl Detector {
     /// Swap the domain bundle.
     pub fn set_domains(&mut self, domains: Option<DomainCategorizer>) {
         self.context.set_domains(domains);
+    }
+
+    /// Forget every cached result, e.g. when the captured account changes, so
+    /// one account's scores are never reused for another's screen.
+    pub fn clear_cache(&mut self) {
+        self.dedupe.clear();
     }
 
     /// Forget a display's cached result (e.g. it was disconnected).
@@ -272,6 +284,29 @@ mod tests {
         let o = d.process(frame(1, 0), &ContextSignals::default()).unwrap();
         assert_eq!(o.rating, Rating::Low);
         assert!(o.thumbnail.is_none());
+    }
+
+    #[test]
+    fn identical_frames_are_reclassified_after_the_reuse_cap() {
+        let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
+        let n = DEFAULT_DEDUPE_MAX_REUSE as usize;
+        for _ in 0..=n {
+            d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        }
+        assert_eq!(c.lock().unwrap().calls(), 1);
+        let o = d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        assert!(!o.reused);
+        assert_eq!(c.lock().unwrap().calls(), 2);
+    }
+
+    #[test]
+    fn clear_cache_forces_a_new_classification() {
+        let (mut d, c) = detector(scores(&[("explicit", 0.1)]));
+        d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        d.clear_cache();
+        let o = d.process(frame(7, 0), &ContextSignals::default()).unwrap();
+        assert!(!o.reused);
+        assert_eq!(c.lock().unwrap().calls(), 2);
     }
 
     #[test]
