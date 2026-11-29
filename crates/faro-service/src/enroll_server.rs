@@ -506,8 +506,8 @@ impl EnrollService {
         let key =
             state::load_device_key(&dir).map_err(|e| fail(FailureKind::Failed, e.to_string()))?;
         Ok(EnrollResponse::Enrolled(EnrollDone {
-            device_fingerprint: enroll::device_fingerprint(&key.public()),
-            member_fingerprint: enroll::member_fingerprint(&enrollment.member_sign_pubkey),
+            device_fingerprint: enroll::key_fingerprint(&key.public()),
+            member_fingerprint: enroll::key_fingerprint(&enrollment.member_sign_pubkey),
             member_key_checked,
         }))
     }

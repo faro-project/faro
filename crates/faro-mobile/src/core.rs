@@ -216,8 +216,8 @@ impl FaroCore {
             "enrolled; waiting for the member to approve this device");
         Ok(EnrolledDevice {
             device_id: enrollment.device_id.to_string(),
-            device_fingerprint: shared::device_fingerprint(&key.public()),
-            member_fingerprint: shared::member_fingerprint(&enrollment.member_sign_pubkey),
+            device_fingerprint: shared::key_fingerprint(&key.public()),
+            member_fingerprint: shared::key_fingerprint(&enrollment.member_sign_pubkey),
             instance_name: enrollment.instance_name.clone(),
         })
     }
@@ -302,7 +302,7 @@ impl FaroCore {
             instance_name: Some(e.instance_name.clone()),
             instance_url: Some(e.instance_url.clone()),
             device_id: Some(e.device_id.to_string()),
-            member_fingerprint: Some(shared::member_fingerprint(&e.member_sign_pubkey)),
+            member_fingerprint: Some(shared::key_fingerprint(&e.member_sign_pubkey)),
             next_seq: head.next_seq,
             pending_events: stats.events,
             manifest_version: manifest.map(|m| m.version),
@@ -337,7 +337,7 @@ impl FaroCore {
         Ok(RecipientsInfo {
             instance_name: e.instance_name.clone(),
             instance_url: e.instance_url.clone(),
-            member_fingerprint: shared::member_fingerprint(&e.member_sign_pubkey),
+            member_fingerprint: shared::key_fingerprint(&e.member_sign_pubkey),
             manifest_version: set.manifest_ref().version,
             signed_at_ms: set.issued_at_ms(),
             allies: set

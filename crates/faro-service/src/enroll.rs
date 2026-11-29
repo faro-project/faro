@@ -23,7 +23,7 @@
 //! instance's enrollment response. When the enrollment link carries the
 //! member key's fingerprint (`m`, from the member's own browser) the device
 //! refuses any other key ([`EnrollError::MemberKeyMismatch`]); otherwise
-//! the CLI shows [`member_fingerprint`] as a safety code for the member to
+//! the CLI shows [`key_fingerprint`] as a safety code for the member to
 //! compare with their web app, and `faro-service status` keeps showing it.
 //! Without either check an instance could substitute its own member key.
 
@@ -42,9 +42,14 @@ use std::time::Duration;
 use url::Url;
 
 pub use faro_client::enroll::{
-    bootstrap_from_endorsement, device_fingerprint, member_fingerprint, verify_endorsement,
-    EndorsementError, EndorsementPoll, InstanceInfo, MAX_INSTANCE_NAME,
+    bootstrap_from_endorsement, key_fingerprint, verify_endorsement, EndorsementError,
+    EndorsementPoll, InstanceInfo, MAX_INSTANCE_NAME,
 };
+
+/// The old name of [`key_fingerprint`], still called by `faro-android`.
+/// Remove it once that crate calls `key_fingerprint`.
+#[doc(hidden)]
+pub use faro_client::enroll::key_fingerprint as device_fingerprint;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EnrollError {
