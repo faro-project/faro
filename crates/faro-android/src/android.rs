@@ -18,7 +18,7 @@ use faro_proto::SignPublicKey;
 use faro_service::client::{ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
 use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, EnrollLink};
-use faro_service::state::{self, StateDir, ENDORSEMENT_FILE};
+use faro_service::state::{self, StateDir, StateError, StateLock, ENDORSEMENT_FILE, LOCK_FILE};
 use faro_service::{
     Config, InProcessFrameSource, Phase, Service, ServiceError, ServiceHandle, ServiceSignals,
     ServiceStatus,
@@ -43,6 +43,19 @@ pub const MIN_SERVER_VERSION: &str = "0.1.0-beta.1";
 /// names. The app copies both there from its assets before it creates
 /// [`FaroAndroid`] (`ModelAssets` in the Kotlin app).
 pub const MODEL_MANIFEST: &str = "models/opennsfw/manifest.json";
+
+/// Left in the state directory once the instance has retired this phone
+/// (its member removed or refused it, or the account was deleted) and its
+/// enrollment was cleared: the status says it was removed, and the phone
+/// can be enrolled again. The next enrollment removes it.
+pub const RETIRED_FILE: &str = "retired.json";
+
+/// What [`RETIRED_FILE`] holds.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RetiredMark {
+    /// When the enrollment was cleared (Unix ms).
+    cleared_at_ms: i64,
+}
 
 /// A `dev` build's lowered detection thresholds, under the data directory:
 /// a `[dev_thresholds]` section as in a desktop service.toml. Read only by a
@@ -302,6 +315,10 @@ impl FaroAndroid {
         };
         *lock(&i.preview) = None;
         i.retired.store(false, Ordering::SeqCst);
+        i.approved.store(false, Ordering::SeqCst);
+        if let Err(e) = i.dir.remove(RETIRED_FILE) {
+            tracing::warn!(error = %e, "cannot remove {RETIRED_FILE}");
+        }
         let key = state::load_device_key(&i.dir).map_err(state_err)?;
         Ok(EnrolledDevice {
             device_id: enrollment.device_id.to_string(),
@@ -316,7 +333,15 @@ impl FaroAndroid {
     /// does this itself, and this only reads its state.
     pub fn poll_approval(&self) -> Result<ApprovalState, FaroAndroidError> {
         let i = &self.inner;
-        let e = i.dir.enrollment().map_err(state_err)?;
+        let e = match i.dir.enrollment() {
+            Ok(e) => e,
+            // Cleared after the instance refused it: still refused, until
+            // the phone enrolls again.
+            Err(StateError::NotEnrolled) if i.dir.exists(RETIRED_FILE) => {
+                return Ok(ApprovalState::Refused)
+            }
+            Err(e) => return Err(state_err(e)),
+        };
         if i.retired.load(Ordering::SeqCst) {
             return Ok(ApprovalState::Refused);
         }
@@ -361,6 +386,7 @@ impl FaroAndroid {
             Ok(false) => Ok(ApprovalState::Pending),
             Err(e) if is_retired(&e) => {
                 i.retired.store(true, Ordering::SeqCst);
+                forget_enrollment(&i.dir, i.opts.clock.wall_ms(), Some(&_lock));
                 Ok(ApprovalState::Refused)
             }
             Err(e) => Err(enroll_err(e)),
@@ -389,6 +415,9 @@ impl FaroAndroid {
         if let Err(e) = &result {
             if e.retired().is_some() {
                 i.retired.store(true, Ordering::SeqCst);
+                // A running runtime is refused too and stops; the
+                // enrollment is cleared then (`reap`).
+                forget_enrollment(&i.dir, i.opts.clock.wall_ms(), None);
             }
         }
         tracing::info!(sent = outcome.is_sent(), "reach out");
@@ -511,6 +540,65 @@ fn is_retired(e: &EnrollError) -> bool {
     }
 }
 
+/// Clear the enrollment of a phone the instance has retired (#215): the
+/// enrollment record first, so the phone counts as not enrolled even if the
+/// rest fails, then every other file of the state directory (the device
+/// key, the outbox, the settings and timeline), and leave [`RETIRED_FILE`].
+/// The instance refuses this device for good, its allies were told when
+/// that happened, and nothing queued can be delivered, so nothing is lost.
+/// The phone can then be enrolled again with a new code.
+///
+/// Needs the state lock: `held`, or taken here. While a runtime holds it
+/// this does nothing and returns false; the runtime stops on the same
+/// refusal and clears it then.
+fn forget_enrollment(dir: &StateDir, now_ms: i64, held: Option<&StateLock>) -> bool {
+    let _taken = match held {
+        Some(_) => None,
+        None => match dir.try_lock() {
+            Ok(l) => Some(l),
+            Err(StateError::Busy { .. }) => return false,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot clear the retired enrollment");
+                return false;
+            }
+        },
+    };
+    if let Err(e) = dir.remove(state::ENROLLMENT_FILE) {
+        tracing::error!(error = %e, "cannot clear the retired enrollment");
+        return false;
+    }
+    let entries = match std::fs::read_dir(dir.path()) {
+        Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot list the state directory");
+            Vec::new()
+        }
+    };
+    for entry in entries {
+        if entry.file_name() == LOCK_FILE {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        if let Err(e) = removed {
+            tracing::warn!(error = %e, file = ?entry.file_name(), "cannot remove a retired enrollment's file");
+        }
+    }
+    if let Err(e) = dir.write_json(
+        RETIRED_FILE,
+        &RetiredMark {
+            cleared_at_ms: now_ms,
+        },
+    ) {
+        tracing::warn!(error = %e, "cannot write {RETIRED_FILE}");
+    }
+    tracing::info!("the instance retired this phone; its enrollment is cleared");
+    true
+}
+
 /// A `faro://enroll` link, or `<instance address> <code>`.
 fn parse_link(s: &str) -> Result<EnrollLink, FaroAndroidError> {
     let s = s.trim();
@@ -564,8 +652,16 @@ impl Inner {
             return;
         }
         let h = run.handle.take().expect("checked");
+        self.shut_down(run, h);
+    }
+
+    /// Shut `h` down in the background, after any earlier runtime, and
+    /// learn why it ended. Once the instance has retired the phone, its
+    /// enrollment is cleared after the runtime has let go of the state.
+    fn shut_down(&self, run: &mut Run, h: ServiceHandle) {
         run.signals = None;
         let retired = self.retired.clone();
+        let (dir, clock) = (self.dir.clone(), self.opts.clock.clone());
         let prev = run.stopping.take();
         run.stopping = Some(self.rt().spawn(async move {
             if let Some(p) = prev {
@@ -577,9 +673,31 @@ impl Inner {
                     tracing::warn!("the member removed this phone; the runtime stopped");
                     retired.store(true, Ordering::SeqCst);
                 }
-                Err(e) => tracing::error!(error = %e, "the runtime stopped"),
+                Err(e) => tracing::error!(error = %e, "the runtime stopped with an error"),
+            }
+            if retired.load(Ordering::SeqCst) {
+                forget_enrollment(&dir, clock.wall_ms(), None);
             }
         }));
+    }
+
+    /// Stop the runtime once the instance says it retired this phone
+    /// (`ServiceStatus::retired`, from a refused upload or heartbeat); the
+    /// enrollment is then cleared ([`Self::shut_down`]).
+    fn watch_retirement(this: &Arc<Inner>, mut rx: tokio::sync::watch::Receiver<ServiceStatus>) {
+        let weak = Arc::downgrade(this);
+        this.rt().spawn(async move {
+            // An error: the runtime ended first.
+            if rx.wait_for(|s| s.retired.is_some()).await.is_err() {
+                return;
+            }
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            tracing::warn!("the instance retired this phone; stopping");
+            inner.retired.store(true, Ordering::SeqCst);
+            inner.stop();
+        });
     }
 
     fn start(this: &Arc<Inner>) -> Result<(), FaroAndroidError> {
@@ -604,7 +722,7 @@ impl Inner {
                 this.rt().spawn(async move {
                     let _ = prev.await;
                     if let Some(inner) = weak.upgrade() {
-                        let _ = tx.send(inner.finish_start());
+                        let _ = tx.send(Inner::finish_start(&inner));
                     }
                 });
                 return match rx.recv_timeout(START_WAIT) {
@@ -613,25 +731,26 @@ impl Inner {
                 };
             }
         }
-        this.build_into(&mut run)
+        Inner::build_into(this, &mut run)
     }
 
     /// A start that waited for the previous runtime to stop.
-    fn finish_start(&self) -> Result<(), FaroAndroidError> {
-        let mut run = lock(&self.run);
+    fn finish_start(this: &Arc<Inner>) -> Result<(), FaroAndroidError> {
+        let mut run = lock(&this.run);
         run.starting = false;
         if !run.want || run.handle.is_some() {
             return Ok(());
         }
-        self.build_into(&mut run)
+        Inner::build_into(this, &mut run)
     }
 
-    fn build_into(&self, run: &mut Run) -> Result<(), FaroAndroidError> {
-        match self.build() {
+    fn build_into(this: &Arc<Inner>, run: &mut Run) -> Result<(), FaroAndroidError> {
+        match this.build() {
             Ok((handle, signals)) => {
+                Inner::watch_retirement(this, handle.subscribe());
                 run.handle = Some(handle);
                 run.signals = Some(signals);
-                run.started_ms = self.opts.clock.wall_ms();
+                run.started_ms = this.opts.clock.wall_ms();
                 run.error = None;
                 tracing::info!("the runtime started");
                 Ok(())
@@ -692,24 +811,16 @@ impl Inner {
         let Some(h) = run.handle.take() else {
             return;
         };
-        run.signals = None;
-        let prev = run.stopping.take();
-        let retired = self.retired.clone();
-        run.stopping = Some(self.rt().spawn(async move {
-            if let Some(p) = prev {
-                let _ = p.await;
-            }
-            match h.shutdown().await {
-                Ok(()) => tracing::info!("the runtime stopped"),
-                Err(ServiceError::DeviceRemoved) => retired.store(true, Ordering::SeqCst),
-                Err(e) => tracing::error!(error = %e, "the runtime stopped with an error"),
-            }
-        }));
+        self.shut_down(&mut run, h);
     }
 
     fn status(&self) -> AndroidStatus {
         let Ok(e) = self.dir.enrollment() else {
-            return android_status(&Seen::NotEnrolled);
+            return android_status(if self.dir.exists(RETIRED_FILE) {
+                &Seen::Removed
+            } else {
+                &Seen::NotEnrolled
+            });
         };
         if self.retired.load(Ordering::SeqCst) {
             return android_status(&Seen::Removed);

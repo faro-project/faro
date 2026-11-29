@@ -20,7 +20,9 @@ pub enum Seen {
     AwaitingApproval {
         instance_name: String,
     },
-    /// The member removed the device, or the account was deleted.
+    /// The instance retired the phone: the member removed it in the web
+    /// app or refused it, or the account was deleted. Its enrollment is
+    /// cleared, so it shows as not enrolled and can be enrolled again.
     Removed,
     /// Approved, but the runtime isn't running: `error` if starting it
     /// failed.
@@ -85,11 +87,12 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
         Seen::Removed => status(
             "This phone was removed",
             Some(
-                "The phone was removed in the web app, so Faro sends nothing more. To \
-                 monitor it again, enroll it with a new code."
+                "It was removed or not approved in the web app, so Faro sends nothing \
+                 more from it. To monitor it again, create a new enrollment code on the \
+                 Computers page and enroll it."
                     .into(),
             ),
-            true,
+            false,
             false,
             Some("removed"),
         ),
@@ -239,7 +242,8 @@ mod tests {
         assert!(!s.enrolled && !s.active);
         let s = android_status(&Seen::Removed);
         assert_eq!(s.problem.as_deref(), Some("removed"));
-        assert!(!s.active);
+        // Not enrolled any more: the app offers to enroll it again.
+        assert!(!s.enrolled && !s.active);
         let s = android_status(&Seen::NotRunning { error: None });
         assert!(s.active && s.problem.is_none());
     }

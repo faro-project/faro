@@ -459,3 +459,108 @@ async fn reaching_out_tells_the_allies_once_per_tap_and_stops_at_three_an_hour()
         ReachOutResult::TooMany
     );
 }
+
+/// The member removes `device_id` in the web app (or refuses it while it
+/// waits for approval: the same call).
+async fn remove(w: &World, device_id: &str) {
+    let r =
+        w.t.call(
+            axum::http::Method::DELETE,
+            &format!("/v1/me/devices/{device_id}"),
+            None,
+            Some(&w.member_session),
+        )
+        .await;
+    assert_eq!(r.status, axum::http::StatusCode::NO_CONTENT, "{:?}", r.body);
+}
+
+/// Preview and enroll with a fresh link.
+async fn enroll(w: &World, core: &Arc<faro_android::FaroAndroid>) -> faro_android::EnrolledDevice {
+    let link = w.link(Some(&w.member_key_id())).await;
+    let c = core.clone();
+    blocking(move || {
+        c.preview_enrollment(link.clone())?;
+        c.enroll(link, DEVICE_NAME.into())
+    })
+    .await
+    .expect("enrolled")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_or_refused_phone_can_be_enrolled_again() {
+    support::init_logging();
+    let w = World::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let phone = FakePhone::new();
+
+    // Approved and running, then removed in the web app: the runtime is
+    // refused and stops, and the enrollment is cleared.
+    let (core, first) = approved(&w, tmp.path(), phone.clone(), None).await;
+    core.start().unwrap();
+    eventually("the first boot", async || {
+        (!w.stored_kinds(&first).await.is_empty()).then_some(())
+    })
+    .await;
+    remove(&w, &first).await;
+    // Its next upload is refused (any event will do; heartbeats come at
+    // most once a minute).
+    let c = core.clone();
+    blocking(move || c.report_tamper_now(AndroidTamper::DeviceAdminDisableRequested)).await;
+    let s = eventually("the removal", async || {
+        let s = core.status();
+        (s.problem.as_deref() == Some("removed")).then_some(s)
+    })
+    .await;
+    assert!(!s.active, "{s:?}");
+    let dir = core.state_dir().to_owned();
+    eventually("the enrollment cleared", async || {
+        (!dir.join("enrollment.json").exists()).then_some(())
+    })
+    .await;
+    assert!(!core.status().enrolled);
+    assert!(!dir.join("device.key").exists());
+    assert!(dir.join(faro_android::android::RETIRED_FILE).exists());
+    assert!(matches!(core.start(), Err(FaroAndroidError::State(_))));
+    // Still shown as removed after the app restarts.
+    drop(core);
+    let core = phone_core(tmp.path(), phone.clone(), None);
+    let s = core.status();
+    assert_eq!(s.problem.as_deref(), Some("removed"));
+    assert!(!s.enrolled);
+
+    // Enrolled again with a new code and a new key.
+    let second = enroll(&w, &core).await;
+    assert_ne!(second.device_id, first);
+    let s = core.status();
+    assert!(s.enrolled && s.problem.is_none(), "{s:?}");
+    assert!(!dir.join(faro_android::android::RETIRED_FILE).exists());
+
+    // Refused while it waits for approval: cleared too, and it can enroll
+    // a third time.
+    remove(&w, &second.device_id).await;
+    for _ in 0..2 {
+        let c = core.clone();
+        assert_eq!(
+            blocking(move || c.poll_approval()).await.unwrap(),
+            ApprovalState::Refused
+        );
+    }
+    assert!(!core.status().enrolled);
+    let third = enroll(&w, &core).await;
+    w.endorse(&third.device_id, &third.device_fingerprint).await;
+    let c = core.clone();
+    assert_eq!(
+        blocking(move || c.poll_approval()).await.unwrap(),
+        ApprovalState::Active
+    );
+    core.start().unwrap();
+    eventually("the third enrollment's boot", async || {
+        w.stored_kinds(&third.device_id)
+            .await
+            .iter()
+            .any(|k| k.1 == "boot")
+            .then_some(())
+    })
+    .await;
+    core.stop();
+}
