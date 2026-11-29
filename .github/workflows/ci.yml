@@ -6,6 +6,14 @@ on:
   pull_request:
   # Manual runs, for example of the model gate (model-eval) on main.
   workflow_dispatch:
+    inputs:
+      dev_packages:
+        description: >-
+          Keep the unsigned development .pkg and .msi as downloads for 3 days,
+          for a test machine. Anyone can download them: their service accepts
+          any program as the agent.
+        type: boolean
+        default: false
 
 # A new push to a pull request cancels its older run, so superseded runs
 # don't use up Actions minutes (macOS minutes count ten times).
@@ -272,15 +280,28 @@ jobs:
       - run: installers/macos/build-pkg.sh --dev
       - run: installers/macos/check-pkg.sh target/pkg/Faro-*-dev.pkg
       - run: installers/macos/test-uninstall.sh
-      # For installing on a test machine. Unsigned, universal, and its
-      # service accepts any program running as a logged-in user as the
-      # agent: never use it on anyone.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      # The package is unsigned and its service accepts any program running
+      # as a logged-in user as the agent, and anyone can download this
+      # repository's artifacts. So the copy for `macos-pkg-intel` lives a
+      # day at most, and that job deletes it when it is done.
+      - id: handoff
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-pkg-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/pkg/Faro-*-dev.pkg
+          if-no-files-found: error
+          retention-days: 1
+      # For a test machine, only when a manual run asks (dev_packages).
+      # Never install it on anyone's computer.
+      - if: inputs.dev_packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-dev-pkg-universal-${{ github.sha }}
           path: target/pkg/Faro-*-dev.pkg
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
+    outputs:
+      handoff: ${{ steps.handoff.outputs.artifact-id }}
 
   # The universal package on an Intel Mac: check it (check-pkg.sh runs the
   # x86_64 faro-service's model-check, so the packaged model is classified
@@ -290,11 +311,16 @@ jobs:
   macos-pkg-intel:
     needs: macos-pkg
     runs-on: macos-15-intel
+    permissions:
+      contents: read
+      # To delete the package artifact. A fork's pull request gets a
+      # read-only token: there it expires after a day.
+      actions: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: faro-dev-pkg-universal-${{ github.sha }}
+          name: macos-pkg-handoff-${{ github.run_id }}-${{ github.run_attempt }}
           path: pkg-intel
       - run: installers/macos/check-pkg.sh pkg-intel/Faro-*-dev.pkg
       - name: Start the x86_64 programs
@@ -312,6 +338,13 @@ jobs:
           done
       - if: always()
         run: rm -rf pkg-intel
+      - name: Delete the package artifact
+        if: always() && needs.macos-pkg.outputs.handoff != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.macos-pkg.outputs.handoff }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
 
   # The Windows installer: build the unsigned development MSI (a release one
   # needs a signing provider, installers/windows/sign.ps1) and run check-msi.ps1
@@ -371,59 +404,54 @@ jobs:
           path: ${{ runner.temp }}/check-msi-logs
           if-no-files-found: ignore
           retention-days: 7
-      # For installing on a test machine. Unsigned, and its service accepts any
-      # program running in a signed-in account as the agent: never use it on
-      # anyone.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      # For a test machine, only when a manual run asks (dev_packages):
+      # anyone can download this repository's artifacts. Unsigned, and its
+      # service accepts any program running in a signed-in account as the
+      # agent: never install it on anyone's computer.
+      - if: inputs.dev_packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-dev-msi-${{ github.sha }}
           path: target/msi/Faro-*-dev-x64.msi
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   # The model regression gate on the real, maintainer-curated test set
   # (docs/DEVELOPMENT.md "Model benchmark"). The set holds explicit imagery
   # and never goes in the repository or an Actions cache, so GitHub's
-  # runners don't have it: the job is skipped unless the runner's
-  # environment sets FARO_MODEL_EVAL_SET (the set) and
-  # FARO_MODEL_EVAL_MANIFEST (the model under test), which today means it
-  # always skips. Only the metrics JSON
-  # is uploaded, never an image or a per-image result. It runs on main only
-  # (pushes and manual runs), never on a pull request, so changes to the
-  # harness are reviewed before they run against the real set.
+  # runners don't have it. The job runs only when the repository variable
+  # FARO_MODEL_EVAL_RUNNER names (as JSON) a runner whose environment sets
+  # FARO_MODEL_EVAL_SET (the set) and FARO_MODEL_EVAL_MANIFEST (the model
+  # under test); otherwise it is skipped, and shows as skipped rather than
+  # passed. Only the metrics JSON is uploaded, never an image or a
+  # per-image result. It runs on main only (pushes and manual runs), never
+  # on a pull request, so changes to the harness are reviewed before they
+  # run against the real set.
   model-eval:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: macos-15
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && vars.FARO_MODEL_EVAL_RUNNER != ''
+    runs-on: ${{ fromJSON(vars.FARO_MODEL_EVAL_RUNNER || '"macos-15"') }}
     steps:
-      - id: check
+      - name: The set
         run: |
-          if [ -n "${FARO_MODEL_EVAL_SET:-}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "FARO_MODEL_EVAL_SET is not set on this runner: skipping the model gate"
-          fi
-      - if: steps.check.outputs.enabled == 'true'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - if: steps.check.outputs.enabled == 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
-        with:
-          toolchain: stable
-      - if: steps.check.outputs.enabled == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Benchmark
-        if: steps.check.outputs.enabled == 'true'
-        run: |
-          if [ -z "${FARO_MODEL_EVAL_MANIFEST:-}" ]; then
-            echo "::error::FARO_MODEL_EVAL_SET is set but FARO_MODEL_EVAL_MANIFEST is not"
+          if [ -z "${FARO_MODEL_EVAL_SET:-}" ] || [ -z "${FARO_MODEL_EVAL_MANIFEST:-}" ]; then
+            echo "::error::FARO_MODEL_EVAL_RUNNER names this runner, but its environment doesn't set FARO_MODEL_EVAL_SET and FARO_MODEL_EVAL_MANIFEST"
             exit 2
           fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Benchmark
+        run: |
           mkdir -p target/model-eval
           rm -f target/model-eval/results.json
           cargo run --release -p faro-detect --features onnx --example model-bench -- \
             --manifest "$FARO_MODEL_EVAL_MANIFEST" --set "$FARO_MODEL_EVAL_SET" \
             --json target/model-eval/results.json
       - name: Gate against the baseline
-        if: steps.check.outputs.enabled == 'true'
         run: |
           if [ ! -f models/eval-baseline.json ]; then
             echo "::warning::No models/eval-baseline.json yet: nothing to gate against. Check in this run's metrics artifact to start gating."
@@ -433,7 +461,7 @@ jobs:
             --results target/model-eval/results.json --baseline models/eval-baseline.json
       # Metrics only: aggregate counts, ratios, timings and a digest of the
       # set. This is what a new baseline is made from.
-      - if: always() && steps.check.outputs.enabled == 'true'
+      - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: model-eval-metrics-${{ github.sha }}

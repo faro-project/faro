@@ -249,7 +249,8 @@ jobs:
           name: release-pkg
           path: dist/Faro-*.pkg
           if-no-files-found: error
-          retention-days: 7
+          # A dry run's is the unsigned development package: see `publish`.
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 7 }}
       # The model the package ships, for the update channel: the same pinned
       # bytes (build.sh refuses others), from its cache. `layout` lists it
       # under its own version, so a release that doesn't change it lists
@@ -394,7 +395,7 @@ jobs:
           name: release-msi
           path: dist/Faro-*.msi
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 7 }}
       - if: always()
         shell: powershell
         run: Remove-Item -Recurse -Force dist, target\msi, "$env:RUNNER_TEMP\model" -ErrorAction SilentlyContinue
@@ -446,9 +447,8 @@ jobs:
             arch: aarch64
             runner: '"ubuntu-24.04-arm"'
     runs-on: ${{ fromJSON(matrix.runner) }}
-    # A dry run goes on without amd64 while GitHub's runners can't start
-    # (the layout job warns). A release needs both.
-    continue-on-error: ${{ needs.prepare.outputs.dry_run == 'true' && matrix.arch == 'x86_64' }}
+    # A dry run, like a release, needs both: one that went on without a
+    # platform would pass without having built it.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -533,15 +533,6 @@ jobs:
 
   layout:
     needs: [prepare, macos-pkg, windows-msi, blocklist, server]
-    # always(): run when only a dry run's amd64 build failed (that job is
-    # continue-on-error, so `server` still succeeds); never otherwise.
-    if: >-
-      always()
-      && needs.prepare.result == 'success'
-      && needs.macos-pkg.result == 'success'
-      && needs.windows-msi.result == 'success'
-      && needs.blocklist.result == 'success'
-      && needs.server.result == 'success'
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
     environment: ${{ needs.prepare.outputs.environment }}
     timeout-minutes: 60
@@ -594,8 +585,6 @@ jobs:
             f="$dist/faro-server-$VERSION-linux-$arch"
             if [[ -f "$f" ]]; then
               args+=(--artifact "server:linux:$arch=$f")
-            elif [[ "$DRY_RUN" == true ]]; then
-              echo "::warning title=Missing server binary::No faro-server for linux/$arch (its build failed). A release needs it."
             else
               echo "::error::No faro-server for linux/$arch."
               exit 1
@@ -675,7 +664,7 @@ jobs:
           name: update-layout
           path: ${{ runner.temp }}/layout
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 30 }}
       # For publish-layout, on the same kind of runner.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -752,6 +741,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+      # A dry run deletes its artifacts at the end.
+      actions: write
     env:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -811,20 +802,10 @@ jobs:
         run: |
           dist="$RUNNER_TEMP/dist"
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
-          # A dry run may lack a server binary whose build couldn't run
-          # (`layout` warned); its notes say so. A release has both.
-          missing=()
-          for arch in aarch64 x86_64; do
-            [[ -f "$dist/faro-server-$VERSION-linux-$arch" ]] || missing+=("linux/$arch")
-          done
           {
             if [[ "$DRY_RUN" == true ]]; then
               echo "> [!CAUTION]"
               echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent: never install it on anyone's computer. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
-              if (( ${#missing[@]} )); then
-                echo ">"
-                echo "> No \`faro-server\` for ${missing[*]}: its build couldn't run in this dry run. A release needs it."
-              fi
               echo
             fi
             echo "## Faro $VERSION"
@@ -868,5 +849,16 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}" \
               "$dist"/*
           fi
+      # A dry run's packages are unsigned development builds whose service
+      # accepts any program as the agent, and anyone can download this
+      # repository's artifacts (the draft release is visible to its
+      # writers only). Once the draft has them, delete them; a run that
+      # stops earlier leaves them for a day.
+      - name: Delete the dry run's artifacts
+        if: env.DRY_RUN == 'true'
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --jq '.artifacts[] | select(.name | test("^(release-|update-layout$)")) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
       - if: always()
         run: rm -rf "$RUNNER_TEMP/dist" "$RUNNER_TEMP/layout" "$RUNNER_TEMP/digests" "$RUNNER_TEMP/notes.md"
