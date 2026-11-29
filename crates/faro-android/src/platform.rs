@@ -10,14 +10,20 @@
 //!   service is `PlatformError::PermissionDenied`, and the permission is
 //!   [`ACCESSIBILITY`], so the service's `permission_revoked` logic applies
 //!   to it as to Screen Recording on a Mac.
-//! * **Secure windows** (`FLAG_SECURE`). A refused capture is
-//!   [`HIDDEN_FROM_CAPTURE`], which the service counts as failed but not
-//!   towards `capture_failing`. The same app refusing two captures in a row
-//!   (or reported by `poll_tamper` in between) gives one
+//! * **Secure windows** (`FLAG_SECURE`). Android doesn't say which window
+//!   is secure, so the refusal lists the app windows on the screen and
+//!   [`secure_window_owner`] names one: an app that isn't the system's own
+//!   UI ([`is_system_ui`], or the settings app on a credential screen) is
+//!   named even when the system's UI is the focused half of a split screen.
+//!   A refused capture is [`HIDDEN_FROM_CAPTURE`], which the service counts
+//!   as failed but not towards `capture_failing`. The same app refusing two
+//!   captures in a row (or reported by `poll_tamper` in between) gives one
 //!   `window_hidden_from_capture`, again only after [`SECURE_QUIET_MS`]
 //!   without one, as the macOS and Windows hidden-window rules do
-//!   (ARCHITECTURE.md §3.7). The system's own UI ([`is_system_ui`]) is
-//!   never reported, and its refusals are skipped captures.
+//!   (ARCHITECTURE.md §3.7). The system's own UI is never reported, and its
+//!   refusals are skipped captures, but only for [`SYSTEM_WINDOW_LIMIT_MS`]
+//!   in a row: after that they are ordinary failed captures, so a screen
+//!   that stays hidden behind it ends in `capture_failing`.
 //! * **Browser addresses** are reduced again to `scheme://host/`
 //!   ([`reduce_origin`]); anything else is dropped.
 //!
@@ -26,7 +32,7 @@
 
 use crate::types::{
     AndroidPlatform, AndroidTamper, CaptureError, PermissionState as AndroidPermission,
-    SessionEvent, SYSTEM_WINDOW,
+    SessionEvent, VisibleWindow,
 };
 use faro_platform::{
     AgentPlatform, AppInfo, BrowserContext, ForegroundInfo, Frame, PermissionState, PixelFormat,
@@ -48,6 +54,12 @@ pub const DEVICE_ADMIN: &str = "device_admin";
 pub const SECURE_QUIET_MS: u64 = 5 * 60 * 1000;
 /// Secure-window observations of one app in a row that make a report.
 const SECURE_STREAK: u32 = 2;
+/// The system's own secure UI (a credential prompt, the permission
+/// controller) is a skipped capture for at most this long in a row; then
+/// its refusals count as failed captures. No prompt stays up that long.
+pub const SYSTEM_WINDOW_LIMIT_MS: u64 = 10 * 60 * 1000;
+/// What a secure window is blamed on when Kotlin could list no window.
+pub const UNKNOWN_APP: &str = "unknown";
 /// Longest address text considered.
 const MAX_ORIGIN_LEN: usize = 2048;
 /// Longest app name in a signal.
@@ -57,7 +69,8 @@ const MAX_APP_NAME: usize = 100;
 /// screen, credential and permission prompts) and is never reported
 /// (docs/ANDROID.md §8). No third-party app, and no browser, is ever on it.
 /// Package names are unique on a device, so another app can't claim one of
-/// these while the system's own is installed.
+/// these while the system's own is installed. The settings app is not on
+/// it: only its credential screens are allowed ([`is_credential_screen`]).
 pub fn is_system_ui(package: &str) -> bool {
     matches!(
         package,
@@ -66,8 +79,48 @@ pub fn is_system_ui(package: &str) -> bool {
             | "com.android.keyguard"
             | "com.android.permissioncontroller"
             | "com.google.android.permissioncontroller"
-            | "com.android.settings"
     )
+}
+
+/// The settings app showing a screen that asks for or sets the screen lock
+/// (`ConfirmLockPassword`, `ConfirmDeviceCredentialActivity`,
+/// `ChooseLockPattern`, ...), which is secure on purpose.
+pub fn is_credential_screen(package: &str, activity: Option<&str>) -> bool {
+    package == "com.android.settings"
+        && activity.is_some_and(|a| {
+            ["ConfirmLock", "ConfirmDeviceCredential", "ChooseLock"]
+                .iter()
+                .any(|k| a.contains(k))
+        })
+}
+
+/// Whom a secure window on the screen is blamed on: `None` when every app
+/// window there is the system's own UI ([`is_system_ui`],
+/// [`is_credential_screen`]), else an app that isn't, the active one first.
+/// Android fails the whole screenshot when any visible window is secure, so
+/// the system's UI next to another app (a split screen) never covers for
+/// it. An empty list (Kotlin couldn't read the windows) is
+/// [`UNKNOWN_APP`].
+pub fn secure_window_owner(windows: &[VisibleWindow]) -> Option<String> {
+    if windows.is_empty() {
+        return Some(UNKNOWN_APP.to_owned());
+    }
+    let others: Vec<(&VisibleWindow, String)> = windows
+        .iter()
+        .map(|w| (w, clean(&w.package, MAX_APP_NAME)))
+        .filter(|(w, p)| !is_system_ui(p) && !is_credential_screen(p, w.activity.as_deref()))
+        .collect();
+    others
+        .iter()
+        .find(|(w, _)| w.active)
+        .or_else(|| others.first())
+        .map(|(_, p)| {
+            if p.is_empty() {
+                UNKNOWN_APP.to_owned()
+            } else {
+                p.clone()
+            }
+        })
 }
 
 /// `scheme://host/` of an `http` or `https` address, lowercased (and in
@@ -106,6 +159,10 @@ pub fn map_tamper(t: &AndroidTamper) -> Option<TamperSignal> {
             permission: DEVICE_ADMIN.into(),
             never_granted: false,
         },
+        AndroidTamper::DeviceAdminInactive { never_granted } => TamperSignal::PermissionRevoked {
+            permission: DEVICE_ADMIN.into(),
+            never_granted: *never_granted,
+        },
         AndroidTamper::BatteryOptimizationOn => TamperSignal::BatteryOptimizationOn,
         AndroidTamper::UsbDebuggingOn => TamperSignal::UsbDebuggingOn,
         AndroidTamper::SecureWindow { .. } => return None,
@@ -134,6 +191,8 @@ struct SecureWindows {
     streak: Option<(String, u32)>,
     /// Reported apps: when one was last seen.
     reported: HashMap<String, u64>,
+    /// Since when every capture has been refused by the system's own UI.
+    system_since: Option<u64>,
 }
 
 impl SecureWindows {
@@ -166,6 +225,20 @@ impl SecureWindows {
     /// Something other than a third-party secure window was seen in front.
     fn clear(&mut self) {
         self.streak = None;
+    }
+
+    /// The system's own UI refused a capture: `true` while that is still a
+    /// skipped capture, `false` once it has gone on for
+    /// [`SYSTEM_WINDOW_LIMIT_MS`].
+    fn system(&mut self, now: u64) -> bool {
+        self.streak = None;
+        let since = *self.system_since.get_or_insert(now);
+        now.saturating_sub(since) < SYSTEM_WINDOW_LIMIT_MS
+    }
+
+    /// A capture worked, or another app's window was in the way.
+    fn seen_past_system(&mut self) {
+        self.system_since = None;
     }
 }
 
@@ -222,7 +295,12 @@ impl Shared {
             return;
         }
         let now = (self.mono)();
-        let Some(package) = lock(&self.secure).secure(&package, now) else {
+        let reported = {
+            let mut secure = lock(&self.secure);
+            secure.seen_past_system();
+            secure.secure(&package, now)
+        };
+        let Some(package) = reported else {
             return;
         };
         let app = lock(&self.foreground)
@@ -251,20 +329,26 @@ impl Shared {
                 let (w, h) = (captured.width, captured.height);
                 let rgba = std::mem::take(&mut captured.rgba);
                 let frame = checked_frame(w, h, rgba)?;
-                lock(&self.secure).clear();
+                let mut secure = lock(&self.secure);
+                secure.clear();
+                secure.seen_past_system();
                 Ok(vec![frame])
             }
             Err(CaptureError::PermissionDenied) => {
                 Err(PlatformError::PermissionDenied(ACCESSIBILITY.into()))
             }
-            Err(CaptureError::SecureWindow { package }) => {
-                self.observe_secure(&package);
-                Err(PlatformError::Unavailable(HIDDEN_FROM_CAPTURE.into()))
-            }
-            Err(CaptureError::Unavailable { reason }) if reason == SYSTEM_WINDOW => {
-                lock(&self.secure).clear();
-                Err(PlatformError::Unavailable(HIDDEN_FROM_CAPTURE.into()))
-            }
+            Err(CaptureError::SecureWindow { windows }) => match secure_window_owner(&windows) {
+                Some(package) => {
+                    self.observe_secure(&package);
+                    Err(PlatformError::Unavailable(HIDDEN_FROM_CAPTURE.into()))
+                }
+                None if lock(&self.secure).system((self.mono)()) => {
+                    Err(PlatformError::Unavailable(HIDDEN_FROM_CAPTURE.into()))
+                }
+                None => Err(PlatformError::Unavailable(
+                    "the system's own secure window has stayed on the screen".into(),
+                )),
+            },
             Err(CaptureError::Unavailable { reason }) => {
                 let reason = clean(&reason, 200);
                 Err(PlatformError::Unavailable(if reason.is_empty() {
@@ -458,8 +542,20 @@ mod tests {
             lock(&self.fake.captures).push_back(r);
         }
         fn secure(&self, package: &str) {
+            self.secure_on(&[(package, true, None)]);
+        }
+        /// A refusal with these windows on the screen: (package, active,
+        /// activity).
+        fn secure_on(&self, windows: &[(&str, bool, Option<&str>)]) {
             self.script(Err(CaptureError::SecureWindow {
-                package: package.into(),
+                windows: windows
+                    .iter()
+                    .map(|(p, a, c)| VisibleWindow {
+                        package: (*p).into(),
+                        active: *a,
+                        activity: c.map(Into::into),
+                    })
+                    .collect(),
             }));
         }
         fn ok(&self) {
@@ -680,27 +776,94 @@ mod tests {
     }
 
     #[test]
-    fn the_systems_own_ui_is_never_reported_and_never_a_failure() {
+    fn the_systems_own_ui_is_never_reported() {
         let mut r = Rig::new();
-        for pkg in ["com.android.systemui", "android", "com.android.settings"] {
+        let pin = Some("com.android.settings.password.ConfirmLockPassword$InternalActivity");
+        for (pkg, activity) in [
+            ("com.android.systemui", None),
+            ("android", None),
+            ("com.android.permissioncontroller", None),
+            ("com.android.settings", pin),
+        ] {
             for _ in 0..3 {
-                r.secure(pkg);
-                assert!(is_hidden(&r.capture()));
+                r.secure_on(&[(pkg, true, activity)]);
+                assert!(is_hidden(&r.capture()), "a skipped capture");
             }
         }
-        for _ in 0..3 {
-            r.script(Err(CaptureError::Unavailable {
-                reason: SYSTEM_WINDOW.into(),
-            }));
-            assert!(is_hidden(&r.capture()), "a skipped capture");
-        }
         assert!(r.hidden().is_empty());
+        // The settings app's other screens are an app like any other.
+        for _ in 0..2 {
+            r.secure_on(&[(
+                "com.android.settings",
+                true,
+                Some("com.android.settings.SubSettings"),
+            )]);
+            let _ = r.capture();
+        }
+        assert_eq!(r.hidden(), vec!["com.android.settings".to_owned()]);
         // Browsers are never exempt (private tabs set FLAG_SECURE).
         for _ in 0..2 {
             r.secure("com.android.chrome");
             let _ = r.capture();
         }
         assert_eq!(r.hidden(), vec!["com.android.chrome".to_owned()]);
+    }
+
+    #[test]
+    fn a_secure_app_next_to_the_systems_ui_is_named() {
+        let mut r = Rig::new();
+        // Split screen: the permission prompt is the half last touched, a
+        // secure messenger the other. The messenger is the one named.
+        for _ in 0..2 {
+            r.secure_on(&[
+                ("com.android.permissioncontroller", true, None),
+                ("org.thoughtcrime.securesms", false, None),
+            ]);
+            assert!(is_hidden(&r.capture()));
+        }
+        assert_eq!(r.hidden(), vec!["org.thoughtcrime.securesms".to_owned()]);
+        // Two apps that could be secure: the active one is named.
+        let owner = secure_window_owner(&[
+            VisibleWindow {
+                package: "com.example.notes".into(),
+                active: false,
+                activity: None,
+            },
+            VisibleWindow {
+                package: "com.example.bank".into(),
+                active: true,
+                activity: None,
+            },
+        ]);
+        assert_eq!(owner.as_deref(), Some("com.example.bank"));
+        // No window could be read: an unknown app, not the system.
+        assert_eq!(secure_window_owner(&[]).as_deref(), Some(UNKNOWN_APP));
+    }
+
+    #[test]
+    fn the_systems_ui_is_a_skipped_capture_only_for_a_while() {
+        let mut r = Rig::new();
+        let system = |r: &mut Rig| {
+            r.secure_on(&[("com.android.systemui", true, None)]);
+            r.capture()
+        };
+        assert!(is_hidden(&system(&mut r)));
+        r.advance(SYSTEM_WINDOW_LIMIT_MS - 1);
+        assert!(is_hidden(&system(&mut r)));
+        // Ten minutes of nothing but the system's secure UI: now an
+        // ordinary failed capture, which counts towards capture_failing.
+        r.advance(1);
+        let e = system(&mut r).unwrap_err();
+        assert!(
+            matches!(&e, PlatformError::Unavailable(m) if m != HIDDEN_FROM_CAPTURE),
+            "{e:?}"
+        );
+        assert!(r.hidden().is_empty(), "never named as an app");
+        // A capture that works starts the allowance again.
+        r.ok();
+        r.capture().unwrap();
+        r.advance(SYSTEM_WINDOW_LIMIT_MS);
+        assert!(is_hidden(&system(&mut r)));
     }
 
     #[test]
@@ -721,6 +884,9 @@ mod tests {
         *lock(&r.fake.tamper) = vec![
             AndroidTamper::AccessibilityDisabled,
             AndroidTamper::DeviceAdminDisableRequested,
+            AndroidTamper::DeviceAdminInactive {
+                never_granted: true,
+            },
             AndroidTamper::BatteryOptimizationOn,
             AndroidTamper::UsbDebuggingOn,
         ];
@@ -736,12 +902,16 @@ mod tests {
                     permission: "device_admin".into(),
                     never_granted: false
                 },
+                TamperSignal::PermissionRevoked {
+                    permission: "device_admin".into(),
+                    never_granted: true
+                },
                 TamperSignal::BatteryOptimizationOn,
                 TamperSignal::UsbDebuggingOn,
             ]
         );
-        assert!(!got[0].is_context_only() && !got[1].is_context_only());
-        assert!(got[2].is_context_only() && got[3].is_context_only());
+        assert!(got[..3].iter().all(|s| !s.is_context_only()));
+        assert!(got[3].is_context_only() && got[4].is_context_only());
         assert!(r.p.tamper.poll().is_empty(), "drained");
     }
 

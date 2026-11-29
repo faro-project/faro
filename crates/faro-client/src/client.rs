@@ -79,7 +79,9 @@ pub enum ClientError {
     Build(String),
     #[error("cannot read CA file {path}: {reason}")]
     CaFile { path: String, reason: String },
-    #[error("network error talking to the instance: {0}")]
+    /// The request didn't get an answer: no network, no route, a timeout,
+    /// or a TLS handshake that failed ([`Self::is_certificate`]).
+    #[error("{}", crate::tls::describe_transport(.0))]
     Transport(#[source] reqwest::Error),
     #[error("instance returned HTTP {status} ({code}): {message}")]
     Api {
@@ -133,6 +135,14 @@ impl ClientError {
             }
             _ => false,
         }
+    }
+
+    /// The instance's TLS certificate couldn't be verified (an unknown
+    /// issuer, an expired certificate, another host's name). Still a
+    /// [`Self::is_transient`] transport error, since a renewed certificate
+    /// fixes it, but worth saying apart from "no network".
+    pub fn is_certificate(&self) -> bool {
+        matches!(self, ClientError::Transport(e) if crate::tls::is_certificate_error(e))
     }
 
     /// The device is still waiting for its member's endorsement.
@@ -280,18 +290,10 @@ impl InstanceClient {
         clock: Arc<dyn Clock>,
         opts: &ClientOptions,
     ) -> Result<Self, ClientError> {
-        let mut b = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let http = crate::tls::builder(&base, opts)?
             .timeout(opts.timeout)
-            .connect_timeout(opts.timeout.min(Duration::from_secs(15)))
-            .user_agent(opts.user_agent())
-            .https_only(base.scheme() == "https");
-        if let Some(path) = &opts.ca_file {
-            for cert in load_ca_file(path)? {
-                b = b.add_root_certificate(cert);
-            }
-        }
-        let http = b.build().map_err(|e| ClientError::Build(e.to_string()))?;
+            .build()
+            .map_err(|e| ClientError::Build(e.to_string()))?;
         Ok(InstanceClient {
             http,
             base,

@@ -1,13 +1,26 @@
 package org.faro.android
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.view.View
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import org.faro.android.ui.FaroPage
+import org.faro.android.ui.FaroTheme
+import org.faro.android.ui.ProtectionRow
+import org.faro.android.ui.ReachOutUi
+import org.faro.android.ui.StatusActions
+import org.faro.android.ui.StatusScreen
+import org.faro.android.ui.StatusUi
+import org.faro.android.ui.Working
+import org.faro.core.AndroidStatus
 import org.faro.core.ReachOutResult
 import java.util.concurrent.Executors
 
@@ -15,29 +28,42 @@ import java.util.concurrent.Executors
  * The launcher screen: what Faro is doing, and the fix for a problem. State only, like the desktop
  * status menu. Nothing here stops, pauses or hides monitoring.
  */
-class StatusActivity : Activity() {
-    private lateinit var screen: Screen
+class StatusActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "faro-status").apply { isDaemon = true } }
 
-    private class Snapshot(
-        val headline: String,
-        val detail: String?,
-        val enrolled: Boolean,
-        /** Approved by the member: the phone can reach out for them. */
-        val approved: Boolean,
-        val coreProblem: String?,
-        val setup: SetupState,
-    )
+    /** Null until the first status arrives; then [ui] (null if the core couldn't be read). */
+    private var loaded by mutableStateOf(false)
+    private var ui by mutableStateOf<StatusUi?>(null)
+    private var fix: Fix? = null
 
     /** A reach out request is in flight (one tap, one request: it is never retried). */
-    private var sending = false
-    private var reachOutAnswer: ReachOutAnswer? = null
-    private var confirm: AlertDialog? = null
+    private var sending by mutableStateOf(false)
+    private var confirming by mutableStateOf(false)
+    private var answer by mutableStateOf<ReachOutAnswer?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        screen = Screen(this)
-        screen.title(getString(R.string.status_loading))
+        val actions = StatusActions(
+            enroll = { startActivity(Intent(this, EnrollActivity::class.java)) },
+            fix = { (fix as? Fix.Setup)?.let { SetupActions.launch(this, it.step) } },
+            reachOut = { if (!sending) confirming = true },
+            confirmReachOut = { confirming = false; sendReachOut() },
+            chooseOnWeb = { confirming = false; openWebReachOut() },
+            cancelReachOut = { confirming = false },
+            openWeb = { openWebReachOut() },
+            readNotice = { startActivity(Notifications.noticeIntent(this)) },
+            settings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+        )
+        setContent {
+            FaroTheme {
+                if (!loaded) {
+                    FaroPage(stringResource(R.string.app_name)) { Working(stringResource(R.string.status_loading)) }
+                } else {
+                    StatusScreen(ui?.withReachOut(), actions)
+                }
+            }
+        }
         MonitorService.start(this)
     }
 
@@ -47,101 +73,93 @@ class StatusActivity : Activity() {
     }
 
     override fun onDestroy() {
-        confirm?.dismiss()
         worker.shutdownNow()
         super.onDestroy()
     }
 
+    private fun StatusUi.withReachOut(): StatusUi {
+        if (reachOut == null) return this
+        val message = answer?.let { ReachOutMessages.of(it) }
+        val text = message?.let {
+            if (it.quantity) resources.getQuantityString(it.resId, it.count, it.count) else getString(it.resId)
+        }
+        return copy(
+            reachOut = ReachOutUi(
+                sending = sending,
+                answer = text,
+                answerOk = answer is ReachOutAnswer.Sent,
+                offerWeb = message?.offerWebApp == true,
+                confirming = confirming,
+            ),
+        )
+    }
+
     private fun refresh() {
         worker.execute {
-            val snapshot = try {
+            val built = try {
                 val s = FaroCore.get(this).status()
-                Snapshot(s.headline, s.detail, s.enrolled, s.active, s.problem, Permissions.state(this))
+                build(s, Permissions.state(this))
             } catch (e: Exception) {
                 null
             }
-            runOnUiThread { if (!isDestroyed) render(snapshot) }
-        }
-    }
-
-    private fun render(s: Snapshot?) {
-        screen.clear()
-        if (s == null) {
-            screen.title(getString(R.string.status_unavailable_title))
-            screen.body(getString(R.string.status_unavailable_detail))
-            addFooter()
-            return
-        }
-        screen.title(s.headline)
-        if (s.enrolled && s.approved) addReachOut()
-        val fix = FixChooser.fixFor(s.enrolled, s.setup)
-        screen.body(s.detail ?: s.coreProblem ?: getString(R.string.status_nothing_to_do))
-        if (s.enrolled && s.coreProblem != null && s.detail != null) screen.body(s.coreProblem)
-
-        when (fix) {
-            Fix.Enroll -> screen.button(getString(R.string.status_enroll)) {
-                startActivity(Intent(this, EnrollActivity::class.java))
-            }
-            is Fix.Setup -> {
-                screen.body(SetupActions.problemText(this, fix.step))
-                screen.button(SetupActions.fixLabel(this, fix.step)) { SetupActions.launch(this, fix.step) }
-            }
-            null -> Unit
-        }
-
-        if (NoticeStore.pending(this).isNotEmpty()) {
-            screen.body(getString(R.string.status_unread_notice))
-            screen.button(getString(R.string.status_read_notice)) {
-                startActivity(Notifications.noticeIntent(this))
-            }
-        }
-        addFooter()
-    }
-
-    private fun addReachOut() {
-        screen.section(getString(R.string.reach_out_heading))
-        screen.body(getString(R.string.reach_out_intro))
-        val button = screen.button(getString(if (sending) R.string.reach_out_sending else R.string.reach_out_button)) {
-            confirmReachOut()
-        }
-        button.isEnabled = !sending
-        reachOutAnswer?.let { answer ->
-            val message = ReachOutMessages.of(answer)
-            val text = if (message.quantity) {
-                resources.getQuantityString(message.resId, message.count, message.count)
-            } else {
-                getString(message.resId)
-            }
-            val result = screen.body(text)
-            result.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            if (message.offerWebApp) {
-                screen.body(getString(R.string.reach_out_sent_more))
-                screen.button(getString(R.string.reach_out_open_web)) { openWebReachOut() }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                fix = built?.second
+                ui = built?.first
+                loaded = true
             }
         }
     }
 
-    /** An urgent alert must not go out on a stray tap: ask first. */
-    private fun confirmReachOut() {
-        if (sending) return
-        confirm?.dismiss()
-        confirm = AlertDialog.Builder(this)
-            .setTitle(R.string.reach_out_confirm_title)
-            .setMessage(R.string.reach_out_confirm_message)
-            .setPositiveButton(R.string.reach_out_confirm_send) { _, _ -> sendReachOut() }
-            .setNeutralButton(R.string.reach_out_confirm_choose) { _, _ -> openWebReachOut() }
-            .setNegativeButton(R.string.reach_out_confirm_cancel, null)
-            .show()
+    private fun build(s: AndroidStatus, setup: SetupState): Pair<StatusUi, Fix?> {
+        val fix = FixChooser.fixFor(s.enrolled, setup)
+        val step = (fix as? Fix.Setup)?.step
+        val ui = StatusUi(
+            headline = s.headline,
+            detail = s.detail,
+            problem = null,
+            enrolled = s.enrolled,
+            approved = s.active,
+            healthy = s.enrolled && s.active && s.problem == null && s.detail == null && step == null,
+            offerEnroll = fix == Fix.Enroll,
+            fix = step?.let { org.faro.android.ui.FixUi(SetupActions.problemText(this, it), SetupActions.fixLabel(this, it)) },
+            protection = if (s.enrolled) protection(setup) else emptyList(),
+            reachOut = if (s.enrolled && s.active) ReachOutUi(sending = false) else null,
+            unreadNotice = NoticeStore.pending(this).isNotEmpty(),
+        )
+        return ui to fix
     }
+
+    private fun protection(p: SetupState) = listOf(
+        ProtectionRow(
+            getString(R.string.protection_accessibility),
+            p.accessibility,
+            getString(if (p.accessibility) R.string.protection_accessibility_on else R.string.protection_accessibility_off),
+        ),
+        ProtectionRow(
+            getString(R.string.protection_admin),
+            p.deviceAdmin,
+            getString(if (p.deviceAdmin) R.string.protection_admin_on else R.string.protection_admin_off),
+        ),
+        ProtectionRow(
+            getString(R.string.protection_notifications),
+            p.notifications,
+            getString(if (p.notifications) R.string.protection_notifications_on else R.string.protection_notifications_off),
+        ),
+        ProtectionRow(
+            getString(R.string.protection_battery),
+            p.batteryExempt,
+            getString(if (p.batteryExempt) R.string.protection_battery_on else R.string.protection_battery_off),
+        ),
+    )
 
     private fun sendReachOut() {
         if (sending) return
         sending = true
-        reachOutAnswer = null
-        refresh()
+        answer = null
         worker.execute {
             // Once: no retry here or in the core, so a lost answer can't alert everyone twice.
-            val answer = try {
+            val result = try {
                 when (val r = FaroCore.get(this).reachOut()) {
                     is ReachOutResult.Sent -> ReachOutAnswer.Sent(r.recipients.toInt())
                     ReachOutResult.NoAllies -> ReachOutAnswer.NoAllies
@@ -156,9 +174,8 @@ class StatusActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 sending = false
-                reachOutAnswer = answer
-                refresh()
-                val message = ReachOutMessages.of(answer)
+                answer = result
+                val message = ReachOutMessages.of(result)
                 val text = if (message.quantity) {
                     resources.getQuantityString(message.resId, message.count, message.count)
                 } else {
@@ -188,10 +205,5 @@ class StatusActivity : Activity() {
                 }
             }
         }
-    }
-
-    private fun addFooter() {
-        screen.small(getString(R.string.status_state_only))
-        screen.button(getString(R.string.status_about)) { startActivity(Intent(this, AboutActivity::class.java)) }
     }
 }

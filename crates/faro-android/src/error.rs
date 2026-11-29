@@ -15,6 +15,8 @@ pub(crate) fn client_err(e: ClientError) -> FaroAndroidError {
         FaroAndroidError::State("the member hasn't approved this phone yet".into())
     } else if matches!(e, ClientError::IdentityChanged { .. }) {
         FaroAndroidError::Integrity(m)
+    } else if e.is_certificate() {
+        FaroAndroidError::Certificate(m)
     } else if e.is_transient() || matches!(e, ClientError::Transport(_)) {
         FaroAndroidError::Network(m)
     } else {

@@ -124,6 +124,11 @@ pub struct ServiceStatus {
     pub blocklist: Option<String>,
     /// The instance's identity no longer matches the pin; uploads paused.
     pub identity_mismatch: bool,
+    /// The instance refused an upload or a heartbeat because it retired
+    /// this device for good (`403 device_removed` or `account_deleted`).
+    /// The runtime keeps running; a platform that can be enrolled again
+    /// (the Android core) stops it and clears the enrollment.
+    pub retired: Option<faro_client::client::Retired>,
     /// Set with [`Self::set_error`]: at most
     /// [`faro_ipc::status::MAX_REASON_CHARS`] characters.
     pub last_error: Option<String>,

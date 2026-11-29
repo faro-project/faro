@@ -50,16 +50,6 @@ class BrowserAddressBarsTest {
     }
 }
 
-class SecureWindowPolicyTest {
-    @Test fun systemUiIsExemptAppsAreNot() {
-        assertTrue(SecureWindowPolicy.isSystemExempt("com.android.systemui"))
-        assertTrue(SecureWindowPolicy.isSystemExempt("android"))
-        assertFalse(SecureWindowPolicy.isSystemExempt("com.android.chrome"))
-        assertFalse(SecureWindowPolicy.isSystemExempt("org.mozilla.firefox"))
-        assertFalse(SecureWindowPolicy.isSystemExempt(null))
-    }
-}
-
 class TamperQueueTest {
     @Test fun oneOffSignalsAreDrainedOnceAndNotDuplicated() {
         val q = TamperQueue<String>()

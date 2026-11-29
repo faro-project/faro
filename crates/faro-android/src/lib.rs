@@ -24,7 +24,9 @@
 //! and a missing, changed or unloadable one is an urgent `integrity_failure`.
 //! An app built without a model (or a core without the feature, in the host
 //! tests) rates frames from context signals only (the domain list, when one
-//! is installed), the status says so, and no tamper signal is raised.
+//! is installed), the status says so, and no tamper signal is raised. The
+//! domain list is packaged and checked the same way (`domains_packaged`,
+//! [`android::DOMAINS_MANIFEST`]).
 //!
 //! ## Invariants kept here (docs/DEVELOPMENT.md)
 //!

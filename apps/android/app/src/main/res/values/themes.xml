@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Faro" parent="@android:style/Theme.DeviceDefault.DayNight" />
+    <!-- The window behind the Compose UI (ui/Theme.kt draws everything else): the page background in
+         light and dark, and no action bar, since each screen draws Faro's own bar. -->
+    <style name="Theme.Faro" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/faro_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
