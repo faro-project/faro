@@ -15,7 +15,7 @@ use crate::types::{
 use faro_client::enroll::{self as shared, EndorsementPoll, Enrollment, Registration};
 use faro_client::link::parse_enroll_link;
 use faro_client::reach_out::ReachOutOutcome;
-use faro_client::uplink::{self, EventsDrained, OutboxAccess};
+use faro_client::uplink::{self, DeliveryPass, EventsDrained, OutboxAccess};
 use faro_client::{ClientOptions, InstanceClient};
 use faro_core::outbox::PendingReport;
 use faro_core::urgency::{route_signal, SignalRoute};
@@ -1023,7 +1023,9 @@ impl FaroCore {
         }
     }
 
-    /// Upload until the instance holds `seq` or `within` runs out.
+    /// Upload until the instance holds `seq` or `within` runs out
+    /// (`faro_client::uplink::deliver_through`, shared with the desktop
+    /// service's goodbye).
     fn deliver(
         &self,
         client: &InstanceClient,
@@ -1031,58 +1033,40 @@ impl FaroCore {
         seq: u64,
         within: Duration,
     ) -> Delivery {
-        // Real time, not the core's clock: this bounds how long the member waits.
-        let deadline = std::time::Instant::now() + within;
-        let mut wait = Duration::from_millis(500);
-        loop {
-            let access = Access { core: self, e };
-            let mut refused = None;
-            let drained = uplink::drain_events(
-                client,
-                &access,
-                |_| {},
-                |r| {
-                    if r.seq == seq {
-                        refused = Some((
-                            format!("the instance refused the goodbye: {}", r.reason),
-                            r.chain_diverged(),
-                        ));
-                    }
-                },
-            );
+        let access = Access { core: self, e };
+        let access = &access;
+        let pass = move || async move {
+            let mut refused = Vec::new();
             // A chain that moved past the instance's (`MovedPast`) can't
             // say why while leaving; the instance alerts on the gap.
-            let drained = self.rt.block_on(drained);
-            // Dropped from the outbox, so not delivered, ever.
-            if let Some((why, diverged)) = refused {
-                return Delivery::Refused { why, diverged };
+            let drained =
+                uplink::drain_events(client, access, |_| {}, |r| refused.push(r.clone())).await;
+            match drained {
+                Ok(_) => DeliveryPass {
+                    refused,
+                    ..DeliveryPass::default()
+                },
+                Err(err) => DeliveryPass {
+                    retired: match &err {
+                        uplink::UplinkError::Client(c) => c.retired(),
+                        uplink::UplinkError::Outbox(_) => None,
+                    },
+                    error: Some(FaroError::from(err).to_string()),
+                    refused,
+                },
             }
-            let error = match drained {
-                Ok(_) => None,
-                Err(err) => {
-                    let err = FaroError::from(err);
-                    if matches!(err, FaroError::Retired { .. }) {
-                        return Delivery::Retired;
-                    }
-                    Some(err.to_string())
-                }
-            };
-            match self.with_outbox(e, |o| Ok(o.pending(1)?)) {
-                Ok(first) if first.first().is_none_or(|ev| ev.header.seq > seq) => {
-                    return Delivery::Acked;
-                }
-                Ok(_) => {}
-                Err(err) => return Delivery::NotYet(err.to_string()),
-            }
-            let error = error.unwrap_or_else(|| "the instance did not acknowledge it".into());
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return Delivery::NotYet(error);
-            }
-            tracing::info!(%error, "goodbye not delivered yet; retrying");
-            self.rt
-                .block_on(tokio::time::sleep(wait.min(deadline - now)));
-            wait = (wait * 2).min(Duration::from_secs(5));
+        };
+        match self
+            .rt
+            .block_on(uplink::deliver_through(access, seq, within, pass))
+        {
+            uplink::Delivery::Acked => Delivery::Acked,
+            uplink::Delivery::Retired(_) => Delivery::Retired,
+            uplink::Delivery::Refused { reason, diverged } => Delivery::Refused {
+                why: format!("the instance refused the goodbye: {reason}"),
+                diverged,
+            },
+            uplink::Delivery::NotYet(e) => Delivery::NotYet(e),
         }
     }
 

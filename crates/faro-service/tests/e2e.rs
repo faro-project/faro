@@ -959,6 +959,65 @@ async fn uninstall_goodbye_alerts_the_ally_and_retires_the_device() {
     assert_eq!(s.missed, 0, "a retired device is not judged");
 }
 
+/// The outbox files in `dir` (the database and its journal).
+fn outbox_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .expect("state dir")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("outbox.sqlite3"))
+        })
+        .collect()
+}
+
+/// 10a. After the state directory was put back to an older copy, the
+///      goodbye is written at a seq the instance already holds another
+///      event at, and refused. It is written again past the instance's head
+///      and delivered (it used to end as `Queued`, and allies saw only a
+///      missed check-in).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goodbye_refused_at_a_held_seq_is_written_again() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    let saved = tempfile::tempdir().expect("tempdir");
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::copy(&f, saved.path().join(f.file_name().expect("name"))).expect("copy");
+    }
+    // More events the instance takes (a boot and a shutdown).
+    dev.start(quiet_classifier());
+    dev.wait("running", |s| {
+        s.phase == Phase::Running && s.last_seq.is_some()
+    })
+    .await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    let held = *w.stored_seqs(&dev).await.last().expect("stored");
+    // The older copy comes back.
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::remove_file(f).expect("remove");
+    }
+    for f in outbox_files(saved.path()) {
+        std::fs::copy(&f, dev.state_dir.join(f.file_name().expect("name"))).expect("restore");
+    }
+
+    let seq = match dev.goodbye(Duration::from_secs(5)).await {
+        Ok(GoodbyeOutcome::Delivered { seq }) => seq,
+        other => panic!("goodbye not delivered: {other:?}"),
+    };
+    assert!(
+        i64::try_from(seq).expect("fits") > held,
+        "{seq} after {held}"
+    );
+    assert_eq!(
+        w.feed_event(&w.ally.session, &dev, seq).await.kind,
+        EventKind::Goodbye
+    );
+}
+
 /// 11. `goodbye` while the instance is unreachable writes nothing, so the
 ///     uninstaller can back out and restart the service with an unchanged
 ///     chain. A device its member never approved has nobody to tell.
