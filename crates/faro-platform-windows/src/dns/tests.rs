@@ -420,6 +420,16 @@ fn flush_hosts_and_errors() {
 }
 
 #[test]
+fn placeholder_servers() {
+    for s in ["fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"] {
+        assert!(is_placeholder_server(&ip(s)));
+    }
+    for s in ["fec0:0:0:ffff::4", "fec0::1", "fd00::1", "168.63.129.16"] {
+        assert!(!is_placeholder_server(&ip(s)));
+    }
+}
+
+#[test]
 fn guids_and_dhcpv6() {
     assert_eq!(
         normalize_guid("4d36e972-e325-11ce-bfc1-08002be10318").as_deref(),

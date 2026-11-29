@@ -468,6 +468,20 @@ pub fn normalize_guid(s: &str) -> Option<String> {
     Some(format!("{{{}}}", inner.to_ascii_uppercase()))
 }
 
+/// `fec0:0:0:ffff::1` to `::3`: the deprecated site-local addresses
+/// Windows lists as an adapter's IPv6 DNS servers when none were
+/// configured or supplied (seen on GitHub's runners). Nothing answers
+/// there, so they are never upstreams.
+pub fn is_placeholder_server(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            s[..7] == [0xfec0, 0, 0, 0xffff, 0, 0, 0] && (1..=3).contains(&s[7])
+        }
+        IpAddr::V4(_) => false,
+    }
+}
+
 /// The addresses in a `Dhcpv6DNSServers` registry value: 16 bytes each.
 pub fn parse_v6_list(bytes: &[u8]) -> Vec<IpAddr> {
     bytes

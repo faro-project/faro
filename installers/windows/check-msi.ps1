@@ -492,8 +492,16 @@ try {
         if ($u -notmatch 'faro-service\.exe" goodbye --reason uninstalled') { Fail "the goodbye's command line is not in the log: $ulog" }
         $u -split "`r?`n" | Select-String -Pattern 'restore-dns|DNS' | ForEach-Object { Write-Host "log: $_" }
         if ($u -notmatch 'Doing action: FaroRestoreDnsService') { Fail "the uninstall did not run faro-service restore-dns; log: $ulog" }
-        if ($u -notmatch "The computer's DNS is back on its own servers") { Fail "faro-service restore-dns did not restore the saved NRPT rule; log: $ulog" }
+        # WixQuietExec sometimes misreads a program's short ASCII output as
+        # UTF-16 (IsTextUnicode) and logs question marks, so the service's
+        # own message can't be matched. It succeeded if no error follows it,
+        # and it restored the rule if the fallback then found none.
+        $i = $u.IndexOf('CustomActionSchedule(Action=FaroRestoreDnsService')
+        $j = $u.IndexOf('CustomActionSchedule(Action=FaroRestoreDns,')
+        if ($i -lt 0 -or $j -lt $i) { Fail "faro-service restore-dns did not run before the fallback; log: $ulog" }
+        if ($u.Substring($i, $j - $i) -match 'QuietExec Failed|Command line returned an error') { Fail "faro-service restore-dns failed; log: $ulog" }
         if ($u -notmatch 'Doing action: FaroRestoreDns\b') { Fail "the uninstall did not run the fallback DNS restore; log: $ulog" }
+        if ($u -notmatch 'restore-dns: no NRPT rule') { Fail "faro-service restore-dns left the saved NRPT rule for the fallback; log: $ulog" }
         if (Test-Path -LiteralPath $NrptRule) { Fail 'the web filter''s NRPT rule is still there after the uninstall' }
         if ($dnsAdapter) {
             $now = (Get-ItemProperty -LiteralPath $tcpip -ErrorAction SilentlyContinue).PSObject.Properties['NameServer']

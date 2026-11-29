@@ -625,7 +625,9 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                     usize::try_from(da.Address.iSockaddrLength).unwrap_or(0),
                 )
             } {
-                servers.push(ip);
+                if !super::is_placeholder_server(&ip) {
+                    servers.push(ip);
+                }
             }
             d = da.Next;
         }
