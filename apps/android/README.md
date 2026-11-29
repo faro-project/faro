@@ -94,7 +94,7 @@ copy goes missing, is changed or won't load.
 ## Tests
 
 `app/src/test` has JVM unit tests for the logic with no Android dependency: `OriginReducer`,
-`BrowserAddressBars`, `FrameMath`, `SecureWindowPolicy`, `TamperQueue`, `SetupSteps`, `EnrollLink`.
+`BrowserAddressBars`, `FrameMath`, `TamperQueue`, `SetupSteps`, `EnrollLink`.
 They need the generated Kotlin to compile (the whole module builds together), so they run after the
 core is built: `./gradlew :app:testDebugUnitTest`.
 

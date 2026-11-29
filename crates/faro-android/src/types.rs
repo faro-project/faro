@@ -59,20 +59,32 @@ pub enum CaptureError {
     /// The accessibility service isn't enabled or connected.
     #[error("the accessibility service is off")]
     PermissionDenied,
-    /// A `FLAG_SECURE` window of `package` is in front.
-    #[error("a secure window is in front")]
-    SecureWindow { package: String },
-    /// Rate limited, display off, the system's own secure window
-    /// (`reason` = [`SYSTEM_WINDOW`]), or an internal error.
+    /// A `FLAG_SECURE` window is on the screen (Android 14 and later: the
+    /// screenshot's secure-window error; before: a blank frame). Android
+    /// doesn't say which window is secure, so Kotlin lists the app windows
+    /// on the screen, and Rust decides whom to name
+    /// ([`crate::platform::secure_window_owner`]): never the system's own
+    /// UI while another app is visible next to it.
+    #[error("a secure window is on the screen")]
+    SecureWindow { windows: Vec<VisibleWindow> },
+    /// Rate limited, display off, or an internal error.
     #[error("capture unavailable: {reason}")]
     Unavailable { reason: String },
 }
 
-/// The [`CaptureError::Unavailable`] reason Kotlin gives when the window in
-/// front is the system's own secure UI (the lock screen, a permission or
-/// credential prompt). It is a skipped capture, never a failure that
-/// counts towards `capture_failing`.
-pub const SYSTEM_WINDOW: &str = "system window";
+/// An app window on the screen when a capture was refused for a secure
+/// window (one in full screen; two in split screen; more in freeform).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VisibleWindow {
+    /// Its app's package.
+    pub package: String,
+    /// The window the person is using (active or focused).
+    pub active: bool,
+    /// The class of the screen its app last brought to the front, as the
+    /// accessibility events name it, if known: tells the settings app's
+    /// credential prompt from its other screens.
+    pub activity: Option<String>,
+}
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for CaptureError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {

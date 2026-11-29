@@ -12,6 +12,7 @@ import org.faro.core.CaptureException
 import org.faro.core.CapturedFrame
 import org.faro.core.ForegroundApp
 import org.faro.core.PermissionState
+import org.faro.core.VisibleWindow
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -40,13 +41,10 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
                 zeroer.schedule({ outcome.rgba.fill(0) }, ZERO_AFTER_MS, TimeUnit.MILLISECONDS)
                 CapturedFrame(outcome.width.toUInt(), outcome.height.toUInt(), outcome.rgba)
             }
-            is CaptureOutcome.Secure -> {
-                // The system's own UI may be secure (credential prompts); anything else is not allowed to be.
-                if (SecureWindowPolicy.isSystemExempt(outcome.pkg)) {
-                    throw CaptureException.Unavailable("system window")
-                }
-                throw CaptureException.SecureWindow(outcome.pkg)
-            }
+            // The core decides whom to name: never the system's own UI while another app is visible.
+            is CaptureOutcome.Secure -> throw CaptureException.SecureWindow(
+                outcome.windows.map { VisibleWindow(it.pkg, it.active, it.activity) },
+            )
             CaptureOutcome.Denied -> throw CaptureException.PermissionDenied()
             is CaptureOutcome.Unavailable -> throw CaptureException.Unavailable(outcome.reason)
         }
