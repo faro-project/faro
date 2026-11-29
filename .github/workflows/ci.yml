@@ -181,6 +181,18 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny --all-features check licenses bans sources advisories
+      # The crates outside the workspace, under the same policy: the iOS
+      # build's uniffi-bindgen (its own lockfile) and the fuzz harnesses
+      # (no lockfile: resolved now, as `cargo fuzz` would). Neither ships,
+      # but both run here and on developers' machines.
+      - name: Crates outside the workspace
+        run: |
+          cargo deny --manifest-path apps/ios/uniffi-bindgen/Cargo.toml --config deny.toml \
+            --all-features check licenses bans sources advisories
+          for c in crates/*/fuzz; do
+            cargo deny --manifest-path "$c/Cargo.toml" --config deny.toml \
+              check licenses bans sources advisories
+          done
       # The third-party notices the server and the macOS package ship
       # (release/notices/third-party.sh): fails if a crate's licence can't
       # be read or isn't on deny.toml's allowlist.
@@ -205,6 +217,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p faro-update --example faro-release
       - run: release/test-release.sh
+      # Every place that carries Faro's version carries the workspace's.
+      - run: release/check-versions.sh
 
   # The iOS app (apps/ios, docs/DEVELOPMENT.md "The iOS app"): the Rust core
   # as an XCFramework with its Swift bindings, the Xcode project from
