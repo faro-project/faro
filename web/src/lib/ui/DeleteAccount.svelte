@@ -6,6 +6,7 @@
 	// page offers to cancel until then.
 	import { api, ApiError, describeError } from '../api.ts';
 	import { date, plural } from '../format.ts';
+	import { joinNames } from '../groups.ts';
 	import { saveReturnTo } from '../return-to.ts';
 	import { session } from '../session.svelte.ts';
 	import type {
@@ -58,12 +59,6 @@
 	});
 
 	let fresh = $derived(session.startedAt > 0 && now - session.startedAt < REAUTH_MS);
-
-	/** "pat", "pat and lee", "pat, lee and kim". */
-	function names(list: string[]): string {
-		if (list.length <= 1) return list.join('');
-		return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
-	}
 
 	/** After signing in again in another tab, this one learns it on focus. */
 	function recheck() {
@@ -150,8 +145,8 @@
 		<ul class="effects">
 			{#if user.roles.member}
 				<li>
-					<strong>Tells your allies now</strong>{allies?.length ? `: ${names(allies)}` : ''}. They
-					get an email they can't switch off.
+					<strong>Tells your allies now</strong>{allies?.length ? `: ${joinNames(allies)}` : ''}.
+					They get an email they can't switch off.
 				</li>
 				<li>
 					<strong>Changes nothing for 7 days.</strong> Your computers are still monitored, your allies
@@ -165,9 +160,10 @@
 			{/if}
 			{#if user.roles.ally}
 				<li>
-					<strong>Tells {members?.length ? names(members) : 'the people you support'} now</strong>,
-					and their other allies. After 7 days you stop being their ally, and your ally key,
-					notification settings and account are deleted.
+					<strong>
+						Tells {members?.length ? joinNames(members) : 'the people you support'} now
+					</strong>, and their other allies. After 7 days you stop being their ally, and your ally
+					key, notification settings and account are deleted.
 				</li>
 			{/if}
 			{#if !user.roles.member && !user.roles.ally}
