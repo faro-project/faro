@@ -418,20 +418,10 @@ final class ChoicesTests: XCTestCase {
 }
 
 /// The store: the lock, the files, and the hand-off between processes.
-final class ChoicesStoreTests: XCTestCase {
-    private var root: URL!
+final class ChoicesStoreTests: TemporaryRootTestCase {
+    override var rootPrefix: String { "faro-choices" }
     private let t0: Int64 = 1_800_000_000_000
     private let hour: Int64 = 3600 * 1000
-
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("faro-choices-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: root)
-    }
 
     private func store(settings: FaroSettings? = FaroSettings(loosenDelayHours: 24)) throws -> ChoicesStore {
         let group = AppGroup(root: root)
