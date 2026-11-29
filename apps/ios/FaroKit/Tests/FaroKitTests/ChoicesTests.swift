@@ -87,6 +87,18 @@ final class ChoicesTests: XCTestCase {
         XCTAssertEqual(base(delay: 500).loosenDelaySecs, 72 * 3600)
     }
 
+    /// One rule for a delay wherever it is read: the saved settings, a
+    /// change applied, and a change compared.
+    func testADelayIsHeldToZeroToSeventyTwoHours() {
+        for (hours, held) in [(-3, 0), (0, 0), (24, 24), (72, 72), (73, 72), (500, 72)] {
+            XCTAssertEqual(FaroSettings.clampDelayHours(hours), held, "\(hours)")
+            XCTAssertEqual(base(delay: hours).loosenDelaySecs, Int64(held) * 3600, "\(hours)")
+            var applied = base(delay: 24)
+            applied.apply(SettingOp(field: .delayHours, value: String(hours)))
+            XCTAssertEqual(applied.loosenDelayHours, held, "\(hours)")
+        }
+    }
+
     func testSwappingAnAppIsBothAndTheCountsChain() {
         var old = FaroSettings.default
         old.shieldApps = ["a", "b"]
