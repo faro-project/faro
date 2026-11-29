@@ -5,7 +5,10 @@
 // when the instance's public URL has a path.
 
 import { resolve } from '$app/paths';
+import { ApiError } from './api-error.ts';
 import type { ApiErrorBody } from './types.ts';
+
+export { ApiError, nullOn404 } from './api-error.ts';
 
 /** The app's base path without a trailing slash ('' at the origin's root). */
 function apiBase(): string {
@@ -15,21 +18,6 @@ function apiBase(): string {
 /** The full URL of an API path on this instance, e.g. for an `<img>`. */
 export function apiUrl(path: string): string {
 	return `${apiBase()}${path}`;
-}
-
-export class ApiError extends Error {
-	constructor(
-		/** HTTP status, or 0 when the server could not be reached. */
-		readonly status: number,
-		/** The API's machine-readable code, e.g. `invalid_setup_token`. */
-		readonly code: string,
-		message: string,
-		/** Seconds to wait, from `Retry-After` on a 429. */
-		readonly retryAfterSecs?: number
-	) {
-		super(message);
-		this.name = 'ApiError';
-	}
 }
 
 /** A raw request body with its own content type (a file upload). */

@@ -3,7 +3,7 @@
 // next version, re-issue it to a new device (docs/BLOCKING.md §6.2, §6.4).
 // The instance stores the sealed list and never sees what is in it.
 
-import { api, ApiError } from './api.ts';
+import { api, ApiError, nullOn404 } from './api.ts';
 import {
 	blockListRef,
 	openBlockList,
@@ -57,13 +57,8 @@ export async function fetchLatest(
 	instanceId: string,
 	latestKnown?: number
 ): Promise<Latest | null> {
-	let sealed: SealedBlockList;
-	try {
-		sealed = await api.get<SealedBlockList>('/v1/me/block-list');
-	} catch (e) {
-		if (e instanceof ApiError && e.status === 404) return null;
-		throw e;
-	}
+	const sealed = await nullOn404(api.get<SealedBlockList>('/v1/me/block-list'));
+	if (sealed === null) return null;
 	let list: Signed<BlockList>;
 	try {
 		list = openBlockList(sealed, instanceId, keys.userId, keys.signPk, keys.userId, keys.encSecret);

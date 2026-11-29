@@ -6,7 +6,7 @@
 // a `recovery` field holding the same secret wrapped under the recovery
 // code (PROTOCOL.md §4.3). Rust readers parse it as a plain WrappedSecret.
 
-import { api, ApiError } from '../api.ts';
+import { api, nullOn404 } from '../api.ts';
 import { b64, equal, unb64, unb64Fixed, wipe, type Bytes } from '../crypto/bytes.ts';
 import { encPublicKey, newEncryptionSecret } from '../crypto/keys.ts';
 import {
@@ -23,10 +23,7 @@ import type { AllyKey } from './keyring.svelte.ts';
 import { rewrapAllyWrapped, sameJson, type RewrapChoice } from './wrapping.ts';
 
 export function getAllyKey(): Promise<AllyKeyBlob | null> {
-	return api.get<AllyKeyBlob>('/v1/me/ally-key').catch((e) => {
-		if (e instanceof ApiError && e.status === 404) return null;
-		throw e;
-	});
+	return nullOn404(api.get<AllyKeyBlob>('/v1/me/ally-key'));
 }
 
 export interface NewAllyKey {
