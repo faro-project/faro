@@ -886,7 +886,10 @@ pub const USER_SEARCH_MAX: i64 = 20;
 /// the group or whose account is disabled or being deleted. **Display names
 /// only**: matching email addresses would tell the searcher whether an
 /// address has an account. So an account whose name is still its address's
-/// local part (what signing in starts with) is never listed either.
+/// local part (what signing in starts with) is never listed either, in any
+/// case: "Sam" for `sam@…` gives the address away as much as "sam" does.
+/// That covers every name `crate::api::auth::name_is_default` flags, which
+/// asks the narrower question of whether the person ever set one.
 pub async fn search_users<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
