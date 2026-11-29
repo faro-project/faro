@@ -19,7 +19,7 @@
 fn main() {
     use faro_platform_windows::tamper::{
         is_allowed_os_process, on_screen_windows, read, resolve_process, system_root,
-        HiddenWindowTracker,
+        HiddenWindowTracker, Reading,
     };
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -112,7 +112,7 @@ fn main() {
         );
     }
     let report = |label: &str, windows: &[_], skip: u32| {
-        let reading = read(windows, skip, &root, resolve_process);
+        let reading = Reading::Hidden(read(windows, skip, &root, resolve_process));
         let mut tracker = HiddenWindowTracker::new();
         tracker.observe(&reading);
         println!("{label}:");

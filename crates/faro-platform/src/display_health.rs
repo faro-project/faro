@@ -13,8 +13,7 @@
 //! Capture and tamper are separate objects in an `AgentPlatform`, so the
 //! platform creates one [`DisplayHealth`] and hands a clone to each.
 //!
-//! The macOS platform uses this. The Windows platform has its own copy in
-//! `faro_platform_windows::capture`, with the same rules.
+//! The macOS and Windows platforms both use this.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

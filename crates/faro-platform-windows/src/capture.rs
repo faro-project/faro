@@ -942,67 +942,12 @@ fn gdi_blit(
 // The trait implementation
 // ---------------------------------------------------------------------------
 
-/// Consecutive captures a display may fail, while others succeed, before
-/// it is reported as failing.
-pub const DISPLAY_FAIL_AFTER: u32 = 3;
-
-#[derive(Debug, Default)]
-struct HealthState {
-    /// Consecutive failed captures per display.
-    failing: std::collections::HashMap<u32, u32>,
-    /// Displays already reported, until they capture again or go away.
-    reported: std::collections::HashSet<u32>,
-}
-
-/// Shared between [`WinScreenCapture`] (writer) and the platform's
-/// [`crate::tamper::WinTamper`] (reader): both are separate objects in
-/// `AgentPlatform`, so `WinPlatform::agent_platform` creates one and hands a
-/// clone to each. Capture records every partial-success round; tamper polls
-/// [`DisplayHealth::take_edges`], which is edge-triggered (a display is
-/// reported once, and again only after it has captured successfully).
-#[derive(Debug, Clone, Default)]
-pub struct DisplayHealth(std::sync::Arc<std::sync::Mutex<HealthState>>);
-
-impl DisplayHealth {
-    /// One round in which at least one display captured. `ok` and `failed`
-    /// are display ids; displays in neither (unplugged) are forgotten.
-    pub fn record(&self, ok: &[u32], failed: &[u32]) {
-        if ok.is_empty() {
-            // Nothing captured at all: that is an error the caller already
-            // reports; it says nothing about one display.
-            return;
-        }
-        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let gone = |id: &u32| !ok.contains(id) && !failed.contains(id);
-        st.failing.retain(|id, _| !gone(id));
-        st.reported.retain(|id| !gone(id));
-        for id in ok {
-            st.failing.remove(id);
-            st.reported.remove(id);
-        }
-        for id in failed {
-            let n = st.failing.entry(*id).or_insert(0);
-            *n = n.saturating_add(1);
-        }
-    }
-
-    /// Displays that have just reached [`DISPLAY_FAIL_AFTER`] consecutive
-    /// failures, as `(display id, failures in a row)`, once each.
-    pub fn take_edges(&self) -> Vec<(u32, u32)> {
-        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<(u32, u32)> = st
-            .failing
-            .iter()
-            .filter(|(id, n)| **n >= DISPLAY_FAIL_AFTER && !st.reported.contains(id))
-            .map(|(id, n)| (*id, *n))
-            .collect();
-        out.sort_unstable();
-        for (id, _) in &out {
-            st.reported.insert(*id);
-        }
-        out
-    }
-}
+/// Shared with the platform's [`crate::tamper::WinTamper`]:
+/// `WinPlatform::agent_platform` creates one and hands a clone to each.
+/// [`WinScreenCapture`] records every partial-success round; tamper polls
+/// [`DisplayHealth::take_edges`]. The rules are `faro_platform`'s, the same
+/// on every desktop.
+pub use faro_platform::{DisplayHealth, DISPLAY_FAIL_AFTER};
 
 /// [`ScreenCapture`] for Windows. Holds the open duplications between
 /// calls; every D3D/DXGI object in it is free-threaded (the `windows` crate
@@ -1223,43 +1168,6 @@ pub fn is_supported_format(f: DXGI_FORMAT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_display_that_keeps_failing_is_reported_once() {
-        let h = DisplayHealth::default();
-        for _ in 0..DISPLAY_FAIL_AFTER - 1 {
-            h.record(&[1], &[2]);
-        }
-        assert!(h.take_edges().is_empty(), "not yet");
-        h.record(&[1], &[2]);
-        assert_eq!(h.take_edges(), vec![(2, DISPLAY_FAIL_AFTER)]);
-        h.record(&[1], &[2]);
-        assert!(h.take_edges().is_empty(), "edge-triggered");
-        h.record(&[1, 2], &[]);
-        for _ in 0..DISPLAY_FAIL_AFTER {
-            h.record(&[1], &[2]);
-        }
-        assert_eq!(h.take_edges().len(), 1, "re-armed after a success");
-    }
-
-    #[test]
-    fn failures_must_be_consecutive_and_total_failure_is_not_counted() {
-        let h = DisplayHealth::default();
-        h.record(&[1], &[2]);
-        h.record(&[1], &[2]);
-        h.record(&[1, 2], &[]);
-        h.record(&[1], &[2]);
-        assert!(h.take_edges().is_empty());
-        for _ in 0..10 {
-            h.record(&[], &[1, 2]);
-        }
-        assert!(h.take_edges().is_empty());
-        // An unplugged display is forgotten.
-        h.record(&[1], &[2]);
-        h.record(&[1], &[]);
-        h.record(&[1], &[2]);
-        assert!(h.take_edges().is_empty());
-    }
 
     #[test]
     fn display_ids_from_gdi_names() {
