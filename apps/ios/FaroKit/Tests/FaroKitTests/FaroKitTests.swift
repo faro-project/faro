@@ -34,6 +34,38 @@ final class FaroKitTests: XCTestCase {
         XCTAssertNoThrow(try Markers.check(MarkerName.tunnelAlive))
     }
 
+    /// Nothing in the app group goes into a backup (docs/IOS.md §13).
+    func testTheAppGroupIsKeptOutOfBackups() throws {
+        let group = AppGroup(root: root)
+        // A file an older build wrote, unmarked.
+        try Data("{}".utf8).write(to: root.appendingPathComponent("tamper.json"))
+        XCTAssertFalse(Backups.isExcluded(root.appendingPathComponent("tamper.json")))
+        try group.prepare()
+        for url in [group.coreDirectory, group.countersDirectory, group.markersDirectory,
+                    root.appendingPathComponent("tamper.json")] {
+            XCTAssertTrue(Backups.isExcluded(url), url.lastPathComponent)
+        }
+        // Every file written from here on is a new file, and marked again.
+        let ledger = TamperLedger(group: group)
+        _ = try ledger.update { $0.sawOff(.settingsCleared, nowMs: 1) }
+        _ = try ledger.update { $0.sawOn(.settings) }
+        XCTAssertTrue(Backups.isExcluded(ledger.url))
+        _ = try ChoicesStore(group: group).ensureSettings()
+        XCTAssertTrue(Backups.isExcluded(group.filterConfigFile))
+        try SettingsStore(group: group).save(.default)
+        XCTAssertTrue(Backups.isExcluded(group.settingsFile))
+        let progress = SetupProgressStore(group: group)
+        try progress.update { $0.screenTimeDone = true }
+        XCTAssertTrue(Backups.isExcluded(progress.url))
+        try Markers(group: group).touch(MarkerName.tunnelAlive, nowMs: 1)
+        XCTAssertTrue(Backups.isExcluded(group.markersDirectory.appendingPathComponent(MarkerName.tunnelAlive)))
+        // A counter's directory, in a fresh container (an extension may
+        // write it before the app or the tunnel ever ran).
+        let fresh = AppGroup(root: root.appendingPathComponent("fresh", isDirectory: true))
+        try Counter(group: fresh, name: CounterName.shieldShown).increment()
+        XCTAssertTrue(Backups.isExcluded(fresh.countersDirectory))
+    }
+
     func testSettingsDefaultsFollowTheSpec() {
         let s = FaroSettings.default
         XCTAssertTrue(s.denyAppRemoval)

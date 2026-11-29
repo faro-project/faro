@@ -322,7 +322,7 @@ public struct TamperLedger: Sendable {
     private func save(_ book: TamperBook) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(book).write(to: url, options: .atomic)
+        try Backups.write(encoder.encode(book), to: url)
     }
 
     private func withLock<T>(_ body: () throws -> T) throws -> T {

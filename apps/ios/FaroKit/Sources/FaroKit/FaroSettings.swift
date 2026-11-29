@@ -143,6 +143,6 @@ public struct SettingsStore: Sendable {
     public func save(_ settings: FaroSettings) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        try encoder.encode(settings).write(to: url, options: .atomic)
+        try Backups.write(encoder.encode(settings), to: url)
     }
 }

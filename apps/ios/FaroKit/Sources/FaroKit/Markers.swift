@@ -18,8 +18,8 @@ public struct Markers: Sendable {
     /// Records `name` as set at `nowMs`.
     public func touch(_ name: String, nowMs: Int64) throws {
         try Markers.check(name)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(String(nowMs).utf8).write(to: directory.appendingPathComponent(name), options: .atomic)
+        try Backups.directory(directory)
+        try Backups.write(Data(String(nowMs).utf8), to: directory.appendingPathComponent(name))
     }
 
     /// When `name` was last set, or `nil` if it never was (or the file is unreadable).
@@ -73,8 +73,7 @@ public struct Counter: Sendable {
     /// Adds `amount` and returns the new value.
     @discardableResult
     public func increment(by amount: UInt64 = 1) throws -> UInt64 {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Backups.directory(url.deletingLastPathComponent())
         let fd = open(url.path, O_RDWR | O_CREAT, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { close(fd) }

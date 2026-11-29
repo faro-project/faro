@@ -158,7 +158,10 @@ final class AppModel: ObservableObject {
         if progress.tunnelDone, let vpn = await TunnelInstaller.snapshot() {
             otherVPN = vpn.otherVPN
             let now = Self.nowMs()
-            let verdict = FilterVerdict.of(vpn)
+            // The app is in front of the member: a tunnel that has been
+            // quiet for a while with a network to start on isn't waiting.
+            let verdict = FilterVerdict.of(
+                vpn, tunnelAliveMs: Markers(group: group).read(MarkerName.tunnelAlive), nowMs: now)
             filterOn = verdict == .on
             switch verdict {
             case .on: _ = try? ledger.update { $0.sawOn(.filter) }
@@ -326,7 +329,10 @@ final class AppModel: ObservableObject {
                 try core.enroll(link: link.text, deviceName: name, identityFingerprint: fingerprint)
             }.value
             self.enrolledDevice = device
-            try? self.progressStore?.update { $0.enrolledAtMs = Int64(Date().timeIntervalSince1970 * 1000) }
+            // A new enrollment walks through every step again, even if the
+            // progress came from an earlier one (a backup restored onto
+            // this phone, whose Screen Time and VPN permission it lacks).
+            try? self.progressStore?.save(SetupProgress(enrolledAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
             // A new enrollment starts a new book of what was reported.
             if let group = self.group { try? TamperLedger(group: group).reset() }
             self.flow.apply(.enrolled)

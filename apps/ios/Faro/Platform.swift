@@ -2,6 +2,7 @@ import FamilyControls
 import FaroKit
 import FaroKitApp
 import Foundation
+import Network
 import NetworkExtension
 import UserNotifications
 
@@ -125,7 +126,28 @@ enum TunnelInstaller {
         let up = state == .connected || state == .connecting || state == .reasserting
         return VPNSnapshot(
             configured: m != nil, enabled: m?.isEnabled ?? false, onDemand: m?.isOnDemandEnabled ?? false,
-            state: state, otherVPN: OtherVPN.active(scopedInterfaces: scopedInterfaces(), faroTunnelUp: up))
+            state: state, otherVPN: OtherVPN.active(scopedInterfaces: scopedInterfaces(), faroTunnelUp: up),
+            networkUp: await networkUp())
+    }
+
+    /// Whether the phone has a usable network now: one `NWPathMonitor`
+    /// reading, waited for at most a second. No answer counts as no
+    /// network, so it never makes a filter that is waiting look off.
+    static func networkUp() async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            let queue = DispatchQueue(label: "org.faro.ios.path")
+            let monitor = NWPathMonitor()
+            var answered = false
+            let answer = { (up: Bool) in
+                guard !answered else { return }
+                answered = true
+                monitor.cancel()
+                done.resume(returning: up)
+            }
+            monitor.pathUpdateHandler = { path in answer(path.status == .satisfied) }
+            monitor.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 1) { answer(false) }
+        }
     }
 
     /// Leave Faro: removes Faro's VPN configuration, which stops the tunnel.

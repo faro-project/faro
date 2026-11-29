@@ -290,7 +290,7 @@ public struct ChoicesStore: Sendable {
             let store = SettingsStore(group: group)
             if let existing = try store.load() { return existing }
             try store.save(.default)
-            try TunnelConfig.filterJSON(for: .default).write(to: group.filterConfigFile, options: .atomic)
+            try Backups.write(TunnelConfig.filterJSON(for: .default), to: group.filterConfigFile)
             return .default
         }
     }
@@ -316,7 +316,7 @@ public struct ChoicesStore: Sendable {
         if state != beforeState { try saveState(state) }
         if settings != beforeSettings {
             try settingsStore.save(settings)
-            try TunnelConfig.filterJSON(for: settings).write(to: group.filterConfigFile, options: .atomic)
+            try Backups.write(TunnelConfig.filterJSON(for: settings), to: group.filterConfigFile)
         }
         return (value, (settings, state))
     }
@@ -331,7 +331,7 @@ public struct ChoicesStore: Sendable {
     private func saveState(_ state: PendingState) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        try encoder.encode(state).write(to: pendingFile, options: .atomic)
+        try Backups.write(encoder.encode(state), to: pendingFile)
     }
 
     // MARK: What each process does
