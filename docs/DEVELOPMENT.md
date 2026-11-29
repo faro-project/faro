@@ -152,6 +152,8 @@ cargo test --release --lib                              # the seeds still decode
 | | `answer` | An upstream answer to an allowed query through the `Session`: CNAME, DNAME, SVCB and HTTPS records and truncation. A blocked alias (by the harness's own parser) must never pass, an answer that passes must come back unchanged but for its id, a truncated one must be fetched again over TCP, and only blocked names are counted. Fragments are reassembled by the harness |
 | | `state` | Saved counters and filter configs, as the tunnel loads them from the app group |
 | | `dns` | A bare DNS message, as a computer's resolver reads it, through `Engine::handle_dns` and a `MessageSession`. It must get the decision, reply and counts the same message gets as a packet; a reply must be the harness's own `NXDOMAIN`, a forwarded query must go upstream with only its id changed, an allowed name must never be counted, and the query's echoed answer must come back to the client that asked, unchanged unless it aliases a blocked name (by the harness's own parser) or is truncated |
+| `faro-detect` | `domains_bundle` | `DomainCategorizer::from_bytes` on arbitrary bytes; a bundle that loads must answer lookups and write back out |
+| | `domains_load` | `load_domains` on an arbitrary manifest and bundle written to disk |
 
 Every target fails on a panic. Beyond that, every faro-proto decoder must round-trip (decode, encode, decode to an equal value, encode to the same bytes), and the faro-update targets check the state machine's rules after every call: nothing trusted rolls back, a failed call changes nothing but the observed time, and the persisted state loads back unchanged and stays small.
 

@@ -523,6 +523,31 @@ struct Compiled {
 }
 
 /// Build the bundle from the config's sources, in config order.
+/// Rewrite every whitespace-separated token with a non-ASCII character as its
+/// A-label (punycode) form. A DNS query always carries `xn--` labels, so a
+/// Unicode entry in a list would never match one. Doing it here keeps the
+/// IDNA tables out of the clients. A token that is not a valid IDNA name is
+/// left as it is.
+fn to_a_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        for tok in line.split_inclusive([' ', '\t']) {
+            let word = tok.trim_end_matches([' ', '\t', '\n', '\r']);
+            let tail = &tok[word.len()..];
+            if word.is_ascii() {
+                out.push_str(tok);
+            } else {
+                match idna::domain_to_ascii(word) {
+                    Ok(a) if !a.is_empty() => out.push_str(&a),
+                    _ => out.push_str(word),
+                }
+                out.push_str(tail);
+            }
+        }
+    }
+    out
+}
+
 fn compile(
     config: &Config,
     config_dir: &Path,
@@ -557,8 +582,9 @@ fn compile(
         let bytes = read_verified(&path, s)?;
         let text =
             std::str::from_utf8(&bytes).with_context(|| format!("source {}: not UTF-8", s.name))?;
+        let text = to_a_labels(text);
         let stats = builder
-            .add_source(text, s.category)
+            .add_source(&text, s.category)
             .with_context(|| format!("source {}", s.name))?;
         ensure!(
             stats.domains > 0,
@@ -909,6 +935,33 @@ mod tests {
         fs::write(dir.path().join("gambling.txt"), text).unwrap();
         let err = compile(&config, dir.path(), dir.path(), false).unwrap_err();
         assert!(format!("{err:#}").contains("the config pins"), "{err:#}");
+    }
+
+    #[test]
+    fn unicode_entries_become_a_labels() {
+        assert_eq!(
+            to_a_labels(
+                "# b\u{fc}cher\nb\u{fc}cher.example\r\n0.0.0.0 B\u{fc}cher.test\nplain.test\n"
+            ),
+            "# xn--bcher-kva\nxn--bcher-kva.example\r\n0.0.0.0 xn--bcher-kva.test\nplain.test\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let body = "b\u{fc}cher.example\n".as_bytes();
+        let text = format!(
+            "version = 1\nbundle_version = \"1.0.0\"\n[[source]]\nname = \"u\"\n\
+             category = \"adult\"\nformat = \"domains\"\nlicense = \"CC0-1.0\"\n\
+             approved = true\nurl = \"https://example.invalid/u.txt\"\nblake3 = \"{}\"\n",
+            blake3_hex(body)
+        );
+        fs::write(dir.path().join("u"), body).unwrap();
+        let config = Config::parse(&text).unwrap();
+        let c = compile(&config, dir.path(), dir.path(), false).unwrap();
+        let d = DomainCategorizer::from_bytes(&c.bundle).unwrap();
+        // What a DNS query for the name looks like on the wire.
+        assert_eq!(
+            d.categorize_url("xn--bcher-kva.example"),
+            vec![Category::Adult]
+        );
     }
 
     #[test]
