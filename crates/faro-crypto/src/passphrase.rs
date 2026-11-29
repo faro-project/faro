@@ -7,12 +7,20 @@
 //! Argon2id with `p = 1` matches libsodium's `crypto_pwhash_ALG_ARGON2ID13`,
 //! so the browser (the web app's port, `web/src/lib/crypto/passphrase.ts`)
 //! and Rust derive identical keys.
+//!
+//! [`wrap_secret`] and [`unwrap_secret`] take the passphrase as bytes. A
+//! passphrase a person typed is wrapped under its UTF-8 in Unicode NFC
+//! ([`passphrase_bytes`]), so the same text typed on another platform,
+//! which may send it decomposed, still opens it (PROTOCOL.md §4.3).
+//! [`unwrap_with_passphrase`] also tries the text exactly as given, for
+//! copies wrapped before that rule.
 
 use crate::CryptoError;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use faro_proto::encoding::b64;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{is_nfc, UnicodeNormalization};
 use zeroize::Zeroizing;
 
 const WRAP_AAD: &[u8] = b"faro/wrapped-secret/v1";
@@ -160,6 +168,31 @@ pub fn unwrap_secret(
         .map_err(|_| CryptoError::Decrypt)
 }
 
+/// The bytes a typed passphrase is wrapped under: its UTF-8 in Unicode NFC
+/// (canonical composition, not NFKC: compatibility characters such as
+/// full-width letters stay as typed). The web app's `passphraseBytes` does
+/// the same; `tests/data/web-vectors.json` checks that the two agree.
+pub fn passphrase_bytes(passphrase: &str) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(passphrase.nfc().collect::<String>().into_bytes())
+}
+
+/// Unwrap with a typed passphrase: first its NFC form ([`passphrase_bytes`]),
+/// then, if the text is not already NFC, its bytes exactly as given, which
+/// is how a copy wrapped before normalization was made. The flag is true
+/// when only the second opened it: the caller should wrap that copy again
+/// (under the NFC form) so the passphrase also works when typed in NFC.
+pub fn unwrap_with_passphrase(
+    w: &WrappedSecret,
+    passphrase: &str,
+) -> Result<(Zeroizing<Vec<u8>>, bool), CryptoError> {
+    match unwrap_secret(w, &passphrase_bytes(passphrase)) {
+        Err(CryptoError::Decrypt) if !is_nfc(passphrase) => {
+            unwrap_secret(w, passphrase.as_bytes()).map(|s| (s, true))
+        }
+        r => r.map(|s| (s, false)),
+    }
+}
+
 /// Crockford base32 alphabet (no I, L, O, U).
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -206,6 +239,43 @@ mod tests {
         );
         assert_eq!(
             unwrap_secret(&w2, b"wrong").unwrap_err(),
+            CryptoError::Decrypt
+        );
+    }
+
+    #[test]
+    fn passphrases_are_wrapped_under_nfc() {
+        let p = KdfParams::insecure_for_tests();
+        // "é" composed (as most keyboards send it) and decomposed (as some
+        // paste or input methods do).
+        let (nfc, nfd) = ("caf\u{e9} au lait", "cafe\u{301} au lait");
+        assert_eq!(&**passphrase_bytes(nfd), nfc.as_bytes());
+        let w = wrap_secret(b"secret", &passphrase_bytes(nfd), p).unwrap();
+        for typed in [nfc, nfd] {
+            let (s, legacy) = unwrap_with_passphrase(&w, typed).unwrap();
+            assert_eq!(&**s, b"secret");
+            assert!(!legacy);
+        }
+        // Compatibility forms are not folded.
+        assert_eq!(&**passphrase_bytes("\u{ff21}"), "\u{ff21}".as_bytes());
+    }
+
+    #[test]
+    fn a_copy_wrapped_before_normalization_still_opens() {
+        let p = KdfParams::insecure_for_tests();
+        let nfd = "cafe\u{301} au lait";
+        let old = wrap_secret(b"secret", nfd.as_bytes(), p).unwrap();
+        let (s, legacy) = unwrap_with_passphrase(&old, nfd).unwrap();
+        assert_eq!(&**s, b"secret");
+        assert!(legacy, "opened by the as-typed fallback");
+        // The fallback can't help text typed in another form than the old
+        // copy's: that is what wrapping it again fixes.
+        assert_eq!(
+            unwrap_with_passphrase(&old, "caf\u{e9} au lait").unwrap_err(),
+            CryptoError::Decrypt
+        );
+        assert_eq!(
+            unwrap_with_passphrase(&old, "wrong").unwrap_err(),
             CryptoError::Decrypt
         );
     }

@@ -122,6 +122,17 @@ export function getMemberKeys(): Promise<MemberKeysBlob | null> {
 	});
 }
 
+/** Unlocked keys, and whether their wrapped copy should be made again. */
+export interface Unlocked<K> {
+	keys: K;
+	/**
+	 * The passphrase opened them only exactly as typed, not in its NFC form
+	 * (`deriveFor`): the copy predates normalization (#228). Wrapping it again
+	 * with the same passphrase (`rewrapMemberKeys`, `rewrapAllyKey`) fixes it.
+	 */
+	wrappedAsTyped: boolean;
+}
+
 /**
  * Open the member keys with the passphrase, or with the recovery code when
  * `recovery` is set (the code must already be normalized). Checks that the
@@ -134,7 +145,7 @@ export async function unlockMemberKeys(
 	secret: string,
 	recovery: boolean,
 	onProgress?: Progress
-): Promise<MemberKeys> {
+): Promise<Unlocked<MemberKeys>> {
 	let wSign: unknown, wEnc: unknown;
 	if (recovery) {
 		const r = blob.recovery_wrapped as Partial<RecoveryWrapped> | null;
@@ -148,6 +159,7 @@ export async function unlockMemberKeys(
 		wEnc = blob.wrapped_enc_key;
 	}
 	const k = await deriveFor(wSign, secret, onProgress);
+	let wrappedAsTyped = k.asTyped;
 	let signSeed: Uint8Array | null = null;
 	let encSecret: Uint8Array | null = null;
 	try {
@@ -156,6 +168,7 @@ export async function unlockMemberKeys(
 			encSecret = unwrapWithKey(wEnc, k);
 		} else {
 			const k2 = await deriveFor(wEnc, secret);
+			wrappedAsTyped ||= k2.asTyped;
 			try {
 				encSecret = unwrapWithKey(wEnc, k2);
 			} finally {
@@ -186,11 +199,14 @@ export async function unlockMemberKeys(
 		);
 	}
 	return {
-		userId,
-		signSeed: signSeed as MemberKeys['signSeed'],
-		signPk,
-		encSecret: encSecret as MemberKeys['encSecret'],
-		encPk
+		keys: {
+			userId,
+			signSeed: signSeed as MemberKeys['signSeed'],
+			signPk,
+			encSecret: encSecret as MemberKeys['encSecret'],
+			encPk
+		},
+		wrappedAsTyped
 	};
 }
 

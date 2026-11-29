@@ -10,9 +10,10 @@ import { api, ApiError } from '../api.ts';
 import { b64, equal, unb64, unb64Fixed, wipe, type Bytes } from '../crypto/bytes.ts';
 import { encPublicKey, newEncryptionSecret } from '../crypto/keys.ts';
 import {
+	deriveFor,
 	deriveWrapKey,
 	generateRecoveryCode,
-	unwrapSecret,
+	unwrapWithKey,
 	UnwrapError,
 	wrapWithKey,
 	type Progress
@@ -21,6 +22,7 @@ import { proveAllyKeyRewrap } from '../crypto/proto.ts';
 import { DecryptError, sealOpen } from '../crypto/seal.ts';
 import type { AllyKeyBlob, AllyKeyChallenge, AllyWrappedKey } from '../types.ts';
 import type { AllyKey } from './keyring.svelte.ts';
+import type { Unlocked } from './member.ts';
 import { rewrapAllyWrapped, type RewrapChoice } from './wrapping.ts';
 
 export function getAllyKey(): Promise<AllyKeyBlob | null> {
@@ -67,13 +69,19 @@ export async function unlockAllyKey(
 	secret: string,
 	recovery: boolean,
 	onProgress?: Progress
-): Promise<AllyKey> {
+): Promise<Unlocked<AllyKey>> {
 	const w = blob.wrapped_privkey as AllyWrappedKey | null;
 	const target = recovery ? w?.recovery : w;
 	if (!target) {
 		throw new UnwrapError('unsupported', 'This key has no recovery copy.');
 	}
-	const encSecret = await unwrapSecret(target, secret, onProgress);
+	const k = await deriveFor(target, secret, onProgress);
+	let encSecret: Bytes;
+	try {
+		encSecret = unwrapWithKey(target, k);
+	} finally {
+		wipe(k.key);
+	}
 	const encPk = encPublicKey(encSecret);
 	if (encSecret.length !== 32 || !equal(encPk, unb64Fixed(blob.enc_pubkey, 32))) {
 		wipe(encSecret);
@@ -82,7 +90,7 @@ export async function unlockAllyKey(
 			'The key stored on the server does not match its public half.'
 		);
 	}
-	return { userId, encSecret, encPk };
+	return { keys: { userId, encSecret, encPk }, wrappedAsTyped: k.asTyped };
 }
 
 /**
