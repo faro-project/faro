@@ -60,6 +60,7 @@ So we **cannot** see:
 
 - **Screenshots.** Full screenshots never leave the member's computer, and are never saved anywhere, not even there. Faro keeps only small, heavily blurred pictures of flagged moments, and only in encrypted form. Nobody can un-blur them. An iPhone takes no screenshots at all.
 - **What reports and alerts say:** ratings, the reasons for a flag, websites, apps, window titles, which account on the computer was in use, and the blurred pictures. On an iPhone, a report holds the names of the websites it blocked and counts of blocked apps, not pictures.
+- **Which websites a member blocks.** On a computer, the member can block websites. The list is encrypted in the member's browser for their computers, and the computer filters lookups itself without sending them to us.
 - **What notes, check-ins and reach outs say.** Those in groups are encrypted for the people they are addressed to.
 - **Passphrases, recovery codes and private keys.** They are locked in your browser before they are sent to us, and we can't unlock them. That is also why we can't reset a forgotten passphrase.
 
@@ -81,6 +82,7 @@ Our server stores the following. Some of it is shown to our admins in Faro's adm
 | **Alerts** | Alerts raised by computers or by the server itself (for example a computer that stopped checking in, missing records, or an account being disabled or deleted), with when they happened and how urgent they were | No, but it is in the database |
 | **Email notifications** | Who was sent a notification, when, whether delivery worked, and a short error code if it didn't | Only counts of sent and failed emails |
 | **Your settings** | Your notification choices (including quiet hours and your time-zone offset) and, for members, any shorter retention you chose | No |
+| **Website blocking** (members who block websites) | The list of blocked websites in encrypted form, which we can't read; its version number and when each version was saved; which version each computer last applied; and each computer's public key the list is encrypted to. So we can see how often a member's list changed, and when, but not which sites are on it | No, but it is in the database |
 | **Your keys** | Your public keys, and your private keys in locked form that we can't unlock (section 3) | No |
 | **Sign-in records** | Sign-ins last 30 days. Sign-in links expire after 15 minutes, invitations after 7 days | No |
 | **Network addresses** | Like any web server, ours sees the network (IP) address of each computer and browser that connects. Faro keeps them only in memory, to limit how many requests one address can make, and does not write them to its database or its logs | No |

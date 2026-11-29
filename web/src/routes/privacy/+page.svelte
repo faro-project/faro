@@ -75,11 +75,13 @@
 	<p>
 		If a member blocks websites on their computers, the list is signed with the member's key and
 		encrypted to their computers and to them. This instance stores only the encrypted list, its
-		version number and when each version was saved, plus each computer's public key, which is what
-		the list is sealed to.
+		version number and when each version was saved, which version each computer last applied, and
+		each computer's public key, which is what the list is sealed to.
 	</p>
 	<ul>
-		<li>It can see how often a member's list changed, and when. It can't see which sites are on it.</li>
+		<li>
+			It can see how often a member's list changed, and when. It can't see which sites are on it.
+		</li>
 		<li>
 			Lookups are filtered on the computer and are never sent here. Names of allowed sites are never
 			recorded. Counts of blocked lookups and of the block screen go out encrypted, with the rest of
