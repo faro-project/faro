@@ -10,12 +10,14 @@
 //! privileged **service**.
 
 pub mod block_screen;
+pub mod display_health;
 pub mod dns;
 pub mod frame;
 pub mod logfile;
 pub mod synthetic;
 
 pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
+pub use display_health::{DisplayHealth, DISPLAY_FAIL_AFTER};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 pub use frame::{Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
 

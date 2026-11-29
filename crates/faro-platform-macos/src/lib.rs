@@ -8,7 +8,7 @@
 //! | `ScreenCapture` | [`MacScreenCapture`]: ScreenCaptureKit `SCScreenshotManager` (14+), `CGDisplayCreateImage` (13) | agent |
 //! | `ForegroundInfo` | [`MacForeground`]: window list + fresh `NSRunningApplication`; titles and browser tab URLs ([`browser`]) via Accessibility | agent |
 //! | `SessionState` | [`MacSession`]: CGEventSource idle, CGSession lock, display/system sleep | agent |
-//! | `TamperSignals` | [`MacTamper`]: permission revocation, VM, VPN, windows hidden from capture ([`hidden_windows`]) (edge-triggered) | agent |
+//! | `TamperSignals` | [`MacTamper`]: permission revocation, VM, VPN, windows hidden from capture ([`hidden_windows`]), a display that keeps failing to capture (edge-triggered) | agent |
 //! | `ServiceHost` | [`MacServiceHost`]: launchd plists, `SMAppService`, console sessions | service |
 //! | `BootClock` | [`MacBootClock`]: `mach_continuous_time`, `kern.bootsessionuuid` ([`boot_clock`]) | service |
 //! | `dns::SystemDns` | [`dns::MacSystemDns`]: network services' DNS in `SCPreferences`, the dynamic store, `dscacheutil` | service |
@@ -118,11 +118,14 @@ impl MacPlatform {
     /// Everything the session agent needs. Construction never prompts for
     /// any permission; it samples the session and tamper baselines.
     pub fn agent_platform() -> faro_platform::AgentPlatform {
+        // Capture and tamper are separate objects; this is how a display
+        // that keeps failing to capture reaches the tamper signals.
+        let health = faro_platform::DisplayHealth::default();
         faro_platform::AgentPlatform {
-            capture: Box::new(MacScreenCapture::new()),
+            capture: Box::new(MacScreenCapture::new().with_health(health.clone())),
             foreground: Box::new(MacForeground::new()),
             session: Box::new(MacSession::new()),
-            tamper: Box::new(MacTamper::new()),
+            tamper: Box::new(MacTamper::new().with_display_health(health)),
         }
     }
 

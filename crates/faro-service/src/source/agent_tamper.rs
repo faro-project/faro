@@ -8,7 +8,7 @@
 //! * **Allowlist.** Only the signals an agent observes in its own session
 //!   are taken ([`from_agent`]): a permission revoked (`screen_recording` or
 //!   `accessibility`, the macOS agent), a display that keeps failing to
-//!   capture (`capture_failing`, the Windows agent's per-display check), a
+//!   capture (`capture_failing`, the macOS and Windows agents' check), a
 //!   window hidden from capture, the Wayland portal token lost, and the
 //!   context signals. The ones only the service can know are refused:
 //!   `agent_killed_repeatedly` (the supervisor), `integrity_failure`,
