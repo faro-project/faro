@@ -19,7 +19,8 @@ Static checks (any account; nothing is installed). From the MSI's tables
   - the service FaroService: own process, automatic start, LocalSystem,
     `faro-service.exe run-service`, started on install and stopped and
     removed on uninstall with Windows Installer waiting for it, restarted on
-    failure (util:ServiceConfig), and a DACL that lets only SYSTEM and
+    failure (util:ServiceConfig), also after a stop with an error code
+    (MsiServiceConfig), and a DACL that lets only SYSTEM and
     Administrators start, stop, change or delete it;
   - %ProgramData%\Faro and its logs with SYSTEM/Administrators-only DACLs;
   - the faro:// handler under HKLM\Software\Classes;
@@ -230,6 +231,14 @@ $rec = Get-Rows 'SELECT `ServiceName`, `FirstFailureActionType`, `SecondFailureA
 if ($rec.Count -ne 1 -or $rec[0][0] -ne $ServiceName -or ($rec[0][1..3] -ne 'restart').Count -ne 0) {
     Fail "recovery actions: $($rec | ForEach-Object { $_ -join ',' })"
 }
+# Failure actions after a stop with an error code too (ConfigType 4 is
+# SERVICE_CONFIG_FAILURE_ACTIONS_FLAG; Event 1 is install).
+if (-not (Has-Table 'MsiServiceConfig')) { Fail 'no MsiServiceConfig: the restarts would follow crashes only' }
+$flag = @(Get-Rows 'SELECT `Name`, `Event`, `ConfigType`, `Argument` FROM `MsiServiceConfig`' 4 |
+    Where-Object { $_[0] -eq $ServiceName -and [int]$_[2] -eq 4 })
+if ($flag.Count -ne 1 -or $flag[0][3] -ne '1' -or -not ([int]$flag[0][1] -band 1)) {
+    Fail "the service's failure-actions flag: $($flag | ForEach-Object { $_ -join ',' })"
+}
 $locks = Get-Rows 'SELECT `LockObject`, `Table`, `SDDLText` FROM `MsiLockPermissionsEx`' 3
 function Get-Lock([string]$table, [string]$object) {
     $l = @($locks | Where-Object { $_[1] -eq $table -and $_[0] -eq $object })
@@ -407,6 +416,8 @@ try {
             if ($qf -notmatch 'RESET_PERIOD \(in seconds\)\s*:\s*86400' -or ([regex]::Matches($qf, 'RESTART -- Delay = 10000')).Count -ne 3) {
                 Fail "the service's recovery actions: $qf"
             }
+            $qff = (Exec { & sc.exe qfailureflag $ServiceName }) -join "`n"
+            if ($qff -notmatch 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE') { Fail "the service restarts after crashes only: $qff" }
             $cmdKey = Get-ItemProperty 'HKLM:\Software\Classes\faro\shell\open\command'
             if ($cmdKey.'(default)' -ne $UrlCommand) { Fail "the faro: command is $($cmdKey.'(default)')" }
             if ($null -eq (Get-ItemProperty 'HKLM:\Software\Classes\faro').'URL Protocol') { Fail 'faro: is not marked as a URL protocol' }

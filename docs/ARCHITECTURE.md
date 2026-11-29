@@ -172,13 +172,13 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 |---|---|
 | Capture | **DXGI Desktop Duplication** (no capture border, multiple monitors), falling back to GDI. DRM content shows up black. |
 | Service | A **LocalSystem** service with recovery actions. It launches the agent into every interactive session of every account, console and remote (`WTSQueryUserToken` + `CreateProcessAsUser`), and follows session changes. |
-| Self-protection | The service DACL denies stop and delete to non-admins. State lives in `%ProgramData%\Faro` with a SYSTEM-only ACL. |
+| Self-protection | The service DACL denies stop and delete to non-admins. State lives in `%ProgramData%\Faro` with an ACL for SYSTEM and Administrators only. |
 | Active window | `GetForegroundWindow`, `GetWindowText` and `QueryFullProcessImageName`. |
 | Browser URL | UI Automation today. The browser extension is planned and isn't built. |
 | Network signals (planned, Phase 2) | **ETW** `Microsoft-Windows-DNS-Client`, which needs no kernel driver. |
 | Distribution | MSI (WiX 5), signed by the project through the **SignPath Foundation** (free for OSS) or Azure Trusted Signing. |
 
-*Status (Windows, `0.1.0-beta.1`): implemented for x64 only (arm64 later), on Windows 10 22H2 (build 19045) and Windows 11. Capture is DXGI Desktop Duplication, with GDI as the fallback (for example in some Remote Desktop sessions and VMs). Browser addresses come from UI Automation in Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen and Floorp, since the browser extension isn't built yet. The service is a LocalSystem service (`FaroService`) that starts automatically and restarts after a failure (after 5 s, 10 s and 30 s). Standard users can't stop, change or delete it. State lives in `%ProgramData%\Faro`, which only SYSTEM and Administrators can access. The MSI is per-machine and built with WiX 5.0.2. No Windows release is published yet, because the signing provider (SignPath Foundation or Azure Trusted Signing) isn't chosen.*
+*Status (Windows, `0.1.0-beta.1`): implemented for x64 only (arm64 later), on Windows 10 22H2 (build 19045) and Windows 11. Capture is DXGI Desktop Duplication, with GDI as the fallback (for example in some Remote Desktop sessions and VMs). Browser addresses come from UI Automation in Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen and Floorp, since the browser extension isn't built yet. The service is a LocalSystem service (`FaroService`) that starts automatically and restarts 10 s after a failure, whether it crashed or stopped with an error. Standard users can't stop, change or delete it. State lives in `%ProgramData%\Faro`, which only SYSTEM and Administrators can access. The MSI is per-machine and built with WiX 5.0.2. No Windows release is published yet, because the signing provider (SignPath Foundation or Azure Trusted Signing) isn't chosen.*
 
 #### Linux (Ubuntu 22.04+, Fedora 39+; X11 and Wayland): planned
 
