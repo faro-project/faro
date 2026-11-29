@@ -396,14 +396,15 @@ mod tests {
         ));
     }
 
-    /// This test binary, through both lookups. On Apple silicon the linker
-    /// signs every binary ad hoc, so there is a signature to read.
+    /// This test binary. On Apple silicon the linker signs every binary ad
+    /// hoc, so there is a signature to read; an Intel test binary may be
+    /// unsigned.
     #[test]
     fn own_process_reads_back() {
         let me = std::process::id() as i32;
         let guest = Guest::by_pid(me).unwrap();
-        let status = kernel_status(me).unwrap();
-        assert_ne!(status & flags::CS_VALID, 0, "{status:#x}");
+        let status = kernel_status(me);
+        assert!(status.is_some());
         let team = Requirement::parse(
             "anchor apple generic and certificate leaf[subject.OU] = \"ZZZZZZZZZZ\"",
         )
@@ -411,6 +412,7 @@ mod tests {
         assert!(guest.check(Some(&team)).is_err());
         #[cfg(target_arch = "aarch64")]
         {
+            assert_ne!(status.unwrap_or(0) & flags::CS_VALID, 0, "{status:x?}");
             guest.check(None).unwrap();
             let info = guest.signing_info().unwrap();
             assert_ne!(info.static_flags & flags::CS_ADHOC, 0, "{info:?}");
