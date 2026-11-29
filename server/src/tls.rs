@@ -3,8 +3,14 @@
 //!
 //! Both modes feed one [`TlsListener`], an [`axum::serve::Listener`] whose
 //! accept loop runs in its own task: every TCP connection gets its TLS
-//! handshake in a separate task with a timeout and a concurrency cap, so a
-//! slow or malicious client can never stall `accept` for everyone else.
+//! handshake in a separate task with a timeout. The loop never waits for a
+//! free place (#240): a connection beyond [`MAX_PENDING_HANDSHAKES`] in
+//! progress, or beyond [`MAX_PENDING_HANDSHAKES_PER_ADDRESS`] from one
+//! address, is closed at once ([`crate::conn_limit::Gate`]), so a slow or
+//! malicious client can never stall `accept` for everyone else, and a few
+//! idle connections from one host can't hold every place. Loopback and
+//! private peers (Docker's gateway, behind which every IPv6 client of a
+//! published port appears) share only the total cap.
 //!
 //! * **ACME.** `rustls-acme` obtains and renews the certificate for
 //!   `tls.acme_domain` and caches it with the account key in
@@ -20,6 +26,7 @@
 //! provider, and offer `http/1.1` via ALPN.
 
 use crate::config::Config;
+use crate::conn_limit::Gate;
 use axum::serve::Listener;
 use futures_util::StreamExt;
 use rustls::server::{Acceptor, ServerConfig};
@@ -30,7 +37,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::mpsc;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tokio_util::sync::CancellationToken;
@@ -39,6 +46,30 @@ use tokio_util::sync::CancellationToken;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Concurrent in-progress handshakes.
 pub const MAX_PENDING_HANDSHAKES: usize = 256;
+/// Concurrent in-progress handshakes from one address (an IPv4 address or
+/// an IPv6 /64). A real client needs one or two at a time.
+pub const MAX_PENDING_HANDSHAKES_PER_ADDRESS: usize = 16;
+
+/// The handshake limits of a [`TlsListener`].
+#[derive(Debug, Clone, Copy)]
+pub struct HandshakeLimits {
+    pub timeout: Duration,
+    pub max_pending: usize,
+    pub max_pending_per_address: usize,
+    /// Loopback and private peers share only the total cap.
+    pub exempt_local: bool,
+}
+
+impl Default for HandshakeLimits {
+    fn default() -> Self {
+        HandshakeLimits {
+            timeout: HANDSHAKE_TIMEOUT,
+            max_pending: MAX_PENDING_HANDSHAKES,
+            max_pending_per_address: MAX_PENDING_HANDSHAKES_PER_ADDRESS,
+            exempt_local: true,
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
@@ -234,10 +265,22 @@ impl std::fmt::Debug for TlsListener {
 
 impl TlsListener {
     pub fn new(tcp: TcpListener, mode: TlsMode) -> std::io::Result<Self> {
+        Self::with_limits(tcp, mode, HandshakeLimits::default())
+    }
+
+    pub fn with_limits(
+        tcp: TcpListener,
+        mode: TlsMode,
+        limits: HandshakeLimits,
+    ) -> std::io::Result<Self> {
         let local = tcp.local_addr()?;
         let (tx, rx) = mpsc::channel(128);
         let task = tokio::spawn(async move {
-            let limit = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
+            let gate = Gate::new(
+                limits.max_pending,
+                Some(limits.max_pending_per_address),
+                limits.exempt_local,
+            );
             loop {
                 let (stream, peer) = match tcp.accept().await {
                     Ok(x) => x,
@@ -248,13 +291,17 @@ impl TlsListener {
                         continue;
                     }
                 };
-                let Ok(permit) = limit.clone().acquire_owned().await else {
-                    break;
+                let Some(permit) = gate.try_admit(peer.ip()) else {
+                    // Never wait for a place: closing it costs a real
+                    // client one retry, waiting would cost everyone.
+                    tracing::debug!("too many TLS handshakes in progress; connection closed");
+                    drop(stream);
+                    continue;
                 };
                 let (conn_tx, mode) = (tx.clone(), mode.clone());
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let done = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&mode, stream));
+                    let done = tokio::time::timeout(limits.timeout, handshake(&mode, stream));
                     match done.await {
                         Ok(Some(tls)) => {
                             let _ = conn_tx.send((tls, peer)).await;

@@ -10,23 +10,79 @@
 //! `instance_uptime` ([`UptimeRun`]), start the
 //! background workers ([`crate::workers`]) and, on shutdown, drain in-flight
 //! requests, stop the workers, record the clean stop and close the pool.
+//!
+//! **Connection limits (#240).** Connections are served by hyper directly,
+//! with a timer, so nothing can hold a connection open for free:
+//! [`ConnLimits::header_timeout`] bounds how long a request's headers may
+//! take, and the same timer closes a keep-alive connection that sends
+//! nothing; a request body that sends nothing for
+//! [`router::BODY_IDLE_TIMEOUT`] is cut off; a client that stops reading
+//! its responses is cut off after [`ConnLimits::write_stall`]. At most
+//! [`ConnLimits::max_connections`] are served at once, and with built-in
+//! HTTPS (where clients connect directly) at most
+//! [`ConnLimits::max_per_address`] from one address
+//! ([`crate::conn_limit::Gate`]); a connection beyond a cap is closed at
+//! once rather than queued. Behind a proxy every connection comes from the
+//! proxy, so only the total applies there.
 
+use crate::conn_limit::{Gate, WriteStallGuard};
 use crate::router;
 use crate::state::AppState;
-use crate::tls::{TlsListener, TlsMode};
+use crate::tls::{HandshakeLimits, TlsListener, TlsMode};
 use crate::workers::{self, UptimeRun};
-use axum::serve::ListenerExt;
+use axum::extract::ConnectInfo;
+use axum::serve::Listener;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
 
 pub use crate::workers::UPTIME_TICK;
 
 /// How long workers get to finish their current pass on shutdown.
 const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long in-flight requests get to finish on shutdown.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The listener's connection limits (see the module docs).
+#[derive(Debug, Clone, Copy)]
+pub struct ConnLimits {
+    /// A request's headers must arrive within this long, and a keep-alive
+    /// connection that sends nothing is closed after it.
+    pub header_timeout: Duration,
+    /// A connection whose writes make no progress for this long (the
+    /// client stopped reading) is closed.
+    pub write_stall: Duration,
+    /// Connections served at once.
+    pub max_connections: usize,
+    /// Connections from one address (IPv4, or IPv6 /64) with built-in
+    /// HTTPS. Loopback and private peers share only the total.
+    pub max_per_address: usize,
+    /// The TLS handshake limits (built-in HTTPS only).
+    pub handshake: HandshakeLimits,
+    /// Exempt loopback and private peers from the per-address caps (tests
+    /// connect from loopback and turn this off).
+    pub exempt_local: bool,
+}
+
+impl Default for ConnLimits {
+    fn default() -> Self {
+        ConnLimits {
+            header_timeout: Duration::from_secs(30),
+            write_stall: Duration::from_secs(60),
+            max_connections: 1024,
+            max_per_address: 128,
+            handshake: HandshakeLimits::default(),
+            exempt_local: true,
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -46,7 +102,7 @@ pub async fn run(
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
-    run_inner(state, Transport::Plain(listener), shutdown).await
+    run_with(state, listener, None, ConnLimits::default(), shutdown).await
 }
 
 /// Serve HTTPS on `listener` with `mode` until `shutdown` resolves.
@@ -56,17 +112,15 @@ pub async fn run_tls(
     mode: TlsMode,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
-    run_inner(state, Transport::Tls(listener, mode), shutdown).await
+    run_with(state, listener, Some(mode), ConnLimits::default(), shutdown).await
 }
 
-enum Transport {
-    Plain(TcpListener),
-    Tls(TcpListener, TlsMode),
-}
-
-async fn run_inner(
+/// [`run`] (`tls: None`) or [`run_tls`] with explicit limits.
+pub async fn run_with(
     state: AppState,
-    transport: Transport,
+    listener: TcpListener,
+    tls: Option<TlsMode>,
+    limits: ConnLimits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
     // One process per data directory (see `workers::LOCK_FILE`); held
@@ -77,42 +131,88 @@ async fn run_inner(
     let handles = workers::spawn_all(&state, run.clone(), &cancel).await;
 
     let app = router::build(state.clone());
-    let served = match transport {
-        Transport::Plain(listener) => {
+    match tls {
+        None => {
             if let Ok(addr) = listener.local_addr() {
                 tracing::info!(%addr, "faro-server listening (http)");
             }
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(shutdown)
-            .await
+            let gate = Gate::new(limits.max_connections, None, limits.exempt_local);
+            serve(listener, app, gate, limits, shutdown).await;
         }
-        Transport::Tls(listener, mode) => {
-            let tls = TlsListener::new(listener, mode)?;
-            if let Ok(addr) = axum::serve::Listener::local_addr(&tls) {
+        Some(mode) => {
+            let tls = TlsListener::with_limits(listener, mode, limits.handshake)?;
+            if let Ok(addr) = tls.local_addr() {
                 tracing::info!(%addr, "faro-server listening (https)");
             }
-            // `tap_io` is a no-op wrapper that gives the TLS listener
-            // axum's ConnectInfo<SocketAddr> (used for rate limiting).
-            axum::serve(
-                tls.tap_io(|_| {}),
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(shutdown)
-            .await
+            let gate = Gate::new(
+                limits.max_connections,
+                Some(limits.max_per_address),
+                limits.exempt_local,
+            );
+            serve(tls, app, gate, limits, shutdown).await;
         }
-    };
+    }
 
     workers::shutdown(&cancel, handles, WORKER_SHUTDOWN_TIMEOUT).await;
     if let Err(e) = run.stop(&state).await {
         tracing::warn!(error = %e, "could not record clean shutdown");
     }
     state.db().close().await;
-    served?;
     tracing::info!("faro-server stopped");
     Ok(())
+}
+
+/// Accept and serve connections until `shutdown` resolves, then let
+/// in-flight requests finish (for at most [`DRAIN_TIMEOUT`]).
+async fn serve<L>(
+    mut listener: L,
+    app: axum::Router,
+    gate: Gate,
+    limits: ConnLimits,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) where
+    L: Listener<Addr = SocketAddr>,
+{
+    let mut http = hyper::server::conn::http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(limits.header_timeout)
+        .keep_alive(true);
+    let graceful = GracefulShutdown::new();
+    tokio::pin!(shutdown);
+    loop {
+        let (io, peer) = tokio::select! {
+            conn = listener.accept() => conn,
+            () = &mut shutdown => break,
+        };
+        let Some(permit) = gate.try_admit(peer.ip()) else {
+            tracing::debug!("too many connections; connection closed");
+            drop(io);
+            continue;
+        };
+        // Rate limiting reads the peer from ConnectInfo, as with
+        // `into_make_service_with_connect_info`.
+        let svc = app.clone().map_request(
+            move |mut req: axum::extract::Request<hyper::body::Incoming>| {
+                req.extensions_mut().insert(ConnectInfo(peer));
+                req.map(axum::body::Body::new)
+            },
+        );
+        let io = TokioIo::new(WriteStallGuard::new(io, limits.write_stall));
+        let conn = graceful.watch(http.serve_connection(io, TowerToHyperService::new(svc)));
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(e) = conn.await {
+                tracing::debug!(error = %e, "connection ended with an error");
+            }
+        });
+    }
+    drop(listener);
+    if tokio::time::timeout(DRAIN_TIMEOUT, graceful.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("some requests were still running at shutdown");
+    }
 }
 
 /// Resolves on Ctrl-C or (on Unix) SIGTERM, which is what `docker stop` sends.

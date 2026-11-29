@@ -270,6 +270,88 @@ async fn static_tls_serves_the_api_over_tls13() {
     server.await.unwrap().unwrap();
 }
 
+/// Whether the server closes `s` (EOF or reset) within `within`.
+async fn closed_within(s: &mut tokio::net::TcpStream, within: std::time::Duration) -> bool {
+    let mut buf = [0u8; 64];
+    matches!(
+        tokio::time::timeout(within, s.read(&mut buf)).await,
+        Ok(Ok(0) | Err(_))
+    )
+}
+
+#[tokio::test]
+async fn idle_connections_cannot_stall_tls_handshakes() {
+    // #240: the accept loop used to wait for a free handshake place, so a
+    // few connections that never send a ClientHello held up everyone.
+    let t = TestApp::new().await;
+    let (cert, key, der) = self_signed(t.dir.path());
+    let mode = faro_server::tls::load_static(&cert, &key).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let limits = faro_server::server::ConnLimits {
+        handshake: faro_server::tls::HandshakeLimits {
+            max_pending: 3,
+            max_pending_per_address: 2,
+            exempt_local: false,
+            ..Default::default()
+        },
+        exempt_local: false,
+        ..Default::default()
+    };
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(faro_server::server::run_with(
+        t.state.clone(),
+        listener,
+        Some(mode),
+        limits,
+        async {
+            let _ = stop_rx.await;
+        },
+    ));
+    let mut idle = Vec::new();
+    for _ in 0..2 {
+        idle.push(tokio::net::TcpStream::connect(addr).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // Over the per-address cap: closed at once, not queued.
+    let mut third = tokio::net::TcpStream::connect(addr).await.unwrap();
+    assert!(closed_within(&mut third, std::time::Duration::from_secs(2)).await);
+    // The idle ones go; a real client gets through straight away.
+    drop(idle);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls_pki_types::CertificateDer::from(der))
+        .unwrap();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+    let mut tls = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        connector.connect(name, tcp),
+    )
+    .await
+    .expect("handshake is not held up")
+    .unwrap();
+    tls.write_all(
+        b"GET /.well-known/faro HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut resp = String::new();
+    tls.read_to_string(&mut resp).await.unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    stop_tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 #[test]
 fn static_tls_rejects_bad_files() {
     let dir = tempfile::tempdir().unwrap();

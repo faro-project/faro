@@ -1396,6 +1396,8 @@ dependencies = [
  "faro-update",
  "futures-util",
  "hex",
+ "hyper",
+ "hyper-util",
  "image",
  "lettre",
  "proptest",

@@ -124,6 +124,7 @@ pub async fn patch_settings(
     }
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let mut stored =
         StoredSettings::from_json(&instance::settings_json(&mut *tx).await?).unwrap_or_default();
     // What applies now, from the same stored overrides (not the in-memory
@@ -236,6 +237,9 @@ pub async fn invite_member(
             ));
         }
     }
+    // The invite is written on its own, not in a transaction of ours: check
+    // again just before it (the body has been read by now).
+    s.recheck_admin(state.db().pool()).await?;
     let created = super::invites::create(&state, &s.user, InviteKind::Member, &email).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -301,6 +305,7 @@ pub async fn delete_user(
         return Err(AppError::Forbidden("reauth_required"));
     }
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let user = users::by_id(&mut *tx, &target)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -336,6 +341,7 @@ pub async fn cancel_user_deletion(
     let target = UserId::new(id);
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let user = users::by_id(&mut *tx, &target)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -400,6 +406,7 @@ async fn set_account_disabled(
     }
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let user = users::by_id(&mut *tx, &target)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -553,6 +560,7 @@ pub async fn set_group_listed(
     s.require_admin()?;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let group = groups::by_id(&mut *tx, &id)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -636,6 +644,7 @@ pub async fn archive_group(
     s.require_admin()?;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let group = groups::by_id(&mut *tx, &id)
         .await?
         .ok_or(AppError::NotFound)?;
