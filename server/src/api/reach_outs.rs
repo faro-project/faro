@@ -45,15 +45,6 @@ use faro_proto::group::{GroupMessageKind, SealedGroupMessage};
 use faro_proto::{InstanceId, SignPublicKey, UserId};
 use serde::{Deserialize, Serialize};
 
-fn parse_user(id: &str) -> AppResult<UserId> {
-    let id = UserId::new(id);
-    if id.is_well_formed() {
-        Ok(id)
-    } else {
-        Err(AppError::NotFound)
-    }
-}
-
 // ---- Recipients ------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -524,7 +515,7 @@ pub async fn settings(
 }
 
 async fn other_user(state: &AppState, me: &UserId, id: &str) -> AppResult<UserId> {
-    let other = parse_user(id)?;
+    let other = super::parse_user(id)?;
     if &other == me {
         return Err(AppError::bad_request(
             "cannot_set_for_self",
@@ -555,7 +546,7 @@ pub async fn delete_bypass(
     s: SessionUser,
     Path(user): Path<String>,
 ) -> AppResult<StatusCode> {
-    let other = parse_user(&user)?;
+    let other = super::parse_user(&user)?;
     group_messages::set_bypass(state.db().pool(), &s.user.id, &other, false, state.now_ms())
         .await?;
     Ok(StatusCode::NO_CONTENT)
