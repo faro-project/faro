@@ -11,7 +11,13 @@
 //!    for that member and urgency picks `immediate`, `digest` or `off`
 //!    (defaults: urgent → immediate, normal → digest, none → never);
 //!    tamper-class alerts cannot be `off` and fall back to `digest`
-//!    ([`policy::effective_mode`]). Quiet hours push the due time out.
+//!    ([`policy::effective_mode`]). Quiet hours push the due time out, a
+//!    tamper-class notification's by at most
+//!    [`policy::MAX_TAMPER_QUIET_HOLD_MS`] in all. A tamper-class alert also
+//!    goes to an ally whose link ended after it was raised, and one queued
+//!    for an ally is still sent when their link ends before delivery
+//!    ([`link_ended`]): removing an ally can't keep a tamper alert from
+//!    them (§5.4, invariant 4). Its email says they can no longer view it.
 //! 2. [`send_immediate`]: email each due immediate notification.
 //! 3. [`send_digests`]: bundle each recipient's due digest items into a
 //!    single email once their oldest pending item is an hour old. Checked
@@ -58,7 +64,10 @@
 //! **Delivery.** A failure about one recipient (an unknown mailbox, a full
 //! one) is charged to that notification: retried with exponential backoff
 //! ([`policy::backoff_ms`]) up to [`policy::MAX_ATTEMPTS`], then marked
-//! `failed`; a permanent recipient rejection fails at once. A failure about
+//! `failed`; a permanent recipient rejection fails at once. When one email
+//! carries several notifications (a digest, a combined email), each is
+//! charged its own attempt and judged on its own count, so an item that
+//! just joined a bundle that kept failing isn't given up with it. A failure about
 //! the instance's own mail setup (no connection, TLS, 535 bad credentials,
 //! relaying denied: [`crate::mailer::MailError::is_instance_wide`]) is not
 //! about any one message, so the pass stops and every row it would have
@@ -123,7 +132,7 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             &Target::Alert(a.id.clone()),
             &a.member_id,
             a.urgency,
-            tamper,
+            tamper.then_some(a.created_at_ms),
             a.extra_recipient.as_ref(),
             a.skip_recipient.as_ref(),
         )
@@ -137,7 +146,7 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             &Target::Report(r.id.clone()),
             &r.member_id,
             Urgency::None,
-            false,
+            None,
             None,
             None,
         )
@@ -146,20 +155,28 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
     Ok(created)
 }
 
+/// Fan one alert or report out. `tamper_raised_at` is when a tamper-class
+/// alert was raised (`None` for anything else): it also goes to the allies
+/// whose link ended since.
 async fn fan_out(
     state: &AppState,
     target: &Target,
     member: &UserId,
     urgency: Urgency,
-    tamper: bool,
+    tamper_raised_at: Option<i64>,
     extra: Option<&UserId>,
     skip: Option<&UserId>,
 ) -> Result<usize, AppError> {
     let now = state.now_ms();
+    let tamper = tamper_raised_at.is_some();
     let mut tx = state.db().begin_write().await?;
     // The member is always told; `skip` only ever removes an ally.
     let mut recipients = vec![member.clone()];
-    for a in allies::active_ally_ids(&mut *tx, member).await? {
+    let allies = match tamper_raised_at {
+        Some(at) => allies::ally_ids_at(&mut *tx, member, at).await?,
+        None => allies::active_ally_ids(&mut *tx, member).await?,
+    };
+    for a in allies {
         if Some(&a) != skip && !recipients.contains(&a) {
             recipients.push(a);
         }
@@ -176,7 +193,8 @@ async fn fan_out(
         // either: that notice is the whole point (§3.7).
         let floor = tamper || extra == Some(r);
         let mode = policy::effective_mode(prefs.stored_mode(urgency), urgency, floor);
-        let due = policy::quiet_until(now, prefs.quiet.as_ref()).unwrap_or(now);
+        let quiet = policy::quiet_until(now, prefs.quiet.as_ref());
+        let due = policy::hold_until(now, now, quiet, floor).unwrap_or(now);
         if notif::insert(
             &mut *tx,
             &NewNotification {
@@ -204,9 +222,29 @@ async fn fan_out(
     Ok(created)
 }
 
+/// Whether a notification is tamper-class for its recipient: a tamper-class
+/// alert, or the notice telling a removed ally about their removal. These
+/// can't be switched off, and quiet hours hold them for a bounded time.
+fn tamper_floor(n: &DueNotification) -> bool {
+    n.to_extra_recipient
+        || n.alert
+            .as_ref()
+            .is_some_and(|(source, kind)| policy::is_tamper_class(source, kind, n.urgency))
+}
+
+/// A tamper-class alert raised while the recipient was an ally, whose link
+/// has ended since: it is still delivered (#236), worded for someone who
+/// can no longer open the feed.
+fn to_former_ally(n: &DueNotification) -> bool {
+    !n.entitled && n.raised_while_ally && n.admin_log.is_none() && tamper_floor(n)
+}
+
 /// Whether a due row must be dropped rather than sent. A disabled account
 /// hears nothing, except that it was disabled, and that an admin is
-/// deleting it (or cancelled that): it is their data.
+/// deleting it (or cancelled that): it is their data. Someone no longer
+/// entitled to hear about the member (an ally removed after the row was
+/// queued) hears nothing more, except tamper-class alerts raised while
+/// they were an ally.
 fn undeliverable(n: &DueNotification) -> bool {
     let told_while_disabled = n.recipient_id == n.member_id
         && matches!(
@@ -217,7 +255,30 @@ fn undeliverable(n: &DueNotification) -> bool {
                     | ServerAlertKind::AccountDeletionCancelled
             )
         );
-    (n.recipient_disabled && !told_while_disabled) || !n.entitled
+    (n.recipient_disabled && !told_while_disabled) || (!n.entitled && !to_former_ally(n))
+}
+
+/// When an ally's link with `member` ends, inside its transaction: drop the
+/// ally's queued notifications about the member, except tamper-class
+/// alerts (raised while they were an ally, so they are owed them) and the
+/// notice about the removal itself.
+pub async fn link_ended(
+    conn: &mut sqlx::AnyConnection,
+    ally: &UserId,
+    member: &UserId,
+) -> Result<u64, AppError> {
+    let mut dropped = 0;
+    for p in notif::pending_about_member(&mut *conn, ally, member).await? {
+        let tamper = p
+            .alert
+            .as_ref()
+            .is_some_and(|(source, kind)| policy::is_tamper_class(source, kind, p.urgency));
+        if !tamper {
+            notif::suppress(&mut *conn, &p.id).await?;
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
 }
 
 /// Whether an alert's `key=value;…` detail has `key=value`.
@@ -834,13 +895,21 @@ async fn quiet_deferral(
     }
     let (recipient, member) = (&n.recipient_id, &n.member_id);
     let key = (recipient.clone(), member.clone());
-    if let Some(v) = cache.get(&key) {
-        return Ok(*v);
-    }
-    let prefs = notif::get_prefs(state.db().pool(), recipient, member).await?;
-    let v = policy::quiet_until(now, prefs.quiet.as_ref());
-    cache.insert(key, v);
-    Ok(v)
+    let quiet = match cache.get(&key) {
+        Some(v) => *v,
+        None => {
+            let prefs = notif::get_prefs(state.db().pool(), recipient, member).await?;
+            let v = policy::quiet_until(now, prefs.quiet.as_ref());
+            cache.insert(key, v);
+            v
+        }
+    };
+    Ok(policy::hold_until(
+        now,
+        n.created_at_ms,
+        quiet,
+        tamper_floor(n),
+    ))
 }
 
 /// Outcome counts of a send pass.
@@ -877,27 +946,28 @@ async fn pause_for_outage(
     Ok(())
 }
 
-/// A failure about one recipient: charge an attempt, give up when it can
-/// never succeed or after [`policy::MAX_ATTEMPTS`].
+/// A failure about one recipient: charge each notification the email
+/// carried an attempt, and give up on each one that can never succeed or
+/// has had [`policy::MAX_ATTEMPTS`], counting its own attempts.
 async fn record_failure(
     state: &AppState,
-    ids: &[String],
-    attempts_before: i64,
+    rows: &[&DueNotification],
     err: &crate::mailer::MailError,
     now: i64,
 ) -> Result<(), AppError> {
     debug_assert!(!err.is_instance_wide());
-    let attempts = attempts_before + 1;
-    let give_up = err.is_permanent() || attempts >= policy::MAX_ATTEMPTS;
-    let next = now.saturating_add(policy::backoff_ms(attempts));
-    for id in ids {
-        notif::mark_attempt_failed(state.db().pool(), id, err.code(), next, give_up).await?;
+    let mut given_up = 0;
+    for n in rows {
+        let attempts = n.attempts + 1;
+        let give_up = err.is_permanent() || attempts >= policy::MAX_ATTEMPTS;
+        let next = now.saturating_add(policy::backoff_ms(attempts));
+        notif::mark_attempt_failed(state.db().pool(), &n.id, err.code(), next, give_up).await?;
+        given_up += usize::from(give_up);
     }
     tracing::warn!(
         code = err.code(),
-        attempts,
-        give_up,
-        count = ids.len(),
+        given_up,
+        count = rows.len(),
         "notification delivery failed"
     );
     Ok(())
@@ -910,6 +980,7 @@ fn coalescible(n: &DueNotification) -> bool {
     n.admin_log.is_none()
         && n.group_notice.is_none()
         && !n.to_extra_recipient
+        && !to_former_ally(n)
         && account_status(n).is_none()
 }
 
@@ -972,9 +1043,13 @@ enum SendItem {
 
 impl SendItem {
     fn ids(&self) -> Vec<String> {
+        self.rows().iter().map(|n| n.id.clone()).collect()
+    }
+
+    fn rows(&self) -> Vec<&DueNotification> {
         match self {
-            SendItem::Single(n) => vec![n.id.clone()],
-            SendItem::Group(g) => g.iter().map(|n| n.id.clone()).collect(),
+            SendItem::Single(n) => vec![n],
+            SendItem::Group(g) => g.iter().collect(),
         }
     }
 }
@@ -1039,12 +1114,9 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
     }
     let mut items = items.into_iter();
     while let Some(item) = items.next() {
-        let (email, attempts) = match &item {
-            SendItem::Single(n) => (compose_immediate(state, n), n.attempts),
-            SendItem::Group(g) => (
-                compose_coalesced(state, g),
-                g.iter().map(|n| n.attempts).max().unwrap_or(0),
-            ),
+        let email = match &item {
+            SendItem::Single(n) => compose_immediate(state, n),
+            SendItem::Group(g) => compose_coalesced(state, g),
         };
         let ids = item.ids();
         match state.mailer().send(email).await {
@@ -1066,7 +1138,7 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
                 break;
             }
             Err(e) => {
-                record_failure(state, &ids, attempts, &e, now).await?;
+                record_failure(state, &item.rows(), &e, now).await?;
                 s.failed_attempts += 1;
             }
         }
@@ -1174,8 +1246,8 @@ pub async fn send_digests(state: &AppState) -> Result<SendSummary, AppError> {
                 break;
             }
             Err(e) => {
-                let attempts = items.iter().map(|n| n.attempts).max().unwrap_or(0);
-                record_failure(state, &ids, attempts, &e, now).await?;
+                let rows: Vec<&DueNotification> = items.iter().collect();
+                record_failure(state, &rows, &e, now).await?;
                 s.failed_attempts += 1;
             }
         }
@@ -1321,6 +1393,23 @@ pub fn compose_immediate(state: &AppState, n: &DueNotification) -> Email {
                  You will not receive further alerts about them."
             ),
         )
+    } else if to_former_ally(n) {
+        let urgent = if n.urgency == Urgency::Urgent {
+            "Urgent: "
+        } else {
+            ""
+        };
+        let an = if urgent.is_empty() { "An" } else { "an" };
+        (
+            format!("{urgent}alert for {member} from while you were their ally"),
+            format!(
+                "{urgent}{an} alert for {member}{} was raised on {instance} while you were \
+                 their ally, and had not reached you when that ended. Faro alerts like this \
+                 one can't be held back by ending an alliance. You can no longer view it in \
+                 Faro.",
+                on_device(n)
+            ),
+        )
     } else if n.alert.is_none() {
         (
             format!("New report for {member}"),
@@ -1362,6 +1451,9 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
         alerts: usize,
         reports: usize,
         removed: bool,
+        /// Tamper-class alerts raised while the recipient was an ally,
+        /// whose link has ended since.
+        former: usize,
         /// Account-status sentences (see the module docs).
         status: Vec<String>,
     }
@@ -1393,6 +1485,8 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
             });
         } else if n.to_extra_recipient {
             c.removed = true;
+        } else if to_former_ally(n) {
+            c.former += 1;
         } else if n.alert.is_none() {
             c.reports += 1;
         } else if n.urgency == Urgency::Urgent {
@@ -1412,6 +1506,14 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
     for c in per.values() {
         if c.removed {
             lines.push(format!("- You are no longer an ally for {}.", c.name));
+        }
+        if c.former > 0 {
+            lines.push(format!(
+                "- {}: {} from while you were their ally (you can no longer view {}).",
+                c.name,
+                plural(c.former, "alert", "alerts"),
+                if c.former == 1 { "it" } else { "them" }
+            ));
         }
         for s in &c.status {
             lines.push(format!("- {s}"));
@@ -1493,6 +1595,7 @@ mod tests {
             recipient_email: "r@example.org".into(),
             recipient_disabled: false,
             entitled: true,
+            raised_while_ally: false,
             member_id: UserId::new("usr_m"),
             member_name: "Sam".into(),
             device_id: None,

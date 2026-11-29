@@ -5,6 +5,7 @@
 //! | event headers (`events`, `event_recipients`) | `event_header_days` (90) |
 //! | event and report ciphertext (blob files + `blobs` rows), and report rows | `blob_days` (30) |
 //! | alerts (and their notifications), closed liveness episodes, removed ally links, old uptime rows | `alert_days` (90) |
+//! | delivered, failed or suppressed notifications | `alert_days` (90) |
 //! | expired sessions, magic links, setup tokens, enroll codes, invites | at expiry |
 //! | token hashes of a deleted account's computers (`deleted_device_tokens`) | 365 days |
 //! | orphan blob files (no `blobs` row, older than a day) | immediately |
@@ -30,6 +31,16 @@
 //! data received before it keeps that longer window ([`ranges`]). Rows with
 //! no single receive time (notifications, uptime, group messages) follow
 //! the longer alert window until it has run out.
+//!
+//! **Undelivered notices are never pruned.** An alert that has not been
+//! fanned out yet, or that still has a pending notification, is kept past
+//! its window until delivery ends (sent, failed or suppressed), and pending
+//! notifications are never pruned. Otherwise a member's shortest window (7
+//! days, the same as the deletion hold) could delete `account_deleted` /
+//! `ally_deleted` notices still waiting out a mail outage, and the purge
+//! would go ahead with them never sent (§12, invariant 6). The account
+//! purge itself deletes everything ([`purge_member`]): it only starts once
+//! the deletion notices are final.
 //!
 //! **Order.** Blob rows are deleted in the database first, then the files:
 //! a crash in between leaves orphan files (swept on the next run), never
@@ -366,6 +377,15 @@ const DELETE_EVENTS: ScopedSql =
 /// them (`group_posts.parent_id` cascades).
 const DELETE_GROUP_POSTS: ScopedSql =
     scoped_sql!("DELETE FROM group_posts WHERE", "created_at", "author_id");
+/// Retention keeps an alert until it is delivered (see the module docs).
+const DELETE_DELIVERED_ALERTS: ScopedSql = scoped_sql!(
+    "DELETE FROM alerts WHERE dispatched_at IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM notifications n
+                       WHERE n.alert_id = alerts.id AND n.status = 'pending') AND",
+    "created_at",
+    "member_id"
+);
+/// The account purge deletes every alert, delivered or not.
 const DELETE_ALERTS: ScopedSql = scoped_sql!("DELETE FROM alerts WHERE", "created_at", "member_id");
 const DELETE_EPISODES: ScopedSql = scoped_sql!(
     "DELETE FROM liveness_episodes WHERE closed_at IS NOT NULL AND",
@@ -437,6 +457,8 @@ struct Plan {
     events: Vec<(i64, i64)>,
     blobs: Vec<(i64, i64)>,
     alerts: Vec<(i64, i64)>,
+    /// The account purge: alerts go whether or not they were delivered.
+    purge: bool,
 }
 
 impl Plan {
@@ -469,6 +491,7 @@ impl Plan {
                 b(before.alert),
                 m(|w| w.alert_days, |s| s.alert),
             ),
+            purge: false,
         }
     }
 }
@@ -488,8 +511,13 @@ async fn purge_scope(
     for r in &plan.events {
         s.events += exec_scoped(state, &DELETE_EVENTS, *r, &scope).await?;
     }
+    let alerts = if plan.purge {
+        &DELETE_ALERTS
+    } else {
+        &DELETE_DELIVERED_ALERTS
+    };
     for r in &plan.alerts {
-        s.alerts += exec_scoped(state, &DELETE_ALERTS, *r, &scope).await?;
+        s.alerts += exec_scoped(state, alerts, *r, &scope).await?;
         s.other += exec_scoped(state, &DELETE_EPISODES, *r, &scope).await?;
         s.other += exec_scoped(state, &DELETE_REMOVED_LINKS, *r, &scope).await?;
     }
@@ -504,6 +532,7 @@ impl Plan {
             events: all.clone(),
             blobs: all.clone(),
             alerts: all,
+            purge: true,
         }
     }
 }
@@ -587,15 +616,16 @@ pub async fn run_once(state: &AppState) -> Result<RetentionSummary, AppError> {
         .map_or(instance.alert_days, |b| instance.alert_days.max(b.days));
     let alert_cut = cutoff(now, alert_days);
     // Notifications outlive nothing they refer to (they cascade), but
-    // delivered or suppressed rows are pruned on the alert window too.
-    // That includes the emails about admin log entries; the entries
-    // themselves are kept and never pruned (only an account's purge NULLs
-    // the ids in them).
-    s.notifications += sqlx::query("DELETE FROM notifications WHERE created_at < $1")
-        .bind(alert_cut)
-        .execute(pool)
-        .await?
-        .rows_affected();
+    // delivered, failed or suppressed rows are pruned on the alert window
+    // too; pending ones never are (see the module docs). That includes the
+    // emails about admin log entries; the entries themselves are kept and
+    // never pruned (only an account's purge NULLs the ids in them).
+    s.notifications +=
+        sqlx::query("DELETE FROM notifications WHERE created_at < $1 AND status <> 'pending'")
+            .bind(alert_cut)
+            .execute(pool)
+            .await?
+            .rows_affected();
     s.other +=
         sqlx::query("DELETE FROM instance_uptime WHERE stopped_at IS NOT NULL AND stopped_at < $1")
             .bind(alert_cut)

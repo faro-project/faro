@@ -500,7 +500,7 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
 
 - Server-generated alerts (missed check-in, chain gap) set their own urgency.
 - **Allies choose** per member and urgency level: immediate, digest or off, with quiet hours. The member makes the same choice for their own alerts. The exception is **tamper-class alerts** (listed below): they **can't be turned off, only moved to the digest**, so tamper can't be silenced quietly.
-- **Tamper-class alerts** are the ones `notify::policy::is_tamper_class` picks out. If a recipient chose off for the alert's urgency, the server sends them in the hourly digest instead (`notify::policy::effective_mode`). Any other choice is kept. Quiet hours still hold them back, and the feed shows them at once. This applies to every recipient: the member and each ally. The list is:
+- **Tamper-class alerts** are the ones `notify::policy::is_tamper_class` picks out. If a recipient chose off for the alert's urgency, the server sends them in the hourly digest instead (`notify::policy::effective_mode`). Any other choice is kept. Quiet hours still hold them back, but for at most 12 hours from when they were queued (`notify::policy::hold_until`), however long the quiet hours are and even when a retry lands back inside them; the feed shows them at once. Ending an alliance doesn't stop them either: a tamper-class alert raised while someone was an ally still reaches them if the link ends before it is delivered, including in the seconds before it is fanned out, and its email says they can no longer view it. This applies to every recipient: the member and each ally. The list is:
 
   | Kind | Source | Urgency | Why it can't be switched off |
   |---|---|---|---|

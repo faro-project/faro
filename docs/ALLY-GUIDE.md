@@ -211,7 +211,7 @@ For each kind of item, choose **Right away**, **Hourly digest** or **Off**:
 
 The **hourly digest** is one email that gathers up everything waiting, sent an hour after the first item in it.
 
-Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. Click **Save** when you're done.
+Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. The alerts that can't be switched off (below) wait at most 12 hours, however long your quiet hours are. Click **Save** when you're done.
 
 These settings are for this one person. If you support more than one person, set each one separately. Faro only sends email for now; there are no phone notifications yet. Whatever you choose, everything still appears on the **Activity** tab.
 

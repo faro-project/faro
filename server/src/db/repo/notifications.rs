@@ -86,6 +86,10 @@ pub struct DueNotification {
     /// removed after the row was queued is not. Always true for an admin
     /// log entry: its recipients were chosen when it was written.
     pub entitled: bool,
+    /// The recipient was an active ally of the member when the alert was
+    /// raised (whether or not they still are). A tamper-class alert raised
+    /// then is still delivered after the link ends (#236).
+    pub raised_while_ally: bool,
     /// The member, or for an admin log entry the account it is about.
     pub member_id: UserId,
     pub member_name: String,
@@ -227,7 +231,14 @@ pub async fn due<'e>(
                        OR EXISTS (SELECT 1 FROM ally_links l
                                   WHERE l.member_id = COALESCE(a.member_id, rp.member_id)
                                     AND l.ally_id = n.recipient_id AND l.state = 'active')
-                     THEN 1 ELSE 0 END AS entitled
+                     THEN 1 ELSE 0 END AS entitled,
+                CASE WHEN EXISTS (SELECT 1 FROM ally_links l
+                                  WHERE l.member_id = a.member_id
+                                    AND l.ally_id = n.recipient_id
+                                    AND l.activated_at IS NOT NULL
+                                    AND l.activated_at <= a.created_at
+                                    AND (l.state = 'active' OR l.removed_at > a.created_at))
+                     THEN 1 ELSE 0 END AS raised_while_ally
          FROM notifications n
          JOIN users r ON r.id = n.recipient_id
          LEFT JOIN alerts a ON a.id = n.alert_id
@@ -275,6 +286,7 @@ pub async fn due<'e>(
                 recipient_email: r.try_get("recipient_email")?,
                 recipient_disabled: r.try_get::<i64, _>("recipient_disabled")? != 0,
                 entitled: r.try_get::<i64, _>("entitled")? != 0,
+                raised_while_ally: r.try_get::<i64, _>("raised_while_ally")? != 0,
                 member_id: UserId::new(r.try_get::<String, _>("member_id")?),
                 member_name: r.try_get("member_name")?,
                 device_id: r
@@ -398,25 +410,49 @@ pub async fn suppress<'e>(
     Ok(())
 }
 
-/// When an ally's link ends, drop their queued notifications about that
-/// member, except the notice telling them about the removal itself.
-pub async fn suppress_pending_about_member<'e>(
+/// A pending notification about one member (see [`pending_about_member`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAbout {
+    pub id: String,
+    /// `Some((source, kind))` for an alert, `None` for a report.
+    pub alert: Option<(String, String)>,
+    pub urgency: Urgency,
+}
+
+/// `recipient`'s pending notifications about `member`'s alerts and reports,
+/// except the notice telling them about their removal itself. When an
+/// ally's link ends, [`crate::notify::link_ended`] suppresses those it
+/// shouldn't send any more.
+pub async fn pending_about_member<'e>(
     e: impl Executor<'e, Database = Any>,
     recipient: &UserId,
     member: &UserId,
-) -> Result<u64, sqlx::Error> {
-    let r = sqlx::query(
-        "UPDATE notifications SET status = 'suppressed'
-         WHERE recipient_id = $1 AND status = 'pending'
-           AND (alert_id IN (SELECT id FROM alerts WHERE member_id = $2
-                               AND (extra_recipient_id IS NULL OR extra_recipient_id <> $1))
-                OR report_id IN (SELECT id FROM reports WHERE member_id = $2))",
+) -> Result<Vec<PendingAbout>, sqlx::Error> {
+    sqlx::query(
+        "SELECT n.id, n.urgency, a.source AS alert_source, a.kind AS alert_kind
+         FROM notifications n
+         LEFT JOIN alerts a ON a.id = n.alert_id
+         LEFT JOIN reports rp ON rp.id = n.report_id
+         WHERE n.recipient_id = $1 AND n.status = 'pending'
+           AND ((a.member_id = $2
+                 AND (a.extra_recipient_id IS NULL OR a.extra_recipient_id <> $1))
+                OR rp.member_id = $2)",
     )
     .bind(recipient.as_str())
     .bind(member.as_str())
-    .execute(e)
-    .await?;
-    Ok(r.rows_affected())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        let source: Option<String> = r.try_get("alert_source")?;
+        let kind: Option<String> = r.try_get("alert_kind")?;
+        Ok(PendingAbout {
+            id: r.try_get("id")?,
+            alert: source.zip(kind),
+            urgency: parse_col(r, "urgency", Urgency::parse)?,
+        })
+    })
+    .collect()
 }
 
 /// Delivery failure counts for the admin overview (counts only).

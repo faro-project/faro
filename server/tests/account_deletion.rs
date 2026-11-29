@@ -702,6 +702,51 @@ async fn the_purge_waits_for_mail_to_work() {
 }
 
 #[tokio::test]
+async fn retention_never_prunes_deletion_notices_still_waiting_to_be_sent() {
+    // #236: the shortest alert window a member may choose is as long as
+    // the hold. A notice still queued then must survive retention, so the
+    // purge keeps waiting for it.
+    let w = world().await;
+    let t = &w.t;
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/retention",
+            Some(json!({ "alert_days": 7 })),
+            Some(&w.sam_s),
+        )
+        .await;
+    assert!(r.status.is_success(), "{:?}", r.body);
+    t.clock.advance_ms(MIN);
+    t.mailer.set_failing(true);
+    assert_eq!(
+        request_deletion(t, &w.sam_s, SAM).await.status,
+        StatusCode::ACCEPTED
+    );
+    deliver_all(t).await;
+    t.clock.advance_ms(HOLD + DAY);
+    deliver_all(t).await;
+    faro_server::retention::run_once(&t.state).await.unwrap();
+    async fn notices(t: &TestApp) -> i64 {
+        count(
+            &t.state,
+            "SELECT COUNT(*) FROM notifications n JOIN alerts a ON a.id = n.alert_id
+             WHERE a.kind IN ('account_deleted', 'ally_deleted') AND n.status = 'pending'",
+        )
+        .await
+    }
+    assert!(notices(t).await > 0, "the queued notices survive");
+    let s = purge_pass(t).await;
+    assert_eq!((s.purged, s.waiting), (0, 1));
+    // Mail works again: the notices go out, and only then the purge runs.
+    t.mailer.set_failing(false);
+    deliver_all(t).await;
+    assert!(told(t, &w.pat.email, "sam is deleting their Faro account") >= 1);
+    assert_eq!(notices(t).await, 0);
+    assert_eq!(purge_pass(t).await.purged, 1);
+}
+
+#[tokio::test]
 async fn the_purge_leaves_nothing_about_the_person_and_nothing_else_changes() {
     let mut w = world().await;
     let t = &w.t;
