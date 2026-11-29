@@ -1243,24 +1243,30 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
         return Ok(());
     }
     let owner = member.as_ref().map(|m| (m.uid, m.gid));
-    let dir = match o.output {
-        Some(d) => {
-            std::path::absolute(&d).map_err(|e| CliError::Usage(format!("bad --output: {e}")))?
-        }
-        None => {
-            let m = member.as_ref().ok_or_else(|| {
-                CliError::Usage(if cfg!(windows) {
-                    "this is running as the SYSTEM account, which has no Desktop to put the \
+    let dir =
+        match o.output {
+            // Resolved now, so the folder named is the one shown and written
+            // to: the write refuses a link at the last component.
+            #[cfg(unix)]
+            Some(d) => std::fs::canonicalize(&d)
+                .map_err(|e| CliError::Usage(format!("bad --output: {e}")))?,
+            #[cfg(not(unix))]
+            Some(d) => std::path::absolute(&d)
+                .map_err(|e| CliError::Usage(format!("bad --output: {e}")))?,
+            None => {
+                let m = member.as_ref().ok_or_else(|| {
+                    CliError::Usage(if cfg!(windows) {
+                        "this is running as the SYSTEM account, which has no Desktop to put the \
                      report on; choose a folder with --output"
-                        .into()
-                } else {
-                    "can't tell whose Desktop the report goes on; choose a folder with --output"
-                        .into()
-                })
-            })?;
-            diagnose::desktop(m)?
-        }
-    };
+                            .into()
+                    } else {
+                        "can't tell whose Desktop the report goes on; choose a folder with --output"
+                            .into()
+                    })
+                })?;
+                diagnose::desktop(m)?
+            }
+        };
     println!("Faro problem report");
     println!();
     println!(
