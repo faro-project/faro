@@ -44,7 +44,7 @@
 
 # Web app: plain static files, the same on every platform, so it is built
 # once on the build machine's own platform rather than under emulation.
-FROM --platform=$BUILDPLATFORM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS web
+FROM --platform=$BUILDPLATFORM node:25-trixie-slim@sha256:aabbe39553d15ede8a97cc60c9e1a97034ff772afcf696ea42b94e7f5f2ec71b AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/.npmrc ./
