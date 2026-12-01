@@ -1,9 +1,12 @@
+import java.util.Locale
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.paparazzi)
 }
 
 // The Rust core (crates/faro-android) is built into native libraries and
@@ -32,6 +35,34 @@ val withDev = providers.gradleProperty("faro.dev").orNull == "true"
 val modelDir: File? = (providers.gradleProperty("faro.modelDir").orNull ?: System.getenv("FARO_MODEL_DIR"))
     ?.takeIf { it.isNotBlank() && withOnnx }
     ?.let { rootProject.layout.projectDirectory.asFile.resolve(it).canonicalFile }
+
+// -Pfaro.domainsDir=<dir> (or FARO_DOMAINS_DIR) packages the domain list: the directory that
+// crates/faro-android/build-domains.sh writes (domains.bin, domains.manifest.json, NOTICE.txt).
+// Without it the core rates browser addresses without domain categories.
+val domainsDir: File? = (providers.gradleProperty("faro.domainsDir").orNull ?: System.getenv("FARO_DOMAINS_DIR"))
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.layout.projectDirectory.asFile.resolve(it).canonicalFile }
+
+// A release build must carry what it would otherwise report as missing at run time (#214): the
+// image model and the domain list, with ONNX Runtime and without the dev thresholds. Checked when
+// the task graph is known, so debug builds and unit tests stay free.
+gradle.taskGraph.whenReady {
+    val release = allTasks.any {
+        it.project == project && it.name.contains("Release") &&
+            (it.name.startsWith("assemble") || it.name.startsWith("bundle") || it.name.startsWith("package"))
+    }
+    if (release) {
+        val missing = listOfNotNull(
+            "ONNX Runtime (not -Pfaro.onnx=false)".takeIf { !withOnnx },
+            "the image model (-Pfaro.modelDir)".takeIf { modelDir == null },
+            "the domain list (-Pfaro.domainsDir)".takeIf { domainsDir == null },
+            "no dev thresholds (not -Pfaro.dev=true)".takeIf { withDev },
+        )
+        if (missing.isNotEmpty()) {
+            throw GradleException("a release build needs ${missing.joinToString(", ")}")
+        }
+    }
+}
 
 // The shell that runs build-android.sh. On Windows `bash` on PATH is often
 // WSL's (System32\bash.exe), which can't see this toolchain, so prefer Git
@@ -66,14 +97,35 @@ val buildFaroCore = tasks.register<Exec>("buildFaroCore") {
     onlyIf { !prebuilt.isPresent }
 }
 
-// The assets: ONNX Runtime's notices (from the core build) and, with -Pfaro.modelDir, the image
-// model (assets/model/opennsfw/) and its notice. ModelAssets copies the model to app-private
-// storage at startup.
+// The assets: ONNX Runtime's notices (from the core build); with -Pfaro.modelDir, the image
+// model (assets/model/opennsfw/) and its notice; with -Pfaro.domainsDir, the domain list
+// (assets/domains/) and its notice. PackagedAssets copies both to app-private storage at startup.
 val faroAssets = layout.buildDirectory.dir("generated/faro-assets")
 val prepareFaroAssets = tasks.register<Sync>("prepareFaroAssets") {
     val dir = modelDir
+    val domains = domainsDir
     into(faroAssets)
     from(faroGenerated.map { it.dir("notices") }) { into("notices") }
+    // The interface typeface's licence (the font files come in through prepareFaroRes).
+    from(fontsDir.resolve("FiraCode-OFL.txt")) {
+        into("notices")
+        rename { "fira-code.txt" }
+    }
+    if (domains != null) {
+        for (f in listOf("domains.manifest.json", "domains.bin", "NOTICE.txt")) {
+            if (!domains.resolve(f).isFile) {
+                throw GradleException("faro.domainsDir $domains has no $f (crates/faro-android/build-domains.sh writes it)")
+            }
+        }
+        from(domains) {
+            include("domains.manifest.json", "domains.bin")
+            into("domains")
+        }
+        from(domains.resolve("NOTICE.txt")) {
+            into("notices")
+            rename { "domains.txt" }
+        }
+    }
     if (dir != null) {
         for (f in listOf("manifest.json", "opennsfw-int8.onnx")) {
             if (!dir.resolve(f).isFile) {
@@ -108,7 +160,64 @@ val prepareFaroAssets = tasks.register<Sync>("prepareFaroAssets") {
         }
     }
     inputs.property("modelDir", dir?.path ?: "")
+    inputs.property("domainsDir", domains?.path ?: "")
     dependsOn(buildFaroCore)
+}
+
+// Resources made from the project's one copy of each file, so nothing is duplicated here:
+// - Fira Code, the interface face of the web app and the iPhone app, from apps/ios/Faro/Fonts
+//   (SIL OFL 1.1; the licence goes into the notices below);
+// - the brand mark and wordmark, as vector drawables converted from assets/brand's SVGs (plain
+//   filled paths: the viewBox and each path's fill and data are carried over unchanged).
+val fontsDir = repoRoot.resolve("apps/ios/Faro/Fonts")
+val brandDir = repoRoot.resolve("assets/brand")
+abstract class FaroResTask : DefaultTask() {
+    @get:InputDirectory abstract val fonts: DirectoryProperty
+    @get:InputDirectory abstract val brand: DirectoryProperty
+    @get:OutputDirectory abstract val outDir: DirectoryProperty
+
+    @TaskAction
+    fun run() {
+        val out = outDir.get().asFile
+        out.deleteRecursively()
+        val font = out.resolve("font").apply { mkdirs() }
+        for ((src, dst) in listOf(
+            "FiraCode-Regular.ttf" to "fira_code_regular.ttf",
+            "FiraCode-Medium.ttf" to "fira_code_medium.ttf",
+            "FiraCode-SemiBold.ttf" to "fira_code_semibold.ttf",
+        )) {
+            fonts.get().asFile.resolve(src).copyTo(font.resolve(dst))
+        }
+        val drawable = out.resolve("drawable").apply { mkdirs() }
+        for ((src, dst) in listOf("faro-icon.svg" to "faro_mark.xml", "faro-wordmark.svg" to "faro_wordmark.xml")) {
+            drawable.resolve(dst).writeText(vector(brand.get().asFile.resolve(src).readText()))
+        }
+    }
+
+    private fun vector(svg: String): String {
+        val box = Regex("""viewBox="([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)"""").find(svg)
+            ?: throw GradleException("no viewBox in a brand SVG")
+        val (w, h) = box.groupValues[3] to box.groupValues[4]
+        val paths = Regex("""<path fill="(#[0-9A-Fa-f]{6})" d="([^"]+)"""").findAll(svg).map {
+            "    <path android:fillColor=\"${it.groupValues[1]}\" android:pathData=\"${it.groupValues[2]}\" />"
+        }.toList()
+        if (paths.isEmpty()) throw GradleException("no paths in a brand SVG")
+        val height = 24.0 * h.toDouble() / w.toDouble()
+        return buildString {
+            appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+            appendLine("<!-- Generated from assets/brand by the app's build. Don't edit. -->")
+            appendLine("<vector xmlns:android=\"http://schemas.android.com/apk/res/android\"")
+            appendLine("    android:width=\"24dp\" android:height=\"${"%.2f".format(Locale.ROOT, height)}dp\"")
+            appendLine("    android:viewportWidth=\"$w\" android:viewportHeight=\"$h\">")
+            paths.forEach { appendLine(it) }
+            appendLine("</vector>")
+        }
+    }
+}
+val prepareFaroRes = tasks.register<FaroResTask>("prepareFaroRes") {
+    fonts.set(fontsDir)
+    brand.set(brandDir)
+    outDir.set(layout.buildDirectory.dir("generated/faro-res"))
 }
 
 android {
@@ -119,8 +228,8 @@ android {
         applicationId = "org.faro.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-beta.1"
+        versionCode = 2
+        versionName = "0.1.1-beta.1"
         // The Rust core is built for these.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -136,6 +245,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures { compose = true }
+
+    testOptions {
+        // Paparazzi renders the screens in the unit-test JVM.
+        unitTests.all { it.maxHeapSize = "1g" }
     }
 
     sourceSets.getByName("main") {
@@ -161,13 +277,27 @@ kotlin {
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }
 
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(prepareFaroRes, FaroResTask::outDir)
+    }
+}
+
 // The generated Kotlin and the .so must exist before anything compiles or packages.
 tasks.named("preBuild") { dependsOn(buildFaroCore) }
 tasks.withType<KotlinCompile>().configureEach { dependsOn(buildFaroCore) }
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(prepareFaroAssets) }
+// Paparazzi's unit tests read the merged assets too.
+tasks.withType<Test>().configureEach { dependsOn(prepareFaroAssets) }
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui.tooling.preview)
     // UniFFI's Kotlin bindings use JNA; on Android it is the AAR (it carries libjnidispatch.so).
     implementation(libs.jna.get().let { "${it.module}:${it.versionConstraint.requiredVersion}@aar" })
     testImplementation(libs.junit)

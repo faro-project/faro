@@ -31,6 +31,7 @@
 		try {
 			const me = await api.patch<Me>('/v1/me', { display_name: n });
 			if (session.user) session.user = me.user;
+			session.nameIsDefault = me.name_is_default;
 			saved = true;
 			onsaved?.();
 			return true;

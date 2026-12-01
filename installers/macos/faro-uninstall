@@ -20,8 +20,21 @@
 #      filter's firewall rules (`faro-service restore-dns`), stop the agent
 #      in every account's session, then remove the programs,
 #      the launchd jobs, the state directory (device key and outbox), the
-#      logs (/Library/Logs/Faro and each account's ~/Library/Logs/Faro) and
-#      the package receipt.
+#      sockets (/var/run/faro), the logs (/Library/Logs/Faro and each
+#      account's ~/Library/Logs/Faro), the enrollment right in the
+#      authorization database (org.faro.enroll), the agent's Screen
+#      Recording and Accessibility grants, and the package receipt.
+#
+# Once you confirm, Ctrl-C, closing the terminal and SIGTERM are ignored
+# until it is done: stopped half way, it would leave the service stopped
+# with no goodbye (nothing would start it again until a restart), or a
+# goodbye sent with Faro still installed (it would start again at the next
+# boot). The goodbye takes at most about a minute and a half.
+#
+# What stays: launchd's record that org.faro.service is enabled (launchctl
+# has no way to remove one; it does nothing without the job), and the
+# faro:// link handler in each account's LaunchServices database until
+# macOS notices the app is gone.
 #
 #   --yes    don't ask for confirmation
 #   --force  remove Faro even if allies can't be told first
@@ -33,12 +46,17 @@ DAEMON_PLIST=/Library/LaunchDaemons/org.faro.service.plist
 AGENT_PLIST=/Library/LaunchAgents/org.faro.agent.plist
 FARO_DIR=/Library/Faro
 STATE_DIR="/Library/Application Support/Faro"
+# The agents' sockets (faro-service's default ipc.socket_path).
+RUN_DIR=/var/run/faro
 # The logs (faro_platform_macos::pkg_layout): the service's, and the
 # agent's in each account's home.
 LOG_DIR=/Library/Logs/Faro
 USERS_DIR=/Users
 SERVICE="$FARO_DIR/bin/faro-service"
 PKG_ID=org.faro.pkg
+AGENT_BUNDLE_ID=org.faro.agent
+# faro_platform_macos::authorization::ENROLL_RIGHT
+ENROLL_RIGHT=org.faro.enroll
 # `faro-service goodbye` exit status: written but not delivered.
 EXIT_GOODBYE_QUEUED=3
 
@@ -82,6 +100,11 @@ if (( ! yes )); then
     read -r -p "Remove Faro? [y/N] " answer || true
     [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || { say "nothing was changed"; exit 1; }
 fi
+
+# From here on, finish what is started (see the top). Ignored signals stay
+# ignored in the programs run below, so `faro-service goodbye` finishes too.
+trap '' INT TERM HUP
+say "removing Faro; this can take a minute and can't be interrupted"
 
 # ---- 1. stop the service --------------------------------------------------
 if launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1; then
@@ -160,7 +183,14 @@ done
 # The plists go first, so nothing starts a Faro program again.
 rm -f "$DAEMON_PLIST" "$AGENT_PLIST"
 rm -rf "$STATE_DIR"
+rm -rf "$RUN_DIR"
 rm -rf "$LOG_DIR"
+# The right an administrator approves enrolling with, and the agent's
+# privacy grants (while the app is still there for tccutil to find).
+security authorizationdb remove "$ENROLL_RIGHT" >/dev/null 2>&1 || true
+for service in ScreenCapture Accessibility; do
+    tccutil reset "$service" "$AGENT_BUNDLE_ID" >/dev/null 2>&1 || true
+done
 # Each account owns its home, so never follow a symbolic link in it: that
 # would let an account point root's rm somewhere else.
 for home in "$USERS_DIR"/*; do

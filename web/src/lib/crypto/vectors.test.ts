@@ -4,15 +4,26 @@
 // `npm run vectors` writes from this code). Run with `npm test`.
 
 import assert from 'node:assert/strict';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fromUtf8, hex, unb64, unhex, utf8 } from './bytes.ts';
 import { Canonical, hashToString } from './canonical.ts';
-import { encPublicKey, isWeakX25519, keyId, safetyCode, signPublicKey, verify } from './keys.ts';
 import {
+	encPublicKey,
+	isUsableSignKey,
+	isWeakX25519,
+	keyId,
+	safetyCode,
+	signPublicKey,
+	verify
+} from './keys.ts';
+import {
+	deriveFor,
 	generateRecoveryCode,
 	normalizeRecoveryCode,
+	passphraseBytes,
 	unwrapSecret,
 	wrapSecret
 } from './passphrase.ts';
@@ -94,6 +105,28 @@ test('canonical encoding', () => {
 	assert.throws(() => new Canonical('t').u64(2 ** 53));
 });
 
+test('integers a JavaScript number cannot hold', () => {
+	const max = (1n << 64n) - 1n;
+	const big = new Canonical('t')
+		.u64(max)
+		.u64((1n << 53n) + 1n)
+		.i64(-(1n << 63n))
+		.i64((1n << 63n) - 1n)
+		.optU64(max - 1n)
+		.optU64(null)
+		.finish();
+	assert.equal(hex(big), V.canonical.big_ints_hex);
+	// Refused rather than encoded: a number past 2^53 (JSON.parse has
+	// already rounded it), u64::MAX as an Option, and anything not an
+	// integer that BigInt would convert.
+	assert.throws(() => new Canonical('t').u64(2 ** 53));
+	assert.throws(() => new Canonical('t').optU64(max));
+	for (const v of ['123', true, 1.5, null, {}]) {
+		assert.throws(() => new Canonical('t').u64(v as unknown as number), String(v));
+		assert.throws(() => new Canonical('t').i64(v as unknown as number), String(v));
+	}
+});
+
 test('key derivation from secrets', () => {
 	assert.equal(
 		hashToString(signPublicKey(unb64(K.member_sign_seed))).length,
@@ -123,6 +156,43 @@ test('ed25519 signatures', () => {
 	const identity = new Uint8Array(32);
 	identity[0] = 1;
 	assert.ok(!verify(identity, msg, new Uint8Array(64)));
+});
+
+test('ed25519 verification is as strict as Rust', () => {
+	for (const c of V.ed25519_strict) {
+		const [pk, msg, sig] = [unb64(c.pubkey), unhex(c.msg_hex), unb64(c.sig)];
+		assert.equal(verify(pk, msg, sig), c.valid, c.name);
+		// The cofactored check is what this port used before (#251): each
+		// case where it differs keeps testing the difference.
+		let cofactored: boolean;
+		try {
+			cofactored = ed25519.verify(sig, msg, pk, { zip215: false });
+		} catch {
+			cofactored = false;
+		}
+		assert.equal(cofactored, c.cofactored, `${c.name} (cofactored)`);
+	}
+	assert.ok(
+		V.ed25519_strict.some((c: { valid: boolean; cofactored: boolean }) => c.cofactored && !c.valid)
+	);
+});
+
+test('non-canonical ed25519 keys are refused, as in Rust', () => {
+	// p + y for small y: the only non-canonical encodings. Some decode (with
+	// ZIP-215 leniency) to points that are not of small order.
+	let decodable = 0;
+	for (let y = 0; y <= 18; y++) {
+		const b = new Uint8Array(32).fill(0xff);
+		b[31] = 0x7f;
+		b[0] = 0xed + y;
+		try {
+			if (!ed25519.Point.fromBytes(b, true).isSmallOrder()) decodable++;
+		} catch {
+			// not on the curve
+		}
+		assert.ok(!isUsableSignKey(b), `p + ${y}`);
+	}
+	assert.ok(decodable > 0);
 });
 
 test('small-order x25519 keys', () => {
@@ -175,6 +245,27 @@ test('wrapped secrets from Rust unwrap', async () => {
 	await assert.rejects(unwrapSecret(tooBig, 'x'), /unsupported/);
 	const lanes = { ...V.wrapped[0].wrapped, params: { m_cost_kib: 64, t_cost: 1, p_cost: 4 } };
 	await assert.rejects(unwrapSecret(lanes, 'x'), /unsupported/);
+});
+
+test('passphrases are normalized to NFC exactly as in Rust', async () => {
+	for (const f of V.passphrase_nfc.forms) {
+		const typed = fromUtf8(unhex(f.typed_hex));
+		assert.equal(hex(passphraseBytes(typed)), f.nfc_hex, typed);
+	}
+	for (const w of V.passphrase_nfc_wrapped) {
+		const typed = fromUtf8(unhex(w.typed_hex));
+		const nfc = typed.normalize('NFC');
+		assert.notEqual(typed, nfc);
+		// Opens with the text as typed either way, and says when only the
+		// as-typed fallback did (a copy wrapped before #228).
+		const k = await deriveFor(w.wrapped, typed);
+		assert.equal(k.asTyped, w.as_typed);
+		assert.equal(hex(await unwrapSecret(w.wrapped, typed)), w.plaintext_hex);
+		// Typed in NFC, the new copy opens and the old one doesn't: that is
+		// why an old copy is wrapped again after it opens.
+		if (w.as_typed) await assert.rejects(unwrapSecret(w.wrapped, nfc), /wrong passphrase/);
+		else assert.equal(hex(await unwrapSecret(w.wrapped, nfc)), w.plaintext_hex);
+	}
 });
 
 test('wrap and unwrap round trip', async () => {
@@ -242,6 +333,9 @@ test('manifest validation and the next version', () => {
 	const unsorted = { ...m, allies: [...m.allies].reverse() };
 	assert.match(validateManifest(unsorted) ?? '', /sorted/);
 	assert.match(validateManifest({ ...m, version: 0 }) ?? '', /version/);
+	// A missing format is format 1; `null` is refused, as Rust refuses it.
+	assert.equal(validateManifest(m), null);
+	assert.match(validateManifest({ ...m, format: null as unknown as number }) ?? '', /format/);
 	assert.match(
 		validateManifest({ ...m, allies: [{ ally_id: m.member_id, enc_pubkey: K.ally_a_pubkey }] }) ??
 			'',

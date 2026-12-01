@@ -132,17 +132,16 @@ pub struct InstanceInfo {
     pub well_known: WellKnown,
 }
 
-/// Fingerprint of the device key, as the member's web app shows it for the
-/// pending device (`key_id`). The member compares the two before endorsing,
-/// so the instance cannot slip in its own key.
-pub fn device_fingerprint(pubkey: &SignPublicKey) -> String {
-    key_id(pubkey.as_bytes())
-}
-
-/// Fingerprint (`key_id`) of the member signing key pinned at enrollment:
-/// the safety code the member compares with their web app, and the value of
-/// an enrollment link's `m` parameter.
-pub fn member_fingerprint(pubkey: &SignPublicKey) -> String {
+/// Fingerprint (`key_id`) of a signing key, as the member's web app shows
+/// it. The one rule for both keys an enrollment compares:
+///
+/// - the device key, which the web app shows for the pending device: the
+///   member compares the two before endorsing, so the instance cannot slip
+///   in its own key;
+/// - the member signing key pinned at enrollment: the safety code the
+///   member compares with their web app, and the value of an enrollment
+///   link's `m` parameter.
+pub fn key_fingerprint(pubkey: &SignPublicKey) -> String {
     key_id(pubkey.as_bytes())
 }
 
@@ -237,7 +236,7 @@ pub async fn register(
         ));
     }
     if let Some(expected) = reg.member_key {
-        let got = member_fingerprint(&resp.member_sign_pubkey);
+        let got = key_fingerprint(&resp.member_sign_pubkey);
         if !got.eq_ignore_ascii_case(expected) {
             return Err(EnrollError::MemberKeyMismatch {
                 expected: expected.to_owned(),
@@ -436,6 +435,23 @@ mod tests {
         member: SigningKey,
         device: SigningKey,
         enrollment: Enrollment,
+    }
+
+    /// One fingerprint for device and member keys: the key's `key_id`, in
+    /// the form an enrollment link's `m` parameter carries.
+    #[test]
+    fn a_key_fingerprint_is_its_key_id_as_a_link_carries_it() {
+        for key in [
+            SigningKey::generate().public(),
+            SigningKey::generate().public(),
+        ] {
+            let fp = key_fingerprint(&key);
+            assert_eq!(fp, key_id(key.as_bytes()));
+            assert_eq!(
+                crate::link::parse_member_key_id(&fp).as_deref(),
+                Ok(fp.as_str())
+            );
+        }
     }
 
     fn fixture() -> Fixture {

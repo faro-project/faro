@@ -16,14 +16,12 @@
 	import { resolve } from '$app/paths';
 	import { api, ApiError, seg } from '#lib/api.ts';
 	import { date } from '#lib/format.ts';
+	import { isInviteToken, joinNames, tokenFromHash } from '#lib/groups.ts';
 	import {
-		clearPendingGroupInvite,
-		isInviteToken,
-		joinNames,
-		pendingGroupInvite,
-		savePendingGroupInvite,
-		tokenFromHash
-	} from '#lib/groups.ts';
+		clearPendingInvite,
+		pendingInvite,
+		savePendingInvite
+	} from '#lib/keys/pending-invite.ts';
 	import { groupError } from '#lib/groups-api.ts';
 	import { describeSchedule } from '#lib/meetings.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -48,7 +46,7 @@
 			token = tokenFromHash(location.hash);
 			history.replaceState(history.state, '', location.pathname + location.search);
 		}
-		if (!token) token = pendingGroupInvite() ?? '';
+		if (!token) token = pendingInvite('group')?.token ?? '';
 	}
 
 	async function load() {
@@ -62,17 +60,20 @@
 			view = 'invalid';
 			return;
 		}
-		savePendingGroupInvite(token);
 		if (!session.user) {
+			savePendingInvite(token, null, 'group');
 			view = 'signin';
 			return;
 		}
 		try {
 			info = await api.get<GroupInviteInfo>(`/v1/group-invites/${seg(token)}`);
 			view = 'ok';
+			// The server answered for this address, so it is the invited one.
+			savePendingInvite(token, session.user.email, 'group');
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) {
 				// Expired, used, closed, or meant for another address.
+				clearPendingInvite('group');
 				view = 'invalid';
 			} else {
 				error = groupError(e);
@@ -103,7 +104,7 @@
 		actionError = '';
 		try {
 			const g = await api.post<GroupView>(`/v1/group-invites/${seg(token)}/accept`);
-			clearPendingGroupInvite();
+			clearPendingInvite('group');
 			// Only if they chose something: all off is already what joining does.
 			if (sharing.share_status || sharing.share_allies) {
 				await api.put(`/v1/groups/${seg(g.id)}/me/sharing`, sharing).catch(() => {
@@ -114,7 +115,7 @@
 		} catch (e) {
 			actionError = groupError(e);
 			if (e instanceof ApiError && e.status === 404) {
-				clearPendingGroupInvite();
+				clearPendingInvite('group');
 				view = 'invalid';
 			}
 		} finally {
@@ -127,7 +128,7 @@
 		actionError = '';
 		try {
 			await api.post<void>(`/v1/group-invites/${seg(token)}/decline`);
-			clearPendingGroupInvite();
+			clearPendingInvite('group');
 			declined = true;
 		} catch (e) {
 			actionError = groupError(e);

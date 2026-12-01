@@ -6,9 +6,10 @@
 	import { resolve } from '$app/paths';
 	import { describeError } from '../api.ts';
 	import { normalizeRecoveryCode, UnwrapError } from '../crypto/passphrase.ts';
-	import { getAllyKey, unlockAllyKey } from '../keys/ally.ts';
+	import { instance } from '../instance.svelte.ts';
+	import { getAllyKey, rewrapAllyKey, unlockAllyKey } from '../keys/ally.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
-	import { getMemberKeys, unlockMemberKeys } from '../keys/member.ts';
+	import { getMemberKeys, rewrapMemberKeys, unlockMemberKeys } from '../keys/member.ts';
 	import type { AllyKeyBlob, MemberKeysBlob, User } from '../types.ts';
 	import Icon from './Icon.svelte';
 
@@ -70,16 +71,32 @@
 		busy = true;
 		progress = 0;
 		try {
+			const inst = instance.info;
 			if (kind === 'member' && memberBlob) {
-				keyring.setMember(
-					await unlockMemberKeys(memberBlob, user.id, input, useRecovery, (f) => (progress = f)),
-					useRecovery
+				const u = await unlockMemberKeys(
+					memberBlob,
+					user.id,
+					input,
+					useRecovery,
+					(f) => (progress = f)
 				);
+				keyring.setMember(u.keys, useRecovery);
+				// Wrapped before passphrases were normalized (#228): wrap the
+				// passphrase copy again, same passphrase, so it opens however the
+				// passphrase is typed. Only ever the passphrase copy (a recovery
+				// code is ASCII, so never needs it). Best effort; the next unlock
+				// tries again.
+				if (u.wrappedAsTyped && !useRecovery && inst) {
+					const choice = { passphrase: input, newRecovery: false };
+					void rewrapMemberKeys(u.keys, inst.instance_id, choice).catch(() => {});
+				}
 			} else if (kind === 'ally' && allyBlob) {
-				keyring.setAlly(
-					await unlockAllyKey(allyBlob, user.id, input, useRecovery, (f) => (progress = f)),
-					useRecovery
-				);
+				const u = await unlockAllyKey(allyBlob, user.id, input, useRecovery, (f) => (progress = f));
+				keyring.setAlly(u.keys, useRecovery);
+				if (u.wrappedAsTyped && !useRecovery && inst) {
+					const choice = { passphrase: input, newRecovery: false };
+					void rewrapAllyKey(u.keys, inst.instance_id, choice).catch(() => {});
+				}
 			}
 			secret = '';
 			onunlocked?.();

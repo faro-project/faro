@@ -10,7 +10,7 @@
 
 use super::blocking::{BlockLinks, BlockMsg};
 use super::core::Control;
-use super::status::StatusTx;
+use super::status::{ErrorSource, StatusTx};
 use crate::backoff::Backoff;
 use crate::client::{ClientError, InstanceClient};
 use crate::source::ReachOut;
@@ -19,7 +19,7 @@ use faro_client::uplink::{self, EventsDrained, OutboxAccess, RefusedEvent, Uplin
 use faro_client::ReachOutOutcome;
 use faro_core::clock::Clock;
 use faro_core::outbox::PendingReport;
-use faro_core::{ManifestDecision, Outbox, OutboxError, PrunePolicy, RecipientSet};
+use faro_core::{ChainSkip, ManifestDecision, Outbox, OutboxError, PrunePolicy, RecipientSet};
 use faro_crypto::{ChainHead, SigningKey};
 use faro_ipc::WireReachOutOutcome;
 use faro_platform::BootClock;
@@ -80,6 +80,13 @@ impl OutboxAccess for OutboxHandle {
     }
     fn ack_through(&self, acked: u64) -> impl Future<Output = Result<u64, OutboxError>> + Send {
         self.run(move |o| o.ack_through(acked))
+    }
+    fn skip_past(
+        &self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> impl Future<Output = Result<Option<ChainSkip>, OutboxError>> + Send {
+        self.run(move |o| o.skip_past(instance_head, diverged))
     }
     fn pending_reports(
         &self,
@@ -186,6 +193,7 @@ impl Uploader {
         };
         if let Err(UploadStop::Client(e)) = &r {
             self.deferral.note(e);
+            note_retired(&self.status, e);
         }
         r
     }
@@ -198,14 +206,8 @@ impl Uploader {
             |refused| self.refused(refused),
         )
         .await?;
-        if let EventsDrained::AckBeyondHead { acked, .. } = drained {
-            // The instance claims events this device never wrote: keep
-            // everything and say so loudly (logged by `drain_events`).
-            self.status.update(|s| {
-                s.last_error = Some(format!(
-                    "instance acknowledged seq {acked} beyond the local head"
-                ));
-            });
+        if let EventsDrained::MovedPast(skip) = drained {
+            moved_past(self.control.as_ref(), &self.status, &skip);
         }
         Ok(())
     }
@@ -221,10 +223,13 @@ impl Uploader {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(r.clone());
         self.status.update(|s| {
-            s.last_error = Some(format!(
-                "the instance refused event {} ({}): {}",
-                r.seq, r.kind, r.reason
-            ));
+            s.set_error(
+                ErrorSource::Upload,
+                format!(
+                    "the instance refused event {} ({}): {}",
+                    r.seq, r.kind, r.reason
+                ),
+            );
         });
         if r.instance_alerted() {
             return;
@@ -247,14 +252,19 @@ impl Uploader {
         uplink::drain_reports(
             &self.client,
             &self.outbox,
-            |_| self.status.update(|s| s.reports_uploaded += 1),
-            |e| self.status.update(|s| s.last_error = Some(e.to_string())),
+            |_| {
+                self.status.update(|s| {
+                    s.reports_uploaded += 1;
+                    s.clear_error(ErrorSource::Report);
+                })
+            },
+            |e| self.status.update(|s| s.set_error(ErrorSource::Report, e)),
         )
         .await?;
         Ok(())
     }
 
-    /// Enforce offline retention (§3.6: ~30 days, oldest clean first).
+    /// Enforce offline retention (§3.6, `faro_core::Outbox::prune`).
     pub async fn prune(&self) {
         let now = self.clock.wall_ms();
         let policy = self.prune;
@@ -269,6 +279,45 @@ impl Uploader {
             Ok(_) => {}
             Err(e) => tracing::error!(error = %e, "outbox prune failed"),
         }
+    }
+}
+
+/// The instance holds events at seqs this device's chain would sign again
+/// (its state was put back to an older copy, #202), so the chain moved past
+/// the instance's head (`faro_client::uplink`). Allies are told why with an
+/// urgent `integrity_failure`, which goes out after the gap the instance
+/// alerts on.
+fn moved_past(control: Option<&mpsc::Sender<Control>>, status: &StatusTx, skip: &ChainSkip) {
+    status.update(|s| {
+        s.set_error(
+            ErrorSource::Upload,
+            format!(
+                "the instance already held events up to {}; skipped to {}",
+                skip.instance_head,
+                skip.to_seq + 1
+            ),
+        );
+    });
+    let Some(control) = control else {
+        return;
+    };
+    let signal = TamperSignal::IntegrityFailure {
+        component: uplink::chain_skip_component(skip),
+    };
+    if let Err(e) = control.try_send(Control::Tamper(signal)) {
+        tracing::error!(error = %e, "cannot report the skipped chain");
+    }
+}
+
+/// Record in the status that the instance retired this device, if `e`
+/// says so ([`super::status::ServiceStatus::retired`]).
+fn note_retired(status: &StatusTx, e: &ClientError) {
+    if let Some(why) = e.retired() {
+        status.update_if(|s| {
+            let first = s.retired.is_none();
+            s.retired = Some(why);
+            first
+        });
     }
 }
 
@@ -291,11 +340,14 @@ pub struct Heartbeater {
     pub boot: Arc<dyn BootClock>,
     /// The block list: what to report, and where the answer goes.
     pub blocking: BlockLinks,
+    /// Where a chain that had to skip past the instance's head is
+    /// reported, as for the uploader.
+    pub control: Option<mpsc::Sender<Control>>,
 }
 
 impl Heartbeater {
-    /// Send one heartbeat. On success the instance's `acked_through` also
-    /// prunes the outbox.
+    /// Send one heartbeat. An `acked_through` at or past the chain head
+    /// moves the head past it (`uplink::send_heartbeat`).
     pub async fn send(&self, state: DeviceState) -> Result<HeartbeatResponse, UploadStop> {
         if !self.gate.is_open() {
             return Err(UploadStop::Gated);
@@ -321,7 +373,11 @@ impl Heartbeater {
             applied,
         )
         .await;
-        if let Ok(resp) = &answer {
+        if let Ok(sent) = &answer {
+            if let Some(skip) = &sent.moved_past {
+                moved_past(self.control.as_ref(), &self.status, skip);
+            }
+            let resp = &sent.response;
             // The instance's time for the delay clock, and the list hint.
             let _ = self.blocking.tx.try_send(BlockMsg::Heartbeat {
                 sent_boot_ms,
@@ -330,6 +386,9 @@ impl Heartbeater {
             });
         }
         let now = self.clock.wall_ms();
+        if let Err(UplinkError::Client(e)) = &answer {
+            note_retired(&self.status, e);
+        }
         match &answer {
             Err(UplinkError::Client(e)) if unreachable(e) => self.status.update_if(|s| {
                 let first = s.unreachable_since_ms.is_none();
@@ -343,7 +402,7 @@ impl Heartbeater {
             }),
             Err(_) => {}
         }
-        let resp = answer?;
+        let resp = answer?.response;
         self.status.update(|s| {
             s.heartbeats_sent += 1;
             s.last_heartbeat_state = Some(state);
@@ -420,22 +479,26 @@ impl ManifestRefresher {
                 self.status.update(|s| {
                     s.manifest = Some(r);
                     s.manifest_warning = None;
+                    s.clear_error(ErrorSource::Manifest);
                 });
             }
             Ok((set, ManifestDecision::Unchanged)) => {
                 self.status.update(|s| {
                     s.manifest = Some(set.manifest_ref());
                     s.manifest_warning = None;
+                    s.clear_error(ErrorSource::Manifest);
                 });
             }
             Err(OutboxError::Manifest(e)) => {
                 tracing::warn!(error = %e, "refused the instance's recipient manifest; keeping the current one");
-                self.status
-                    .update(|s| s.manifest_warning = Some(e.to_string()));
+                self.status.update(|s| {
+                    s.manifest_warning = Some(faro_ipc::status::short_reason(&e.to_string()))
+                });
             }
             Err(e) => {
                 tracing::error!(error = %e, "could not judge the recipient manifest");
-                self.status.update(|s| s.last_error = Some(e.to_string()));
+                self.status
+                    .update(|s| s.set_error(ErrorSource::Manifest, &e));
             }
         }
         Ok(())

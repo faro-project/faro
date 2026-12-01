@@ -346,6 +346,33 @@ pub async fn active_ally_ids<'e>(
         .collect()
 }
 
+/// Ids of `member`'s active allies, and of the allies whose link was active
+/// at `at_ms` but was removed (or who left) after it. A tamper-class alert
+/// raised at `at_ms` goes to them all, so ending a link in the seconds
+/// before the alert is fanned out can't keep it from an ally (#236).
+/// Today's active allies come first.
+pub async fn ally_ids_at<'e>(
+    e: impl Executor<'e, Database = Any>,
+    member: &UserId,
+    at_ms: i64,
+) -> Result<Vec<UserId>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT ally_id FROM ally_links
+         WHERE member_id = $1
+           AND (state = 'active'
+                OR (state = 'removed' AND activated_at IS NOT NULL AND activated_at <= $2
+                    AND removed_at > $2))
+         ORDER BY CASE WHEN state = 'active' THEN 0 ELSE 1 END, activated_at, id",
+    )
+    .bind(member.as_str())
+    .bind(at_ms)
+    .fetch_all(e)
+    .await?;
+    rows.iter()
+        .map(|r| Ok(UserId::new(r.try_get::<String, _>("ally_id")?)))
+        .collect()
+}
+
 /// Ids of the members `ally` is an active ally for.
 pub async fn active_member_ids<'e>(
     e: impl Executor<'e, Database = Any>,

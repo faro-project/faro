@@ -6,6 +6,14 @@ on:
   pull_request:
   # Manual runs, for example of the model gate (model-eval) on main.
   workflow_dispatch:
+    inputs:
+      dev_packages:
+        description: >-
+          Keep the unsigned development .pkg and .msi as downloads for 3 days,
+          for a test machine. Anyone can download them: their service accepts
+          any program as the agent.
+        type: boolean
+        default: false
 
 # A new push to a pull request cancels its older run, so superseded runs
 # don't use up Actions minutes (macOS minutes count ten times).
@@ -13,17 +21,42 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Nothing here writes: the jobs build, test and upload artifacts.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
 jobs:
+  # The workflows themselves (.github/check-workflows.sh): actionlint, and
+  # every action pinned to a commit SHA.
+  workflows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # actionlint's release binary, checked against its SHA-256 here.
+      - name: actionlint
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          f="actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/rhysd/actionlint/releases/download/v$VERSION/$f"
+          echo "$SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: .github/check-workflows.sh
+
   fmt:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -45,17 +78,18 @@ jobs:
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # The toolchain action's steps use `shell: bash`. With WSL installed,
       # the first `bash` on a Windows runner's PATH is WSL's launcher, which
       # can't run the step scripts; put Git Bash ahead of it.
       - if: runner.os == 'Windows'
         shell: powershell
         run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
       # The macOS leak test prints its measurements (permission state, which
@@ -122,8 +156,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           cache: npm
@@ -133,8 +167,10 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test -p faro-server --lib web
         working-directory: .
         env:
@@ -146,12 +182,26 @@ jobs:
   deny:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
       - run: cargo deny --all-features check licenses bans sources advisories
+      # The crates outside the workspace, under the same policy: the iOS
+      # build's uniffi-bindgen (its own lockfile) and the fuzz harnesses
+      # (no lockfile: resolved now, as `cargo fuzz` would). Neither ships,
+      # but both run here and on developers' machines.
+      - name: Crates outside the workspace
+        run: |
+          cargo deny --manifest-path apps/ios/uniffi-bindgen/Cargo.toml --config deny.toml \
+            --all-features check licenses bans sources advisories
+          for c in crates/*/fuzz; do
+            cargo deny --manifest-path "$c/Cargo.toml" --config deny.toml \
+              check licenses bans sources advisories
+          done
       # The third-party notices the server and the macOS package ship
       # (release/notices/third-party.sh): fails if a crate's licence can't
       # be read or isn't on deny.toml's allowlist.
@@ -169,50 +219,49 @@ jobs:
   release-scripts:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p faro-update --example faro-release
       - run: release/test-release.sh
+      # Every place that carries Faro's version carries the workspace's.
+      - run: release/check-versions.sh
 
   # The iOS app (apps/ios, docs/DEVELOPMENT.md "The iOS app"): the Rust core
   # as an XCFramework with its Swift bindings, the Xcode project from
   # project.yml, an unsigned build for the Simulator and for a device, the
   # size budget of the 6 MB extensions and the FaroKit tests on the
   # Simulator. It needs Xcode (not only the Command Line Tools) and
-  # xcodegen, so it skips with a notice on a runner that has neither.
-  # Nothing here runs the tunnel, Screen Time or the extensions: they only
-  # compile (they can't run in the Simulator and the build is unsigned).
+  # xcodegen: a runner without them fails the job rather than passing it
+  # without a build. Nothing here runs the tunnel, Screen Time or the
+  # extensions: they only compile (they can't run in the Simulator and the
+  # build is unsigned).
   ios:
-    # Xcode 27 and the iOS 27 SDK (GitHub's Xcode 27 image, Apple Silicon only).
+    # Xcode 27 and the iOS 27 SDK: GitHub's Xcode 27 image for Apple
+    # Silicon, whose label is `xcode-27` (the job log names the image
+    # `xcode-27-arm64`), not a `macos-NN` one.
     runs-on: xcode-27
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Check for Xcode
-        id: xcode
         run: |
-          if xcodebuild -version >/dev/null 2>&1 && command -v xcodegen >/dev/null 2>&1; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping the iOS build: this runner has no Xcode or no xcodegen."
-          fi
-      - if: steps.xcode.outputs.enabled == 'true'
-        uses: dtolnay/rust-toolchain@stable
+          xcodebuild -version || { echo "::error::No Xcode on this runner: the iOS app can't be built."; exit 1; }
+          command -v xcodegen >/dev/null 2>&1 || { echo "::error::No xcodegen on this runner."; exit 1; }
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - if: steps.xcode.outputs.enabled == 'true'
-        uses: Swatinem/rust-cache@v2
-      - if: steps.xcode.outputs.enabled == 'true'
-        name: Rust core, bindings, notices and the domain list
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Rust core, bindings, notices and the domain list
         run: |
           apps/ios/build-rust.sh
           release/notices/third-party.sh --install-cargo-about
           apps/ios/build-notices.sh
-      - if: steps.xcode.outputs.enabled == 'true'
-        name: Build (Simulator and device, unsigned)
+      - name: Build (Simulator and device, unsigned)
         working-directory: apps/ios
         run: |
           xcodegen generate
@@ -224,14 +273,16 @@ jobs:
           xcodebuild build -project Faro.xcodeproj -scheme Faro -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build/device \
             CODE_SIGNING_ALLOWED=NO
-      - if: steps.xcode.outputs.enabled == 'true'
-        name: Extension size budget
+      - name: Extension size budget
         run: apps/ios/check-extension-sizes.sh apps/ios/build/device/Build/Products/Release-iphoneos/Faro.app
-      - if: steps.xcode.outputs.enabled == 'true'
-        name: FaroKit tests (Simulator)
+      - name: FaroKit tests (Simulator)
         working-directory: apps/ios/FaroKit
         run: |
-          id="$(xcrun simctl list devices available | grep -m1 iPhone | grep -Eo '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}')"
+          id="$(xcrun simctl list devices available | grep -m1 iPhone | grep -Eo '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}' || true)"
+          if [[ -z "$id" ]]; then
+            echo "::error::No iPhone Simulator on this runner."
+            exit 1
+          fi
           xcodebuild test -scheme FaroKit-Package -destination "platform=iOS Simulator,id=$id" \
             -derivedDataPath ../build/kit CODE_SIGNING_ALLOWED=NO
 
@@ -242,24 +293,38 @@ jobs:
   macos-pkg:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: release/notices/third-party.sh --install-cargo-about
       - run: installers/macos/build-pkg.sh --dev
       - run: installers/macos/check-pkg.sh target/pkg/Faro-*-dev.pkg
       - run: installers/macos/test-uninstall.sh
-      # For installing on a test machine. Unsigned, universal, and its
-      # service accepts any program running as a logged-in user as the
-      # agent: never use it on anyone.
-      - uses: actions/upload-artifact@v4
+      # The package is unsigned and its service accepts any program running
+      # as a logged-in user as the agent, and anyone can download this
+      # repository's artifacts. So the copy for `macos-pkg-intel` lives a
+      # day at most, and that job deletes it when it is done.
+      - id: handoff
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-pkg-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/pkg/Faro-*-dev.pkg
+          if-no-files-found: error
+          retention-days: 1
+      # For a test machine, only when a manual run asks (dev_packages).
+      # Never install it on anyone's computer.
+      - if: inputs.dev_packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-dev-pkg-universal-${{ github.sha }}
           path: target/pkg/Faro-*-dev.pkg
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
+    outputs:
+      handoff: ${{ steps.handoff.outputs.artifact-id }}
 
   # The universal package on an Intel Mac: check it (check-pkg.sh runs the
   # x86_64 faro-service's model-check, so the packaged model is classified
@@ -269,11 +334,16 @@ jobs:
   macos-pkg-intel:
     needs: macos-pkg
     runs-on: macos-15-intel
+    permissions:
+      contents: read
+      # To delete the package artifact. A fork's pull request gets a
+      # read-only token: there it expires after a day.
+      actions: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: faro-dev-pkg-universal-${{ github.sha }}
+          name: macos-pkg-handoff-${{ github.run_id }}-${{ github.run_attempt }}
           path: pkg-intel
       - run: installers/macos/check-pkg.sh pkg-intel/Faro-*-dev.pkg
       - name: Start the x86_64 programs
@@ -291,6 +361,13 @@ jobs:
           done
       - if: always()
         run: rm -rf pkg-intel
+      - name: Delete the package artifact
+        if: always() && needs.macos-pkg.outputs.handoff != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.macos-pkg.outputs.handoff }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
 
   # The Windows installer: build the unsigned development MSI (a release one
   # needs a signing provider, installers/windows/sign.ps1) and run check-msi.ps1
@@ -311,12 +388,14 @@ jobs:
     env:
       FARO_CHECK_MSI_INSTALL: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # The toolchain action's steps use `shell: bash`; see `test`.
       - shell: powershell
         run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo-about and WiX
         shell: powershell
         run: |
@@ -342,63 +421,60 @@ jobs:
           FARO_CHECK_MSI_LOGS: ${{ runner.temp }}\check-msi-logs
         run: installers\windows\check-msi.ps1 (Get-Item target\msi\Faro-*-dev-x64.msi).FullName
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: check-msi-logs-${{ github.sha }}
           path: ${{ runner.temp }}/check-msi-logs
           if-no-files-found: ignore
           retention-days: 7
-      # For installing on a test machine. Unsigned, and its service accepts any
-      # program running in a signed-in account as the agent: never use it on
-      # anyone.
-      - uses: actions/upload-artifact@v4
+      # For a test machine, only when a manual run asks (dev_packages):
+      # anyone can download this repository's artifacts. Unsigned, and its
+      # service accepts any program running in a signed-in account as the
+      # agent: never install it on anyone's computer.
+      - if: inputs.dev_packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-dev-msi-${{ github.sha }}
           path: target/msi/Faro-*-dev-x64.msi
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   # The model regression gate on the real, maintainer-curated test set
   # (docs/DEVELOPMENT.md "Model benchmark"). The set holds explicit imagery
   # and never goes in the repository or an Actions cache, so GitHub's
-  # runners don't have it: the job is skipped unless the runner's
-  # environment sets FARO_MODEL_EVAL_SET (the set) and
-  # FARO_MODEL_EVAL_MANIFEST (the model under test), which today means it
-  # always skips. Only the metrics JSON
-  # is uploaded, never an image or a per-image result. It runs on main only
-  # (pushes and manual runs), never on a pull request, so changes to the
-  # harness are reviewed before they run against the real set.
+  # runners don't have it. The job runs only when the repository variable
+  # FARO_MODEL_EVAL_RUNNER names (as JSON) a runner whose environment sets
+  # FARO_MODEL_EVAL_SET (the set) and FARO_MODEL_EVAL_MANIFEST (the model
+  # under test); otherwise it is skipped, and shows as skipped rather than
+  # passed. Only the metrics JSON is uploaded, never an image or a
+  # per-image result. It runs on main only (pushes and manual runs), never
+  # on a pull request, so changes to the harness are reviewed before they
+  # run against the real set.
   model-eval:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: macos-15
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && vars.FARO_MODEL_EVAL_RUNNER != ''
+    runs-on: ${{ fromJSON(vars.FARO_MODEL_EVAL_RUNNER || '"macos-15"') }}
     steps:
-      - id: check
+      - name: The set
         run: |
-          if [ -n "${FARO_MODEL_EVAL_SET:-}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "FARO_MODEL_EVAL_SET is not set on this runner: skipping the model gate"
-          fi
-      - if: steps.check.outputs.enabled == 'true'
-        uses: actions/checkout@v5
-      - if: steps.check.outputs.enabled == 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.check.outputs.enabled == 'true'
-        uses: Swatinem/rust-cache@v2
-      - name: Benchmark
-        if: steps.check.outputs.enabled == 'true'
-        run: |
-          if [ -z "${FARO_MODEL_EVAL_MANIFEST:-}" ]; then
-            echo "::error::FARO_MODEL_EVAL_SET is set but FARO_MODEL_EVAL_MANIFEST is not"
+          if [ -z "${FARO_MODEL_EVAL_SET:-}" ] || [ -z "${FARO_MODEL_EVAL_MANIFEST:-}" ]; then
+            echo "::error::FARO_MODEL_EVAL_RUNNER names this runner, but its environment doesn't set FARO_MODEL_EVAL_SET and FARO_MODEL_EVAL_MANIFEST"
             exit 2
           fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Benchmark
+        run: |
           mkdir -p target/model-eval
           rm -f target/model-eval/results.json
           cargo run --release -p faro-detect --features onnx --example model-bench -- \
             --manifest "$FARO_MODEL_EVAL_MANIFEST" --set "$FARO_MODEL_EVAL_SET" \
             --json target/model-eval/results.json
       - name: Gate against the baseline
-        if: steps.check.outputs.enabled == 'true'
         run: |
           if [ ! -f models/eval-baseline.json ]; then
             echo "::warning::No models/eval-baseline.json yet: nothing to gate against. Check in this run's metrics artifact to start gating."
@@ -408,8 +484,8 @@ jobs:
             --results target/model-eval/results.json --baseline models/eval-baseline.json
       # Metrics only: aggregate counts, ratios, timings and a digest of the
       # set. This is what a new baseline is made from.
-      - if: always() && steps.check.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v4
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: model-eval-metrics-${{ github.sha }}
           path: target/model-eval/results.json

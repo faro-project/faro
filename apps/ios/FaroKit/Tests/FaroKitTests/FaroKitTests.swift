@@ -2,18 +2,8 @@ import XCTest
 @testable import FaroKit
 @testable import FaroKitApp
 
-final class FaroKitTests: XCTestCase {
-    private var root: URL!
-
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("faro-kit-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: root)
-    }
+final class FaroKitTests: TemporaryRootTestCase {
+    override var rootPrefix: String { "faro-kit" }
 
     func testAppGroupPaths() throws {
         let group = AppGroup(root: root)
@@ -32,6 +22,38 @@ final class FaroKitTests: XCTestCase {
         XCTAssertEqual(group.dnsCountersFile.deletingLastPathComponent().path, group.countersDirectory.path)
         XCTAssertEqual(group.devThresholdsFile.lastPathComponent, "dev_thresholds.json")
         XCTAssertNoThrow(try Markers.check(MarkerName.tunnelAlive))
+    }
+
+    /// Nothing in the app group goes into a backup (docs/IOS.md §13).
+    func testTheAppGroupIsKeptOutOfBackups() throws {
+        let group = AppGroup(root: root)
+        // A file an older build wrote, unmarked.
+        try Data("{}".utf8).write(to: root.appendingPathComponent("tamper.json"))
+        XCTAssertFalse(Backups.isExcluded(root.appendingPathComponent("tamper.json")))
+        try group.prepare()
+        for url in [group.coreDirectory, group.countersDirectory, group.markersDirectory,
+                    root.appendingPathComponent("tamper.json")] {
+            XCTAssertTrue(Backups.isExcluded(url), url.lastPathComponent)
+        }
+        // Every file written from here on is a new file, and marked again.
+        let ledger = TamperLedger(group: group)
+        _ = try ledger.update { $0.sawOff(.settingsCleared, nowMs: 1) }
+        _ = try ledger.update { $0.sawOn(.settings) }
+        XCTAssertTrue(Backups.isExcluded(ledger.url))
+        _ = try ChoicesStore(group: group).ensureSettings()
+        XCTAssertTrue(Backups.isExcluded(group.filterConfigFile))
+        try SettingsStore(group: group).save(.default)
+        XCTAssertTrue(Backups.isExcluded(group.settingsFile))
+        let progress = SetupProgressStore(group: group)
+        try progress.update { $0.screenTimeDone = true }
+        XCTAssertTrue(Backups.isExcluded(progress.url))
+        try Markers(group: group).touch(MarkerName.tunnelAlive, nowMs: 1)
+        XCTAssertTrue(Backups.isExcluded(group.markersDirectory.appendingPathComponent(MarkerName.tunnelAlive)))
+        // A counter's directory, in a fresh container (an extension may
+        // write it before the app or the tunnel ever ran).
+        let fresh = AppGroup(root: root.appendingPathComponent("fresh", isDirectory: true))
+        try Counter(group: fresh, name: CounterName.shieldShown).increment()
+        XCTAssertTrue(Backups.isExcluded(fresh.countersDirectory))
     }
 
     func testSettingsDefaultsFollowTheSpec() {
@@ -176,6 +198,20 @@ final class FaroKitTests: XCTestCase {
             for _ in 0..<rounds { _ = try? counter.increment() }
         }
         XCTAssertEqual(counter.value(), UInt64(8 * rounds))
+    }
+
+    /// The one lock helper the counters, the tamper ledger and the pending
+    /// changes share: it creates the lock file, and each store keeps its
+    /// own error.
+    func testTheFileLockCreatesItsFileAndThrowsTheCallersError() throws {
+        struct Refused: Error, Equatable {}
+        let lock = root.appendingPathComponent("a.lock")
+        XCTAssertEqual(try withFileLock(lock, failure: Refused()) { fd in fd >= 0 }, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path))
+        let nowhere = root.appendingPathComponent("missing/a.lock")
+        XCTAssertThrowsError(try withFileLock(nowhere, failure: Refused()) { _ in }) {
+            XCTAssertEqual($0 as? Refused, Refused())
+        }
     }
 }
 

@@ -1,7 +1,11 @@
 //! # faro-proto
 //!
-//! Wire types shared by every Faro component: the device client, `faro-server`
-//! and (via generated TypeScript) the ally web app.
+//! Wire types shared by every Faro component: the device client and
+//! `faro-server` use them directly, and the web app mirrors them by hand
+//! (the signing and encryption code in `web/src/lib/crypto`, the API types in
+//! `web/src/lib/types.ts`). The shared test vectors
+//! (`crates/faro-crypto/tests/data/web-vectors.json`) check that the signing
+//! and encryption port agrees with this crate and `faro-crypto`.
 //!
 //! Signed and hashed structures expose a `signing_bytes()` method that builds
 //! a **canonical, domain-separated** byte string (see [`encoding::Canonical`]
@@ -11,6 +15,7 @@
 pub mod api;
 pub mod block;
 pub mod body;
+pub mod crockford;
 pub mod encoding;
 pub mod event;
 pub mod group;

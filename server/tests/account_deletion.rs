@@ -6,10 +6,8 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use faro_crypto::{seal_item, Recipient};
 use faro_proto::api::DeviceState;
-use faro_proto::report::{ReportHeader, ReportUpload};
-use faro_proto::{EventKind, Hash32, Urgency, UserId};
+use faro_proto::{EventKind, Urgency, UserId};
 use faro_server::db::repo::deletion::{Clears, EMAIL_COLUMNS, USER_COLUMNS};
 use faro_server::deletion;
 use serde_json::{json, Value};
@@ -55,37 +53,6 @@ async fn purge_pass(t: &TestApp) -> deletion::PurgeSummary {
     deletion::run_once(&t.state).await.expect("purge pass")
 }
 
-fn report(t: &TestApp, dev: &TestDevice, member: &UserId, keys: &MemberKeys) -> ReportUpload {
-    let mut header = ReportHeader {
-        v: 1,
-        instance_id: t.instance_id(),
-        member_id: member.clone(),
-        device_id: dev.id.clone(),
-        period_start_ms: 1_800_000_000_000,
-        period_end_ms: 1_800_000_000_000 + DAY,
-        first_seq: Some(0),
-        last_seq: Some(1),
-        body_hash: Hash32::ZERO,
-        body_len: 0,
-    };
-    let body = seal_item(
-        b"{\"daily\":\"report\"}",
-        &header.body_aad(),
-        &[Recipient {
-            user_id: member.clone(),
-            pubkey: keys.enc.public(),
-        }],
-    )
-    .unwrap();
-    header.body_hash = body.body_hash();
-    header.body_len = body.ciphertext.len() as u64;
-    ReportUpload {
-        sig: dev.key.sign(&header),
-        header,
-        body,
-    }
-}
-
 /// sam: a member with an active device (events, a report, blobs), a
 /// pending device, allies pat and lee, notification preferences, a
 /// shorter retention window, an open ally invitation and an unused enroll
@@ -127,7 +94,7 @@ async fn world() -> World {
     let r = t.post_events(&dev, &evs).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let r = t
-        .device_post(&dev, "/v1/reports", &report(&t, &dev, &sam, &keys))
+        .device_post(&dev, "/v1/reports", &t.report(&dev, &sam, &keys))
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     assert_eq!(
@@ -702,6 +669,51 @@ async fn the_purge_waits_for_mail_to_work() {
 }
 
 #[tokio::test]
+async fn retention_never_prunes_deletion_notices_still_waiting_to_be_sent() {
+    // #236: the shortest alert window a member may choose is as long as
+    // the hold. A notice still queued then must survive retention, so the
+    // purge keeps waiting for it.
+    let w = world().await;
+    let t = &w.t;
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/retention",
+            Some(json!({ "alert_days": 7 })),
+            Some(&w.sam_s),
+        )
+        .await;
+    assert!(r.status.is_success(), "{:?}", r.body);
+    t.clock.advance_ms(MIN);
+    t.mailer.set_failing(true);
+    assert_eq!(
+        request_deletion(t, &w.sam_s, SAM).await.status,
+        StatusCode::ACCEPTED
+    );
+    deliver_all(t).await;
+    t.clock.advance_ms(HOLD + DAY);
+    deliver_all(t).await;
+    faro_server::retention::run_once(&t.state).await.unwrap();
+    async fn notices(t: &TestApp) -> i64 {
+        count(
+            &t.state,
+            "SELECT COUNT(*) FROM notifications n JOIN alerts a ON a.id = n.alert_id
+             WHERE a.kind IN ('account_deleted', 'ally_deleted') AND n.status = 'pending'",
+        )
+        .await
+    }
+    assert!(notices(t).await > 0, "the queued notices survive");
+    let s = purge_pass(t).await;
+    assert_eq!((s.purged, s.waiting), (0, 1));
+    // Mail works again: the notices go out, and only then the purge runs.
+    t.mailer.set_failing(false);
+    deliver_all(t).await;
+    assert!(told(t, &w.pat.email, "sam is deleting their Faro account") >= 1);
+    assert_eq!(notices(t).await, 0);
+    assert_eq!(purge_pass(t).await.purged, 1);
+}
+
+#[tokio::test]
 async fn the_purge_leaves_nothing_about_the_person_and_nothing_else_changes() {
     let mut w = world().await;
     let t = &w.t;
@@ -770,7 +782,7 @@ async fn the_purge_leaves_nothing_about_the_person_and_nothing_else_changes() {
         "account_deleted"
     );
     let r = t
-        .device_post(&w.dev, "/v1/reports", &report(t, &w.dev, &w.sam, &w.keys))
+        .device_post(&w.dev, "/v1/reports", &t.report(&w.dev, &w.sam, &w.keys))
         .await;
     assert_eq!(r.error_code(), "account_deleted");
     let grace = i64::try_from(t.state.settings().liveness.grace_secs).unwrap() * 1000;
@@ -987,6 +999,58 @@ async fn a_purge_interrupted_halfway_finishes_on_the_next_pass() {
     assert_eq!(purge_pass(t).await.purged, 1);
     assert!(!user_exists(t, &w.sam).await);
     assert_nothing_left(&rows_naming(t, &w.sam, SAM).await);
+}
+
+/// A column that holds a user id but has no foreign key is easy to miss in
+/// the purge. The only ones are the group roster's: signed history (the
+/// entries and snapshots name their signers) and the mirror of the roster's
+/// head, whose row is needed to check the facilitator's signed removal that
+/// follows a purge. They are listed under "What remains" in ARCHITECTURE.md
+/// §12 (#253). A new one fails here until it is purged or listed there.
+#[tokio::test]
+async fn ids_without_a_foreign_key_are_the_documented_ones() {
+    let t = TestApp::new().await;
+    let pool = t.state.db().pool();
+    let tables: Vec<String> = sqlx::query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| r.try_get("name").unwrap())
+    .collect();
+    let listed: BTreeSet<(&str, &str)> = USER_COLUMNS.iter().map(|(t, c, _)| (*t, *c)).collect();
+    let mut found = BTreeSet::new();
+    for table in &tables {
+        let fks: BTreeSet<String> =
+            sqlx::query("SELECT \"from\" AS c FROM pragma_foreign_key_list($1)")
+                .bind(table)
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.try_get("c").unwrap())
+                .collect();
+        for col in columns_of(&t, table).await {
+            let names_a_user = col == "user_id" || col == "signer_id";
+            if names_a_user
+                && !fks.contains(&col)
+                && !listed.contains(&(table.as_str(), col.as_str()))
+            {
+                found.insert((table.clone(), col));
+            }
+        }
+    }
+    let documented: BTreeSet<(String, String)> = [
+        ("group_roster_log", "signer_id"),
+        ("group_roster_members", "user_id"),
+        ("group_roster_snapshots", "signer_id"),
+    ]
+    .into_iter()
+    .map(|(t, c)| (t.to_owned(), c.to_owned()))
+    .collect();
+    assert_eq!(found, documented);
 }
 
 /// The guard against a future migration adding a reference to `users`

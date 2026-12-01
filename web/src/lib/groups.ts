@@ -190,7 +190,7 @@ export function parseEmails(text: string): { emails: string[]; invalid: string[]
 export function describeInvited(sent: number, skipped: number): string {
 	const s = `${sent} ${sent === 1 ? 'invitation' : 'invitations'} sent.`;
 	if (!skipped) return s;
-	return `${s} ${skipped} ${skipped === 1 ? 'was' : 'were'} left out: already in the group, already invited, or not an address Faro could use.`;
+	return `${s} ${skipped} ${skipped === 1 ? 'was' : 'were'} left out: repeated, already invited, or not someone Faro could invite.`;
 }
 
 // ---- Errors ----------------------------------------------------------------
@@ -204,6 +204,8 @@ const MESSAGES: Record<string, string> = {
 	last_facilitator:
 		"You are the group's only facilitator. Make someone else a facilitator first, then you can step down or leave.",
 	too_many_facilitators: 'A group can have at most 32 facilitators.',
+	facilitator_offer_pending:
+		'Someone else has been asked to be a facilitator. Wait for their answer, or withdraw it first.',
 	limit_below_size: 'The limit is below the number of people already in the group.',
 	invalid_max_participants: 'The limit must be a whole number of at least 1.',
 	invalid_name: 'A group name is 1 to 100 characters.',
@@ -243,46 +245,7 @@ export function isInviteToken(t: string): boolean {
 	return TOKEN_SHAPE.test(t);
 }
 
-/** `#token=…` from a location hash. */
-export function tokenFromHash(hash: string): string {
-	return (new URLSearchParams(hash.replace(/^#/, '')).get('token') ?? '').trim();
-}
-
-const PENDING_KEY = 'faro.pendingGroupInvite';
-const PENDING_MAX_AGE_MS = 7 * DAY_MS;
-
-/** Keep a group invitation across a sign-in (the link arrives by email). */
-export function savePendingGroupInvite(token: string) {
-	try {
-		localStorage.setItem(PENDING_KEY, JSON.stringify({ token, saved_at: Date.now() }));
-	} catch {
-		// No storage: the person opens the link again after signing in.
-	}
-}
-
-export function pendingGroupInvite(): string | null {
-	try {
-		const raw = localStorage.getItem(PENDING_KEY);
-		if (!raw) return null;
-		const v = JSON.parse(raw) as { token?: unknown; saved_at?: unknown };
-		if (typeof v.token !== 'string' || typeof v.saved_at !== 'number') return null;
-		if (Date.now() - v.saved_at > PENDING_MAX_AGE_MS) {
-			clearPendingGroupInvite();
-			return null;
-		}
-		return v.token;
-	} catch {
-		return null;
-	}
-}
-
-export function clearPendingGroupInvite() {
-	try {
-		localStorage.removeItem(PENDING_KEY);
-	} catch {
-		// Nothing to clear.
-	}
-}
+export { tokenFromHash } from './link-token.ts';
 
 // ---- Sharing and pairing suggestions (GROUPS.md §8.2, §8.5) ---------------
 

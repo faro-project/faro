@@ -28,6 +28,15 @@
 //! be used: it is recorded as rejected, by BLAKE3, and never downloaded
 //! again. Nothing else changes.
 //!
+//! **Local failures.** A bundle that passes every check of its own but
+//! that this computer can't use (ONNX Runtime refuses the model, or the
+//! check crashed) is not the bundle's proven fault: it is tried again at
+//! the next checks, up to [`MAX_LOAD_ATTEMPTS`] times per client version
+//! ([`Slot::failed`]), and then left alone until the client is updated or
+//! the project publishes another. At a start, an installed model that
+//! ONNX Runtime refuses is not reported as changed: the packaged one is
+//! used for that run and the installed one is tried again at the next.
+//!
 //! **Hot swap.** The checked classifier or categorizer goes into [`Swaps`],
 //! which the core takes between two captures and hands to the detector.
 //! No frame is involved: the model is built from the files, not from
@@ -77,12 +86,17 @@ pub const BLOCKLIST_NOTICE: &str = "update-blocklist.txt";
 /// `integrity_failure` components for an installed artifact that no
 /// longer matches what was installed. Fixed strings, never manifest text.
 pub const MODEL_UPDATE_CHANGED: &str = "image model update (changed)";
-pub const BLOCKLIST_UPDATE_CHANGED: &str = "domain list update (changed)";
-/// A packaged domain bundle that is there but doesn't load.
-pub const BLOCKLIST_CHANGED: &str = "domain list (changed)";
+pub const BLOCKLIST_UPDATE_CHANGED: &str = faro_detect::DOMAINS_UPDATE_CHANGED;
+/// A packaged domain bundle that isn't the one its manifest pins.
+pub const BLOCKLIST_CHANGED: &str = faro_detect::DOMAINS_CHANGED;
+/// A packaged domain list that is there but can't be used.
+pub const BLOCKLIST_UNUSABLE: &str = faro_detect::DOMAINS_UNUSABLE;
 /// The packaged service's domain bundle is not there: the package ships
 /// one, so it was removed.
-pub const BLOCKLIST_MISSING: &str = "domain list (missing)";
+pub const BLOCKLIST_MISSING: &str = faro_detect::DOMAINS_MISSING;
+/// Checks that try a bundle this computer couldn't use, per client
+/// version, before it is left alone ([`Slot::failed`]).
+pub const MAX_LOAD_ATTEMPTS: u32 = 3;
 
 const MODEL_MANIFEST_FILE: &str = "manifest.json";
 const DOMAINS_MANIFEST_FILE: &str = "domains.manifest.json";
@@ -112,6 +126,20 @@ pub struct Slot {
     /// Bundles that were signed but failed the checks, by BLAKE3 (`b3:…`),
     /// with the reason. Never downloaded again.
     pub rejected: BTreeMap<String, String>,
+    /// Bundles that passed their checks but couldn't be used here, by
+    /// BLAKE3: tried again until [`MAX_LOAD_ATTEMPTS`] for one client
+    /// version.
+    pub failed: BTreeMap<String, LoadFailures>,
+}
+
+/// A bundle this computer couldn't use ([`Slot::failed`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadFailures {
+    /// The client version that tried. Another one starts again.
+    pub client: String,
+    pub attempts: u32,
+    /// The last failure.
+    pub reason: String,
 }
 
 /// `update-artifacts.json`.
@@ -362,7 +390,7 @@ pub fn load_packaged_domains(
         }
         Err(e) => {
             tracing::error!(error = %e, path = %path.display(), "the packaged domain list does not load");
-            (None, Some(integrity(BLOCKLIST_CHANGED)))
+            (None, Some(integrity(faro_detect::domains_failure(&e))))
         }
     }
 }
@@ -433,6 +461,17 @@ pub enum ArtifactOutcome {
     Rejected { version: Version, reason: String },
     /// Rejected by an earlier check.
     PreviouslyRejected { version: Version, reason: String },
+    /// Passed its checks, but this computer couldn't use it (ONNX Runtime
+    /// refused it, or the check crashed): not installed, and tried again
+    /// at the next check. `attempts` so far, for this client version.
+    NotLoaded {
+        version: Version,
+        reason: String,
+        attempts: u32,
+    },
+    /// It failed that way [`MAX_LOAD_ATTEMPTS`] times: not tried again
+    /// until the client is updated.
+    GaveUp { version: Version, reason: String },
 }
 
 /// Why an unpacked bundle can't be used.
@@ -441,6 +480,10 @@ enum Refusal {
     Rejected(String),
     /// Something local failed (disk, permissions): try again later.
     Local(CheckError),
+    /// The bundle passed its checks but couldn't be used here (ONNX Runtime
+    /// refused the verified model, or the check panicked): try again, a
+    /// few times ([`MAX_LOAD_ATTEMPTS`]).
+    Unusable(String),
 }
 
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> CheckError + '_ {
@@ -561,7 +604,16 @@ impl Artifacts {
                         tracing::info!(kind = ?kind, version = %cur.version, "using the copy from the update channel");
                         ready = Some(r);
                     }
+                    Err(Refusal::Unusable(e)) => {
+                        // Its files still match: not tamper. Kept for the
+                        // next start.
+                        tracing::warn!(kind = ?kind, version = %cur.version, error = %e, "the copy from the update channel can't be used now; using the packaged one");
+                    }
                     Err(e) => {
+                        let e = match e {
+                            Refusal::Rejected(r) | Refusal::Unusable(r) => r,
+                            Refusal::Local(e) => e.to_string(),
+                        };
                         tracing::error!(kind = ?kind, version = %cur.version, error = %e, "the copy from the update channel no longer matches what was installed; using the packaged one");
                         tamper.push(integrity(match kind {
                             TargetKind::Model => MODEL_UPDATE_CHANGED,
@@ -590,18 +642,15 @@ impl Artifacts {
 
     /// Load an installed copy again, checking its manifest against the
     /// record first.
-    fn reload(&self, kind: TargetKind, dir: &Path, cur: &Installed) -> Result<Ready, String> {
+    fn reload(&self, kind: TargetKind, dir: &Path, cur: &Installed) -> Result<Ready, Refusal> {
         let manifest = dir.join(manifest_file(kind));
-        let bytes = std::fs::read(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+        let bytes = std::fs::read(&manifest)
+            .map_err(|e| Refusal::Rejected(format!("{}: {e}", manifest.display())))?;
         if Hash32::of(&bytes) != cur.manifest_blake3 {
-            return Err("the manifest changed".into());
+            return Err(Refusal::Rejected("the manifest changed".into()));
         }
-        let version = Version::parse(&cur.version).map_err(|e| e.to_string())?;
-        match load(self.cfg.runtime.as_ref(), kind, &manifest, &version) {
-            Ok(r) => Ok(r),
-            Err(Refusal::Rejected(r)) => Err(r),
-            Err(Refusal::Local(e)) => Err(e.to_string()),
-        }
+        let version = Version::parse(&cur.version).map_err(|e| Refusal::Rejected(e.to_string()))?;
+        load(self.cfg.runtime.as_ref(), kind, &manifest, &version)
     }
 
     fn packaged(&self, kind: TargetKind) -> Option<&Version> {
@@ -647,7 +696,7 @@ fn load(
     match kind {
         TargetKind::Model => {
             let runtime =
-                runtime.ok_or_else(|| Refusal::Rejected("this build can't run models".into()))?;
+                runtime.ok_or_else(|| Refusal::Unusable("this build can't run models".into()))?;
             let model = load_model(manifest).map_err(refusal)?;
             let info = model.info().clone();
             check_version(&info.version, version)?;
@@ -655,7 +704,7 @@ fn load(
             let label = format!("{} {}", info.name, info.version);
             let c = runtime
                 .open(model)
-                .map_err(|e| Refusal::Rejected(format!("the model doesn't load: {e}")))?;
+                .map_err(|e| Refusal::Unusable(format!("the model doesn't load: {e}")))?;
             Ok(Ready::Model(c, label))
         }
         _ => {
@@ -752,7 +801,7 @@ fn payload_name(kind: TargetKind, manifest: &[u8]) -> Result<String, Refusal> {
 fn unpack(kind: TargetKind, bundle: &Path, staging: &Path) -> Result<(PathBuf, Hash32), Refusal> {
     let name = |m: &[u8]| match payload_name(kind, m) {
         Ok(n) => Ok(n),
-        Err(Refusal::Rejected(r)) => Err(r),
+        Err(Refusal::Rejected(r) | Refusal::Unusable(r)) => Err(r),
         Err(Refusal::Local(e)) => Err(e.to_string()),
     };
     unpack_bundle(bundle, staging, manifest_file(kind), name).map_err(|e| match e {
@@ -895,10 +944,22 @@ impl ClientUpdater {
         {
             return Ok(ArtifactOutcome::UpToDate);
         }
-        if let Some(reason) = slot.rejected.get(&target.blake3.to_prefixed_hex()) {
+        let key = target.blake3.to_prefixed_hex();
+        if let Some(reason) = slot.rejected.get(&key) {
             return Ok(ArtifactOutcome::PreviouslyRejected {
                 version,
                 reason: reason.clone(),
+            });
+        }
+        let client = self.spec.installed.to_string();
+        if let Some(f) = slot
+            .failed
+            .get(&key)
+            .filter(|f| f.client == client && f.attempts >= MAX_LOAD_ATTEMPTS)
+        {
+            return Ok(ArtifactOutcome::GaveUp {
+                version,
+                reason: f.reason.clone(),
             });
         }
 
@@ -915,7 +976,7 @@ impl ClientUpdater {
                 Ok::<_, Refusal>((ready, manifest_blake3))
             })
             .await
-            .unwrap_or_else(|e| Err(Refusal::Rejected(format!("the check did not finish: {e}"))))
+            .unwrap_or_else(|e| Err(Refusal::Unusable(format!("the check did not finish: {e}"))))
         };
         let _ = std::fs::remove_file(&bundle);
         let (ready, manifest_blake3) = match loaded {
@@ -924,14 +985,32 @@ impl ClientUpdater {
                 let _ = std::fs::remove_dir_all(&staging);
                 return Err(e);
             }
+            Err(Refusal::Unusable(reason)) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                let mut record = a.record();
+                let failed = &mut record.slot_mut(kind).failed;
+                failed.retain(|_, f| f.client == client);
+                let f = failed.entry(key).or_insert(LoadFailures {
+                    client,
+                    attempts: 0,
+                    reason: String::new(),
+                });
+                f.attempts += 1;
+                f.reason = reason.clone();
+                let attempts = f.attempts;
+                a.cfg.dir.write_json(RECORD_FILE, &record)?;
+                tracing::warn!(kind = ?kind, %version, %reason, attempts, "the update can't be used on this computer; will try again");
+                return Ok(ArtifactOutcome::NotLoaded {
+                    version,
+                    reason,
+                    attempts,
+                });
+            }
             Err(Refusal::Rejected(reason)) => {
                 let _ = std::fs::remove_dir_all(&staging);
                 tracing::error!(kind = ?kind, %version, %reason, "refusing the update: it is signed, but fails the checks");
                 let mut record = a.record();
-                record
-                    .slot_mut(kind)
-                    .rejected
-                    .insert(target.blake3.to_prefixed_hex(), reason.clone());
+                record.slot_mut(kind).rejected.insert(key, reason.clone());
                 a.cfg.dir.write_json(RECORD_FILE, &record)?;
                 return Ok(ArtifactOutcome::Rejected { version, reason });
             }
@@ -958,6 +1037,7 @@ impl ClientUpdater {
         if parse(&slot.highest).is_none_or(|h| version > h) {
             slot.highest = Some(version.to_string());
         }
+        slot.failed.remove(&key);
         a.cfg.dir.write_json(RECORD_FILE, &record)?;
         if let Some(old) = old.filter(|o| o.blake3 != target.blake3) {
             let _ = std::fs::remove_dir_all(store.join(hex::encode(old.blake3.as_bytes())));
@@ -1079,6 +1159,13 @@ mod tests {
             let (d, t) = load_packaged_domains(&p, required);
             assert!(d.is_none());
             assert_eq!(component(t).as_deref(), Some(BLOCKLIST_CHANGED));
+        }
+        // A manifest that doesn't parse: there, but it can't be used.
+        std::fs::write(&p, b"{ not a manifest").unwrap();
+        for required in [false, true] {
+            let (d, t) = load_packaged_domains(&p, required);
+            assert!(d.is_none());
+            assert_eq!(component(t).as_deref(), Some(BLOCKLIST_UNUSABLE));
         }
     }
 

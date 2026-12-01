@@ -7,6 +7,7 @@
 //! | Running in a VM | `sysctl kern.hv_vmm_present` | `VirtualMachine` (context) |
 //! | VPN tunnel up | `getifaddrs` | `VpnActive` (context) |
 //! | A large window hidden from capture | `CGWindowListCopyWindowInfo` | `WindowHiddenFromCapture { app }` (urgent), see [`crate::hidden_windows`] |
+//! | One display fails every capture while the others work | [`DisplayHealth`], written by [`crate::MacScreenCapture`] | `CaptureFailing { consecutive_failures }` (urgent) |
 //!
 //! Every signal is **edge-triggered**: it is reported once when the
 //! condition starts, not on every poll, and re-arms when the condition ends.
@@ -39,7 +40,8 @@
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use faro_platform::{PermissionState, TamperSignal, TamperSignals};
+use faro_platform::vpn::is_routable_tunnel_addr;
+use faro_platform::{DisplayHealth, PermissionState, TamperSignal, TamperSignals};
 
 use crate::capture::screen_capture_permission;
 use crate::foreground::accessibility_trusted;
@@ -179,17 +181,6 @@ fn is_tunnel_name(name: &str) -> bool {
     })
 }
 
-/// Addresses that indicate a routed tunnel (see module docs).
-fn is_routable_tunnel_addr(addr: &IpAddr) -> bool {
-    match addr {
-        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_loopback() && !v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            let link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
-            !v6.is_unspecified() && !v6.is_loopback() && !link_local
-        }
-    }
-}
-
 /// Pure VPN heuristic over an interface snapshot (see module docs).
 pub fn vpn_active(addrs: &[InterfaceAddr]) -> bool {
     let up_running = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
@@ -217,6 +208,8 @@ pub fn observe() -> TamperObservation {
 pub struct MacTamper {
     last: TamperObservation,
     hidden: HiddenWindowTracker,
+    /// Written by the capture side; see [`DisplayHealth`].
+    displays: DisplayHealth,
 }
 
 impl Default for MacTamper {
@@ -236,7 +229,15 @@ impl MacTamper {
                 ..now
             },
             hidden: HiddenWindowTracker::new(),
+            displays: DisplayHealth::default(),
         }
+    }
+
+    /// Also report displays that keep failing to capture, as recorded by
+    /// the [`crate::MacScreenCapture`] sharing `displays`.
+    pub fn with_display_health(mut self, displays: DisplayHealth) -> Self {
+        self.displays = displays;
+        self
     }
 
     /// Feed an observation and return the signals it triggers.
@@ -247,6 +248,20 @@ impl MacTamper {
     }
 }
 
+impl MacTamper {
+    /// A display that never captures while the others do (one monitor
+    /// failing every time) would otherwise go unnoticed.
+    fn display_signals(&self) -> Vec<TamperSignal> {
+        self.displays
+            .take_edges()
+            .into_iter()
+            .map(|(_, n)| TamperSignal::CaptureFailing {
+                consecutive_failures: n,
+            })
+            .collect()
+    }
+}
+
 impl TamperSignals for MacTamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
         let now = observe();
@@ -254,8 +269,11 @@ impl TamperSignals for MacTamper {
         // Without Screen Recording every other window reads "not shared"
         // (see `hidden_windows`), so only read with it.
         if now.screen_recording {
-            out.extend(self.hidden.observe(&hidden_windows::read_now()));
+            let now = std::time::Instant::now();
+            let reading = hidden_windows::read_now(self.hidden.trusts_unreliable_at(now));
+            out.extend(self.hidden.observe_at(&reading, now));
         }
+        out.extend(self.display_signals());
         out
     }
 }
@@ -285,6 +303,7 @@ mod tests {
         let mut t = MacTamper {
             last: obs(true, true, false, false),
             hidden: HiddenWindowTracker::new(),
+            displays: DisplayHealth::default(),
         };
         assert_eq!(
             t.observe(obs(false, true, false, false)),
@@ -312,6 +331,7 @@ mod tests {
         let mut t = MacTamper {
             last: obs(false, false, false, false),
             hidden: HiddenWindowTracker::new(),
+            displays: DisplayHealth::default(),
         };
         assert!(t.observe(obs(false, false, false, false)).is_empty());
     }
@@ -321,6 +341,7 @@ mod tests {
         let mut t = MacTamper {
             last: obs(true, false, false, false),
             hidden: HiddenWindowTracker::new(),
+            displays: DisplayHealth::default(),
         };
         assert_eq!(
             t.observe(obs(true, false, true, true)),
@@ -339,6 +360,34 @@ mod tests {
             assert!(s.is_context_only());
         }
         assert!(!revoked(PERMISSION_SCREEN_RECORDING).is_context_only());
+    }
+
+    /// Regression (#208): a display that failed every capture while another
+    /// worked was dropped without a word.
+    #[test]
+    fn a_display_that_keeps_failing_is_capture_failing() {
+        let health = DisplayHealth::default();
+        let t = MacTamper {
+            last: obs(true, true, false, false),
+            hidden: HiddenWindowTracker::new(),
+            displays: health.clone(),
+        };
+        for _ in 0..faro_platform::DISPLAY_FAIL_AFTER {
+            assert!(t.display_signals().is_empty());
+            health.record(&[1], &[2]);
+        }
+        assert_eq!(
+            t.display_signals(),
+            vec![TamperSignal::CaptureFailing {
+                consecutive_failures: faro_platform::DISPLAY_FAIL_AFTER
+            }]
+        );
+        health.record(&[1], &[2]);
+        assert!(t.display_signals().is_empty(), "once");
+        assert!(!t
+            .display_signals()
+            .iter()
+            .any(TamperSignal::is_context_only));
     }
 
     fn iface(name: &str, flags: i32, addr: &str) -> InterfaceAddr {

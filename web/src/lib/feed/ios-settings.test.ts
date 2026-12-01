@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bodyTitle, describeBody } from './describe.ts';
-import { describeIosSetting, isIosKey } from './ios-settings.ts';
+import { describeIosSetting, hours, isIosKey } from './ios-settings.ts';
 import type { EventBody } from '../types.ts';
 
 const IPHONE = 'iPhone-X';
@@ -123,4 +123,13 @@ test('other categories and unknown keys', () => {
 	);
 	assert.match(mixed[0], /^This will take effect on iPhone-X tomorrow/);
 	assert.equal(mixed[1], 'ios.something new: a → b');
+});
+
+test('a delay reads the same for iPhones and computers', () => {
+	assert.equal(hours('0'), 'no wait');
+	assert.equal(hours('1'), '1 hour');
+	assert.equal(hours('24'), '24 hours');
+	assert.equal(hours('0.5'), '0.5 hours');
+	assert.equal(hours('soon'), 'soon');
+	assert.equal(hours(undefined), 'unset');
 });

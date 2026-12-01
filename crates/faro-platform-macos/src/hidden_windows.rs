@@ -13,8 +13,10 @@
 //!
 //! For every on-screen window: owner pid, owner name, layer, alpha, size and
 //! sharing state. For the owner of a hidden window: its bundle id, display
-//! name and executable path. Never the window's title (`kCGWindowName`) or
-//! anything drawn in it. The signal carries the app's display name only.
+//! name, executable path and code signature (signing identifier, Team ID,
+//! the Developer ID certificate's organization). Never the window's title
+//! (`kCGWindowName`) or anything drawn in it. The signal carries the app's
+//! display name and who signed it ([`hidden_app`]).
 //!
 //! # When the reading counts
 //!
@@ -25,22 +27,39 @@
 //! * nothing is read while Screen Recording is missing (the permission
 //!   itself is reported by `PermissionRevoked`);
 //! * a poll in which normal windows of two or more other apps all read `0`
-//!   is treated as unreliable and skipped ([`looks_unreliable`]). With the
-//!   permission, ordinary windows read `1`; a permission that has just been
-//!   granted to a running process can still read `0` until it restarts.
-//!   The cost: someone running two apps whose every window is hidden, with
-//!   no other window on screen, isn't reported by this check.
+//!   is unreliable ([`looks_unreliable`], [`Reading::Unreliable`]). With
+//!   the permission, ordinary windows read `1`; a permission that has just
+//!   been granted to a running process can still read `0` until it
+//!   restarts. Such polls are skipped, but not for ever: once every poll
+//!   has been unreliable for [`TRUST_UNRELIABLE_AFTER`] (while the
+//!   permission reads granted, since nothing is read otherwise), the
+//!   readings are taken as they are and the apps reported. Someone running
+//!   two apps whose every window is hidden, with no other window on
+//!   screen, is reported then, as is an agent stuck with a stale grant.
 //!
 //! # Which windows count
 //!
-//! A hidden window counts when it is on screen, not fully transparent, and
-//! at least [`MIN_STRIP_SIDE`] points on its shorter side, so thin strips
-//! (toolbars, menus, call controls, the borders some screen-sharing tools
-//! draw) are left out. An app is reported when its counting hidden windows
-//! add up to [`MIN_HIDDEN_AREA`] (200 × 200 points), on any window layer,
-//! for [`FIRE_AFTER_POLLS`] polls in a row. Each app is reported once, and
-//! again only after it has had no hidden window for [`REARM_AFTER_POLLS`]
-//! polls.
+//! A hidden window counts when it is on screen and not fully transparent.
+//! Thin strips, under [`MIN_STRIP_SIDE`] points on their shorter side
+//! (toolbars, menus, call controls, the four borders some screen-sharing
+//! tools draw), count only once an app has [`MIN_STRIPS`] of them or
+//! more, so a viewer can't get around the check by cutting itself into
+//! strips. An app is reported when its counting hidden windows add up to
+//! [`MIN_HIDDEN_AREA`] (200 × 200 points), on any window layer, for
+//! [`FIRE_AFTER_POLLS`] polls in a row. It is reported again every
+//! [`REPORT_AGAIN_AFTER`] while it goes on, and after it has had no
+//! hidden window for [`REARM_AFTER`], as if it were new.
+//!
+//! # Which app
+//!
+//! An app's name and bundle id are its own to choose, so neither
+//! identifies it. Apps are told apart by their code signature where they
+//! have one (Team ID and signing identifier, or Apple's own), else by
+//! executable path, and the signal says who signed the app next to its
+//! name: "Viewer (signed by Example Inc.)", "Viewer (team ABCDE12345)",
+//! "Viewer (signed by Apple)" or "Viewer (unsigned)" ([`Signer`]). So an
+//! app can call itself "1Password", but it can't sign itself as
+//! 1Password's developer, and it can't hide behind another app's report.
 //!
 //! # What is allowed
 //!
@@ -70,24 +89,17 @@
 //! would have to check each app's code signature (team id), since a bundle
 //! id can be copied by anyone.
 
-use std::collections::HashMap;
-
-use faro_platform::TamperSignal;
+pub use faro_platform::hidden_windows::{
+    app_label, HiddenApp, HiddenWindowTracker, Reading, FIRE_AFTER_POLLS, MAX_APP_LABEL,
+    MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE, REARM_AFTER, REPORT_AGAIN_AFTER,
+    TRUST_UNRELIABLE_AFTER,
+};
+use faro_platform::hidden_windows::{
+    apps_with_enough_area, non_empty_label as non_empty, HiddenArea,
+};
 
 /// `kCGWindowSharingNone`.
 pub const SHARING_NONE: i64 = 0;
-/// Hidden windows thinner than this (points) never count.
-pub const MIN_STRIP_SIDE: f64 = 64.0;
-/// Total hidden area (square points) at which an app is reported.
-pub const MIN_HIDDEN_AREA: f64 = 200.0 * 200.0;
-/// Polls in a row an app must hide windows before it is reported, so a
-/// window that flashes past during a transition doesn't count.
-pub const FIRE_AFTER_POLLS: u32 = 2;
-/// Polls without a hidden window before an app can be reported again (five
-/// minutes at the agent's 2 s poll).
-pub const REARM_AFTER_POLLS: u32 = 150;
-/// Longest app name the signal carries, in characters.
-pub const MAX_APP_LABEL: usize = 64;
 
 /// Normal application windows live on layer 0.
 const NORMAL_WINDOW_LAYER: i64 = 0;
@@ -132,6 +144,23 @@ pub struct WindowInfo {
     pub owner_name: Option<String>,
 }
 
+/// Who signed the process that owns a hidden window, as Security.framework
+/// verified it against the running code.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Signer {
+    /// Apple's own code (`anchor apple`).
+    Apple,
+    /// A Developer ID Application certificate, which names the developer.
+    DeveloperId { team: String, organization: String },
+    /// Another certificate with a Team ID (the Mac App Store, a
+    /// development certificate).
+    Team(String),
+    /// Ad hoc, unsigned, or a signature that doesn't check out: nothing
+    /// vouches for the app's name.
+    #[default]
+    Unsigned,
+}
+
 /// The process that owns a hidden window.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Process {
@@ -143,28 +172,23 @@ pub struct Process {
     /// code-signing identifier [`OS_PROGRAMS`] lists for its path (only
     /// checked for processes at a listed path).
     pub platform_verified: bool,
+    pub signer: Signer,
+    /// The signing identifier, when [`Process::signer`] is not
+    /// [`Signer::Unsigned`].
+    pub signing_id: Option<String>,
 }
 
-/// An app with enough hidden window area this poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HiddenApp {
-    /// Stable identity: bundle id, else executable path, else pid.
-    pub key: String,
-    /// What the signal says.
-    pub name: String,
+/// On screen and drawn at all.
+fn shown(w: &WindowInfo) -> bool {
+    w.pid > 0 && w.alpha > 0.0 && w.width > 0.0 && w.height > 0.0
 }
 
-/// One poll's result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reading {
-    /// The window list can't be trusted this poll (see module docs).
-    Unknown,
-    /// Apps hiding windows, front to back (possibly none).
-    Hidden(Vec<HiddenApp>),
+fn is_strip(w: &WindowInfo) -> bool {
+    w.width.min(w.height) < MIN_STRIP_SIDE
 }
 
 fn visible(w: &WindowInfo) -> bool {
-    w.pid > 0 && w.alpha > 0.0 && w.width.min(w.height) >= MIN_STRIP_SIDE
+    shown(w) && !is_strip(w)
 }
 
 /// Whether normal windows of two or more other processes all read "not
@@ -195,31 +219,20 @@ pub fn is_allowed_os_process(p: &Process) -> bool {
             .is_some_and(|path| OS_PROGRAMS.iter().any(|(listed, _)| *listed == path))
 }
 
-/// Control characters removed, trimmed, at most [`MAX_APP_LABEL`]
-/// characters.
-pub fn app_label(name: &str) -> String {
-    let cut: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(MAX_APP_LABEL)
-        .collect();
-    cut.trim_end().to_owned()
-}
-
-fn non_empty(s: Option<&str>) -> Option<String> {
-    s.map(app_label).filter(|s| !s.is_empty())
-}
-
-fn hidden_app(pid: i32, p: &Process, owner_name: Option<&str>) -> HiddenApp {
-    let key = p
-        .bundle_id
-        .clone()
-        .or_else(|| p.exe_path.clone())
-        .filter(|k| !k.is_empty())
-        .unwrap_or_else(|| format!("pid:{pid}"));
+/// The app's identity and what the signal calls it (see module docs).
+pub fn hidden_app(pid: i32, p: &Process, owner_name: Option<&str>) -> HiddenApp {
+    let signed_id = p.signing_id.as_deref().filter(|id| !id.is_empty());
+    let key = match (&p.signer, signed_id) {
+        (Signer::Apple, Some(id)) => format!("apple:{id}"),
+        (Signer::DeveloperId { team, .. } | Signer::Team(team), Some(id)) => {
+            format!("team:{team}:{id}")
+        }
+        _ => p
+            .exe_path
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .map_or_else(|| format!("pid:{pid}"), |e| format!("path:{e}")),
+    };
     let exe_name = p
         .exe_path
         .as_deref()
@@ -230,120 +243,80 @@ fn hidden_app(pid: i32, p: &Process, owner_name: Option<&str>) -> HiddenApp {
         .or_else(|| non_empty(p.bundle_id.as_deref()))
         .or_else(|| non_empty(exe_name))
         .unwrap_or_else(|| "An unnamed app".to_owned());
-    HiddenApp { key, name }
+    let by = match &p.signer {
+        Signer::Apple => "signed by Apple".to_owned(),
+        Signer::DeveloperId { organization, .. } => match non_empty(Some(organization)) {
+            Some(org) => format!("signed by {org}"),
+            None => "signed by an unnamed developer".to_owned(),
+        },
+        Signer::Team(team) => format!("team {}", app_label(team)),
+        Signer::Unsigned => "unsigned".to_owned(),
+    };
+    HiddenApp {
+        key,
+        name: format!("{name} ({by})"),
+    }
 }
 
 /// Apps hiding enough window area in `windows` (front to back), skipping
 /// `own_pid` and macOS's own processes. `resolve` is only called for pids
-/// that own a counting hidden window.
-pub fn read(
+/// that own a hidden window.
+pub fn read(windows: &[WindowInfo], own_pid: i32, resolve: impl FnMut(i32) -> Process) -> Reading {
+    read_lazily(windows, own_pid, resolve, true)
+}
+
+/// [`read`], but an unreliable reading resolves no process and lists no
+/// app unless `resolve_if_unreliable`: in that state every window reads
+/// hidden, and resolving every app's signature on every poll would be
+/// wasted until the tracker would believe it
+/// ([`HiddenWindowTracker::trusts_unreliable_at`]).
+pub fn read_lazily(
     windows: &[WindowInfo],
     own_pid: i32,
     mut resolve: impl FnMut(i32) -> Process,
+    resolve_if_unreliable: bool,
 ) -> Reading {
-    if looks_unreliable(windows, own_pid) {
-        return Reading::Unknown;
+    let unreliable = looks_unreliable(windows, own_pid);
+    if unreliable && !resolve_if_unreliable {
+        return Reading::Unreliable(Vec::new());
     }
     // Hidden area per pid, in front-to-back order of first appearance.
-    let mut per_pid: Vec<(i32, f64, Option<&str>)> = Vec::new();
+    let mut per_pid: Vec<(i32, HiddenArea, Option<&str>)> = Vec::new();
     for w in windows {
-        if w.sharing != SHARING_NONE || w.pid == own_pid || !visible(w) {
+        if w.sharing != SHARING_NONE || w.pid == own_pid || !shown(w) {
             continue;
         }
-        let area = w.width * w.height;
+        let area = HiddenArea::of(w.width, w.height);
         match per_pid.iter_mut().find(|(pid, _, _)| *pid == w.pid) {
-            Some(entry) => entry.1 += area,
+            Some(entry) => entry.1.add(area),
             None => per_pid.push((w.pid, area, w.owner_name.as_deref())),
         }
     }
-    // Several processes of one app (same bundle id) add up.
-    let mut per_app: Vec<(HiddenApp, f64)> = Vec::new();
-    for (pid, area, owner_name) in per_pid {
+    // Several processes of one app (one signature, or one executable) add
+    // up.
+    let apps = apps_with_enough_area(per_pid.into_iter().filter_map(|(pid, area, owner_name)| {
         let p = resolve(pid);
-        if is_allowed_os_process(&p) {
-            continue;
-        }
-        let app = hidden_app(pid, &p, owner_name);
-        match per_app.iter_mut().find(|(a, _)| a.key == app.key) {
-            Some(entry) => entry.1 += area,
-            None => per_app.push((app, area)),
-        }
-    }
-    Reading::Hidden(
-        per_app
-            .into_iter()
-            .filter(|(_, area)| *area >= MIN_HIDDEN_AREA)
-            .map(|(app, _)| app)
-            .collect(),
-    )
-}
-
-#[derive(Debug)]
-struct AppState {
-    seen: u32,
-    absent: u32,
-    reported: bool,
-}
-
-/// Turns readings into edge-triggered signals (see module docs).
-#[derive(Debug, Default)]
-pub struct HiddenWindowTracker {
-    apps: HashMap<String, AppState>,
-}
-
-impl HiddenWindowTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feed one poll's reading. An unknown reading changes nothing.
-    pub fn observe(&mut self, reading: &Reading) -> Vec<TamperSignal> {
-        let Reading::Hidden(apps) = reading else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for app in apps {
-            let s = self.apps.entry(app.key.clone()).or_insert(AppState {
-                seen: 0,
-                absent: 0,
-                reported: false,
-            });
-            s.seen = s.seen.saturating_add(1);
-            s.absent = 0;
-            if !s.reported && s.seen >= FIRE_AFTER_POLLS {
-                s.reported = true;
-                out.push(TamperSignal::WindowHiddenFromCapture {
-                    app: app.name.clone(),
-                });
-            }
-        }
-        self.apps.retain(|key, s| {
-            if apps.iter().any(|a| &a.key == key) {
-                return true;
-            }
-            s.seen = 0;
-            s.absent = s.absent.saturating_add(1);
-            s.reported && s.absent < REARM_AFTER_POLLS
-        });
-        out
+        (!is_allowed_os_process(&p)).then(|| (hidden_app(pid, &p, owner_name), area))
+    }));
+    if unreliable {
+        Reading::Unreliable(apps)
+    } else {
+        Reading::Hidden(apps)
     }
 }
 
-pub use live::{on_screen_windows, read_now, resolve_process};
+pub use live::{on_screen_windows, read_now, resolve_process, signer};
 
 mod live {
     use super::*;
+    use crate::cf;
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::NSRunningApplication;
-    use objc2_core_foundation::{CFDictionary, CFString};
+    use objc2_core_foundation::CFDictionary;
     use objc2_core_graphics::{
         kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName,
         kCGWindowOwnerPID, kCGWindowSharingState, CGWindowListCopyWindowInfo, CGWindowListOption,
     };
-    use std::ffi::c_void;
-    use std::ptr;
-
-    use crate::cf;
 
     /// Every on-screen window, front to back. Titles are not read.
     pub fn on_screen_windows() -> Vec<WindowInfo> {
@@ -396,113 +369,62 @@ mod live {
         String::from_utf8(buf).ok()
     }
 
-    type CFTypeRef = *const c_void;
-
-    #[link(name = "Security", kind = "framework")]
-    extern "C" {
-        static kSecGuestAttributePid: CFTypeRef;
-        fn SecCodeCopyGuestWithAttributes(
-            host: CFTypeRef,
-            attributes: CFTypeRef,
-            flags: u32,
-            guest: *mut CFTypeRef,
-        ) -> i32;
-        fn SecRequirementCreateWithString(
-            text: CFTypeRef,
-            flags: u32,
-            requirement: *mut CFTypeRef,
-        ) -> i32;
-        fn SecCodeCheckValidity(code: CFTypeRef, flags: u32, requirement: CFTypeRef) -> i32;
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        static kCFTypeDictionaryKeyCallBacks: c_void;
-        static kCFTypeDictionaryValueCallBacks: c_void;
-        fn CFNumberCreate(alloc: CFTypeRef, the_type: isize, value: *const c_void) -> CFTypeRef;
-        fn CFDictionaryCreate(
-            alloc: CFTypeRef,
-            keys: *const CFTypeRef,
-            values: *const CFTypeRef,
-            count: isize,
-            key_callbacks: *const c_void,
-            value_callbacks: *const c_void,
-        ) -> CFTypeRef;
-        fn CFRelease(cf: CFTypeRef);
-    }
-
-    extern "C" {
-        fn csops(pid: i32, ops: u32, useraddr: *mut c_void, usersize: usize) -> i32;
-    }
-
-    const CS_OPS_STATUS: u32 = 0;
-    /// `CS_PLATFORM_BINARY`: the kernel treats the code as part of the OS.
-    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
-    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
-
     /// Whether `pid` is a platform binary (kernel flag) whose code
     /// satisfies `anchor apple and identifier "<identifier>"` (checked by
     /// Security.framework against the live process, so a copy of the file
     /// elsewhere, or a process that merely claims the bundle id, fails).
     pub fn is_platform_binary(pid: i32, identifier: &str) -> bool {
-        let mut flags: u32 = 0;
-        // SAFETY: `flags` is a writable u32 and the size passed is 4.
-        let rc = unsafe { csops(pid, CS_OPS_STATUS, (&raw mut flags).cast(), 4) };
-        if rc != 0 || flags & CS_PLATFORM_BINARY == 0 {
+        use crate::codesign::{flags::CS_PLATFORM_BINARY, kernel_status, Guest, Requirement};
+        if kernel_status(pid).is_none_or(|s| s & CS_PLATFORM_BINARY == 0) {
             return false;
         }
         if identifier.contains(['"', '\\']) {
             return false;
         }
-        let text = CFString::from_str(&format!("anchor apple and identifier \"{identifier}\""));
-        let mut req: CFTypeRef = ptr::null();
-        // SAFETY: `text` is a valid CFString; `req` receives a +1 reference.
-        let status = unsafe {
-            SecRequirementCreateWithString((&*text as *const CFString).cast(), 0, &mut req)
-        };
-        if status != 0 || req.is_null() {
+        let Ok(req) = Requirement::parse(&format!("anchor apple and identifier \"{identifier}\""))
+        else {
             return false;
-        }
-        let mut ok = false;
-        // SAFETY: every object created below is released before returning;
-        // the key and callbacks are immutable framework statics.
-        unsafe {
-            let num = CFNumberCreate(
-                ptr::null(),
-                K_CF_NUMBER_SINT32_TYPE,
-                (&raw const pid).cast(),
-            );
-            if !num.is_null() {
-                let keys = [kSecGuestAttributePid];
-                let values = [num];
-                let attrs = CFDictionaryCreate(
-                    ptr::null(),
-                    keys.as_ptr(),
-                    values.as_ptr(),
-                    1,
-                    &raw const kCFTypeDictionaryKeyCallBacks,
-                    &raw const kCFTypeDictionaryValueCallBacks,
-                );
-                if !attrs.is_null() {
-                    let mut code: CFTypeRef = ptr::null();
-                    if SecCodeCopyGuestWithAttributes(ptr::null(), attrs, 0, &mut code) == 0
-                        && !code.is_null()
-                    {
-                        ok = SecCodeCheckValidity(code, 0, req) == 0;
-                        CFRelease(code);
-                    }
-                    CFRelease(attrs);
-                }
-                CFRelease(num);
-            }
-            CFRelease(req);
-        }
-        ok
+        };
+        Guest::by_pid(pid).is_ok_and(|g| g.check(Some(&req)).is_ok())
     }
 
-    /// Bundle id, display name and executable path of `pid`, and whether it
-    /// is a verified Apple platform binary (only checked at a listed path).
-    /// Must run in an autorelease pool.
+    /// Who signed the running process `pid`, and its signing identifier,
+    /// checked against the running code ([`crate::codesign::Guest::check`]);
+    /// anything that doesn't check out is [`Signer::Unsigned`].
+    pub fn signer(pid: i32) -> (Signer, Option<String>) {
+        use crate::codesign::{flags, Guest, Requirement};
+        let unsigned = (Signer::Unsigned, None);
+        let Ok(guest) = Guest::by_pid(pid) else {
+            return unsigned;
+        };
+        if guest.check(None).is_err() {
+            return unsigned;
+        }
+        let Ok(info) = guest.signing_info() else {
+            return unsigned;
+        };
+        if info.dynamic_status & flags::CS_VALID == 0 || info.static_flags & flags::CS_ADHOC != 0 {
+            return unsigned;
+        }
+        let Some(id) = info.identifier.clone().filter(|id| !id.is_empty()) else {
+            return unsigned;
+        };
+        let apple =
+            Requirement::parse("anchor apple").is_ok_and(|req| guest.check(Some(&req)).is_ok());
+        let signer = match (apple, info.team_id.clone().filter(|t| !t.is_empty())) {
+            (true, _) => Signer::Apple,
+            (false, Some(team)) => match info.developer_id_organization() {
+                Some(organization) => Signer::DeveloperId { team, organization },
+                None => Signer::Team(team),
+            },
+            (false, None) => return unsigned,
+        };
+        (signer, Some(id))
+    }
+
+    /// Bundle id, display name and executable path of `pid`, who signed
+    /// it, and whether it is a verified Apple platform binary (only checked
+    /// at a listed path). Must run in an autorelease pool.
     pub fn resolve_process(pid: i32) -> Process {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
         let exe_path = exe_path(pid);
@@ -512,8 +434,11 @@ mod live {
                 .find(|(listed, _)| *listed == path)
                 .is_some_and(|(_, id)| is_platform_binary(pid, id))
         });
+        let (signer, signing_id) = signer(pid);
         Process {
             platform_verified,
+            signer,
+            signing_id,
             bundle_id: app
                 .as_ref()
                 .and_then(|a| a.bundleIdentifier())
@@ -527,10 +452,19 @@ mod live {
     }
 
     /// One live reading, skipping this process's own windows. The caller
-    /// checks Screen Recording first (see module docs).
-    pub fn read_now() -> Reading {
+    /// checks Screen Recording first (see module docs). An unreliable
+    /// reading lists its apps only if `resolve_if_unreliable`
+    /// ([`read_lazily`]).
+    pub fn read_now(resolve_if_unreliable: bool) -> Reading {
         let own = std::process::id() as i32;
-        autoreleasepool(|_| read(&on_screen_windows(), own, resolve_process))
+        autoreleasepool(|_| {
+            read_lazily(
+                &on_screen_windows(),
+                own,
+                resolve_process,
+                resolve_if_unreliable,
+            )
+        })
     }
 }
 
@@ -559,7 +493,7 @@ mod tests {
                 "/Applications/App{pid}.app/Contents/MacOS/App{pid}"
             )),
             name: Some(format!("App {pid}")),
-            platform_verified: false,
+            ..Process::default()
         }
     }
 
@@ -569,20 +503,21 @@ mod tests {
             exe_path: Some(path.into()),
             name: Some("System thing".into()),
             platform_verified: true,
+            ..Process::default()
         }
     }
 
     fn names(r: &Reading) -> Vec<String> {
         match r {
             Reading::Hidden(a) => a.iter().map(|a| a.name.clone()).collect(),
-            Reading::Unknown => panic!("unexpected unknown reading"),
+            Reading::Unreliable(_) => panic!("unexpected unreliable reading"),
         }
     }
 
     #[test]
     fn large_hidden_window_of_an_app_is_found() {
         let ws = [win(10, 1, 800.0, 600.0), win(20, 0, 800.0, 600.0)];
-        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20"]);
+        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20 (unsigned)"]);
     }
 
     #[test]
@@ -611,7 +546,7 @@ mod tests {
             win(20, 0, 150.0, 150.0),
             win(20, 0, 150.0, 150.0),
         ];
-        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20"]);
+        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20 (unsigned)"]);
     }
 
     #[test]
@@ -622,7 +557,7 @@ mod tests {
             win(21, 0, 150.0, 150.0),
         ];
         let same = |_| third_party(20);
-        assert_eq!(names(&read(&ws, ME, same)), ["App 20"]);
+        assert_eq!(names(&read(&ws, ME, same)), ["App 20 (unsigned)"]);
     }
 
     #[test]
@@ -630,7 +565,7 @@ mod tests {
         let mut panel = win(20, 0, 800.0, 600.0);
         panel.layer = 3;
         let ws = [win(10, 1, 800.0, 600.0), panel];
-        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20"]);
+        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20 (unsigned)"]);
     }
 
     #[test]
@@ -663,7 +598,40 @@ mod tests {
             win(ME, 1, 300.0, 200.0),
         ];
         assert!(looks_unreliable(&ws, ME));
-        assert_eq!(read(&ws, ME, third_party), Reading::Unknown);
+        let Reading::Unreliable(apps) = read(&ws, ME, third_party) else {
+            panic!("reliable");
+        };
+        let apps: Vec<_> = apps.into_iter().map(|a| a.name).collect();
+        assert_eq!(apps, ["App 10 (unsigned)", "App 20 (unsigned)"]);
+        // Read lazily, nothing is resolved.
+        let reading = read_lazily(&ws, ME, |_| panic!("resolved"), false);
+        assert_eq!(reading, Reading::Unreliable(Vec::new()));
+    }
+
+    /// Regression (#209): strips never counted, so a viewer cut into
+    /// strips under 64 points was never reported.
+    #[test]
+    fn many_strips_add_up_but_a_border_does_not() {
+        let strips =
+            |pid, n| -> Vec<WindowInfo> { (0..n).map(|_| win(pid, 0, 1600.0, 60.0)).collect() };
+        let mut ws = vec![win(10, 1, 800.0, 600.0)];
+        ws.extend(strips(20, MIN_STRIPS));
+        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20 (unsigned)"]);
+        // The four sides of a thick border around a shared screen.
+        let border = [
+            win(30, 0, 1710.0, 12.0),
+            win(30, 0, 1710.0, 12.0),
+            win(30, 0, 12.0, 1100.0),
+            win(30, 0, 12.0, 1100.0),
+        ];
+        assert!(border.iter().map(|w| w.width * w.height).sum::<f64>() > MIN_HIDDEN_AREA);
+        let mut ws = vec![win(10, 1, 800.0, 600.0)];
+        ws.extend(border);
+        assert_eq!(names(&read(&ws, ME, third_party)), Vec::<String>::new());
+        // Strips add to a window too, once there are enough of them.
+        let mut ws = vec![win(10, 1, 800.0, 600.0), win(40, 0, 150.0, 150.0)];
+        ws.extend((0..MIN_STRIPS).map(|_| win(40, 0, 100.0, 40.0)));
+        assert_eq!(names(&read(&ws, ME, third_party)), ["App 40 (unsigned)"]);
     }
 
     #[test]
@@ -677,7 +645,7 @@ mod tests {
             win(20, 0, 1710.0, 1000.0),
             win(20, 0, 400.0, 300.0),
         ];
-        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20"]);
+        assert_eq!(names(&read(&ws, ME, third_party)), ["App 20 (unsigned)"]);
     }
 
     #[test]
@@ -794,93 +762,126 @@ mod tests {
             name: Some("  Viewer\u{7}\n".into()),
             ..Process::default()
         };
-        assert_eq!(hidden_app(9, &p, None).name, "Viewer");
-        assert_eq!(hidden_app(9, &p, None).key, "org.example.v");
+        assert_eq!(hidden_app(9, &p, None).name, "Viewer (unsigned)");
+        // A bundle id is the app's own claim: never the identity.
+        assert_eq!(hidden_app(9, &p, None).key, "pid:9");
         let p = Process {
             bundle_id: None,
             exe_path: Some("/Users/a/bin/viewer".into()),
             name: None,
             ..Process::default()
         };
-        assert_eq!(hidden_app(9, &p, Some("")).name, "viewer");
-        assert_eq!(hidden_app(9, &p, None).key, "/Users/a/bin/viewer");
+        assert_eq!(hidden_app(9, &p, Some("")).name, "viewer (unsigned)");
+        assert_eq!(hidden_app(9, &p, None).key, "path:/Users/a/bin/viewer");
         let a = hidden_app(9, &Process::default(), None);
         assert_eq!(
             (a.key.as_str(), a.name.as_str()),
-            ("pid:9", "An unnamed app")
+            ("pid:9", "An unnamed app (unsigned)")
         );
         assert_eq!(app_label(&"x".repeat(200)).chars().count(), MAX_APP_LABEL);
     }
 
-    fn hidden(names: &[&str]) -> Reading {
-        Reading::Hidden(
-            names
-                .iter()
-                .map(|n| HiddenApp {
-                    key: n.to_string(),
-                    name: n.to_string(),
-                })
-                .collect(),
-        )
+    fn signed(name: &str, bundle_id: &str, signer: Signer, id: &str) -> Process {
+        Process {
+            bundle_id: Some(bundle_id.into()),
+            exe_path: Some(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
+            name: Some(name.into()),
+            signer,
+            signing_id: Some(id.into()),
+            ..Process::default()
+        }
     }
 
-    fn signal(app: &str) -> TamperSignal {
-        TamperSignal::WindowHiddenFromCapture { app: app.into() }
-    }
-
+    /// Regression (#209): an app named itself, and was tracked by its
+    /// bundle id, so it could pass as another product and share its report.
     #[test]
-    fn reported_once_after_two_polls() {
-        let mut t = HiddenWindowTracker::new();
-        assert!(
-            t.observe(&hidden(&["V"])).is_empty(),
-            "one poll is not enough"
+    fn apps_are_named_and_told_apart_by_signature() {
+        let dev = |team: &str, org: &str| Signer::DeveloperId {
+            team: team.into(),
+            organization: org.into(),
+        };
+        let real = signed(
+            "1Password",
+            "com.1password.1password",
+            dev("2BUA8C4S2C", "AgileBits Inc."),
+            "com.1password.1password",
         );
-        assert_eq!(t.observe(&hidden(&["V"])), [signal("V")]);
-        for _ in 0..100 {
-            assert!(t.observe(&hidden(&["V"])).is_empty(), "not every poll");
-        }
+        let copy = signed("1Password", "com.1password.1password", Signer::Unsigned, "");
+        let other_team = signed(
+            "1Password",
+            "com.1password.1password",
+            Signer::Team("ZZZZZZZZZZ".into()),
+            "com.1password.1password",
+        );
+        let a = hidden_app(5, &real, None);
+        assert_eq!(a.name, "1Password (signed by AgileBits Inc.)");
+        assert_eq!(a.key, "team:2BUA8C4S2C:com.1password.1password");
+        let b = hidden_app(6, &copy, None);
+        assert_eq!(b.name, "1Password (unsigned)");
+        assert_eq!(
+            b.key,
+            "path:/Applications/1Password.app/Contents/MacOS/1Password"
+        );
+        let c = hidden_app(7, &other_team, None);
+        assert_eq!(c.name, "1Password (team ZZZZZZZZZZ)");
+        assert_ne!(c.key, a.key);
+        let apple = signed(
+            "Script Editor",
+            "com.apple.ScriptEditor2",
+            Signer::Apple,
+            "com.apple.ScriptEditor2",
+        );
+        assert_eq!(
+            hidden_app(8, &apple, None).name,
+            "Script Editor (signed by Apple)"
+        );
+        assert_eq!(
+            hidden_app(8, &apple, None).key,
+            "apple:com.apple.ScriptEditor2"
+        );
+        // A copy hiding windows next to the real app is its own report.
+        let ws = [
+            win(10, 1, 800.0, 600.0),
+            win(5, 0, 800.0, 600.0),
+            win(6, 0, 800.0, 600.0),
+        ];
+        let resolve = |pid| if pid == 5 { real.clone() } else { copy.clone() };
+        assert_eq!(
+            names(&read(&ws, ME, resolve)),
+            [
+                "1Password (signed by AgileBits Inc.)",
+                "1Password (unsigned)"
+            ]
+        );
     }
 
+    /// The live signer of a running program: this test binary is signed
+    /// ad hoc at most, so it is unsigned; loginwindow is Apple's.
     #[test]
-    fn a_flash_never_fires() {
-        let mut t = HiddenWindowTracker::new();
-        for _ in 0..10 {
-            assert!(t.observe(&hidden(&["V"])).is_empty());
-            assert!(t.observe(&hidden(&[])).is_empty());
+    fn live_signers() {
+        assert_eq!(
+            live::signer(std::process::id() as i32),
+            (Signer::Unsigned, None)
+        );
+        assert_eq!(live::signer(i32::MAX), (Signer::Unsigned, None));
+        let out = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", "loginwindow"])
+            .output();
+        let pid = out.ok().and_then(|o| {
+            String::from_utf8(o.stdout)
+                .ok()?
+                .lines()
+                .next()?
+                .trim()
+                .parse::<i32>()
+                .ok()
+        });
+        if let Some(pid) = pid {
+            assert_eq!(
+                live::signer(pid),
+                (Signer::Apple, Some("com.apple.loginwindow".into()))
+            );
         }
     }
-
-    #[test]
-    fn rearms_only_after_a_long_absence() {
-        let mut t = HiddenWindowTracker::new();
-        t.observe(&hidden(&["V"]));
-        assert_eq!(t.observe(&hidden(&["V"])), [signal("V")]);
-        for _ in 0..REARM_AFTER_POLLS - 1 {
-            assert!(t.observe(&hidden(&[])).is_empty());
-        }
-        // Back before the re-arm: still silent.
-        t.observe(&hidden(&["V"]));
-        assert!(t.observe(&hidden(&["V"])).is_empty());
-        for _ in 0..REARM_AFTER_POLLS {
-            assert!(t.observe(&hidden(&[])).is_empty());
-        }
-        t.observe(&hidden(&["V"]));
-        assert_eq!(t.observe(&hidden(&["V"])), [signal("V")]);
-    }
-
-    #[test]
-    fn unknown_readings_change_nothing() {
-        let mut t = HiddenWindowTracker::new();
-        t.observe(&hidden(&["V"]));
-        assert!(t.observe(&Reading::Unknown).is_empty());
-        assert_eq!(t.observe(&hidden(&["V"])), [signal("V")]);
-    }
-
-    #[test]
-    fn apps_are_tracked_separately() {
-        let mut t = HiddenWindowTracker::new();
-        t.observe(&hidden(&["A"]));
-        assert_eq!(t.observe(&hidden(&["A", "B"])), [signal("A")]);
-        assert_eq!(t.observe(&hidden(&["B"])), [signal("B")]);
-    }
+    // The tracker's tests are in `faro_platform::hidden_windows`.
 }

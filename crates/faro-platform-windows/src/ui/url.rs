@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! HKLM\Software\Classes\faro
-//!     (Default)      REG_SZ  "URL:Faro Protocol"          URL_SCHEME_DESCRIPTION
+//!     (Default)      REG_SZ  "URL:Faro"          URL_SCHEME_DESCRIPTION
 //!     URL Protocol   REG_SZ  ""                           URL_PROTOCOL_VALUE
 //! HKLM\Software\Classes\faro\DefaultIcon
 //!     (Default)      REG_SZ  "C:\Program Files\Faro\faro-agent.exe",0     URL_DEFAULT_ICON
@@ -71,7 +71,7 @@ pub const OPEN_URL_COMMAND: &str = "open-url";
 /// The scheme's key under `HKEY_LOCAL_MACHINE`.
 pub const URL_SCHEME_KEY: &str = r"Software\Classes\faro";
 /// The scheme key's default value.
-pub const URL_SCHEME_DESCRIPTION: &str = "URL:Faro Protocol";
+pub const URL_SCHEME_DESCRIPTION: &str = "URL:Faro";
 /// The empty value that marks the key as a URL scheme.
 pub const URL_PROTOCOL_VALUE: &str = "URL Protocol";
 /// `…\faro\DefaultIcon`'s default value.
@@ -83,8 +83,8 @@ pub const URL_OPEN_COMMAND: &str = r#""C:\Program Files\Faro\faro-agent.exe" ope
 pub const INSTANCE_MUTEX: &str = r"Local\FaroAgentUi";
 /// `COPYDATASTRUCT::dwData` of a forwarded link ("FARO").
 pub const COPYDATA_LINK: usize = 0x4641_524F;
-/// The longest link accepted (as `faro_ipc::MAX_TARGET_LEN`).
-pub const MAX_LINK_LEN: usize = 4096;
+/// The longest link accepted, the same as `faro_client::link::MAX_LINK_LEN`.
+pub const MAX_LINK_LEN: usize = faro_proto::api::MAX_ENROLL_LINK_LEN;
 /// How long `open-url` waits for an agent that is still starting.
 pub const FORWARD_WAIT: Duration = Duration::from_secs(15);
 
@@ -259,7 +259,7 @@ fn find_agent_window() -> Option<(HWND, u32)> {
 
 /// Register the scheme for the current account only
 /// (`HKEY_CURRENT_USER\Software\Classes\faro`), to run `program open-url
-/// "%1"`. For development builds and the `session_ui` example: the MSI
+/// "%1"`. For development builds and the `win_session_ui` example: the MSI
 /// registers the packaged agent per machine, and a per-account entry
 /// overrides it, so the packaged agent never calls this.
 pub fn register_for_current_user(program: &Path) -> windows::core::Result<()> {

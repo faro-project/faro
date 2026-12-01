@@ -11,7 +11,7 @@
 // * `recovery_wrapped`: `{sign, enc}`, the same two secrets wrapped under
 //   the recovery code, likewise sharing one derivation.
 
-import { api, ApiError, seg } from '../api.ts';
+import { api, nullOn404, seg } from '../api.ts';
 import { b64, equal, unb64Fixed, wipe } from '../crypto/bytes.ts';
 import {
 	encPublicKey,
@@ -20,11 +20,8 @@ import {
 	signPublicKey
 } from '../crypto/keys.ts';
 import {
-	deriveFor,
 	deriveWrapKey,
 	generateRecoveryCode,
-	sameDerivation,
-	unwrapWithKey,
 	UnwrapError,
 	wrapWithKey,
 	type Progress
@@ -36,7 +33,6 @@ import {
 	memberBindingSigningBytes,
 	nextManifest,
 	signWith,
-	verifySigned,
 	type RecipientManifest,
 	type Signed
 } from '../crypto/proto.ts';
@@ -51,7 +47,8 @@ import {
 	type ManifestCheckpointStore,
 	type ManifestSource
 } from './manifest-trust.ts';
-import { rewrapMemberWrapped, type RewrapChoice } from './wrapping.ts';
+import { rewrapMemberWrapped, sameJson, type RewrapChoice } from './wrapping.ts';
+import { localStore } from '../storage.ts';
 
 export const MIN_PASSPHRASE = 10;
 
@@ -111,105 +108,31 @@ export async function createMemberKeys(
 	} finally {
 		wipe(pw.key, rc.key);
 	}
-	await api.put('/v1/me/keys', body);
+	try {
+		await api.put('/v1/me/keys', body);
+	} catch (e) {
+		// The answer may be lost after the keys were stored. If the stored keys
+		// are these, it worked, and the recovery code must still be shown.
+		const stored = await getMemberKeys().catch(() => null);
+		if (!stored || !sameJson(stored.wrapped_sign_key, body.wrapped_sign_key)) throw e;
+	}
 	return { keys: { userId: user.id, signSeed, signPk, encSecret, encPk }, recoveryCode };
 }
 
 export function getMemberKeys(): Promise<MemberKeysBlob | null> {
-	return api.get<MemberKeysBlob>('/v1/me/keys').catch((e) => {
-		if (e instanceof ApiError && e.status === 404) return null;
-		throw e;
-	});
+	return nullOn404(api.get<MemberKeysBlob>('/v1/me/keys'));
 }
 
-/**
- * Open the member keys with the passphrase, or with the recovery code when
- * `recovery` is set (the code must already be normalized). Checks that the
- * secrets match the stored public keys and that the encryption key binding
- * is signed by the signing key, so a tampered blob can't slip in other keys.
- */
-export async function unlockMemberKeys(
-	blob: MemberKeysBlob,
-	userId: string,
-	secret: string,
-	recovery: boolean,
-	onProgress?: Progress
-): Promise<MemberKeys> {
-	let wSign: unknown, wEnc: unknown;
-	if (recovery) {
-		const r = blob.recovery_wrapped as Partial<RecoveryWrapped> | null;
-		if (!r?.sign || !r?.enc) {
-			throw new UnwrapError('unsupported', 'These keys have no recovery copy in this format.');
-		}
-		wSign = r.sign;
-		wEnc = r.enc;
-	} else {
-		wSign = blob.wrapped_sign_key;
-		wEnc = blob.wrapped_enc_key;
-	}
-	const k = await deriveFor(wSign, secret, onProgress);
-	let signSeed: Uint8Array | null = null;
-	let encSecret: Uint8Array | null = null;
-	try {
-		signSeed = unwrapWithKey(wSign, k);
-		if (sameDerivation(wEnc, k)) {
-			encSecret = unwrapWithKey(wEnc, k);
-		} else {
-			const k2 = await deriveFor(wEnc, secret);
-			try {
-				encSecret = unwrapWithKey(wEnc, k2);
-			} finally {
-				wipe(k2.key);
-			}
-		}
-	} catch (e) {
-		wipe(signSeed, encSecret);
-		throw e;
-	} finally {
-		wipe(k.key);
-	}
-	const signPk = signPublicKey(signSeed);
-	const encPk = encPublicKey(encSecret);
-	const binding = blob.enc_binding;
-	const ok =
-		signSeed.length === 32 &&
-		encSecret.length === 32 &&
-		equal(signPk, unb64Fixed(blob.sign_pubkey, 32)) &&
-		equal(encPk, unb64Fixed(binding.member_enc_pubkey, 32)) &&
-		binding.member_id === userId &&
-		verifySigned(signPk, binding, memberBindingSigningBytes);
-	if (!ok) {
-		wipe(signSeed, encSecret);
-		throw new UnwrapError(
-			'unsupported',
-			'The keys stored on the server do not match their public halves.'
-		);
-	}
-	return {
-		userId,
-		signSeed: signSeed as MemberKeys['signSeed'],
-		signPk,
-		encSecret: encSecret as MemberKeys['encSecret'],
-		encPk
-	};
-}
+export { unlockMemberKeys, type Unlocked } from './unlock.ts';
 
 // ---- Recipient manifests --------------------------------------------------
 //
 // The rules are in `manifest-trust.ts`; this binds them to the API and to
 // localStorage.
 
-function storage(): Storage | null {
-	try {
-		return globalThis.localStorage ?? null;
-	} catch {
-		return null;
-	}
-}
-
 /** The highest list this browser has signed or seen for the member. */
 export function manifestStore(keys: MemberKeys, instanceId: string): ManifestCheckpointStore {
-	return storageManifestStore(storage(), instanceId, keys.userId);
+	return storageManifestStore(localStore(), instanceId, keys.userId);
 }
 
 /**
@@ -228,12 +151,9 @@ export async function latestManifest(
 function apiSource(keys: MemberKeys): ManifestSource {
 	return {
 		latest: () =>
-			api
-				.get<Signed<RecipientManifest>>(`/v1/members/${seg(keys.userId)}/recipient-manifest`)
-				.catch((e) => {
-					if (e instanceof ApiError && e.status === 404) return null;
-					throw e;
-				}),
+			nullOn404(
+				api.get<Signed<RecipientManifest>>(`/v1/members/${seg(keys.userId)}/recipient-manifest`)
+			),
 		put: (m) => api.put('/v1/me/recipient-manifest', m)
 	};
 }
@@ -305,7 +225,18 @@ export async function rewrapMemberKeys(
 		},
 		keyRewrapSigningBytes
 	);
-	await api.put('/v1/me/keys/wrapped', body);
+	try {
+		await api.put('/v1/me/keys/wrapped', body);
+	} catch (e) {
+		// The answer may be lost after the new copies were stored: then the old
+		// recovery code no longer works, so the new one must be shown.
+		const now = await getMemberKeys().catch(() => null);
+		const stored =
+			!!now &&
+			sameJson(now.wrapped_sign_key, JSON.parse(wrapped.wrapped_sign_key)) &&
+			sameJson(now.recovery_wrapped, JSON.parse(wrapped.recovery_wrapped));
+		if (!stored) throw e;
+	}
 	return recoveryCode;
 }
 

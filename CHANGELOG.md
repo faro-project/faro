@@ -1,0 +1,72 @@
+# Changelog
+
+What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
+
+## 0.1.1-beta.1 (in preparation)
+
+The review of the first beta ([#280](https://github.com/faro-project/faro/issues/280)) and what it found. Tracking issue: [#348](https://github.com/faro-project/faro/issues/348).
+
+### Changed for members and allies
+
+- **Report-lapse alerts.** An ally is now told when a computer keeps checking in but sends no new report for more than a day.
+- **Quiet hours follow a time zone** and so follow daylight-saving changes. Hours saved before this change keep a fixed offset until saved again.
+- **Tamper and deletion notices queued before an ally was removed still reach them.** Tamper-class emails are held by quiet hours for at most 12 hours.
+- **Pauses end by themselves after 24 hours,** and don't survive a restart. Nothing in the beta starts a pause yet.
+- **The problem report** also takes out the computer's name, the enrolled device name and the account names.
+- **Windows enrollment** is two prompts, the Windows UAC prompt and then a second box, "Faro: allow enrollment?". A cancelled approval has its own screen.
+- **The macOS agent is checked more strictly:** the service refuses an agent that isn't running with the hardened runtime. Hidden-window alerts name the app's signer, for example "Viewer (signed by Example Inc.)" or "(unsigned)", and report an app again every hour while it goes on.
+- **iPhone:** nothing in the app group goes into a backup, and a phone restored from a backup starts setup again. A refused recipient list shows a warning.
+- **Fingerprints and safety codes have separate names.** The 16-character value of a key is its **fingerprint**; **safety code** is only the 60-digit code that a member and an ally compare.
+
+### Phones
+
+- **Signing in works on Android and iPhone.** Both apps trusted no certificate authority at all, so every `https://` instance failed (Android said "network error"). Android now reads the system's certificate folders; the iPhone verifies through Apple's own trust evaluation, so a root installed and trusted with a configuration profile works too. A certificate failure now says so: "Couldn't verify this instance's certificate".
+- **The Android app has a new look** that matches the web app and the iPhone app: the same colours, type, wording and screens, in light and dark.
+- **Android:** a secure window is no longer covered by Settings in a split screen; a phone that was removed can enroll again; Leave Faro, a screen-lock check before enrolling and the device-protection signal are in; a missing domain list is an urgent alert.
+- **iPhone:** a missing domain list is an urgent alert and the filter reports off; lookups and daily reports survive clock changes; a stricter App Store rating no longer looks like settings were cleared; the tunnel's state reports itself honestly.
+
+### Changed for groups
+
+- **Offering the facilitator role needs the person's agreement.** It is an offer for 14 days, one at a time per group.
+- **Invitation limits:** 200 open invitations and 200 new ones a day per person, 3 a day to one address, and 10 join requests a day per person (2 per group). A declined invitation can't be repeated until it would have expired.
+- **A person can leave an archived group** and stop sharing in a group that is read-only.
+
+### Changed for operators
+
+- **Behind a reverse proxy,** Faro trusts `X-Forwarded-For` only from a loopback or private peer, and `faro-server doctor --behind-proxy` checks the setup. [SELF-HOSTING.md](docs/SELF-HOSTING.md) has an nginx example.
+- **Background work is isolated and visible.** One bad row or a panic no longer stops a worker, `doctor` and the admin overview show worker status, and a second `serve` on the same data refuses to start.
+- **Connections:** a stalled TLS handshake, an idle connection or a client that stops reading is cut off.
+- **Backups and restore:** symlinked files are archived as their bytes, leftovers are swept, and the restore steps warn about chain gaps.
+- **A server on `dev` mode with an `https://` public URL is refused** unless `dev_allow_https` is set.
+- **The admin groups list is paged** and `GET /admin/api/groups` answers `{groups, next_offset}`.
+
+### Changed for the update path
+
+- A mirror serves older roots it holds, limits on-demand fetches, and a client's status menu says when its instance has offered nothing for a week. A model ONNX Runtime refuses is retried, not blacklisted. Windows applies `min_os`.
+- **Windows signer pinning:** a build with a compiled-in signer ignores `ipc.agent_requirement` in `service.toml`, and the MSI no longer writes it. The service restarts after failures that aren't crashes.
+
+### Fixed
+
+- **Monitoring can't stop quietly.** If the capture side ends, the image model panics or keeps failing, or the event log is lost, the service raises an urgent alert (and restarts after a stopped capture).
+- **Detection:** a classification is reused for at most five captures in a row, and only for a near-identical screen.
+- **Windows:** the agent starts with a mitigation policy against loaded code, captures cover the whole monitor at any scaling, and a user-made desktop no longer passes as the secure desktop.
+
+- A device restored to an older copy now moves past what the instance holds and says so, instead of losing every new event.
+- A client under a path prefix signs the path the server sees.
+- The feed pages newest first, and a long window drops the oldest items, not the newest.
+- The web app approves the key on screen, not a snapshot of it. Passphrases are normalised (NFC).
+- Ed25519 verification is strict on both sides, and values have one parse on both sides.
+- A display that fails while another works is reported on a Mac, as on Windows.
+
+### For contributors
+
+- Every GitHub Action is pinned to a commit and checked in CI; release signing refuses a rollback or a wipe of what was published before, and starting a new root of trust works with the release scripts. Fuzz crash inputs and dev packages are no longer published openly.
+- Duplicate code was merged across the Rust crates, the web app and the iPhone app (about 30 places), with tests that pin the shared behaviour.
+
+### Documentation
+
+- README, STATUS, the guides, BETA, SELF-HOSTING and the design documents were brought in line with the code. CONTRIBUTING, a code of conduct, a changelog and issue and pull-request templates were added.
+
+## 0.1.0-beta.1
+
+The first closed-beta build, with the instance and web app, groups, the Mac, Windows and iPhone clients, website blocking on Mac and Windows, and the update mirror. It was built as a release dry run only and was never published.

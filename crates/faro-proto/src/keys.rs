@@ -355,7 +355,7 @@ pub struct AllyEndorsement {
     pub member_id: UserId,
     pub ally_id: UserId,
     pub ally_enc_pubkey: EncPublicKey,
-    /// Unix ms when the member approved this key. Lets devices prefer the newest.
+    /// Unix ms when the member approved this key.
     pub endorsed_at_ms: i64,
 }
 
@@ -597,6 +597,11 @@ mod tests {
         old.as_object_mut().unwrap().remove("format");
         let back: RecipientManifest = serde_json::from_value(old).unwrap();
         assert_eq!(back, m);
+        // Only a missing `format` does: `null` is refused (as the web app's
+        // `validateManifest` refuses it).
+        let mut null = v.clone();
+        null["format"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<RecipientManifest>(null).is_err());
     }
 
     #[test]

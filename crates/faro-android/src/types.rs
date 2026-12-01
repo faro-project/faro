@@ -59,20 +59,32 @@ pub enum CaptureError {
     /// The accessibility service isn't enabled or connected.
     #[error("the accessibility service is off")]
     PermissionDenied,
-    /// A `FLAG_SECURE` window of `package` is in front.
-    #[error("a secure window is in front")]
-    SecureWindow { package: String },
-    /// Rate limited, display off, the system's own secure window
-    /// (`reason` = [`SYSTEM_WINDOW`]), or an internal error.
+    /// A `FLAG_SECURE` window is on the screen (Android 14 and later: the
+    /// screenshot's secure-window error; before: a blank frame). Android
+    /// doesn't say which window is secure, so Kotlin lists the app windows
+    /// on the screen, and Rust decides whom to name
+    /// ([`crate::platform::secure_window_owner`]): never the system's own
+    /// UI while another app is visible next to it.
+    #[error("a secure window is on the screen")]
+    SecureWindow { windows: Vec<VisibleWindow> },
+    /// Rate limited, display off, or an internal error.
     #[error("capture unavailable: {reason}")]
     Unavailable { reason: String },
 }
 
-/// The [`CaptureError::Unavailable`] reason Kotlin gives when the window in
-/// front is the system's own secure UI (the lock screen, a permission or
-/// credential prompt). It is a skipped capture, never a failure that
-/// counts towards `capture_failing`.
-pub const SYSTEM_WINDOW: &str = "system window";
+/// An app window on the screen when a capture was refused for a secure
+/// window (one in full screen; two in split screen; more in freeform).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VisibleWindow {
+    /// Its app's package.
+    pub package: String,
+    /// The window the person is using (active or focused).
+    pub active: bool,
+    /// The class of the screen its app last brought to the front, as the
+    /// accessibility events name it, if known: tells the settings app's
+    /// credential prompt from its other screens.
+    pub activity: Option<String>,
+}
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for CaptureError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
@@ -122,6 +134,12 @@ pub enum AndroidTamper {
     /// Device admin `onDisableRequested` / `onDisabled`:
     /// `permission_revoked` (`device_admin`), urgent.
     DeviceAdminDisableRequested,
+    /// Faro isn't an active device admin, so it could be uninstalled or
+    /// force-stopped with nothing said until the missed check-in:
+    /// `permission_revoked` (`device_admin`, `never_granted` when it never
+    /// was), urgent. Kotlin raises it once the member has had time to
+    /// finish setup.
+    DeviceAdminInactive { never_granted: bool },
     /// A `FLAG_SECURE` window of `app` (its package) is in front. Rust
     /// debounces it like a capture refused for it.
     SecureWindow { app: String },
@@ -171,6 +189,27 @@ pub enum ApprovalState {
     /// The member removed the device (or the account was deleted). Final:
     /// enroll again with a new code.
     Refused,
+}
+
+/// How [`crate::FaroAndroid::leave`] ended. In each case monitoring has
+/// ended and the enrollment is cleared: the app can be uninstalled, or the
+/// phone enrolled again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LeaveOutcome {
+    /// The instance acknowledged the `goodbye`: the allies are told that
+    /// Faro was removed from this phone.
+    Told,
+    /// The `goodbye` was written but the instance didn't acknowledge it in
+    /// time; the allies will see that the phone stopped checking in.
+    NotConfirmed,
+    /// The member never approved this phone, so there were no allies to
+    /// tell.
+    NotApproved,
+    /// The instance had already retired this phone; the allies were told
+    /// then.
+    AlreadyRemoved,
+    /// The phone wasn't enrolled.
+    NotEnrolled,
 }
 
 /// What happened when the member tapped Reach out
@@ -224,7 +263,7 @@ pub struct AndroidStatus {
     pub paused_until_ms: Option<i64>,
     /// A stable code for what is wrong, if anything, so the app can offer
     /// the fix: `accessibility_off`, `capture_failing`, `unreachable`,
-    /// `identity_mismatch`, `removed`, `start_failed`.
+    /// `identity_mismatch`, `removed`, `left`, `start_failed`.
     pub problem: Option<String>,
 }
 
@@ -240,6 +279,11 @@ pub enum FaroAndroidError {
     /// Couldn't reach the instance, or it failed; try again later.
     #[error("{0}")]
     Network(String),
+    /// The instance answered, but its TLS certificate couldn't be verified
+    /// (an issuer this phone doesn't trust, an expired certificate, another
+    /// name). Not the phone's network; the instance's operator fixes it.
+    #[error("{0}")]
+    Certificate(String),
     /// The instance refused, isn't a Faro instance this app can use, or is
     /// too old to know Android.
     #[error("{0}")]

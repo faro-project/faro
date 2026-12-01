@@ -13,7 +13,7 @@
 //   posting must wait ("Waiting for a facilitator to update the group").
 // * `groupSafetyCode` in `crypto/roster.ts`, from `checkpointOf(state)`.
 
-import { api, ApiError, seg } from './api.ts';
+import { api, nullOn404, seg } from './api.ts';
 import { b64, equal, unb64, unb64Fixed, wipe, type Bytes } from './crypto/bytes.ts';
 import { newSigningSeed, signPublicKey } from './crypto/keys.ts';
 import {
@@ -43,14 +43,7 @@ import {
 	type RosterSource,
 	type SyncResult
 } from './roster-sync.ts';
-
-function storage(): Storage | null {
-	try {
-		return globalThis.localStorage ?? null;
-	} catch {
-		return null;
-	}
-}
+import { localStore } from './storage.ts';
 
 export function apiSource(groupId: string): RosterSource {
 	const base = `/v1/groups/${seg(groupId)}/roster`;
@@ -61,15 +54,12 @@ export function apiSource(groupId: string): RosterSource {
 				MAX_ROSTER_PAGE_BYTES
 			),
 		snapshot: (max) =>
-			api
-				.getCapped<Signed<RosterSnapshot>>(
+			nullOn404(
+				api.getCapped<Signed<RosterSnapshot>>(
 					max === null ? `${base}/snapshot` : `${base}/snapshot?max_seq=${max}`,
 					MAX_ROSTER_SNAPSHOT_BYTES
 				)
-				.catch((e) => {
-					if (e instanceof ApiError && e.status === 404) return null;
-					throw e;
-				})
+			)
 	};
 }
 
@@ -78,7 +68,7 @@ export async function loadRoster(groupId: string, userId: string): Promise<SyncR
 	const inst = await instance.load();
 	return syncRoster(
 		apiSource(groupId),
-		storageStore(storage(), userId, groupId),
+		storageStore(localStore(), userId, groupId),
 		inst.instance_id,
 		groupId
 	);
@@ -108,14 +98,9 @@ export async function currentEpochKey(
 	encSecret: Uint8Array,
 	epoch?: number
 ): Promise<{ epoch: number; key: Bytes } | null> {
-	let v: EpochKeyView;
-	try {
-		const q = epoch === undefined ? '' : `?epoch=${epoch}`;
-		v = await api.get<EpochKeyView>(`/v1/groups/${seg(groupId)}/epoch-key${q}`);
-	} catch (e) {
-		if (e instanceof ApiError && e.status === 404) return null;
-		throw e;
-	}
+	const q = epoch === undefined ? '' : `?epoch=${epoch}`;
+	const v = await nullOn404(api.get<EpochKeyView>(`/v1/groups/${seg(groupId)}/epoch-key${q}`));
+	if (v === null) return null;
 	const expected = state.epoch_checks[String(v.epoch)];
 	if (!expected) return null; // not an epoch this browser has verified
 	const key = openEpochKey(
@@ -138,10 +123,7 @@ export interface GroupSignKeyBlob {
 }
 
 export function getGroupSignKey(): Promise<GroupSignKeyBlob | null> {
-	return api.get<GroupSignKeyBlob>('/v1/me/group-sign-key').catch((e) => {
-		if (e instanceof ApiError && e.status === 404) return null;
-		throw e;
-	});
+	return nullOn404(api.get<GroupSignKeyBlob>('/v1/me/group-sign-key'));
 }
 
 /** Open an ally-only facilitator's group signing key with their unlocked ally key. */
@@ -231,7 +213,7 @@ export async function signPendingWork(
 			signed++;
 		}
 		state = r.state;
-		storageStore(storage(), signer.userId, groupId).save(state);
+		storageStore(localStore(), signer.userId, groupId).save(state);
 		pending = await rosterPending(groupId);
 		split = splitPending(pending.changes, me);
 	}

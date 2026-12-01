@@ -44,11 +44,18 @@ final class Upstream {
     }
 
     func stop() {
+        reset()
+        servers = [:]
+    }
+
+    /// Close every connection, keeping the resolvers: the next query opens
+    /// a new one. For a network change, when the old sockets may be bound
+    /// to an interface that is gone.
+    func reset() {
         for c in connections.values {
             c.cancel()
         }
         connections = [:]
-        servers = [:]
     }
 
     /// Send a query over UDP.
@@ -126,9 +133,17 @@ final class Upstream {
             if let data, !data.isEmpty {
                 self.onAnswer(key, data, false)
             }
-            if error == nil {
-                self.receive(on: c, key: key)
+            guard error == nil else {
+                // The receive loop is over, and the connection with it, even
+                // if its state never changes: drop it, so the next query
+                // opens a new one rather than waiting on a dead socket.
+                if self.connections[key] === c {
+                    self.connections[key] = nil
+                }
+                c.cancel()
+                return
             }
+            self.receive(on: c, key: key)
         }
     }
 

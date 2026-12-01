@@ -4,19 +4,9 @@ import XCTest
 
 /// The watchers' decisions (docs/IOS.md §10.2): staleness, dedupe, causes,
 /// the monitor's schedule and Leave Faro's order.
-final class TamperTests: XCTestCase {
-    private var root: URL!
+final class TamperTests: TemporaryRootTestCase {
+    override var rootPrefix: String { "faro-tamper" }
     private let minute: Int64 = 60_000
-
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("faro-tamper-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: root)
-    }
 
     // MARK: One cause, one signal
 
@@ -206,8 +196,14 @@ final class TamperTests: XCTestCase {
         XCTAssertEqual(TunnelWatch.judge(aliveMs: 0, restingMs: nil, nowMs: stale), .alive)
         XCTAssertEqual(TunnelWatch.judge(aliveMs: 0, restingMs: nil, nowMs: stale + 1), .stale)
         // Asleep (or stopped for no network) since its last minute: resting,
-        // however long.
+        // for up to a night.
+        let night = TunnelWatch.restingForAtMostMs
+        XCTAssertEqual(night, 12 * 60 * minute)
         XCTAssertEqual(TunnelWatch.judge(aliveMs: 0, restingMs: 30_000, nowMs: 10 * stale), .resting)
+        XCTAssertEqual(TunnelWatch.judge(aliveMs: 0, restingMs: 30_000, nowMs: 30_000 + night), .resting)
+        // A tunnel that rests and never comes back is off.
+        XCTAssertEqual(TunnelWatch.judge(aliveMs: 0, restingMs: 30_000, nowMs: 30_001 + night), .stale)
+        XCTAssertEqual(TunnelWatch.judge(aliveMs: 0, restingMs: 10 * minute, nowMs: minute), .resting, "clock set back")
         // Awake again since: judged on its marker.
         XCTAssertEqual(TunnelWatch.judge(aliveMs: 60_000, restingMs: 30_000, nowMs: 60_000 + stale + 1), .stale)
         XCTAssertEqual(TunnelWatch.judge(aliveMs: 10 * minute, restingMs: nil, nowMs: 0), .alive, "clock set back")
@@ -251,6 +247,29 @@ final class TamperTests: XCTestCase {
         XCTAssertEqual(vpn(onDemand: false, .connected), .on, "running is on")
     }
 
+    func testAppBoundsHowLongTheFilterMayWait() {
+        let stale = TunnelWatch.staleAfterMs
+        func judge(_ state: VPNState, networkUp: Bool = true, aliveMs: Int64?, nowMs: Int64) -> FilterVerdict {
+            FilterVerdict.of(
+                VPNSnapshot(
+                    configured: true, enabled: true, onDemand: true, state: state, otherVPN: false,
+                    networkUp: networkUp),
+                tunnelAliveMs: aliveMs, nowMs: nowMs)
+        }
+        XCTAssertEqual(judge(.disconnected, aliveMs: 0, nowMs: stale), .waiting)
+        // With a network, on-demand would have started it long ago.
+        XCTAssertEqual(judge(.disconnected, aliveMs: 0, nowMs: stale + 1), .off(.unknown))
+        XCTAssertEqual(judge(.disconnecting, aliveMs: 0, nowMs: stale + 1), .off(.unknown))
+        // No network: it is waiting for one.
+        XCTAssertEqual(judge(.disconnected, networkUp: false, aliveMs: 0, nowMs: stale + 1), .waiting)
+        // Starting now, never run here, or a marker from the future.
+        XCTAssertEqual(judge(.connecting, aliveMs: 0, nowMs: stale + 1), .waiting)
+        XCTAssertEqual(judge(.disconnected, aliveMs: nil, nowMs: stale + 1), .waiting)
+        XCTAssertEqual(judge(.disconnected, aliveMs: 10 * stale, nowMs: stale + 1), .waiting)
+        // The other verdicts are unchanged.
+        XCTAssertEqual(judge(.connected, aliveMs: 0, nowMs: 10 * stale), .on)
+    }
+
     func testOtherVPNNeedsFarosOwnTunnelDown() {
         XCTAssertTrue(OtherVPN.active(scopedInterfaces: ["en0", "ipsec0"], faroTunnelUp: false))
         XCTAssertTrue(OtherVPN.active(scopedInterfaces: ["utun4"], faroTunnelUp: false))
@@ -282,6 +301,23 @@ final class TamperTests: XCTestCase {
         XCTAssertTrue(StoreCheck.intact(r, plan: relaxed))
         r.maximumAppRating = 17
         XCTAssertFalse(StoreCheck.intact(r, plan: relaxed))
+    }
+
+    /// The tunnel applied a loosening of the App Store rating (12+ to 17+)
+    /// to the settings file before the monitor or the app wrote the store:
+    /// the store still holds the stricter 12+, which is no tamper.
+    func testAStoreStricterThanThePlanIsIntact() {
+        let loosened = ScreenTimePlan(FaroSettings(maximumAppRating: 17))
+        let store = StoreSnapshot(
+            webFilterOn: true, denyAppRemoval: true, denyExplicitContent: true,
+            requireAutomaticDateAndTime: true, maximumAppRating: 12)
+        XCTAssertTrue(StoreCheck.intact(store, plan: loosened))
+        var stricter = store
+        stricter.maximumAppRating = 4
+        XCTAssertTrue(StoreCheck.intact(stricter, plan: loosened))
+        var looser = store
+        looser.maximumAppRating = 1000
+        XCTAssertFalse(StoreCheck.intact(looser, plan: loosened))
     }
 
     // MARK: Context

@@ -385,7 +385,7 @@ First, what a leak costs:
 - **Targets and timestamp keys together:** an attacker who also controls what some clients download (their own instance, or your publishing location) can approve any file as a release. Treat the targets key as the most valuable key after the root keys.
   - **On macOS a second layer stops most of this.** Before installing, the updater checks the package itself (PROTOCOL.md §8.2, steps 5 and 6). It must carry Faro's Developer ID Installer signature (the Team ID compiled into the installed client) and be notarized. And the version written inside it must be the one the metadata names, and above the installed one. So the attacker also needs the Developer ID Installer key and the notary credentials, which aren't in Actions. (CI now runs on GitHub's runners only, and a release can't sign on them until those credentials are imported from secrets, DEVELOPMENT.md "Releasing". Once they are Actions secrets, this layer no longer holds against someone who can read the repository's secrets.) A package that fails is not installed, and allies get a tamper alert.
   - **Listing an old release under a higher version doesn't work.** The package's own version gives it away, so the attacker can't move clients back to an older release.
-  - **What it doesn't stop:** a package you did sign and notarize, offered as the version it really is, when that is above what a client runs. The attacker could make clients install a build you signed but never published (a release candidate, say), or hold them on an older release that is still newer than theirs. Keep the signing keychain locked when no release is building (DEVELOPMENT.md, "Releasing").
+  - **What it doesn't stop:** a package you did sign and notarize, offered as the version it really is, when that is above what a client runs. The attacker could make clients install a build you signed but never published (a release candidate, say), or hold them on an older release that is still newer than theirs. Keep the signing certificates out of any keychain that outlasts the release job (DEVELOPMENT.md, "Releasing").
   - **On Windows the second layer is the MSI's Authenticode signature** (PROTOCOL.md §8.2). The package must be signed by the certificate pinned in the installed service (`FARO_WINDOWS_SIGNER`), carry Faro's UpgradeCode, and have the version the metadata names, above the installed one. It is weaker than on a Mac in one way: the signing service's credentials (`SIGNPATH_API_TOKEN`, or the Azure secrets for Trusted Signing) are Actions secrets too. With option A, an attacker who can read the Actions secrets can get a package signed, so assume both layers fell together.
   - **Linux** has no second layer yet. There, these two keys are enough.
 
@@ -668,12 +668,37 @@ What clients do: they accept the new root, and from then on the old key counts f
 | **Two root keys are lost** | You can no longer sign a root. See below. | Updates keep working until the root expires, then stop. |
 | **Two root keys leaked** | Sign a new root without them **immediately**, with the keys you still have, and publish it. Then see below. | A client that took your new root first is safe. A client that took a root signed by the attacker first now trusts the attacker and must be reset by hand. |
 
-**Starting a new root of trust.** When the threshold is lost or leaked, no update can fix clients, because every update is checked against the old keys. You need a new ceremony and a manual reinstall:
+**Starting a new root of trust.** When the threshold is lost or leaked, no update can fix clients, because every update is checked against the old keys. You need a new ceremony, a fresh start of the published metadata and a manual reinstall. The release scripts treat the new root as a new chain: nothing signed under the old one is carried over, and the first release under it has `targets.json` version 1. `release/test-release.sh` runs these steps with throwaway keys. Here the new root is version 1000:
 
-1. Hold a new ceremony ([section 3](#3-the-ceremony)) with all new keys. Set `ROOT_VERSION` higher than any root you or the attacker could have published (when in doubt, a large round number such as `1000`).
-2. Build new packages and images with the new `release/update-root.json`.
-3. Announce it. Members install the new package by hand over the old one. The updater uses the shipped root when it is newer than the one it stored (`load_trust` in `crates/faro-service/src/update/mod.rs`), so the new trust takes over and no data is lost. Instance admins replace their `update-root.json`, and the mirror does the same (`server/src/updates/mod.rs`).
-4. If an attacker pushed a client to an even higher root version, the shipped root isn't newer and is ignored. On that computer, delete `/Library/Application Support/Faro/update-trust.json` and restart the service (`sudo launchctl kickstart -k system/org.faro.service`).
+1. Hold a new ceremony ([section 3](#3-the-ceremony)) with all new keys, root, targets and timestamp. Set `ROOT_VERSION` higher than any root you or the attacker could have published (when in doubt, a large round number such as `1000`).
+2. Put the new online keys in the secrets ([4.3](#43-upload-the-online-keys-option-a)). If they leaked from CI, replace the deploy key too (`FARO_UPDATES_DEPLOY_KEY`, DEVELOPMENT.md "What to set up before the first real release").
+3. Take the old metadata down, and forget the record of it. The published `timestamp.json`, `targets.json` and `roots/` are signed under the old root, so a release under the new one can't build on them, and the record of the last `targets.json` (DEVELOPMENT.md, "What was published, recorded here") would refuse the new version 1. With your own write access to both repositories:
+
+   ```sh
+   cd ~/Github/faro-project/faro
+   git switch main && git pull
+   FARO_UPDATES_GIT_URL=git@github.com:faro-project/updates.git \
+     release/publish-layout.sh clear "Start a new root of trust"
+   FARO_FLOOR_GIT_URL=git@github.com:faro-project/faro.git release/floor.sh reset
+   ```
+
+   The artifacts under `targets/` stay. From now on, computers still on the old root take no update, and the timestamp job finds nothing published and stops quietly until the next release.
+4. Replace the roots in the repository: the old ones go, and the new root is both `release/update-root.json` and the first root of the new chain, `release/roots/1000.json`. If old roots stay in `release/roots/`, the release scripts stop with "update-root.json is root 1000, but release/roots stops at …".
+
+   ```sh
+   git switch -c release-root-1000 origin/main
+   git rm -r -q release/roots
+   mkdir -p release/roots
+   cp ~/faro-ceremony-public/1000.root.json release/update-root.json
+   cp ~/faro-ceremony-public/1000.root.json release/roots/1000.json
+   git add release/update-root.json release/roots/1000.json
+   git commit -m "Release: a new root of trust, root 1000"
+   ```
+
+   Merge it. `release/roots/1000.json` is published as `roots/1000.json` with the next release, which does no harm (clients that ship it never ask for it). Later rotations of the new chain are 1001, 1002, … as in [6.1](#61-signing-a-new-root).
+5. Cut a release ([DEVELOPMENT.md, "Cutting a release"](DEVELOPMENT.md#cutting-a-release)): new packages and images with the new `release/update-root.json`, and the layout built as the first one under it.
+6. Announce it. Members install the new package by hand over the old one. The updater uses the shipped root when it is newer than the one it stored (`load_trust` in `crates/faro-service/src/update/mod.rs`), so the new trust takes over and no data is lost. Instance admins replace their `update-root.json`, and the mirror does the same (`server/src/updates/mod.rs`).
+7. If an attacker pushed a client to an even higher root version, the shipped root isn't newer and is ignored. On that computer, delete `/Library/Application Support/Faro/update-trust.json` and restart the service (`sudo launchctl kickstart -k system/org.faro.service`).
 
 ---
 

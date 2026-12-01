@@ -75,7 +75,7 @@ public struct SetupProgressStore: Sendable {
     public func save(_ progress: SetupProgress) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(progress).write(to: url, options: .atomic)
+        try Backups.write(JSONEncoder().encode(progress), to: url)
     }
 
     /// Loads, changes and saves in one go.

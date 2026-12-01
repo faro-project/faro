@@ -1,7 +1,7 @@
 # Builds, signs and publishes a Faro release (docs/DEVELOPMENT.md
 # "Releasing"; PROTOCOL.md §8).
 #
-#   git tag v0.1.0-beta.1 && git push origin v0.1.0-beta.1   # a real release
+#   git tag v0.1.1-beta.1 && git push origin v0.1.1-beta.1   # a real release
 #   gh workflow run release.yml -f dry_run=true             # a dry run of main
 #
 # Jobs, in order:
@@ -27,6 +27,9 @@
 #                  the package's domain list is the one `blocklist` built
 #   publish-layout the layout to https://updates.faro-project.org/
 #                  (release/publish-layout.sh), then checks what is served
+#   record-floor   records the targets.json published in this repository
+#                  (release/floor.sh): `layout`, and the re-signing jobs,
+#                  refuse to build on anything older
 #   publish        the image tags, then the GitHub Release (notes and
 #                  downloads for people). A dry run makes a draft release of
 #                  the unsigned artifacts instead, and publishes nothing else
@@ -40,6 +43,10 @@
 #   real release, which runs on a GitHub-hosted runner unless
 #   FARO_SIGNING_RUNNER says otherwise. A dry run never maps a real secret
 #   and signs with throwaway keys on ubuntu-24.04.
+# - Every action is pinned to a commit SHA (.github/check-workflows.sh). The
+#   jobs that read a signing key run no action but checkout and the
+#   artifact actions: Rust comes from the runner's rustup
+#   (release/build-faro-release.sh).
 # - Once the plan allows environments, set FARO_RELEASE_ENVIRONMENT
 #   (`release`, limited to v* tags and main) and move the secrets into it; jobs that
 #   read secrets then run in it.
@@ -84,7 +91,7 @@ jobs:
       environment: ${{ steps.v.outputs.environment }}
       signing_runner: ${{ steps.v.outputs.signing_runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - id: v
@@ -114,6 +121,12 @@ jobs:
             git fetch --no-tags origin main
             if ! git merge-base --is-ancestor HEAD origin/main; then
               echo "::error::Tag $REF_NAME is not on main. Releases are cut from main only."
+              exit 1
+            fi
+            # The root every package and image ships: two root signatures
+            # needed, online keys apart from root keys, not about to expire.
+            if [[ ! -f release/update-root.json ]] || ! release/check-root.sh release/update-root.json; then
+              echo "::error title=Root of trust::release/update-root.json is missing or can't ship (release/check-root.sh, docs/KEY-CEREMONY.md)."
               exit 1
             fi
           fi
@@ -156,9 +169,10 @@ jobs:
       # checks it is the one `blocklist` built for the update channel.
       domains_manifest_sha256: ${{ steps.domains.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       # No build cache: a release builds from clean sources.
       # For the package's third-party notices (release/notices/third-party.sh).
@@ -191,14 +205,6 @@ jobs:
           fi
           echo "mode=release" >> "$GITHUB_OUTPUT"
           echo "root=release/update-root.json" >> "$GITHUB_OUTPUT"
-      # Optional: the Developer ID certificates in their own keychain, kept
-      # locked except during this job (docs/DEVELOPMENT.md "Releasing").
-      - name: Unlock the signing keychain
-        if: steps.sign.outputs.mode == 'release' && vars.FARO_MACOS_KEYCHAIN != ''
-        env:
-          KEYCHAIN: ${{ vars.FARO_MACOS_KEYCHAIN }}
-          KEYCHAIN_PASSWORD: ${{ secrets.FARO_MACOS_KEYCHAIN_PASSWORD }}
-        run: security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
       - name: Build the package
         env:
           MODE: ${{ steps.sign.outputs.mode }}
@@ -234,17 +240,13 @@ jobs:
           m="$x/faro-component.pkg/Payload/Library/Faro/domains/domains.manifest.json"
           echo "sha256=$(shasum -a 256 "$m" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           rm -rf "$x"
-      - name: Lock the signing keychain
-        if: always() && steps.sign.outputs.mode == 'release' && vars.FARO_MACOS_KEYCHAIN != ''
-        env:
-          KEYCHAIN: ${{ vars.FARO_MACOS_KEYCHAIN }}
-        run: security lock-keychain "$KEYCHAIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-pkg
           path: dist/Faro-*.pkg
           if-no-files-found: error
-          retention-days: 7
+          # A dry run's is the unsigned development package: see `publish`.
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 7 }}
       # The model the package ships, for the update channel: the same pinned
       # bytes (build.sh refuses others), from its cache. `layout` lists it
       # under its own version, so a release that doesn't change it lists
@@ -254,7 +256,7 @@ jobs:
           rm -rf data "$RUNNER_TEMP/models" && mkdir -p data/model
           crates/faro-detect/models/opennsfw/build.sh "$RUNNER_TEMP/models"
           cp "$RUNNER_TEMP/models/manifest.json" "$RUNNER_TEMP/models/opennsfw-int8.onnx" "$RUNNER_TEMP/models/NOTICE.txt" data/model/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: data-model
           path: data
@@ -286,10 +288,12 @@ jobs:
       built: ${{ steps.mode.outputs.mode != 'skip' }}
       domains_manifest_sha256: ${{ steps.domains.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - shell: powershell
         run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
       - name: Signing configuration
         id: mode
         shell: bash
@@ -317,7 +321,7 @@ jobs:
           fi
           echo "mode=release" >> "$GITHUB_OUTPUT"
       - if: steps.mode.outputs.mode != 'skip'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: data-model
           path: ${{ runner.temp }}/model
@@ -382,12 +386,12 @@ jobs:
           $h = (Get-FileHash -Algorithm SHA256 $m).Hash.ToLowerInvariant()
           "sha256=$h" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - if: steps.mode.outputs.mode != 'skip'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-msi
           path: dist/Faro-*.msi
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 7 }}
       - if: always()
         shell: powershell
         run: Remove-Item -Recurse -Force dist, target\msi, "$env:RUNNER_TEMP\model" -ErrorAction SilentlyContinue
@@ -402,8 +406,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
       - name: Build the domain list
         run: |
           rm -rf data target/domains
@@ -412,7 +418,7 @@ jobs:
           cargo run --locked -p faro-detect --example domains-compile -- build --config "$c" \
             --out data/blocklist/domains.bin
           ls -l data/blocklist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: data-blocklist
           path: data
@@ -437,9 +443,8 @@ jobs:
             arch: aarch64
             runner: '"ubuntu-24.04-arm"'
     runs-on: ${{ fromJSON(matrix.runner) }}
-    # A dry run goes on without amd64 while GitHub's runners can't start
-    # (the layout job warns). A release needs both.
-    continue-on-error: ${{ needs.prepare.outputs.dry_run == 'true' && matrix.arch == 'x86_64' }}
+    # A dry run, like a release, needs both: one that went on without a
+    # platform would pass without having built it.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -449,16 +454,16 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: env.DRY_RUN == 'false'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
       # A release pushes the image by digest only; `publish` tags it after
@@ -471,7 +476,7 @@ jobs:
             echo "spec=type=docker,name=faro-server:release-$ARCH" >> "$GITHUB_OUTPUT"
           fi
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: deploy/Dockerfile
@@ -502,14 +507,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.DRY_RUN == 'false'
         with:
           name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-server-${{ matrix.arch }}
           path: dist/faro-server-*
@@ -524,15 +529,6 @@ jobs:
 
   layout:
     needs: [prepare, macos-pkg, windows-msi, blocklist, server]
-    # always(): run when only a dry run's amd64 build failed (that job is
-    # continue-on-error, so `server` still succeeds); never otherwise.
-    if: >-
-      always()
-      && needs.prepare.result == 'success'
-      && needs.macos-pkg.result == 'success'
-      && needs.windows-msi.result == 'success'
-      && needs.blocklist.result == 'success'
-      && needs.server.result == 'success'
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
     environment: ${{ needs.prepare.outputs.environment }}
     timeout-minutes: 60
@@ -540,25 +536,20 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      # A fresh CARGO_HOME, so the signing tool is built from sources
-      # downloaded and checked against Cargo.lock now, not from a registry
-      # cache that another job on this runner could have changed.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The runner's rustup, not an action, and a fresh CARGO_HOME.
       - name: Build faro-release
-        run: |
-          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
-          rm -rf "$CARGO_HOME" && mkdir -p "$CARGO_HOME"
-          cargo build --release --locked -p faro-update --example faro-release
-          rm -rf "$CARGO_HOME"
-      - uses: actions/download-artifact@v4
+        run: release/build-faro-release.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
       # Not release-*: they go into the update channel, not the GitHub
       # Release's downloads.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: data-*
           path: ${{ runner.temp }}/data
@@ -590,8 +581,6 @@ jobs:
             f="$dist/faro-server-$VERSION-linux-$arch"
             if [[ -f "$f" ]]; then
               args+=(--artifact "server:linux:$arch=$f")
-            elif [[ "$DRY_RUN" == true ]]; then
-              echo "::warning title=Missing server binary::No faro-server for linux/$arch (its build failed). A release needs it."
             else
               echo "::error::No faro-server for linux/$arch."
               exit 1
@@ -645,16 +634,22 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/published"
           # A dry run's throwaway root can't verify the real metadata, so it
-          # builds the layout as a first release.
+          # builds the layout as a first release. A release builds on what
+          # is published, which must be at least as new as the last
+          # targets.json recorded in this repository (release/floor.sh).
           if [[ "$DRY_RUN" == false ]]; then
             release/publish-layout.sh pull "$RUNNER_TEMP/published"
+            release/floor.sh get "$RUNNER_TEMP/floor.json"
+            echo "FLOOR=$RUNNER_TEMP/floor.json" >> "$GITHUB_ENV"
           fi
       - name: Sign and verify the layout
         run: |
           artifacts=()
           while IFS= read -r a; do artifacts+=("$a"); done < "$RUNNER_TEMP/artifact-args"
           rm -rf "$RUNNER_TEMP/layout"
-          release/build-layout.sh --version "$VERSION" "${artifacts[@]}" \
+          floor=()
+          [[ -z "${FLOOR:-}" ]] || floor=(--floor "$FLOOR")
+          release/build-layout.sh --version "$VERSION" "${artifacts[@]}" "${floor[@]}" \
             --roots "$ROOTS" --published "$RUNNER_TEMP/published" \
             --targets-key "$RUNNER_TEMP/keys/targets.key.json" \
             --timestamp-key "$RUNNER_TEMP/keys/timestamp.key.json" \
@@ -666,14 +661,14 @@ jobs:
       - name: Delete the keys
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ env.DRY_RUN == 'true' && 1 || 30 }}
       # For publish-layout, on the same kind of runner.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: faro-release-tool
           path: target/release/examples/faro-release
@@ -689,15 +684,19 @@ jobs:
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
     environment: ${{ needs.prepare.outputs.environment }}
     timeout-minutes: 30
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: faro-release-tool
           path: ${{ runner.temp }}/tool
@@ -718,6 +717,7 @@ jobs:
           "$FARO_RELEASE" verify "${ROOT_ARGS[@]}" "${PUBLISHED_ARGS[@]+"${PUBLISHED_ARGS[@]}"}" \
             --timestamp "$RUNNER_TEMP/layout/timestamp.json" --targets "$RUNNER_TEMP/layout/targets.json"
       - name: Publish
+        id: publish
         env:
           FARO_UPDATES_DEPLOY_KEY: ${{ secrets.FARO_UPDATES_DEPLOY_KEY }}
         run: |
@@ -726,10 +726,37 @@ jobs:
             exit 1
           fi
           release/publish-layout.sh push "$RUNNER_TEMP/layout" "Faro $VERSION"
+          echo "published=true" >> "$GITHUB_OUTPUT"
       - name: Check what is served
         run: release/check-served.sh "$RUNNER_TEMP/layout" release
       - if: always()
         run: rm -rf "$RUNNER_TEMP/layout" "$RUNNER_TEMP/published-now" "$RUNNER_TEMP/tool"
+
+  # Records the targets.json just published (release/floor.sh), so the next
+  # signing job refuses a publishing location rolled back below it. The
+  # only job here that can write to this repository's branches, and it
+  # holds no key.
+  record-floor:
+    needs: [prepare, publish-layout]
+    if: always() && needs.prepare.outputs.dry_run == 'false' && needs.publish-layout.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: update-layout
+          path: ${{ runner.temp }}/layout
+      - name: Record
+        env:
+          FARO_FLOOR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: release/floor.sh record "$RUNNER_TEMP/layout/targets.json"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/layout"
 
   publish:
     needs: [prepare, server, layout, publish-layout]
@@ -746,6 +773,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+      # A dry run deletes its artifacts at the end.
+      actions: write
     env:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -753,27 +782,27 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
 
       # The container image: join the two digests and tag them, as
       # container.yml did for tags before. Both platforms or nothing.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: env.DRY_RUN == 'false'
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         if: env.DRY_RUN == 'false'
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: env.DRY_RUN == 'false'
         with:
           registry: ghcr.io
@@ -781,7 +810,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         if: env.DRY_RUN == 'false'
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -805,20 +834,10 @@ jobs:
         run: |
           dist="$RUNNER_TEMP/dist"
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
-          # A dry run may lack a server binary whose build couldn't run
-          # (`layout` warned); its notes say so. A release has both.
-          missing=()
-          for arch in aarch64 x86_64; do
-            [[ -f "$dist/faro-server-$VERSION-linux-$arch" ]] || missing+=("linux/$arch")
-          done
           {
             if [[ "$DRY_RUN" == true ]]; then
               echo "> [!CAUTION]"
               echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent: never install it on anyone's computer. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
-              if (( ${#missing[@]} )); then
-                echo ">"
-                echo "> No \`faro-server\` for ${missing[*]}: its build couldn't run in this dry run. A release needs it."
-              fi
               echo
             fi
             echo "## Faro $VERSION"
@@ -862,5 +881,16 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}" \
               "$dist"/*
           fi
+      # A dry run's packages are unsigned development builds whose service
+      # accepts any program as the agent, and anyone can download this
+      # repository's artifacts (the draft release is visible to its
+      # writers only). Once the draft has them, delete them; a run that
+      # stops earlier leaves them for a day.
+      - name: Delete the dry run's artifacts
+        if: env.DRY_RUN == 'true'
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --jq '.artifacts[] | select(.name | test("^(release-|update-layout$)")) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
       - if: always()
         run: rm -rf "$RUNNER_TEMP/dist" "$RUNNER_TEMP/layout" "$RUNNER_TEMP/digests" "$RUNNER_TEMP/notes.md"

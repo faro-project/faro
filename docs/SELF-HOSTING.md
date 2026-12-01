@@ -2,15 +2,15 @@
 
 **Audience:** the person who runs a Faro instance for a church, a college, a small group or themselves. You don't need to be a programmer. You do need to be comfortable copying commands into a terminal on a server (over SSH) and editing a text file.
 
-> **Status: pre-alpha. Read this first.**
+> **Status: closed beta, in preparation (`0.1.1-beta.1`). Read this first.** *Checked against the code on 2026-11-29.*
 >
-> - The server (`faro-server`) runs and its API works. Its web app has the **setup page**, **sign-in** by emailed link, the **admin console** (overview, inviting members, settings, email test), and the **member and ally pages**: members set up their keys, add and approve computers, invite and approve allies and see their own activity; allies accept invitations and read the alerts and reports of the people they support. There is **no released desktop app** for members yet, only development builds of the Mac and Windows clients, so members have nothing official to enroll their computers with. The closed beta ([BETA.md](BETA.md)) covers Macs and Windows 10 and 11 PCs (x64). This guide is for pilot instances and testers.
-> - **There are no releases yet.** You can build the image yourself from the source code (one command; it takes a while the first time), or use the development image `ghcr.io/faro-project/faro-server:main` that CI builds from the latest code for amd64 and arm64 (see [Path B](#4-path-b-a-raspberry-pi)).
+> - The server (`faro-server`) runs and its API works. Its web app has the **setup page**, **sign-in** by emailed link, the **admin console** (overview, inviting members, settings, email test), the **member and ally pages**, **groups**, and **website blocking** for members. Members set up their keys, add and approve computers, invite and approve allies and see their own activity; allies accept invitations and read the alerts and reports of the people they support. The Mac and Windows clients and the iPhone app are built, but **nothing is published to enroll with yet**: the project has no signed release, and no signed Windows installer. The closed beta ([BETA.md](BETA.md)) covers Macs and Windows 10 and 11 PCs (x64), and the iPhone through TestFlight once Apple has approved it. This guide is for pilot instances and testers.
+> - **There are no releases yet.** You can build the image yourself from the source code (one command; it takes a while the first time), or use the development image `ghcr.io/faro-project/faro-server:main` that CI builds from the latest code for amd64 and arm64 (see [Path B](#4-path-b-a-raspberry-pi)). **That image currently refuses anonymous pulls** (the package is private, and `docker pull` says `unauthorized` or 401). Until its visibility changes, either log in to ghcr.io with an account that has access, or build from source ([Path A](#3-path-a-a-vps-with-docker-compose)). [Path B](#4-path-b-a-raspberry-pi) says how.
 > - CI builds the container image, but has **not yet tested a running instance inside Docker**. The commands in this guide were checked against the real `faro-server` binary.
 > - **The beta supports SQLite only.** Use the built-in SQLite database, which is the right choice for almost everyone anyway. `faro-server` can also run on Postgres (`FARO_DATABASE_URL=postgres://…`), but that is **experimental and not supported in this release**: nothing tests it, and `faro-server doctor` and the startup log warn about it.
 > - The **update mirror** is built, and the Mac and Windows clients install updates from it, but the Faro project hasn't published a signed release or its root of trust yet, so there is nothing to mirror. See [Updates for members' computers](#updates-for-members-computers).
 > - **Running a pilot instance in the closed beta?** Read [BETA.md](BETA.md) too: the `beta` update channel, what to check, and the alerts your members' allies should expect.
-> - Not built yet: passkey sign-in (you sign in with email links for now), Web Push notifications (email only), and S3 storage for attachments (local disk only).
+> - Not built yet: passkey sign-in (you sign in with email links for now), Web Push notifications (email only), and S3 storage for attachments (local disk only). [STATUS.md](STATUS.md) lists everything built and planned.
 
 ## Contents
 
@@ -60,7 +60,42 @@ All three use Docker Compose and the files in the `deploy/` folder of the Faro s
 There are two ways to provide HTTPS, and you choose one in the settings file:
 
 - **Mode A, built-in HTTPS.** Faro gets a free certificate from Let's Encrypt and renews it itself. It needs port 443 on your server reachable from the internet. Nothing else to install.
-- **Mode B, behind a proxy or tunnel.** Something else handles HTTPS (Caddy, nginx, Traefik, Cloudflare Tunnel, Tailscale Funnel) and passes requests to Faro. Use this if the machine already runs websites, or for Path C.
+- **Mode B, behind a proxy or tunnel.** Something else handles HTTPS (Caddy, nginx, Traefik, Cloudflare Tunnel, Tailscale Funnel) and passes requests to Faro. Use this if the machine already runs websites, or for Path C. Read [Behind a reverse proxy](#behind-a-reverse-proxy) first.
+
+### Behind a reverse proxy
+
+Faro limits how often one address may try sign-in links, setup, enrollment codes and invitations. Behind a proxy every request comes from the proxy, so Faro takes the client's address from the **last** entry of the `X-Forwarded-For` header instead. Two things make that safe:
+
+1. **The proxy must set or overwrite `X-Forwarded-For`.** Caddy, Traefik and Cloudflare Tunnel do this without being told (Tailscale Funnel hasn't been checked yet). **nginx doesn't**: a plain `proxy_pass` passes on whatever the client sent, so anyone could get a fresh limit with every request by making up a new address. In nginx, set it yourself:
+
+   ```nginx
+   server {
+       listen 443 ssl;
+       server_name faro.yourchurch.org;
+       # ssl_certificate … and ssl_certificate_key … as for your other sites
+
+       # Reports and pictures can be several MB; nginx refuses more than 1 MB by default.
+       client_max_body_size 10m;
+
+       location / {
+           proxy_pass http://127.0.0.1:8080;
+           proxy_set_header Host $host;
+           # Replace whatever the client sent with the address nginx saw.
+           proxy_set_header X-Forwarded-For $remote_addr;
+           proxy_set_header X-Forwarded-Proto https;
+       }
+   }
+   ```
+
+   If a request arrives from the proxy without the header, all your users share one limit, and Faro logs `behind_proxy is set but a request arrived from the proxy without a usable X-Forwarded-For` once.
+
+   **Keep invitation links out of the proxy's logs.** The page link carries its token after a `#`, which browsers never send. But the page then asks Faro about it at `/v1/invites/TOKEN`, `/v1/group-invites/TOKEN` and their `/accept` and `/decline`, so your proxy's access log holds the token. A token works once, only for the invited address and for 7 days, so an old log line is of little use, but don't send access logs to anyone else without removing those paths (in nginx, `access_log off;` inside `location ~ ^/v1/(group-)?invites?/ { … }`, or in Caddy, a log filter on `request>uri`).
+
+2. **Only the proxy should reach Faro's port.** Keep Faro listening on loopback: `listen = "127.0.0.1:8080"` without Docker ([section 12](#12-without-docker-the-binary-and-systemd)), or the `127.0.0.1:8080:8080` port line in `docker-compose.yml`. Faro only believes `X-Forwarded-For` from loopback and private network addresses (your own machine, the Docker network, your LAN), so a request that reaches the port straight from the internet is limited by its own address and logged once; but anything on your local network could still make the header up.
+
+Run `faro-server doctor --behind-proxy` (or set `behind_proxy = true` in the config, `FARO_BEHIND_PROXY=true` in `faro.env`) so `doctor` checks the instance the way `serve` runs it.
+
+**IPv6 with Docker and built-in HTTPS (mode A).** Docker can relay IPv6 connections to the container over IPv4, so every IPv6 client then appears to come from Docker's own gateway address and they all share one limit (this depends on your Docker version and network settings, and has not been checked on each). If many people sign up at once over IPv6 and get `rate_limited`, raise `FARO_RATE_LIMIT_PER_MINUTE`. Faro's connection limits don't apply per address to private addresses, so this never blocks connections.
 
 ---
 
@@ -152,7 +187,7 @@ After about a minute the `faro` line should say `(healthy)`. Then, from any comp
 curl https://faro.yourchurch.org/.well-known/faro
 ```
 
-You should see a line starting `{"instance_id":"inst_…","name":"Grace Church Faro",…`. The very first request can take a few seconds while the certificate is fetched.
+You should see a line starting `{"instance_id":"inst_…","name":"Grace Church Faro",…`. The very first request can fail while the certificate is fetched: until it arrives, secure connections are refused or fail, and `curl` complains about the certificate or the handshake. Wait a minute and run it again. If it still fails after a few minutes, read the log (`sudo docker compose logs faro`).
 
 Now go to [section 6, First run](#6-first-run-create-the-admin-account).
 
@@ -178,14 +213,27 @@ sudo docker compose pull faro
 sudo docker compose up -d
 ```
 
-Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.1.0`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
+Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.1.1-beta.1`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
 
-If `pull` says `unauthorized` or `denied`, the image is private (it is while the Faro repository is private). Create a GitHub personal access token (classic) with only the `read:packages` scope, then log in once on the Pi and pull again:
+**Check which code the image has.** The image records the commit it was built from. Compare it with the latest commit of `main` at <https://github.com/faro-project/faro/commits/main>:
+
+```sh
+sudo docker image inspect ghcr.io/faro-project/faro-server:main --format '{{ index .Config.Labels "org.opencontainers.image.revision" }} {{ index .Config.Labels "org.opencontainers.image.created" }}'
+sudo docker compose exec faro faro-server version
+```
+
+If the commit is old, `pull` again, or build from source (Path A). A server that was built from source and then switched to an image that is older than its database refuses to start, because the database has changes the image doesn't know about. Use an image from the same commit or newer, or restore a backup.
+
+**If `pull` says `unauthorized`, `denied` or `401`, that is the package's visibility, not a mistake on your side.** The Faro repository is public, but the container package `ghcr.io/faro-project/faro-server` is private for now, and anonymous pulls are refused. The maintainer can change that setting; there is no date for it. Until then you have two ways forward:
+
+- **Log in with an account that has been given access to the package.** Create a GitHub personal access token (classic) with only the `read:packages` scope, then log in once on the Pi and pull again. A token alone isn't enough: the account must be allowed to read the package, so if the login works but `pull` still says `denied`, ask the maintainer for access.
 
 ```sh
 sudo docker login ghcr.io -u YOUR-GITHUB-USERNAME
 # paste the token when it asks for a password
 ```
+
+- **Or build from source.** This needs no login. Follow [Path A](#3-path-a-a-vps-with-docker-compose) (`sudo docker compose up -d --build`), or build the image on a faster computer, as in the next paragraph. A Pi takes up to an hour.
 
 **Or build it yourself on a faster computer.** If you have a faster computer with Docker, you can build the image there and copy it over:
 
@@ -216,14 +264,16 @@ You need a domain whose DNS is managed by Cloudflare (a free Cloudflare account 
 5. Save the token next to `docker-compose.yml`:
 
    ```sh
-   echo 'CLOUDFLARE_TUNNEL_TOKEN=PASTE-THE-TOKEN-HERE' > .env
+   echo 'CLOUDFLARE_TUNNEL_TOKEN=PASTE-THE-TOKEN-HERE' >> .env
    chmod 600 .env
    ```
+
+   (`>>` adds to the file. If you use the prebuilt image, `.env` already holds the `FARO_IMAGE=` line from [Path B](#4-path-b-a-raspberry-pi), and `>` would erase it.)
 
 6. Edit `docker-compose.yml` (`nano docker-compose.yml`):
    - In the `faro` service, put `#` in front of `- "443:8080"` and remove the `#` in front of `- "127.0.0.1:8080:8080"`.
    - In the `cloudflared:` section, remove the `# ` at the start of each line from `cloudflared:` down to `- faro`, keeping the indentation the same as the `faro:` service.
-7. Start it: `sudo docker compose up -d --build`, then check with `curl https://faro.yourchurch.org/.well-known/faro` as in Path A step 10.
+7. Start it: `sudo docker compose up -d --build` (leave out `--build` if you use the prebuilt image, or a Raspberry Pi compiles Faro from source, which takes about an hour), then check with `curl https://faro.yourchurch.org/.well-known/faro` as in Path A step 10.
 
 Don't put Cloudflare Access, "Under Attack" mode or other browser challenges in front of this hostname: the desktop app can't solve them, and members' computers would appear to go silent.
 
@@ -252,7 +302,7 @@ Your instance gets an address like `https://homeserver.tail1234.ts.net`, so you 
    - put a `#` in front of the two `FARO_TLS_ACME_…` lines;
    - remove the `#` in front of `FARO_BEHIND_PROXY=true`.
 5. In `docker-compose.yml`, in the `faro` service, put `#` in front of `- "443:8080"` and remove the `#` in front of `- "127.0.0.1:8080:8080"`.
-6. Start it: `sudo docker compose up -d --build`, then check `curl https://YOUR-NAME.ts.net/.well-known/faro`.
+6. Start it: `sudo docker compose up -d --build` (leave out `--build` if you use the prebuilt image), then check `curl https://YOUR-NAME.ts.net/.well-known/faro`.
 
 ---
 
@@ -289,7 +339,7 @@ sudo docker compose exec faro faro-server init
 **3. Use the admin console** at `https://faro.yourchurch.org/admin` (the **Admin** link at the top of every page, once you're signed in as the admin):
 
 - **Overview:** how many people and computers there are, when computers last checked in, storage use and email delivery, plus the notice members see of what you can and cannot see as the operator.
-- **People:** invite members by email, and see accounts (names, email addresses, roles, last sign-in and how many computers each has). An invited person accepts by signing in with the invited address. You can also **disable** an account, which stops that person signing in. Faro always emails them and everyone in an accountability partnership with them (their allies, and the members they are an ally for), and their computers keep being monitored. Admins are treated like everyone else: another admin can disable your account, but nobody can disable their own. You can also make someone an admin (see below), or **delete** an account ([Deleting someone's account](#deleting-someones-account)). People can delete their own accounts from Settings. The People page then shows "being deleted" with the date and who asked, and while the deletion waits you can't change that account. As the only admin you can't delete your own account.
+- **People:** invite members by email, and see accounts (names, email addresses, roles, last sign-in and how many computers each has). An invited person accepts by signing in with the invited address. You can also **disable** an account, which stops that person signing in. Faro always emails them, their allies and the members they are an ally for, and their computers keep being monitored. Admins are treated like everyone else: another admin can disable your account, but nobody can disable their own. You can also make someone an admin (see below), or **delete** an account ([Deleting someone's account](#deleting-someones-account)). People can delete their own accounts from Settings. The People page then shows "being deleted" with the date and who asked, and while the deletion waits you can't change that account. As the only admin you can't delete your own account.
 - **Settings:** registration, retention and the missed check-in grace period.
 - **Branding:** your logo and a few things to show or hide (see below).
 - **Email:** send yourself a test message.
@@ -334,7 +384,7 @@ Use this for an erasure request (for example under GDPR or FERPA) from someone w
 
 It works exactly like someone deleting their own account:
 
-- **Everyone is told at once.** Faro emails the person and everyone in an accountability partnership with them. The emails say the account is "being deleted by the instance administrator". They don't name you. These emails can't be switched off. A disabled person is emailed too, and told to contact you if they want to keep the account.
+- **Everyone is told at once.** Faro emails the person, their allies and the people they are an ally of, straight away or in their next digest. The emails say the account is "being deleted by the instance administrator". They don't name you. These emails can't be switched off. A disabled person is emailed too, and told to contact you if they want to keep the account.
 - **Nothing changes for 7 days.** Their computers are still monitored and their allies still get alerts. If they can sign in, every page shows that the instance administrator asked for the deletion, with a **Cancel deletion** button.
 - **Either the person or any admin can cancel** during those 7 days: the person from the banner, an admin with **Cancel deletion…** on the People page. Cancelling tells the same people. A disabled account stays disabled; to re-enable it, cancel the deletion first. If the person asked for the deletion themself, only they can cancel it.
 - **Then everything about them is deleted,** once every email has gone out. Copies in your backups remain until you delete those backups ([section 9](#9-backups-and-restore)).
@@ -454,7 +504,7 @@ curl -s -b faro-admin.cookies -X POST "$FARO/admin/api/invites" \
   -d '{"email": "jordan@example.org"}'
 ```
 
-They get an email invitation, valid for 7 days. (Until the web and desktop apps are released, there's little they can do with it.)
+They get an email invitation, valid for 7 days. They can sign in and set up their keys at once. Enrolling a computer needs a Faro package, and none is published yet ([BETA.md](BETA.md)).
 
 **9. Sign out and delete the sign-in file.** `faro-admin.cookies` works like a password for 30 days, so don't leave it lying around:
 
@@ -496,7 +546,7 @@ Notes:
 - `FARO_SMTP_FROM` is the sender people see, like `Faro <faro@yourchurch.org>`. Most providers only allow the address of the account you sign in with, or of a domain you've verified with them.
 - Many VPS providers block port 25. Use 587 or 465.
 - If the password contains a `$`, wrap it in single quotes in `faro.env`: `FARO_SMTP_PASSWORD='pa$word'`.
-- Plain unencrypted SMTP (`FARO_SMTP_TLS=none`) is only accepted for a mail relay on the same machine.
+- Plain unencrypted SMTP (`FARO_SMTP_TLS=none`) is only accepted when the host is `localhost` or a loopback address (`127.0.0.1`, `::1`): a relay running as a program on the same machine. A relay in another container or on the Docker host has a different address, so Faro refuses it: use `starttls` or `tls` for it instead.
 - Email settings can only be changed in `faro.env`, not through the admin API.
 - Groups can add a lot of email in a large group. See [Groups](#groups).
 
@@ -563,6 +613,7 @@ faro-server doctor
 [OK  ] identity       instance inst_… matches identity.key
 [OK  ] settings       registration invite-only, retention 90/30/90 days (headers/blobs/alerts), liveness grace 10800 s
 [OK  ] deletions      no account deletions pending
+[OK  ] workers        8 background workers running
 [OK  ] smtp           smtp.example.org reachable
 [OK  ] disk           18.2 GiB free
 [OK  ] updates        release metadata version 12 (4 artifacts cached)
@@ -571,7 +622,7 @@ faro-server doctor
 0 failure(s), 0 warning(s)
 ```
 
-`FAIL` lines need fixing; `WARN` lines work but deserve a look. On a Postgres database `doctor` adds `[WARN] postgres       experimental, not supported in this release (the beta supports SQLite only)`, and `serve` logs the same warning at startup; Faro still runs. A `WARN` on `deletions` means an account deletion has waited more than a week past its 7-day hold: Faro deletes an account only after everyone has been emailed about it, so fix email (§7) and it goes ahead. Add `--no-smtp-check` to skip connecting to the mail server. `doctor` only reads; it never changes anything.
+`FAIL` lines need fixing; `WARN` lines work but deserve a look. The `workers` line is `FAIL` when a background worker has stopped or the server stopped ticking (a crash), and `WARN` when a worker's recent passes failed: read the log, which names the worker. The admin console's overview shows the same. On a Postgres database `doctor` adds `[WARN] postgres       experimental, not supported in this release (the beta supports SQLite only)`, and `serve` logs the same warning at startup; Faro still runs. A `WARN` on `deletions` means an account deletion has waited more than a week past its 7-day hold: Faro deletes an account only after everyone has been emailed about it, so fix email (§7) and it goes ahead. The `workers` line checks Faro's background work while `faro-server` runs: sending alerts, watching for computers that stop checking in, retention and the rest. A `WARN` means one keeps failing, a `FAIL` that one has stopped or that `faro-server` stopped without shutting down cleanly; check the log and restart Faro. The admin console's overview shows the same warning. Add `--no-smtp-check` to skip connecting to the mail server. `doctor` only reads; it never changes anything.
 
 ---
 
@@ -589,11 +640,13 @@ In the Docker setup, your settings live in `faro.env`, which is **not** in the b
 sudo docker compose exec faro faro-server backup --out /backups/faro-$(date +%F).tar
 ```
 
-The file appears in the `faro/deploy/backups` folder on the server. Copy it off the server, for example from your own computer:
+The file appears in the `faro/deploy/backups` folder on the server. It is readable only by its owner (user 10001), so only root can copy it; that is why the command below logs in as root. If you log in as someone else, you can't read the file, and loosening its permissions would expose the identity key to other users on the server. Copy it off the server, for example from your own computer:
 
 ```sh
 scp root@YOUR.SERVER.IP:faro/deploy/backups/faro-2026-11-24.tar .
 ```
+
+If a backup is killed (the server restarts mid-backup), it can leave a `.faro-backup-…` folder or a `.….partial` file in the backups folder. The next backup removes ones older than an hour. A backup stores the bytes of `identity.key` even if the file is a link (a mounted secret), and fails if it can't read it, so check that the command's output says it succeeded.
 
 (Adjust the path if you cloned Faro somewhere other than the login user's home folder.)
 
@@ -633,6 +686,12 @@ This replaces the instance's current data with the backup. Use the name of your 
    sudo docker compose exec faro faro-server doctor
    ```
 
+**Tell your members and allies before you restore.** The backup is older than what members' computers have already uploaded and had acknowledged, and a computer does not re-send what it has pruned. After a restore, each computer that uploaded since the backup was made has a gap in its chain at the server, so its next upload is stored with an urgent "chain gap" alert, which goes to the member and their allies as a possible tampering alert. Expect one for every such computer, and tell people it is you. Also after a restore:
+
+- Reports uploaded after the backup are gone from the server (the member's computer still has the ones it hasn't pruned).
+- Notifications sent after the backup are pending again and are sent a second time.
+- Computers enrolled and allies approved after the backup do not exist on the server. They must enroll or be approved again.
+
 **Restoring brings deleted accounts back.** A backup made before someone's account was deleted still has their account, data and computers. Their computers would be accepted again if Faro is still installed on them. After a restore, check the People page in the admin console. If someone who deleted their account is listed again, tell them and ask them to delete it again. Their allies are told again when they do.
 
 After a restore the log says "previous run did not shut down cleanly". That's expected: the backup was taken while Faro was running. Attachments uploaded after the backup was made, which the restored database doesn't know about, are cleaned up automatically after a day.
@@ -668,7 +727,7 @@ After a restore the log says "previous run did not shut down cleanly". That's ex
 
 Database changes are applied automatically when the new version starts, and they only go forward: to go back to an older version, restore the backup you made in step 1.
 
-While Faro is pre-alpha there are no release versions, and `git pull` gets the latest development code, which can be broken. Only do this on a test or pilot instance. Once releases exist, this guide will tell you to upgrade to a release instead.
+Until the first release is published, `git pull` gets the latest development code, which can be broken. Only do this on a test or pilot instance. Once releases exist, this guide will tell you to upgrade to a release instead.
 
 ### Updates for members' computers
 
@@ -710,7 +769,7 @@ The running server serves the new release within a minute. Because each signatur
 
 ## 11. What you as the operator can and cannot see
 
-Faro is built so that the people running an instance **can't** see members' screens, reports or alerts. Each instance publishes a plain-language notice of exactly what its operator can and can't see, generated from its own settings. Members are shown it before they sign up. Read yours:
+Faro is built so that the people running an instance **can't** read members' screens, reports or alerts, with one limit (the last bullet below). Each instance publishes a plain-language notice of exactly what its operator can and can't see, generated from its own settings. A link to it, **What this instance can see**, is at the bottom of every page, including the invitation page. Read yours:
 
 ```sh
 curl -s https://faro.yourchurch.org/v1/privacy-notice
@@ -721,7 +780,7 @@ curl -s https://faro.yourchurch.org/v1/privacy-notice
 In short:
 
 - **You can see** account names and email addresses, who is connected to whom, device names and when they last checked in, *when* events happen and their kind and urgency (but not their content), delivery problems, storage use, and network addresses (kept only in memory, for rate limiting).
-- **You cannot see** reports, timelines, thumbnails, web addresses visited, or what triggered an alert: those are encrypted on members' computers, and only their chosen allies can decrypt them. Your server never has the keys.
+- **You cannot read** reports, timelines, thumbnails, web addresses visited, or what triggered an alert: those are encrypted on members' computers, and only their chosen allies can decrypt them. Your server never has the keys. (Anything that goes through the web app depends on the one limit below.)
 - **You cannot** enroll a computer for someone else, make yourself someone's ally, or hide events from allies. Faro is for people who choose accountability for themselves; it must not be used to monitor anyone who hasn't opted in.
 - **One honest limit:** members and allies who use the web app in a browser trust the operator not to tamper with the code the server sends them. The notice says so too, and a separate desktop app for allies is planned for those who don't want to rely on that.
 
@@ -739,7 +798,7 @@ Responsibilities that come with running an instance:
 
 If you prefer to run `faro-server` directly (for example on an existing Debian or Ubuntu server), build it from source and use the systemd unit in `deploy/faro-server.service`.
 
-1. **Build** (as your normal user). Building the web app (the setup page) needs **Node.js 22.17 or newer**. The `nodejs` packages in Debian and Ubuntu are older, so install a current version as [nodejs.org's download page](https://nodejs.org/en/download) shows for Linux, and check it with `node --version`. Then:
+1. **Build** (as your normal user). Building the web app (the setup page) needs **Node.js 22.18 or newer**. The `nodejs` packages in Debian and Ubuntu are older, so install a current version as [nodejs.org's download page](https://nodejs.org/en/download) shows for Linux, and check it with `node --version`. Then:
 
    ```sh
    sudo apt-get install -y build-essential git curl
@@ -765,7 +824,7 @@ If you prefer to run `faro-server` directly (for example on an existing Debian o
 
    In `faro.toml`, keep `data_dir = "/var/lib/faro"`, set `public_url` and the `[instance]` name, fill in `[smtp]`, and choose one HTTPS mode:
    - **built-in HTTPS:** `listen = "0.0.0.0:443"`, `behind_proxy = false`, and in `[tls]` set `acme_domain` and `acme_contact`;
-   - **behind a proxy on this machine:** `listen = "127.0.0.1:8080"`, `behind_proxy = true`, and point the proxy at `http://127.0.0.1:8080`.
+   - **behind a proxy on this machine:** `listen = "127.0.0.1:8080"`, `behind_proxy = true`, and point the proxy at `http://127.0.0.1:8080`. The proxy must set `X-Forwarded-For` ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 
 3. **Install and start the service:**
 
@@ -782,6 +841,7 @@ If you prefer to run `faro-server` directly (for example on an existing Debian o
 
    ```sh
    sudo -u faro faro-server doctor --config /etc/faro/faro.toml
+   # add --behind-proxy if you start serve with it
    sudo install -d -m 0700 -o faro -g faro /var/backups/faro
    sudo -u faro faro-server backup --config /etc/faro/faro.toml --out /var/backups/faro/faro-$(date +%F).tar
    sudo journalctl -u faro-server -f
@@ -801,6 +861,8 @@ The unit runs Faro as the unprivileged `faro` user in a tight sandbox: it can on
 |---|---|
 | `public_url … must use https://` | `FARO_PUBLIC_URL` must start with `https://`. |
 | `tls.acme_domain must be the host of public_url` | `FARO_TLS_ACME_DOMAIN` must be exactly the domain in `FARO_PUBLIC_URL`. |
+| `doctor` says `FAIL tls … plain HTTP with no proxy` although Faro runs behind one | `serve` was started with `--behind-proxy`: run `faro-server doctor --behind-proxy` too, or set `behind_proxy = true` in the config instead of the flag. |
+| `dev mode is on … but public_url … is https://` | `FARO_DEV=true` (or `dev = true`, or `--dev`) is for local development and turns off protections a real instance needs, so Faro refuses it with an `https://` public URL. Turn dev mode off. Set `FARO_DEV_ALLOW_HTTPS=true` only if you mean it. |
 | `behind_proxy and built-in TLS are mutually exclusive` | You set both mode A (`FARO_TLS_ACME_…`) and mode B (`FARO_BEHIND_PROXY`). Keep one. |
 | `warning: ignoring unknown environment variable FARO_…` | A typo in a setting name in `faro.env`. |
 | `smtp.host and smtp.from must be set together` (or `username and password`) | Fill in both, or neither. |
@@ -809,7 +871,8 @@ The unit runs Faro as the unprivileged `faro` user in a tight sandbox: it can on
 | `curl http://…` doesn't answer | Faro only speaks HTTPS; use `https://`. |
 | `docker compose ps` shows `unhealthy` | Look at the logs. The health check asks Faro for `/.well-known/faro` (or, with built-in HTTPS, only checks that the port is open). |
 | `429` with `Retry-After` from a computer's uploads, or alerts saying "sent a flood of alerts" or "over its storage limit" | Faro limits what one computer and one member can upload (see "Device limits" below). Honest computers stay far below the defaults. |
-| `{"error":"rate_limited","message":"too many requests; slow down"}`, especially when many people sign up at once | Faro limits sign-in, setup and enrollment requests per address. Behind a proxy or tunnel, make sure `FARO_BEHIND_PROXY=true` is set, otherwise everyone shares one limit. Raise `FARO_RATE_LIMIT_PER_MINUTE` if needed. |
+| `{"error":"rate_limited","message":"too many requests; slow down"}`, especially when many people sign up at once | Faro limits sign-in, setup and enrollment requests per address. Behind a proxy or tunnel, make sure `FARO_BEHIND_PROXY=true` is set and that the proxy sets `X-Forwarded-For` ([Behind a reverse proxy](#behind-a-reverse-proxy)), otherwise everyone shares one limit. Raise `FARO_RATE_LIMIT_PER_MINUTE` if needed. |
+| `another faro-server is already running on …` | A second `faro-server serve` was started on the same data directory, which would send every email twice. Stop the other one first (`sudo docker compose ps`, `systemctl status faro-server`). |
 | `invalid_setup_token` | The token was mistyped, already used, replaced by a newer `init`, or older than 24 hours. Run `sudo docker compose exec faro faro-server init` for a new one. |
 | `admin grant` says `there is no account with the address …` | That person has never signed in. Grant the role to someone who has, or ask them to sign in once at `/signin` if your registration setting lets them create an account. |
 | Backup fails with `Permission denied` on `/backups` | Run `sudo chown 10001:10001 backups` in the `deploy` folder. |

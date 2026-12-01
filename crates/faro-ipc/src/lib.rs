@@ -28,7 +28,8 @@
 //!   socket, with which the agent asks the service to enroll the computer
 //!   (an administrator approves it).
 //! * [`status`] — [`StatusReport`], what the running service is doing
-//!   (`faro-service status`). Plain data; no message carries it yet.
+//!   (`faro-service status`), and [`MemberStatus`], the part of it each
+//!   agent is sent (`ServiceMsg::Status`) for its status menu.
 //!
 //! ## Privacy invariant
 //!
@@ -79,8 +80,9 @@ pub use enroll::{
 };
 pub use error::{IpcError, Result, WireFrameError};
 pub use handshake::{
-    accept_agent, accept_agent_with_version, hello, ping, read_agent_hello, welcome_agent,
-    AgentHello, ServiceWelcome, DEFAULT_PING_TIMEOUT, HELLO_TIMEOUT,
+    accept_agent, accept_agent_with_version, hello, ping, read_agent_hello, valid_session_id,
+    welcome_agent, AgentHello, ServiceWelcome, DEFAULT_PING_TIMEOUT, HELLO_TIMEOUT,
+    MAX_HELLO_PAYLOAD_LEN,
 };
 pub use messages::{
     AgentMsg, CaptureReason, ServiceMsg, ShutdownReason, WireMessage, WirePermissionState,

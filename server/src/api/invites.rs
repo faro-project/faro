@@ -2,10 +2,14 @@
 //!
 //! 1. A member invites an address: `POST /v1/me/invites {email}`. The
 //!    invite token (256-bit, stored hashed, 7 days) is emailed as
-//!    `<public_url>/invite#token=…` (a URL fragment, so it never reaches
-//!    access logs or `Referer`).
+//!    `<public_url>/invite#token=…` (a URL fragment, so the page load never
+//!    reaches access logs or `Referer`).
 //! 2. The invitee opens the link: `GET /v1/invites/{token}` shows who
-//!    invited them and on which instance.
+//!    invited them and on which instance. That call has the token in its
+//!    **path**, so a reverse proxy's access log records it (and the accept
+//!    call below). The token is single-use and expires, and it only lets the
+//!    invited address sign in or accept, but operators are told to keep those
+//!    paths out of logs they ship elsewhere (SELF-HOSTING.md).
 //! 3. They sign in with the invited address (an outstanding invite lets that
 //!    address create an account even under `invite-only` registration; see
 //!    [`crate::api::auth`]). Their browser generates an X25519 keypair,
@@ -21,7 +25,7 @@
 //! member: invites are created from the member's own session and approval
 //! needs the member's signing key.
 
-use super::keys::{parse_wrapped, RewrapResponse};
+use super::keys::{parse_wrapped, RewrapResponse, MAX_WRAPPED_BYTES};
 use super::ApiJson;
 use crate::auth::normalize_email;
 use crate::auth::session::SessionUser;
@@ -48,8 +52,6 @@ pub const MAX_LIVE_INVITES: i64 = 20;
 /// manifest can list (every item is wrapped to each ally, and the ingest
 /// limit is 64 envelopes per item).
 pub const MAX_ALLIES: i64 = faro_proto::keys::MAX_MANIFEST_ALLIES as i64;
-/// Size cap for the opaque wrapped private key.
-const MAX_WRAPPED_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateInvite {
@@ -120,6 +122,7 @@ pub(crate) async fn create(
 
     let url = invite_url(state, &token);
     let instance = &state.config().instance.name;
+    let public_url = &state.config().public_url;
     let inviter_name = &inviter.display_name;
     let (subject, text) = match kind {
         InviteKind::Ally => (
@@ -128,7 +131,10 @@ pub(crate) async fn create(
                 "{inviter_name} has invited you to be an accountability ally on {instance}.\n\n\
                  As an ally you are told when something needs attention, and you can read \
                  what {inviter_name} shares with you after unlocking Faro with your own \
-                 passphrase. The people who run this server cannot read it.\n\n\
+                 passphrase. The people who run this server cannot read it, with one limit: \
+                 you unlock it in a web page that this server sends you, so you rely on \
+                 whoever runs it not to change that page. The notice at {public_url}/privacy \
+                 says more.\n\n\
                  Accept the invitation (sign in with this email address):\n{url}\n\n\
                  The invitation expires in 7 days. If you did not expect it, you can ignore \
                  this email.\n"
@@ -149,12 +155,7 @@ pub(crate) async fn create(
         subject,
         text,
     };
-    let mailer = state.mailer();
-    tokio::spawn(async move {
-        if let Err(e) = mailer.send(mail).await {
-            tracing::warn!(code = e.code(), "could not send invitation email");
-        }
-    });
+    crate::mailer::send_detached(&state.mailer(), mail, "invitation");
     Ok(InviteCreated {
         email: email.to_owned(),
         expires_at_ms,
@@ -534,7 +535,8 @@ pub async fn put_my_wrapped_ally_key(
         ));
     }
     let now = state.now_ms();
-    if req.issued_at_ms > now || now - req.issued_at_ms > REQUEST_MAX_SKEW_MS {
+    if req.issued_at_ms > now || now.abs_diff(req.issued_at_ms) > REQUEST_MAX_SKEW_MS.unsigned_abs()
+    {
         return Err(AppError::bad_request(
             "stale_request",
             "the challenge has expired; ask for a new one",

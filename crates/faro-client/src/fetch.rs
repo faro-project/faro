@@ -14,6 +14,7 @@
 
 use crate::client::{ClientError, ClientOptions};
 use faro_proto::api::{UpdatesInfo, UPDATES_PATH};
+pub use faro_update::metadata::MAX_ROOT_STEPS;
 use faro_update::metadata::{MAX_ROOT_BYTES, MAX_TARGETS_BYTES, MAX_TIMESTAMP_BYTES};
 use faro_update::{
     StreamError, TargetInfo, TargetVerifier, TrustedState, UpdateError, Updater, VerifiedTargets,
@@ -56,18 +57,10 @@ pub struct UpdateFetcher {
 impl UpdateFetcher {
     /// `base` is the enrolled instance URL.
     pub fn new(base: Url, opts: &ClientOptions) -> Result<Self, FetchError> {
-        let mut b = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(opts.timeout.min(Duration::from_secs(15)))
+        let http = crate::tls::builder(&base, opts)?
             .read_timeout(READ_TIMEOUT)
-            .user_agent(opts.user_agent())
-            .https_only(base.scheme() == "https");
-        if let Some(path) = &opts.ca_file {
-            for cert in crate::client::load_ca_file(path)? {
-                b = b.add_root_certificate(cert);
-            }
-        }
-        let http = b.build().map_err(|e| ClientError::Build(e.to_string()))?;
+            .build()
+            .map_err(|e| ClientError::Build(e.to_string()))?;
         Ok(UpdateFetcher { http, base })
     }
 
@@ -168,9 +161,6 @@ impl UpdateFetcher {
     }
 }
 
-/// Most root rotations walked in one check.
-pub const MAX_ROOT_STEPS: u64 = 64;
-
 /// Why [`verify_metadata`] stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum MetadataError<E: std::error::Error + 'static> {
@@ -234,23 +224,12 @@ pub async fn verify_metadata<E: std::error::Error + 'static>(
 }
 
 /// The updater to verify with: the `stored` trust state, or the `shipped`
-/// root (the one this client was built or installed with) when there is no
-/// stored state, the shipped root is newer (an upgrade brought a rotated
-/// root) or it differs at the same version. Fails only if the shipped root
+/// root (the one this client was built or installed with) when the rule in
+/// [`Updater::resume`] says it replaces it. Fails only if the shipped root
 /// isn't a valid signed root.
 pub fn trusted_updater(
     shipped: &[u8],
     stored: Option<TrustedState>,
 ) -> Result<Updater, UpdateError> {
-    let shipped = Updater::bootstrap(shipped)?;
-    let Some(stored) = stored else {
-        return Ok(shipped);
-    };
-    let (have, want) = (stored.root().version, shipped.state().root().version);
-    if have < want
-        || (have == want && stored.root_payload_hash() != shipped.state().root_payload_hash())
-    {
-        return Ok(shipped);
-    }
-    Ok(Updater::from_state(stored))
+    Updater::resume(shipped, stored)
 }

@@ -15,7 +15,7 @@ import {
 	wrapWithKey,
 	type KdfParams
 } from '../crypto/passphrase.ts';
-import { checkWrapped, rewrapAllyWrapped, rewrapMemberWrapped } from './wrapping.ts';
+import { checkWrapped, rewrapAllyWrapped, rewrapMemberWrapped, sameJson } from './wrapping.ts';
 
 /** Cheap enough for a test, still a real Argon2id run. */
 const cheap: KdfParams = { m_cost_kib: 256, t_cost: 1, p_cost: 1 };
@@ -177,4 +177,15 @@ test('member keys round-trip through a re-wrap', async () => {
 		),
 		UnwrapError
 	);
+});
+
+test('a stored copy is recognised whatever its key order (#250)', async () => {
+	const w = await wrapSecret(encSecret, 'p', cheap);
+	const reordered = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(w).reverse())));
+	assert.ok(sameJson(reordered, w));
+	assert.ok(sameJson({ sign: w, enc: w }, { enc: reordered, sign: reordered }));
+	assert.ok(!sameJson({ ...w, nonce: 'x' }, w));
+	assert.ok(!sameJson({ ...w, extra: 1 }, w));
+	assert.ok(!sameJson([1, 2], { 0: 1, 1: 2 }));
+	assert.ok(!sameJson(null, {}));
 });

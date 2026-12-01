@@ -52,19 +52,39 @@
 //! user switching away from it, a disconnected RDP client), capture fails
 //! with [`CaptureError::SecureDesktop`], [`CaptureError::Locked`] or
 //! [`CaptureError::Disconnected`], which become
-//! [`PlatformError::Unavailable`]: an expected pause, never tamper. The
-//! checks run before each capture and again after a failure, because the
-//! desktop can switch mid-capture (that is what `ACCESS_LOST` usually means).
+//! [`PlatformError::Unavailable`]. The checks run before each capture and
+//! again after a failure, because the desktop can switch mid-capture (that
+//! is what `ACCESS_LOST` usually means). These are failed captures all the
+//! same: the agent reports every one as `CaptureFailed`, and the service
+//! counts them all towards `capture_failing` (ARCHITECTURE.md §3.7). A lock
+//! or sleep pauses the schedule itself, so a locked screen is rarely
+//! captured at all; a UAC prompt is usually gone within a capture or two.
 //!
-//! Only the secure desktop (which a user process can't open) and the
-//! system's own desktops count as a pause. A desktop the user created with
-//! `CreateDesktop` + `SwitchDesktop` can be opened, so it is **captured**:
-//! the platform thread attaches to it with `SetThreadDesktop` for the
-//! duration of the capture ([`session::attach_input_desktop`]) and goes
-//! back afterwards. If it can't, the capture fails with
-//! [`CaptureError::OtherDesktop`], a failure (not `Unavailable`), so the
-//! service counts it toward `CaptureFailing` instead of treating it as a
-//! pause. The foreground, browser and hidden-window reads attach the same way.
+//! Only desktops that are the system's count as the secure desktop: one a
+//! user process can't open, or one SYSTEM owns
+//! ([`session::InputDesktop::is_benign_pause`]). A desktop's name proves
+//! nothing (a user can create one called `Screen-saver`). A desktop the
+//! user created with `CreateDesktop` + `SwitchDesktop` is owned by that
+//! user, so it is **captured**: the platform thread attaches to it with
+//! `SetThreadDesktop` for the duration of the capture
+//! ([`session::attach_input_desktop`]) and goes back afterwards. If it
+//! can't, the capture fails with [`CaptureError::OtherDesktop`], which
+//! names the desktop. The foreground, browser and hidden-window reads
+//! attach the same way, and read nothing while the system's desktop is up.
+//!
+//! # Physical pixels
+//!
+//! The agent's process is not DPI aware (its tray menu and dialogs are
+//! scaled by Windows), and a DPI-unaware thread sees monitor rectangles
+//! scaled down by the display scaling while the screen DC it blits from is
+//! in physical pixels: at 150 % a GDI capture would cover the top-left
+//! 44 % of the monitor and look normal. So every capture, and every
+//! [`monitors`] and [`capture_monitor_gdi`] call, runs with the calling
+//! thread made per-monitor DPI aware (v2) for its duration
+//! ([`PhysicalPixels`]): monitor rectangles, the blit and DXGI's desktop
+//! coordinates are then all physical pixels, and `DuplicateOutput1` (HDR
+//! desktops) gets the DPI awareness it asks for. Nothing else in the
+//! process changes.
 //!
 //! # Display ids
 //!
@@ -116,6 +136,9 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HALFTONE, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, SRCCOPY,
 };
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::session::{self, WtsLock};
@@ -145,8 +168,9 @@ pub enum CaptureBackend {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
     /// The secure desktop (UAC, Ctrl+Alt+Del, lock or logon screen) or
-    /// another desktop has the input.
-    #[error("the secure desktop is showing")]
+    /// another desktop of the system's has the input; or a desktop this
+    /// process can't open at all, which a user can also make.
+    #[error("the secure desktop, or a desktop Faro can't open, is showing")]
     SecureDesktop,
     /// A desktop a user created (`CreateDesktop` + `SwitchDesktop`) has the
     /// input and this thread could not follow it, so nothing can be seen.
@@ -273,26 +297,7 @@ fn wide_to_string(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..len])
 }
 
-/// Largest size, preserving aspect ratio, whose longest side is at most
-/// `max_side`; never upscales, never rounds a side to zero.
-pub fn fit_within(width: u32, height: u32, max_side: u32) -> (u32, u32) {
-    let max_side = max_side.max(1);
-    let (w, h) = (width.max(1), height.max(1));
-    let longest = w.max(h);
-    if longest <= max_side {
-        return (w, h);
-    }
-    let scale = |side: u32| -> u32 {
-        let v =
-            (u64::from(side) * u64::from(max_side) + u64::from(longest) / 2) / u64::from(longest);
-        (v as u32).clamp(1, max_side)
-    };
-    if w >= h {
-        (max_side, scale(h))
-    } else {
-        (scale(w), max_side)
-    }
-}
+pub use faro_platform::fit_within;
 
 /// The deepest mip level of a `width`×`height` texture whose longest side
 /// is still at least `max_side` (level 0 when the texture is already
@@ -554,7 +559,8 @@ fn is_recreate(e: &windows::core::Error) -> bool {
 
 impl DupOutput {
     /// Create the duplication. `DuplicateOutput1` asks DWM for BGRA even on
-    /// an HDR desktop; it needs a per-monitor-DPI-aware process, so plain
+    /// an HDR desktop; it needs per-monitor DPI awareness, which the capture
+    /// thread has for the capture ([`PhysicalPixels`]). Plain
     /// `DuplicateOutput` is the fallback.
     fn duplicate(&mut self) -> Result<(), CaptureError> {
         self.dup = None;
@@ -796,8 +802,8 @@ struct Staging {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Monitor {
     pub display_id: u32,
-    /// Position and size in virtual-screen coordinates (as this process
-    /// sees them: DPI-virtualized unless the process is DPI aware).
+    /// Position and size in virtual-screen coordinates, in physical pixels
+    /// (read per-monitor DPI aware, see "Physical pixels").
     pub rect: (i32, i32, i32, i32),
     pub primary: bool,
 }
@@ -827,9 +833,43 @@ unsafe extern "system" fn collect_monitor(
     true.into()
 }
 
-/// Every monitor on the desktop, as GDI enumerates them. Needs no
-/// permission and reads no pixels.
+/// The calling thread is per-monitor DPI aware (v2) until this is dropped,
+/// which puts back the awareness it had (see "Physical pixels"). Must be
+/// dropped on the thread that made it.
+pub struct PhysicalPixels {
+    previous: DPI_AWARENESS_CONTEXT,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl PhysicalPixels {
+    pub fn enter() -> Self {
+        // SAFETY: no pointer arguments; returns the previous context, or a
+        // null one if the call failed (then nothing is restored).
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if previous.is_invalid() {
+            tracing::debug!("could not make the capture thread DPI aware");
+        }
+        PhysicalPixels {
+            previous,
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        if !self.previous.is_invalid() {
+            // SAFETY: a context this thread had before.
+            unsafe { SetThreadDpiAwarenessContext(self.previous) };
+        }
+    }
+}
+
+/// Every monitor on the desktop, as GDI enumerates them, in physical
+/// pixels. Needs no permission and reads no pixels.
 pub fn monitors() -> Vec<Monitor> {
+    let _physical = PhysicalPixels::enter();
     let mut out: Vec<Monitor> = Vec::new();
     // SAFETY: the callback only touches `out` through the LPARAM, which
     // outlives the call.
@@ -850,6 +890,8 @@ pub fn capture_monitor_gdi(m: &Monitor) -> Result<Frame, CaptureError> {
     if w <= 0 || h <= 0 {
         return Err(CaptureError::NoSuchDisplay(m.display_id));
     }
+    // The screen DC in the same physical pixels as `m.rect`.
+    let _physical = PhysicalPixels::enter();
     let (tw, th) = fit_within(w as u32, h as u32, MAX_FRAME_SIDE);
     // SAFETY: GetDC(None) is the screen DC, released below on every path.
     let screen = unsafe { GetDC(None) };
@@ -942,67 +984,12 @@ fn gdi_blit(
 // The trait implementation
 // ---------------------------------------------------------------------------
 
-/// Consecutive captures a display may fail, while others succeed, before
-/// it is reported as failing.
-pub const DISPLAY_FAIL_AFTER: u32 = 3;
-
-#[derive(Debug, Default)]
-struct HealthState {
-    /// Consecutive failed captures per display.
-    failing: std::collections::HashMap<u32, u32>,
-    /// Displays already reported, until they capture again or go away.
-    reported: std::collections::HashSet<u32>,
-}
-
-/// Shared between [`WinScreenCapture`] (writer) and the platform's
-/// [`crate::tamper::WinTamper`] (reader): both are separate objects in
-/// `AgentPlatform`, so `WinPlatform::agent_platform` creates one and hands a
-/// clone to each. Capture records every partial-success round; tamper polls
-/// [`DisplayHealth::take_edges`], which is edge-triggered (a display is
-/// reported once, and again only after it has captured successfully).
-#[derive(Debug, Clone, Default)]
-pub struct DisplayHealth(std::sync::Arc<std::sync::Mutex<HealthState>>);
-
-impl DisplayHealth {
-    /// One round in which at least one display captured. `ok` and `failed`
-    /// are display ids; displays in neither (unplugged) are forgotten.
-    pub fn record(&self, ok: &[u32], failed: &[u32]) {
-        if ok.is_empty() {
-            // Nothing captured at all: that is an error the caller already
-            // reports; it says nothing about one display.
-            return;
-        }
-        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let gone = |id: &u32| !ok.contains(id) && !failed.contains(id);
-        st.failing.retain(|id, _| !gone(id));
-        st.reported.retain(|id| !gone(id));
-        for id in ok {
-            st.failing.remove(id);
-            st.reported.remove(id);
-        }
-        for id in failed {
-            let n = st.failing.entry(*id).or_insert(0);
-            *n = n.saturating_add(1);
-        }
-    }
-
-    /// Displays that have just reached [`DISPLAY_FAIL_AFTER`] consecutive
-    /// failures, as `(display id, failures in a row)`, once each.
-    pub fn take_edges(&self) -> Vec<(u32, u32)> {
-        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<(u32, u32)> = st
-            .failing
-            .iter()
-            .filter(|(id, n)| **n >= DISPLAY_FAIL_AFTER && !st.reported.contains(id))
-            .map(|(id, n)| (*id, *n))
-            .collect();
-        out.sort_unstable();
-        for (id, _) in &out {
-            st.reported.insert(*id);
-        }
-        out
-    }
-}
+/// Shared with the platform's [`crate::tamper::WinTamper`]:
+/// `WinPlatform::agent_platform` creates one and hands a clone to each.
+/// [`WinScreenCapture`] records every partial-success round; tamper polls
+/// [`DisplayHealth::take_edges`]. The rules are `faro_platform`'s, the same
+/// on every desktop.
+pub use faro_platform::{DisplayHealth, DISPLAY_FAIL_AFTER};
 
 /// [`ScreenCapture`] for Windows. Holds the open duplications between
 /// calls; every D3D/DXGI object in it is free-threaded (the `windows` crate
@@ -1081,6 +1068,9 @@ impl WinScreenCapture {
     /// Capture every display, returning per-display results. An `Err` means
     /// nothing could be captured at all (the screen is unavailable).
     pub fn capture_each(&mut self) -> Result<Vec<DisplayCapture>, CaptureError> {
+        // Physical pixels for the monitor rectangles, the GDI blit and
+        // `DuplicateOutput1` (see "Physical pixels").
+        let _physical = PhysicalPixels::enter();
         if let Some(why) = screen_unavailable() {
             // Desktop switches invalidate duplications; start fresh after.
             self.dxgi = None;
@@ -1224,41 +1214,28 @@ pub fn is_supported_format(f: DXGI_FORMAT) -> bool {
 mod tests {
     use super::*;
 
+    /// #220: captures run per-monitor DPI aware, and the thread gets its
+    /// own awareness back afterwards.
     #[test]
-    fn a_display_that_keeps_failing_is_reported_once() {
-        let h = DisplayHealth::default();
-        for _ in 0..DISPLAY_FAIL_AFTER - 1 {
-            h.record(&[1], &[2]);
+    fn physical_pixels_is_scoped_to_the_thread() {
+        use windows::Win32::UI::HiDpi::{
+            GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+            DPI_AWARENESS_PER_MONITOR_AWARE,
+        };
+        // SAFETY: plain queries of this thread's context.
+        let awareness =
+            || unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
+        let before = awareness();
+        {
+            let _p = PhysicalPixels::enter();
+            assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
+            {
+                let _nested = PhysicalPixels::enter();
+                assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
+            }
+            assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
         }
-        assert!(h.take_edges().is_empty(), "not yet");
-        h.record(&[1], &[2]);
-        assert_eq!(h.take_edges(), vec![(2, DISPLAY_FAIL_AFTER)]);
-        h.record(&[1], &[2]);
-        assert!(h.take_edges().is_empty(), "edge-triggered");
-        h.record(&[1, 2], &[]);
-        for _ in 0..DISPLAY_FAIL_AFTER {
-            h.record(&[1], &[2]);
-        }
-        assert_eq!(h.take_edges().len(), 1, "re-armed after a success");
-    }
-
-    #[test]
-    fn failures_must_be_consecutive_and_total_failure_is_not_counted() {
-        let h = DisplayHealth::default();
-        h.record(&[1], &[2]);
-        h.record(&[1], &[2]);
-        h.record(&[1, 2], &[]);
-        h.record(&[1], &[2]);
-        assert!(h.take_edges().is_empty());
-        for _ in 0..10 {
-            h.record(&[], &[1, 2]);
-        }
-        assert!(h.take_edges().is_empty());
-        // An unplugged display is forgotten.
-        h.record(&[1], &[2]);
-        h.record(&[1], &[]);
-        h.record(&[1], &[2]);
-        assert!(h.take_edges().is_empty());
+        assert_eq!(awareness(), before);
     }
 
     #[test]
@@ -1271,15 +1248,6 @@ mod tests {
             "hash ids can't collide with GDI numbers"
         );
         assert_eq!(odd, display_id_from_device_name(r"\\?\VIRTUAL#1"), "stable");
-    }
-
-    #[test]
-    fn fit_keeps_aspect() {
-        assert_eq!(fit_within(1920, 1080, 768), (768, 432));
-        assert_eq!(fit_within(1080, 1920, 768), (432, 768));
-        assert_eq!(fit_within(640, 480, 768), (640, 480));
-        assert_eq!(fit_within(10000, 1, 768), (768, 1));
-        assert_eq!(fit_within(0, 0, 768), (1, 1));
     }
 
     #[test]

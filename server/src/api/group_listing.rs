@@ -45,6 +45,8 @@ use faro_proto::group::{GroupMessageKind, SealedGroupMessage};
 use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
 
+const DAY_MS: i64 = 24 * 3600 * 1000;
+
 // ---- Listing settings --------------------------------------------------------
 
 /// What a listing shows beyond name, description and facilitators (§8.8).
@@ -301,6 +303,26 @@ pub async fn create_request(
         >= i64::from(settings.max_groups_per_user)
     {
         return Err(too_many_groups(&settings));
+    }
+    // Withdrawing frees the open-request slot and has no cool-down, so a
+    // loop of ask and withdraw would notify the facilitators every round:
+    // cap how often a person may ask, in all groups and in this one.
+    let since = now - DAY_MS;
+    for (group_scope, max) in [
+        (None, group_listing::MAX_NEW_REQUESTS_PER_DAY),
+        (
+            Some(id.as_str()),
+            group_listing::MAX_NEW_REQUESTS_PER_GROUP_PER_DAY,
+        ),
+    ] {
+        let (made, oldest) =
+            group_listing::made_since(&mut *tx, &s.user.id, group_scope, since).await?;
+        if made >= max {
+            let free_at = oldest.unwrap_or(now).saturating_add(DAY_MS);
+            return Err(AppError::TooManyRequests {
+                retry_after_secs: u64::try_from((free_at - now) / 1000).unwrap_or(1).max(1),
+            });
+        }
     }
     let note_id = match &body.note {
         None => None,

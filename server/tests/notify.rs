@@ -189,6 +189,46 @@ async fn tamper_alerts_cannot_be_turned_off_only_moved_to_digest() {
 }
 
 #[tokio::test]
+async fn quiet_hours_keep_their_time_zone() {
+    let t = TestApp::new().await;
+    let (member, ms, mkeys, _dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    let put = |zone: serde_json::Value| {
+        t.call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({
+                "member_id": member,
+                "quiet_hours": {"start_min": 1320, "end_min": 420,
+                                "tz_offset_min": -360, "time_zone": zone}
+            })),
+            Some(&pat.session),
+        )
+    };
+    let r = put(json!("America/Chicago")).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["quiet_hours"]["time_zone"], "America/Chicago");
+    let r = t
+        .get(
+            &format!("/v1/me/notification-prefs?member_id={member}"),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.body["quiet_hours"]["time_zone"], "America/Chicago");
+    // A zone this server does not know is refused, not stored.
+    let r = put(json!("Mars/Olympus_Mons")).await;
+    assert_eq!(r.error_code(), "invalid_quiet_hours", "{:?}", r.body);
+    // Without a zone (an older client) the offset applies and no zone is stored.
+    let r = put(json!(null)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(
+        r.body["quiet_hours"].get("time_zone").is_none(),
+        "{:?}",
+        r.body
+    );
+}
+
+#[tokio::test]
 async fn quiet_hours_defer_until_they_end() {
     let t = TestApp::new().await;
     let (member, ms, mkeys, mut dev) = t.active_device().await;
@@ -213,6 +253,17 @@ async fn quiet_hours_defer_until_they_end() {
         r.body["urgent"], "immediate",
         "unchanged modes keep defaults"
     );
+    // Changing a mode alone keeps the quiet hours (#250); `null` would clear them.
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({"member_id": member, "none": "digest"})),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["quiet_hours"]["start_min"], 1320, "{:?}", r.body);
     t.mailer.clear();
     // Even a tamper alert waits for the end of quiet hours (it is never dropped).
     let ev = dev.next_event(EventKind::Tamper, Urgency::Urgent);
@@ -247,6 +298,17 @@ async fn quiet_hours_defer_until_they_end() {
         )
         .await;
     assert_eq!(r.error_code(), "invalid_quiet_hours");
+    // `null` clears them.
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({"member_id": member, "quiet_hours": null})),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(r.body["quiet_hours"].is_null(), "{:?}", r.body);
 }
 
 #[tokio::test]
@@ -437,7 +499,7 @@ async fn reports_notify_only_when_opted_in() {
     let t = TestApp::new().await;
     let (member, ms, _mkeys, dev) = t.active_device().await;
     // Default: reports (urgency none) are not notified.
-    upload_report(&t, &dev).await;
+    t.upload_report(&dev).await;
     t.notify_now().await;
     t.digest_now().await;
     assert!(t
@@ -453,42 +515,207 @@ async fn reports_notify_only_when_opted_in() {
     )
     .await;
     t.clock.advance_ms(1000);
-    upload_report(&t, &dev).await;
+    t.upload_report(&dev).await;
     t.digest_now().await;
     let d = t.digests_to("sam@example.org");
     assert_eq!(d.len(), 1);
     assert!(d[0].text.contains("1 new report"), "{}", d[0].text);
 }
 
-async fn upload_report(t: &TestApp, dev: &TestDevice) {
-    use faro_proto::report::{ReportHeader, ReportUpload};
-    let body = faro_crypto::seal_item(
-        b"report",
-        b"aad",
-        &[faro_crypto::Recipient {
-            user_id: dev.member_id.clone(),
-            pubkey: dev.member_enc,
-        }],
-    )
-    .unwrap();
-    let now = t.clock_ms();
-    let header = ReportHeader {
-        v: 1,
-        instance_id: t.instance_id(),
-        member_id: dev.member_id.clone(),
-        device_id: dev.id.clone(),
-        period_start_ms: now - 3600 * 1000,
-        period_end_ms: now,
-        first_seq: None,
-        last_seq: None,
-        body_hash: body.body_hash(),
-        body_len: body.ciphertext.len() as u64,
-    };
-    let sig = dev.key.sign(&header);
+/// Quiet hours for `who` about `member`, as minutes after UTC midnight.
+async fn set_quiet(t: &TestApp, who: &Ally, member: &faro_proto::UserId, start: u16, end: u16) {
     let r = t
-        .device_post(dev, "/v1/reports", &ReportUpload { header, sig, body })
+        .call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({
+                "member_id": member,
+                "quiet_hours": {"start_min": start, "end_min": end, "tz_offset_min": 0}
+            })),
+            Some(&who.session),
+        )
         .await;
-    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn a_tamper_alert_queued_for_an_ally_still_reaches_them_after_removal() {
+    // #236: removing an ally while a tamper alert waits out their quiet
+    // hours must not cancel it.
+    let t = TestApp::new().await;
+    let (member, ms, mkeys, mut dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    let day = 24 * 3600 * 1000;
+    let midnight = t.clock_ms() - t.clock_ms().rem_euclid(day) + day;
+    t.clock.set_ms(midnight + 23 * 3600 * 1000);
+    set_quiet(&t, &pat, &member, 22 * 60, 7 * 60).await;
+    t.notify_now().await;
+    t.mailer.clear();
+    let evs = vec![
+        dev.next_event(EventKind::Tamper, Urgency::Urgent),
+        dev.next_event(EventKind::Flag, Urgency::Urgent),
+    ];
+    t.post_events(&dev, &evs).await;
+    t.notify_now().await;
+    assert!(t.alert_mail_to(&pat.email).is_empty(), "quiet hours");
+    t.clock.advance_ms(1000);
+    let r = t.remove_ally(&member, &mkeys, &ms, &pat.id).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    // 07:00: the tamper alert arrives, worded for someone who can no
+    // longer open the feed; the flag does not.
+    t.clock.set_ms(midnight + day + 7 * 3600 * 1000);
+    t.notify_now().await;
+    let mails = t.alert_mail_to(&pat.email);
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert!(
+        mails[0]
+            .subject
+            .starts_with("Urgent: alert for sam from while you were their ally"),
+        "{}",
+        mails[0].subject
+    );
+    assert!(mails[0].text.contains("You can no longer view it"));
+    assert!(!mails[0].text.contains("Open Faro to view"));
+    // Nothing raised after the removal reaches them; the removal notice
+    // itself does, in the digest.
+    let ev = dev.next_event(EventKind::Tamper, Urgency::Urgent);
+    t.post_events(&dev, &[ev]).await;
+    t.notify_now().await;
+    t.digest_now().await;
+    assert_eq!(t.alert_mail_to(&pat.email).len(), 1);
+    let digests = t.digests_to(&pat.email);
+    assert_eq!(digests.len(), 1, "{digests:?}");
+    assert!(
+        digests[0]
+            .text
+            .contains("You are no longer an ally for sam."),
+        "{}",
+        digests[0].text
+    );
+    assert!(!digests[0].text.contains("urgent alert"));
+}
+
+#[tokio::test]
+async fn a_tamper_alert_raised_just_before_a_removal_still_goes_to_that_ally() {
+    // #236: recipients are chosen when the alert is fanned out, up to 10 s
+    // later; an ally removed in between is still told.
+    let t = TestApp::new().await;
+    let (member, ms, mkeys, mut dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    t.notify_now().await;
+    t.mailer.clear();
+    t.clock.advance_ms(1000);
+    let evs = vec![
+        dev.next_event(EventKind::Tamper, Urgency::Urgent),
+        dev.next_event(EventKind::Flag, Urgency::Urgent),
+    ];
+    t.post_events(&dev, &evs).await;
+    t.clock.advance_ms(1000);
+    let r = t.remove_ally(&member, &mkeys, &ms, &pat.id).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    t.notify_now().await;
+    let mails = t.alert_mail_to(&pat.email);
+    assert_eq!(mails.len(), 1, "the tamper alert only: {mails:?}");
+    assert!(mails[0].subject.contains("from while you were their ally"));
+}
+
+#[tokio::test]
+async fn quiet_hours_hold_a_tamper_alert_for_at_most_twelve_hours() {
+    // #236: a window of 23 h 59 min would otherwise leave one minute a day.
+    let t = TestApp::new().await;
+    let (member, ms, mkeys, mut dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    let day = 24 * 3600 * 1000;
+    let midnight = t.clock_ms() - t.clock_ms().rem_euclid(day) + day;
+    t.clock.set_ms(midnight + 60_000);
+    set_quiet(&t, &pat, &member, 0, 1439).await;
+    t.notify_now().await;
+    t.mailer.clear();
+    let evs = vec![
+        dev.next_event(EventKind::Tamper, Urgency::Urgent),
+        dev.next_event(EventKind::Flag, Urgency::Urgent),
+    ];
+    t.post_events(&dev, &evs).await;
+    let raised = t.clock_ms();
+    t.notify_now().await;
+    t.clock.set_ms(raised + 12 * 3600 * 1000 - 60_000);
+    t.notify_now().await;
+    assert!(t.alert_mail_to(&pat.email).is_empty());
+    t.clock.set_ms(raised + 12 * 3600 * 1000);
+    t.notify_now().await;
+    let mails = t.alert_mail_to(&pat.email);
+    assert_eq!(mails.len(), 1, "the tamper alert, not the flag: {mails:?}");
+    // A retry that lands back inside quiet hours goes out too.
+    t.mailer.fail_with(Some(MailError::RecipientDeferred));
+    let ev = dev.next_event(EventKind::Tamper, Urgency::Urgent);
+    t.post_events(&dev, &[ev]).await;
+    let raised = t.clock_ms();
+    t.notify_now().await;
+    assert_eq!(t.alert_mail_to(&pat.email).len(), 1);
+    t.clock.set_ms(raised + 12 * 3600 * 1000);
+    t.notify_now().await;
+    t.mailer.fail_with(None);
+    t.clock.advance_ms(2 * 60_000);
+    t.notify_now().await;
+    assert_eq!(t.alert_mail_to(&pat.email).len(), 2);
+}
+
+#[tokio::test]
+async fn each_digest_item_is_charged_its_own_attempts() {
+    // #236: an item that joins a digest that kept failing is not given up
+    // with the older items.
+    let t = TestApp::new().await;
+    let (member, ms, mkeys, mut dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/notification-prefs",
+            Some(json!({"member_id": member, "urgent": "digest"})),
+            Some(&pat.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    t.digest_now().await;
+    t.mailer.clear();
+    t.mailer.fail_with(Some(MailError::RecipientDeferred));
+    let ev = dev.next_event(EventKind::Flag, Urgency::Urgent);
+    t.post_events(&dev, &[ev]).await;
+    for _ in 1..MAX_ATTEMPTS {
+        t.clock.advance_ms(7 * 3600 * 1000);
+        t.digest_now().await;
+    }
+    let ev = dev.next_event(EventKind::Tamper, Urgency::Urgent);
+    t.post_events(&dev, &[ev]).await;
+    faro_server::notify::dispatch(&t.state).await.unwrap();
+    t.clock.advance_ms(7 * 3600 * 1000);
+    t.digest_now().await;
+    let rows: Vec<(String, String, i64)> = sqlx::query(
+        "SELECT a.kind, n.status, n.attempts FROM notifications n
+         JOIN alerts a ON a.id = n.alert_id
+         JOIN users u ON u.id = n.recipient_id
+         WHERE a.source = 'device' AND u.email = $1 ORDER BY a.created_at",
+    )
+    .bind(&pat.email)
+    .fetch_all(t.state.db().pool())
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        (
+            r.try_get("kind").unwrap(),
+            r.try_get("status").unwrap(),
+            r.try_get("attempts").unwrap(),
+        )
+    })
+    .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("flag".to_owned(), "failed".to_owned(), MAX_ATTEMPTS),
+            ("tamper".to_owned(), "pending".to_owned(), 1),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use faro_client::enroll::EnrollError;
 use faro_client::fetch::FetchError;
 use faro_client::link::LinkError;
 use faro_client::uplink::UplinkError;
-use faro_client::ClientError;
+use faro_client::{ClientError, Failure};
 use faro_core::{OutboxError, WriterError};
 
 /// Why a call failed. Every variant carries a message for logs; the variant
@@ -35,6 +35,12 @@ pub enum FaroError {
     /// Couldn't reach the instance, or it failed; try again later.
     #[error("{message}")]
     Network { message: String },
+    /// The instance answered, but its TLS certificate couldn't be verified
+    /// (an issuer this phone doesn't trust, an expired certificate, another
+    /// name). Not the phone's network; the instance's operator fixes it.
+    /// Retried later like [`FaroError::Network`].
+    #[error("{message}")]
+    Certificate { message: String },
     /// Something the instance sent doesn't check out (an identity that
     /// changed, a member key that doesn't match the link, a forged
     /// endorsement or manifest). Nothing was trusted or stored.
@@ -99,16 +105,13 @@ impl From<LinkError> for FaroError {
 impl From<ClientError> for FaroError {
     fn from(e: ClientError) -> Self {
         let message = e.to_string();
-        if e.retired().is_some() {
-            FaroError::Retired { message }
-        } else if e.is_pending_endorsement() {
-            FaroError::NotApproved
-        } else if matches!(e, ClientError::IdentityChanged { .. }) {
-            FaroError::Integrity { message }
-        } else if e.is_transient() || matches!(e, ClientError::Transport(_)) {
-            FaroError::Network { message }
-        } else {
-            FaroError::Instance { message }
+        match e.failure() {
+            Failure::Retired => FaroError::Retired { message },
+            Failure::NotApproved => FaroError::NotApproved,
+            Failure::IdentityChanged => FaroError::Integrity { message },
+            Failure::Certificate => FaroError::Certificate { message },
+            Failure::Network => FaroError::Network { message },
+            Failure::Instance => FaroError::Instance { message },
         }
     }
 }

@@ -9,7 +9,7 @@
 use crate::dns::{self, qtype, DnsError};
 use crate::packet::{self, build_udp, build_udp_fragments, parse_udp, BuildError};
 use crate::session::{Skipped, Step, MAX_PENDING, MAX_UPSTREAMS, TCP_TIMEOUT_MS, UDP_TIMEOUT_MS};
-use crate::tests::{categorizer, query};
+use crate::tests::{addr, ask, engine_for as engine, response, rr, wire, PTR_Q};
 use crate::*;
 use faro_detect::Category;
 use std::net::{IpAddr, SocketAddr};
@@ -18,59 +18,7 @@ const T0: i64 = 1_800_000_000_000;
 const CLIENT: &str = "10.0.0.2:53000";
 const UPSTREAM: &str = "192.168.1.1:53";
 
-fn addr(s: &str) -> SocketAddr {
-    s.parse().unwrap()
-}
-
-/// A name in wire form, uncompressed.
-fn wire(name: &str) -> Vec<u8> {
-    let mut w = vec![];
-    for l in name.split('.').filter(|l| !l.is_empty()) {
-        w.push(l.len() as u8);
-        w.extend_from_slice(l.as_bytes());
-    }
-    w.push(0);
-    w
-}
-
-/// One record: owner (wire form, possibly a pointer), type, rdata.
-fn rr(owner: &[u8], rtype: u16, rdata: &[u8]) -> Vec<u8> {
-    let mut r = owner.to_vec();
-    r.extend_from_slice(&rtype.to_be_bytes());
-    r.extend_from_slice(&[0, 1, 0, 0, 0x0e, 0x10]);
-    r.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
-    r.extend_from_slice(rdata);
-    r
-}
-
-/// The response to `q` (a DNS query message) with these answer records:
-/// `QR`, `RD` and `RA` set, the question copied.
-fn response(q: &[u8], answers: &[Vec<u8>]) -> Vec<u8> {
-    let parsed = dns::parse_query(q).unwrap();
-    let mut m = q[..2].to_vec();
-    m.extend_from_slice(&[0x81, 0x80, 0, 1]);
-    m.extend_from_slice(&(answers.len() as u16).to_be_bytes());
-    m.extend_from_slice(&[0, 0, 0, 0]);
-    m.extend_from_slice(parsed.question_bytes());
-    for a in answers {
-        m.extend_from_slice(a);
-    }
-    m
-}
-
-/// A query for `name`, id 0x7777, as a message.
-fn ask(name: &str) -> Vec<u8> {
-    let labels: Vec<&[u8]> = name.split('.').map(str::as_bytes).collect();
-    query(0x0100, 1, &labels)
-}
-
 const A: &[u8] = &[93, 184, 216, 34];
-/// A pointer to the question's name (offset 12).
-const PTR_Q: &[u8] = &[0xc0, 0x0c];
-
-fn engine(config: FilterConfig) -> Engine {
-    Engine::new(Filter::new(categorizer(), &config).unwrap())
-}
 
 fn check(e: &mut Engine, asked: &str, answer: &[u8]) -> AnswerCheck {
     let m = ask(asked);

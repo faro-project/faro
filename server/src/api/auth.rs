@@ -110,12 +110,7 @@ pub async fn request_link(
             token = token.as_str(),
         ),
     };
-    let mailer = state.mailer();
-    tokio::spawn(async move {
-        if let Err(e) = mailer.send(mail).await {
-            tracing::warn!(error = %e, "could not send sign-in email");
-        }
-    });
+    crate::mailer::send_detached(&state.mailer(), mail, "sign-in");
     Ok(accepted())
 }
 
@@ -183,6 +178,17 @@ pub(crate) fn default_display_name(email: &str) -> String {
     } else {
         name
     }
+}
+
+/// Whether `display_name` is still the one [`default_display_name`] gave
+/// the account, i.e. the person has (most likely) never set one. The web
+/// app's home page asks them to (`MeResponse::name_is_default`).
+///
+/// Not the rule the user search uses to keep names that give an address
+/// away out of its results: that one also ignores case ("Sam" for
+/// `sam@…`), see `db::repo::groups::search_users`.
+pub(crate) fn name_is_default(display_name: &str, email: &str) -> bool {
+    display_name == default_display_name(email)
 }
 
 /// `POST /v1/auth/magic-link/verify`
@@ -289,6 +295,9 @@ pub struct MeResponse {
     pub session_started_at_ms: i64,
     /// The pending deletion of this account, if the person asked for one.
     pub deletion: Option<users::PendingDeletion>,
+    /// The display name is still the address's local part, the one signing
+    /// in started with ([`name_is_default`]).
+    pub name_is_default: bool,
 }
 
 /// `PATCH /v1/me` body: the fields a person may change about themself.
@@ -322,6 +331,7 @@ pub async fn update_me(
         .await?
         .is_some();
     Ok(Json(MeResponse {
+        name_is_default: name_is_default(&user.display_name, &user.email),
         deletion: user.deletion,
         user,
         has_member_keys,
@@ -338,6 +348,7 @@ pub async fn me(
         .await?
         .is_some();
     Ok(Json(MeResponse {
+        name_is_default: name_is_default(&s.user.display_name, &s.user.email),
         deletion: s.user.deletion,
         user: s.user,
         has_member_keys,

@@ -38,7 +38,8 @@ pub struct TargetsRecord {
 /// after a restart. The simplest correct rule is "persist after every call";
 /// a caller that wants to avoid redundant writes can compare against the last
 /// persisted copy (the type is `PartialEq`). Load it at startup with
-/// [`Updater::from_state`]. It contains only
+/// [`Updater::resume`], which also decides when the shipped root replaces
+/// it. It contains only
 /// public data; it does not need to be secret, but it must be stored where
 /// an unprivileged user can't rewrite it (the service's state directory),
 /// since resetting it would re-open the rollback window back to the
@@ -97,7 +98,7 @@ impl TrustedState {
 /// Verifies update metadata against a [`TrustedState`].
 ///
 /// Expected call sequence on every check (see the crate docs):
-/// 1. loop [`update_root`](Self::update_root) with `root/{v+1}.json` until
+/// 1. loop [`update_root`](Self::update_root) with `roots/{v+1}.json` until
 ///    the mirror has no newer root;
 /// 2. [`verify_timestamp`](Self::verify_timestamp);
 /// 3. fetch the targets document with a length cap of
@@ -145,6 +146,37 @@ impl Updater {
     /// Resume from persisted state.
     pub fn from_state(state: TrustedState) -> Self {
         Updater { state }
+    }
+
+    /// The updater to verify with, given the root this program shipped
+    /// with (`shipped_root`, the installer's or the configured root file)
+    /// and the trust state it persisted (`stored`, if any).
+    ///
+    /// The shipped root replaces the stored state when:
+    /// * nothing is stored;
+    /// * the shipped root is newer than the stored one (an upgrade brought
+    ///   a rotated root, or a new root of trust: KEY-CEREMONY.md §6.6);
+    /// * both are the same version but differ (a different root under the
+    ///   same number: the shipped one is the one that came with this
+    ///   program).
+    ///
+    /// Otherwise (the stored root is newer, or the same root) the stored
+    /// state is kept, with its rollback records and observed-time mark.
+    /// Starting again from the shipped root forgets those records, so a
+    /// mirror could then replay any metadata still valid under that root;
+    /// it can never get metadata the shipped root's keys didn't sign
+    /// accepted.
+    ///
+    /// Fails only if `shipped_root` isn't a validly self-signed root
+    /// ([`bootstrap`](Self::bootstrap)), whether or not it is used.
+    pub fn resume(shipped_root: &[u8], stored: Option<TrustedState>) -> Result<Self, UpdateError> {
+        let shipped = Updater::bootstrap(shipped_root)?;
+        match stored {
+            Some(stored) if !shipped_root_replaces(&stored, &shipped.state) => {
+                Ok(Updater::from_state(stored))
+            }
+            _ => Ok(shipped),
+        }
     }
 
     pub fn state(&self) -> &TrustedState {
@@ -391,6 +423,13 @@ impl Updater {
         });
         Ok(VerifiedTargets::new(targets))
     }
+}
+
+/// The rule [`Updater::resume`] applies: the shipped root wins over the
+/// stored state if it is newer, or the same version with other content.
+fn shipped_root_replaces(stored: &TrustedState, shipped: &TrustedState) -> bool {
+    let (have, want) = (stored.root.version, shipped.root.version);
+    have < want || (have == want && stored.root_payload_hash != shipped.root_payload_hash)
 }
 
 /// Whether the rotation from `old` to `new` revoked any key of `role`: some

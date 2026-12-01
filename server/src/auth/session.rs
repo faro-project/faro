@@ -6,7 +6,9 @@
 //!   the main CSRF defence), `Secure` and the `__Host-` prefix unless `--dev`.
 //! * State-changing endpoints additionally require a JSON body
 //!   ([`crate::api::ApiJson`]), which a cross-site form cannot produce
-//!   without a CORS preflight that we never approve.
+//!   without a CORS preflight that we never approve, and a request that
+//!   carries the cookie must be provably same-origin ([`crate::csrf`]), which
+//!   also covers the routes that take no body.
 
 use crate::db::repo::{sessions, users::User};
 use crate::error::AppError;
@@ -127,6 +129,25 @@ impl SessionUser {
             Ok(())
         } else {
             Err(AppError::Forbidden("not_an_admin"))
+        }
+    }
+}
+
+impl SessionUser {
+    /// Check again, on `e` (inside the write's own transaction), that the
+    /// caller is still an enabled admin (#240). The session was resolved
+    /// before the request body was read, so an admin disabled or demoted
+    /// while a request was parked could otherwise still finish it. Every
+    /// admin write calls this after [`SessionUser::require_admin`].
+    pub async fn recheck_admin<'e>(
+        &self,
+        e: impl sqlx::Executor<'e, Database = sqlx::Any>,
+    ) -> Result<(), AppError> {
+        match crate::db::repo::users::by_id(e, &self.user.id).await? {
+            Some(u) if u.roles.admin && !u.disabled => Ok(()),
+            Some(u) if u.disabled => Err(AppError::Unauthorized),
+            Some(_) => Err(AppError::Forbidden("not_an_admin")),
+            None => Err(AppError::Unauthorized),
         }
     }
 }

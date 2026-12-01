@@ -33,9 +33,25 @@
 //! §9 threat 1). Each signed heartbeat claims the device's chain position;
 //! when that claim stays ahead of the verified head for longer than the
 //! grace period ([`upload_stalled`]), the monitor raises one urgent,
-//! tamper-class `upload_stalled` alert per stall. It is
-//! judged only while the device is otherwise healthy, so a device that went
-//! silent is reported once, as missed.
+//! tamper-class `upload_stalled` alert per stall. Once the instance holds
+//! part of the device's chain, a heartbeat that leaves the position out or
+//! names one below the head counts as behind as well: an honest device
+//! always names its own head, so only a modified client sends those, and
+//! they must not reset the stall clock
+//! ([`crate::db::repo::devices::record_heartbeat`]).
+//!
+//! **Report cadence.** Every device seals a daily report at local midnight
+//! (or when it next wakes) and uploads it at once. A device that keeps
+//! checking in but sends no new report for a day plus the grace period
+//! ([`reports_lapsed`]) raises one urgent `upload_stalled` alert
+//! (`reports_lapsed` in its detail) per lapse: the reports carry the
+//! low-rated flags, the context signals and the activity timeline, so
+//! blocking only `/v1/reports` must not go unnoticed. A device that has just
+//! come back online gets a grace period to upload what it sealed while it
+//! was away.
+//!
+//! Stalls and lapses are judged only while the device is otherwise healthy,
+//! so a device that went silent is reported once, as missed.
 //!
 //! **Retired devices.** A device whose chain ended in an accepted `goodbye`
 //! (uninstall) or that its member removed is not judged: the goodbye or the
@@ -124,14 +140,16 @@ pub struct StallInput {
     pub held_last_seq: Option<i64>,
 }
 
-/// Whether the device's uploads have stalled: its claimed position has been
-/// ahead of the verified head for longer than the grace period, counting
-/// only time the instance was up for (as for silence). Returns when the
+/// Whether the device's uploads have stalled: its claims have not matched
+/// the verified head (ahead of it, or missing or below it once the instance
+/// holds part of the chain) for longer than the grace period, counting only
+/// time the instance was up for (as for silence). `behind_since_ms` is kept
+/// by the database ([`crate::db::repo::devices::record_heartbeat`]); a claim
+/// naming the held head is caught up whatever it says. Returns when the
 /// stall began, which identifies it.
 pub fn upload_stalled(i: &StallInput) -> Option<i64> {
     let since = i.behind_since_ms?;
-    let reported = i.reported_last_seq?;
-    if i.held_last_seq.is_some_and(|held| held >= reported) {
+    if i.reported_last_seq == i.held_last_seq {
         return None;
     }
     if i.now_ms.saturating_sub(i.run_started_ms) < i.grace_ms {
@@ -139,6 +157,49 @@ pub fn upload_stalled(i: &StallInput) -> Option<i64> {
     }
     let counted = since.max(i.run_started_ms);
     (i.now_ms.saturating_sub(counted) > i.grace_ms).then_some(since)
+}
+
+/// A device's report period: it seals one report a day.
+pub const REPORT_PERIOD_MS: i64 = 24 * 3600 * 1000;
+
+/// Inputs to one report-cadence decision. All times are server Unix ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportInput {
+    pub now_ms: i64,
+    pub run_started_ms: i64,
+    pub grace_ms: i64,
+    /// When the device became active.
+    pub active_since_ms: i64,
+    /// When the instance last stored a report from it, if ever.
+    pub last_report_ms: Option<i64>,
+    /// When its latest missed-check-in episode closed, if one did.
+    pub back_online_ms: Option<i64>,
+}
+
+/// Whether a device that is checking in has stopped sending reports: none
+/// for longer than a report period plus the grace period since its last
+/// one (or since it became active), counting only time the instance was up
+/// for. A device that came back online since then first gets a grace period
+/// to upload what it sealed while it was away. Returns when the lapse
+/// began (the last report, or activation), which identifies it.
+pub fn reports_lapsed(i: &ReportInput) -> Option<i64> {
+    if i.now_ms.saturating_sub(i.run_started_ms) < i.grace_ms {
+        return None;
+    }
+    let since = i
+        .last_report_ms
+        .unwrap_or(i.active_since_ms)
+        .max(i.active_since_ms);
+    let counted = since.max(i.run_started_ms);
+    if i.now_ms.saturating_sub(counted) <= REPORT_PERIOD_MS.saturating_add(i.grace_ms) {
+        return None;
+    }
+    if i.back_online_ms
+        .is_some_and(|back| back > counted && i.now_ms.saturating_sub(back) <= i.grace_ms)
+    {
+        return None;
+    }
+    Some(since)
 }
 
 /// The machine-readable detail of a missed check-in: the last known state
@@ -167,6 +228,8 @@ pub struct PassSummary {
     pub missed: usize,
     pub recovered: usize,
     pub stalled: usize,
+    /// Devices that check in but stopped sending reports.
+    pub reports_lapsed: usize,
 }
 
 /// One monitor pass as the worker runs it: first notes the time with
@@ -180,57 +243,130 @@ pub async fn pass(
     run_once(state, started).await
 }
 
-/// One monitor pass over every active device.
+/// Times recorded before a backward step of the wall clock lie in the
+/// future (#237). One less than [`crate::workers::BACKWARD_STEP_MS`] ahead
+/// is judged as "now" (the step was too small to restart the stretch, so
+/// this delays judging by less than a minute). One further ahead can only
+/// come from a larger step, which restarted the stretch of running when it
+/// was seen ([`crate::workers::UptimeRun::observe`]): it is judged as that
+/// moment, so silence, stalls and lapses count from the step instead of
+/// waiting for the clock to catch up.
+fn clamp_to(now: i64, run_started: i64, d: &mut DeviceLiveness) {
+    let fix = |t: i64| {
+        if t <= now {
+            t
+        } else if t - now <= crate::workers::BACKWARD_STEP_MS {
+            now
+        } else {
+            run_started.min(now)
+        }
+    };
+    for t in [
+        &mut d.last_seen_at_ms,
+        &mut d.upload_behind_since_ms,
+        &mut d.last_report_at_ms,
+        &mut d.back_online_at_ms,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *t = fix(*t);
+    }
+    d.active_since_ms = fix(d.active_since_ms);
+    if let Some(e) = &mut d.open_episode {
+        e.1 = fix(e.1);
+    }
+}
+
+/// One monitor pass over every active device. A device that can't be
+/// judged (a database error about it) is logged and skipped, the others are
+/// judged, and the pass then fails (#237).
 pub async fn run_once(state: &AppState, run_started_ms: i64) -> Result<PassSummary, AppError> {
     let now = state.now_ms();
     let grace_ms = i64::try_from(state.settings().liveness.grace_secs)
         .unwrap_or(i64::MAX / 1000)
         .saturating_mul(1000);
+    let run_started_ms = run_started_ms.min(now);
     let mut summary = PassSummary::default();
-    for d in liveness::active_devices(state.db().pool()).await? {
-        let input = LivenessInput {
-            now_ms: now,
-            run_started_ms,
-            grace_ms,
-            last_seen_ms: d.last_seen_at_ms,
-            active_since_ms: d.active_since_ms,
-            open_episode_start_ms: d.open_episode.as_ref().map(|e| e.1),
-        };
-        match judge(&input) {
-            // Keep going: devices with open episodes can still recover.
-            Verdict::NotJudged => {}
-            Verdict::Healthy => {
-                summary.judged += 1;
-                let stall = StallInput {
-                    now_ms: now,
-                    run_started_ms,
-                    grace_ms,
-                    behind_since_ms: d.upload_behind_since_ms,
-                    reported_last_seq: d.reported_last_seq,
-                    held_last_seq: d.last_seq,
-                };
-                if let Some(since) = upload_stalled(&stall) {
-                    if raise_stalled(state, &d, since, now).await? {
-                        summary.stalled += 1;
-                    }
+    let mut failed = 0usize;
+    for mut d in liveness::active_devices(state.db().pool()).await? {
+        clamp_to(now, run_started_ms, &mut d);
+        if let Err(e) = judge_device(state, &d, now, run_started_ms, grace_ms, &mut summary).await {
+            failed += 1;
+            tracing::error!(device = %d.device_id, error = %e, "cannot judge a device; will retry");
+        }
+    }
+    if failed > 0 {
+        return Err(AppError::internal(format!(
+            "{failed} device(s) could not be judged"
+        )));
+    }
+    Ok(summary)
+}
+
+async fn judge_device(
+    state: &AppState,
+    d: &DeviceLiveness,
+    now: i64,
+    run_started_ms: i64,
+    grace_ms: i64,
+    summary: &mut PassSummary,
+) -> Result<(), AppError> {
+    let input = LivenessInput {
+        now_ms: now,
+        run_started_ms,
+        grace_ms,
+        last_seen_ms: d.last_seen_at_ms,
+        active_since_ms: d.active_since_ms,
+        open_episode_start_ms: d.open_episode.as_ref().map(|e| e.1),
+    };
+    match judge(&input) {
+        // Keep going: devices with open episodes can still recover.
+        Verdict::NotJudged => {}
+        Verdict::Healthy => {
+            summary.judged += 1;
+            let stall = StallInput {
+                now_ms: now,
+                run_started_ms,
+                grace_ms,
+                behind_since_ms: d.upload_behind_since_ms,
+                reported_last_seq: d.reported_last_seq,
+                held_last_seq: d.last_seq,
+            };
+            if let Some(since) = upload_stalled(&stall) {
+                if raise_stalled(state, d, since, now).await? {
+                    summary.stalled += 1;
                 }
             }
-            Verdict::StillMissing => summary.judged += 1,
-            Verdict::Missed { silence_start_ms } => {
-                summary.judged += 1;
-                if raise_missed(state, &d, silence_start_ms, now).await? {
-                    summary.missed += 1;
-                }
-            }
-            Verdict::Recovered => {
-                summary.judged += 1;
-                if check_in(state, &d.device_id).await? {
-                    summary.recovered += 1;
+            let reports = ReportInput {
+                now_ms: now,
+                run_started_ms,
+                grace_ms,
+                active_since_ms: d.active_since_ms,
+                last_report_ms: d.last_report_at_ms,
+                back_online_ms: d.back_online_at_ms,
+            };
+            if let Some(since) = reports_lapsed(&reports) {
+                if raise_reports_lapsed(state, d, since, now).await? {
+                    summary.reports_lapsed += 1;
                 }
             }
         }
+        Verdict::StillMissing => summary.judged += 1,
+        Verdict::Missed { silence_start_ms } => {
+            summary.judged += 1;
+            if raise_missed(state, d, silence_start_ms, now).await? {
+                summary.missed += 1;
+            }
+        }
+        Verdict::Recovered => {
+            summary.judged += 1;
+            if check_in(state, &d.device_id).await? {
+                summary.recovered += 1;
+            }
+        }
     }
-    Ok(summary)
+    Ok(())
 }
 
 async fn raise_missed(
@@ -287,7 +423,8 @@ async fn raise_stalled(
             event_seq: d.reported_last_seq,
             detail: Some(format!(
                 "upload_stalled;reported_seq={};held_seq={held};since_ms={since_ms}",
-                d.reported_last_seq.unwrap_or(-1)
+                d.reported_last_seq
+                    .map_or_else(|| "none".to_owned(), |s| s.to_string())
             )),
             dedupe_key: Some(format!("stall:{}:{since_ms}", d.device_id)),
             now_ms: now,
@@ -296,6 +433,43 @@ async fn raise_stalled(
     .await?;
     if created {
         tracing::warn!(device = %d.device_id, "device is not uploading the events it reports");
+    }
+    Ok(created)
+}
+
+/// Raise the one alert for a report lapse that began at `since_ms`
+/// (deduplicated on it): `upload_stalled` with `reports_lapsed` in the
+/// detail, so it is tamper-class like any other stall. False if it was
+/// already raised.
+async fn raise_reports_lapsed(
+    state: &AppState,
+    d: &DeviceLiveness,
+    since_ms: i64,
+    now: i64,
+) -> Result<bool, AppError> {
+    let kind = ServerAlertKind::UploadStalled;
+    let last = d
+        .last_report_at_ms
+        .map_or_else(|| "none".to_owned(), |t| t.to_string());
+    let created = alerts::insert(
+        state.db().pool(),
+        &NewAlert {
+            member_id: &d.member_id,
+            device_id: Some(&d.device_id),
+            source: AlertSource::Server,
+            kind: kind.as_str(),
+            urgency: Urgency::Urgent,
+            event_seq: None,
+            detail: Some(format!(
+                "reports_lapsed;last_report_ms={last};since_ms={since_ms}"
+            )),
+            dedupe_key: Some(format!("reports:{}:{since_ms}", d.device_id)),
+            now_ms: now,
+        },
+    )
+    .await?;
+    if created {
+        tracing::warn!(device = %d.device_id, "device checks in but sends no reports");
     }
     Ok(created)
 }
@@ -458,13 +632,98 @@ mod tests {
             None
         );
         assert_eq!(upload_stalled(&stall(10 * H, None, Some(9), Some(3))), None);
-        assert_eq!(upload_stalled(&stall(10 * H, Some(H), None, Some(3))), None);
+        assert_eq!(upload_stalled(&stall(10 * H, Some(H), None, None)), None);
         // The instance's own downtime does not count.
         let mut i = stall(10 * H, Some(H), Some(9), Some(3));
         i.run_started_ms = 8 * H;
         assert_eq!(upload_stalled(&i), None);
         i.now_ms = 11 * H + 1;
         assert_eq!(upload_stalled(&i), Some(H), "identified by when it began");
+    }
+
+    #[test]
+    fn a_missing_or_regressing_claim_is_behind_once_the_chain_is_held() {
+        // #235: leaving `last_seq` out, or naming a position below the
+        // head, must not count as caught up.
+        assert_eq!(
+            upload_stalled(&stall(10 * H, Some(H), None, Some(3))),
+            Some(H)
+        );
+        assert_eq!(
+            upload_stalled(&stall(10 * H, Some(H), Some(2), Some(3))),
+            Some(H)
+        );
+        assert_eq!(
+            upload_stalled(&stall(4 * H, Some(H), None, Some(3))),
+            None,
+            "still within the grace period"
+        );
+    }
+
+    fn reports(now: i64, last: Option<i64>, back: Option<i64>) -> ReportInput {
+        ReportInput {
+            now_ms: now,
+            run_started_ms: 0,
+            grace_ms: 3 * H,
+            active_since_ms: 0,
+            last_report_ms: last,
+            back_online_ms: back,
+        }
+    }
+
+    #[test]
+    fn reports_lapse_after_a_day_and_the_grace_period() {
+        let day = REPORT_PERIOD_MS;
+        assert_eq!(
+            reports_lapsed(&reports(H + day + 3 * H, Some(H), None)),
+            None
+        );
+        assert_eq!(
+            reports_lapsed(&reports(H + day + 3 * H + 1, Some(H), None)),
+            Some(H)
+        );
+        // Never reported: counted from activation.
+        assert_eq!(
+            reports_lapsed(&reports(day + 3 * H + 1, None, None)),
+            Some(0)
+        );
+        let mut i = reports(day + 3 * H + 1, None, None);
+        i.active_since_ms = 2 * H;
+        assert_eq!(reports_lapsed(&i), None);
+    }
+
+    #[test]
+    fn a_device_back_online_gets_time_to_upload() {
+        let day = REPORT_PERIOD_MS;
+        // Off for three days, back an hour ago: not yet.
+        let now = 4 * day;
+        assert_eq!(reports_lapsed(&reports(now, Some(0), Some(now - H))), None);
+        // Back for longer than the grace period with nothing sent: lapsed.
+        assert_eq!(
+            reports_lapsed(&reports(now, Some(0), Some(now - 3 * H - 1))),
+            Some(0)
+        );
+        // A return before the last report doesn't matter.
+        assert_eq!(
+            reports_lapsed(&reports(3 * day, Some(2 * day), Some(day))),
+            None
+        );
+        assert_eq!(
+            reports_lapsed(&reports(3 * day + 3 * H + 1, Some(2 * day), Some(day))),
+            Some(2 * day)
+        );
+    }
+
+    #[test]
+    fn instance_downtime_never_makes_reports_late() {
+        let day = REPORT_PERIOD_MS;
+        let mut i = reports(10 * day, Some(0), None);
+        i.run_started_ms = 10 * day - H;
+        assert_eq!(reports_lapsed(&i), None, "within the restart grace");
+        i.now_ms = 11 * day;
+        assert_eq!(reports_lapsed(&i), None, "a day since the restart");
+        i.now_ms = 11 * day + 2 * H + 1;
+        assert_eq!(reports_lapsed(&i), Some(0));
     }
 
     #[test]

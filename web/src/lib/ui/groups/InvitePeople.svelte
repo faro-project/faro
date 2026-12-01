@@ -240,7 +240,10 @@
 					{/each}
 				</ul>
 			{:else if search.trim().length >= 2 && !searching && !searchError}
-				<p class="muted small">Nobody matches that name, or they are already in the group.</p>
+				<p class="muted small">
+					Nobody matches that name, or they are already in the group. People who haven't chosen a
+					name in Faro yet don't show up here: invite them by email address.
+				</p>
 			{/if}
 		</div>
 	{/if}

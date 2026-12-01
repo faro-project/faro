@@ -206,9 +206,14 @@ pub struct CaptureFailure {
 /// Longest diagnostic string a report carries.
 pub const MAX_REASON_CHARS: usize = 200;
 
-/// `s`, cut to [`MAX_REASON_CHARS`] characters.
+/// `s` without control characters, cut to [`MAX_REASON_CHARS`]
+/// characters. Diagnostics can quote what another party said (an
+/// instance's reason for refusing an event).
 pub fn short_reason(s: &str) -> String {
-    s.chars().take(MAX_REASON_CHARS).collect()
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_REASON_CHARS)
+        .collect()
 }
 
 /// OS permissions, as the capture target's agent last reported them. All
@@ -253,7 +258,9 @@ pub struct DetectionReport {
     /// signals only.
     pub model: Option<ArtifactReport>,
     /// Why there is no image model (`image model (missing)`, `no image model
-    /// installed`), when `model` is `None`.
+    /// installed`, `image model (panicked)`), when `model` is `None`; with
+    /// `model`, why it is not rating frames now (`image model (failing): …`,
+    /// frames are rated from context until it rates one again).
     pub model_missing: Option<String>,
     /// The domain list in use, if any.
     pub domains: Option<ArtifactReport>,
@@ -325,11 +332,17 @@ pub struct HealthReport {
     pub reports_uploaded: u64,
     /// Daily reports that could not be sealed yet.
     pub reports_unsealed: u64,
-    /// The instance served a recipient list the computer refused.
+    /// The instance served a recipient list the computer refused. At most
+    /// [`MAX_REASON_CHARS`] characters.
     pub manifest_warning: Option<String>,
     /// The instance's identity no longer matches the pin; uploads paused.
     pub identity_mismatch: bool,
-    /// The last error the service recorded.
+    /// The last error the service recorded, at most [`MAX_REASON_CHARS`]
+    /// characters. Cleared when the part that failed works again (the
+    /// outbox takes an event, the recipient list loads, a report is sealed
+    /// or uploaded, the block list state is saved, the instance's manifest
+    /// can be judged); one about an event the instance refused stays until
+    /// another error replaces it.
     pub last_error: Option<String>,
     /// The last time the instance answered a heartbeat (with anything, even
     /// a refusal).
@@ -542,6 +555,31 @@ impl MemberStatus {
     }
 }
 
+/// A session's captures failing this many times in a row is shown as a
+/// problem, by the computer's status menu (`faro_agent::status_menu`) and
+/// the phone's status screen (`faro_android`'s `status`). A single failure
+/// is often a display waking up.
+pub const FAILING_AFTER: u32 = 3;
+
+impl MemberStatus {
+    /// Captures keep failing: [`Self::consecutive_failures`] reached
+    /// [`FAILING_AFTER`].
+    pub fn captures_failing(&self) -> bool {
+        self.consecutive_failures >= FAILING_AFTER
+    }
+}
+
+/// How the status words name an instance: its name in quotes, or "your
+/// Faro instance" when it has none. Shared by the computer's status menu
+/// and the phone's status screen.
+pub fn instance_words(name: &str) -> String {
+    if name.trim().is_empty() {
+        "your Faro instance".to_owned()
+    } else {
+        format!("\u{201c}{name}\u{201d}")
+    }
+}
+
 /// `s`, cut to at most [`MAX_MEMBER_TEXT`] bytes on a character boundary.
 fn clip(s: &str) -> String {
     let mut end = s.len().min(MAX_MEMBER_TEXT);
@@ -554,6 +592,23 @@ fn clip(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_words_quote_a_name_and_fill_in_a_missing_one() {
+        assert_eq!(instance_words("Hope Church"), "\u{201c}Hope Church\u{201d}");
+        assert_eq!(instance_words(""), "your Faro instance");
+        assert_eq!(instance_words("  "), "your Faro instance");
+    }
+
+    #[test]
+    fn captures_fail_from_the_threshold_on() {
+        let at = |n| MemberStatus {
+            consecutive_failures: n,
+            ..MemberStatus::default()
+        };
+        assert!(!at(FAILING_AFTER - 1).captures_failing());
+        assert!(at(FAILING_AFTER).captures_failing());
+    }
 
     fn sample() -> StatusReport {
         StatusReport {
@@ -655,6 +710,7 @@ mod tests {
     #[test]
     fn reasons_are_capped() {
         assert_eq!(short_reason(&"é".repeat(500)).chars().count(), 200);
+        assert_eq!(short_reason("a\u{1b}[2Jb\nc"), "a[2Jbc");
     }
 
     fn two_sessions() -> StatusReport {

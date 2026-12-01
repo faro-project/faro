@@ -31,6 +31,14 @@
 	import { buildEnrollLink } from '#lib/enroll-link.ts';
 	import { anyBehind, lagText } from '#lib/feed/block-settings.ts';
 	import { instance } from '#lib/instance.svelte.ts';
+	import {
+		beginReview,
+		isTicked,
+		keyChanged,
+		keyToApprove,
+		setTick,
+		type KeyReview
+	} from '#lib/keys/compared.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { ensureManifest, latestManifest } from '#lib/keys/member.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -52,8 +60,13 @@
 	let codeError = $state('');
 	let now = $state(Date.now());
 
-	let approving = $state<DeviceSummary | null>(null);
-	let matches = $state(false);
+	/**
+	 * The computer being approved, and the key the member ticked for. The
+	 * page shows and signs the key the latest list names, and only once the
+	 * tick is for that key (#226): the list is fetched again while a code
+	 * is showing.
+	 */
+	let review = $state<KeyReview | null>(null);
 	let approveBusy = $state(false);
 	let approveError = $state('');
 	let done = $state('');
@@ -191,8 +204,7 @@
 	}
 
 	function startApprove(d: DeviceSummary) {
-		approving = d;
-		matches = false;
+		review = beginReview(d.device_id, d.sign_pubkey);
 		approveError = '';
 		done = '';
 		anchor = null;
@@ -210,7 +222,7 @@
 		try {
 			const m = await latestManifest(keys, inst.instance_id);
 			if (!m) throw new Error('Sign your recipient list first (Your keys page).');
-			if (approving?.device_id === deviceId) anchor = m;
+			if (review?.id === deviceId) anchor = m;
 		} catch (e) {
 			anchor = null;
 			anchorError = e instanceof Error && !(e instanceof ApiError) ? e.message : describeError(e);
@@ -219,19 +231,23 @@
 
 	// Once the keys are unlocked, fetch and check the list to show.
 	$effect(() => {
-		const d = approving;
-		if (d && keyring.memberFor(session.user?.id) && anchorFor !== d.device_id) {
-			void loadAnchor(d.device_id);
+		const id = review?.id;
+		if (id && keyring.memberFor(session.user?.id) && anchorFor !== id) {
+			void loadAnchor(id);
 		}
 	});
 
 	async function approve() {
-		const d = approving;
+		const r = review;
+		const d = pending.find((x) => x.device_id === r?.id);
+		// The key whose fingerprint is on screen now, and only if the member
+		// ticked for that key: never a key from an earlier fetch of the list.
+		const devicePk = keyToApprove(r, d?.sign_pubkey);
 		const keys = keyring.memberFor(session.user?.id);
 		const inst = instance.info;
 		// Anchored to exactly the list shown, which was checked when loaded.
 		const m = anchor;
-		if (!d || !keys || !inst || !m) return;
+		if (!d || !devicePk || !keys || !inst || !m) return;
 		approveBusy = true;
 		approveError = '';
 		try {
@@ -241,7 +257,7 @@
 					instance_id: inst.instance_id,
 					member_id: keys.userId,
 					device_id: d.device_id,
-					device_sign_pubkey: d.sign_pubkey,
+					device_sign_pubkey: devicePk,
 					endorsed_at_ms: Date.now(),
 					min_manifest: manifestRef(m)
 				},
@@ -260,11 +276,11 @@
 			}
 			const listNote = await reissueList(keys.userId, inst.instance_id, d, body);
 			done = `${d.name} is approved. It starts monitoring within a minute.${listNote}`;
-			approving = null;
+			review = null;
 			await load();
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'already_endorsed') {
-				approving = null;
+				review = null;
 				await load();
 			} else {
 				approveError =
@@ -322,7 +338,7 @@
 					? `${d.name} was removed. Your allies are being told.`
 					: `${d.name} was removed.`;
 			removeDialog?.close();
-			if (approving?.device_id === d.device_id) approving = null;
+			if (review?.id === d.device_id) review = null;
 			await load();
 		} catch (e) {
 			removeError = describeError(e);
@@ -397,7 +413,7 @@
 									</div>
 								</div>
 								<div class="row-actions">
-									{#if approving?.device_id !== d.device_id && !deleting}
+									{#if review?.id !== d.device_id && !deleting}
 										<button class="primary small" type="button" onclick={() => startApprove(d)}>
 											Review and approve
 										</button>
@@ -407,7 +423,7 @@
 									</button>
 								</div>
 							</div>
-							{#if approving?.device_id === d.device_id && !deleting}
+							{#if review?.id === d.device_id && !deleting}
 								<div class="approve">
 									{#if !keyring.memberFor(user.id)}
 										<UnlockKeys kind="member" {user}>
@@ -419,6 +435,15 @@
 											{/snippet}
 										</UnlockKeys>
 									{:else}
+										{#if keyChanged(review, d.sign_pubkey)}
+											<div class="notice warn" role="alert">
+												<p>
+													The key this server lists for {d.name} changed while you were looking at it,
+													so the fingerprint below is new. Check it against the computer again. If you
+													didn't set this computer up again just now, choose "Not mine".
+												</p>
+											</div>
+										{/if}
 										<p>
 											On <strong>{d.name}</strong>, Faro showed a <em>device key fingerprint</em> when
 											it enrolled. Check that it is exactly:
@@ -436,7 +461,14 @@
 											<p class="muted" role="status">Checking your recipient list…</p>
 										{/if}
 										<label class="check">
-											<input type="checkbox" bind:checked={matches} />
+											<input
+												type="checkbox"
+												checked={isTicked(review, d.sign_pubkey)}
+												onchange={(e) => {
+													if (review)
+														review = setTick(review, e.currentTarget.checked, d.sign_pubkey);
+												}}
+											/>
 											The fingerprint on the computer is the same, and so is the list above
 										</label>
 										{#if approveError}<div class="notice error" role="alert">
@@ -446,12 +478,12 @@
 											<button
 												class="primary"
 												type="button"
-												disabled={!matches || approveBusy || !anchor}
+												disabled={!isTicked(review, d.sign_pubkey) || approveBusy || !anchor}
 												onclick={approve}
 											>
 												{approveBusy ? 'Approving…' : `Approve ${d.name}`}
 											</button>
-											<button class="secondary" type="button" onclick={() => (approving = null)}>
+											<button class="secondary" type="button" onclick={() => (review = null)}>
 												Cancel
 											</button>
 										</div>

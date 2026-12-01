@@ -290,19 +290,14 @@ public struct ChoicesStore: Sendable {
             let store = SettingsStore(group: group)
             if let existing = try store.load() { return existing }
             try store.save(.default)
-            try TunnelConfig.filterJSON(for: .default).write(to: group.filterConfigFile, options: .atomic)
+            try Backups.write(TunnelConfig.filterJSON(for: .default), to: group.filterConfigFile)
             return .default
         }
     }
 
     private func locked<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: group.root, withIntermediateDirectories: true)
-        let fd = open(lockFile.path, O_RDWR | O_CREAT, 0o600)
-        guard fd >= 0 else { throw StoreError.lockFailed }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw StoreError.lockFailed }
-        defer { flock(fd, LOCK_UN) }
-        return try body()
+        return try withFileLock(lockFile, failure: StoreError.lockFailed) { _ in try body() }
     }
 
     private func unlockedTransaction<T>(
@@ -316,7 +311,7 @@ public struct ChoicesStore: Sendable {
         if state != beforeState { try saveState(state) }
         if settings != beforeSettings {
             try settingsStore.save(settings)
-            try TunnelConfig.filterJSON(for: settings).write(to: group.filterConfigFile, options: .atomic)
+            try Backups.write(TunnelConfig.filterJSON(for: settings), to: group.filterConfigFile)
         }
         return (value, (settings, state))
     }
@@ -331,7 +326,7 @@ public struct ChoicesStore: Sendable {
     private func saveState(_ state: PendingState) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        try encoder.encode(state).write(to: pendingFile, options: .atomic)
+        try Backups.write(encoder.encode(state), to: pendingFile)
     }
 
     // MARK: What each process does

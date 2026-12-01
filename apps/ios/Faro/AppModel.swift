@@ -158,7 +158,10 @@ final class AppModel: ObservableObject {
         if progress.tunnelDone, let vpn = await TunnelInstaller.snapshot() {
             otherVPN = vpn.otherVPN
             let now = Self.nowMs()
-            let verdict = FilterVerdict.of(vpn)
+            // The app is in front of the member: a tunnel that has been
+            // quiet for a while with a network to start on isn't waiting.
+            let verdict = FilterVerdict.of(
+                vpn, tunnelAliveMs: Markers(group: group).read(MarkerName.tunnelAlive), nowMs: now)
             filterOn = verdict == .on
             switch verdict {
             case .on: _ = try? ledger.update { $0.sawOn(.filter) }
@@ -326,7 +329,10 @@ final class AppModel: ObservableObject {
                 try core.enroll(link: link.text, deviceName: name, identityFingerprint: fingerprint)
             }.value
             self.enrolledDevice = device
-            try? self.progressStore?.update { $0.enrolledAtMs = Int64(Date().timeIntervalSince1970 * 1000) }
+            // A new enrollment walks through every step again, even if the
+            // progress came from an earlier one (a backup restored onto
+            // this phone, whose Screen Time and VPN permission it lacks).
+            try? self.progressStore?.save(SetupProgress(enrolledAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
             // A new enrollment starts a new book of what was reported.
             if let group = self.group { try? TamperLedger(group: group).reset() }
             self.flow.apply(.enrolled)
@@ -535,6 +541,9 @@ final class AppModel: ObservableObject {
         case FaroError.AlreadyEnrolled(let instance):
             return "This phone is already enrolled with \(instance)."
         case FaroError.Network(let m): return "Couldn't reach the instance. Check your connection and try again. (\(m))"
+        // The same words as the Android app's.
+        case FaroError.Certificate(let m):
+            return "Couldn't verify this instance's certificate. The address answered, but with a certificate this phone doesn't trust, so Faro sent nothing to it. If the address is right, tell your instance's operator: the certificate may have expired, or be for another name. (\(m))"
         case FaroError.KeysLocked: return "Unlock the phone once and try again."
         case FaroError.Left: return "Faro is leaving this phone."
         case FaroError.InvalidLink(let m), FaroError.Instance(let m), FaroError.Integrity(let m),

@@ -2,8 +2,12 @@
 //! section B).
 //!
 //! A meeting is a weekly or fortnightly weekday and a time at a **fixed UTC
-//! offset** (the server has no time-zone database, as with quiet hours), plus
-//! an optional place. It is stored as JSON in `accountability_groups.meeting_json`:
+//! offset**, plus an optional place. Unlike quiet hours
+//! ([`crate::notify::policy::QuietHours`]), meetings don't use the server's
+//! time-zone database, so a daylight-saving change moves them by an hour
+//! until a facilitator saves them again (GROUPS.md §8.4). Offsets have the
+//! quiet hours' bounds ([`MAX_TZ_OFFSET_MIN`]). It is stored as JSON in
+//! `accountability_groups.meeting_json`:
 //!
 //! ```json
 //! {"cadence": "weekly", "weekday": 1, "minute_of_day": 1140,
@@ -27,6 +31,7 @@
 use crate::db::repo::group_listing::{self, MeetingPrefs};
 use crate::db::repo::groups::LARGE_GROUP;
 use crate::error::AppError;
+use crate::notify::policy::MAX_TZ_OFFSET_MIN;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 
@@ -125,7 +130,7 @@ pub fn build(
     if input.minute_of_day > 1439 {
         return Err("minute_of_day is 0 to 1439");
     }
-    if !(-840..=840).contains(&input.tz_offset_min) {
+    if i64::from(input.tz_offset_min).abs() > MAX_TZ_OFFSET_MIN {
         return Err("tz_offset_min is -840 to 840");
     }
     let place = match input.place.as_deref().map(str::trim) {
@@ -227,11 +232,16 @@ pub async fn run_once(state: &AppState) -> Result<Summary, AppError> {
         if start <= now || start - now > REMINDER_LEAD_MS {
             continue;
         }
+        // Read first: once everyone's reminder is written (most of the two
+        // hours before a meeting) there is nothing to do and no write to open.
+        let people = group_listing::remindees(state.db().pool(), &group, start).await?;
+        if people.iter().all(|p| p.reminded || !p.prefs.reminders) {
+            continue;
+        }
         let mut tx = state.db().begin_write().await?;
-        let people = group_listing::remindees(&mut *tx, &group).await?;
         let detail = reminder_detail(&meeting, start, now);
         for p in &people {
-            if !p.prefs.reminders {
+            if p.reminded || !p.prefs.reminders {
                 continue;
             }
             let email = email_wanted(p.prefs, people.len());
@@ -312,6 +322,20 @@ mod tests {
         assert!(build(&input(7, 0, 0, Cadence::Weekly), None, now).is_err());
         assert!(build(&input(0, 1440, 0, Cadence::Weekly), None, now).is_err());
         assert!(build(&input(0, 0, 841, Cadence::Weekly), None, now).is_err());
+        assert!(build(&input(0, 0, -841, Cadence::Weekly), None, now).is_err());
+    }
+
+    /// Meetings and quiet hours accept the same offsets.
+    #[test]
+    fn offsets_have_the_quiet_hours_bounds() {
+        let max = i32::try_from(MAX_TZ_OFFSET_MIN).unwrap();
+        for ok in [-max, 0, max] {
+            assert!(
+                build(&input(0, 0, ok, Cadence::Weekly), None, 0).is_ok(),
+                "{ok}"
+            );
+        }
+        assert_eq!(max, 840);
     }
 
     #[test]

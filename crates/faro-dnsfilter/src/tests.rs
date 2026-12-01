@@ -403,6 +403,63 @@ pub(crate) fn v4_packet(dns: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
+// ---- Messages, for answer_tests and message_tests ----
+
+pub(crate) fn addr(s: &str) -> std::net::SocketAddr {
+    s.parse().unwrap()
+}
+
+/// A query for `name`, id 0x7777, as a message.
+pub(crate) fn ask(name: &str) -> Vec<u8> {
+    let labels: Vec<&[u8]> = name.split('.').map(str::as_bytes).collect();
+    query(0x0100, 1, &labels)
+}
+
+/// A name in wire form, uncompressed.
+pub(crate) fn wire(name: &str) -> Vec<u8> {
+    let mut w = vec![];
+    for l in name.split('.').filter(|l| !l.is_empty()) {
+        w.push(l.len() as u8);
+        w.extend_from_slice(l.as_bytes());
+    }
+    w.push(0);
+    w
+}
+
+/// A pointer to the question's name (offset 12).
+pub(crate) const PTR_Q: &[u8] = &[0xc0, 0x0c];
+
+/// One record: owner (wire form, possibly a pointer such as [`PTR_Q`]),
+/// type, rdata.
+pub(crate) fn rr(owner: &[u8], rtype: u16, rdata: &[u8]) -> Vec<u8> {
+    let mut r = owner.to_vec();
+    r.extend_from_slice(&rtype.to_be_bytes());
+    r.extend_from_slice(&[0, 1, 0, 0, 0x0e, 0x10]);
+    r.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    r.extend_from_slice(rdata);
+    r
+}
+
+/// The response to `q` (a DNS query message) with these answer records:
+/// `QR`, `RD` and `RA` set, the question copied.
+pub(crate) fn response(q: &[u8], answers: &[Vec<u8>]) -> Vec<u8> {
+    let parsed = crate::dns::parse_query(q).unwrap();
+    let mut m = q[..2].to_vec();
+    m.extend_from_slice(&[0x81, 0x80, 0, 1]);
+    m.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    m.extend_from_slice(&[0, 0, 0, 0]);
+    m.extend_from_slice(parsed.question_bytes());
+    for a in answers {
+        m.extend_from_slice(a);
+    }
+    m
+}
+
+/// An engine over the test bundle with `config`.
+pub(crate) fn engine_for(config: FilterConfig) -> Engine {
+    Engine::new(Filter::new(categorizer(), &config).unwrap())
+}
+
 /// A DNS query for `labels` with the given header fields.
 pub(crate) fn query(flags: u16, qdcount: u16, labels: &[&[u8]]) -> Vec<u8> {
     let mut m = vec![0x77, 0x77];
@@ -1131,6 +1188,80 @@ fn closed_buckets_can_be_read_then_forgotten() {
     assert_eq!(c.summaries()[0].bucket_start, T0 + 1_200_000);
     c.forget_through(i64::MAX);
     assert!(c.is_empty());
+}
+
+#[test]
+fn a_late_bucket_is_counted_with_the_open_one() {
+    let mut c = Counters::new();
+    c.record(T0 + 1, "a.test", ADULT);
+    c.record(T0 + 2, "a.test", ADULT);
+    c.record(T0 + 3, "dns.google", BlockCategory::EncryptedDns);
+    let late = c.take_closed(T0 + 600_000).pop().expect("closed");
+    // The open bucket already holds a lookup of the same host.
+    c.record(T0 + 600_001, "a.test", ADULT);
+    c.merge_into_open(late, T0 + 600_002).unwrap();
+    assert_eq!(c.len(), 1);
+    let s = &c.summaries()[0];
+    assert_eq!(s.bucket_start, T0 + 600_000);
+    assert_eq!(s.by_category["adult"], 3);
+    assert_eq!(s.by_category["encrypted_dns"], 1);
+    assert_eq!(s.hosts.len(), 1);
+    assert_eq!(s.hosts[0].count, 3);
+    // Saved and loaded again, the totals still agree with the buckets.
+    let again: Counters = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(again, c);
+}
+
+#[test]
+fn a_bucket_put_back_adds_to_what_came_since() {
+    let mut c = Counters::new();
+    c.record(T0 + 1, "a.test", ADULT);
+    let taken = c.take_closed(T0 + 600_000).pop().expect("closed");
+    assert!(c.is_empty());
+    // The clock moved back into it while it was out.
+    c.record(T0 + 5, "b.test", ADULT);
+    c.put_back(taken).unwrap();
+    let s = c.summaries();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].bucket_start, T0);
+    assert_eq!(s[0].by_category["adult"], 2);
+    assert_eq!(s[0].hosts.len(), 2);
+}
+
+#[test]
+fn buckets_ahead_of_the_clock_are_pulled_into_the_open_one() {
+    let mut c = Counters::new();
+    // Counted while the clock was set a year ahead, then put right.
+    let ahead = T0 + 365 * 86_400_000;
+    c.record(ahead + 7, "a.test", ADULT);
+    c.record(T0 + 1, "a.test", ADULT);
+    assert!(c.take_closed(T0 + 2).is_empty(), "nothing has closed");
+    assert_eq!(c.pull_forward(T0 + 2), 1);
+    assert_eq!(c.pull_forward(T0 + 2), 0);
+    let s = c.summaries();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].bucket_start, T0);
+    assert_eq!(s[0].hosts[0].count, 2);
+    // It closes with the open bucket, ten minutes on.
+    assert_eq!(c.take_closed(T0 + 600_000).len(), 1);
+}
+
+#[test]
+fn merging_keeps_the_host_limits() {
+    let mut c = Counters::new();
+    for i in 0..MAX_HOSTS_PER_BUCKET {
+        c.record(T0 + 1, &format!("h{i}.test"), ADULT);
+    }
+    let late = c.take_closed(T0 + 600_000).pop().unwrap();
+    c.record(T0 + 600_001, "new.test", ADULT);
+    c.merge_into_open(late, T0 + 600_001).unwrap();
+    let s = &c.summaries()[0];
+    assert_eq!(s.hosts.len(), MAX_HOSTS_PER_BUCKET);
+    assert_eq!(s.other_hosts, 1);
+    assert_eq!(s.by_category["adult"], MAX_HOSTS_PER_BUCKET as u32 + 1);
+    let mut bad = s.clone();
+    bad.bucket_secs = 60;
+    assert!(c.put_back(bad).is_err());
 }
 
 #[test]

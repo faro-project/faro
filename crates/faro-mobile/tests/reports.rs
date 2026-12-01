@@ -523,3 +523,198 @@ async fn no_report_for_a_day_before_enrollment() {
     let c = core.clone();
     assert!(!blocking(move || c.queue_daily_report(now - DAY, 0).unwrap()).await);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lookups_after_the_clock_moves_back_into_a_reported_bucket_are_kept() {
+    let w = World::new().await;
+    let phone = Phone::new();
+    let (core, _) = approved_phone(&w, &phone).await;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = packaged(dir.path(), &["a.example"])
+        .to_string_lossy()
+        .into_owned();
+    let f = DnsFilter::new(Some(manifest), None, None).unwrap();
+    f.handle_packet(packet("a.example"), T0 + 1_000, true);
+    let (c, g) = (core.clone(), f.clone());
+    assert_eq!(
+        blocking(move || g.flush_summaries(c, T0 + BUCKET + 1_000).unwrap()).await,
+        1
+    );
+
+    // The clock is set back into the bucket just reported.
+    f.handle_packet(packet("a.example"), T0 + 2_000, true);
+    f.handle_packet(packet("a.example"), T0 + 3_000, true);
+    let (c, g) = (core.clone(), f.clone());
+    assert_eq!(
+        blocking(move || g.flush_summaries(c, T0 + BUCKET + 2_000).unwrap()).await,
+        0,
+        "counted with the open bucket, not dropped"
+    );
+    assert_eq!(f.status().counter_buckets, 1);
+    // Set ahead by a year and back: those lookups don't wait a year, they
+    // join the bucket open when the clock is back.
+    f.handle_packet(packet("a.example"), T0 + 365 * DAY, true);
+    let (c, g) = (core.clone(), f.clone());
+    assert_eq!(
+        blocking(move || g.flush_summaries(c, T0 + 2 * BUCKET + 1_000).unwrap()).await,
+        1
+    );
+    let (c, g) = (core.clone(), f.clone());
+    assert_eq!(
+        blocking(move || g.flush_summaries(c, T0 + 3 * BUCKET + 1_000).unwrap()).await,
+        1
+    );
+
+    let c = core.clone();
+    let pending = blocking(move || c.pending_events(10).unwrap()).await;
+    let counted: Vec<(i64, u32)> = pending
+        .iter()
+        .map(|e| match open(e, &w) {
+            EventBody::BlockedSummary {
+                bucket_start,
+                by_category,
+                ..
+            } => (bucket_start, by_category["adult"]),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(counted, [(T0, 1), (T0 + BUCKET, 2), (T0 + 2 * BUCKET, 1)]);
+}
+
+/// The periods of the reports queued on `phone`, in order.
+async fn queued_periods(phone: &Phone, w: &World, device: &str) -> Vec<(i64, i64)> {
+    let (dir, instance, device) = (phone.dir.clone(), w.t.instance_id(), DeviceId::new(device));
+    blocking(move || {
+        let o = Outbox::open(&dir, &instance, &device).unwrap();
+        let mut periods: Vec<(i64, i64)> = o
+            .pending_reports()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r.upload.header.period_start_ms,
+                    r.upload.header.period_end_ms,
+                )
+            })
+            .collect();
+        periods.sort();
+        periods
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missed_days_are_reported_and_a_clock_set_ahead_holds_nothing_back() {
+    let w = World::new().await;
+    let phone = Phone::new();
+    let (core, device) = approved_phone(&w, &phone).await;
+    let today = faro_now() / DAY * DAY;
+
+    // No flush ran for days: the last three are reported, oldest first.
+    let c = core.clone();
+    assert!(blocking(move || c.queue_daily_report(today + 3 * DAY + 60_000, 0).unwrap()).await);
+    assert_eq!(
+        queued_periods(&phone, &w, &device).await,
+        [
+            (today, today + DAY),
+            (today + DAY, today + 2 * DAY),
+            (today + 2 * DAY, today + 3 * DAY)
+        ]
+    );
+
+    // Set ten days ahead: only the last few days are made, and once the
+    // clock is back the next day is reported on time, not ten days later.
+    let c = core.clone();
+    assert!(blocking(move || c.queue_daily_report(today + 13 * DAY + 60_000, 0).unwrap()).await);
+    let c = core.clone();
+    assert!(
+        !blocking(move || c.queue_daily_report(today + 3 * DAY + 120_000, 0).unwrap()).await,
+        "the days up to the real one are done"
+    );
+    let c = core.clone();
+    assert!(blocking(move || c.queue_daily_report(today + 4 * DAY + 60_000, 0).unwrap()).await);
+    let got = queued_periods(&phone, &w, &device).await;
+    assert_eq!(got.len(), 3 + 3 + 1, "{got:?}");
+    assert_eq!(got.last(), Some(&(today + 12 * DAY, today + 13 * DAY)));
+    assert!(got.contains(&(today + 3 * DAY, today + 4 * DAY)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnel_without_a_domain_list_reports_it_once() {
+    let w = World::new().await;
+    let phone = Phone::new();
+    let (core, _) = approved_phone(&w, &phone).await;
+    let dir = tempfile::tempdir().unwrap();
+    let missing = DnsFilter::new(None, None, None).unwrap();
+    assert_eq!(
+        missing.status().integrity_failure.as_deref(),
+        Some("domain list (missing)")
+    );
+    let flush = |f: std::sync::Arc<DnsFilter>, c: std::sync::Arc<faro_mobile::FaroCore>| {
+        blocking(move || f.flush_integrity(c).unwrap())
+    };
+    assert!(flush(missing.clone(), core.clone()).await);
+    // Again, from this tunnel, a restarted one or the other process: no.
+    assert!(!flush(missing.clone(), core.clone()).await);
+    let restarted = DnsFilter::new(None, None, None).unwrap();
+    assert!(!flush(restarted, phone.core()).await);
+    // A list that is there but doesn't load is its own cause.
+    std::fs::write(dir.path().join("broken.json"), b"{}").unwrap();
+    let broken = DnsFilter::new(
+        Some(
+            dir.path()
+                .join("broken.json")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        broken.status().integrity_failure.as_deref(),
+        Some("domain list (cannot load)")
+    );
+    assert!(flush(broken, core.clone()).await);
+    // A tunnel with its list puts it right; a later loss is news again.
+    let good = DnsFilter::new(
+        Some(
+            packaged(dir.path(), &["a.example"])
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(good.status().integrity_failure, None);
+    assert!(!flush(good, core.clone()).await);
+    assert!(flush(missing, core.clone()).await);
+
+    let c = core.clone();
+    let pending = blocking(move || c.pending_events(10).unwrap()).await;
+    let components: Vec<String> = pending
+        .iter()
+        .map(|e| {
+            assert_eq!(
+                (e.header.kind, e.header.urgency),
+                (EventKind::Tamper, Urgency::Urgent)
+            );
+            match open(e, &w) {
+                EventBody::Tamper { signal, .. } => match signal {
+                    faro_proto::body::TamperSignal::IntegrityFailure { component } => component,
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(
+        components,
+        [
+            "domain list (missing)",
+            "domain list (cannot load)",
+            "domain list (missing)"
+        ]
+    );
+}

@@ -54,6 +54,70 @@ const MAX_REPORTED_BUCKETS: usize = 300;
 const KEEP_FACTS_MS: i64 = 3 * DAY_MS;
 /// The longest stretch one shield event may claim.
 const MAX_SHIELD_SPAN_SECS: i64 = 86_400;
+/// The most days [`FaroCore::queue_daily_report`] catches up on at once,
+/// the last one included: the facts are kept this long.
+const MAX_CATCH_UP_DAYS: i64 = KEEP_FACTS_MS / DAY_MS;
+/// How long a process's claim on a day's report holds. One older than this
+/// was left by a process that died before queuing it, and lapses.
+const REPORT_CLAIM_LEASE_MS: i64 = 5 * 60 * 1000;
+
+/// How far the daily reports are queued (`report_queued_through` in
+/// `mobile_state`). Older builds stored the bare `through`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredMark")]
+struct ReportMark {
+    /// The end of the last day a report was queued for.
+    through: Option<i64>,
+    /// A day a process is building the report for now.
+    claim: Option<ReportClaim>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ReportClaim {
+    /// The end of the day claimed.
+    end: i64,
+    at_ms: i64,
+}
+
+impl ReportClaim {
+    /// Still held: made within the lease, by a clock that hasn't moved far
+    /// since (either way).
+    fn holds(&self, now_ms: i64) -> bool {
+        (now_ms - self.at_ms).abs() < REPORT_CLAIM_LEASE_MS
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredMark {
+    Through(i64),
+    Mark {
+        through: Option<i64>,
+        claim: Option<ReportClaim>,
+    },
+}
+
+impl From<StoredMark> for ReportMark {
+    fn from(m: StoredMark) -> Self {
+        match m {
+            StoredMark::Through(t) => ReportMark {
+                through: Some(t),
+                claim: None,
+            },
+            StoredMark::Mark { through, claim } => ReportMark { through, claim },
+        }
+    }
+}
+
+/// What claiming the next day found.
+enum NextDay {
+    /// Build the report for the day ending here.
+    Claimed(i64),
+    /// Every day there is to report is queued.
+    Done,
+    /// Another process is building one.
+    Busy,
+}
 
 /// What the daily report is built from. Only counts and the words the
 /// events already carry; nothing the events don't.
@@ -467,40 +531,114 @@ impl FaroCore {
         Ok(())
     }
 
-    /// Build, seal and queue the report for the last complete local day,
-    /// once. `utc_offset_secs` is the phone's offset from UTC now, which
-    /// puts the day boundaries at local midnight (a day that is 23 or 25
-    /// hours long is off by the hour; the report states its own period).
-    /// Returns whether a report was queued: `false` if that day was done
-    /// already (by either process), or the device was enrolled after it.
-    /// Fails with `NotApproved` until the member has approved the device,
-    /// and the day is then tried again at the next call.
+    /// Build, seal and queue the report for each complete local day not
+    /// reported yet, oldest first, at most the last three (the facts are
+    /// kept that long), each once. `utc_offset_secs` is the phone's offset
+    /// from UTC now, which puts the day boundaries at local midnight (a day
+    /// that is 23 or 25 hours long is off by the hour; the report states
+    /// its own period). Returns whether a report was queued: `false` if
+    /// every day was done already (by either process), or the device was
+    /// enrolled after them. Fails with `NotApproved` until the member has
+    /// approved the device, and the days are then tried again at the next
+    /// call.
+    ///
+    /// The days come from the wall clock, which can move (docs/IOS.md
+    /// §7.5): a mark left beyond the last complete day (the clock was set
+    /// ahead) comes back to it, rather than holding the reports back until
+    /// real time catches up. A process that claims a day and dies before
+    /// queuing it doesn't lose the day: its claim lapses after a few
+    /// minutes and the next call builds it.
     pub fn queue_daily_report(&self, now_ms: i64, utc_offset_secs: i32) -> Result<bool, FaroError> {
         let off = i64::from(utc_offset_secs) * 1000;
         let end = (now_ms + off).div_euclid(DAY_MS) * DAY_MS - off;
-        let start = end - DAY_MS;
-        if self.enrollment_record()?.enrolled_at_ms >= end {
-            return Ok(false);
-        }
-        let previous = lock(&self.store).update(REPORT_QUEUED_THROUGH, |old: Option<i64>| {
-            if old.is_some_and(|o| o >= end) {
-                (None, Err(()))
-            } else {
-                (Some(end), Ok(old))
+        let enrolled = self.enrollment_record()?.enrolled_at_ms;
+        let mut queued = false;
+        loop {
+            let next =
+                lock(&self.store).update(REPORT_QUEUED_THROUGH, |old: Option<ReportMark>| {
+                    let mut m = old.unwrap_or_default();
+                    let mut changed = false;
+                    if m.through.is_some_and(|t| t > end) {
+                        m.through = Some(end);
+                        changed = true;
+                    }
+                    if m.claim.is_some_and(|c| c.holds(now_ms)) {
+                        return (changed.then_some(m), NextDay::Busy);
+                    }
+                    let day = (0..MAX_CATCH_UP_DAYS)
+                        .rev()
+                        .map(|k| end - k * DAY_MS)
+                        .find(|&d| d > enrolled && m.through.is_none_or(|t| d > t));
+                    match day {
+                        Some(d) => {
+                            m.claim = Some(ReportClaim {
+                                end: d,
+                                at_ms: now_ms,
+                            });
+                            (Some(m), NextDay::Claimed(d))
+                        }
+                        None => {
+                            changed |= m.claim.take().is_some();
+                            (changed.then_some(m), NextDay::Done)
+                        }
+                    }
+                })?;
+            let day_end = match next {
+                NextDay::Claimed(d) => d,
+                NextDay::Done | NextDay::Busy => return Ok(queued),
+            };
+            let result = self.build_and_queue(day_end - DAY_MS, day_end);
+            let ok = result.is_ok();
+            let settled =
+                lock(&self.store).update(REPORT_QUEUED_THROUGH, |old: Option<ReportMark>| {
+                    let mut m = old.unwrap_or_default();
+                    if m.claim.is_some_and(|c| c.end == day_end) {
+                        m.claim = None;
+                    }
+                    if ok {
+                        m.through = Some(m.through.map_or(day_end, |t| t.max(day_end)));
+                    }
+                    (Some(m), ())
+                });
+            if let Err(e) = settled {
+                tracing::warn!("could not settle the report for {day_end}: {e}");
             }
-        })?;
-        let Ok(previous) = previous else {
-            return Ok(false);
+            result?;
+            queued = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mark_reads_what_older_builds_stored() {
+        let old: ReportMark = serde_json::from_str("1800000000000").unwrap();
+        assert_eq!(
+            old,
+            ReportMark {
+                through: Some(1_800_000_000_000),
+                claim: None
+            }
+        );
+        let m = ReportMark {
+            through: Some(5),
+            claim: Some(ReportClaim { end: 6, at_ms: 7 }),
         };
-        let result = self.build_and_queue(start, end);
-        if result.is_err() {
-            let back = previous.unwrap_or(0);
-            let restored =
-                lock(&self.store).update(REPORT_QUEUED_THROUGH, |_: Option<i64>| (Some(back), ()));
-            if let Err(e) = restored {
-                tracing::warn!("could not release the report for {end}: {e}");
-            }
-        }
-        result
+        let again: ReportMark = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(again, m);
+    }
+
+    #[test]
+    fn a_claim_lapses_and_a_moved_clock_does_not_keep_it() {
+        let c = ReportClaim {
+            end: 0,
+            at_ms: 1_000_000,
+        };
+        assert!(c.holds(1_000_000 + 60_000));
+        assert!(!c.holds(1_000_000 + REPORT_CLAIM_LEASE_MS));
+        assert!(!c.holds(1_000_000 - REPORT_CLAIM_LEASE_MS), "set back");
     }
 }

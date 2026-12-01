@@ -152,7 +152,8 @@ pub async fn run(cfg: &Config, check_smtp: bool) -> Report {
         r.push(
             "tls",
             Level::Ok,
-            "terminated by your reverse proxy / tunnel",
+            "terminated by your reverse proxy / tunnel; X-Forwarded-For is trusted only from \
+             loopback and private addresses, and the proxy must set it",
         );
     } else if cfg.dev {
         r.push("tls", Level::Warn, "plain HTTP (dev mode)");
@@ -486,7 +487,93 @@ async fn check_database(cfg: &Config, key_path: &Path, r: &mut Report) {
             format!("cannot read pending deletions: {e}"),
         ),
     }
+    let workers = async {
+        let alive = crate::db::repo::worker_status::open_run_alive_at(db.pool()).await?;
+        let rows = crate::workers::views(db.pool(), now_ms).await?;
+        Ok::<_, sqlx::Error>((alive, rows))
+    }
+    .await;
+    match workers {
+        Ok((alive, rows)) => check_workers(alive, &rows, now_ms, r),
+        Err(e) => r.push(
+            "workers",
+            Level::Fail,
+            format!("cannot read worker status: {e}"),
+        ),
+    }
     db.close().await;
+}
+
+/// A running `serve` process whose uptime tick is older than this has
+/// stopped, or its workers have.
+const UPTIME_STALE_MS: i64 = 5 * 60 * 1000;
+
+/// The background workers of a running `serve` process (#237): the notifier
+/// and the liveness monitor are what tell allies about tamper, so one that
+/// stopped is a failure. `alive` is the last uptime tick of a run that has
+/// not stopped, if any.
+pub fn check_workers(
+    alive: Option<i64>,
+    workers: &[crate::workers::WorkerView],
+    now_ms: i64,
+    r: &mut Report,
+) {
+    use crate::workers::WorkerState;
+    let Some(alive) = alive else {
+        r.push(
+            "workers",
+            Level::Ok,
+            "faro-server is not running; background work not checked",
+        );
+        return;
+    };
+    let ago_min = now_ms.saturating_sub(alive) / 60_000;
+    if now_ms.saturating_sub(alive) > UPTIME_STALE_MS {
+        r.push(
+            "workers",
+            Level::Fail,
+            format!(
+                "faro-server last showed it was running {ago_min} minutes ago: it stopped \
+                 without shutting down cleanly, or its background work has stopped. Check the \
+                 log and restart it"
+            ),
+        );
+        return;
+    }
+    let named = |want: WorkerState| {
+        workers
+            .iter()
+            .filter(|w| w.state == want)
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    let (stopped, failing) = (named(WorkerState::Stopped), named(WorkerState::Failing));
+    if !stopped.is_empty() {
+        r.push(
+            "workers",
+            Level::Fail,
+            format!(
+                "background work has stopped: {}. Alerts may not reach allies; check the log \
+                 and restart faro-server",
+                stopped.join(", ")
+            ),
+        );
+    } else if !failing.is_empty() {
+        r.push(
+            "workers",
+            Level::Warn,
+            format!(
+                "background work keeps failing: {}. Check the log",
+                failing.join(", ")
+            ),
+        );
+    } else {
+        r.push(
+            "workers",
+            Level::Ok,
+            format!("{} background workers running", workers.len()),
+        );
+    }
 }
 
 /// Account deletions (§12): a purge waits until every deletion notice has
@@ -510,5 +597,54 @@ pub fn check_deletions(c: crate::db::repo::users::DeletionCounts, r: &mut Report
         );
     } else {
         r.push("deletions", Level::Ok, "no account deletions pending");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workers::{WorkerState, WorkerView};
+
+    fn worker(name: &str, state: WorkerState) -> WorkerView {
+        WorkerView {
+            name: name.into(),
+            state,
+            last_ok_at_ms: None,
+            last_error: None,
+            panics: 0,
+        }
+    }
+
+    fn level(alive: Option<i64>, workers: &[WorkerView]) -> (Level, String) {
+        let mut r = Report::default();
+        check_workers(alive, workers, 10 * 60_000, &mut r);
+        let c = r.get("workers").unwrap();
+        (c.level, c.detail.clone())
+    }
+
+    #[test]
+    fn workers_are_checked_only_while_the_server_runs() {
+        assert_eq!(level(None, &[]).0, Level::Ok);
+        let ok = [worker("notifier", WorkerState::Ok)];
+        assert_eq!(level(Some(9 * 60_000), &ok).0, Level::Ok);
+        // A crashed server, or one whose uptime tick stopped.
+        assert_eq!(level(Some(60_000), &ok).0, Level::Fail);
+    }
+
+    #[test]
+    fn a_stopped_worker_fails_and_a_failing_one_warns() {
+        let alive = Some(10 * 60_000);
+        let (l, d) = level(
+            alive,
+            &[
+                worker("liveness", WorkerState::Failing),
+                worker("notifier", WorkerState::Stopped),
+            ],
+        );
+        assert_eq!(l, Level::Fail);
+        assert!(d.contains("notifier"), "{d}");
+        let (l, d) = level(alive, &[worker("liveness", WorkerState::Failing)]);
+        assert_eq!(l, Level::Warn);
+        assert!(d.contains("liveness"), "{d}");
     }
 }

@@ -195,7 +195,7 @@
 					{#if url && f.thumbnail}
 						<img
 							src={url}
-							alt="Blurred screenshot"
+							alt="Blurred thumbnail of the screen"
 							width={f.thumbnail.width}
 							height={f.thumbnail.height}
 							class="thumb"

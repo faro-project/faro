@@ -45,7 +45,11 @@ pub mod capture;
 pub mod dns;
 #[cfg(windows)]
 pub mod foreground;
+#[cfg(windows)]
+pub mod harden;
 pub mod layout;
+#[cfg(windows)]
+pub mod registry;
 #[cfg(windows)]
 pub mod scm;
 #[cfg(windows)]

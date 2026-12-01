@@ -200,7 +200,10 @@ pub async fn activate<'e>(
 /// The same update keeps the liveness bookkeeping in step with the head:
 /// `upload_behind_since` clears once the head reaches the position the
 /// device last claimed in a heartbeat, and `goodbye_at` is `goodbye_at_ms`
-/// (set for an accepted `goodbye`, cleared by any later event).
+/// (set for an accepted `goodbye`, cleared by any later event). A claim that
+/// was missing or below the head when it was made ([`record_heartbeat`])
+/// stays behind: an upload does not make it true, only a later heartbeat
+/// naming the head does.
 pub async fn advance_head<'e>(
     e: impl Executor<'e, Database = Any>,
     id: &DeviceId,
@@ -225,8 +228,10 @@ pub async fn advance_head<'e>(
             let old = to_i64(old).ok_or_else(|| sqlx::Error::Encode("seq overflow".into()))?;
             sqlx::query(
                 "UPDATE devices SET last_seq = $1, last_hash = $2, goodbye_at = $3,
-                        upload_behind_since = CASE WHEN reported_last_seq > $1
-                                                   THEN upload_behind_since ELSE NULL END
+                        upload_behind_since =
+                            CASE WHEN reported_last_seq IS NULL OR reported_last_seq > $1
+                                      OR reported_last_seq < $5
+                                 THEN upload_behind_since ELSE NULL END
                  WHERE id = $4 AND last_seq = $5",
             )
             .bind(new_seq)
@@ -250,8 +255,15 @@ pub struct HeartbeatUpdate<'a> {
 }
 
 /// Record a heartbeat. A device heard from is no longer "gone" after a
-/// `goodbye`. `upload_behind_since` starts when the claimed position first
-/// gets ahead of the verified head and clears when it is not (any more).
+/// `goodbye`.
+///
+/// `upload_behind_since` starts when the claimed position stops matching
+/// the verified head and clears when a claim matches it again. A claim
+/// ahead of the head is the device holding back events. Once the instance
+/// holds part of the chain, a heartbeat that leaves `last_seq` out or names
+/// a position below the head counts as behind too (#235): an honest device
+/// always names its own head, which is never below what it uploaded, so
+/// such a heartbeat must not be able to reset the stall clock.
 pub async fn record_heartbeat<'e>(
     e: impl Executor<'e, Database = Any>,
     id: &DeviceId,
@@ -261,8 +273,9 @@ pub async fn record_heartbeat<'e>(
         "UPDATE devices SET last_seen_at = $1, last_state = $2, last_boot_id = $3,
                             reported_last_seq = $4, reported_last_hash = $5, goodbye_at = NULL,
                             upload_behind_since =
-                                CASE WHEN $4 IS NOT NULL AND (last_seq IS NULL OR $4 > last_seq)
-                                     THEN COALESCE(upload_behind_since, $1) ELSE NULL END,
+                                CASE WHEN ($4 IS NULL AND last_seq IS NULL)
+                                       OR ($4 IS NOT NULL AND $4 = last_seq)
+                                     THEN NULL ELSE COALESCE(upload_behind_since, $1) END,
                             block_list_applied =
                                 CASE WHEN $7 IS NULL THEN block_list_applied
                                      WHEN block_list_applied IS NULL OR block_list_applied < $7 THEN $7
@@ -278,6 +291,21 @@ pub async fn record_heartbeat<'e>(
     .bind(hb.block_list_applied)
     .execute(e)
     .await?;
+    Ok(())
+}
+
+/// A new report from the device was stored at `now_ms` (the liveness
+/// monitor's report cadence, [`crate::liveness::reports_lapsed`]).
+pub async fn record_report<'e>(
+    e: impl Executor<'e, Database = Any>,
+    id: &DeviceId,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE devices SET last_report_at = $1 WHERE id = $2")
+        .bind(now_ms)
+        .bind(id.as_str())
+        .execute(e)
+        .await?;
     Ok(())
 }
 

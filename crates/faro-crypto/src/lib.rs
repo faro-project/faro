@@ -33,7 +33,8 @@ pub use group::{
 };
 pub use keycheck::{is_weak_x25519, validate_enc_pubkey, validate_sign_pubkey};
 pub use passphrase::{
-    generate_recovery_code, unwrap_secret, wrap_secret, KdfParams, WrappedSecret,
+    generate_recovery_code, passphrase_bytes, unwrap_secret, unwrap_with_passphrase, wrap_secret,
+    KdfParams, WrappedSecret,
 };
 pub use seal::{open_item, seal_item, seal_to, EncryptionKeypair, Recipient};
 pub use sign::{verify, verify_item, verify_signed, SignedBytes, SigningKey};

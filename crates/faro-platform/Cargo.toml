@@ -16,6 +16,8 @@ faro-proto.workspace = true
 # directory.
 serde.workspace = true
 zeroize.workspace = true
+# Reduces browser tab URLs to scheme and host (`browser_url`).
+url = "2.5"
 thiserror.workspace = true
 
 [dev-dependencies]

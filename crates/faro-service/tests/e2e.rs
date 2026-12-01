@@ -776,7 +776,7 @@ async fn enrollment_refuses_a_member_key_other_than_the_links() {
     // scenario enrolls this way too).
     let dev = w.enroll_device().await;
     assert_eq!(
-        faro_service::enroll::member_fingerprint(&dev.enrollment.member_sign_pubkey),
+        faro_service::enroll::key_fingerprint(&dev.enrollment.member_sign_pubkey),
         w.member_key_id()
     );
 }
@@ -957,6 +957,92 @@ async fn uninstall_goodbye_alerts_the_ally_and_retires_the_device() {
         .await
         .expect("liveness pass");
     assert_eq!(s.missed, 0, "a retired device is not judged");
+}
+
+/// The outbox files in `dir` (the database and its journal).
+fn outbox_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .expect("state dir")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("outbox.sqlite3"))
+        })
+        .collect()
+}
+
+/// 10a. After the state directory was put back to an older copy, the
+///      goodbye is written at a seq the instance already holds another
+///      event at, and refused. It is written again past the instance's head
+///      and delivered (it used to end as `Queued`, and allies saw only a
+///      missed check-in).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goodbye_refused_at_a_held_seq_is_written_again() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    let saved = tempfile::tempdir().expect("tempdir");
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::copy(&f, saved.path().join(f.file_name().expect("name"))).expect("copy");
+    }
+    // More events the instance takes (a boot and a shutdown).
+    dev.start(quiet_classifier());
+    dev.wait("running", |s| {
+        s.phase == Phase::Running && s.last_seq.is_some()
+    })
+    .await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    let held = *w.stored_seqs(&dev).await.last().expect("stored");
+    // The older copy comes back.
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::remove_file(f).expect("remove");
+    }
+    for f in outbox_files(saved.path()) {
+        std::fs::copy(&f, dev.state_dir.join(f.file_name().expect("name"))).expect("restore");
+    }
+
+    let seq = match dev.goodbye(Duration::from_secs(5)).await {
+        Ok(GoodbyeOutcome::Delivered { seq }) => seq,
+        other => panic!("goodbye not delivered: {other:?}"),
+    };
+    assert!(
+        i64::try_from(seq).expect("fits") > held,
+        "{seq} after {held}"
+    );
+    assert_eq!(
+        w.feed_event(&w.ally.session, &dev, seq).await.kind,
+        EventKind::Goodbye
+    );
+}
+
+/// The event log lost from an approved computer: the service starts a new
+/// one, and says so itself with an urgent `integrity_failure`, whatever the
+/// instance adds when the chain moves past its head.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_event_log_is_reported_not_silently_restarted() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::remove_file(f).expect("remove");
+    }
+    dev.start(quiet_classifier());
+    dev.wait("running again", |s| {
+        s.phase == Phase::Running && s.tamper_events >= 1
+    })
+    .await;
+    let signals = tamper_signals(&w, &dev).await;
+    assert!(
+        signals.contains(&TamperSignal::IntegrityFailure {
+            component: faro_service::runtime::OUTBOX_MISSING.into()
+        }),
+        "{signals:?}"
+    );
+    dev.shutdown().await;
 }
 
 /// 11. `goodbye` while the instance is unreachable writes nothing, so the
@@ -1457,14 +1543,84 @@ async fn a_problem_report_names_the_instance_and_holds_no_secret() {
         .read_secret(faro_service::state::DEVICE_KEY_FILE)
         .expect("read the key")
         .expect("a device key");
-    assert!(
-        !all.contains(&hex::encode(&key[..])),
-        "the device key is in the report"
-    );
+    // The key in the encodings Faro writes bytes in, and the token the
+    // device signs in with.
+    for (what, encoded) in [
+        ("hex", hex::encode(&key[..])),
+        ("base64url", faro_proto::encoding::b64_encode(&key[..])),
+        ("device token", dev.enrollment.device_token.clone()),
+    ] {
+        assert!(
+            !all.contains(&encoded),
+            "the {what} of the device key or token is in the report"
+        );
+    }
     for email in [MEMBER_EMAIL, ALLY_EMAIL, ADMIN_EMAIL] {
         assert!(!all.contains(email), "{email} is in the report");
     }
+    // #255: the computer's name goes too, on a Mac as on Windows.
+    assert!(
+        !all.contains(DEVICE_NAME),
+        "the device name is in the report"
+    );
     let files = report.file("files.txt").expect("files.txt").contents();
     assert!(files.contains("outbox.sqlite3"), "{files}");
+    dev.shutdown().await;
+}
+
+/// #255: the wall clock set back while the service runs is urgent
+/// `clock_manipulation` for allies, with the jump in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setting_the_clock_back_is_clock_manipulation() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    let before = dev.status().tamper_events;
+    dev.clock.jump_wall(-2 * 3_600_000);
+    dev.drive_until("the jump reported", |s| s.tamper_events > before)
+        .await;
+    let signals = tamper_signals(&w, &dev).await;
+    assert!(
+        signals.iter().any(|s| matches!(
+            s,
+            TamperSignal::ClockManipulation { wall_delta_ms, .. } if *wall_delta_ms < -3_000_000
+        )),
+        "{signals:?}"
+    );
+    dev.shutdown().await;
+}
+
+/// #255: an `update-root.json` that doesn't load turns updates off and is
+/// reported as an urgent `integrity_failure`; it no longer stops the
+/// service from starting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unusable_update_root_turns_updates_off_not_the_service() {
+    let w = World::new().await;
+    let mut dev = w.enroll_device().await;
+    dev.updates.root = Some(b"{ not a signed root".to_vec());
+    dev.start(quiet_classifier());
+    let st = dev
+        .wait("awaiting endorsement", |s| {
+            s.phase == Phase::AwaitingEndorsement
+        })
+        .await;
+    assert!(!st.updates.enabled, "{st:?}");
+    assert!(
+        st.updates
+            .disabled_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("root of trust")),
+        "{st:?}"
+    );
+    w.endorse(&dev).await;
+    dev.wait("the root reported", |s| {
+        s.phase == Phase::Running && s.tamper_events >= 1
+    })
+    .await;
+    assert_eq!(
+        tamper_signals(&w, &dev).await,
+        vec![TamperSignal::IntegrityFailure {
+            component: faro_service::runtime::UPDATE_ROOT_UNUSABLE.into()
+        }]
+    );
     dev.shutdown().await;
 }

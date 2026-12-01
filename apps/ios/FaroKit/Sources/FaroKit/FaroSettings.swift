@@ -48,6 +48,12 @@ public struct FaroSettings: Codable, Equatable, Sendable {
     public static let defaultLoosenDelayHours = 24
     public static let maxLoosenDelayHours = 72
 
+    /// `hours` kept inside 0 to ``maxLoosenDelayHours``: what a saved or
+    /// changed delay counts as.
+    public static func clampDelayHours(_ hours: Int) -> Int {
+        min(max(hours, 0), maxLoosenDelayHours)
+    }
+
     public init(
         version: Int = FaroSettings.currentVersion,
         extraBlockedDomains: [String] = [],
@@ -103,7 +109,7 @@ public struct FaroSettings: Codable, Equatable, Sendable {
 
     /// The delay in seconds, kept inside 0 to 72 hours.
     public var loosenDelaySecs: Int64 {
-        Int64(min(max(loosenDelayHours, 0), FaroSettings.maxLoosenDelayHours)) * 3600
+        Int64(FaroSettings.clampDelayHours(loosenDelayHours)) * 3600
     }
 
     /// The defaults of docs/IOS.md §6.2.
@@ -143,6 +149,6 @@ public struct SettingsStore: Sendable {
     public func save(_ settings: FaroSettings) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        try encoder.encode(settings).write(to: url, options: .atomic)
+        try Backups.write(encoder.encode(settings), to: url)
     }
 }

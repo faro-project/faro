@@ -3,7 +3,9 @@
 //!
 //! `tests/data/web-vectors.json` holds values produced by this crate:
 //! canonical encodings, key ids, safety codes, signatures, sealed boxes,
-//! encrypted items and passphrase-wrapped secrets. This test checks that the
+//! encrypted items and passphrase-wrapped secrets, which thumbnail shapes
+//! `BlurredThumbnail::new` accepts, which host and category names a block
+//! list may carry, and the limits both sides enforce. This test checks that the
 //! file still matches the Rust implementation, and `npm test` in `web/`
 //! checks the TypeScript port against the same file.
 //!
@@ -16,15 +18,25 @@
 //! and wrapped secrets are randomized, so blessing changes them; everything
 //! else is deterministic.
 
+// `generate`'s one `json!` is large enough to need more than the default 128.
+#![recursion_limit = "256"]
+
+use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek::traits::{Identity, IsIdentity};
 use faro_crypto::roster::{apply_entry, open_epoch_key, verify_snapshot, SignedRosterEntry};
 use faro_crypto::{
-    open_block_list, open_group_message, open_group_message_with_epoch, open_item, seal_block_list,
-    seal_group_message, seal_group_message_to_epoch, seal_item, seal_to, unwrap_secret, verify,
-    verify_group_message, verify_inbox_key, verify_signed, wrap_secret, EncryptionKeypair,
-    KdfParams, Recipient, SigningKey, WrappedSecret,
+    open_block_list, open_group_message, open_group_message_with_epoch, open_item,
+    passphrase_bytes, seal_block_list, seal_group_message, seal_group_message_to_epoch, seal_item,
+    seal_to, unwrap_secret, unwrap_with_passphrase, verify, verify_group_message, verify_inbox_key,
+    verify_signed, wrap_secret, EncryptionKeypair, KdfParams, Recipient, SigningKey, WrappedSecret,
 };
 use faro_proto::block::{
     block_list_aad, device_recipient, BlockList, DeviceInboxKey, SealedBlockList,
+};
+use faro_proto::body::{
+    BlurredThumbnail, MAX_THUMBNAIL_PNG, MAX_THUMBNAIL_SIDE, MAX_THUMBNAIL_TRANSFORM,
 };
 use faro_proto::encoding::{b64_decode, b64_encode};
 use faro_proto::group::{
@@ -46,6 +58,7 @@ use faro_proto::{
     Urgency, UserId,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha512};
 use std::path::PathBuf;
 
 fn path() -> PathBuf {
@@ -66,6 +79,26 @@ const MEMBER: &str = "usr_member01";
 const ALLY_A: &str = "usr_ally_a";
 const ALLY_B: &str = "usr_ally_b";
 const DEVICE: &str = "dev_laptop01";
+
+/// Passphrases as a platform may send them, for the NFC rule (#228): both
+/// sides must normalize each to the same bytes.
+const NFC_FORMS: &[&str] = &[
+    // "é" decomposed.
+    "cafe\u{301} au lait",
+    // Hangul from conjoining jamo: 한글.
+    "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}",
+    // Vietnamese, decomposed and with the marks out of canonical order.
+    "Tie\u{302}\u{301}ng Vie\u{302}\u{323}t",
+    // The Angstrom sign, which NFC maps to "Å".
+    "\u{212b}ngstr\u{f6}m",
+    // Full-width letters and a ligature: NFC keeps them (NFKC would not).
+    "\u{ff26}\u{ff41}\u{ff52}\u{ff4f} \u{fb01}",
+    // Already NFC.
+    "pässwörd ✓",
+];
+
+/// A decomposed passphrase, for the wrapped vectors.
+const NFD_PASSPHRASE: &str = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t ma\u{300}u xanh";
 
 fn member_sign() -> SigningKey {
     SigningKey::from_bytes(&[0x11; 32])
@@ -470,8 +503,388 @@ fn roster_snapshot(log: &[SignedRosterEntry]) -> RosterSnapshot {
 const EVENT_PLAINTEXT: &str = r#"{"type":"flag","rating":"high","reasons":[{"source":"image","label":"explicit","score":0.93}],"app":{"id":"com.apple.Safari","name":"Safari"},"burst":false,"account":"sam"}"#;
 const REPORT_PLAINTEXT: &str = r#"{"v":1,"device_id":"dev_laptop01","device_name":"Sam's MacBook","period_start_ms":1790000000000,"period_end_ms":1790086400000,"first_seq":10,"last_seq":42,"timeline":[{"start_ms":1790000000000,"end_ms":1790003600000,"state":"active"}],"counts":{"clean":30,"low":1,"medium":1,"high":0},"flagged":[],"health":{"tamper":[],"context":[],"agent_restarts":0,"capture_failures":0,"unmonitored_secs":0}}"#;
 
+/// `SHA-512(R || A || msg)` reduced: the Ed25519 challenge `k`.
+fn challenge(r: &[u8; 32], a: &[u8; 32], msg: &[u8]) -> Scalar {
+    let mut h = Sha512::new();
+    h.update(r);
+    h.update(a);
+    h.update(msg);
+    Scalar::from_bytes_mod_order_wide(&h.finalize().into())
+}
+
+/// A deterministic nonce for the hand-made signatures below.
+fn test_nonce(i: u32) -> Scalar {
+    let mut h = Sha512::new();
+    h.update(b"faro test nonce");
+    h.update(i.to_be_bytes());
+    Scalar::from_bytes_mod_order_wide(&h.finalize().into())
+}
+
+/// Ed25519 signatures on which strict verification (`faro_crypto::verify`
+/// and the web app's `verify`) and a cofactored verifier (`@noble/curves`
+/// with `zip215: false`, RFC 8032's equation) can disagree (#251). Both
+/// sides must answer `valid`; `cofactored` is what the cofactored check
+/// says, which the web test confirms so each case keeps testing something.
+fn ed25519_strict() -> Value {
+    let seed = member_sign().to_bytes();
+    let a = ed25519_dalek::SigningKey::from_bytes(&seed).to_scalar();
+    let big_a = ED25519_BASEPOINT_POINT * a;
+    assert_eq!(big_a.compress().to_bytes(), member_sign().public().0);
+    // A point of order 8 (libsodium's blocklist has it).
+    let torsion = CompressedEdwardsY(
+        hex::decode("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    )
+    .decompress()
+    .unwrap();
+    assert!(torsion.is_small_order() && !(Scalar::from(4u8) * torsion).is_identity());
+    let b64 = |b: &[u8]| b64_encode(b);
+    // Sign `msg` under the public point `pk` with secret `a`, the nonce
+    // point `r_point` and its discrete log `r` (which ignores any torsion).
+    let sign = |pk: EdwardsPoint, r_point: EdwardsPoint, r: Scalar, msg: &[u8]| {
+        let (rb, pkb) = (r_point.compress().to_bytes(), pk.compress().to_bytes());
+        let s = r + challenge(&rb, &pkb, msg) * a;
+        let mut sig = rb.to_vec();
+        sig.extend_from_slice(s.as_bytes());
+        sig
+    };
+    let case = |name: &str, pk: &[u8], msg: &[u8], sig: &[u8], valid: bool, cofactored: bool| {
+        json!({
+            "name": name,
+            "pubkey": b64(pk),
+            "msg_hex": hex::encode(msg),
+            "sig": b64(sig),
+            "valid": valid,
+            "cofactored": cofactored,
+        })
+    };
+    let pk = big_a.compress().to_bytes();
+    let msg = b"strict ed25519";
+    let r = test_nonce(0);
+    let mut out = vec![case(
+        "honest",
+        &pk,
+        msg,
+        &sign(big_a, ED25519_BASEPOINT_POINT * r, r, msg),
+        true,
+        true,
+    )];
+    // R = rB + T: [s]B - [k]A is rB, not R.
+    out.push(case(
+        "torsion_in_r",
+        &pk,
+        msg,
+        &sign(big_a, ED25519_BASEPOINT_POINT * r + torsion, r, msg),
+        false,
+        true,
+    ));
+    // R is the identity and s = k·a, so [s]B - [k]A = R exactly: only the
+    // small-order check on R refuses it.
+    out.push(case(
+        "small_order_r",
+        &pk,
+        msg,
+        &sign(big_a, EdwardsPoint::identity(), Scalar::ZERO, msg),
+        false,
+        true,
+    ));
+    // s + L: the same signature with a non-canonical scalar.
+    let mut sig = sign(big_a, ED25519_BASEPOINT_POINT * r, r, msg);
+    let mut carry = 0u16;
+    // The group order L, little-endian.
+    let order =
+        hex::decode("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010").unwrap();
+    for (i, l) in order.iter().enumerate() {
+        let v = u16::from(sig[32 + i]) + u16::from(*l) + carry;
+        sig[32 + i] = v as u8;
+        carry = v >> 8;
+    }
+    assert_eq!(carry, 0);
+    out.push(case("s_plus_order", &pk, msg, &sig, false, false));
+    // A key with a torsion component is not of small order, so it is
+    // accepted. The cofactorless equation then holds exactly when 8 divides
+    // k: one message for each outcome.
+    let mixed = big_a + torsion;
+    let mixed_b = mixed.compress().to_bytes();
+    let (mut found_ok, mut found_bad) = (false, false);
+    for i in 0u32.. {
+        let msg = format!("mixed-order key {i}");
+        let r = test_nonce(i);
+        let rp = ED25519_BASEPOINT_POINT * r;
+        let k = challenge(&rp.compress().to_bytes(), &mixed_b, msg.as_bytes());
+        let divisible = k.as_bytes()[0].is_multiple_of(8);
+        if divisible && !found_ok {
+            let sig = sign(mixed, rp, r, msg.as_bytes());
+            out.push(case(
+                "mixed_order_key",
+                &mixed_b,
+                msg.as_bytes(),
+                &sig,
+                true,
+                true,
+            ));
+            found_ok = true;
+        } else if !divisible && !found_bad {
+            let sig = sign(mixed, rp, r, msg.as_bytes());
+            out.push(case(
+                "mixed_order_key_torsion_left",
+                &mixed_b,
+                msg.as_bytes(),
+                &sig,
+                false,
+                true,
+            ));
+            found_bad = true;
+        }
+        if found_ok && found_bad {
+            break;
+        }
+    }
+    Value::Array(out)
+}
+
 fn signed_json<T: serde::Serialize>(body: T, sig: Signature) -> Value {
     serde_json::to_value(Signed { body, sig }).unwrap()
+}
+
+/// The start of a PNG of `w × h`: the signature and a whole IHDR chunk
+/// (nobody checks its CRC, so zeros do).
+fn png_head(w: u32, h: u32) -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    v.extend(w.to_be_bytes());
+    v.extend(h.to_be_bytes());
+    v.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    v
+}
+
+/// What `BlurredThumbnail::new` accepts, for the web feed's check before it
+/// shows one (`web/src/lib/feed/thumbnail.ts`). Each PNG is `png_head`
+/// followed by `pad` zero bytes, so the size cases stay small in the file.
+fn thumbnails() -> Value {
+    let ok = || "gauss12+pix8".to_owned();
+    let head = png_head(320, 200);
+    let limit = MAX_THUMBNAIL_PNG;
+    let edited = |at: usize, with: &[u8]| {
+        let mut v = head.clone();
+        v[at..at + with.len()].copy_from_slice(with);
+        v
+    };
+    // Name, width, height, transform, PNG head, zero bytes after it.
+    type Case = (&'static str, u32, u32, String, Vec<u8>, usize);
+    let cases: Vec<Case> = vec![
+        ("largest side", 320, 200, ok(), head.clone(), 0),
+        ("smallest", 1, 1, ok(), png_head(1, 1), 0),
+        ("square", 320, 320, ok(), png_head(320, 320), 0),
+        ("width too long", 321, 200, ok(), png_head(321, 200), 0),
+        ("height too long", 200, 321, ok(), png_head(200, 321), 0),
+        ("zero width", 0, 200, ok(), png_head(0, 200), 0),
+        (
+            "header names another size",
+            320,
+            200,
+            ok(),
+            png_head(200, 200),
+            0,
+        ),
+        (
+            "header swaps the sides",
+            320,
+            200,
+            ok(),
+            png_head(200, 320),
+            0,
+        ),
+        ("not a PNG signature", 320, 200, ok(), edited(0, &[0x88]), 0),
+        ("signature only", 320, 200, ok(), head[..8].to_vec(), 0),
+        ("IHDR cut short", 320, 200, ok(), head[..23].to_vec(), 0),
+        ("IHDR not first", 320, 200, ok(), edited(12, b"IDAT"), 0),
+        (
+            "IHDR of the wrong length",
+            320,
+            200,
+            ok(),
+            edited(11, &[14]),
+            0,
+        ),
+        ("empty", 320, 200, ok(), Vec::new(), 0),
+        (
+            "at the size limit",
+            320,
+            200,
+            ok(),
+            head.clone(),
+            limit - head.len(),
+        ),
+        (
+            "over the size limit",
+            320,
+            200,
+            ok(),
+            head.clone(),
+            limit - head.len() + 1,
+        ),
+        ("no transform", 320, 200, String::new(), head.clone(), 0),
+        (
+            "longest transform",
+            320,
+            200,
+            "x".repeat(MAX_THUMBNAIL_TRANSFORM),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform too long",
+            320,
+            200,
+            "x".repeat(MAX_THUMBNAIL_TRANSFORM + 1),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform with a space",
+            320,
+            200,
+            "gauss 12".into(),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform not ASCII",
+            320,
+            200,
+            "gäuss12".into(),
+            head.clone(),
+            0,
+        ),
+        (
+            "transform with a tab",
+            320,
+            200,
+            "gauss\t12".into(),
+            head.clone(),
+            0,
+        ),
+    ];
+    let cases: Vec<Value> = cases
+        .into_iter()
+        .map(|(name, width, height, transform, png_head, pad)| {
+            let mut png = png_head.clone();
+            png.resize(png.len() + pad, 0);
+            let valid = BlurredThumbnail::new(width, height, &transform, png).is_ok();
+            json!({
+                "name": name,
+                "width": width,
+                "height": height,
+                "transform": transform,
+                "png_head": b64_encode(&png_head),
+                "pad": pad,
+                "valid": valid,
+            })
+        })
+        .collect();
+    json!({
+        "max_side": MAX_THUMBNAIL_SIDE,
+        "max_png_bytes": MAX_THUMBNAIL_PNG,
+        "max_transform_bytes": MAX_THUMBNAIL_TRANSFORM,
+        "cases": cases,
+    })
+}
+
+/// The protocol's limits the web app also enforces, by their Rust names
+/// (`web/src/lib/crypto/limits.test.ts` checks each TypeScript copy).
+fn limits() -> Value {
+    use faro_proto::{block, group, keys, roster};
+    json!({
+        "MAX_MESSAGE_RECIPIENTS": group::MAX_MESSAGE_RECIPIENTS,
+        "MAX_MESSAGE_CHARS": group::MAX_MESSAGE_CHARS,
+        "MAX_MESSAGE_CIPHERTEXT": group::MAX_MESSAGE_CIPHERTEXT,
+        "MAX_CHECK_IN_CIPHERTEXT": group::MAX_CHECK_IN_CIPHERTEXT,
+        "MAX_ROSTER_CHANGES": roster::MAX_ROSTER_CHANGES,
+        "MAX_ROSTER_MEMBERS": roster::MAX_ROSTER_MEMBERS,
+        "MAX_ROSTER_SNAPSHOT_BYTES": roster::MAX_ROSTER_SNAPSHOT_BYTES,
+        "MAX_MANIFEST_ALLIES": keys::MAX_MANIFEST_ALLIES,
+        "MAX_ALLY_NAME_CHARS": keys::MAX_ALLY_NAME_CHARS,
+        "MAX_ALLY_NAME_BYTES": keys::MAX_ALLY_NAME_BYTES,
+        "MAX_BLOCK_SITES": block::MAX_BLOCK_SITES,
+        "MAX_ALLOWED_SITES": block::MAX_ALLOWED_SITES,
+        "MAX_BLOCK_CATEGORIES": block::MAX_BLOCK_CATEGORIES,
+        "MAX_BLOCK_DELAY_SECS": block::MAX_BLOCK_DELAY_SECS,
+        "MAX_BLOCK_LIST_RECIPIENTS": block::MAX_BLOCK_LIST_RECIPIENTS,
+        "MAX_BLOCK_LIST_CIPHERTEXT": block::MAX_BLOCK_LIST_CIPHERTEXT,
+    })
+}
+
+/// Which host and category names a block list may carry
+/// (`is_valid_host`, `is_valid_category`), for the web's `isValidHost` and
+/// `isValidCategory`.
+fn block_names() -> Value {
+    use faro_proto::block::{
+        is_valid_category, is_valid_host, MAX_CATEGORY_LEN, MAX_HOST_LEN, MAX_LABEL_LEN,
+    };
+    let label = "a".repeat(MAX_LABEL_LEN);
+    let long_host = |len: usize| {
+        let mut h = String::new();
+        while h.len() < len {
+            if !h.is_empty() {
+                h.push('.');
+            }
+            h.push_str(&"b".repeat((len - h.len()).min(MAX_LABEL_LEN)));
+        }
+        h
+    };
+    let hosts: Vec<String> = vec![
+        "example.com".into(),
+        "a.b.c.example.co.uk".into(),
+        "xn--bcher-kva.example".into(),
+        "my_host-1.example".into(),
+        "localhost".into(),
+        "10.0.0.1".into(),
+        label.clone(),
+        format!("{label}a"),
+        format!("{label}.com"),
+        long_host(MAX_HOST_LEN),
+        long_host(MAX_HOST_LEN + 1),
+        String::new(),
+        ".".into(),
+        "example.com.".into(),
+        ".example.com".into(),
+        "a..b".into(),
+        "*.example.com".into(),
+        "Example.com".into(),
+        "bücher.example".into(),
+        "exa mple.com".into(),
+        "example.com/".into(),
+        "example.com:80".into(),
+        "https://example.com".into(),
+    ];
+    let categories: Vec<String> = vec![
+        "adult".into(),
+        "proxy_vpn".into(),
+        "custom_3".into(),
+        "a".into(),
+        "x".repeat(MAX_CATEGORY_LEN),
+        "x".repeat(MAX_CATEGORY_LEN + 1),
+        String::new(),
+        "3d".into(),
+        "_adult".into(),
+        "Adult".into(),
+        "adult-sites".into(),
+        "adult.sites".into(),
+        "adult sites".into(),
+        "ädult".into(),
+    ];
+    json!({
+        "hosts": hosts
+            .iter()
+            .map(|h| json!({ "name": h, "valid": is_valid_host(h) }))
+            .collect::<Vec<_>>(),
+        "categories": categories
+            .iter()
+            .map(|c| json!({ "name": c, "valid": is_valid_category(c) }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// The Rust-made part of the file.
@@ -514,7 +927,27 @@ fn generate() -> Value {
     .unwrap();
     let ck = [0x77u8; 32];
     let wrapped_cheap = wrap_secret(&ck, "correct horse battery".as_bytes(), cheap()).unwrap();
-    let wrapped_unicode = wrap_secret(&[0x99; 32], "pässwörd ✓".as_bytes(), cheap()).unwrap();
+    let wrapped_unicode =
+        wrap_secret(&[0x99; 32], &passphrase_bytes("pässwörd ✓"), cheap()).unwrap();
+    // A passphrase typed decomposed (#228): wrapped under its NFC form, and
+    // (`legacy`) as a copy made before normalization was, under the bytes as
+    // typed. Hex, so no editor can normalize the file's strings.
+    let typed = NFD_PASSPHRASE;
+    let nfc_wrapped = wrap_secret(&[0xab; 32], &passphrase_bytes(typed), cheap()).unwrap();
+    let legacy_wrapped = wrap_secret(&[0xcd; 32], typed.as_bytes(), cheap()).unwrap();
+    let passphrase_nfc = json!({
+        "forms": NFC_FORMS
+            .iter()
+            .map(|t| json!({
+                "typed_hex": hex::encode(t.as_bytes()),
+                "nfc_hex": hex::encode(&*passphrase_bytes(t)),
+            }))
+            .collect::<Vec<_>>(),
+    });
+    let passphrase_nfc_wrapped = json!([
+        { "typed_hex": hex::encode(typed.as_bytes()), "plaintext_hex": hex::encode([0xabu8; 32]), "as_typed": false, "wrapped": nfc_wrapped },
+        { "typed_hex": hex::encode(typed.as_bytes()), "plaintext_hex": hex::encode([0xcdu8; 32]), "as_typed": true, "wrapped": legacy_wrapped },
+    ]);
     let a = ally_a().public();
     let msg = b"faro test message";
     let gm = group_message();
@@ -550,6 +983,8 @@ fn generate() -> Value {
         "ids": { "instance": INSTANCE, "member": MEMBER, "ally_a": ALLY_A, "ally_b": ALLY_B, "device": DEVICE },
         "canonical": {
             "layout_hex": hex::encode(faro_proto::encoding::Canonical::new("t").u16(1).str("ab").u64(2).i64(-1).fixed(&[0xaa, 0xbb]).finish()),
+            // Integers a JavaScript number can't hold (#251).
+            "big_ints_hex": hex::encode(faro_proto::encoding::Canonical::new("t").u64(u64::MAX).u64((1 << 53) + 1).i64(i64::MIN).i64(i64::MAX).opt_u64(Some(u64::MAX - 1)).opt_u64(None).finish()),
             "event_body_aad_hex": hex::encode(&event_aad),
             "report_body_aad_hex": hex::encode(report_aad(INSTANCE, DEVICE, start, end)),
         },
@@ -579,6 +1014,7 @@ fn generate() -> Value {
             "msg_hex": hex::encode(msg),
             "sig": ms.sign_raw(msg).to_b64(),
         },
+        "ed25519_strict": ed25519_strict(),
         "sealed_box": {
             "recipient_secret": b64_encode(ally_a().secret_bytes().as_slice()),
             "plaintext_hex": hex::encode(ck),
@@ -606,6 +1042,8 @@ fn generate() -> Value {
             { "passphrase": "correct horse battery", "plaintext_hex": hex::encode(ck), "wrapped": wrapped_cheap },
             { "passphrase": "pässwörd ✓", "plaintext_hex": hex::encode([0x99u8; 32]), "wrapped": wrapped_unicode },
         ],
+        "passphrase_nfc": passphrase_nfc,
+        "passphrase_nfc_wrapped": passphrase_nfc_wrapped,
         "manifest": {
             "signed": signed_json(m.clone(), ms.sign(&m)),
             "signing_bytes_hex": hex::encode(m.signing_bytes()),
@@ -702,6 +1140,9 @@ fn generate() -> Value {
             "aad_hex": hex::encode(block_list_aad(&inst, &UserId::new(MEMBER), bl2.version)),
         },
         "block_list_sealed": bl_sealed,
+        "thumbnails": thumbnails(),
+        "limits": limits(),
+        "block_names": block_names(),
         "roster": {
             "group_id": GROUP,
             "genesis_prev_hash": genesis_prev_hash(&inst, GROUP),
@@ -771,10 +1212,12 @@ fn web_vectors() {
     // Deterministic values match exactly.
     for ptr in [
         "/canonical",
+        "/passphrase_nfc",
         "/keys",
         "/key_id",
         "/safety_code",
         "/ed25519",
+        "/ed25519_strict",
         "/manifest",
         "/manifest_v2",
         "/manifest_v3",
@@ -796,8 +1239,23 @@ fn web_vectors() {
         "/device_inbox_key",
         "/block_list",
         "/block_list_v2",
+        "/thumbnails",
+        "/limits",
+        "/block_names",
     ] {
         assert_eq!(v.pointer(ptr), fresh.pointer(ptr), "{ptr} is stale");
+    }
+
+    // Strict Ed25519: each case verifies exactly when it should.
+    for c in v["ed25519_strict"].as_array().unwrap() {
+        let pk = faro_proto::SignPublicKey::from_b64(s(c, "/pubkey")).unwrap();
+        let sig = Signature::from_b64(s(c, "/sig")).unwrap();
+        assert_eq!(
+            verify(&pk, &h(c, "/msg_hex"), &sig).is_ok(),
+            c["valid"].as_bool().unwrap(),
+            "{}",
+            s(c, "/name")
+        );
     }
 
     // Randomized values still open.
@@ -842,6 +1300,16 @@ fn web_vectors() {
         let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
         let pt = unwrap_secret(&ws, s(w, "/passphrase").as_bytes()).unwrap();
         assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+    }
+    // The NFC rule, spot-checked against hand-written forms.
+    assert_eq!(&*passphrase_bytes(NFC_FORMS[1]), "한글".as_bytes());
+    assert_eq!(&*passphrase_bytes(NFC_FORMS[3]), "Ångström".as_bytes());
+    for w in v["passphrase_nfc_wrapped"].as_array().unwrap() {
+        let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
+        let typed = String::from_utf8(h(w, "/typed_hex")).unwrap();
+        let (pt, as_typed) = unwrap_with_passphrase(&ws, &typed).unwrap();
+        assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+        assert_eq!(as_typed, w["as_typed"].as_bool().unwrap());
     }
     let gm: SealedGroupMessage =
         serde_json::from_value(v["group_message_sealed"]["sealed"].clone()).unwrap();
@@ -924,6 +1392,15 @@ fn web_vectors() {
         let pt = unwrap_secret(&ws, s(w, "/passphrase").as_bytes()).unwrap();
         assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
     }
+    // The web app wrapped a decomposed passphrase under its NFC form, not
+    // the bytes as typed.
+    let w = &web["passphrase_nfc_wrapped"];
+    let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
+    let typed = String::from_utf8(h(w, "/typed_hex")).unwrap();
+    assert_ne!(&*passphrase_bytes(&typed), typed.as_bytes());
+    let pt = unwrap_secret(&ws, &passphrase_bytes(&typed)).unwrap();
+    assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+    assert!(unwrap_secret(&ws, typed.as_bytes()).is_err());
     let pk = faro_proto::SignPublicKey::from_b64(s(web, "/sign_pubkey")).unwrap();
     let sig = Signature::from_b64(s(web, "/sig")).unwrap();
     verify(&pk, &h(web, "/msg_hex"), &sig).unwrap();

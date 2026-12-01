@@ -49,11 +49,26 @@
 //!   ([`super::agent_tamper`]).
 //! * **Bounded text.** Window titles, app ids and names, and browser URLs
 //!   and titles are cut to [`faro_ipc::limits`] on arrival, so no agent
-//!   string can make an event too large for the instance.
+//!   string can make an event too large for the instance. A URL is reduced
+//!   again to `scheme://host/` ([`reduce_url`]), as the agent should have
+//!   sent it: no path, query, user name or port reaches an event, whatever
+//!   the agent is.
+//! * **Handshakes.** At most [`MAX_PENDING_HELLOS`] connections per socket
+//!   wait for their `Hello` at once, and a `Hello` is capped at
+//!   [`faro_ipc::MAX_HELLO_PAYLOAD_LEN`] from its header, so a peer can't
+//!   make the service hold many large buffers before its session is
+//!   checked. Refusals are logged at most [`REFUSAL_LOG_BURST`] a minute,
+//!   so a peer can't roll earlier log lines out. What an agent names in
+//!   `Hello` is logged with `Debug` (escaped); its session id holds only
+//!   `[A-Za-z0-9:_-]` (`faro_ipc::valid_session_id`).
+//! * **Sends time out.** A message to an agent that stops reading for
+//!   [`SEND_TIMEOUT`] ends the connection, as a departure.
 //! * **Frames only on request.** The service owns the schedule (§3.4):
 //!   `Frames` that do not answer an outstanding `CaptureNow` are dropped
-//!   (and zeroized) unread, so a misbehaving agent cannot make the
-//!   privileged service classify frames at its own rate. Repeated
+//!   (and zeroized) unread, so frames are classified only when the
+//!   schedule asked for them. (An agent can still bring a capture forward
+//!   by reporting a new app or URL, a trigger the scheduler rate-limits
+//!   itself.) Repeated
 //!   unsolicited frames end the connection as a protocol violation. A
 //!   *late* answer (to a request whose answer window closed, or that was
 //!   withdrawn when the screen changed hands) is dropped too, but not held
@@ -105,6 +120,7 @@ use faro_ipc::{
     IpcError, IpcServer, MemberStatus, PeerInfo, ServerStream, ServiceConnection, ServiceMsg,
     ShutdownReason, StatusReport, WireReachOutOutcome, HELLO_TIMEOUT,
 };
+use faro_platform::browser_url::reduce_url;
 use faro_proto::body::account_label;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -153,6 +169,55 @@ const SESSION_RECHECK: Duration = Duration::from_secs(5);
 const SESSION_END_GRACE: Duration = Duration::from_secs(10);
 /// Messages queued to one agent before it counts as stuck.
 const AGENT_QUEUE: usize = 16;
+/// Connections per socket waiting for their `Hello` at once; more are
+/// closed at once (a real agent retries with backoff).
+pub const MAX_PENDING_HELLOS: usize = 4;
+/// Refusals logged a minute before they are only counted.
+pub const REFUSAL_LOG_BURST: u32 = 10;
+/// Longest a message to an agent may take to write.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Refused connections are logged at most [`REFUSAL_LOG_BURST`] a minute
+/// (#249): with the log rotating at 5 MiB, a peer refused in a loop could
+/// otherwise roll earlier lines out. The rest are counted and the count
+/// logged when the minute is over.
+struct RefusalLog {
+    window: Mutex<(std::time::Instant, u32)>,
+}
+
+fn refusals() -> &'static RefusalLog {
+    static LOG: std::sync::OnceLock<RefusalLog> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| RefusalLog {
+        window: Mutex::new((std::time::Instant::now(), 0)),
+    })
+}
+
+impl RefusalLog {
+    /// Whether this refusal may be logged.
+    fn allow(&self) -> bool {
+        let mut w = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        if w.0.elapsed() >= Duration::from_secs(60) {
+            if w.1 > REFUSAL_LOG_BURST {
+                tracing::warn!(
+                    not_logged = w.1 - REFUSAL_LOG_BURST,
+                    "more agent connections were refused than logged"
+                );
+            }
+            *w = (std::time::Instant::now(), 0);
+        }
+        w.1 = w.1.saturating_add(1);
+        w.1 <= REFUSAL_LOG_BURST
+    }
+}
+
+/// Log a refused agent connection, within [`REFUSAL_LOG_BURST`].
+macro_rules! refused {
+    ($($arg:tt)*) => {
+        if refusals().allow() {
+            tracing::warn!($($arg)*);
+        }
+    };
+}
 
 /// How connecting agents are verified beyond their uid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,19 +486,25 @@ impl Drop for Listener {
 /// Accept connections and read each one's `Hello` in its own task, so a
 /// slow or silent client cannot hold up the source.
 async fn listen(server: IpcServer, arrivals: mpsc::Sender<Arrival>) {
+    let pending = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HELLOS));
     loop {
         // Windows verifies an agent's Authenticode signature, which can wait
         // on the network: do it on a task of its own, not in this loop.
         #[cfg(windows)]
         {
             match server.accept_pending().await {
-                Ok(pending) => {
+                Ok(conn_pending) => {
+                    let Ok(permit) = pending.clone().try_acquire_owned() else {
+                        refused!("too many agent connections waiting for their Hello; closed one");
+                        continue;
+                    };
                     let tx = arrivals.clone();
                     tokio::spawn(async move {
-                        let mut conn = match pending.verify().await {
+                        let _permit = permit;
+                        let mut conn = match conn_pending.verify().await {
                             Ok(c) => c,
                             Err(e) => {
-                                tracing::warn!(error = %e, "agent connection refused");
+                                refused!(error = %e, "agent connection refused");
                                 return;
                             }
                         };
@@ -441,12 +512,12 @@ async fn listen(server: IpcServer, arrivals: mpsc::Sender<Arrival>) {
                             Ok(hello) => {
                                 let _ = tx.send(Arrival { conn, hello }).await;
                             }
-                            Err(e) => tracing::warn!(error = %e, "agent handshake failed"),
+                            Err(e) => refused!(error = %e, "agent handshake failed"),
                         }
                     });
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "agent connection refused");
+                    refused!(error = %e, "agent connection refused");
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }
@@ -455,20 +526,25 @@ async fn listen(server: IpcServer, arrivals: mpsc::Sender<Arrival>) {
         #[cfg(not(windows))]
         match server.accept().await {
             Ok(mut conn) => {
+                let Ok(permit) = pending.clone().try_acquire_owned() else {
+                    refused!("too many agent connections waiting for their Hello; closed one");
+                    continue;
+                };
                 let tx = arrivals.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     match read_agent_hello(&mut conn, HELLO_TIMEOUT).await {
                         Ok(hello) => {
                             let _ = tx.send(Arrival { conn, hello }).await;
                         }
-                        Err(e) => tracing::warn!(error = %e, "agent handshake failed"),
+                        Err(e) => refused!(error = %e, "agent handshake failed"),
                     }
                 });
             }
             Err(e) => {
                 // A rejected peer or a transient accept error: keep
                 // listening, without spinning on a persistent error.
-                tracing::warn!(error = %e, "agent connection refused");
+                refused!(error = %e, "agent connection refused");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -494,12 +570,16 @@ async fn serve_agent(
             out = outbox.recv() => {
                 let Some(m) = out else { return };
                 let last = matches!(m, ServiceMsg::Shutdown { .. });
-                let sent = if last {
-                    tokio::time::timeout(Duration::from_secs(1), conn.send(&m))
-                        .await
-                        .unwrap_or(Ok(()))
-                } else {
-                    conn.send(&m).await
+                // Every send is bounded (#249): an agent that stops reading
+                // must not hold this task, its socket and its buffer.
+                let wait = if last { Duration::from_secs(1) } else { SEND_TIMEOUT };
+                let sent = match tokio::time::timeout(wait, conn.send(&m)).await {
+                    Ok(r) => r,
+                    Err(_) if last => Ok(()),
+                    Err(_) => Err(IpcError::Timeout {
+                        what: "a message to the agent",
+                        after: wait,
+                    }),
                 };
                 if let Err(e) = sent {
                     let _ = inbox.send(Inbound { conn_id, msg: Err(e) }).await;
@@ -1065,7 +1145,7 @@ impl Run {
             _ => false,
         };
         if !owner_ok {
-            tracing::warn!(session = %hello.session, uid = ?peer_uid.map(|a| a.to_string()), "refusing an agent for a session that is not listed or not its own");
+            refused!(session = ?hello.session, uid = ?peer_uid.map(|a| a.to_string()), "refusing an agent for a session that is not listed or not its own");
             return Ok(());
         }
         #[cfg(windows)]
@@ -1074,7 +1154,7 @@ impl Run {
             &hello.session,
             self.cfg.check_windows_session,
         ) {
-            tracing::warn!(session = %hello.session, why, "refusing an agent connection");
+            refused!(session = ?hello.session, why, "refusing an agent connection");
             return Ok(());
         }
         if self.agents.contains_key(&hello.session) {
@@ -1082,7 +1162,7 @@ impl Run {
             // dropped by the ping check). A second connection is either an
             // impostor or a relaunched agent racing the old one's close;
             // closing before `Welcome` makes a real agent retry shortly.
-            tracing::warn!(session = %hello.session, uid = ?peer_uid.map(|a| a.to_string()), "refusing a second agent connection for a session whose agent is connected");
+            refused!(session = ?hello.session, uid = ?peer_uid.map(|a| a.to_string()), "refusing a second agent connection for a session whose agent is connected");
             return Ok(());
         }
         if let Err(e) = welcome_agent(&mut arrival.conn).await {
@@ -1107,7 +1187,7 @@ impl Run {
             rx,
             self.inbox_tx.clone(),
         ));
-        tracing::info!(pid = hello.pid, uid = ?peer_uid.map(|a| a.to_string()), account = %account, version = %hello.agent_version, "agent connected");
+        tracing::info!(pid = hello.pid, uid = ?peer_uid.map(|a| a.to_string()), account = ?account, version = ?hello.agent_version, "agent connected");
         self.agents.insert(
             hello.session.clone(),
             Agent {
@@ -1703,6 +1783,11 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
             if limits::clamp_browser(&mut b) {
                 tracing::debug!("agent browser context cut to the IPC limits");
             }
+            let reduced = b.url.as_deref().and_then(reduce_url);
+            if reduced != b.url {
+                tracing::debug!("agent URL reduced again to its scheme and host");
+                b.url = reduced;
+            }
             state(target, &mut a.cached.browser, SourceEvent::Browser(b))
         }
         AgentMsg::Session {
@@ -2102,6 +2187,81 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         drop(agent);
+        h.stop().await;
+    }
+
+    /// #249: whatever the agent sends, the core sees only `scheme://host/`.
+    #[tokio::test]
+    async fn the_service_reduces_urls_again() {
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut agent = h.connect("s1").await;
+        h.until(|e| target_is(e, Some("s1"))).await;
+        agent
+            .send(&AgentMsg::Browser(faro_platform::BrowserContext {
+                url: Some("https://alex:secret@example.org:8443/inbox?id=42".into()),
+                title: None,
+                incognito: false,
+            }))
+            .await
+            .unwrap();
+        match h.until(|e| matches!(e, SourceEvent::Browser(_))).await {
+            SourceEvent::Browser(b) => assert_eq!(b.url.as_deref(), Some("https://example.org/")),
+            other => panic!("{other:?}"),
+        }
+        drop(agent);
+        h.stop().await;
+    }
+
+    /// #249: only a few connections per socket wait for their `Hello`; one
+    /// more is closed at once, and once they go a real agent gets in.
+    #[tokio::test]
+    async fn waiting_handshakes_are_bounded() {
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut silent = Vec::new();
+        for _ in 0..MAX_PENDING_HELLOS {
+            silent.push(IpcClient::connect(&h.sock).await.unwrap());
+        }
+        // Let the listener take them all.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut extra = IpcClient::connect(&h.sock).await.unwrap();
+        let r = hello(
+            &mut extra,
+            AgentHello::new("test-agent", "s1", "me"),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(r.is_err(), "{r:?}");
+        drop(silent);
+        let agent = h.connect("s1").await;
+        drop(agent);
+        h.stop().await;
+    }
+
+    /// #249: a session listed for another account can't be claimed, even by
+    /// a uid this (development) socket admits for a session of its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_cannot_claim_another_account_s_session() {
+        let logins = Logins::with(&[("mine", true)]);
+        logins.0.lock().unwrap().push(SessionEntry {
+            id: "theirs".into(),
+            uid: own_account() + 1,
+            account: "acct-theirs".into(),
+            active: false,
+        });
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut impostor = IpcClient::connect(&h.sock).await.unwrap();
+        let r = hello(
+            &mut impostor,
+            AgentHello::new("test-agent", "theirs", "me"),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(r.is_err(), "{r:?}");
+        let agent = h.connect("mine").await;
+        drop((impostor, agent));
         h.stop().await;
     }
 

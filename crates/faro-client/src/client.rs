@@ -2,17 +2,23 @@
 //!
 //! * **Authentication.** Every device call carries the bearer token *and*
 //!   an Ed25519 request signature from [`faro_core::request::sign_request`]
-//!   over the method, the exact path and query on the request line, the
-//!   exact body bytes and a timestamp (PROTOCOL.md §6).
+//!   over the method, the path and query relative to the instance's base
+//!   URL (so an instance served under a path prefix behind a proxy that
+//!   strips it verifies what was signed), the exact body bytes and a
+//!   timestamp (PROTOCOL.md §6).
 //! * **The instance is untrusted.** Every response body is read with a hard
 //!   per-endpoint cap *before* parsing (the recipient manifest at 64 KiB,
 //!   PROTOCOL.md §5.1), redirects are never followed (a redirect would carry
 //!   the token to another origin and break the path signature), and nothing
 //!   parsed here is trusted until the caller verifies its signatures.
-//! * **Pinning.** [`InstanceClient::check_identity`] re-fetches
-//!   `/.well-known/faro` and requires the instance id and identity key pinned
-//!   at enrollment. TLS authenticates the host name; the pin catches a
-//!   re-installed or substituted instance behind the same name.
+//! * **Identity check.** [`InstanceClient::check_identity`] re-fetches
+//!   `/.well-known/faro` and requires the instance id and identity key
+//!   recorded at enrollment. Nothing the instance sends is signed with that
+//!   key, so this is a comparison, not proof: it notices an instance that was
+//!   re-installed or replaced by someone who didn't copy the old document,
+//!   but whoever controls the host name (TLS authenticates only that) can
+//!   serve the old values. What protects the member's data is that the
+//!   device trusts only what the member's key signed.
 //! * **Clock.** Requests are stamped with the device wall clock corrected by
 //!   the offset observed in the instance's `Date` header when that offset is
 //!   large. The instance's ±5 minute window is replay protection, not a
@@ -73,7 +79,9 @@ pub enum ClientError {
     Build(String),
     #[error("cannot read CA file {path}: {reason}")]
     CaFile { path: String, reason: String },
-    #[error("network error talking to the instance: {0}")]
+    /// The request didn't get an answer: no network, no route, a timeout,
+    /// or a TLS handshake that failed ([`Self::is_certificate`]).
+    #[error("{}", crate::tls::describe_transport(.0))]
     Transport(#[source] reqwest::Error),
     #[error("instance returned HTTP {status} ({code}): {message}")]
     Api {
@@ -113,7 +121,47 @@ pub enum Retired {
     AccountDeleted,
 }
 
+/// What a failed call means to the person using the phone: the one
+/// classification the iOS and Android cores both map their errors from
+/// (see [`ClientError::failure`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The instance retired this device ([`ClientError::retired`]). Final.
+    Retired,
+    /// The member hasn't approved this device yet.
+    NotApproved,
+    /// The instance's identity isn't the one this device enrolled with.
+    IdentityChanged,
+    /// The instance answered, but its TLS certificate couldn't be verified
+    /// ([`ClientError::is_certificate`]). The operator fixes it, not the
+    /// phone's network.
+    Certificate,
+    /// Couldn't reach the instance, or it failed; try again later.
+    Network,
+    /// The instance refused, or isn't a Faro instance this client can use.
+    Instance,
+}
+
 impl ClientError {
+    /// What this error means to the person, checked in this order: retired,
+    /// not approved, a changed identity, a certificate, a transient or
+    /// transport failure, and anything else the instance's refusal.
+    pub fn failure(&self) -> Failure {
+        if self.retired().is_some() {
+            Failure::Retired
+        } else if self.is_pending_endorsement() {
+            Failure::NotApproved
+        } else if matches!(self, ClientError::IdentityChanged { .. }) {
+            Failure::IdentityChanged
+        } else if self.is_certificate() {
+            Failure::Certificate
+        } else if self.is_transient() || matches!(self, ClientError::Transport(_)) {
+            Failure::Network
+        } else {
+            Failure::Instance
+        }
+    }
+
     /// Worth retrying later with backoff (network trouble, overload, server
     /// errors, clock skew that a `Date` header can fix).
     pub fn is_transient(&self) -> bool {
@@ -127,6 +175,14 @@ impl ClientError {
             }
             _ => false,
         }
+    }
+
+    /// The instance's TLS certificate couldn't be verified (an unknown
+    /// issuer, an expired certificate, another host's name). Still a
+    /// [`Self::is_transient`] transport error, since a renewed certificate
+    /// fixes it, but worth saying apart from "no network".
+    pub fn is_certificate(&self) -> bool {
+        matches!(self, ClientError::Transport(e) if crate::tls::is_certificate_error(e))
     }
 
     /// The device is still waiting for its member's endorsement.
@@ -274,18 +330,10 @@ impl InstanceClient {
         clock: Arc<dyn Clock>,
         opts: &ClientOptions,
     ) -> Result<Self, ClientError> {
-        let mut b = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let http = crate::tls::builder(&base, opts)?
             .timeout(opts.timeout)
-            .connect_timeout(opts.timeout.min(Duration::from_secs(15)))
-            .user_agent(opts.user_agent())
-            .https_only(base.scheme() == "https");
-        if let Some(path) = &opts.ca_file {
-            for cert in load_ca_file(path)? {
-                b = b.add_root_certificate(cert);
-            }
-        }
-        let http = b.build().map_err(|e| ClientError::Build(e.to_string()))?;
+            .build()
+            .map_err(|e| ClientError::Build(e.to_string()))?;
         Ok(InstanceClient {
             http,
             base,
@@ -366,10 +414,7 @@ impl InstanceClient {
         }
         if authed {
             let creds = self.device.as_ref().ok_or(ClientError::NoCredentials)?;
-            let path_and_query = match url.query() {
-                Some(q) => format!("{}?{q}", url.path()),
-                None => url.path().to_owned(),
-            };
+            let path_and_query = signed_path_and_query(&self.base, &url);
             let headers = sign_request(
                 &creds.key,
                 &creds.device_id,
@@ -562,6 +607,24 @@ pub(crate) struct Answer {
     pub date_ms: Option<i64>,
 }
 
+/// The path and query a device request signs (PROTOCOL.md §6): `url`'s,
+/// relative to the instance's base URL. For `https://host/faro/` that is
+/// `/v1/heartbeat`, the path the instance's router sees behind a proxy
+/// that serves it under `/faro`; at the root it is the whole path, so the
+/// bytes signed for an instance without a prefix are unchanged (#205).
+fn signed_path_and_query(base: &Url, url: &Url) -> String {
+    let prefix = base.path().trim_end_matches('/');
+    let path = url
+        .path()
+        .strip_prefix(prefix)
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or(url.path());
+    match url.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path.to_owned(),
+    }
+}
+
 /// The answer's `Date` header as Unix ms: the instance's time, cut to the
 /// second (`faro_core::loosening::InstanceTime`).
 fn response_date_ms(resp: &reqwest::Response) -> Option<i64> {
@@ -603,8 +666,12 @@ fn truncate(mut s: String) -> String {
     s
 }
 
-/// Read extra trusted CA certificates from a PEM file of at most 1 MiB.
-pub fn load_ca_file(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientError> {
+/// Read extra trusted CA certificates (DER) from a PEM file of at most
+/// 1 MiB.
+pub fn load_ca_file(
+    path: &Path,
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, ClientError> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
     let err = |reason: String| ClientError::CaFile {
         path: path.display().to_string(),
         reason,
@@ -614,7 +681,10 @@ pub fn load_ca_file(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientErro
         return Err(err("larger than 1 MiB".into()));
     }
     let pem = std::fs::read(path).map_err(|e| err(e.to_string()))?;
-    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| err(e.to_string()))?;
+    // The parser reqwest's `Certificate::from_pem_bundle` uses.
+    let certs = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| err("invalid certificate encoding".into()))?;
     if certs.is_empty() {
         return Err(err("no certificates found".into()));
     }
@@ -683,6 +753,28 @@ mod tests {
         assert_eq!(api(401, "unauthorized").retired(), None);
         assert_eq!(api(400, "account_deleted").retired(), None);
         assert!(!ClientError::TooLarge { limit: 1 }.is_transient());
+
+        assert_eq!(api(403, "device_removed").failure(), Failure::Retired);
+        assert_eq!(api(403, "account_deleted").failure(), Failure::Retired);
+        assert_eq!(
+            api(403, "device_pending_endorsement").failure(),
+            Failure::NotApproved
+        );
+        assert_eq!(api(503, "x").failure(), Failure::Network);
+        assert_eq!(api(401, "clock_skew").failure(), Failure::Network);
+        assert_eq!(api(401, "unauthorized").failure(), Failure::Instance);
+        assert_eq!(
+            ClientError::TooLarge { limit: 1 }.failure(),
+            Failure::Instance
+        );
+        let changed = ClientError::IdentityChanged {
+            expected_id: InstanceId::from_random(&[1; 16]),
+            expected_key: "a".into(),
+            got_id: InstanceId::from_random(&[2; 16]),
+            got_key: "b".into(),
+        };
+        assert_eq!(changed.failure(), Failure::IdentityChanged);
+        // Certificate and Network for transport errors: tls.rs's tests.
     }
 
     #[test]
@@ -707,6 +799,40 @@ mod tests {
         assert_eq!(
             c.url(WELL_KNOWN_PATH).unwrap().as_str(),
             "https://h.example/faro/.well-known/faro"
+        );
+    }
+
+    /// The signed path is relative to the base URL (#205), and the whole
+    /// path at the root, as it always was.
+    #[test]
+    fn signs_the_path_under_the_base() {
+        let signed = |base: &str, path: &str| {
+            let base = crate::link::parse_instance_url(base).unwrap();
+            let url = base.join(path.trim_start_matches('/')).unwrap();
+            signed_path_and_query(&base, &url)
+        };
+        assert_eq!(
+            signed("https://h.example/faro", "/v1/heartbeat"),
+            "/v1/heartbeat"
+        );
+        assert_eq!(
+            signed("https://h.example/a/b/", "/v1/devices/self/block-list?v=3"),
+            "/v1/devices/self/block-list?v=3"
+        );
+        assert_eq!(
+            signed("https://h.example", "/v1/events:batch"),
+            "/v1/events:batch"
+        );
+        assert_eq!(
+            signed("https://h.example/", "/v1/members/usr_a/keys?x=1"),
+            "/v1/members/usr_a/keys?x=1"
+        );
+        // A base path that is only a prefix of a segment is not stripped.
+        let base = crate::link::parse_instance_url("https://h.example/faro").unwrap();
+        let other = Url::parse("https://h.example/faroish/v1/heartbeat").unwrap();
+        assert_eq!(
+            signed_path_and_query(&base, &other),
+            "/faroish/v1/heartbeat"
         );
     }
 }

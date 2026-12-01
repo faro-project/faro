@@ -15,6 +15,31 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// Longest side, in pixels, the agent downscales to before sending (§3.1).
 pub const MAX_FRAME_SIDE: u32 = 768;
 
+/// Largest size, preserving aspect ratio, whose longest side is at most
+/// `max_side`. Sizes already within bounds are returned unchanged (it never
+/// upscales). Neither side is ever rounded down to zero. The macOS and
+/// Windows captures size their output with this, before a [`Frame`] exists.
+pub fn fit_within(width: u32, height: u32, max_side: u32) -> (u32, u32) {
+    let max_side = max_side.max(1);
+    let (w, h) = (width.max(1), height.max(1));
+    let longest = w.max(h);
+    if longest <= max_side {
+        return (w, h);
+    }
+    let scale = |side: u32| -> u32 {
+        // Round-to-nearest in integer arithmetic; side <= longest so the
+        // result is <= max_side.
+        let v =
+            (u64::from(side) * u64::from(max_side) + u64::from(longest) / 2) / u64::from(longest);
+        (v as u32).clamp(1, max_side)
+    };
+    if w >= h {
+        (max_side, scale(h))
+    } else {
+        (scale(w), max_side)
+    }
+}
+
 /// Byte layout of a frame's pixels. Always 4 bytes per pixel, tightly packed
 /// (stride == width * 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -202,6 +227,32 @@ mod tests {
     }
 
     #[test]
+    fn fit_within_preserves_aspect_and_bounds() {
+        assert_eq!(fit_within(1920, 1080, 768), (768, 432));
+        assert_eq!(fit_within(1080, 1920, 768), (432, 768));
+        assert_eq!(fit_within(3024, 1964, 768), (768, 499));
+        assert_eq!(fit_within(768, 768, 768), (768, 768));
+        assert_eq!(fit_within(640, 480, 768), (640, 480));
+        assert_eq!(fit_within(100, 50, 768), (100, 50), "never upscale");
+    }
+
+    #[test]
+    fn fit_within_extremes() {
+        // Extremely wide: the short side never collapses to 0.
+        assert_eq!(fit_within(100_000, 1, 768), (768, 1));
+        assert_eq!(fit_within(1, 100_000, 768), (1, 768));
+        assert_eq!(fit_within(10000, 1, 768), (768, 1));
+        // Degenerate inputs are clamped rather than producing a 0 side.
+        assert_eq!(fit_within(0, 0, 768), (1, 1));
+        assert_eq!(fit_within(10, 10, 0), (1, 1));
+        assert_eq!(fit_within(u32::MAX, u32::MAX, 768), (768, 768));
+        for (w, h) in [(5120, 2880), (2560, 1600), (7, 13000), (769, 768)] {
+            let (a, b) = fit_within(w, h, 768);
+            assert!(a.max(b) <= 768 && a >= 1 && b >= 1, "{w}x{h} -> {a}x{b}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_length() {
         assert!(matches!(
             Frame::new(2, 2, PixelFormat::Rgba8, 0, vec![0; 15]),
@@ -243,8 +294,15 @@ mod tests {
     #[test]
     fn zeroize_clears_pixels() {
         let mut f = solid(4, 4, [9, 9, 9, 9]);
+        let (ptr, len) = (f.pixels().as_ptr(), f.pixels().len());
         f.zeroize();
-        assert!(f.pixels().iter().all(|&b| b == 0));
+        // `Vec::zeroize` wipes the bytes and then clears the length, so
+        // check the (still allocated) memory, not the empty slice.
+        assert!(f.pixels().is_empty());
+        // SAFETY: the buffer keeps its capacity, so `ptr` is still live.
+        let wiped = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert_eq!(len, 64);
+        assert!(wiped.iter().all(|&b| b == 0));
     }
 
     #[test]

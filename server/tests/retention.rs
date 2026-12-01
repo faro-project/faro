@@ -42,6 +42,8 @@ async fn windows_delete_blobs_then_headers_then_alerts() {
         dev.next_event(EventKind::Capture, Urgency::None),
     ];
     t.post_events(&dev, &evs).await;
+    // Delivered: an alert is only pruned once its notices are final.
+    t.notify_now().await;
     let ids = blob_ids(&t).await;
     assert_eq!(ids.len(), 2);
     assert!(ids.iter().all(|id| blob_file(&t, id).is_file()));

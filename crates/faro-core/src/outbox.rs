@@ -23,9 +23,16 @@
 //! writer that holds the head itself (the desktop service, which also holds
 //! the state directory's lock).
 //!
-//! **Retention.** While offline the outbox keeps about 30 days of events and
-//! prunes clean data first (see [`Outbox::prune`]). Every pruned range is
-//! recorded so the next report can explain the resulting chain gap.
+//! **Retention.** While offline the outbox drops clean (`none`) events after
+//! about 30 days, keeps flags, settings changes and tamper events until the
+//! 256 MB size cap, and keeps the newest 60 queued reports (see
+//! [`Outbox::prune`]). The instance alerts on the chain gap a pruned event
+//! leaves; the newest pruned ranges are kept here for diagnostics.
+//!
+//! **Following the instance.** If the device's state is put back to an
+//! older copy, the instance holds seqs this chain would sign again.
+//! [`Outbox::skip_past`] moves the head past the instance's, so the next
+//! event is a gap the instance takes, not a rewrite it refuses.
 //!
 //! **Age clock.** Ages are measured on a stored timestamp that never goes
 //! backwards (the header's wall-clock `ts_ms`, raised to the highest value
@@ -116,6 +123,12 @@ pub enum OutboxError {
     NotSuccessor,
     #[error("ack through {acked} is beyond the chain head (next seq {next_seq})")]
     AckBeyondHead { acked: u64, next_seq: u64 },
+    /// [`Outbox::skip_past`] was asked to move the chain further than
+    /// [`MAX_SKIP`]. Nothing changed.
+    #[error(
+        "the instance's head {instance_head} is too far past the chain head (next seq {next_seq})"
+    )]
+    SkipTooFar { instance_head: u64, next_seq: u64 },
     #[error("stored data is corrupt: {0}")]
     Corrupt(String),
     #[error("value out of range for storage: {0}")]
@@ -171,6 +184,28 @@ pub enum ManifestAnchor {
     TrustOnFirstUse,
 }
 
+/// The most seqs one [`Outbox::skip_past`] may skip: far more than any
+/// device writes between a backup and its restore, and small enough that
+/// an instance that lies about its head can't use up the chain's `seq`
+/// space.
+pub const MAX_SKIP: u64 = 1 << 32;
+
+/// Seqs the device gave up, from [`Outbox::skip_past`]: the instance
+/// already held events through `instance_head` that this device's chain
+/// doesn't have, so the next event is signed at `to_seq + 1` and the
+/// instance stores it as a gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainSkip {
+    /// The highest `seq` the instance holds (its `acked_through`).
+    pub instance_head: u64,
+    /// The first seq skipped: the chain head's `next_seq` before the skip.
+    pub from_seq: u64,
+    /// The last seq skipped, `instance_head + 1`. No event of this device
+    /// can link to the instance's event at `instance_head` (its hash is
+    /// not known here), so that seq is left out too.
+    pub to_seq: u64,
+}
+
 /// A contiguous range of events dropped without being uploaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrunedRange {
@@ -207,17 +242,27 @@ impl PruneReason {
 /// Limits for [`Outbox::prune`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrunePolicy {
-    /// Events older than this (by header `ts_ms`) are dropped unless urgent.
+    /// `none` events older than this (by the age clock) are dropped.
     pub max_age_ms: i64,
     /// Total stored event bytes are kept at or below this.
     pub max_bytes: u64,
+    /// Queued reports kept at most; the oldest queued go first.
+    pub max_reports: u64,
 }
+
+/// Default for [`PrunePolicy::max_reports`]: two months of daily reports
+/// (a report is 20-200 KB).
+pub const DEFAULT_MAX_REPORTS: u64 = 60;
+
+/// Pruned ranges kept in the `pruned` table; the oldest go first.
+const MAX_PRUNED_RANGES: i64 = 256;
 
 impl Default for PrunePolicy {
     fn default() -> Self {
         PrunePolicy {
             max_age_ms: DEFAULT_MAX_AGE_MS,
             max_bytes: 256 * 1024 * 1024,
+            max_reports: DEFAULT_MAX_REPORTS,
         }
     }
 }
@@ -657,19 +702,11 @@ impl Outbox {
                 migrate(&tx, found)?;
             }
         }
-        tx.commit()?;
-
-        let ob = Outbox {
-            conn,
-            path,
-            instance_id: instance_id.clone(),
-            device_id: device_id.clone(),
-        };
-        // Sanity: stored events must all be behind the head.
-        let head = ob.head()?;
-        let max_seq: Option<i64> = ob
-            .conn
-            .query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))?;
+        // Sanity: stored events must all be behind the head. Read in the
+        // same transaction, so another process appending meanwhile (the
+        // iOS app and its tunnel) can't make the two reads disagree.
+        let head = read_head(&tx)?;
+        let max_seq: Option<i64> = tx.query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))?;
         if let Some(m) = max_seq {
             if to_u64(m, "seq")? >= head.next_seq {
                 return Err(OutboxError::Corrupt(format!(
@@ -678,7 +715,14 @@ impl Outbox {
                 )));
             }
         }
-        Ok(ob)
+        tx.commit()?;
+
+        Ok(Outbox {
+            conn,
+            path,
+            instance_id: instance_id.clone(),
+            device_id: device_id.clone(),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -738,17 +782,52 @@ impl Outbox {
         pinned_member_sign_pubkey: &SignPublicKey,
         member_id: &UserId,
     ) -> Result<SignedEvent, WriterError> {
+        self.append_exclusive_with(
+            writer,
+            body,
+            urgency,
+            pinned_member_sign_pubkey,
+            member_id,
+            |_| Ok(()),
+            |_, _| Ok(()),
+        )
+    }
+
+    /// [`Outbox::append_exclusive`] with the caller's own statements in the
+    /// same exclusive transaction: `check` runs first (an error stores
+    /// nothing), `record` after the event is stored and before the commit
+    /// (an error rolls the event back too). They see other tables of this
+    /// database through the transaction, so a platform's own state can be
+    /// checked and changed atomically with the append: the iOS core refuses
+    /// any event once Leave Faro started, and stores the goodbye's `seq`
+    /// with it, so a crash can't write two goodbyes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_exclusive_with<C: Clock, E: From<WriterError>>(
+        &mut self,
+        writer: &mut EventWriter<C>,
+        body: &EventBody,
+        urgency: Urgency,
+        pinned_member_sign_pubkey: &SignPublicKey,
+        member_id: &UserId,
+        check: impl FnOnce(&Connection) -> Result<(), E>,
+        record: impl FnOnce(&Connection, &SignedEvent) -> Result<(), E>,
+    ) -> Result<SignedEvent, E> {
+        let fail = |e: OutboxError| E::from(WriterError::from(e));
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(OutboxError::from)?;
+            .map_err(|e| fail(e.into()))?;
+        check(&tx)?;
         let recipients =
-            current_recipients_in(&tx, &self.instance_id, pinned_member_sign_pubkey, member_id)?
-                .ok_or(OutboxError::NotBootstrapped)?;
-        writer.set_head(read_head(&tx)?);
+            current_recipients_in(&tx, &self.instance_id, pinned_member_sign_pubkey, member_id)
+                .map_err(fail)?
+                .ok_or(OutboxError::NotBootstrapped)
+                .map_err(fail)?;
+        writer.set_head(read_head(&tx).map_err(fail)?);
         let prepared = writer.prepare(body, urgency, &recipients)?;
-        commit_in(&tx, &prepared, &self.instance_id, &self.device_id)?;
-        tx.commit().map_err(OutboxError::from)?;
+        commit_in(&tx, &prepared, &self.instance_id, &self.device_id).map_err(fail)?;
+        record(&tx, prepared.event())?;
+        tx.commit().map_err(|e| fail(e.into()))?;
         writer.adopt_committed(&prepared)?;
         Ok(prepared.into_event())
     }
@@ -802,11 +881,16 @@ impl Outbox {
         Ok(out)
     }
 
-    /// Drop events the instance holds (`seq <= acked`). Returns rows deleted.
+    /// Drop events up to `seq <= acked`. Returns rows deleted.
+    ///
+    /// Only for events the instance answered for one by one
+    /// (`faro_client::uplink::drain_events`). An `acked_through` number
+    /// alone doesn't say that the instance holds *these* events: after a
+    /// restore it can hold others at the same seqs.
     ///
     /// An ack beyond the head is refused: it means the instance and device
     /// disagree about the chain (e.g. the outbox was reset), which deserves
-    /// attention rather than silent deletion.
+    /// attention rather than silent deletion ([`Outbox::skip_past`]).
     pub fn ack_through(&mut self, acked: u64) -> Result<u64, OutboxError> {
         let head = self.head()?;
         if acked >= head.next_seq {
@@ -820,6 +904,76 @@ impl Outbox {
             [to_i64(acked, "seq")?],
         )?;
         Ok(n as u64)
+    }
+
+    /// Move the chain head past the instance's head, so this device never
+    /// signs a `seq` the instance already holds (PROTOCOL.md §3.2).
+    ///
+    /// The instance's head is ahead of this device's when the device's
+    /// state was put back to an older copy (a backup, a VM snapshot, a
+    /// restored phone) or its outbox was lost: every event signed at a seq
+    /// the instance holds is refused as a rewrite, and the first one after
+    /// as a fork. Only an event at `instance_head + 2` or later is taken,
+    /// as a gap the instance alerts on. Skipping there at once loses only
+    /// what was signed before the instance answered.
+    ///
+    /// Moves the head, in one `IMMEDIATE` transaction, when either
+    ///
+    /// * `next_seq <= instance_head`: the instance holds events this device
+    ///   never wrote (or no longer has), or
+    /// * `diverged` and `next_seq <= instance_head + 1`: the caller saw the
+    ///   instance refuse one of this device's events as a rewrite, a fork
+    ///   or a late event (the two histories differ even though the device
+    ///   is not behind).
+    ///
+    /// The new head is `next_seq = instance_head + 2`, with `prev_hash` kept
+    /// (the next event's link isn't checked across a gap). Stored events
+    /// are kept: whatever the instance answers for them decides. Returns
+    /// the skipped seqs, or `None` if the head was already far enough. A
+    /// skip of more than [`MAX_SKIP`] is [`OutboxError::SkipTooFar`] and
+    /// changes nothing.
+    pub fn skip_past(
+        &mut self,
+        instance_head: u64,
+        diverged: bool,
+    ) -> Result<Option<ChainSkip>, OutboxError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let head = read_head(&tx)?;
+        let behind = head.next_seq <= instance_head;
+        if !behind && !diverged {
+            return Ok(None);
+        }
+        let target = instance_head
+            .checked_add(2)
+            .ok_or(OutboxError::Range("seq"))?;
+        if head.next_seq >= target {
+            return Ok(None);
+        }
+        if target - head.next_seq > MAX_SKIP {
+            return Err(OutboxError::SkipTooFar {
+                instance_head,
+                next_seq: head.next_seq,
+            });
+        }
+        tx.execute(
+            "UPDATE chain_state SET next_seq = ?1 WHERE id = 0",
+            [to_i64(target, "next_seq")?],
+        )?;
+        tx.commit()?;
+        let skip = ChainSkip {
+            instance_head,
+            from_seq: head.next_seq,
+            to_seq: target - 1,
+        };
+        tracing::error!(
+            instance_head,
+            from_seq = skip.from_seq,
+            to_seq = skip.to_seq,
+            "the instance is past this device's chain; skipped ahead of it"
+        );
+        Ok(Some(skip))
     }
 
     /// Queue a sealed report for upload. Returns its local id.
@@ -920,20 +1074,24 @@ impl Outbox {
     /// Enforce retention while offline.
     ///
     /// 1. **Age:** `none` events (clean captures, heartbeats, low flags)
-    ///    whose age clock is before `now_ms - max_age_ms` are dropped, and so
-    ///    are reports whose period ended before that cutoff. `normal` and
-    ///    `urgent` events (medium/high flags, settings changes, pauses,
-    ///    tamper) are **never** dropped for age, only for size: `now_ms` is
-    ///    the member-controlled wall clock, so a clock set 31 days ahead must
-    ///    not be enough to erase the flags allies are waiting for. They are
-    ///    few and small, and the size cap still bounds them.
+    ///    whose age clock is before `now_ms - max_age_ms` are dropped.
+    ///    `normal` and `urgent` events (medium/high flags, settings changes,
+    ///    pauses, tamper) are **never** dropped for age, only for size:
+    ///    `now_ms` is the member-controlled wall clock, so a clock set 31
+    ///    days ahead must not be enough to erase the flags allies are
+    ///    waiting for. They are few and small, and the size cap still
+    ///    bounds them.
     /// 2. **Size:** while stored event bytes exceed `max_bytes`, drop the
     ///    oldest `none` events, then the oldest `normal`, and only then the
     ///    oldest `urgent`.
+    /// 3. **Reports** are never dropped for age either, for the same
+    ///    reason: only the oldest queued beyond `max_reports`.
     ///
-    /// "Oldest" in step 2 is by `seq`, not by the wall clock.
-    /// Deleted seqs are recorded as contiguous ranges in `pruned`; the chain
-    /// gap this leaves is visible to the instance by design.
+    /// "Oldest" in steps 2 and 3 is by `seq` and by queue order, not by the
+    /// wall clock. Deleted seqs are recorded as contiguous ranges in
+    /// `pruned` (the newest 256 ranges are kept), for diagnostics: the
+    /// instance sees the chain gap and alerts allies (`chain_gap`), but
+    /// nothing reports why it is there.
     pub fn prune(&mut self, now_ms: i64, policy: PrunePolicy) -> Result<PruneOutcome, OutboxError> {
         let cutoff = now_ms.saturating_sub(policy.max_age_ms.max(0));
         let tx = self
@@ -1014,7 +1172,18 @@ impl Outbox {
                 });
             }
         }
-        let reports_deleted = tx.execute("DELETE FROM reports WHERE age_ms < ?1", [cutoff])? as u64;
+        if !ranges.is_empty() {
+            tx.execute(
+                "DELETE FROM pruned WHERE id <= (SELECT MAX(id) FROM pruned) - ?1",
+                [MAX_PRUNED_RANGES],
+            )?;
+        }
+        let keep_reports = i64::try_from(policy.max_reports).unwrap_or(i64::MAX);
+        let reports_deleted = tx.execute(
+            "DELETE FROM reports WHERE id NOT IN
+                 (SELECT id FROM reports ORDER BY id DESC LIMIT ?1)",
+            [keep_reports],
+        )? as u64;
         tx.commit()?;
         if !ranges.is_empty() {
             tracing::warn!(?ranges, "pruned unsent events from outbox");
@@ -1292,6 +1461,132 @@ mod tests {
         assert_eq!(e.ob.stats().unwrap().events, 2);
     }
 
+    /// A rolled-back outbox (#202): put back to a copy from before the
+    /// instance took more events, it moves past the instance's head
+    /// instead of signing seqs the instance holds, and the instance takes
+    /// the next event as a gap.
+    #[test]
+    fn a_rolled_back_outbox_skips_past_the_instance_head() {
+        use faro_crypto::chain::{verify_next, Link};
+        let mut e = env();
+        for _ in 0..3 {
+            e.write(EventBody::Resumed, Urgency::None);
+        }
+        let backup = e._dir.path().join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        e.ob.raw()
+            .execute(
+                "VACUUM INTO ?1",
+                [backup.join(OUTBOX_FILE).to_str().unwrap()],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            e.write(flag(Rating::High), Urgency::Urgent);
+        }
+        // The instance verified and holds 0..=4.
+        let pk = e.w.signing_key().public();
+        let mut server = ChainHead::genesis(&e.f.inst, e.w.device_id());
+        for ev in e.ob.pending(100).unwrap() {
+            let link = verify_next(&server, &e.f.inst, e.w.device_id(), &pk, &ev, true).unwrap();
+            assert_eq!(link, Link::Contiguous);
+            server.advance(&ev.header);
+        }
+        assert_eq!(server.next_seq, 5);
+
+        // Restored: the copy's head is 3, and the writer starts from it.
+        e.ob = Outbox::open(&backup, &e.f.inst, e.w.device_id()).unwrap();
+        assert_eq!(e.ob.head().unwrap().next_seq, 3);
+        e.w.set_head(e.ob.head().unwrap());
+        // Not behind, not diverged: nothing to do.
+        assert_eq!(e.ob.skip_past(2, false).unwrap(), None);
+        let skip = e.ob.skip_past(4, false).unwrap().unwrap();
+        assert_eq!(
+            skip,
+            ChainSkip {
+                instance_head: 4,
+                from_seq: 3,
+                to_seq: 5
+            }
+        );
+        assert_eq!(e.ob.head().unwrap().next_seq, 6);
+        assert_eq!(e.ob.skip_past(4, false).unwrap(), None, "done once");
+        assert_eq!(e.ob.skip_past(4, true).unwrap(), None, "already past");
+        // The old events stay for the instance to answer.
+        assert_eq!(e.ob.stats().unwrap().events, 3);
+
+        // The writer follows the stored head (as the service does on
+        // `NotNextSeq`); the instance takes the next event as a gap.
+        let stale =
+            e.w.write(&mut e.ob, &EventBody::Resumed, Urgency::None, &e.set);
+        assert!(matches!(
+            stale,
+            Err(WriterError::Outbox(OutboxError::NotNextSeq {
+                expected: 6,
+                got: 3
+            }))
+        ));
+        e.w.set_head(e.ob.head().unwrap());
+        let ev = e.write(flag(Rating::High), Urgency::Urgent);
+        assert_eq!(ev.header.seq, 6);
+        assert_eq!(
+            verify_next(&server, &e.f.inst, e.w.device_id(), &pk, &ev, true).unwrap(),
+            Link::Gap {
+                missing_from: 5,
+                missing_to: 5
+            }
+        );
+        // The skip survives a reopen.
+        e.ob = Outbox::open(&backup, &e.f.inst, e.w.device_id()).unwrap();
+        assert_eq!(e.ob.head().unwrap().next_seq, 7);
+    }
+
+    /// Diverged at the head: the instance refused this device's newest
+    /// event as a rewrite, so `instance_head + 1` can't be linked either.
+    #[test]
+    fn a_diverged_chain_skips_one_past_the_instance_head() {
+        let mut e = env();
+        for _ in 0..3 {
+            e.write(EventBody::Resumed, Urgency::None);
+        }
+        // The instance holds 0..=2, but not this device's 2.
+        assert_eq!(e.ob.skip_past(2, false).unwrap(), None);
+        assert_eq!(
+            e.ob.skip_past(2, true).unwrap(),
+            Some(ChainSkip {
+                instance_head: 2,
+                from_seq: 3,
+                to_seq: 3
+            })
+        );
+        assert_eq!(e.ob.head().unwrap().next_seq, 4);
+        // Ahead of the instance by more than one: a diverged event at
+        // `instance_head + 2` is a gap already.
+        assert_eq!(e.ob.skip_past(1, true).unwrap(), None);
+    }
+
+    /// An instance can't use up the chain's seqs with a made-up head.
+    #[test]
+    fn a_skip_is_bounded() {
+        let mut e = env();
+        let before = e.ob.head().unwrap();
+        assert!(matches!(
+            e.ob.skip_past(MAX_SKIP, false),
+            Err(OutboxError::SkipTooFar {
+                instance_head: MAX_SKIP,
+                next_seq: 0
+            })
+        ));
+        assert!(matches!(
+            e.ob.skip_past(u64::MAX, false),
+            Err(OutboxError::Range(_))
+        ));
+        assert_eq!(e.ob.head().unwrap(), before);
+        assert_eq!(
+            e.ob.skip_past(MAX_SKIP - 2, false).unwrap().unwrap().to_seq,
+            MAX_SKIP - 1
+        );
+    }
+
     #[test]
     fn reopen_preserves_head_and_events() {
         let mut e = env();
@@ -1513,6 +1808,7 @@ mod tests {
                 PrunePolicy {
                     max_age_ms: DEFAULT_MAX_AGE_MS,
                     max_bytes: cap,
+                    max_reports: DEFAULT_MAX_REPORTS,
                 },
             )
             .unwrap();
@@ -1541,6 +1837,7 @@ mod tests {
                 PrunePolicy {
                     max_age_ms: DEFAULT_MAX_AGE_MS,
                     max_bytes: sizes[5],
+                    max_reports: DEFAULT_MAX_REPORTS,
                 },
             )
             .unwrap();
@@ -1699,7 +1996,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_queue_ack_and_age_out() {
+    fn reports_queue_ack_and_prune_by_count() {
         let mut e = env();
         const DAY: i64 = 86_400_000;
         let now = e.clock.wall_ms();
@@ -1707,26 +2004,72 @@ mod tests {
         let a = e.ob.add_report(&old).unwrap();
         let fresh = report(&e, now - DAY, now);
         let b = e.ob.add_report(&fresh).unwrap();
-        // A report backdated *after* a fresher one was stored is aged by the
-        // high-water mark, so it does not age out immediately.
         let backdated = report(&e, now - 50 * DAY, now - 49 * DAY);
         let c = e.ob.add_report(&backdated).unwrap();
         let p = e.ob.pending_reports().unwrap();
         assert_eq!(p.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a, b, c]);
         assert_eq!(&p[1].upload, fresh.upload());
 
-        let out = e.ob.prune(now, PrunePolicy::default()).unwrap();
-        assert_eq!(out.reports_deleted, 1, "only the genuinely old report");
-        let ids: Vec<_> =
+        let ids = |e: &Env| -> Vec<i64> {
             e.ob.pending_reports()
                 .unwrap()
                 .iter()
                 .map(|r| r.id)
-                .collect();
-        assert_eq!(ids, vec![b, c]);
+                .collect()
+        };
+        // Age alone drops none of them.
+        let out = e.ob.prune(now, PrunePolicy::default()).unwrap();
+        assert_eq!(out.reports_deleted, 0);
+        assert_eq!(ids(&e), vec![a, b, c]);
+        // Over the count, the first queued goes first, whatever its period.
+        let two = PrunePolicy {
+            max_reports: 2,
+            ..PrunePolicy::default()
+        };
+        assert_eq!(e.ob.prune(now, two).unwrap().reports_deleted, 1);
+        assert_eq!(ids(&e), vec![b, c]);
         assert!(e.ob.ack_report(b).unwrap());
         assert!(!e.ob.ack_report(b).unwrap(), "second ack is a no-op");
         assert_eq!(e.ob.stats().unwrap().reports, 1);
+    }
+
+    /// The member's clock set ahead erases no queued report (#257).
+    #[test]
+    fn forward_clock_cannot_erase_reports() {
+        let mut e = env();
+        let now = e.clock.wall_ms();
+        let r = report(&e, now - 86_400_000, now);
+        e.ob.add_report(&r).unwrap();
+        let later = now + 365 * 86_400_000;
+        assert_eq!(
+            e.ob.prune(later, PrunePolicy::default())
+                .unwrap()
+                .reports_deleted,
+            0
+        );
+        assert_eq!(e.ob.stats().unwrap().reports, 1);
+    }
+
+    /// The `pruned` table keeps only the newest ranges (#257).
+    #[test]
+    fn pruned_ranges_are_trimmed() {
+        let mut e = env();
+        let tiny = PrunePolicy {
+            max_bytes: 0,
+            ..PrunePolicy::default()
+        };
+        for _ in 0..(MAX_PRUNED_RANGES + 5) {
+            // Each prune drops the one event just written: one range each.
+            e.write(EventBody::Resumed, Urgency::None);
+            e.ob.prune(e.clock.wall_ms(), tiny).unwrap();
+        }
+        let ranges = e.ob.pruned_ranges().unwrap();
+        assert_eq!(ranges.len() as i64, MAX_PRUNED_RANGES);
+        assert_eq!(
+            ranges.last().unwrap().from_seq,
+            MAX_PRUNED_RANGES as u64 + 4
+        );
+        assert_eq!(ranges[0].from_seq, 5);
     }
 
     #[test]
@@ -2786,5 +3129,62 @@ mod tests {
         ));
         assert_eq!(ob.head().unwrap(), ChainHead::genesis(&f.inst, &dev));
         assert!(ob.pending(10).unwrap().is_empty());
+    }
+
+    /// The caller's `check` and `record` share the append's transaction.
+    #[test]
+    fn append_exclusive_with_checks_and_records_atomically() {
+        let e = env();
+        let (mut ob, mut w) = second_writer(&e);
+        ob.raw()
+            .execute_batch("CREATE TABLE mark (seq INTEGER NOT NULL) STRICT")
+            .unwrap();
+        let pinned = e.pinned();
+        let member = e.f.member.clone();
+        let mut append = |ob: &mut Outbox, check_ok: bool, record_ok: bool| {
+            ob.append_exclusive_with(
+                &mut w,
+                &EventBody::Resumed,
+                Urgency::None,
+                &pinned,
+                &member,
+                |_| {
+                    if check_ok {
+                        Ok(())
+                    } else {
+                        Err(WriterError::StaleHead)
+                    }
+                },
+                |c, ev| {
+                    c.execute("INSERT INTO mark (seq) VALUES (?1)", [ev.header.seq as i64])
+                        .map_err(OutboxError::from)?;
+                    if record_ok {
+                        Ok(())
+                    } else {
+                        Err(WriterError::StaleHead)
+                    }
+                },
+            )
+        };
+        let marks = |ob: &Outbox| -> Vec<i64> {
+            let mut s = ob.raw().prepare("SELECT seq FROM mark").unwrap();
+            s.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert!(matches!(
+            append(&mut ob, false, true),
+            Err(WriterError::StaleHead)
+        ));
+        assert!(matches!(
+            append(&mut ob, true, false),
+            Err(WriterError::StaleHead)
+        ));
+        assert_eq!(ob.head().unwrap().next_seq, 0, "nothing stored");
+        assert!(marks(&ob).is_empty(), "the mark rolled back with it");
+        assert_eq!(append(&mut ob, true, true).unwrap().header.seq, 0);
+        assert_eq!(marks(&ob), [0]);
+        assert_eq!(e.ob.head().unwrap().next_seq, 1);
     }
 }

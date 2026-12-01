@@ -18,10 +18,10 @@ use faro_service::update::install::{InstallError, Installer};
 use faro_service::update::signature::PackageCheckError;
 use faro_service::update::{
     CheckError, ClientSpec, ClientUpdater, Outcome, Settled, ATTEMPTS_FILE, MAX_INSTALL_ATTEMPTS,
-    PENDING_GRACE_MS, TRUST_FILE,
+    PENDING_GRACE_MS, STALE_AFTER_MS, TRUST_FILE,
 };
 use faro_update::testing::{write_release, write_root, Artifact, ToyProject, DAY_MS};
-use faro_update::{TargetInfo, TargetKind, Version};
+use faro_update::{TargetInfo, TargetKind, TrustedState, Version};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use url::Url;
@@ -311,6 +311,46 @@ async fn an_instance_without_a_release_offers_nothing() {
     inst.info.lock().unwrap().available = false;
     let u = updater(&inst, &dev, spec("1.0.0"), None, system_clock());
     assert_eq!(u.check().await.unwrap(), Outcome::Unavailable);
+}
+
+/// An instance that offers nothing for long enough is holding the computer
+/// back, and the check says so; a release that verifies clears it.
+#[tokio::test]
+async fn an_instance_that_offers_nothing_for_long_is_reported() {
+    let mut inst = FakeInstance::start().await;
+    let dev = device();
+    inst.info.lock().unwrap().available = false;
+
+    // Nothing ever verified: counted from the first check that found nothing.
+    let clock = ManualClock::new(now(), 0);
+    let u = updater(&inst, &dev, spec("1.2.0"), None, Arc::new(clock.clone()));
+    let first = clock.wall_ms();
+    assert_eq!(u.check().await.unwrap(), Outcome::Unavailable);
+    clock.jump_wall(STALE_AFTER_MS - 1);
+    assert_eq!(u.check().await.unwrap(), Outcome::Unavailable);
+    clock.jump_wall(1);
+    assert_eq!(u.check().await.unwrap(), Outcome::Stale { since_ms: first });
+
+    // A release that verifies clears it.
+    let clock = ManualClock::new(now(), 0);
+    let u = updater(&inst, &dev, spec("1.2.0"), None, Arc::new(clock.clone()));
+    inst.publish(&catalog());
+    inst.info.lock().unwrap().available = true;
+    assert_eq!(u.check().await.unwrap(), Outcome::UpToDate);
+    assert_eq!(u.attempts().unwrap().unavailable_since_ms, None);
+
+    // Then nothing again: counted from when that metadata expired.
+    inst.info.lock().unwrap().available = false;
+    assert_eq!(u.check().await.unwrap(), Outcome::Unavailable);
+    let trust: TrustedState = dev.dir.read_json(TRUST_FILE).unwrap().unwrap();
+    let expired = trust.timestamp().unwrap().expires_ms;
+    clock.jump_wall(expired - clock.wall_ms() + STALE_AFTER_MS - 1);
+    assert_eq!(u.check().await.unwrap(), Outcome::Unavailable);
+    clock.jump_wall(1);
+    assert_eq!(
+        u.check().await.unwrap(),
+        Outcome::Stale { since_ms: expired }
+    );
 }
 
 /// A malicious instance can't get anything installed: not a forged

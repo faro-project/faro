@@ -446,6 +446,10 @@ async fn magic_links_are_limited_per_address() {
 async fn people_can_change_their_own_display_name() {
     let t = TestApp::new().await;
     let (id, session) = t.setup_admin("sam@example.org").await;
+    // Setup asked for a name, so it isn't the default.
+    let me = t.get("/v1/me", Some(&session)).await;
+    assert_eq!(me.body["user"]["display_name"], "Admin");
+    assert_eq!(me.body["name_is_default"], false);
 
     let r = t
         .call(
@@ -458,8 +462,30 @@ async fn people_can_change_their_own_display_name() {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["user"]["display_name"], "Sam Rivera");
     assert_eq!(r.body["user"]["id"], id.as_str());
+    assert_eq!(r.body["name_is_default"], false);
     let me = t.get("/v1/me", Some(&session)).await;
     assert_eq!(me.body["user"]["display_name"], "Sam Rivera");
+    assert_eq!(me.body["name_is_default"], false);
+
+    // Only the exact default counts: "Sam" was chosen, "sam" is the default.
+    for (name, default) in [("Sam", false), ("sam", true)] {
+        let r = t
+            .call(
+                Method::PATCH,
+                "/v1/me",
+                Some(json!({ "display_name": name })),
+                Some(&session),
+            )
+            .await;
+        assert_eq!(r.body["name_is_default"], default, "{name}");
+    }
+    t.call(
+        Method::PATCH,
+        "/v1/me",
+        Some(json!({ "display_name": "Sam Rivera" })),
+        Some(&session),
+    )
+    .await;
 
     for bad in [
         json!(""),

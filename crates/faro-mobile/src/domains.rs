@@ -17,7 +17,7 @@
 
 use crate::core::FaroCore;
 use crate::error::FaroError;
-use crate::store::{DOMAINS, UPDATE_TRUST};
+use crate::store::{DOMAINS, INTEGRITY_REPORTED, UPDATE_TRUST};
 use crate::types::{DomainsInfo, DomainsUpdate, UPDATE_PLATFORM};
 use faro_client::bundle::{create_private_dir, sync_dir, unpack_bundle, UnpackError};
 use faro_client::fetch::{trusted_updater, verify_metadata, MetadataError, UpdateFetcher};
@@ -35,9 +35,14 @@ pub const MAX_DOMAINS_BUNDLE_BYTES: u64 = 128 << 20;
 pub const DOMAINS_DIR: &str = "domains";
 /// The manifest's name in an installed bundle's directory.
 pub const DOMAINS_MANIFEST_FILE: &str = "domains.manifest.json";
-/// The `integrity_failure` component for an installed bundle that no
-/// longer matches what was installed (the desktop service's string).
-pub const DOMAINS_UPDATE_CHANGED: &str = "domain list update (changed)";
+/// The `integrity_failure` components, the same on every client
+/// (`faro_detect`): an installed bundle that no longer matches what was
+/// installed, and a packaged list that is missing, altered or can't be
+/// used ([`faro_detect::domains_failure`]).
+pub use faro_detect::{DOMAINS_CHANGED, DOMAINS_MISSING, DOMAINS_UNUSABLE, DOMAINS_UPDATE_CHANGED};
+/// The components a tunnel running without a domain list reports.
+pub(crate) const DOMAINS_LOAD_COMPONENTS: [&str; 3] =
+    [DOMAINS_MISSING, DOMAINS_CHANGED, DOMAINS_UNUSABLE];
 
 /// One installed bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +133,66 @@ impl FaroCore {
                 Ok(None)
             }
         }
+    }
+
+    /// Report `now`, the integrity failure seen now among `family` (or
+    /// none), once: an urgent `integrity_failure` is recorded the first
+    /// time a component is seen, and again only after none of `family` was
+    /// seen in between (one cause, one signal; ARCHITECTURE.md §3.7). The
+    /// mark is taken before the event is appended and given back if that
+    /// fails, as `record_blocked_summary_once` does, so two processes can't
+    /// both report it. Returns whether one was recorded.
+    pub(crate) fn record_integrity_once(
+        &self,
+        family: &[&str],
+        now: Option<&str>,
+    ) -> Result<bool, FaroError> {
+        let Some(component) = now else {
+            crate::core::lock(&self.store).update(
+                INTEGRITY_REPORTED,
+                |old: Option<Vec<String>>| {
+                    let Some(mut seen) = old else {
+                        return (None, ());
+                    };
+                    let before = seen.len();
+                    seen.retain(|c| !family.contains(&c.as_str()));
+                    ((seen.len() != before).then_some(seen), ())
+                },
+            )?;
+            return Ok(false);
+        };
+        let first = crate::core::lock(&self.store).update(
+            INTEGRITY_REPORTED,
+            |old: Option<Vec<String>>| {
+                let mut seen = old.unwrap_or_default();
+                if seen.iter().any(|c| c == component) {
+                    return (None, false);
+                }
+                seen.push(component.to_owned());
+                (Some(seen), true)
+            },
+        )?;
+        if !first {
+            return Ok(false);
+        }
+        let tamper = crate::types::Tamper::IntegrityFailure {
+            component: component.to_owned(),
+        };
+        if let Err(e) = self.record_tamper(tamper) {
+            let released = crate::core::lock(&self.store).update(
+                INTEGRITY_REPORTED,
+                |old: Option<Vec<String>>| {
+                    let mut seen = old.unwrap_or_default();
+                    seen.retain(|c| c != component);
+                    (Some(seen), ())
+                },
+            );
+            if let Err(e) = released {
+                tracing::warn!("could not release the integrity mark: {e}");
+            }
+            return Err(e);
+        }
+        Ok(true)
     }
 
     /// The version of the installed bundle, from the record alone: nothing

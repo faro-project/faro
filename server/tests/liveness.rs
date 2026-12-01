@@ -5,7 +5,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use faro_proto::api::{DeviceState, Heartbeat};
+use faro_proto::api::DeviceState;
 use faro_proto::{EventKind, Hash32, Urgency};
 use faro_server::db::repo::uptime;
 use faro_server::liveness;
@@ -211,27 +211,6 @@ async fn admin_can_change_the_grace_period_live() {
     assert_eq!(missed(&t.alerts(&member).await).len(), 1);
 }
 
-/// A heartbeat claiming a chain position.
-async fn heartbeat_at(
-    t: &TestApp,
-    dev: &TestDevice,
-    last_seq: Option<u64>,
-    last_hash: Option<Hash32>,
-) -> Resp {
-    let hb = dev.key.sign_heartbeat(Heartbeat {
-        instance_id: t.instance_id(),
-        device_id: dev.id.clone(),
-        ts_ms: t.clock_ms(),
-        mono_ms: 1,
-        boot_id: "boot-1".into(),
-        state: DeviceState::Active,
-        last_seq,
-        last_hash,
-        block_list_applied: None,
-    });
-    t.device_post(dev, "/v1/heartbeat", &hb).await
-}
-
 fn urgent_alerts<'a>(
     alerts: &'a [faro_server::db::repo::alerts::AlertRow],
     kind: &str,
@@ -314,6 +293,39 @@ async fn a_wall_clock_jump_restarts_the_grace_period() {
 }
 
 #[tokio::test]
+async fn a_wall_clock_stepping_back_costs_one_grace_period_not_the_step() {
+    // #237: a host clock that ran two days ahead is corrected. A device
+    // that goes silent then is reported one grace period later, not two
+    // days and a grace period later.
+    let t = TestApp::new().await;
+    let run = UptimeRun::start(&t.state).await.unwrap();
+    let (member, _s, _k, dev) = t.active_device().await;
+    t.clock.advance_ms(grace_ms(&t) + H);
+    t.heartbeat(&dev, DeviceState::Active).await;
+    liveness::pass(&t.state, &run).await.unwrap();
+    t.clock.set_ms(t.clock_ms() - 48 * H);
+    let stepped = t.clock_ms();
+    liveness::pass(&t.state, &run).await.unwrap();
+    // The monitor keeps running every minute (a longer gap would be a
+    // suspend).
+    for _ in 0..grace_ms(&t) / 60_000 {
+        t.clock.advance_ms(60_000);
+        liveness::pass(&t.state, &run).await.unwrap();
+    }
+    assert!(missed(&t.alerts(&member).await).is_empty());
+    t.clock.advance_ms(60_000);
+    liveness::pass(&t.state, &run).await.unwrap();
+    let alerts = t.alerts(&member).await;
+    let m = missed(&alerts);
+    assert_eq!(m.len(), 1, "{alerts:?}");
+    assert!(m[0]
+        .detail
+        .as_deref()
+        .unwrap()
+        .ends_with(&format!("since_ms={stepped}")));
+}
+
+#[tokio::test]
 async fn silence_before_endorsement_is_never_counted() {
     let t = TestApp::new().await;
     let run_started = t.clock_ms();
@@ -364,7 +376,7 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
     t.post_events(&dev, &[ev]).await;
     // Keeping up: claiming the held head is fine.
     assert_eq!(
-        heartbeat_at(&t, &dev, Some(0), Some(dev.head.prev_hash))
+        t.heartbeat_at(&dev, Some(0), Some(dev.head.prev_hash))
             .await
             .status,
         StatusCode::OK
@@ -374,7 +386,7 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
     let steps = (grace_ms(&t) + 2 * H) / (5 * 60_000);
     for _ in 0..steps {
         t.clock.advance_ms(5 * 60_000);
-        heartbeat_at(&t, &dev, Some(5), None).await;
+        t.heartbeat_at(&dev, Some(5), None).await;
         liveness::run_once(&t.state, run_started).await.unwrap();
     }
     let alerts = t.alerts(&member).await;
@@ -408,7 +420,7 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
     t.post_events(&dev, &evs).await;
     for _ in 0..steps {
         t.clock.advance_ms(5 * 60_000);
-        heartbeat_at(&t, &dev, Some(dev.head.next_seq), None).await;
+        t.heartbeat_at(&dev, Some(dev.head.next_seq), None).await;
         let ev = dev.next_event(EventKind::Capture, Urgency::None);
         t.post_events(&dev, &[ev]).await;
         liveness::run_once(&t.state, run_started).await.unwrap();
@@ -421,6 +433,99 @@ async fn a_device_that_heartbeats_but_stops_uploading_is_reported_once() {
 }
 
 #[tokio::test]
+async fn a_heartbeat_that_leaves_out_or_lowers_its_position_cannot_reset_the_stall_clock() {
+    // #235: once the instance holds the chain, only a heartbeat naming the
+    // head counts as caught up.
+    for claim in [None, Some(0)] {
+        let t = TestApp::new().await;
+        let run_started = t.clock_ms();
+        let (member, _s, _k, mut dev) = t.active_device().await;
+        let evs = vec![
+            dev.next_event(EventKind::Capture, Urgency::None),
+            dev.next_event(EventKind::Capture, Urgency::None),
+        ];
+        t.post_events(&dev, &evs).await;
+        let steps = (grace_ms(&t) + H) / (5 * 60_000);
+        for _ in 0..steps {
+            t.clock.advance_ms(5 * 60_000);
+            // No hash: this is not about forks (a seq the instance holds
+            // with another hash is one).
+            assert_eq!(
+                t.heartbeat_at(&dev, claim, None).await.status,
+                StatusCode::OK
+            );
+            liveness::run_once(&t.state, run_started).await.unwrap();
+        }
+        let alerts = t.alerts(&member).await;
+        let stalled = urgent_alerts(&alerts, "upload_stalled", "upload_stalled;");
+        assert_eq!(stalled.len(), 1, "{claim:?}: {alerts:?}");
+        // An upload doesn't make the claim true; naming the head does.
+        let ev = dev.next_event(EventKind::Capture, Urgency::None);
+        t.post_events(&dev, &[ev]).await;
+        let behind: Option<i64> =
+            sqlx::query_scalar("SELECT upload_behind_since FROM devices WHERE id = $1")
+                .bind(dev.id.as_str())
+                .fetch_one(t.state.db().pool())
+                .await
+                .unwrap();
+        assert!(behind.is_some(), "{claim:?}");
+        t.heartbeat(&dev, DeviceState::Active).await;
+        let behind: Option<i64> =
+            sqlx::query_scalar("SELECT upload_behind_since FROM devices WHERE id = $1")
+                .bind(dev.id.as_str())
+                .fetch_one(t.state.db().pool())
+                .await
+                .unwrap();
+        assert_eq!(behind, None, "{claim:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_checks_in_but_sends_no_reports_is_reported_once() {
+    let t = TestApp::new().await;
+    let run_started = t.clock_ms();
+    let (member, _s, _k, dev) = t.active_device().await;
+    let lapsed = |alerts: &[faro_server::db::repo::alerts::AlertRow]| {
+        urgent_alerts(alerts, "upload_stalled", "reports_lapsed;").len()
+    };
+    // Heartbeating every 5 minutes, one report at the start.
+    let step = |t: &TestApp| t.clock.advance_ms(5 * 60_000);
+    let day_and_grace = liveness::REPORT_PERIOD_MS + grace_ms(&t);
+    t.upload_report(&dev).await;
+    let reported = t.clock_ms();
+    while t.clock_ms() < reported + day_and_grace {
+        step(&t);
+        t.heartbeat(&dev, DeviceState::Active).await;
+        liveness::run_once(&t.state, run_started).await.unwrap();
+    }
+    assert_eq!(lapsed(&t.alerts(&member).await), 0, "exactly on time");
+    for _ in 0..12 {
+        step(&t);
+        t.heartbeat(&dev, DeviceState::Active).await;
+        liveness::run_once(&t.state, run_started).await.unwrap();
+    }
+    let alerts = t.alerts(&member).await;
+    assert_eq!(lapsed(&alerts), 1, "one alert per lapse: {alerts:?}");
+    let a = urgent_alerts(&alerts, "upload_stalled", "reports_lapsed;")[0];
+    assert_eq!(
+        a.detail.as_deref(),
+        Some(format!("reports_lapsed;last_report_ms={reported};since_ms={reported}").as_str())
+    );
+    assert!(missed(&alerts).is_empty());
+    // Tamper-class: it reaches the member at once.
+    t.notify_now().await;
+    assert_eq!(t.alert_mail_to("sam@example.org").len(), 1);
+    // A report ends the lapse; the next one is on time.
+    t.upload_report(&dev).await;
+    for _ in 0..12 {
+        step(&t);
+        t.heartbeat(&dev, DeviceState::Active).await;
+        liveness::run_once(&t.state, run_started).await.unwrap();
+    }
+    assert_eq!(lapsed(&t.alerts(&member).await), 1);
+}
+
+#[tokio::test]
 async fn a_heartbeat_naming_a_different_chain_is_a_fork() {
     let t = TestApp::new().await;
     let (member, _s, _k, mut dev) = t.active_device().await;
@@ -430,11 +535,13 @@ async fn a_heartbeat_naming_a_different_chain_is_a_fork() {
     ];
     t.post_events(&dev, &evs).await;
     // The right hash for the held head: nothing.
-    heartbeat_at(&t, &dev, Some(1), Some(dev.head.prev_hash)).await;
+    t.heartbeat_at(&dev, Some(1), Some(dev.head.prev_hash))
+        .await;
     assert!(urgent_alerts(&t.alerts(&member).await, "chain_gap", "heartbeat_fork").is_empty());
     // A different one: the device holds a rewritten chain.
     for _ in 0..2 {
-        let r = heartbeat_at(&t, &dev, Some(1), Some(Hash32::ZERO)).await;
+        // (Not the all-zero hash: that signs as no hash and is refused.)
+        let r = t.heartbeat_at(&dev, Some(1), Some(Hash32([7; 32]))).await;
         assert_eq!(r.status, StatusCode::OK);
     }
     assert_eq!(

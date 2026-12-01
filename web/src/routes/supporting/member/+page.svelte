@@ -20,7 +20,32 @@
 	let member = $state<SupportedMember | null>(null);
 	let view = $state<'loading' | 'ok' | 'missing' | 'error'>('loading');
 	let error = $state('');
-	let tab = $state<'activity' | 'notifications' | 'code'>('activity');
+	type Tab = 'activity' | 'notifications' | 'code';
+	let tab = $state<Tab>('activity');
+	const TABS: { id: Tab; label: string }[] = [
+		{ id: 'activity', label: 'Activity' },
+		{ id: 'notifications', label: 'Notifications' },
+		{ id: 'code', label: 'Safety code' }
+	];
+
+	/** Arrow keys, Home and End move between the tabs (WAI-ARIA tabs pattern). */
+	function tabKey(e: KeyboardEvent) {
+		const i = TABS.findIndex((t) => t.id === tab);
+		const next =
+			e.key === 'ArrowRight'
+				? (i + 1) % TABS.length
+				: e.key === 'ArrowLeft'
+					? (i + TABS.length - 1) % TABS.length
+					: e.key === 'Home'
+						? 0
+						: e.key === 'End'
+							? TABS.length - 1
+							: -1;
+		if (next < 0) return;
+		e.preventDefault();
+		tab = TABS[next].id;
+		document.getElementById(`tab-${tab}`)?.focus();
+	}
 	let leaveDialog = $state<HTMLDialogElement | null>(null);
 	let leaveBusy = $state(false);
 	let leaveError = $state('');
@@ -100,61 +125,52 @@
 				</p>
 			</div>
 
-			<div class="tabs" role="tablist" aria-label="Sections">
-				<button
-					role="tab"
-					type="button"
-					aria-selected={tab === 'activity'}
-					onclick={() => (tab = 'activity')}
-				>
-					Activity
-				</button>
-				<button
-					role="tab"
-					type="button"
-					aria-selected={tab === 'notifications'}
-					onclick={() => (tab = 'notifications')}
-				>
-					Notifications
-				</button>
-				<button
-					role="tab"
-					type="button"
-					aria-selected={tab === 'code'}
-					onclick={() => (tab = 'code')}
-				>
-					Safety code
-				</button>
+			<div class="tabs" role="tablist" aria-label="Sections" tabindex="-1" onkeydown={tabKey}>
+				{#each TABS as t (t.id)}
+					<button
+						id="tab-{t.id}"
+						role="tab"
+						type="button"
+						aria-selected={tab === t.id}
+						aria-controls="tabpanel"
+						tabindex={tab === t.id ? 0 : -1}
+						onclick={() => (tab = t.id)}
+					>
+						{t.label}
+					</button>
+				{/each}
 			</div>
 
-			{#if tab === 'activity'}
-				{#if member.state === 'active'}
-					<FeedView
-						memberId={member.member_id}
-						viewer={user}
-						keyKind="ally"
-						memberSignPk={member.member_sign_pubkey}
-						nameOf={(id) => (id === user.id ? 'You' : undefined)}
-					/>
+			<div id="tabpanel" role="tabpanel" aria-labelledby="tab-{tab}" tabindex="0">
+				{#if tab === 'activity'}
+					{#if member.state === 'active'}
+						<FeedView
+							memberId={member.member_id}
+							viewer={user}
+							keyKind="ally"
+							memberSignPk={member.member_sign_pubkey}
+							nameOf={(id) => (id === user.id ? 'You' : undefined)}
+						/>
+					{:else}
+						<div class="empty">
+							<p>You'll see {member.display_name}'s activity once they approve you.</p>
+						</div>
+					{/if}
+				{:else if tab === 'notifications'}
+					<section class="card">
+						<h2>Email notifications about {member.display_name}</h2>
+						<p class="muted">
+							Emails never contain details, only that something happened. Open Faro to read them.
+						</p>
+						<NotificationPrefs memberId={member.member_id} about={member.display_name} />
+					</section>
 				{:else}
-					<div class="empty">
-						<p>You'll see {member.display_name}'s activity once they approve you.</p>
-					</div>
+					<section class="card">
+						<h2>Safety code</h2>
+						<AllySafetyCode {member} viewer={user} />
+					</section>
 				{/if}
-			{:else if tab === 'notifications'}
-				<section class="card">
-					<h2>Email notifications about {member.display_name}</h2>
-					<p class="muted">
-						Emails never contain details, only that something happened. Open Faro to read them.
-					</p>
-					<NotificationPrefs memberId={member.member_id} about={member.display_name} />
-				</section>
-			{:else}
-				<section class="card">
-					<h2>Safety code</h2>
-					<AllySafetyCode {member} viewer={user} />
-				</section>
-			{/if}
+			</div>
 
 			<section class="leave">
 				<button

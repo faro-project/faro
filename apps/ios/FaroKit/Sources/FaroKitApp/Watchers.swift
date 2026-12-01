@@ -60,13 +60,20 @@ public struct VPNSnapshot: Equatable, Sendable {
     public var state: VPNState
     /// Another VPN looks connected (`OtherVPN`).
     public var otherVPN: Bool
+    /// The phone has a usable network (`NWPath.status == .satisfied`), on
+    /// which Connect On Demand would start the tunnel.
+    public var networkUp: Bool
 
-    public init(configured: Bool, enabled: Bool, onDemand: Bool, state: VPNState, otherVPN: Bool) {
+    public init(
+        configured: Bool, enabled: Bool, onDemand: Bool, state: VPNState, otherVPN: Bool,
+        networkUp: Bool = true
+    ) {
         self.configured = configured
         self.enabled = enabled
         self.onDemand = onDemand
         self.state = state
         self.otherVPN = otherVPN
+        self.networkUp = networkUp
     }
 }
 
@@ -93,6 +100,21 @@ public enum FilterVerdict: Equatable, Sendable {
             // a network. Switching it off in Settings turns on-demand off.
             return .waiting
         }
+    }
+
+    /// As `of(_:)`, with how long the tunnel has been quiet: for the app,
+    /// which runs in front of the member, so the phone is awake. Enabled
+    /// with Connect On Demand, not connected, with a network, and no
+    /// `tunnel_alive` for longer than `TunnelWatch.staleAfterMs` is not a
+    /// tunnel waiting to start but one that doesn't: `off(.unknown)`. A
+    /// tunnel that never ran here (`tunnelAliveMs` nil) is still waiting.
+    public static func of(_ s: VPNSnapshot, tunnelAliveMs: Int64?, nowMs: Int64) -> FilterVerdict {
+        let verdict = of(s)
+        guard verdict == .waiting, s.state == .disconnected || s.state == .disconnecting,
+              s.networkUp, let alive = tunnelAliveMs, alive <= nowMs,
+              nowMs - alive > TunnelWatch.staleAfterMs
+        else { return verdict }
+        return .off(.unknown)
     }
 }
 

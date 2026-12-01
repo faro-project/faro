@@ -18,8 +18,8 @@ public struct Markers: Sendable {
     /// Records `name` as set at `nowMs`.
     public func touch(_ name: String, nowMs: Int64) throws {
         try Markers.check(name)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(String(nowMs).utf8).write(to: directory.appendingPathComponent(name), options: .atomic)
+        try Backups.directory(directory)
+        try Backups.write(Data(String(nowMs).utf8), to: directory.appendingPathComponent(name))
     }
 
     /// When `name` was last set, or `nil` if it never was (or the file is unreadable).
@@ -73,23 +73,18 @@ public struct Counter: Sendable {
     /// Adds `amount` and returns the new value.
     @discardableResult
     public func increment(by amount: UInt64 = 1) throws -> UInt64 {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(url.path, O_RDWR | O_CREAT, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { flock(fd, LOCK_UN) }
-
-        var buffer = [UInt8](repeating: 0, count: 32)
-        let n = pread(fd, &buffer, buffer.count, 0)
-        let current = n > 0 ? UInt64(String(decoding: buffer[0..<n], as: UTF8.self)) ?? 0 : 0
-        let next = current &+ amount
-        let text = Array(String(next).utf8)
-        guard ftruncate(fd, 0) == 0, pwrite(fd, text, text.count, 0) == text.count else {
-            throw CocoaError(.fileWriteUnknown)
+        try Backups.directory(url.deletingLastPathComponent())
+        return try withFileLock(url, failure: CocoaError(.fileWriteUnknown)) { fd in
+            var buffer = [UInt8](repeating: 0, count: 32)
+            let n = pread(fd, &buffer, buffer.count, 0)
+            let current = n > 0 ? UInt64(String(decoding: buffer[0..<n], as: UTF8.self)) ?? 0 : 0
+            let next = current &+ amount
+            let text = Array(String(next).utf8)
+            guard ftruncate(fd, 0) == 0, pwrite(fd, text, text.count, 0) == text.count else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return next
         }
-        return next
     }
 
     /// The current value, 0 if there is none.

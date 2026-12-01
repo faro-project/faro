@@ -2,7 +2,9 @@
 //
 // The session itself is an HttpOnly cookie the page cannot read; this only
 // mirrors `GET /v1/me`. Pages that sign in or out update it so the header
-// follows without a reload.
+// follows without a reload, and tell the browser's other tabs (#250): the
+// cookie is shared, so a sign-out there ends the session here too, and this
+// tab locks its keys at once rather than at its next request.
 
 import { api, ApiError } from './api.ts';
 import { keyring } from './keys/keyring.svelte.ts';
@@ -15,6 +17,8 @@ class Session {
 	loaded = $state(false);
 	/** Whether the user has set up member keys (from `/v1/me`). */
 	hasMemberKeys = $state(false);
+	/** The display name is still the default one (`name_is_default`). */
+	nameIsDefault = $state(false);
 	/** The pending deletion of this account, if any (from `/v1/me`). */
 	deletion = $state<PendingDeletion | null>(null);
 	/** When this session signed in (from `/v1/me`; 0 until known). */
@@ -34,6 +38,7 @@ class Session {
 					if (me.user.id !== this.user?.id) keyring.lock();
 					this.user = me.user;
 					this.hasMemberKeys = me.has_member_keys;
+					this.nameIsDefault = me.name_is_default;
 					this.deletion = me.deletion;
 					this.startedAt = me.session_started_at_ms;
 				}
@@ -56,6 +61,7 @@ class Session {
 	/** After a sign-in or account creation answered with the user. */
 	signedIn(user: User) {
 		if (user.id !== this.user?.id) keyring.lock();
+		channel?.postMessage({ type: 'signed-in', user_id: user.id });
 		this.generation++;
 		this.pending = null;
 		this.user = user;
@@ -68,9 +74,23 @@ class Session {
 	async signOut() {
 		keyring.lock();
 		await api.post<void>('/v1/auth/logout');
+		channel?.postMessage({ type: 'signed-out' });
+		this.forget();
+	}
+
+	/** Another tab signed out, or in as someone else: start over. */
+	endedElsewhere() {
+		keyring.lock();
+		this.forget();
+		this.pending = null;
+		void this.refresh().catch(() => {});
+	}
+
+	private forget() {
 		this.generation++;
 		this.user = null;
 		this.hasMemberKeys = false;
+		this.nameIsDefault = false;
 		this.deletion = null;
 	}
 
@@ -83,3 +103,16 @@ class Session {
 }
 
 export const session = new Session();
+
+/** The browser's other tabs of this app (none while prerendering). */
+const channel: BroadcastChannel | null =
+	typeof window !== 'undefined' && 'BroadcastChannel' in window
+		? new BroadcastChannel('faro.session')
+		: null;
+
+channel?.addEventListener('message', (e: MessageEvent) => {
+	const m = e.data as { type?: unknown; user_id?: unknown } | null;
+	if (m?.type === 'signed-out' || (m?.type === 'signed-in' && m.user_id !== session.user?.id)) {
+		session.endedElsewhere();
+	}
+});

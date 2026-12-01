@@ -145,7 +145,8 @@ export function sanitizeAllyName(input: string): string {
 
 /** `RecipientManifest::validate`: the structural checks that need no keys. */
 export function validateManifest(m: RecipientManifest): string | null {
-	const format = m.format ?? MANIFEST_FORMAT_V1;
+	// Only a missing `format` is format 1: Rust refuses `"format": null`.
+	const format = m.format === undefined ? MANIFEST_FORMAT_V1 : m.format;
 	if (
 		format !== MANIFEST_FORMAT_V1 &&
 		format !== MANIFEST_FORMAT_V2 &&

@@ -1,5 +1,7 @@
 # Privacy notice template for Faro instances
 
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`.*
+
 > **This is not legal advice.** It is a starting point written by the Faro project, which is not your lawyer and doesn't know your organisation or the laws that apply to you. **Have a lawyer check your finished notice before you publish it.** You, the operator, are responsible for what it says and for following it.
 
 **Who this is for:** the person or organisation that runs a Faro instance (the **operator**): a church, a college, a small group or one person. Fill it in, have it checked, and publish it.
@@ -58,7 +60,7 @@ Reports and alerts are **end-to-end encrypted**. They are locked on the member's
 
 So we **cannot** see:
 
-- **Screenshots.** Full screenshots never leave the member's computer, and are never saved anywhere, not even there. Faro keeps only small, heavily blurred pictures of flagged moments, and only in encrypted form. Nobody can un-blur them. An iPhone takes no screenshots at all.
+- **Screenshots.** Full screenshots never leave the member's computer, and are never saved anywhere, not even there. Faro keeps only small, heavily blurred pictures of flagged moments, and only in encrypted form. Faro can't un-blur them, and never shows anyone a clear image, but a blurred picture can still be recognisable. An iPhone takes no screenshots at all.
 - **What reports and alerts say:** ratings, the reasons for a flag, websites, apps, window titles, which account on the computer was in use, and the blurred pictures. On an iPhone, a report holds the names of the websites it blocked and counts of blocked apps, not pictures.
 - **Which websites a member blocks.** On a computer, the member can block websites. The list is encrypted in the member's browser for their computers, and the computer filters lookups itself without sending them to us.
 - **What notes, check-ins and reach outs say.** Those in groups are encrypted for the people they are addressed to.
@@ -143,7 +145,7 @@ Faro deletes old data automatically, once a day. These are our settings:
 - **Other allies of the same member.** Allies may see each other's names, for example when an ally is added, removed or deletes their account.
 - **Members you are an ally for** see your name and email address.
 - **Others in a group you join** see its name, roster and history, and that you joined or left. Facilitators also see join requests to their group. Nobody in a group can see another person's proposals, and facilitators can't see anyone's reports or alerts.
-- **Us, the operator.** Our admins see what section 4 says is shown in the admin console. Anyone with access to the server sees the rest of section 4. Nobody here can read reports or alerts (section 3). Being an admin gives no access to anyone's content.
+- **Us, the operator.** Our admins see what section 4 says is shown in the admin console. Anyone with access to the server sees the rest of section 4. Nobody here can read reports or alerts, subject to the one limit in section 3. Being an admin gives no access to anyone's content.
 - **Our service providers**, who handle data for us:
   - hosting: [FILL IN: for example "Hetzner, a server in Germany" or "a computer in our church office"];
   - email: [FILL IN: your email provider];
@@ -161,7 +163,7 @@ Anyone can delete their own account: members, allies and admins.
 
 What happens next:
 
-- **Faro tells people straight away, by email.** If you are a member, your allies are told. If you are an ally, the members you support and their other allies are told. These emails can't be switched off. This is on purpose: leaving Faro is allowed, but never silent.
+- **Faro tells people straight away, by email, or in their next digest.** If you are a member, your allies are told. If you are an ally, the members you support and their other allies are told. These emails can't be switched off. Someone can move them to an hourly digest, and quiet hours hold them for at most 12 hours. This is on purpose: leaving Faro is allowed, but never silent.
 - **Nothing else changes for 7 days.** Your computers keep reporting and your allies keep getting alerts. You can still sign in, and every page has a **Cancel deletion** button. If you cancel, the same people are told. While you wait, you can't invite allies or add computers.
 - **Then everything about you is deleted** from the server: your account, computers, activity, alerts, reports, keys, allies, settings, group memberships, join requests and proposals (group history keeps the event, without your name). Faro waits until every deletion email has been sent, so if our email isn't working, the deletion waits too. From then on the server refuses your computers, so uninstall Faro from them.
 
@@ -175,7 +177,7 @@ What happens next:
 
 **If you can't delete your account yourself**, for example because your account is disabled or you can no longer get email at your address, contact us (section 1). [FILL IN: how you check that the request is really from you.] An admin can then delete it for you. It works the same way as deleting it yourself:
 
-- You and everyone in an accountability partnership with you are emailed straight away. The emails say your account is being deleted by the instance administrator. They don't name the admin. If your account is disabled, you are emailed too.
+- You, your allies and the people you are an ally of are emailed straight away, or in their next digest. The emails say your account is being deleted by the instance administrator. They don't name the admin. If your account is disabled, you are emailed too.
 - Nothing else changes for 7 days. If you can still sign in, every page says the instance administrator asked for the deletion and has a **Cancel deletion** button. Any of our admins can cancel too, for example if you ask us to. If anyone cancels, the same people are told.
 - Then everything about you is deleted, as above, and the same things remain.
 
@@ -183,7 +185,7 @@ Our admins can't delete their own account this way, and the instance's last admi
 
 ## 9. If an admin disables your account
 
-Our admins can disable an account, which stops that person signing in. Faro always emails the person and everyone in an accountability partnership with them, and those emails can't be switched off. A disabled account's computers keep being monitored and keep alerting its allies. Disabling an account is never a way to stop anyone being monitored, and never silent. [FILL IN: when you would disable an account.]
+Our admins can disable an account, which stops that person signing in. Faro always emails the person, their allies and the people they are an ally of, and those emails can't be switched off. A disabled account's computers keep being monitored and keep alerting its allies. Disabling an account is never a way to stop anyone being monitored, and never silent. [FILL IN: when you would disable an account.]
 
 ## 10. Children
 
@@ -235,7 +237,7 @@ To make any of these requests, contact [FILL IN: contact from section 1]. We wil
 > Operators: keep this section only if you are a US college or university, and have your lawyer or registrar check it.
 
 - **Using Faro is your choice.** [FILL IN: your institution] offers Faro as a service you may choose. We don't require anyone to use it. [FILL IN: confirm this is true for your institution.]
-- **What the college can see.** The college, as operator, can see only what section 4 lists. It can't see reports, alerts or pictures: they are encrypted for you and your allies.
+- **What the college can see.** The college, as operator, can see only what section 4 lists. It can't read reports, alerts or pictures: they are encrypted for you and your allies (subject to the limit in section 3).
 - **Education records.** [ASK YOUR LAWYER: whether any information on this instance counts as part of a student's education records under FERPA, and if so which, and what follows from that.]
 - **Use in college processes.** [FILL IN: whether Faro information may be used in any discipline, housing or other college process, and how. ASK YOUR LAWYER before you say it may be.]
 - **Who at the college has access.** [FILL IN: which office runs the server and who has access to it.]

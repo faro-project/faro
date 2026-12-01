@@ -41,7 +41,7 @@
 
 pub mod redact;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(any(windows, test))]
 mod zipw;
 
@@ -294,21 +294,30 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
         .and_then(|e| url::Url::parse(&e.instance_url).ok())
         .and_then(|u| u.host_str().map(str::to_owned));
     let r = Redactor::new(instance_host.as_deref());
-    // This computer's own names are private too (a Windows report names the
-    // computer, its domain and the account in paths and `DOMAIN\user`).
+    // This computer's own names and its accounts' short names are private
+    // (#255): the device name it was enrolled with and every account the
+    // status or the agent logs name, on every OS. A Mac adds the names
+    // macOS gives the computer; Windows adds the computer, its domain and
+    // the account as the environment names them (in paths and
+    // `DOMAIN\user`).
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let (mut hosts, mut users) = local_names(sources, view.as_ref().ok());
     #[cfg(windows)]
-    let r = {
+    {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let logon = env("LOGONSERVER");
-        r.with_local_names(
-            &[
-                &env("COMPUTERNAME"),
-                &env("USERDOMAIN"),
-                &env("USERDNSDOMAIN"),
-                &logon,
-            ],
-            &[&env("USERNAME")],
-        )
+        hosts.extend(
+            ["COMPUTERNAME", "USERDOMAIN", "USERDNSDOMAIN", "LOGONSERVER"]
+                .into_iter()
+                .map(env),
+        );
+        users.push(env("USERNAME"));
+        hosts.retain(|h| !h.is_empty());
+        users.retain(|u| !u.is_empty());
+    }
+    let r = {
+        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let users: Vec<&str> = users.iter().map(String::as_str).collect();
+        r.with_local_names(&hosts, &users)
     };
     let name = format!("faro-report-{}", compact_utc(now_ms));
     let mut files = Vec::new();
@@ -741,6 +750,42 @@ fn command(program: &str, args: &[&str]) -> String {
     o
 }
 
+/// This computer's names and its accounts' short names, for
+/// [`Redactor::with_local_names`]: the device name it was enrolled with,
+/// macOS's computer and host names (when the system is asked), and every
+/// account the status or the agent logs name.
+fn local_names(
+    sources: &Sources,
+    view: Option<&crate::status_view::StatusView>,
+) -> (Vec<String>, Vec<String>) {
+    let mut hosts = Vec::new();
+    let mut users: Vec<String> = sources.agent_logs.iter().map(|(a, _)| a.clone()).collect();
+    if let Some(v) = view {
+        if let Some(e) = &v.enrollment {
+            hosts.push(e.device_name.clone());
+        }
+        if let Some(s) = &v.service {
+            users.extend(s.sessions.iter().map(|x| x.account.clone()));
+            users.extend(s.capture.target_account.clone());
+            users.extend(s.permissions.account.clone());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if sources.system {
+        for which in ["ComputerName", "LocalHostName", "HostName"] {
+            let out = std::process::Command::new("/usr/sbin/scutil")
+                .args(["--get", which])
+                .output();
+            if let Some(out) = out.ok().filter(|o| o.status.success()) {
+                hosts.push(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+            }
+        }
+    }
+    hosts.retain(|h| !h.is_empty());
+    users.retain(|u| !u.is_empty());
+    (hosts, users)
+}
+
 /// What `program` printed on stdout, or why not.
 #[cfg(target_os = "macos")]
 fn output(program: &str, args: &[&str]) -> String {
@@ -763,6 +808,32 @@ fn listings(dirs: &[PathBuf], config_file: &Path) -> String {
             o.push('\n');
             continue;
         }
+        // A folder under an account's home (its agent logs) is theirs to
+        // swap for a link while this runs as root: it is read through the
+        // folder opened without following a link, never by path again.
+        #[cfg(unix)]
+        {
+            match unix_dir::list(d) {
+                Ok((own, entries)) => {
+                    let _ = writeln!(o, "  {}  .", own);
+                    for (name, line) in entries {
+                        let _ = writeln!(o, "  {line}  {name}");
+                    }
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                    let _ = writeln!(o, "  not listed: it is a symbolic link");
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let _ = writeln!(o, "  {e}");
+                }
+                Err(e) => {
+                    let _ = writeln!(o, "  cannot list it: {e}");
+                }
+            }
+            o.push('\n');
+            continue;
+        }
+        #[allow(unreachable_code)]
         match std::fs::symlink_metadata(d) {
             Ok(m) => {
                 let _ = writeln!(o, "  {}  .", entry(&m));
@@ -807,6 +878,141 @@ fn listings(dirs: &[PathBuf], config_file: &Path) -> String {
         }
     }
     o
+}
+
+/// Listing a folder as root without following links (#255).
+#[cfg(unix)]
+mod unix_dir {
+    use std::ffi::{CStr, CString};
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// Open `path` as a folder, refusing a link at its last component
+    /// (`ELOOP`).
+    pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+        let c = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a NUL in the path"))?;
+        // SAFETY: `c` is a valid NUL-terminated string; the flags open a
+        // read-only descriptor we own.
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let e = io::Error::last_os_error();
+            // macOS says `ENOTDIR` for a link with `O_DIRECTORY`: name it
+            // (the refusal itself came from `O_NOFOLLOW`).
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            return Err(e);
+        }
+        // SAFETY: `fd` was just opened and is owned by nobody else.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub fn fstat(fd: &OwnedFd) -> io::Result<libc::stat> {
+        // SAFETY: an all-zero `stat` is a valid value to be overwritten.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is open and `st` is writable.
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(st)
+    }
+
+    /// The folder's own line, and each entry's `(name, line)`, sorted by
+    /// name; entries are read with `fstatat(AT_SYMLINK_NOFOLLOW)` in the
+    /// opened folder, so a link shows as `l`.
+    pub fn list(path: &Path) -> io::Result<(String, Vec<(String, String)>)> {
+        let fd = open_dir(path)?;
+        let own = line(&fstat(&fd)?);
+        // `fdopendir` takes the descriptor; a duplicate keeps `fd` ours for
+        // `fstatat`.
+        // SAFETY: `fd` is open.
+        let dup = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if dup < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `dup` is an open folder descriptor; on success the stream
+        // owns it, on failure we close it.
+        let dir = unsafe { libc::fdopendir(dup) };
+        if dir.is_null() {
+            let e = io::Error::last_os_error();
+            // SAFETY: `dup` is open and owned here.
+            unsafe { libc::close(dup) };
+            return Err(e);
+        }
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: `dir` is a valid stream until `closedir` below.
+            let ent = unsafe { libc::readdir(dir) };
+            if ent.is_null() {
+                break;
+            }
+            // SAFETY: `readdir` returned a valid entry whose name is
+            // NUL-terminated.
+            let cname = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            let name = cname.to_string_lossy().into_owned();
+            if name == "." || name == ".." {
+                continue;
+            }
+            // SAFETY: as in `fstat`.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: `fd` is open, `cname` NUL-terminated, `st` writable.
+            let r = unsafe {
+                libc::fstatat(
+                    fd.as_raw_fd(),
+                    cname.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            let l = if r == 0 {
+                line(&st)
+            } else {
+                format!("?  ({})", io::Error::last_os_error())
+            };
+            out.push((name, l));
+        }
+        // SAFETY: `dir` is valid and not used after this.
+        unsafe { libc::closedir(dir) };
+        out.sort();
+        Ok((own, out))
+    }
+
+    /// `mode_t` as a `u32`: it is a `u16` on macOS and already a `u32` on
+    /// Linux, where the conversion is a no-op clippy would flag.
+    #[allow(clippy::useless_conversion)]
+    fn mode_bits(m: libc::mode_t) -> u32 {
+        u32::from(m)
+    }
+
+    /// `drwx------  0:0  4096`, as [`super::entry`] prints it.
+    pub fn line(st: &libc::stat) -> String {
+        let mode = mode_bits(st.st_mode);
+        let fmt = mode & mode_bits(libc::S_IFMT);
+        let kind = if fmt == mode_bits(libc::S_IFLNK) {
+            'l'
+        } else if fmt == mode_bits(libc::S_IFDIR) {
+            'd'
+        } else if fmt == mode_bits(libc::S_IFSOCK) {
+            's'
+        } else {
+            '-'
+        };
+        format!(
+            "{kind}{}  {}:{}  {:>8}",
+            super::mode_string(mode),
+            st.st_uid,
+            st.st_gid,
+            st.st_size
+        )
+    }
 }
 
 /// `drwx------  0:0  4 KB`, like a short `ls -l`. `DirEntry::metadata`
@@ -1212,13 +1418,47 @@ pub fn write_zip(
         }
         let bytes = std::fs::read(&zip).map_err(io_err(&zip))?;
         let dest = dir.join(format!("{}.zip", report.name));
-        // create_new: never over an existing file, nor through a link.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&dest)
-            .map_err(io_err(&dest))?;
+        // The folder may be the member's Desktop, which they could swap for
+        // a link to anywhere while the "Write it?" prompt waits (#255). It
+        // is opened again here without following a link, must still belong
+        // to root or to the member, and the file is made inside that very
+        // folder (`openat`), new (never over an existing file) and never
+        // through a link.
+        let dir_fd = unix_dir::open_dir(dir).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                WriteError::Folder(format!(
+                    "{} became a symbolic link; choose a folder with --output",
+                    dir.display()
+                ))
+            } else {
+                io_err(dir)(e)
+            }
+        })?;
+        let st = unix_dir::fstat(&dir_fd).map_err(io_err(dir))?;
+        if st.st_uid != 0 && owner.is_some_and(|(uid, _)| st.st_uid != uid) {
+            return Err(WriteError::Folder(format!(
+                "{} doesn't belong to the account the report is for; choose a folder with --output",
+                dir.display()
+            )));
+        }
+        let name = std::ffi::CString::new(format!("{}.zip", report.name))
+            .map_err(|_| WriteError::Zip("a NUL in the report's name".into()))?;
+        // SAFETY: `dir_fd` is an open folder and `name` NUL-terminated.
+        let fd = unsafe {
+            libc::openat(
+                std::os::fd::AsRawFd::as_raw_fd(&dir_fd),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(io_err(&dest)(io::Error::last_os_error()));
+        }
+        // SAFETY: `fd` was just opened and is owned by nobody else.
+        let mut file = std::fs::File::from(unsafe {
+            <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd)
+        });
         file.write_all(&bytes).map_err(io_err(&dest))?;
         if let Some((uid, gid)) = owner {
             std::os::unix::fs::fchown(&file, Some(uid), Some(gid)).map_err(io_err(&dest))?;

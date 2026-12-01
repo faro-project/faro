@@ -35,7 +35,7 @@
 
 use crate::auth::session::SessionUser;
 use crate::blob::{BlobError, BlobId};
-use crate::db::repo::feed::{self, Cursor, FeedRowKind};
+use crate::db::repo::feed::{self, Cursor, Direction, FeedRowKind};
 use crate::db::repo::{allies, devices, events as ev_repo};
 use crate::db::to_u64;
 use crate::error::{AppError, AppResult};
@@ -59,11 +59,25 @@ pub const MAX_CHAIN_LIMIT: i64 = 1000;
 #[derive(Debug, Deserialize)]
 pub struct FeedQuery {
     pub member_id: String,
-    /// Items received after this time (Unix ms). Ignored with `cursor`.
+    /// Items received after this time (Unix ms). Oldest first, it is
+    /// ignored with `cursor`; newest first, it bounds every page.
     pub since_ms: Option<i64>,
     /// The `next_cursor` of a previous page.
     pub cursor: Option<String>,
     pub limit: Option<i64>,
+    /// `asc` (the default): oldest first, each page after the cursor.
+    /// `desc`: newest first, each page before the cursor, so a reader that
+    /// stops after a few pages has the newest items rather than the oldest.
+    #[serde(default)]
+    pub order: FeedOrder,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedOrder {
+    #[default]
+    Asc,
+    Desc,
 }
 
 /// A feed item with the instance's receive time (the ordering key).
@@ -78,7 +92,8 @@ pub struct FeedEntry {
 pub struct FeedResponse {
     pub member_id: UserId,
     pub items: Vec<FeedEntry>,
-    /// Pass back as `cursor` for the next page (or to poll for new items).
+    /// Pass back as `cursor` for the next page (oldest first, also to poll
+    /// for new items).
     pub next_cursor: Option<String>,
     /// More items may be available right now.
     pub has_more: bool,
@@ -128,7 +143,7 @@ async fn can_read(state: &AppState, caller: &UserId, member: &UserId) -> AppResu
     Ok(caller == member || allies::is_active(state.db().pool(), member, caller).await?)
 }
 
-/// `GET /v1/ally/feed?member_id=&since_ms=&cursor=&limit=`
+/// `GET /v1/ally/feed?member_id=&since_ms=&cursor=&limit=&order=`
 pub async fn get_feed(
     State(state): State<AppState>,
     s: SessionUser,
@@ -138,10 +153,16 @@ pub async fn get_feed(
     if !member.is_well_formed() || !can_read(&state, &s.user.id, &member).await? {
         return Err(AppError::NotFound);
     }
+    let since = q.since_ms.unwrap_or(0);
     let cursor = match &q.cursor {
         Some(c) => Cursor::decode(c)
             .ok_or_else(|| AppError::bad_request("invalid_cursor", "cursor is malformed"))?,
-        None => Cursor::after_time(q.since_ms.unwrap_or(0)),
+        None if q.order == FeedOrder::Desc => Cursor::newest(),
+        None => Cursor::after_time(since),
+    };
+    let dir = match q.order {
+        FeedOrder::Asc => Direction::Forward,
+        FeedOrder::Desc => Direction::Backward { floor_ms: since },
     };
     let limit = q
         .limit
@@ -149,7 +170,7 @@ pub async fn get_feed(
         .clamp(1, MAX_FEED_LIMIT);
 
     let mut conn = state.db().pool().acquire().await?;
-    let rows = feed::page(&mut conn, &member, &cursor, limit).await?;
+    let rows = feed::page(&mut conn, &member, &cursor, dir, limit).await?;
     let has_more = rows.len() as i64 == limit;
     let next_cursor = rows.last().map(|r| r.cursor.encode()).or(q.cursor);
     let mut items = Vec::with_capacity(rows.len());

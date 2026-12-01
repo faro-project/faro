@@ -355,6 +355,12 @@ impl Engine {
         &self.counters
     }
 
+    /// The counters, to move buckets between flushes (the iPhone's tunnel,
+    /// `faro-mobile`'s `DnsFilter::flush_summaries`).
+    pub fn counters_mut(&mut self) -> &mut Counters {
+        &mut self.counters
+    }
+
     /// The counter buckets that ended by `now_ms`, left in place.
     pub fn closed(&self, now_ms: i64) -> Vec<BlockedSummary> {
         self.counters.closed(now_ms)

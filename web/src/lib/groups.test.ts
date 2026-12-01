@@ -51,6 +51,8 @@ test('the leave confirmation says alliances stay, with the section 9 wording', (
 test('joinNames', () => {
 	assert.equal(joinNames([]), '');
 	assert.equal(joinNames(['Jo']), 'Jo');
+	assert.equal(joinNames(['pat', 'lee']), 'pat and lee');
+	assert.equal(joinNames(['pat', 'lee', 'kim']), 'pat, lee and kim');
 });
 
 test('relationships are named from both directions', () => {

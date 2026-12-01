@@ -152,7 +152,7 @@
 													Facilitator
 												</span>{/if}
 											{#if g.facilitator_offer}
-												<span class="chip pending">Needs a facilitator</span>
+												<span class="chip pending">Asked to facilitate</span>
 											{/if}
 										</div>
 										<div class="row-meta figures">

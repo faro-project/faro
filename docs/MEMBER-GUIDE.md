@@ -4,7 +4,22 @@
 
 If you use an iPhone, read the last section, [Adding your iPhone](#adding-your-iphone). It works differently from the computer steps. There is no Android app in the beta.
 
-Two words you'll see: your **instance** is the Faro server your account lives on, run by a church, a college, a small group or one person, and its name is at the top of each page. Your **member key** is the key that Faro makes for you in the web app: it approves your allies and your computers, and nobody else can use it.
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`.*
+
+These guides use the same words everywhere:
+
+| Word | What it means |
+|---|---|
+| **Instance** | The Faro service your account lives on, run by a church, a college, a small group or one person. Its name is at the top of each page. |
+| **Operator** | The person or people who run your instance. (The admin console is where they work.) |
+| **Computer** | A Mac or a Windows PC. The web app's **Computers** page also lists iPhones, under **Monitored computers**. |
+| **Ally** | Someone you chose to see your reports and alerts. |
+| **Member key** | The key Faro makes for you in the web app. It approves your allies and your computers, and nobody else can use it. |
+| **Fingerprint** | The 16 letters and numbers that identify one key. You compare a **device key fingerprint** (a computer's or phone's key) or a **member key fingerprint** to check that the key you approve is the one you mean. |
+| **Safety code** | Only the 60 digits (12 groups of 5) that you and an ally compare out loud before you approve them. |
+| **Recipient list** | The list of allies your computers send reports to, signed with your member key. |
+| **Blurred picture** | The small, heavily blurred image that goes with a flagged moment. |
+| **Web filter** | The part of Faro that blocks the websites you chose. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals. |
 
 If someone made you install Faro, read [If this wasn't your choice](#if-this-wasnt-your-choice) first.
 
@@ -12,12 +27,12 @@ If someone made you install Faro, read [If this wasn't your choice](#if-this-was
 
 Once an ally is approved, they can read what your computer reports, in their web browser, after they type their own passphrase. They see:
 
-- **Flagged moments.** When Faro rates what is on your screen as worth a look, your allies see how it was rated and why, the app you were in, the window's title, the website (only the site's name, such as `https://example.com/`, never the page or anything you typed), and the name of the computer account you were using. You can add a note to a flag.
-- **A blurred picture** for each flagged moment. It is blurred heavily on your computer before anything is saved or sent, and the clear picture is thrown away. Nobody can un-blur it.
-- **A daily report.** A bar for the day showing when the computer was in use, idle (the screen was on but you weren't typing or clicking; Faro keeps checking, less often), locked, asleep, paused or off, with the account used, and any time it wasn't monitored. It also counts the screen checks that were clean, low, medium or high, and says if anything went wrong. **Most used apps** and **Most visited sites** are in it only if you chose to share them. They are off unless you switched them on.
-- **Alerts** when Faro is switched off, interfered with, stops checking in, is uninstalled, a computer is removed, your settings change, or you delete your account.
+- **Flagged moments.** When Faro rates what is on your screen as worth a look, your allies see how it was rated and why, the app you were in, the window's title, the website (only the site's name, such as `https://example.com/`, never the page or anything you typed), and the name of the computer account you were using. 
+- **A blurred picture** for each flagged moment. It is blurred heavily on your computer before anything is saved or sent, and the clear picture is thrown away, so Faro never shows anyone a clear image. A blurred picture can still be recognisable and upsetting.
+- **A daily report.** A bar for the day showing when the computer was in use, idle (the screen was on but you weren't typing or clicking; Faro keeps checking, less often), locked, asleep, paused or off, with the account used, and any time it wasn't monitored. It also counts the screen checks that were clean, low, medium or high, and says if anything went wrong. **Most used apps** and **Most visited sites** are left out. They are shared only if you switch them on, and the beta has no control for that (see [what the beta can't do yet](#what-the-beta-cant-do-yet)).
+- **Alerts** when Faro is switched off, interfered with, stops checking in or stops sending its reports, is uninstalled, a computer is removed, your settings change, or you delete your account.
 
-They don't see everyday screen checks that found nothing, one by one, only the counts. They see nothing from before you approved them. You see exactly what they see, on your own **Activity** page. The people who run your instance see only that something happened and when, not what it was ([the ally guide](ALLY-GUIDE.md#8-what-the-people-running-the-server-can-and-cant-see) says more).
+They don't see everyday screen checks that found nothing, one by one, only the counts. They see nothing from before you approved them. You see exactly what they see, on your own **Activity** page. The operator of your instance sees only that something happened and when, not what it was, with one limit: you and your allies read reports in a web page that your instance sends you ([the ally guide](ALLY-GUIDE.md#8-what-the-operator-can-and-cant-see) says more; [The web app and your passphrase](#the-web-app-and-your-passphrase) gives the limit).
 
 ## What other people who use this computer see
 
@@ -30,28 +45,43 @@ If other people use the computer, tell them before you install Faro. Only instal
 
 ## The web app and your passphrase
 
-The web page you use to unlock your keys comes from your instance. If the person running it changed that page on purpose, they could in principle capture your passphrase. For you that matters more than for an ally, because your member key approves your allies and your computers, so someone with it could add themselves as an ally or approve a computer you didn't enroll. So use an instance run by someone you trust. **What this instance can see**, at the bottom of every Faro page, says what its operator can and can't see. A separate app for members and allies, which wouldn't depend on the server for this, is planned.
+This is the limit on "the operator can't read your reports". The web page you use to unlock your keys comes from your instance. If the person running it changed that page on purpose, they could in principle capture your passphrase. For you that matters more than for an ally, because your member key approves your allies and your computers, so someone with it could add themselves as an ally or approve a computer you didn't enroll. So use an instance run by someone you trust. **What this instance can see**, at the bottom of every Faro page, says what its operator can and can't see. A separate app for members and allies, which wouldn't depend on the server for this, is planned.
 
 ## If this wasn't your choice
 
 Faro is for people who choose it for themselves. If someone pressured you to install it, you are using it because you were made to, or you no longer want it and are afraid to say so, this is for you.
 
-- **What Faro is.** It looks at your screen on this computer, checks what it finds there, and sends the allies you chose a report with blurred pictures. It tells them if it is switched off or tampered with. The people who run your instance can't see your reports.
+- **What Faro is.** It looks at your screen on this computer, checks what it finds there, and sends the allies you chose a report with blurred pictures. It tells them if it is switched off or tampered with. The operator of your instance can't read your reports (but see [the limit](#the-web-app-and-your-passphrase)).
 - **Everyone who uses the computer is told.** See [what other people who use this computer see](#what-other-people-who-use-this-computer-see).
-- **There is no quiet way out.** Every exit tells your allies first. Faro can't hide that, and that is by design. If leaving openly isn't safe for you, your safety comes first: talk to someone you trust, or, in an emergency, the emergency services.
+- **There is no quiet way out.** Faro is built so that every way out either tells your allies or leaves them seeing your computer stop checking in. It can't hide that, and that is by design. If your computer can't reach your instance when Faro is removed, your allies are not told straight away: they see a missed check-in, which they can't tell from a closed laptop, so they will probably ask. If leaving openly isn't safe for you, your safety comes first: talk to someone you trust, or, in an emergency, the emergency services. [The four ways to stop using Faro](#the-four-ways-to-stop-using-faro) are set out side by side below.
 - **Two ways out need no administrator password:**
   - **Computers → Remove…** in the web app. The computer stops reporting at once. Your allies get an urgent alert that a computer was removed. Faro stays installed on that computer until an administrator uninstalls it, but it sends nothing more.
-  - **Settings → Delete your account** in the web app. You need to have signed in within the last 10 minutes and you type your email address to confirm. Your allies are emailed straight away. For 7 days nothing else changes: the computer is still monitored and you can cancel. After that, everything about you is removed from the instance and it stops accepting your computers.
+  - **Settings → Delete your account** in the web app. You need to have signed in within the last 10 minutes and you type your email address to confirm. Your allies are emailed straight away, or in their next digest. For 7 days nothing else changes: the computer is still monitored and you can cancel. After that, everything about you is removed from the instance and it stops accepting your computers.
 - **Uninstalling Faro needs an administrator's name and password** on the computer, on a Mac and on Windows. If someone else keeps that password, you can't uninstall it yourself. The two exits above still work. Don't hand anyone the password to hold if that would leave you unable to leave: [the ally guide](ALLY-GUIDE.md#an-ally-holding-the-administrator-password) tells allies the same.
-- **Your allies are told in every case**: uninstalling, removing a computer, and deleting your account.
+- **Your allies are told in every case**: uninstalling, removing a computer, and deleting your account. The exception is an uninstall that can't reach your instance (see the table below), which they see as a missed check-in.
 
-If you can't use the web app, the person who runs your instance can start the account deletion for you, with the same 7 days and the same notices.
+If you can't use the web app, the operator of your instance can start the account deletion for you, with the same 7 days and the same notices.
+
+## The four ways to stop using Faro
+
+They are different actions with different effects. Pick the one that does what you want.
+
+| | What it does | Needs an administrator password | What your allies see | When it takes effect |
+|---|---|---|---|---|
+| **Uninstall** Faro (Mac or Windows) | Takes Faro off this computer, with its settings and logs ([BETA.md](BETA.md#38-uninstalling)) | Yes | An urgent **Faro stopped on a computer**, sent first. If your instance can't be reached, the Mac uninstaller removes nothing unless you add `--force`, and a Windows uninstall goes ahead without telling them: either way they only see the computer stop checking in | At once |
+| **Remove** the computer (**Computers → Remove…**) | Your instance refuses that computer's key from now on. Faro stays installed and sends nothing more | No | An urgent **Computer was removed** | At once |
+| **Leave Faro** (iPhone, in Faro's **Settings**) | Tells your instance, then turns the phone's protection off. You then delete the app ([Leaving Faro](#9-leaving-faro)). Turning off Faro's Screen Time access in iPhone Settings also works, and allies are told | No | An urgent **Faro was removed from** *the phone* | As soon as your instance has the message |
+| **Delete your account** (**Settings → Delete your account**) | After 7 days, everything about you is removed from your instance, and it stops accepting your computers. Faro stays installed on them until you uninstall it | No, but you must have signed in within the last 10 minutes | An email straight away, or in their next digest, and they hear again if you cancel | After 7 days. Until then nothing changes and you can cancel |
+
+Uninstalling and removing a computer are separate: do both when you are done with a computer. If a computer is lost or can't be reached, remove it in the web app.
 
 ## Before you start
 
 - **In the closed beta,** read [BETA.md](BETA.md) first: where to download Faro, the permissions to grant, and the alerts your allies may see while you set up.
 - **Faro is installed** on the computer, from the official installer. After installing, the Faro icon is in the menu bar on a Mac (a lighthouse) or in the notification area on Windows (the tray icon). Faro monitors nothing until you finish the steps below.
 - **Your member key is set up** in the web app: on Home, choose **Set up keys**. Read [If you lose your passphrase and recovery code](#if-you-lose-your-passphrase-and-recovery-code) first, because Faro can't create your member key a second time.
+
+**The beta can't do some things yet:** see [what the beta can't do yet](#what-the-beta-cant-do-yet).
 
 ## 1. Get an enrollment link
 
@@ -61,18 +91,20 @@ If you can't use the web app, the person who runs your instance can start the ac
 
 ## 2. Open the link on your computer
 
-- **If the web app is open on the Mac:** click **Open in Faro**.
+- **If the web app is open on this computer:** click **Open in Faro** (Mac).
 - **On Windows:** click the link in the web app. It opens the running Faro Agent.
-- **If it is open on another device** (a phone, say): click **Copy link** and send the link to the Mac, for example by email to yourself. On the Mac, click the Faro icon in the menu bar, choose **Enroll this computer…**, paste the link into the first field and click **Continue**. You can also type your Faro address in the first field and the code in the second. On Windows, the tray icon's menu has the same **Enroll this computer…** item.
+- **If it is open on another device** (a phone, say): click **Copy link** and send the link to the computer, for example by email to yourself. On a Mac, click the Faro icon in the menu bar, choose **Enroll this computer…**, paste the link into the first field and click **Continue**. You can also type your Faro address in the first field and the code in the second. On Windows, the tray icon's menu has the same **Enroll this computer…** item.
 
 ## 3. Check and confirm
 
-Faro shows a window titled **"Enroll this computer with *name*?"**. Check:
+**If you opened a link** (**Open in Faro**, or a `faro://` link), Faro first shows a short window, **"Enroll this computer?"**, that names the address in the link. It exists because any web page can open such a link. Faro looks nothing up until you click **Continue**. Click **Cancel** if you didn't mean to enroll this computer. If you pasted the link into **Enroll this computer…** yourself, this window is skipped.
+
+Faro then shows a window titled **"Enroll this computer with *name*?"**. Check:
 
 - The **name** and **address** are your Faro instance. If you don't recognize them, click **Cancel**.
-- The list of **accounts**. Faro monitors every account on this Mac, including ones added later. If the guest account is on, Faro says so: anyone could use the Mac without a password, so consider turning it off in System Settings > Users & Groups.
+- The list of **accounts**. Faro monitors every account on this computer, including ones added later. If the guest account is on, Faro says so: anyone could use the computer without a password, so consider turning it off in System Settings > Users & Groups.
 
-On Windows, the preview and confirmation windows show the same content and button names as on a Mac, as ordinary Windows dialog windows: the name and address, the list of accounts, the guest-account warning, and the **Enroll** button.
+On Windows, the preview and confirmation windows show the same content and button names as on a Mac, as ordinary Windows dialog windows: the name and address, the list of accounts, the guest-account warning, and the **Enroll** button. The text about the administrator's approval differs, because Windows asks twice (below).
 
 Click **Enroll**.
 
@@ -80,25 +112,31 @@ Click **Enroll**.
 
 macOS asks for an **administrator's name and password**. This is macOS's own window, and it names your Faro instance. Faro only enrolls the Mac if an administrator approves here. If you are not an administrator of this Mac, ask someone who is to type theirs.
 
-On Windows, the administrator approves through the Windows UAC prompt instead, and cancelling that prompt cancels enrolling.
+On Windows, an administrator approves in **two** steps, and both must be answered Yes:
 
-## 5. Compare the code and approve in the web app
+1. **The Windows UAC prompt.** If you aren't an administrator, an administrator types their password into it.
+2. **A second box, "Faro: allow enrollment?"**, which names your instance and asks *Allow "name" (address) to monitor this PC?* Choose **Yes** only if you expect this. The default button is **No**, so pressing Enter alone cancels.
 
-Faro shows **"This computer is enrolled"** with a code of 16 letters and numbers.
+Cancelling either one cancels enrolling. Nothing is changed, and Faro shows **"Enrolling needs an administrator"**: choose **Enroll** again and have an administrator approve.
 
-1. In the web app, the new computer appears on the **Computers** page as waiting.
-2. Check that the web app shows **the same code** for it. Approve it only if it does.
-3. If Faro also shows a **member key** to check, compare it with the member key on your **Settings** page. If they differ, don't approve, and remove the computer.
+## 5. Compare the fingerprint and approve in the web app
 
+Faro shows **"This computer is enrolled"** with a **device key fingerprint** of 16 letters and numbers.
+
+1. In the web app, open **Computers**. The new computer is listed as waiting. Click **Review and approve**, and unlock your key if the page asks.
+2. The page shows a **device key fingerprint**. Check that it is exactly the one on the computer. Then tick **The fingerprint on the computer is the same, and so is the list above**, and click **Approve** *name*. If it differs, or you didn't just set up this computer, click **Not mine** and don't approve.
+3. If Faro also shows a **member key fingerprint** to check, compare it with the **Fingerprint** under **Your keys** on your **Settings** page. If they differ, don't approve, and remove the computer.
+4. If the page says the key it lists for the computer changed while you were looking, the tick clears. Check the new fingerprint against the computer again.
 Monitoring starts once you approve. The first time, macOS asks every account on the Mac to let **Faro Agent** record the screen. Windows asks for no such permission ([BETA.md](BETA.md#35-screen-recording-and-accessibility)).
 
 ## If something goes wrong
 
 | Faro says | What to do |
 |---|---|
-| The code didn't work | Each code works once and expires after 10 minutes. Create a new one and start again. |
-| Faro can't reach your instance | Check that the Mac is online and the address is right. |
-| Not approved | Nothing changed. Try again when an administrator can type their password. |
+| The code didn't work | Each enrollment code works once and expires after 10 minutes. Create a new one and start again. |
+| Faro can't reach your instance | Check that the computer is online and the address is right. |
+| Not approved (Mac) | Nothing changed. Try again when an administrator can type their password. |
+| Enrolling needs an administrator (Windows) | The UAC prompt or the **Faro: allow enrollment?** box was cancelled, or answered No. Nothing changed. Choose **Enroll** again and have an administrator approve both. |
 | Enrollment stopped to keep you safe | The instance answered with a key that doesn't match your link. Don't continue. Remove the new computer in the web app if it appears there, and tell whoever runs your instance. |
 | This computer can't be enrolled from here | An administrator can enroll it in Terminal instead: `sudo /Library/Faro/bin/faro-service enroll --link '…'` with your link. On Windows, an administrator can run `& "C:\Program Files\Faro\faro-service.exe" enroll --link '…'` in a terminal opened as administrator, with your link. |
 | Faro can't see one of your windows | An app (it names it) keeps a window out of screenshots and screen recordings, so Faro can't check it, and your allies are told which app. Close the window if you don't need it, or turn off the app's setting that hides its windows from screen sharing, if it has one. |
@@ -122,19 +160,22 @@ Click the Faro icon in the menu bar (the tray icon in the notification area on W
 | The menu says | What to do |
 |---|---|
 | **Status: Monitoring** | Nothing: Faro is working. |
-| **Status: Paused until** *time* | Nothing. Your allies were told about the pause, and monitoring starts again by itself. |
+| **Status: Paused until** *time*, or **Status: Paused** | Not in the beta: nothing can start a pause yet ([what the beta can't do yet](#what-the-beta-cant-do-yet)). If you do see it, your allies were told, and a pause ends by itself after 24 hours at most. |
+| **Status: Starting…** | Wait a minute. Faro is getting ready to take its first screenshot. |
+| **Status: Faro is stopping** | Nothing. The Faro service is stopping for an update or a restart and starts again by itself. If this lasts more than a few minutes, restart the computer. |
 | **Status: Not enrolled** | Faro monitors nothing yet. Follow the steps at the top of this guide. |
-| **Status: Waiting for approval in the web app** | Choose **Open the Computers Page…**, check the code, and approve the computer ([step 5](#5-compare-the-code-and-approve-in-the-web-app)). |
-| **Status: Connecting to the Faro service…** | Wait a minute. If it stays, log out and in again, or restart the Mac. |
+| **Status: Waiting for approval in the web app** | Choose **Open the Computers Page…**, check the fingerprint, and approve the computer ([step 5](#5-compare-the-fingerprint-and-approve-in-the-web-app)). |
+| **Status: Connecting to the Faro service…** | Wait a minute. If it stays, log out and in again, or restart the computer. |
 | **Status: Screen Recording is off** (Mac only) | Choose **Open Screen Recording Settings…** and switch on **Faro Agent**. If Faro Agent is not in the list, or is on but the message stays (after reinstalling Faro, for example), remove it with **−** if it is there, then click **+** and add Faro Agent from the Faro folder on the startup disk. Your allies are told while it is off. |
-| **Status: Can't reach** *your instance* | Check that the Mac is online. Faro keeps what it records and sends it once your instance answers. |
-| **Status: Faro can't take screenshots** | Restart the Mac. If it still says so, tell whoever runs your instance. |
-| **Status: Faro stopped sending to** *your instance* | Your instance no longer has the identity this Mac was enrolled with. Tell whoever runs your instance. |
-| **Status: The Faro service isn't running** | Restart the Mac. If it still says so, tell whoever runs your instance. |
+| **Status: Can't reach** *your instance* | Check that the computer is online. Faro keeps what it records and sends it once your instance answers. |
+| **Status: Faro can't take screenshots** | Restart the computer. If it still says so, tell whoever runs your instance. |
+| **Status: Faro can't see the screen** (Windows only) | Windows has no Screen Recording permission, so this is unexpected, and your allies are told. Restart the PC. If it still says so, tell whoever runs your instance. |
+| **Status: Faro stopped sending to** *your instance* | Your instance no longer has the identity this computer was enrolled with. Tell whoever runs your instance. |
+| **Status: The Faro service isn't running** | Restart the computer. If it still says so, tell whoever runs your instance. |
 
-The menu also has **Open Faro** (your Faro web app), **Reach out to my allies…**, **Report a problem…** ([Reporting a problem](#reporting-a-problem)) and **About Faro…** (the versions, your instance, and the licences of the software Faro includes). Nothing on the menu turns Faro off, pauses it or hides anything. On Windows there is no Exit item either.
+If you use website blocking, the menu also shows **Web filter: on** with a count of what is blocked, and **unblock waiting** when one is pending ([Blocking websites](#blocking-websites)). If something turns the filter off, the line says so and why.
 
-**Reach out to my allies…** is for when you're struggling: once you confirm, your allies get an urgent alert that you're reaching out (with no message), and you see who answers in the web app. To choose who or write a message, pick **Choose who, or write a message…** in the same window, which opens the web app. It works once this computer is enrolled and approved, at most 3 times an hour, counting the web app's.
+The menu also has **Open Faro** (your Faro web app), **Reach out to my allies…** ([Reaching out and check-ins](#reaching-out-and-check-ins)), **Show the monitoring notice…** (shows again the notice everyone who signs in to the computer sees), **Enroll this computer…**, **Report a problem…** ([Reporting a problem](#reporting-a-problem)) and **About Faro…** (the versions, your instance, and the licences of the software Faro includes). Nothing on the menu turns Faro off, pauses it or hides anything. On Windows there is no Exit item either.
 
 For more detail, someone who knows an administrator password can check in Terminal:
 
@@ -162,7 +203,7 @@ Your passphrase and your recovery code are the only two things that unlock your 
 - **Lost only one?** You're fine. Unlock with the other, then open **Settings**, under **Your keys**. **Change my passphrase…** sets a new passphrase, and **Get a new recovery code…** replaces the recovery code (the old one stops working, and the new one is shown once, so save it). On an unlock screen, **Forgot it? Use the recovery code** unlocks with the recovery code.
 - **Lost both?** Faro can't get your key back, and it can't create your member keys again: the web app refuses, saying your keys are already set up. The only way forward is to delete your account and start again:
   1. Tell your allies, so it isn't a surprise.
-  2. Open **Settings**, choose **Delete your account** at the bottom, and follow the steps. It waits 7 days. Your allies are emailed straight away.
+  2. Open **Settings**, choose **Delete your account** at the bottom, and follow the steps. It waits 7 days. Your allies are emailed straight away, or in their next digest.
   3. After 7 days your account is deleted, including your reports, keys and allies. From then on the instance refuses your computers, so uninstall Faro on each ([a new, replaced, wiped or lost computer](#a-new-replaced-wiped-or-lost-computer)).
   4. Sign up again with the same address, if your instance allows it, set up new keys, and invite your allies again. They see only what happens after they approve you again. What was sent before can't be read by anyone any more.
 - **In those 7 days** your computers keep reporting to the allies you had approved, and your allies keep seeing alerts. You can't approve new allies or computers, and you can't add a computer, without your key.
@@ -171,10 +212,21 @@ Your passphrase and your recovery code are the only two things that unlock your 
 
 Every computer has its own enrollment. Your allies are told about each change.
 
-- **A new computer.** Install Faro on it and enroll it ([step 1](#1-get-an-enrollment-link)). You need your key unlocked to make the enrollment code. Approve it in the web app after comparing the code.
+- **A new computer.** Install Faro on it and enroll it ([step 1](#1-get-an-enrollment-link)). You need your key unlocked to make the enrollment code. Approve it in the web app after comparing the fingerprint.
 - **A replaced computer you still have.** Uninstall Faro on the old one first ([BETA.md](BETA.md#38-uninstalling) has the command). Your allies are told **"Faro stopped on a computer"**, which is expected. Then enroll the new one. If the old one can't be reached, remove it in the web app instead (below).
 - **A wiped or reinstalled computer.** Faro is gone from it, and it can't tell your allies. They will see **"*Computer* stopped checking in"** after a few hours. Remove the old entry on the **Computers** page (**Remove…**; your allies get **"*Computer* was removed"**), then install Faro and enroll again with a new code. A computer where Faro is still installed says it is already enrolled, and won't enroll again until Faro is uninstalled.
 - **A lost or stolen computer.** Open **Computers** and choose **Remove…** for it. Its key stops working on the instance, so it can't report. Tell your allies why, so the alerts don't alarm them.
+
+## Reaching out and check-ins
+
+**Reaching out.** When you're struggling, you can tell people, right away and without details.
+
+- **In the web app,** every signed-in person's **Home** page has a **Struggling?** card with a **Reach out** button. It tells your allies. They get an urgent note, "*Your name* is reaching out", and can answer **I'll call** or **I'm here**. You can add a message. It is encrypted to your allies and signed with your member key; if your keys aren't unlocked, it is sent with no message and marked as one that can't be verified. To reach a group's facilitators, people you choose or the whole group, use the **Struggling?** card on that group's page, which needs the group's verified member list.
+- **From the Faro icon's menu,** **Reach out to my allies…** asks you to confirm, and then your allies get an urgent alert that you're reaching out, with no message. To choose who or write a message, pick **Choose who, or write a message…** in the same window, which opens the web app. On an iPhone it is the **Reach out** button ([The status screen](#7-the-status-screen)).
+- It works once this computer or phone is enrolled and approved, and you can send at most 3 an hour, counting the web app's. Your answers show on your Home page.
+- **When someone reaches out to you,** you see "*Name* is reaching out" on Home and can answer **I'll call** or **I'm here**. Under **Settings → Reach outs** you choose, for each person, whether theirs come right away, in your hourly digest, or are switched off, and whether a reach out may come through your quiet hours. They still show in Faro.
+
+**Check-ins** are in groups ([Groups](#groups)). A check-in is a short update you write for your group, usually before a meeting: how it's going from 1 to 5, what went well, and what was hard. It is encrypted in your browser and signed by you, and you choose who can read it: your allies in the group (the default), the facilitators, people you choose, or the whole group. A check-in never sends anyone a notification, and others can reply to you privately.
 
 ## Blocking websites
 
@@ -216,15 +268,21 @@ Blocking covers every account on the computer, including guest accounts and acco
 
 ## Groups
 
-A **group** is a place for people doing this together, such as a recovery group or a small group at church. Groups are in the web app under **Groups**. Being in one shares nothing about your Mac or your reports, and nobody in a group sees them.
+A **group** is a place for people doing this together, such as a recovery group or a small group at church. Groups are in the web app under **Groups**. Being in one shares nothing about your computer or your reports, and nobody in a group sees them. A group shows **nothing about you unless you choose**. Two opt-in settings, under **What this group can see about me**, let you share more:
 
-- **Joining and leaving.** Accept an invitation from its email, or from **Look at it** under **Invitations** on the **Groups** page, then choose **Join this group**. To leave, open the group, choose **Leave group…**, then **Leave group**. Your alliances stay as they are.
+- **Show my status.** A dot beside your name: Monitoring on, Paused, Not checked in or No computer yet. Never your reports, flags or anything about tampering.
+- **Show my allies in this group.** Which people in this group are your allies, and whose ally you are. Allies outside the group are never shown.
+
+Nobody is told when you change them, and they change only what other people in the group see. Your allies keep seeing what they see.
+
+- **Joining and leaving.** Accept an invitation from its email, or from **Look at it** under **Invitations** on the **Groups** page, then choose **Join this group**. To leave, open the group, choose **Leave group…**, then **Leave group**. Your alliances stay as they are. You can leave a group that has been archived or closed, and untick your sharing settings there.
 - **Asking someone to be your ally.** In a group's **People** list, choose **Ally…** next to a person. Then choose **Ask to be my ally**, **Offer to be their ally** or **Partner up**. A proposal is only a question. Nothing becomes active until you both compare safety codes and the link is approved on your **Allies** page, as in [the ally guide](ALLY-GUIDE.md#4-comparing-the-safety-code).
 - **Stopping proposals from someone.** Under **Ally…**, choose **Don't let them send me proposals**. They aren't told.
 - **Answering proposals.** Proposals to you, and safety codes to compare, are under **Waiting for you** on the group's page. If you say no, the other person is never told that you did.
 - **Meetings.** A facilitator can set a meeting day, time and place. Under **Meeting**, tick **Remind me before each meeting**, and **Also email me** if you want the reminder by email. In a large group, email reminders start switched off. A reminder email says only that your group meets. It never names the group.
 - **Finding a group.** Choose **Find a group** on the **Groups** page and search by name. You can ask to join a listed group, and its facilitators decide. A group doesn't say why it said no.
-- **Facilitating.** A group has at least one facilitator. Facilitators can edit the group, invite people, remove people and close it, on the **Manage** tab. They can't see anyone's reports or alerts.
+- **Facilitating.** A group has at least one facilitator. Facilitators can edit the group, invite people, remove people and close it, on the **Manage** tab. They can't see anyone's reports or alerts. A facilitator can only *ask* someone to facilitate (**Ask to facilitate**). The person becomes a facilitator only by accepting, within 14 days, and a group has one open request at a time.
+- **Limits on invitations.** One person can have at most 200 invitations open and send 200 new ones a day, and one address gets at most 3 invitation emails a day from anyone. If you decline an invitation, it can't be sent to you again until it would have run out (7 days). Asking to join listed groups is limited to 10 a day, and 2 a day for one group, counting the ones you withdraw.
 
 ## Reporting a problem
 
@@ -256,12 +314,21 @@ The zip holds one folder of plain-text files, so you can open any of them before
 | `logs/faro-service.log`, `logs/faro-agent.log` | the last 2000 lines of the service's log and of **your** account's agent log ([Faro's logs](#faros-logs)) |
 | `logs/update-install.log` | if Faro has updated itself, what the installer said |
 
-**Taken out of every file:** web addresses, email addresses, and the names and addresses of other computers and websites (your Faro instance's address stays), window titles and app names. **Never in it:** keys, passwords, what Faro recorded or reported (events, reports, screenshots or thumbnails), and other accounts' logs.
+**Taken out of every file:** web addresses, email addresses, the names and addresses of other computers and websites (your Faro instance's address stays), window titles and app names, and the names of this computer, the name you gave it in Faro and the accounts on it. **Never in it:** keys, passwords, what Faro recorded or reported (events, reports, screenshots or thumbnails), and other accounts' logs. Your instance's own name stays in the report, because it is the instance's public name.
 
 - To save it somewhere else than the Desktop: `sudo /Library/Faro/bin/faro-service diagnose --output ~/Documents`.
 - To read it all in Terminal without saving anything: `sudo /Library/Faro/bin/faro-service diagnose --print`.
 - Fewer or more log lines: `--lines 500`.
 - On Windows: run `& "C:\Program Files\Faro\faro-service.exe" diagnose` in a terminal opened as administrator, and approve the administrator prompt. Faro lists the report's contents before it writes anything, as on a Mac. The file is saved on your Desktop as `faro-report-….zip`, or use `--output <folder>` to save it elsewhere. The tray menu's **Report a problem…** explains this and copies the command.
+
+## What the beta can't do yet
+
+Some things you may read about, or see in a menu, don't work in the beta:
+
+- **Pausing.** Nothing starts a pause. The menu can say **Paused**, and a pause would end by itself after 24 hours, but there is no button for it. If you need Faro off for a while, tell your allies first: anything that stops Faro reaches them.
+- **Your own settings.** How often Faro checks, which flags are urgent, and whether your **Most used apps** and **Most visited sites** are in the daily report are settings that exist only in a protected file on the computer, which an administrator edits, and every change is announced to your allies. There is no page or menu for them. The report leaves out apps and sites.
+- **A note on a flag.** You can't add a note to a flagged moment yet.
+- **Android.** There is no Android app to install.
 
 ---
 
@@ -288,7 +355,7 @@ Setup begins with a page called **Faro on your iPhone**. Read it, then tap **I u
 
 The same page says what your allies see. They see when each protection was on, how often something was blocked, **the names of blocked adult and gambling sites**, and how many times a blocked app was opened. They don't see which app. Faro never sees your pages, messages or anything else you do, because the VPN carries only website name lookups. Some private DNS services and apps can get around the filter, so Faro can't block everything. Your allies are told that too.
 
-Setup can't be finished without the Screen Time step and the VPN step. There is no skip. Faro's optional blocks, such as gambling sites, are not part of setup. You choose them later ([section 8](#8-choose-what-is-blocked)).
+Setup can't be finished without the Screen Time step and the VPN step. There is no skip. Faro's files on the phone are kept out of backups, so if you set up a new phone from a backup, or restore this one, Faro starts over and the setup page says so. Enroll the phone again: your allies see it as a new phone. Faro's optional blocks, such as gambling sites, are not part of setup. You choose them later ([section 8](#8-choose-what-is-blocked)).
 
 ### 1. Get an enrollment link
 
@@ -308,13 +375,13 @@ If Faro says **That isn't a Faro enrollment link**, check that the link starts w
 
 Faro shows **Is this your instance?**, with the **Name**, **Address** and **Instance key** of your Faro instance. If you don't recognize them, tap **Use a different link**. Otherwise tap **Yes, this is it**. Faro remembers the key. If the instance ever shows a different one, Faro stops talking to it.
 
-If the link doesn't name your member key, Faro says so. Then compare the safety code with the one in the web app, as in step 4.
+If the link doesn't name your member key, Faro says so. Then compare the member key fingerprint with the one in your web app's **Settings**, as in step 4.
 
 Next, **Name this phone**. The name appears in the web app and in your allies' reports. Tap **Add this phone**.
 
 ### 4. Wait for approval
 
-The phone shows **Waiting for you to approve**. The phone is added, but it doesn't count yet. Open the Faro web app on a computer, check that it shows the same codes as the phone (**This phone's code** and **Safety code**), and approve the phone only if they match. The phone checks every few seconds. Tap **Check now** to check at once.
+The phone shows **Waiting for you to approve**. The phone is added, but it doesn't count yet. Open the Faro web app on a computer and click **Review and approve** next to the phone on the **Computers** page. Check that it shows the same **device key fingerprint** as the phone, and, if the phone shows a **member key fingerprint**, that it matches the **Fingerprint** under **Your keys** on your **Settings** page. Approve the phone only if they match. The phone checks every few seconds. Tap **Check now** to check at once.
 
 ### 5. Turn on Screen Time
 
@@ -354,7 +421,7 @@ Near the top, under **Struggling?**, the **Reach out** button tells your allies 
 - **Choose who, or write a message** opens the web app's Reach out page instead, and sends nothing from the phone.
 - Faro sends at most 3 reach outs an hour, counting the ones from the web app. If you have no allies yet, or the phone can't reach your instance, Faro says so and nothing is sent.
 
-Under **Never out of sight**, **Who Faro reports to** lists your allies. It shows each ally by the name you signed and a safety code, and says how many there are. Your web app shows the same code next to each ally's name. **Next monthly notice** shows when the next reminder is due. If notifications for Faro are off, the reminder can't appear. You can still open the same list from this screen.
+Under **Never out of sight**, **Who Faro reports to** lists your allies. It shows each ally by the name you signed and a safety code, and says how many there are. The safety code is the one you compared with that ally before you approved them. Your web app shows it only while an ally is waiting for your approval, and the ally can still read it on their **Safety code** tab. **Next monthly notice** shows when the next reminder is due. If notifications for Faro are off, the reminder can't appear. You can still open the same list from this screen.
 
 ### 8. Choose what is blocked
 

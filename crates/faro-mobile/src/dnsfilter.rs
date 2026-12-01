@@ -12,8 +12,9 @@
 //!   `faro_detect::load_domains`, until a newer verified one is installed in
 //!   the app group ([`DnsFilter::refresh_domains`]). Without a usable list
 //!   the filter still runs, blocking the always-blocked names and the
-//!   member's list, and [`DnsFilterStatus::domains_error`] says why, as
-//!   the desktop service does with its `integrity_failure`.
+//!   member's list, [`DnsFilterStatus::domains_error`] says why, and
+//!   [`DnsFilter::flush_integrity`] reports it as an `integrity_failure`,
+//!   as the desktop service does.
 //! * **It never needs the app group or the keys to filter,** so it works
 //!   before the first unlock: the member's choices and the saved counters
 //!   are passed in when they can be read, and the defaults (adult and the
@@ -23,6 +24,7 @@
 //!   without one, allowed names get `SERVFAIL`.
 
 use crate::core::{lock, FaroCore};
+use crate::domains::{DOMAINS_LOAD_COMPONENTS, DOMAINS_MISSING};
 use crate::error::FaroError;
 use crate::types::{BlockedHostRecord, BlockedSummaryRecord, MAX_SUMMARY_HOSTS};
 use faro_detect::{load_domains, DomainCategorizer, DomainCategorizerBuilder};
@@ -33,6 +35,7 @@ use faro_dnsfilter::{
     Skipped,
 };
 use faro_update::Version;
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::{Arc, Mutex};
 
@@ -155,6 +158,11 @@ pub struct DnsFilterStatus {
     pub domains_source: String,
     /// Why there is no domain list, or why the packaged one didn't load.
     pub domains_error: Option<String>,
+    /// The `integrity_failure` component for running without a domain
+    /// list (`domain list (missing)`, `(changed)` or `(cannot load)`), which
+    /// [`DnsFilter::flush_integrity`] reports: the filter then blocks only
+    /// the always-blocked names and the member's list.
+    pub integrity_failure: Option<String>,
     /// Why the member's choices were not applied, if they weren't.
     pub config_error: Option<String>,
     pub blocked_categories: Vec<String>,
@@ -175,11 +183,20 @@ struct Inner {
     version: Option<String>,
     source: &'static str,
     domains_error: Option<String>,
+    /// Set while no domain list is in use (see [`DnsFilterStatus`]).
+    integrity_failure: Option<&'static str>,
     config_error: Option<String>,
     thresholds: DevThresholdsUse,
     /// Packets to a known encrypted-DNS resolver dropped since the last
     /// [`DnsFilter::take_doh_dropped`].
     doh_dropped: u64,
+    /// The starts of the buckets loaded from the saved counters and not
+    /// yet flushed. Only one of these can be a copy of a bucket reported
+    /// before (the tunnel stopped between recording it and saving the
+    /// counters), so only these are dropped when the core has seen their
+    /// start; any other bucket with a start seen before holds lookups made
+    /// after the clock moved back into it (`flush_summaries`).
+    restored: BTreeSet<i64>,
 }
 
 /// Whether an IP packet is addressed to one of the known encrypted-DNS
@@ -295,23 +312,32 @@ impl DnsFilter {
         config_json: Option<String>,
         saved_counters_json: Option<String>,
     ) -> Result<Arc<Self>, FaroError> {
-        let (categorizer, version, source, domains_error) = match packaged_manifest {
-            Some(path) => match load_domains(&path) {
-                Ok(l) => (l.categorizer, Some(l.manifest.version), "packaged", None),
-                Err(e) => (
+        let (categorizer, version, source, domains_error, integrity_failure) =
+            match packaged_manifest {
+                Some(path) => match load_domains(&path) {
+                    Ok(l) => (
+                        l.categorizer,
+                        Some(l.manifest.version),
+                        "packaged",
+                        None,
+                        None,
+                    ),
+                    Err(e) => (
+                        empty_categorizer()?,
+                        None,
+                        "none",
+                        Some(format!("the packaged domain list didn't load: {e}")),
+                        Some(faro_detect::domains_failure(&e)),
+                    ),
+                },
+                None => (
                     empty_categorizer()?,
                     None,
                     "none",
-                    Some(format!("the packaged domain list didn't load: {e}")),
+                    Some("no packaged domain list".to_owned()),
+                    Some(DOMAINS_MISSING),
                 ),
-            },
-            None => (
-                empty_categorizer()?,
-                None,
-                "none",
-                Some("no packaged domain list".to_owned()),
-            ),
-        };
+            };
         let (config, mut config_error) = match parse_config(config_json.as_deref()) {
             Ok(c) => (c, None),
             Err(e) => (FilterConfig::default(), Some(e)),
@@ -319,6 +345,11 @@ impl DnsFilter {
         let counters = saved_counters_json
             .and_then(|j| serde_json::from_str::<Counters>(&j).ok())
             .unwrap_or_default();
+        let restored = counters
+            .summaries()
+            .iter()
+            .map(|b| b.bucket_start)
+            .collect();
         let categorizer = Arc::new(categorizer);
         let filter = Filter::new(categorizer.clone(), &FilterConfig::default())
             .map_err(FaroError::storage)?;
@@ -332,9 +363,11 @@ impl DnsFilter {
             version,
             source,
             domains_error,
+            integrity_failure,
             config_error: None,
             doh_dropped: 0,
             thresholds: DevThresholdsUse::Default,
+            restored,
         };
         inner.rebuild();
         if inner.config_error.is_none() {
@@ -465,6 +498,7 @@ impl DnsFilter {
         inner.version = Some(version.clone());
         inner.source = "installed";
         inner.domains_error = None;
+        inner.integrity_failure = None;
         inner.rebuild();
         Ok(Some(version))
     }
@@ -502,19 +536,73 @@ impl DnsFilter {
     /// afterwards; if it dies before, the next run offers the same buckets
     /// and the core skips them. A bucket the event can't carry is dropped
     /// rather than retried for ever. Returns how many were recorded.
+    ///
+    /// The buckets are keyed by the wall clock, which can move (docs/IOS.md
+    /// §7.5), so nothing counted is lost to it:
+    ///
+    /// * buckets that start after the one `now_ms` falls in (counted while
+    ///   the clock was set ahead) are counted with that one first, so they
+    ///   close with it rather than when real time reaches them;
+    /// * a bucket whose start was reported before holds lookups made after
+    ///   the clock moved back into it, unless it is the saved copy of one
+    ///   reported just before the tunnel stopped: it is counted with the
+    ///   open bucket and reported when that closes;
+    /// * each bucket is taken out of the counters while it is recorded and
+    ///   put back if that fails, so lookups counted meanwhile stay.
     pub fn flush_summaries(&self, core: Arc<FaroCore>, now_ms: i64) -> Result<u32, FaroError> {
-        let closed = lock(&self.inner).session.engine().closed(now_ms);
+        let closed = {
+            let mut inner = lock(&self.inner);
+            let counters = inner.session.engine_mut().counters_mut();
+            counters.pull_forward(now_ms);
+            counters.take_closed(now_ms)
+        };
         let mut recorded = 0;
-        for bucket in closed {
+        let mut left = closed.into_iter();
+        while let Some(bucket) = left.next() {
             let start = bucket.bucket_start;
-            match core.record_blocked_summary_once(BlockedSummaryRecord::from(bucket)) {
+            // The filter's lock is not held across the database.
+            let outcome =
+                core.record_blocked_summary_once(BlockedSummaryRecord::from(bucket.clone()));
+            let mut inner = lock(&self.inner);
+            let restored = inner.restored.remove(&start);
+            match outcome {
                 Ok(Some(_)) => recorded += 1,
-                Ok(None) | Err(FaroError::InvalidArgument { .. }) => {}
-                Err(e) => return Err(e),
+                Ok(None) if restored => {}
+                Ok(None) => {
+                    let counters = inner.session.engine_mut().counters_mut();
+                    if let Err(e) = counters.merge_into_open(bucket, now_ms) {
+                        tracing::warn!("a late bucket was not kept: {e}");
+                    }
+                }
+                Err(FaroError::InvalidArgument { .. }) => {}
+                Err(e) => {
+                    if restored {
+                        inner.restored.insert(start);
+                    }
+                    let counters = inner.session.engine_mut().counters_mut();
+                    for b in std::iter::once(bucket).chain(left) {
+                        if let Err(e) = counters.put_back(b) {
+                            tracing::warn!("a bucket was not kept: {e}");
+                        }
+                    }
+                    return Err(e);
+                }
             }
-            lock(&self.inner).session.engine_mut().forget_through(start);
         }
         Ok(recorded)
+    }
+
+    /// Report running without a domain list (none packaged, or one that
+    /// fails its checks, and none installed) as an urgent
+    /// `integrity_failure` (docs/IOS.md §7.2), as the desktop service does
+    /// for its model: adult sites then resolve while the tunnel runs, so
+    /// allies must hear about it. Recorded once, however often this is
+    /// called and from whichever process, and again only after a list was
+    /// in use in between. Call it from the tunnel's minute round. Returns
+    /// whether one was recorded.
+    pub fn flush_integrity(&self, core: Arc<FaroCore>) -> Result<bool, FaroError> {
+        let now = lock(&self.inner).integrity_failure;
+        core.record_integrity_once(&DOMAINS_LOAD_COMPONENTS, now)
     }
 
     /// Apply a `dev_thresholds.json` (docs/DEVELOPMENT.md, "lower only"),
@@ -550,6 +638,7 @@ impl DnsFilter {
             domains_version: inner.version.clone(),
             domains_source: inner.source.to_owned(),
             domains_error: inner.domains_error.clone(),
+            integrity_failure: inner.integrity_failure.map(str::to_owned),
             config_error: inner.config_error.clone(),
             blocked_categories: engine
                 .filter()

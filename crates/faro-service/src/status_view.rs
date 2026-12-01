@@ -90,9 +90,9 @@ pub fn gather(config: &Config, now_ms: i64) -> Result<StatusView, GatherError> {
         instance_id: e.instance_id.to_string(),
         device_id: e.device_id.to_string(),
         device_name: e.device_name.clone(),
-        device_fingerprint: enroll::device_fingerprint(&key.public()),
+        device_fingerprint: enroll::key_fingerprint(&key.public()),
         member_id: e.member_id.to_string(),
-        member_key_fingerprint: enroll::member_fingerprint(&e.member_sign_pubkey),
+        member_key_fingerprint: enroll::key_fingerprint(&e.member_sign_pubkey),
         endorsed: dir.endorsement()?.is_some(),
         manifest_version: recipients.as_ref().map(|s| s.manifest_ref().version),
         allies: recipients.as_ref().map(|s| s.allies().len()),
@@ -402,7 +402,8 @@ impl StatusView {
 
         let d = &r.detection;
         let model = match (&d.model, &d.model_missing) {
-            (Some(m), _) => artifact(m),
+            (Some(m), Some(why)) => format!("{} ({why})", artifact(m)),
+            (Some(m), None) => artifact(m),
             (None, Some(why)) => format!("none: {why}"),
             (None, None) => "none".to_owned(),
         };

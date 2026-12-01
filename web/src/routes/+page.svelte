@@ -4,8 +4,12 @@
 	import { api } from '#lib/api.ts';
 	import { ago } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
-	import { pendingGroupInvite } from '#lib/groups.ts';
-	import { pendingInvite } from '#lib/keys/pending-invite.ts';
+	import {
+		inviteIsFor,
+		inviteMayBeFor,
+		pendingInvite,
+		type PendingInvite
+	} from '#lib/keys/pending-invite.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, MyAllies, SetupStatus, SupportedMember } from '#lib/types.ts';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -37,8 +41,8 @@
 	let devices = $state<DeviceSummary[] | null>(null);
 	let allies = $state<MyAllies | null>(null);
 	let supporting = $state<SupportedMember[] | null>(null);
-	let hasInvite = $state(false);
-	let hasGroupInvite = $state(false);
+	let invite = $state<PendingInvite | null>(null);
+	let groupInvite = $state<PendingInvite | null>(null);
 	let loadedFor = '';
 
 	onMount(async () => {
@@ -49,8 +53,8 @@
 			const query = params.size ? `?${params}` : '';
 			history.replaceState(history.state, '', location.pathname + query + location.hash);
 		}
-		hasInvite = !!pendingInvite();
-		hasGroupInvite = !!pendingGroupInvite();
+		invite = pendingInvite();
+		groupInvite = pendingInvite('group');
 		try {
 			needsSetup = (await api.get<SetupStatus>('/v1/setup')).needs_setup;
 		} catch {
@@ -134,7 +138,7 @@
 		<p>{instance.info?.name ?? 'Faro'}</p>
 	</div>
 
-	{#if u.display_name === u.email.split('@')[0]}
+	{#if session.nameIsDefault}
 		<div class="notice info">
 			<p>
 				People you're connected with see you as “{u.display_name}”.
@@ -143,13 +147,13 @@
 		</div>
 	{/if}
 
-	{#if hasInvite}
+	{#if inviteIsFor(invite, u.email)}
 		<div class="notice info">
 			<p>You were accepting an invitation. <a href={resolve('/invite')}>Continue</a></p>
 		</div>
 	{/if}
 
-	{#if hasGroupInvite}
+	{#if inviteMayBeFor(groupInvite, u.email)}
 		<div class="notice info">
 			<p>
 				You were opening a group invitation. <a href={resolve('/group-invite')}>Continue</a>
@@ -162,7 +166,8 @@
 			<div>
 				<h2 id="h-reach">Struggling?</h2>
 				<p class="muted small">
-					Reach out to your allies or your group. They're told right away, without any details.
+					Reach out to your allies. They're told right away, without any details. To reach a group's
+					facilitators or people, use the Struggling? card on that group's page.
 				</p>
 			</div>
 			<ReachOut user={u} openNow={reachOutNow} onsent={() => reachOutVersion++} />

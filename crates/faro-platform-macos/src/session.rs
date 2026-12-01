@@ -10,7 +10,8 @@
 //!
 //! # Change detection
 //!
-//! [`SessionState::poll_changes`] diffs successive snapshots ([`diff`]).
+//! [`SessionState::poll_changes`] diffs successive snapshots ([`diff`],
+//! shared with Windows in `faro_platform::session`).
 //! This is deliberately poll-based: the notification route
 //! (`com.apple.screenIsLocked` distributed notifications,
 //! `NSWorkspaceWillSleepNotification`, IOKit power callbacks) needs a
@@ -28,6 +29,8 @@
 
 use std::time::Duration;
 
+use faro_platform::session::SessionWatch;
+pub use faro_platform::session::{diff, SessionSnapshot, SLEEP_DETECTION_THRESHOLD};
 use faro_platform::{SessionChange, SessionState};
 use objc2_core_graphics::{
     CGDisplayIsAsleep, CGEventSource, CGEventSourceStateID, CGEventType, CGMainDisplayID,
@@ -38,20 +41,6 @@ use crate::cf;
 
 /// `kCGAnyInputEventType`.
 const ANY_INPUT_EVENT: CGEventType = CGEventType(!0);
-
-/// Growth in accumulated sleep time between polls that counts as a system
-/// sleep. Clock reads are not atomic with each other, so tiny differences
-/// are noise; real sleeps last seconds at least.
-pub const SLEEP_DETECTION_THRESHOLD: Duration = Duration::from_secs(2);
-
-/// One observation of the session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionSnapshot {
-    pub locked: bool,
-    pub display_asleep: bool,
-    /// Total time the system has spent asleep since boot.
-    pub slept: Duration,
-}
 
 /// Seconds since the last keyboard, mouse, trackpad or tablet event in this
 /// login session.
@@ -119,47 +108,19 @@ pub fn time_asleep_since_boot() -> Duration {
     }
 }
 
-impl SessionSnapshot {
-    pub fn now() -> Self {
-        SessionSnapshot {
-            locked: screen_locked(),
-            display_asleep: main_display_asleep(),
-            slept: time_asleep_since_boot(),
-        }
+/// The session as it is now.
+pub fn snapshot() -> SessionSnapshot {
+    SessionSnapshot {
+        locked: screen_locked(),
+        display_asleep: main_display_asleep(),
+        slept: time_asleep_since_boot(),
     }
-}
-
-/// Changes between two snapshots, in the order they most plausibly happened.
-///
-/// "Going down" edges (`Locked`, `DisplaySleep`) come first, then a system
-/// sleep/wake pair if one happened in between, then "coming up" edges
-/// (`Unlocked`, `DisplayWake`). This matches the usual sequence of a Mac
-/// that locks and dims before sleeping and unlocks after waking.
-pub fn diff(prev: &SessionSnapshot, next: &SessionSnapshot) -> Vec<SessionChange> {
-    let mut out = Vec::new();
-    if !prev.locked && next.locked {
-        out.push(SessionChange::Locked);
-    }
-    if !prev.display_asleep && next.display_asleep {
-        out.push(SessionChange::DisplaySleep);
-    }
-    if next.slept.saturating_sub(prev.slept) >= SLEEP_DETECTION_THRESHOLD {
-        out.push(SessionChange::SystemSleep);
-        out.push(SessionChange::SystemWake);
-    }
-    if prev.locked && !next.locked {
-        out.push(SessionChange::Unlocked);
-    }
-    if prev.display_asleep && !next.display_asleep {
-        out.push(SessionChange::DisplayWake);
-    }
-    out
 }
 
 /// [`SessionState`] for macOS.
 #[derive(Debug)]
 pub struct MacSession {
-    last: SessionSnapshot,
+    watch: SessionWatch,
 }
 
 impl Default for MacSession {
@@ -174,16 +135,14 @@ impl MacSession {
     /// after construction.
     pub fn new() -> Self {
         MacSession {
-            last: SessionSnapshot::now(),
+            watch: SessionWatch::new(snapshot()),
         }
     }
 
     /// Feed an externally taken snapshot (used by tests and by callers that
     /// already sampled the state this tick).
     pub fn observe(&mut self, next: SessionSnapshot) -> Vec<SessionChange> {
-        let changes = diff(&self.last, &next);
-        self.last = next;
-        changes
+        self.watch.observe(next)
     }
 }
 
@@ -201,98 +160,13 @@ impl SessionState for MacSession {
     }
 
     fn poll_changes(&mut self) -> Vec<SessionChange> {
-        self.observe(SessionSnapshot::now())
+        self.observe(snapshot())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use SessionChange::*;
-
-    fn snap(locked: bool, display_asleep: bool, slept_s: u64) -> SessionSnapshot {
-        SessionSnapshot {
-            locked,
-            display_asleep,
-            slept: Duration::from_secs(slept_s),
-        }
-    }
-
-    #[test]
-    fn no_change_no_events() {
-        let s = snap(false, false, 10);
-        assert!(diff(&s, &s).is_empty());
-        let l = snap(true, true, 10);
-        assert!(diff(&l, &l).is_empty());
-    }
-
-    #[test]
-    fn single_edges() {
-        assert_eq!(
-            diff(&snap(false, false, 0), &snap(true, false, 0)),
-            vec![Locked]
-        );
-        assert_eq!(
-            diff(&snap(true, false, 0), &snap(false, false, 0)),
-            vec![Unlocked]
-        );
-        assert_eq!(
-            diff(&snap(false, false, 0), &snap(false, true, 0)),
-            vec![DisplaySleep]
-        );
-        assert_eq!(
-            diff(&snap(false, true, 0), &snap(false, false, 0)),
-            vec![DisplayWake]
-        );
-    }
-
-    #[test]
-    fn sleep_gap_orders_down_then_sleep_then_up() {
-        // Unlocked and awake → (slept 1h) → locked, display awake again.
-        assert_eq!(
-            diff(&snap(false, false, 5), &snap(true, false, 3605)),
-            vec![Locked, SystemSleep, SystemWake]
-        );
-        // Locked with display off → (slept) → unlocked and awake.
-        assert_eq!(
-            diff(&snap(true, true, 0), &snap(false, false, 600)),
-            vec![SystemSleep, SystemWake, Unlocked, DisplayWake]
-        );
-    }
-
-    #[test]
-    fn sleep_threshold_filters_clock_noise() {
-        let a = SessionSnapshot {
-            locked: false,
-            display_asleep: false,
-            slept: Duration::from_millis(1000),
-        };
-        let mut b = a;
-        b.slept = Duration::from_millis(2999);
-        assert!(diff(&a, &b).is_empty());
-        b.slept = Duration::from_millis(3000);
-        assert_eq!(diff(&a, &b), vec![SystemSleep, SystemWake]);
-    }
-
-    #[test]
-    fn sleep_clock_going_backwards_is_ignored() {
-        // Should never happen, but must not underflow or emit events.
-        assert!(diff(&snap(false, false, 100), &snap(false, false, 0)).is_empty());
-    }
-
-    #[test]
-    fn observe_updates_baseline() {
-        let mut s = MacSession {
-            last: snap(false, false, 0),
-        };
-        assert_eq!(s.observe(snap(true, false, 0)), vec![Locked]);
-        assert!(
-            s.observe(snap(true, false, 0)).is_empty(),
-            "edge reported once"
-        );
-        assert_eq!(s.observe(snap(false, false, 0)), vec![Unlocked]);
-    }
-
     #[test]
     fn secs_conversion_is_defensive() {
         assert_eq!(secs_to_u64(12.9), 12);

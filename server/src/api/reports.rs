@@ -76,7 +76,7 @@ fn check_shape(state: &AppState, device: &AuthedDevice, up: &ReportUpload) -> Ap
         ));
     }
     if h.period_end_ms < h.period_start_ms
-        || h.period_end_ms - h.period_start_ms > MAX_REPORT_PERIOD_MS
+        || h.period_end_ms.abs_diff(h.period_start_ms) > MAX_REPORT_PERIOD_MS.unsigned_abs()
     {
         return Err(bad("invalid_period", "report period is invalid"));
     }
@@ -250,6 +250,9 @@ async fn store(
             reports::insert_recipient(&mut *tx, report_id, &env.recipient, &env.key_id).await?;
         }
     }
+    // The liveness monitor expects one a day (`crate::liveness`); a re-sent
+    // duplicate never gets here, so it can't stand in for a new one.
+    crate::db::repo::devices::record_report(&mut *tx, &h.device_id, now).await?;
     tx.commit().await?;
     Ok(())
 }

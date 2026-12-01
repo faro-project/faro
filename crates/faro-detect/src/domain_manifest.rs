@@ -16,6 +16,34 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// `integrity_failure` components for a packaged domain list that can't be
+/// used, the same on every client (the desktop service, iOS and Android).
+/// Fixed strings, never manifest text. [`domains_failure`] picks one for a
+/// list that [`load_domains`] refused.
+///
+/// The list, or the bundle its manifest names, is not there.
+pub const DOMAINS_MISSING: &str = "domain list (missing)";
+/// The bundle is not the one its manifest pins (its BLAKE3 or length).
+pub const DOMAINS_CHANGED: &str = "domain list (changed)";
+/// It is there but can't be used: a manifest that doesn't parse or fails
+/// its checks, a bundle that doesn't decode, a file that can't be read.
+pub const DOMAINS_UNUSABLE: &str = "domain list (cannot load)";
+/// An installed update that no longer matches what was installed.
+pub const DOMAINS_UPDATE_CHANGED: &str = "domain list update (changed)";
+
+/// Which of [`DOMAINS_MISSING`], [`DOMAINS_CHANGED`] and
+/// [`DOMAINS_UNUSABLE`] a packaged list that [`load_domains`] refused with
+/// `e` is. The same three causes as the image model's components.
+pub fn domains_failure(e: &DetectError) -> &'static str {
+    match e {
+        DetectError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+            DOMAINS_MISSING
+        }
+        DetectError::Integrity { .. } => DOMAINS_CHANGED,
+        _ => DOMAINS_UNUSABLE,
+    }
+}
+
 /// `format` of every manifest this crate reads and writes.
 pub const DOMAINS_MANIFEST_FORMAT: &str = "faro-domains-manifest/1";
 /// Largest manifest accepted.
@@ -275,6 +303,22 @@ mod tests {
             l.categorizer.categorize_url("https://www.adult.example/x"),
             [Category::Adult]
         );
+    }
+
+    #[test]
+    fn a_refused_list_is_missing_changed_or_unusable() {
+        let failure = |p: &Path| domains_failure(&load_domains(p).unwrap_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), |_| {});
+        assert_eq!(failure(&dir.path().join("nothing.json")), DOMAINS_MISSING);
+        std::fs::write(dir.path().join("domains.bin"), b"altered").unwrap();
+        assert_eq!(failure(&p), DOMAINS_CHANGED);
+        std::fs::remove_file(dir.path().join("domains.bin")).unwrap();
+        assert_eq!(failure(&p), DOMAINS_MISSING, "the bundle it names is gone");
+        std::fs::write(&p, b"{ not a manifest").unwrap();
+        assert_eq!(failure(&p), DOMAINS_UNUSABLE);
+        let p = write(dir.path(), |m| m.format = "faro-domains-manifest/9".into());
+        assert_eq!(failure(&p), DOMAINS_UNUSABLE);
     }
 
     #[test]

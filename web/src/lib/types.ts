@@ -56,6 +56,8 @@ export interface Me {
 	session_started_at_ms: number;
 	/** The pending deletion of this account, if the person asked for one. */
 	deletion: PendingDeletion | null;
+	/** The display name is still the one signing in gave the account. */
+	name_is_default: boolean;
 }
 
 // ---- Account deletion ------------------------------------------------------
@@ -190,8 +192,25 @@ export interface Overview {
 		pending: number;
 		overdue: number;
 	};
+	/**
+	 * The server's background workers. One that isn't `ok` needs attention:
+	 * the notifier and the liveness monitor are what tell allies about tamper.
+	 * Absent from servers older than 0.1.1-beta.1.
+	 */
+	workers?: WorkerView[];
 	smtp_configured: boolean;
 	settings: InstanceSettings;
+}
+
+/** How one background worker is doing (`faro_server::workers::WorkerView`). */
+export interface WorkerView {
+	name: string;
+	/** `failing`: its last three passes failed. `stopped`: no pass has finished for a while. */
+	state: 'ok' | 'failing' | 'stopped';
+	last_ok_at_ms: number | null;
+	/** A short code (`panic`, `database`, …), never an error's text. */
+	last_error: string | null;
+	panics: number;
 }
 
 /** One row of `GET /admin/api/users`: account metadata, no relationships. */
@@ -850,6 +869,12 @@ export interface QuietHours {
 	start_min: number;
 	end_min: number;
 	tz_offset_min: number;
+	/**
+	 * The IANA time zone the hours were saved in (`America/Chicago`). The
+	 * instance follows daylight saving itself with it. Missing on hours saved
+	 * before the instance stored zones: `tz_offset_min` applies then.
+	 */
+	time_zone?: string;
 }
 
 /** `GET /v1/me/notification-prefs?member_id=` */
@@ -906,7 +931,7 @@ export interface GroupSummary {
 	meeting: Meeting | null;
 	archived_at_ms: number | null;
 	delete_after_ms: number | null;
-	/** The last facilitator's account was deleted and this person is offered the role. */
+	/** This person is offered the facilitator role (a facilitator asked, or the last one's account was deleted). */
 	facilitator_offer: boolean;
 }
 
@@ -936,7 +961,10 @@ export interface GroupView {
 	archived_at_ms: number | null;
 	delete_after_ms: number | null;
 	no_facilitator: boolean;
+	/** The caller is offered the facilitator role until then. */
 	facilitator_offer_until_ms: number | null;
+	/** Facilitators only: who was offered the role and hasn't answered. */
+	pending_facilitator_offer: { user_id: string; until_ms: number } | null;
 	groups_disabled: boolean;
 	my_sharing: MySharing;
 }
@@ -1201,7 +1229,14 @@ export interface MyJoinRequest {
 	expires_at_ms?: number;
 }
 
-/** `GET /admin/api/groups`: metadata only. */
+/** `GET /admin/api/groups?limit=&offset=`: one page. */
+export interface AdminGroupsPage {
+	groups: AdminGroupRow[];
+	/** The `offset` of the next page; missing on the last. */
+	next_offset?: number;
+}
+
+/** One group in `GET /admin/api/groups`: metadata only. */
 export interface AdminGroupRow {
 	id: string;
 	name: string;

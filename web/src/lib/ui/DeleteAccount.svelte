@@ -6,37 +6,26 @@
 	// page offers to cancel until then.
 	import { api, ApiError, describeError } from '../api.ts';
 	import { date, plural } from '../format.ts';
-	import { saveReturnTo } from '../return-to.ts';
+	import { joinNames } from '../groups.ts';
+	import { HOLD_MS } from '../reauth.ts';
+	import { Reauth } from '../reauth.svelte.ts';
 	import { session } from '../session.svelte.ts';
-	import type {
-		DeletionRequested,
-		MagicLinkResponse,
-		MyAllies,
-		SupportedMember,
-		User
-	} from '../types.ts';
+	import type { DeletionRequested, MyAllies, SupportedMember, User } from '../types.ts';
 
 	let { user }: { user: User } = $props();
 
-	/** Must match `REAUTH_WINDOW_MS` and `HOLD_MS` in server/src/api/account.rs. */
-	const REAUTH_MS = 10 * 60 * 1000;
-	const HOLD_MS = 7 * 24 * 3600 * 1000;
+	const reauth = new Reauth();
 
 	let allies = $state<string[] | null>(null);
 	let members = $state<string[] | null>(null);
-	let now = $state(Date.now());
 	let confirmEmail = $state('');
 	let fieldError = $state('');
 	let error = $state('');
 	let busy = $state(false);
-	let linkSentAt = $state(0);
 	let told = $state<DeletionRequested['told'] | null>(null);
 	let loadedFor = '';
 
-	$effect(() => {
-		const t = setInterval(() => (now = Date.now()), 15_000);
-		return () => clearInterval(t);
-	});
+	$effect(() => reauth.watch());
 
 	$effect(() => {
 		if (user.id === loadedFor) return;
@@ -57,26 +46,14 @@
 		}
 	});
 
-	let fresh = $derived(session.startedAt > 0 && now - session.startedAt < REAUTH_MS);
-
-	/** "pat", "pat and lee", "pat, lee and kim". */
-	function names(list: string[]): string {
-		if (list.length <= 1) return list.join('');
-		return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
-	}
-
-	/** After signing in again in another tab, this one learns it on focus. */
-	function recheck() {
-		if (!fresh && linkSentAt) void session.refresh().catch(() => {});
-	}
+	/** Who an ally's deletion tells: "pat", "pat and lee", "pat, lee and kim". */
+	let supported = $derived(members?.length ? joinNames(members) : 'the people you support');
 
 	async function confirmItsYou() {
 		error = '';
 		busy = true;
 		try {
-			saveReturnTo('delete-account');
-			await api.post<MagicLinkResponse>('/v1/auth/magic-link', { email: user.email });
-			linkSentAt = Date.now();
+			await reauth.sendLink(user.email, 'delete-account');
 		} catch (e) {
 			error = describeError(e);
 		} finally {
@@ -119,7 +96,7 @@
 	}
 </script>
 
-<svelte:window onfocus={recheck} />
+<svelte:window onfocus={() => reauth.recheck()} />
 
 <section class="card danger-zone" id="delete-account" aria-labelledby="delete-account-title">
 	<h2 id="delete-account-title">Delete your account</h2>
@@ -150,8 +127,8 @@
 		<ul class="effects">
 			{#if user.roles.member}
 				<li>
-					<strong>Tells your allies now</strong>{allies?.length ? `: ${names(allies)}` : ''}. They
-					get an email they can't switch off.
+					<strong>Tells your allies now</strong>{allies?.length ? `: ${joinNames(allies)}` : ''}.
+					They get an email they can't switch off.
 				</li>
 				<li>
 					<strong>Changes nothing for 7 days.</strong> Your computers are still monitored, your allies
@@ -165,9 +142,8 @@
 			{/if}
 			{#if user.roles.ally}
 				<li>
-					<strong>Tells {members?.length ? names(members) : 'the people you support'} now</strong>,
-					and their other allies. After 7 days you stop being their ally, and your ally key,
-					notification settings and account are deleted.
+					<strong>Tells {supported} now</strong>, and their other allies. After 7 days you stop
+					being their ally, and your ally key, notification settings and account are deleted.
 				</li>
 			{/if}
 			{#if !user.roles.member && !user.roles.ally}
@@ -176,25 +152,25 @@
 		</ul>
 		<p class="muted small">
 			While it waits, you can't invite allies, add computers or approve new ones. After {date(
-				now + HOLD_MS
+				reauth.now + HOLD_MS
 			)} you can create a new account with this address, if this server allows it. Copies in this server's
 			backups last until the operator's backups are rotated out.
 		</p>
 
 		{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
-		{#if !fresh}
+		{#if !reauth.fresh}
 			<p>
 				To delete your account, first confirm it's you: Faro emails a sign-in link to
 				<strong>{user.email}</strong>.
 			</p>
-			{#if linkSentAt}
+			{#if reauth.linkSentAt}
 				<div class="notice info" role="status">
 					<p>Check your email and open the link. It brings you back here.</p>
 				</div>
 			{/if}
 			<div class="actions">
 				<button class="secondary" type="button" onclick={confirmItsYou} disabled={busy}>
-					{busy ? 'Sending…' : linkSentAt ? 'Send another link' : "Confirm it's you"}
+					{busy ? 'Sending…' : reauth.linkSentAt ? 'Send another link' : "Confirm it's you"}
 				</button>
 			</div>
 		{:else}

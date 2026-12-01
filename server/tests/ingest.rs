@@ -5,12 +5,11 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use faro_crypto::{seal_item, ChainHead, Recipient, SigningKey};
+use faro_crypto::{ChainHead, SigningKey};
 use faro_proto::api::{
     DeviceState, EventResult, EventsBatchResponse, Heartbeat, HeartbeatResponse,
     REQUEST_MAX_SKEW_MS,
 };
-use faro_proto::report::{ReportHeader, ReportUpload};
 use faro_proto::{EncryptedItem, EventKind, Hash32, Urgency, UserId};
 use faro_server::blob::BlobId;
 use serde_json::json;
@@ -312,7 +311,12 @@ async fn device_requests_need_fresh_timestamps_and_valid_signatures() {
     let now = t.clock_ms();
 
     // Stale and future timestamps.
-    for ts in [now - REQUEST_MAX_SKEW_MS - 1, now + REQUEST_MAX_SKEW_MS + 1] {
+    for ts in [
+        now - REQUEST_MAX_SKEW_MS - 1,
+        now + REQUEST_MAX_SKEW_MS + 1,
+        i64::MIN,
+        i64::MAX,
+    ] {
         let r = t
             .send(dev.request(Method::POST, "/v1/events:batch", &body, ts))
             .await;
@@ -518,6 +522,12 @@ async fn bad_heartbeats_are_rejected() {
         .sign_heartbeat(heartbeat(&t, &dev, now - 3_600_000, None));
     let r = t.device_post(&dev, "/v1/heartbeat", &hb).await;
     assert_eq!(r.error_code(), "stale_heartbeat");
+    // A timestamp at the edge of i64 is refused, not overflowed.
+    for ts in [i64::MIN, i64::MAX] {
+        let hb = dev.key.sign_heartbeat(heartbeat(&t, &dev, ts, None));
+        let r = t.device_post(&dev, "/v1/heartbeat", &hb).await;
+        assert!(r.status.is_client_error(), "{ts}: {:?}", r.body);
+    }
 
     use sqlx::Row;
     let seen: Option<i64> = sqlx::query("SELECT last_seen_at FROM devices WHERE id = $1")
@@ -530,42 +540,11 @@ async fn bad_heartbeats_are_rejected() {
     assert_eq!(seen, None, "no rejected heartbeat counted as liveness");
 }
 
-fn report(t: &TestApp, dev: &TestDevice, member: &UserId, keys: &MemberKeys) -> ReportUpload {
-    let mut header = ReportHeader {
-        v: 1,
-        instance_id: t.instance_id(),
-        member_id: member.clone(),
-        device_id: dev.id.clone(),
-        period_start_ms: 1_800_000_000_000,
-        period_end_ms: 1_800_000_000_000 + 24 * 3600 * 1000,
-        first_seq: Some(0),
-        last_seq: Some(10),
-        body_hash: Hash32::ZERO,
-        body_len: 0,
-    };
-    let body = seal_item(
-        b"{\"daily\":\"report\"}",
-        &header.body_aad(),
-        &[Recipient {
-            user_id: member.clone(),
-            pubkey: keys.enc.public(),
-        }],
-    )
-    .unwrap();
-    header.body_hash = body.body_hash();
-    header.body_len = body.ciphertext.len() as u64;
-    ReportUpload {
-        sig: dev.key.sign(&header),
-        header,
-        body,
-    }
-}
-
 #[tokio::test]
 async fn reports_are_verified_stored_and_idempotent() {
     let t = TestApp::new().await;
     let (member, _s, keys, dev) = t.active_device().await;
-    let up = report(&t, &dev, &member, &keys);
+    let up = t.report(&dev, &member, &keys);
 
     let r = t.device_post(&dev, "/v1/reports", &up).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
@@ -611,30 +590,30 @@ async fn bad_reports_are_rejected() {
     let t = TestApp::new().await;
     let (member, _s, keys, dev) = t.active_device().await;
 
-    let mut wrong_member = report(&t, &dev, &UserId::new("usr_other"), &keys);
+    let mut wrong_member = t.report(&dev, &UserId::new("usr_other"), &keys);
     wrong_member.sig = dev.key.sign(&wrong_member.header);
     let r = t.device_post(&dev, "/v1/reports", &wrong_member).await;
     assert_eq!(r.error_code(), "report_mismatch");
 
-    let mut swapped = report(&t, &dev, &member, &keys);
-    swapped.body = report(&t, &dev, &member, &keys).body;
+    let mut swapped = t.report(&dev, &member, &keys);
+    swapped.body = t.report(&dev, &member, &keys).body;
     let r = t.device_post(&dev, "/v1/reports", &swapped).await;
     assert_eq!(r.error_code(), "body_mismatch");
 
-    let mut backwards = report(&t, &dev, &member, &keys);
+    let mut backwards = t.report(&dev, &member, &keys);
     backwards.header.period_end_ms = backwards.header.period_start_ms - 1;
     backwards.sig = dev.key.sign(&backwards.header);
     let r = t.device_post(&dev, "/v1/reports", &backwards).await;
     assert_eq!(r.error_code(), "invalid_period");
 
-    let mut seqs = report(&t, &dev, &member, &keys);
+    let mut seqs = t.report(&dev, &member, &keys);
     seqs.header.first_seq = Some(9);
     seqs.header.last_seq = Some(2);
     seqs.sig = dev.key.sign(&seqs.header);
     let r = t.device_post(&dev, "/v1/reports", &seqs).await;
     assert_eq!(r.error_code(), "invalid_seq_range");
 
-    let mut forged = report(&t, &dev, &member, &keys);
+    let mut forged = t.report(&dev, &member, &keys);
     forged.sig = SigningKey::generate().sign(&forged.header);
     let r = t.device_post(&dev, "/v1/reports", &forged).await;
     assert_eq!(r.error_code(), "bad_signature");

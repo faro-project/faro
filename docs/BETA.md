@@ -9,6 +9,8 @@ This guide covers what is different about the beta, and what to expect from it. 
 - [A guide for allies](ALLY-GUIDE.md), for allies: accepting an invitation, reading alerts, having the conversation.
 - [Developing Faro](DEVELOPMENT.md), for anyone who wants the technical detail behind this guide.
 
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`. Nothing is published yet: there is no signed release, so the download and update steps below describe how it will work.*
+
 Notes in the form **[TO FILL IN: …]** mark things the Faro project still has to fill in or confirm. Until a note is resolved, don't rely on that part.
 
 ## Contents
@@ -28,14 +30,14 @@ Which platforms can you use today?
 
 - **Mac: available now.** The Mac package runs on Apple Silicon and Intel Macs with macOS 13 or later. The installer accepts macOS 13.0, but nobody has tried Faro on 13.0 to 13.2, and the library that runs the image checks (ONNX Runtime) is built for macOS 13.3. [TO FILL IN: confirm the minimum macOS for the beta.]
 - **Windows: not yet.** The Windows client is built, but no installer is published until the project has chosen a company to sign it, and an unsigned one is not safe to use on anyone ([3.1](#31-download-only-the-signed-package)). When it is published, it is a Windows installer file (an MSI) for Windows 10 22H2 (build 19045) and Windows 11, on 64-bit (x64) PCs. Windows on ARM comes later.
-- **iPhone: not yet.** The app is built to be installed through Apple's TestFlight, but that needs Apple's approval for each part of the app first, and some things about iPhones haven't been checked on real phones ([3.9](#39-on-an-iphone), [4.6](#46-on-an-iphone)). It blocks rather than watches.
+- **iPhone: not yet.** The app is built (it is in the repository and passes its tests) to be installed through Apple's TestFlight, but that needs Apple's approval for each part of the app first, and some things about iPhones haven't been checked on real phones ([3.9](#39-on-an-iphone), [4.6](#46-on-an-iphone)). It blocks rather than watches.
 - **Android: not in this beta.** The app is still being built and no package is published. Nothing about Android below applies yet.
 - **Website blocking is new in this beta.** On a Mac, and on Windows once its installer is published, a member can block websites for themselves from the web app ([the member guide](MEMBER-GUIDE.md#blocking-websites)). It is built and is being tested first on real computers, so expect rough edges ([4.4](#44-not-yet-tested-on-real-macs), [4.5](#45-on-windows)). Blocking on Android and the iPhone's sharing the same list are not built yet.
 
 Also in this beta:
 
-- **One version: `0.1.0-beta.1`.** The Mac app, the Windows client and the server have the same version number. The iPhone app is built as version 0.1.0 (build 1).
-- **The `beta` update channel.** Members' computers get updates through their instance, and the instance offers one channel. A `0.1.0-beta.1` release goes to `beta` only. `stable` gets nothing until `0.1.0`, so every pilot instance must choose **Beta** ([2.2](#22-choose-the-beta-update-channel)).
+- **One version: `0.1.1-beta.1`.** The Mac app, the Windows client and the server have the same version number. The iPhone app carries the version without the suffix, `0.1.1` (build 1).
+- **The `beta` update channel.** Members' computers get updates through their instance, and the instance offers one channel. A `0.1.1-beta.1` release goes to `beta` only. `stable` gets nothing until `0.1.1`, so every pilot instance must choose **Beta** ([2.2](#22-choose-the-beta-update-channel)).
 - **Small on purpose.** A few instances and the people they invite, so problems are found while they are easy to fix. Expect some false alarms ([section 4](#4-known-limitations-and-false-alarms)), and please report what goes wrong ([section 5](#5-reporting-problems)).
 
 ### What works
@@ -43,8 +45,9 @@ Also in this beta:
 The Windows items below describe the client as built. No Windows package is published yet, so nothing on Windows can be installed in this beta.
 
 - **The instance** (`faro-server`), with its web app: setup, sign-in by emailed link, the admin console, and the member and ally pages. SQLite only: Postgres is experimental and not supported in the beta ([SELF-HOSTING.md](SELF-HOSTING.md)).
-- **The Mac app**, one package with two parts: the Faro service, which checks the screen, and **Faro Agent**, the Faro icon in the menu bar. Members enroll from the web app's **Open in Faro** button or the menu's **Enroll this computer…**, with an administrator of the Mac approving in macOS's own password dialog.
-- **The Windows client**, one MSI with two parts: the **Faro Service** (`FaroService`), which checks the screen, and **Faro Agent**, the tray icon in the notification area. Members enroll from the link in the web app, or **Enroll this computer…** in the tray menu. An administrator approves through the Windows UAC prompt. The service starts by itself.
+- **Groups, reach outs and check-ins.** Members and allies can join groups, propose alliances, reach out when they're struggling, and write check-ins ([the member guide](MEMBER-GUIDE.md#groups), [the ally guide](ALLY-GUIDE.md#10-groups)). A group shows nothing about anyone's computer unless that person chooses.
+- **The Mac app**, one package with two parts: the Faro service, which checks the screen, and **Faro Agent**, the Faro icon in the menu bar. Members enroll from the web app's **Open in Faro** button or the menu's **Enroll this computer…**, with an administrator of the Mac approving in macOS's own password dialog. The service refuses an agent that isn't running with the hardened runtime when the package sets a signing requirement, as the signed package does.
+- **The Windows client**, one MSI with two parts: the **Faro Service** (`FaroService`), which checks the screen, and **Faro Agent**, the tray icon in the notification area. Members enroll from the link in the web app, or **Enroll this computer…** in the tray menu. An administrator approves through the Windows UAC prompt and then a second box, **Faro: allow enrollment?**. The service starts by itself and is restarted by Windows after a failure.
 - **Image checks**, with Yahoo's OpenNSFW model, which the Mac package and the Windows installer both include.
 - **Website categories (adult and gambling sites).** The package includes the list, so this works from the moment Faro is installed, even before the Mac has reached the update channel. The update channel can replace the list with a newer one without a new version of the app. The list's sources and their credits are in `/Library/Faro/notices/domains.txt`. On a Mac, Faro can only tell which website is open with the Accessibility permission, in Safari, Chrome, Edge, Brave or Arc ([3.5](#35-screen-recording-and-accessibility)). On Windows it reads the address bar in Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen and Floorp, and needs no permission.
 - **Tamper alerts**, including "Screen Recording is off", a window hidden from Faro, and Faro not seeing the screen ([section 4](#4-known-limitations-and-false-alarms)). On Windows: a stopped service, a killed agent, a changed clock, or Faro's files made writable by a non-administrator ([4.5](#45-on-windows)).
@@ -66,7 +69,9 @@ The Windows items below describe the client as built. No Windows package is publ
 - **Web Push and phone notifications.** Alerts come by email only.
 - **S3 storage.** Encrypted attachments are kept on the instance's own disk.
 - **The browser extension.** Faro reads the website from the browser's address bar instead: through the Mac's Accessibility permission, and, on Windows, through Windows' accessibility features (called UI Automation). Neither can tell a private window from an ordinary one.
-- **Pausing.** There is no way for a member to pause monitoring yet: neither the web app nor the menu has one.
+- **Pausing.** There is no way for a member to pause monitoring yet: neither the web app nor the menu has one. The service would end any pause by itself after 24 hours, and a restart ends it.
+- **A member's own settings.** How often Faro checks, which flags are urgent and whether the report lists apps and sites can't be changed from a page or menu: they are in a protected file an administrator edits, announced to allies when they change.
+- **A note on a flag.** A member can't add a note to a flagged moment yet.
 - **An allowlist for apps that hide their windows.** Every third-party app that does it is reported by name ([4.3](#43-a-window-was-hidden-from-faro)).
 - **A desktop app for allies.** Allies read their alerts in the instance's web app.
 - **Sending a problem report from the menu.** **Report a problem…** explains how to make one in Terminal and copies the command; it doesn't make or send the report itself.
@@ -82,7 +87,7 @@ The Windows items below describe the client as built. No Windows package is publ
 
 Follow [SELF-HOSTING.md](SELF-HOSTING.md): what you need, the three ways to host it, the first admin account, email, `doctor`, backups and upgrading. Everything there applies to the beta.
 
-**Get the `0.1.0-beta.1` server.** [TO FILL IN: how pilot operators get the `0.1.0-beta.1` server. A release tags the container image `ghcr.io/faro-project/faro-server:0.1.0-beta.1`, and the GitHub Release has the `faro-server` binaries, but the repository is private, so only its collaborators can download from it.] Until then, the development image `:main` from SELF-HOSTING.md is the latest code, which can be broken.
+**Get the `0.1.1-beta.1` server.** [TO FILL IN: how pilot operators get the `0.1.1-beta.1` server. A release tags the container image `ghcr.io/faro-project/faro-server:0.1.1-beta.1`, and the GitHub Release has the `faro-server` binaries. The repository is public, but the container package `ghcr.io/faro-project/faro-server` still refuses anonymous pulls: until that changes, log in to ghcr.io or build from source ([SELF-HOSTING.md, Path B](SELF-HOSTING.md#4-path-b-a-raspberry-pi)).] Until a release exists, the development image `:main` from SELF-HOSTING.md is the latest code, which can be broken.
 
 **Before every upgrade, make a backup** and copy it off the server ([section 9](SELF-HOSTING.md#9-backups-and-restore) and [section 10](SELF-HOSTING.md#10-upgrading) of SELF-HOSTING.md). Database changes only go forward: the only way back to an older version is restoring the backup you made before upgrading. Keep a copy of `faro.env` too, which isn't in the backup.
 
@@ -90,7 +95,7 @@ Follow [SELF-HOSTING.md](SELF-HOSTING.md): what you need, the three ways to host
 
 On the admin console's **Settings** page, under **Software updates**, choose **Beta** and save. (If that section says the server isn't passing on updates yet, set up the mirror first: [2.3](#23-updates-for-members-computers).) You can also set `FARO_UPDATES_CHANNEL=beta` in `faro.env`, or `channel = "beta"` in the `[updates]` section of `faro.toml`. A choice saved on the Settings page wins over the file.
 
-On **Stable**, the default, members' computers on `0.1.0-beta.1` get no updates at all until `0.1.0` exists. **One release behind** has nothing to offer either.
+On **Stable**, the default, members' computers on `0.1.1-beta.1` get no updates at all until `0.1.1` exists. **One release behind** has nothing to offer either.
 
 ### 2.3 Updates for members' computers
 
@@ -102,10 +107,10 @@ FARO_UPDATES_UPSTREAM=https://updates.faro-project.org/   # updates.upstream in 
 ```
 
 - The official image includes `update-root.json` once the project has made it (the key ceremony). An instance without the image downloads the file and points `FARO_UPDATES_ROOT` at it.
-- Check your copy with `shasum -a 256 update-root.json` and compare it with **[TO FILL IN: the SHA-256 of `update-root.json` for `0.1.0-beta.1`]**.
-- [TO FILL IN: confirm when `https://updates.faro-project.org/` serves `0.1.0-beta.1`. Until the first real release, nothing is published there, and the mirror has nothing to fetch.]
+- Check your copy with `shasum -a 256 update-root.json` and compare it with **[TO FILL IN: the SHA-256 of `update-root.json` for `0.1.1-beta.1`]**.
+- [TO FILL IN: confirm when `https://updates.faro-project.org/` serves `0.1.1-beta.1`. Until the first real release, nothing is published there, and the mirror has nothing to fetch.]
 
-Your instance can't change an update: every computer checks the project's signature itself. A Mac checks your instance for updates about every 6 hours, and a Windows PC checks on the same schedule. On Windows, the project-signed update metadata is checked first, as on a Mac, and then the installer's publisher signature and version.
+Your instance can't change an update: every computer checks the project's signature itself. A Mac checks your instance for updates about every 6 hours, and a Windows PC checks on the same schedule. If your instance offers nothing for a week, the computer's menu says its update check is failing (allies aren't told). On Windows, the project-signed update metadata is checked first, as on a Mac, and then the installer's publisher signature and version.
 
 ### 2.4 What to watch in `faro-server doctor`
 
@@ -117,6 +122,8 @@ Run `faro-server doctor` after setting up, after every upgrade and whenever some
 | `smtp` | `[OK  ]` | Fix email first ([section 7](SELF-HOSTING.md#7-email-smtp) of SELF-HOSTING.md). Without email, nobody can sign in, allies get no alerts, and account deletions wait. |
 | `deletions` | `no account deletions pending` | A `WARN` means a deletion has waited more than a week past its 7-day hold, almost always because email isn't getting through. |
 | `database` | `sqlite reachable, schema up to date` | A `postgres` `WARN` line means you're on Postgres, which the beta doesn't support. |
+| `workers` | every background worker `ok` | `FAIL` means a worker has stopped, or the server stopped ticking (a crash): read the log. `WARN` means a worker's last passes failed. |
+| `tls` | built-in HTTPS, or `--behind-proxy` | `FAIL` although you run behind a proxy: run `doctor --behind-proxy` ([Behind a reverse proxy](SELF-HOSTING.md#behind-a-reverse-proxy)). |
 | `disk` | plenty free | Make room before the next backup. |
 | `backups` | (always the same) | `doctor` can't see your backups. Make sure the nightly backup runs and the copies leave the server. |
 
@@ -128,6 +135,8 @@ Run `faro-server doctor` after setting up, after every upgrade and whenever some
 - **Only people who choose Faro for themselves.** Don't enroll minors. Faro monitors **every account** on a Mac, including ones added later and the guest account. On Windows, it monitors every signed-in session of every account, including Remote Desktop. Everyone who logs in is told. So only install it on a member's own computer, never on a shared computer such as a lab or office Mac or PC that other people use without having chosen Faro.
 - **Send your members and allies this guide,** especially [section 4](#4-known-limitations-and-false-alarms), so allies aren't alarmed by the alerts that setting up causes.
 - **Make a second admin** ([More than one admin](SELF-HOSTING.md#more-than-one-admin)), so the instance doesn't depend on one person's email.
+- **If a proxy sits in front of Faro,** set it up as [Behind a reverse proxy](SELF-HOSTING.md#behind-a-reverse-proxy) says, or every member shares one rate limit.
+- **Warn people before you restore a backup.** Every computer that uploaded since the backup raises an urgent chain-gap alert ([section 9 of SELF-HOSTING.md](SELF-HOSTING.md#9-backups-and-restore)).
 - **If someone tells you they were pressured to use Faro,** believe them, and talk to them privately. Show them the exits that need no administrator password: **Computers → Remove…** (the computer stops reporting at once) and **Settings → Delete your account** ([If this wasn't your choice](#310-if-this-wasnt-your-choice)). Be honest about what you can't do: you can't make an exit quiet (their allies are always told), you can't stop monitoring on the computer yourself (disabling an account stops sign-in, not monitoring), and an account you delete is still held for 7 days. Don't pressure them to stay, and don't tell the allies more than Faro already does.
 
 ---
@@ -137,26 +146,26 @@ Run `faro-server doctor` after setting up, after every upgrade and whenever some
 The order that works best:
 
 1. Accept the invitation to your instance and set up your keys ([3.3](#33-your-account-your-keys-and-your-allies)).
-2. Invite your allies and approve them. Then they see everything from the start, including the alerts setting up causes, and they know what to expect ([section 4](#4-known-limitations-and-false-alarms)).
+2. Invite your allies and approve them. Then they see everything from the start, including the alerts setting up causes, and they know what to expect ([section 4](#4-known-limitations-and-false-alarms)). (The web app's Home checklist lists keys, then the computer, then an ally. That differs from this order on purpose: it lists what Faro needs to start, while this order is best for your allies.)
 3. Download and install Faro ([3.1](#31-download-only-the-signed-package), [3.2](#32-install-it)).
 4. Enroll the computer ([3.4](#34-enroll-the-computer)) and grant the permissions straight away ([3.5](#35-screen-recording-and-accessibility)).
 5. Check that Faro is working ([3.6](#36-check-that-it-works)).
 
 ### 3.1 Download: only the signed package
 
-Download Faro from **[TO FILL IN: download link for 0.1.0-beta.1]**.
+Download Faro from **[TO FILL IN: download link for 0.1.1-beta.1]**.
 
-**Only install a signed, notarized package from that link.** The Faro project also makes unsigned test packages for its own testing (their names end in `-dev.pkg`). They are not safe to use on anyone: an unsigned package's service accepts any program running in a logged-in account as its agent. If someone sends you a Faro package any other way, don't install it.
+**Only install a signed, notarized package from that link.** The Faro project also makes unsigned test packages for its own testing (their names end in `-dev.pkg`). They are not safe to use on anyone: an unsigned package's service accepts any program running in a logged-in account as its agent. (The signed package's service accepts only the signed agent, and refuses one that isn't running with the hardened runtime.) If someone sends you a Faro package any other way, don't install it.
 
 To check the package before you open it, run in Terminal (with the real file name):
 
 ```sh
-pkgutil --check-signature ~/Downloads/Faro-0.1.0-beta.1.pkg
+pkgutil --check-signature ~/Downloads/Faro-0.1.1-beta.1.pkg
 ```
 
 It must say the package is signed with a **Developer ID Installer** certificate and is **notarized** by Apple, and name **[TO FILL IN: the Developer ID name and Team ID pilots should see]**. If it says `no signature`, delete the file. The package's name has no `-dev` in it.
 
-**On Windows,** the installer will be `Faro-0.1.0-beta.1-x64.msi`. No Windows package is published yet, because the company that will sign it isn't chosen, so there is no Windows link for the beta. Don't install an unsigned build. To check the signature once there is a package, right-click the file, choose **Properties**, then **Digital Signatures**. [TO FILL IN: the publisher name to expect, which depends on the signing provider.]
+**On Windows,** the installer will be `Faro-0.1.1-beta.1-x64.msi`. No Windows package is published yet, because the company that will sign it isn't chosen, so there is no Windows link for the beta. Don't install an unsigned build. To check the signature once there is a package, right-click the file, choose **Properties**, then **Digital Signatures**. [TO FILL IN: the publisher name to expect, which depends on the signing provider.]
 
 ### 3.2 Install it
 
@@ -168,7 +177,7 @@ On Windows, the MSI installs Faro to `C:\Program Files\Faro` for the whole compu
 
 ### 3.3 Your account, your keys and your allies
 
-1. **Accept the invitation.** Your operator invites you by email. Open the link and sign in: Faro emails you a sign-in link (there is no password).
+1. **Accept the invitation.** Your operator invites you by email. Open the link and sign in: Faro emails you a sign-in link (there is no password). The link opens a page with a **Sign in** button: click it.
 2. **Set up your keys.** On the web app's Home page, choose **Set up keys**. (The **Keys** page isn't in the top menu: Home and **Settings** link to it.) Choose a passphrase, click **Create my keys**, and save the recovery code the page shows once. Faro signs your recipient list (the list of allies your computers send reports to) by itself while you save the code. Only if that failed does the page show **Sign my recipient list**: click it, because your computers can't start without a signed list. Read [If you lose your passphrase and recovery code](MEMBER-GUIDE.md#if-you-lose-your-passphrase-and-recovery-code) now: Faro can't create your member keys a second time.
 3. **Invite your allies** on the **Allies** page: type their email address and click **Send invitation**. Each invitation works for 7 days. Send them the [ally guide](ALLY-GUIDE.md).
 4. **Approve each ally** once they have accepted: compare the safety code with them in person or on a call, then approve them on the **Allies** page ([Comparing the safety code](ALLY-GUIDE.md#4-comparing-the-safety-code)). Allies only see what happened after you approved them.
@@ -177,7 +186,7 @@ On Windows, the MSI installs Faro to `C:\Program Files\Faro` for the whole compu
 
 Follow [Adding your Mac or Windows PC to Faro](MEMBER-GUIDE.md): create an enrollment code on the **Computers** page, open the link with **Open in Faro** (or **Enroll this computer…** in the Faro icon's menu), check the instance and the list of accounts, let an administrator approve in macOS's password dialog, then compare the code and approve the computer in the web app. Monitoring starts once you approve it.
 
-On Windows, the link opens the running Faro Agent, and an administrator approves through the Windows UAC prompt. Cancelling the UAC prompt cancels enrolling. The enrollment preview and confirmation show the same content and button names as on a Mac, as ordinary Windows dialog windows: the accounts list, the guest-account warning, and the confirm button.
+On Windows, the link opens the running Faro Agent, and an administrator approves **twice**: first the Windows UAC prompt, then a second box, **"Faro: allow enrollment?"**, with **Yes** and **No** (No is the default, so pressing Enter alone cancels). Cancelling or refusing either one cancels enrolling, and Faro says **Enrolling needs an administrator**. Nothing has changed: choose **Enroll** again. If you opened an enrollment link, Faro first shows its address and waits for **Continue**. The enrollment preview and confirmation show the same content and button names as on a Mac, as ordinary Windows dialog windows: the accounts list, the guest-account warning, and the confirm button.
 
 ### 3.5 Screen Recording and Accessibility
 
@@ -203,9 +212,11 @@ If it ever shows **`Thresholds: LOWERED FOR TESTING`**, the Mac has an unsigned 
 
 ### 3.7 Pausing
 
-You can't pause monitoring in the beta. The menu can say **Paused until …**, but nothing in the beta starts a pause yet. If you need Faro off for a while, the honest way is to tell your allies first: anything that stops Faro reaches them as an alert.
+You can't pause monitoring in the beta. The menu can say **Paused until …**, but nothing in the beta starts a pause yet (a pause would end by itself after 24 hours at most). If you need Faro off for a while, the honest way is to tell your allies first: anything that stops Faro reaches them as an alert.
 
 ### 3.8 Uninstalling
+
+Uninstalling is one of [four ways to stop using Faro](MEMBER-GUIDE.md#the-four-ways-to-stop-using-faro). The others are removing the computer, **Leave Faro** on an iPhone, and deleting your account.
 
 In Terminal, with an administrator password:
 
@@ -241,7 +252,7 @@ Faro is for people who choose it for themselves. If someone pressured you to ins
 - **There is no quiet way out.** Every exit tells your allies first. If leaving openly is unsafe for you, put your safety first: Faro isn't more important than that. Talk to someone you trust, or, in an emergency, the emergency services.
 - **Ways out that need no administrator password:**
   - **Computers → Remove…** in the web app. The computer stops reporting at once, and your allies get an urgent alert. Faro stays installed on it until an administrator uninstalls it.
-  - **Settings → Delete your account** in the web app. Your allies are emailed straight away. For 7 days nothing else changes and the computer is still monitored, then everything about you is removed from the instance and it stops accepting your computers.
+  - **Settings → Delete your account** in the web app. Your allies are emailed straight away, or in their next digest. For 7 days nothing else changes and the computer is still monitored, then everything about you is removed from the instance and it stops accepting your computers.
 - **Uninstalling needs an administrator's name and password.** If someone else keeps it, you can't uninstall Faro yourself, but the two exits above still work, and removing the computer in the web app stops it reporting. Allies who hold the password are asked not to use it to stop you leaving ([ally guide](ALLY-GUIDE.md#an-ally-holding-the-administrator-password)).
 - **Your allies are told** in each case. Faro can't hide it.
 
@@ -266,7 +277,7 @@ The [member guide](MEMBER-GUIDE.md#if-this-wasnt-your-choice) says the same in m
 | Faro Agent is running, but Faro takes no screenshot for about 5 minutes while the Mac is in use | **Possible tampering**: "Faro couldn't see the screen 5 times in a row." | It shouldn't happen. A locked screen, sleep and logging out don't count. Idle time with the screen on does not pause Faro: it checks less often (about every 3 minutes instead of every minute), so a video playing untouched is still watched. But that has only been tested with simulated events, not on a real Mac (see [4.4](#44-not-yet-tested-on-real-macs)), so a false alarm here is possible: please report it. |
 | Screenshots keep failing (5 of 10) for any other reason | The same **"Faro couldn't see the screen … times in a row"** | Worth a problem report ([section 5](#5-reporting-problems)). |
 | Accessibility is switched off after being on | **Possible tampering**: "A permission Faro needs was turned off (accessibility)." | Sometimes innocent (a macOS update can switch permissions off), but ask. |
-| The Mac restarts, sleeps or is switched off | Nothing urgent. If it stays offline longer than the instance allows (3 hours unless the admin changed it): **"*Computer* stopped checking in"**, then **"*Computer* is back online"** | Yes: a closed laptop is the usual reason ([Missed check-ins](ALLY-GUIDE.md#missed-check-ins)). |
+| The Mac restarts, sleeps or is switched off | Nothing urgent. If it stays offline longer than the instance allows (3 hours unless the operator changed it): **"*Computer* stopped checking in"**, then **"*Computer* is back online"** | Yes: a closed laptop is the usual reason ([Missed check-ins](ALLY-GUIDE.md#missed-check-ins)). |
 | The instance itself is down | Nothing is blamed on the member. Faro keeps what it records and sends it later. | Yes. |
 | A file in Faro's installed folder is removed or changed (the image model or the website list) | **Possible tampering**: "A part of Faro was changed or damaged (domain list (missing))", or `image model (missing)` and similar | Not from setting up. Reinstalling the signed package puts the files back. |
 | A VPN is on, including iCloud Private Relay, Tailscale and work VPNs | Not an alert: the daily report's **Health** may say "A VPN was on." | Yes: many ordinary tools look like a VPN to Faro. |
@@ -289,7 +300,7 @@ Any app can keep a window out of screenshots and screen recordings. Faro then ca
 - **Zoom or Teams while sharing the screen;**
 - **video players with copy protection.**
 
-Only macOS's own windows (password and Touch ID prompts, the screenshot toolbar, the lock screen) are left out, and thin strips such as toolbars and call controls don't count. Each app is reported once, and again only after it has had no hidden window for a while.
+Only macOS's own windows (password and Touch ID prompts, the screenshot toolbar, the lock screen) are left out. Thin strips such as toolbars and call controls don't count until an app has 5 or more of them. An app is reported once its large window has been hidden for two checks in a row, again every hour while it goes on, and forgotten after 5 minutes without one. The alert names the app and who signed it, for example "Viewer (signed by Example Inc.)" or "Viewer (unsigned)", so two apps with the same name can be told apart.
 
 So when an alert names a password manager or a video-call app, the member was probably using it. A browser, an image viewer or an app you don't recognize deserves a question. A member who doesn't need the window can close it, or turn off the app's setting that hides its windows from screen sharing, if it has one.
 
@@ -303,7 +314,9 @@ The Faro project tests a lot automatically, but some things can only be checked 
 - **The status menu:** none of it has run on a real Mac yet. Times are shown in 24-hour format whatever the Mac's setting. **Can't reach *your instance*** shows from the first failed check-in, so a short network blip can show it briefly.
 - **The "Screen Recording is off" notice** on the Mac, and its **Open System Settings** button (on macOS 13 and 14 the setting is called Screen Recording).
 - **The "couldn't see the screen" check** with a real locked screen, display sleep, fast user switching and Power Nap, which may cause a false alarm ([4.1](#41-alerts-you-may-see-while-a-member-is-setting-up)).
-- **Hidden windows:** which of macOS's own windows read as hidden (a false alarm naming a part of macOS is possible), and which common apps hide windows large enough to be reported ([4.3](#43-a-window-was-hidden-from-faro)).
+- **Hidden windows:** which of macOS's own windows read as hidden (a false alarm naming a part of macOS is possible), and which common apps hide windows large enough to be reported ([4.3](#43-a-window-was-hidden-from-faro)). The signer names ("signed by …", "(unsigned)") have only been tried on a few apps.
+- **The hardened-runtime check:** it was tried on test programs and a third-party app, not on a release-signed Faro agent. If Faro Agent doesn't connect after you install a signed package, send a problem report.
+- **Uninstalling:** the uninstaller now ignores Ctrl+C once you have confirmed (it takes up to about 90 seconds), and resets Faro Agent's Screen Recording and Accessibility permissions, so a reinstall asks again. This has run only against stand-ins.
 - **Website list:** that the installed Faro loads the list the package includes, and the alert when it is missing.
 - **`faro-service status`** on an installed Mac. Right after the Mac wakes, it can look out of date for up to 30 seconds.
 - **`faro-service diagnose`** with `sudo` on an installed Mac, including writing to the Desktop ([section 5](#5-reporting-problems)).
@@ -319,7 +332,10 @@ The same kinds of alert apply to a Windows PC, with these differences.
 - **Website blocking** has not run on a Windows PC. The name-resolution rule, the per-adapter DNS fallback, the firewall rules that stop encrypted DNS, the hosts-file check and the block screen are tested with fakes only. There is no installer in this beta to try them with.
 
 - **Tamper alerts.** The service stopped (its check-ins stop, so allies get a missed check-in alert), an agent is killed, the clock is changed, or Faro's program files are made writable by someone who isn't an administrator. A VPN is not an alert, as on a Mac: the daily report's **Health** may mention it ([4.1](#41-alerts-you-may-see-while-a-member-is-setting-up)). A virtual machine is treated the same as on a Mac.
-- **Hidden windows.** A window excluded from capture is reported by app name, as on a Mac ([4.3](#43-a-window-was-hidden-from-faro)). Windows' own programs in `System32` and `SystemApps` are allowed, except script hosts.
+- **Hidden windows.** A window excluded from capture is reported by app name and signer, as on a Mac ([4.3](#43-a-window-was-hidden-from-faro)). Windows' own programs in `System32` and `SystemApps` are allowed, except script hosts.
+- **Windows' own protection of Faro.** The agent is started with some of Windows' extra protections against loading other code. They stop short of a signature rule, because that would stop some graphics drivers' files loading, so a member's own program can still get code into it by other routes. Allies are told if the agent stops, as always.
+- **A desktop the member made.** A program that creates its own desktop and shuts the agent out of it looks like the secure desktop (UAC, the lock screen): captures from it fail and count towards "Faro couldn't see the screen".
+- **Updates and the signer.** A build with a signer compiled in ignores `ipc.agent_requirement` in `service.toml`, and the installer no longer writes one.
 - **The lock screen.** The lock screen, UAC prompts and the Ctrl+Alt+Del screen can't be captured. They are recorded as unavailable, not as tamper. Video with copy protection shows black.
 - **Some sessions.** Some Remote Desktop sessions and virtual machines can't be captured the usual way, so Faro falls back to an older Windows method (called GDI), which is slower and may miss some windows.
 - **Websites.** Faro reads the address bar of Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen and Floorp. Only the site's name leaves the computer (for example `https://example.com/`), never the page or what was typed in it. Private windows can't be told apart, and Chrome hides `http://`, so a plain-http site shows as https (the host is right). Browsers are recognized by their program's file name, so a renamed copy of a browser is judged by the screen alone, as an unknown app.
@@ -336,6 +352,7 @@ The alerts an iPhone can send, and what to say about each, are in the [ally guid
 - **One VPN at a time.** Another VPN takes over, and Faro reports it as **Another VPN took over**.
 - **Bursts may be noise.** A burst of blocked lookups is flagged from its count and timing. Adverts and link previews can cause one, and the thresholds are set from beta data.
 - **Silence looks like a missed check-in.** A phone that is asleep, switched off or out of signal is reported with the title ***name* hasn't checked in for *N* hours** until it reconnects. The grace period for phones is the same as for computers, for now. [TO FILL IN: confirm after the beta shows how long phones sleep (IOS.md §19).]
+- **A restore starts Faro over.** The app's files are kept out of iPhone backups. If you restore a phone or set up a new one from a backup, Faro finds its enrollment without its keys and starts again: enroll the phone again, and your allies see a new phone. Whether iOS honours the exclusion for this folder hasn't been confirmed on a real phone.
 - **Offline removal is invisible at once.** If a member turns off Screen Time access and deletes the app without a connection, the alert never leaves the phone. Allies get a missed check-in instead.
 - **Expected alerts while you test.** Turning off the VPN, Connect On Demand or Screen Time to test them sends the alerts in the ally guide. Tell your allies first, so these don't come as a surprise.
 - **Problem reports from an iPhone.** The report in [section 5](#5-reporting-problems) is made on a Mac or PC. [TO FILL IN: say how an iPhone member sends a problem report.]
@@ -351,7 +368,7 @@ When something doesn't work, make a **problem report** on the Mac. Someone with 
 sudo /Library/Faro/bin/faro-service diagnose
 ```
 
-It lists what it will put in the report and writes nothing until you agree: **s** shows everything, **y** writes it, anything else stops. The report is a zip on the Desktop, `faro-report-`*date*`-`*time*`Z.zip`, that only your account can open. Web addresses, email addresses, other computers' and websites' names, window titles and app names are taken out. It never contains keys, passwords, screenshots, or what Faro reported. **Report a problem…** in the Faro icon's menu shows the same steps and copies the command. The details are in [Reporting a problem](MEMBER-GUIDE.md#reporting-a-problem) and, for the technically minded, [Problem reports](DEVELOPMENT.md#problem-reports).
+It lists what it will put in the report and writes nothing until you agree: **s** shows everything, **y** writes it, anything else stops. The report is a zip on the Desktop, `faro-report-`*date*`-`*time*`Z.zip`, that only your account can open. Web addresses, email addresses, other computers' and websites' names, window titles, app names, and the names of this computer and its accounts are taken out. It never contains keys, passwords, screenshots, or what Faro reported. **Report a problem…** in the Faro icon's menu shows the same steps and copies the command. The details are in [Reporting a problem](MEMBER-GUIDE.md#reporting-a-problem) and, for the technically minded, [Problem reports](DEVELOPMENT.md#problem-reports).
 
 - If macOS asks whether Terminal may access the Desktop, allow it, or save the report elsewhere: `sudo /Library/Faro/bin/faro-service diagnose --output ~/Documents`.
 - Read it before you send it, if you like: it is a folder of plain-text files.
@@ -372,7 +389,7 @@ Send the zip to **[TO FILL IN: where to send problem reports]**, with a few word
 
 1. **Tell your allies** first, so the alerts don't come as a surprise.
 2. **Uninstall Faro on each computer** ([3.8](#38-uninstalling)). Allies get "Faro was uninstalled". Problem reports you saved on the Desktop are your own files: Faro doesn't remove them.
-3. **Delete your account** in the web app: **Settings**, then **Delete your account** at the bottom. Your allies are emailed straight away. For 7 days nothing else changes and you can cancel. After that, once everyone has been told, the instance removes everything about you.
+3. **Delete your account** in the web app: **Settings**, then **Delete your account** at the bottom. Your allies are emailed straight away, or in their next digest. For 7 days nothing else changes and you can cancel. After that, once everyone has been told, the instance removes everything about you.
 
 If you delete your account without uninstalling, your computers keep being monitored until the 7 days are up; after that the instance refuses them, and they report nothing more. Uninstall Faro on them anyway.
 

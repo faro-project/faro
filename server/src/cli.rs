@@ -88,6 +88,10 @@ pub enum Command {
         /// Path to faro.toml (optional; FARO_* env vars override it).
         #[arg(long, env = "FARO_CONFIG")]
         config: Option<PathBuf>,
+        /// Check it as `serve --behind-proxy` runs it (the same as
+        /// `behind_proxy = true` in the config).
+        #[arg(long)]
+        behind_proxy: bool,
         /// Development mode (see `serve --dev`).
         #[arg(long)]
         dev: bool,
@@ -243,6 +247,15 @@ pub fn load_config(
     cfg.behind_proxy |= behind_proxy;
     cfg.dev |= dev;
     cfg.validate()?;
+    if cfg.dev && cfg.public_url.starts_with("https://") && !cfg.dev_allow_https {
+        return Err(ConfigError::Invalid(format!(
+            "dev mode is on (dev = true, FARO_DEV or --dev) but public_url {:?} is https://. \
+             Dev mode turns off the Secure cookie, the __Host- prefix and HSTS, and prints every \
+             email, sign-in links included, to the log when SMTP is not set. Turn dev mode off, \
+             or set dev_allow_https = true (FARO_DEV_ALLOW_HTTPS=true) if you mean it",
+            cfg.public_url
+        )));
+    }
     Ok(cfg)
 }
 
@@ -307,6 +320,12 @@ async fn run_init(cfg: Config) -> Result<(), CliError> {
 async fn run_serve(cfg: Config) -> Result<(), CliError> {
     if cfg.uses_postgres() {
         tracing::warn!("Postgres database: {}", crate::db::POSTGRES_UNSUPPORTED);
+    }
+    if cfg.dev {
+        tracing::warn!(
+            "DEV MODE IS ON: cookies are not Secure, HSTS is off, and with SMTP unset every email, \
+             sign-in links included, is printed to stderr. Never use this for a real instance"
+        );
     }
     let listen = cfg.listen;
     let mailer = mailer_for(&cfg)?;
@@ -603,10 +622,12 @@ pub fn main() -> ExitCode {
                     }
                     Command::Doctor {
                         config,
+                        behind_proxy,
                         dev,
                         no_smtp_check,
                     } => {
-                        let cfg = load_config(config.as_deref(), std::env::vars(), false, dev)?;
+                        let cfg =
+                            load_config(config.as_deref(), std::env::vars(), behind_proxy, dev)?;
                         run_doctor(cfg, !no_smtp_check).await
                     }
                     Command::Updates { action } => run_updates(action).await,
@@ -673,6 +694,42 @@ mod tests {
             "Ann",
         ]);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn dev_mode_with_an_https_public_url_is_refused_unless_allowed() {
+        let env = |extra: &[(&str, &str)]| {
+            let mut v = vec![(
+                "FARO_PUBLIC_URL".to_owned(),
+                "https://faro.example.org".to_owned(),
+            )];
+            v.extend(
+                extra
+                    .iter()
+                    .map(|(k, x)| ((*k).to_owned(), (*x).to_owned())),
+            );
+            v
+        };
+        let e = load_config(None, env(&[]), true, true).unwrap_err();
+        assert!(e.to_string().contains("dev mode is on"), "{e}");
+        assert!(load_config(None, env(&[("FARO_DEV", "true")]), true, false).is_err());
+        assert!(load_config(None, env(&[]), true, false).is_ok());
+        let ok = env(&[("FARO_DEV_ALLOW_HTTPS", "true")]);
+        assert!(load_config(None, ok, true, true).is_ok());
+    }
+
+    #[test]
+    fn doctor_takes_behind_proxy_like_serve() {
+        // #242: a server started with --behind-proxy was reported as
+        // `FAIL tls` by a doctor that couldn't be told the same.
+        let cli = Cli::try_parse_from(["faro-server", "doctor", "--behind-proxy"]).expect("parses");
+        assert!(matches!(
+            cli.command,
+            Command::Doctor {
+                behind_proxy: true,
+                ..
+            }
+        ));
     }
 
     #[test]

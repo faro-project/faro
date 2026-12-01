@@ -76,7 +76,7 @@
 			<input
 				type="checkbox"
 				checked={status}
-				disabled={busy || readOnly}
+				disabled={busy || (readOnly && !status)}
 				onchange={(e) => change({ share_status: e.currentTarget.checked, share_allies: allies })}
 			/>
 			<span>
@@ -95,7 +95,7 @@
 			<input
 				type="checkbox"
 				checked={allies}
-				disabled={busy || readOnly}
+				disabled={busy || (readOnly && !allies)}
 				onchange={(e) => change({ share_status: status, share_allies: e.currentTarget.checked })}
 			/>
 			<span>

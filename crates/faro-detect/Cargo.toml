@@ -42,10 +42,11 @@ required-features = ["onnx"]
 proptest.workspace = true
 tempfile.workspace = true
 base64.workspace = true
-# For the domains-compile example only.
+# For the domains-compile example only (idna: A-labels at build time).
 anyhow.workspace = true
 clap.workspace = true
 toml.workspace = true
+idna.workspace = true
 
 # Builds the domain category bundle from domains/sources.toml (see
 # docs/DEVELOPMENT.md). A project tool, never part of a shipped client.

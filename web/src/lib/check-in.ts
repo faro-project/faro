@@ -36,6 +36,7 @@ import {
 } from './reach-out.ts';
 import type { RosterState } from './crypto/roster.ts';
 import { messageText } from './crypto/group.ts';
+import { localStore } from './storage.ts';
 
 export type { CheckInText };
 export { MAX_NAMED, MAX_NOTE_CHARS, NOT_IN_ROSTER, noteLength };
@@ -273,14 +274,6 @@ export function checkInPromptDue(
 	return lastPromptedFor !== nextMeetingAtMs;
 }
 
-function storage(): Storage | null {
-	try {
-		return globalThis.localStorage ?? null;
-	} catch {
-		return null;
-	}
-}
-
 const promptKey = (userId: string, groupId: string) =>
 	`faro.checkin-prompt.v1.${userId}.${groupId}`;
 
@@ -288,7 +281,7 @@ const promptKey = (userId: string, groupId: string) =>
 export function loadPromptSetting(
 	userId: string,
 	groupId: string,
-	store: Storage | null = storage()
+	store: Storage | null = localStore()
 ): { enabled: boolean; dismissedFor: number | null } {
 	try {
 		const v = JSON.parse(store?.getItem(promptKey(userId, groupId)) ?? 'null') as {
@@ -308,7 +301,7 @@ export function savePromptSetting(
 	userId: string,
 	groupId: string,
 	v: { enabled: boolean; dismissedFor: number | null },
-	store: Storage | null = storage()
+	store: Storage | null = localStore()
 ) {
 	try {
 		store?.setItem(promptKey(userId, groupId), JSON.stringify(v));

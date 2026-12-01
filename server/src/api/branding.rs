@@ -154,6 +154,7 @@ pub async fn admin_patch(
 ) -> AppResult<Json<AdminBranding>> {
     s.require_admin()?;
     let mut tx = state.db().begin_write().await?;
+    s.recheck_admin(&mut *tx).await?;
     let current = repo::get(&mut *tx).await?.settings;
     let next = current
         .apply(&patch)
@@ -191,6 +192,8 @@ pub async fn admin_put_logo(
         .await
         .map_err(|e| AppError::internal(format!("logo task failed: {e}")))?
         .map_err(logo_error)?;
+    // Checked again now that the upload has been read.
+    s.recheck_admin(state.db().pool()).await?;
     repo::set_logo(state.db().pool(), &logo, state.now_ms()).await?;
     tracing::info!(admin = %s.user.id, "instance logo changed");
     Ok(Json(admin_view(&state).await?))
@@ -202,6 +205,7 @@ pub async fn admin_delete_logo(
     s: SessionUser,
 ) -> AppResult<Json<AdminBranding>> {
     s.require_admin()?;
+    s.recheck_admin(state.db().pool()).await?;
     if repo::remove_logo(state.db().pool(), state.now_ms()).await? {
         tracing::info!(admin = %s.user.id, "instance logo removed");
     }

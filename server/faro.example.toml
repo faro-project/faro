@@ -1,7 +1,10 @@
 # Faro instance configuration.
 #
-# Every setting can also be overridden with an environment variable
-# (shown next to each one), which is convenient in docker-compose.
+# Most settings can also be overridden with an environment variable (shown next
+# to each one), which is convenient in docker-compose. Two have none:
+# rate_limit.magic_links_per_email_per_hour and tls.acme_directory. FARO_LOG
+# (log detail) and FARO_CONFIG (the path of this file) exist only as variables,
+# and so do the per-device limits (docs/SELF-HOSTING.md, "Device limits").
 # Start with `faro-server init --config faro.toml`, then `faro-server serve --config faro.toml`.
 
 # Where the identity key, the SQLite database and encrypted blobs are stored.   FARO_DATA_DIR
@@ -15,15 +18,21 @@ data_dir = "/var/lib/faro"
 # The address members and allies use to reach this instance.                   FARO_PUBLIC_URL
 public_url = "https://faro.example.org"
 
-# Address to listen on.                                                         FARO_LISTEN
-listen = "0.0.0.0:8080"
+# Address to listen on. Behind a proxy on this machine, keep it on loopback so  FARO_LISTEN
+# only the proxy can reach Faro. With built-in HTTPS (no proxy), use
+# "0.0.0.0:443" and set behind_proxy = false.
+listen = "127.0.0.1:8080"
 
 # Set when running behind Caddy/nginx/Traefik/Cloudflare Tunnel, so client IPs  FARO_BEHIND_PROXY
-# are taken from X-Forwarded-For (used for rate limiting).
+# are taken from X-Forwarded-For (used for rate limiting). The proxy must set or
+# overwrite that header (see docs/SELF-HOSTING.md, "Behind a reverse proxy");
+# Faro only trusts it from loopback and private addresses.
 behind_proxy = true
 
 # Development only: allows http:// public URLs and prints emails to the console. FARO_DEV
 dev = false
+# Allow dev together with an https:// public_url (refused otherwise).                FARO_DEV_ALLOW_HTTPS
+# dev_allow_https = false
 
 [instance]
 # Shown to members when they enroll a device.                                   FARO_INSTANCE_NAME
@@ -67,6 +76,8 @@ magic_links_per_email_per_hour = 5
 # acme_domain = "faro.example.org"
 # acme_contact = "admin@example.org"
 # acme_production = true
+# Another certificate authority or a test one (set only in this file, no variable):
+# acme_directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 # 2) A certificate you manage yourself (PEM chain + key; reloaded on restart). FARO_TLS_CERT_PATH / _KEY_PATH
 # cert_path = "/etc/faro/fullchain.pem"
 # key_path = "/etc/faro/privkey.pem"

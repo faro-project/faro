@@ -17,10 +17,12 @@ object Permissions {
     fun state(context: Context): SetupState = SetupState(
         notifications = NotificationManagerCompat.from(context).areNotificationsEnabled(),
         accessibility = isAccessibilityEnabled(context),
-        deviceAdmin = context.getSystemService(DevicePolicyManager::class.java)
-            .isAdminActive(adminComponent(context)),
+        deviceAdmin = isAdminActive(context),
         batteryExempt = isBatteryExempt(context),
     )
+
+    fun isAdminActive(context: Context): Boolean =
+        context.getSystemService(DevicePolicyManager::class.java).isAdminActive(adminComponent(context))
 
     fun isBatteryExempt(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)

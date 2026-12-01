@@ -11,9 +11,6 @@ use rand::Rng;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-/// Longest reason put into a tamper event.
-const MAX_REASON_CHARS: usize = 200;
-
 /// When the first check runs, if not overridden: a few minutes after start,
 /// so a freshly updated service settles first, and so many computers
 /// rebooted at once don't hit the instance together.
@@ -27,9 +24,11 @@ fn jitter(every: Duration) -> Duration {
 }
 
 /// The tamper signal for a package that failed its signature check
-/// (ARCHITECTURE.md §3.7, "Binary or model integrity failure").
+/// (ARCHITECTURE.md §3.7, "Binary or model integrity failure"). The reason
+/// can quote the package (a signer's name), so it is cut and cleaned like
+/// every diagnostic ([`short_reason`]).
 pub fn rejected_package_signal(version: &faro_update::Version, reason: &str) -> TamperSignal {
-    let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
+    let reason = short_reason(reason);
     TamperSignal::IntegrityFailure {
         component: format!("update package {version}: {reason}"),
     }
@@ -40,6 +39,10 @@ pub fn rejected_package_signal(version: &faro_update::Version, reason: &str) -> 
 fn describe(outcome: &Result<Outcome, CheckError>) -> (String, bool) {
     let text = match outcome {
         Ok(Outcome::Unavailable) => "the instance has no release to offer".to_owned(),
+        Ok(Outcome::Stale { .. }) => format!(
+            "the instance has offered no verified release for over {} days",
+            crate::update::STALE_AFTER_MS / 86_400_000
+        ),
         Ok(Outcome::UpToDate) => "up to date".to_owned(),
         Ok(Outcome::NotInstallable { version }) => {
             format!("{version} is available; this build does not install updates")
@@ -55,7 +58,10 @@ fn describe(outcome: &Result<Outcome, CheckError>) -> (String, bool) {
     };
     let failed = matches!(
         outcome,
-        Ok(Outcome::GaveUp { .. } | Outcome::Rejected { .. } | Outcome::PreviouslyRejected { .. })
+        Ok(Outcome::GaveUp { .. }
+            | Outcome::Rejected { .. }
+            | Outcome::PreviouslyRejected { .. }
+            | Outcome::Stale { .. })
     );
     (short_reason(&text), failed)
 }
@@ -161,5 +167,23 @@ async fn check_artifacts(updater: &ClientUpdater, artifacts: &Artifacts) {
             }
         }
         Err(e) => tracing::warn!(error = %e, "update check failed; will retry"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rejected_package_reason_is_cut_and_cleaned_like_any_diagnostic() {
+        let v = faro_update::Version::new(1, 2, 3);
+        let raw = format!("signer \u{1b}[31mEvil\u{7}\n{}", "x".repeat(500));
+        let TamperSignal::IntegrityFailure { component } = rejected_package_signal(&v, &raw) else {
+            panic!("an integrity failure");
+        };
+        assert!(!component.chars().any(char::is_control));
+        let reason = component.strip_prefix("update package 1.2.3: ").unwrap();
+        assert_eq!(reason, short_reason(&raw));
+        assert_eq!(reason.chars().count(), faro_ipc::status::MAX_REASON_CHARS);
     }
 }

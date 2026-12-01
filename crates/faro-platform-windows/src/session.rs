@@ -9,10 +9,11 @@
 //!   WTSSessionInfoEx)` (`WTS_SESSIONSTATE_LOCK`). Windows 7 and Server 2008
 //!   R2 report that flag inverted; Faro needs Windows 10 22H2 or later, where
 //!   it is correct. When the flag reads "unknown", the input desktop decides
-//!   instead (see [`input_desktop`]): a session whose input desktop is not
-//!   the one the agent runs on is showing the logon desktop, which is what a
-//!   locked session shows. That fallback also reads a UAC prompt as
-//!   "locked" for as long as it is up.
+//!   instead (see [`input_desktop`]): a session whose input desktop is the
+//!   system's (one the agent can't open, or one SYSTEM owns) is showing the
+//!   logon desktop, which is what a locked session shows. That fallback
+//!   also reads a UAC prompt as "locked" for as long as it is up. A desktop
+//!   a user made never reads as locked.
 //! * **Display asleep**: `GUID_CONSOLE_DISPLAY_STATE` through
 //!   `PowerSettingRegisterNotification` with a callback (no window needed).
 //!   Windows calls the callback once with the current state on registration
@@ -31,8 +32,8 @@
 //!
 //! # Change detection
 //!
-//! [`SessionState::poll_changes`] diffs successive snapshots ([`diff`]),
-//! exactly as the macOS implementation does: the agent already ticks every
+//! [`SessionState::poll_changes`] diffs successive snapshots ([`diff`],
+//! shared with macOS in `faro_platform::session`): the agent already ticks every
 //! few seconds, and a poll needs no message window or service control
 //! handler (`WTSRegisterSessionNotification` needs a window and a message
 //! loop on the platform thread). A transition that reverts entirely between
@@ -42,17 +43,33 @@
 //!
 //! While UAC's consent prompt, Ctrl+Alt+Del or the lock/logon screen is up,
 //! the *input desktop* is `Winlogon`, which a normal user process can't
-//! open. [`input_desktop`] reports that as [`InputDesktop::Inaccessible`]
-//! (or [`InputDesktop::Other`] when it can be opened but isn't ours).
-//! Capture treats both as "the screen is not available", never as tamper.
+//! open. [`input_desktop`] reports that as [`InputDesktop::Inaccessible`],
+//! and a desktop it can open but isn't ours as [`InputDesktop::Other`],
+//! with whether SYSTEM owns it (the screen saver's desktop). Only those two
+//! are the system's ([`InputDesktop::is_benign_pause`]); the name is never
+//! trusted, since a user can create a desktop called `Screen-saver` or
+//! `Disconnect`. A desktop a user made (`CreateDesktop` + `SwitchDesktop`)
+//! is owned by that user and is captured; if the agent can't follow it
+//! there, the capture fails as `OtherDesktop`. A user-made desktop whose
+//! DACL shuts the agent out reads as `Inaccessible`, like the secure
+//! desktop: the agent can't tell them apart. Either way the capture fails,
+//! and the service counts every failed capture towards `capture_failing`
+//! (ARCHITECTURE.md §3.7): a UAC prompt is usually gone within a capture or
+//! two, a desktop that hides the screen is not.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use faro_platform::session::SessionWatch;
+pub use faro_platform::session::{diff, SessionSnapshot, SLEEP_DETECTION_THRESHOLD};
 use faro_platform::{SessionChange, SessionState};
 use windows::core::PWSTR;
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_WINDOW_OBJECT};
+use windows::Win32::Security::{
+    IsWellKnownSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+};
 use windows::Win32::System::Power::{
     PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING,
 };
@@ -73,11 +90,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINF
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE, SM_REMOTESESSION,
 };
-
-/// Growth in accumulated sleep time between polls that counts as a system
-/// sleep. The two clocks are not read atomically and tick at different
-/// resolutions, so tiny differences are noise; real sleeps last seconds.
-pub const SLEEP_DETECTION_THRESHOLD: Duration = Duration::from_secs(2);
 
 /// `WTS_CONNECTSTATE_CLASS` values we care about.
 const WTS_ACTIVE: i32 = 0;
@@ -108,8 +120,13 @@ pub(crate) fn idle_ms(now: u32, last_input: u32) -> u64 {
 pub enum InputDesktop {
     /// Input goes to the desktop this thread runs on (normally `Default`).
     Ours,
-    /// Input goes to another desktop we could open (its name).
-    Other(String),
+    /// Input goes to another desktop we could open.
+    Other {
+        name: String,
+        /// Its owner is LocalSystem: one of the system's own desktops (the
+        /// screen saver's). `false` when the owner couldn't be read.
+        system_owned: bool,
+    },
     /// The input desktop can't be opened: in a user process this means the
     /// secure desktop (`Winlogon`: lock screen, UAC, Ctrl+Alt+Del), or a
     /// session that is not attached to a console or remote client.
@@ -123,27 +140,19 @@ impl InputDesktop {
 }
 
 impl InputDesktop {
-    /// Whether this is a desktop the OS itself uses and a user process can
-    /// not capture: a benign pause, not something a user set up. The real
-    /// secure desktop (`Winlogon`) can't be opened at all by a user process
-    /// and shows up as [`InputDesktop::Inaccessible`]; the names here cover
-    /// the other system-owned desktops. Any other desktop that *can* be
-    /// opened was created by a user (`CreateDesktop` + `SwitchDesktop`, e.g.
-    /// Sysinternals Desktops) and must be captured, not treated as a pause.
+    /// Whether this is a desktop of the system's that a user process can't
+    /// capture, a pause rather than something a user set up: one the agent
+    /// can't open at all (the secure desktop, `Winlogon`), or one owned by
+    /// SYSTEM. Never by name (see module docs). Any other desktop was
+    /// created by a user (`CreateDesktop` + `SwitchDesktop`, e.g.
+    /// Sysinternals Desktops) and must be captured.
     pub fn is_benign_pause(&self) -> bool {
         match self {
             InputDesktop::Ours => false,
             InputDesktop::Inaccessible => true,
-            InputDesktop::Other(name) => is_system_desktop_name(name),
+            InputDesktop::Other { system_owned, .. } => *system_owned,
         }
     }
-}
-
-/// Names of desktops the system creates (never a user's own).
-pub fn is_system_desktop_name(name: &str) -> bool {
-    ["Winlogon", "Screen-saver", "Disconnect"]
-        .iter()
-        .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// Why the thread could not follow the input desktop.
@@ -191,7 +200,7 @@ pub fn current_thread_desktop_name() -> Option<String> {
 pub fn attach_input_desktop() -> Result<Option<DesktopGuard>, AttachError> {
     let name = match input_desktop() {
         InputDesktop::Ours => return Ok(None),
-        InputDesktop::Other(n) => n,
+        InputDesktop::Other { name, .. } => name,
         InputDesktop::Inaccessible => String::new(),
     };
     let fail = |stage, e: windows::core::Error| AttachError {
@@ -258,14 +267,25 @@ fn object_name(handle: HANDLE) -> Option<String> {
 
 /// Which desktop receives input right now (see [`InputDesktop`]).
 pub fn input_desktop() -> InputDesktop {
+    const READ_CONTROL: u32 = 0x0002_0000;
     // SAFETY: OpenInputDesktop has no pointer arguments; the handle it
     // returns is closed below.
+    let open = |rights: u32| unsafe {
+        OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(rights),
+        )
+    };
+    // READ_CONTROL to read the owner; a desktop that grants less is still
+    // named (and then not taken for the system's).
     let input: HDESK =
-        match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
+        match open(DESKTOP_READOBJECTS.0 | READ_CONTROL).or_else(|_| open(DESKTOP_READOBJECTS.0)) {
             Ok(h) => h,
             Err(_) => return InputDesktop::Inaccessible,
         };
     let input_name = object_name(HANDLE(input.0));
+    let system_owned = owned_by_system(HANDLE(input.0));
     // SAFETY: `input` came from OpenInputDesktop and is closed once.
     let _ = unsafe { CloseDesktop(input) };
     // SAFETY: GetThreadDesktop returns a handle owned by the system that
@@ -275,9 +295,41 @@ pub fn input_desktop() -> InputDesktop {
         .and_then(|h| object_name(HANDLE(h.0)));
     match (input_name, ours) {
         (Some(i), Some(o)) if i.eq_ignore_ascii_case(&o) => InputDesktop::Ours,
-        (Some(i), _) => InputDesktop::Other(i),
+        (Some(name), _) => InputDesktop::Other { name, system_owned },
         (None, _) => InputDesktop::Inaccessible,
     }
+}
+
+/// Whether the owner of a window-station object (a desktop) is
+/// LocalSystem. `false` when it can't be read (the handle lacks
+/// `READ_CONTROL`). A user can only make themselves (or a group they may
+/// name as owner) the owner of what they create, never SYSTEM.
+pub fn owned_by_system(object: HANDLE) -> bool {
+    let mut owner = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: valid out pointers; `sd` is freed below and `owner` points
+    // into it.
+    let err = unsafe {
+        GetSecurityInfo(
+            object,
+            SE_WINDOW_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+    };
+    if err.is_err() || sd.0.is_null() {
+        return false;
+    }
+    // SAFETY: `owner` points into `sd`, alive until the LocalFree below.
+    let system =
+        !owner.0.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) }.as_bool();
+    // SAFETY: allocated by GetSecurityInfo, freed once.
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    system
 }
 
 /// The lock flag of a WTS session.
@@ -368,17 +420,17 @@ pub fn is_remote_session() -> bool {
 }
 
 /// Whether the session is locked: WTS's lock flag, or, when that is
-/// unknown, an input desktop that isn't ours (see module docs).
+/// unknown, the system's desktop at the screen (see module docs).
 pub fn screen_locked() -> bool {
     let wts = current_wts_session().map_or(WtsLock::Unknown, |s| s.lock);
-    locked_from(wts, || input_desktop().is_ours())
+    locked_from(wts, || input_desktop().is_benign_pause())
 }
 
-pub(crate) fn locked_from(wts: WtsLock, input_is_ours: impl FnOnce() -> bool) -> bool {
+pub(crate) fn locked_from(wts: WtsLock, system_desktop: impl FnOnce() -> bool) -> bool {
     match wts {
         WtsLock::Locked => true,
         WtsLock::Unlocked => false,
-        WtsLock::Unknown => !input_is_ours(),
+        WtsLock::Unknown => system_desktop(),
     }
 }
 
@@ -459,53 +511,19 @@ pub(crate) fn asleep_from(total_ms: u64, unbiased_100ns: u64) -> Duration {
         .saturating_sub(Duration::from_nanos(unbiased_100ns.saturating_mul(100)))
 }
 
-/// One observation of the session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionSnapshot {
-    pub locked: bool,
-    pub display_asleep: bool,
-    /// Total time the system has spent asleep since boot.
-    pub slept: Duration,
-}
-
-impl SessionSnapshot {
-    pub fn now() -> Self {
-        SessionSnapshot {
-            locked: screen_locked(),
-            display_asleep: display_asleep(),
-            slept: time_asleep_since_boot(),
-        }
+/// The session as it is now.
+pub fn snapshot() -> SessionSnapshot {
+    SessionSnapshot {
+        locked: screen_locked(),
+        display_asleep: display_asleep(),
+        slept: time_asleep_since_boot(),
     }
-}
-
-/// Changes between two snapshots, in the order they most plausibly happened:
-/// "going down" edges, then a sleep/wake pair, then "coming up" edges (the
-/// same rule as the macOS implementation).
-pub fn diff(prev: &SessionSnapshot, next: &SessionSnapshot) -> Vec<SessionChange> {
-    let mut out = Vec::new();
-    if !prev.locked && next.locked {
-        out.push(SessionChange::Locked);
-    }
-    if !prev.display_asleep && next.display_asleep {
-        out.push(SessionChange::DisplaySleep);
-    }
-    if next.slept.saturating_sub(prev.slept) >= SLEEP_DETECTION_THRESHOLD {
-        out.push(SessionChange::SystemSleep);
-        out.push(SessionChange::SystemWake);
-    }
-    if prev.locked && !next.locked {
-        out.push(SessionChange::Unlocked);
-    }
-    if prev.display_asleep && !next.display_asleep {
-        out.push(SessionChange::DisplayWake);
-    }
-    out
 }
 
 /// [`SessionState`] for Windows.
 #[derive(Debug)]
 pub struct WinSession {
-    last: SessionSnapshot,
+    watch: SessionWatch,
 }
 
 impl Default for WinSession {
@@ -521,16 +539,14 @@ impl WinSession {
     pub fn new() -> Self {
         ensure_display_watch();
         WinSession {
-            last: SessionSnapshot::now(),
+            watch: SessionWatch::new(snapshot()),
         }
     }
 
     /// Feed an externally taken snapshot (tests, or callers that already
     /// sampled the state this tick).
     pub fn observe(&mut self, next: SessionSnapshot) -> Vec<SessionChange> {
-        let changes = diff(&self.last, &next);
-        self.last = next;
-        changes
+        self.watch.observe(next)
     }
 }
 
@@ -548,32 +564,67 @@ impl SessionState for WinSession {
     }
 
     fn poll_changes(&mut self) -> Vec<SessionChange> {
-        self.observe(SessionSnapshot::now())
+        self.observe(snapshot())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn other(name: &str, system_owned: bool) -> InputDesktop {
+        InputDesktop::Other {
+            name: name.into(),
+            system_owned,
+        }
+    }
+
+    /// #221: a user-made desktop named like a system one is not a pause.
     #[test]
     fn only_system_desktops_are_a_benign_pause() {
         assert!(InputDesktop::Inaccessible.is_benign_pause());
-        assert!(InputDesktop::Other("Winlogon".into()).is_benign_pause());
-        assert!(InputDesktop::Other("screen-saver".into()).is_benign_pause());
-        // A desktop a user made with CreateDesktop must be captured.
-        assert!(!InputDesktop::Other("Desktop2".into()).is_benign_pause());
-        assert!(!InputDesktop::Other("Default".into()).is_benign_pause());
+        assert!(other("Screen-saver", true).is_benign_pause());
+        for name in [
+            "Winlogon",
+            "Screen-saver",
+            "Disconnect",
+            "Desktop2",
+            "Default",
+        ] {
+            assert!(!other(name, false).is_benign_pause(), "{name}");
+        }
         assert!(!InputDesktop::Ours.is_benign_pause());
     }
 
-    use super::*;
-    use SessionChange::*;
-
-    fn snap(locked: bool, display_asleep: bool, slept_s: u64) -> SessionSnapshot {
-        SessionSnapshot {
-            locked,
-            display_asleep,
-            slept: Duration::from_secs(slept_s),
+    /// A desktop this test creates is owned by the test's user, never by
+    /// SYSTEM, whatever it is called.
+    #[test]
+    fn a_desktop_a_user_creates_is_not_the_systems() {
+        use windows::core::w;
+        use windows::Win32::System::StationsAndDesktops::CreateDesktopW;
+        const READ_CONTROL: u32 = 0x0002_0000;
+        // SAFETY: a new desktop with default security, closed below.
+        let desk = unsafe {
+            CreateDesktopW(
+                w!("Screen-saver-faro-test"),
+                None,
+                None,
+                DESKTOP_CONTROL_FLAGS(0),
+                DESKTOP_READOBJECTS.0 | READ_CONTROL,
+                None,
+            )
+        };
+        let Ok(desk) = desk else {
+            eprintln!("skipped: CreateDesktopW failed (no interactive window station)");
+            return;
+        };
+        if crate::acl::running_as_system() {
+            eprintln!("skipped: running as SYSTEM, which owns what it creates");
+        } else {
+            assert!(!owned_by_system(HANDLE(desk.0)));
         }
+        // SAFETY: created above, closed once.
+        let _ = unsafe { CloseDesktop(desk) };
     }
 
     #[test]
@@ -589,10 +640,11 @@ mod tests {
         assert_eq!(lock_from_flags(1), WtsLock::Unlocked);
         assert_eq!(lock_from_flags(-1), WtsLock::Unknown);
         assert_eq!(lock_from_flags(7), WtsLock::Unknown);
-        assert!(locked_from(WtsLock::Locked, || true));
-        assert!(!locked_from(WtsLock::Unlocked, || false));
-        assert!(locked_from(WtsLock::Unknown, || false));
-        assert!(!locked_from(WtsLock::Unknown, || true));
+        assert!(locked_from(WtsLock::Locked, || false));
+        assert!(!locked_from(WtsLock::Unlocked, || true));
+        assert!(locked_from(WtsLock::Unknown, || true));
+        // A desktop a user made is not a lock screen.
+        assert!(!locked_from(WtsLock::Unknown, || false));
     }
 
     #[test]
@@ -602,61 +654,6 @@ mod tests {
         // Unbiased ahead of total (resolution noise) saturates at zero.
         assert_eq!(asleep_from(1_000, 20_000_000), Duration::ZERO);
         assert_eq!(asleep_from(0, u64::MAX), Duration::ZERO);
-    }
-
-    #[test]
-    fn no_change_no_events() {
-        let s = snap(false, false, 10);
-        assert!(diff(&s, &s).is_empty());
-        let l = snap(true, true, 10);
-        assert!(diff(&l, &l).is_empty());
-    }
-
-    #[test]
-    fn single_edges() {
-        assert_eq!(
-            diff(&snap(false, false, 0), &snap(true, false, 0)),
-            vec![Locked]
-        );
-        assert_eq!(
-            diff(&snap(true, false, 0), &snap(false, false, 0)),
-            vec![Unlocked]
-        );
-        assert_eq!(
-            diff(&snap(false, false, 0), &snap(false, true, 0)),
-            vec![DisplaySleep]
-        );
-        assert_eq!(
-            diff(&snap(false, true, 0), &snap(false, false, 0)),
-            vec![DisplayWake]
-        );
-    }
-
-    #[test]
-    fn sleep_gap_orders_down_then_sleep_then_up() {
-        assert_eq!(
-            diff(&snap(false, false, 5), &snap(true, false, 3605)),
-            vec![Locked, SystemSleep, SystemWake]
-        );
-        assert_eq!(
-            diff(&snap(true, true, 0), &snap(false, false, 600)),
-            vec![SystemSleep, SystemWake, Unlocked, DisplayWake]
-        );
-        assert!(
-            diff(&snap(false, false, 100), &snap(false, false, 0)).is_empty(),
-            "clock going backwards is ignored"
-        );
-        assert!(diff(&snap(false, false, 1), &snap(false, false, 2)).is_empty());
-    }
-
-    #[test]
-    fn observe_is_edge_triggered() {
-        let mut s = WinSession {
-            last: snap(false, false, 0),
-        };
-        assert_eq!(s.observe(snap(true, false, 0)), vec![Locked]);
-        assert!(s.observe(snap(true, false, 0)).is_empty(), "once");
-        assert_eq!(s.observe(snap(false, false, 0)), vec![Unlocked]);
     }
 
     #[test]

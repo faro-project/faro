@@ -126,7 +126,8 @@
 			.catch(() => (people = []));
 	});
 
-	// Facilitator offer (the last facilitator's account was deleted).
+	// Facilitator offer: a facilitator asked, or the last facilitator's
+	// account was deleted. Nobody becomes one without saying yes.
 	let offerBusy = $state(false);
 	let offerError = $state('');
 
@@ -230,19 +231,29 @@
 					<p>
 						This group was closed. You can still read it
 						{#if group.delete_after_ms}until {date(group.delete_after_ms)}, when it is deleted{/if}.
+						You can still stop sharing with it or leave.
 					</p>
 				</div>
 			{:else if group.groups_disabled}
 				<div class="notice warn" role="status">
-					<p>Groups are switched off on this instance, so this group can only be read for now.</p>
+					<p>
+						Groups are switched off on this instance, so this group can only be read for now. You
+						can still stop sharing with it or leave.
+					</p>
 				</div>
 			{/if}
 
 			{#if offer && !archived}
 				<div class="notice info" role="status">
 					<p>
-						This group has no facilitator. You've been asked to take the role, so someone can invite
-						people and look after the group.
+						{#if group.no_facilitator}
+							This group has no facilitator. You've been asked to take the role, so someone can
+							invite people and look after the group.
+						{:else}
+							A facilitator asked you to become a facilitator of this group too. Facilitators can
+							edit the group, invite and remove people, and close it. If the group is listed, your
+							name is shown in its listing.
+						{/if}
 					</p>
 					<div class="actions">
 						<button
@@ -370,15 +381,13 @@
 					</p>
 				{/if}
 
-				{#if !archived && !group.groups_disabled}
-					<section class="section" aria-labelledby="leave-h">
-						<h2 id="leave-h">Leave this group</h2>
-						<p class="muted">You can leave at any time. Your alliances stay as they are.</p>
-						<div class="actions">
-							<button class="secondary" type="button" onclick={openLeave}>Leave group…</button>
-						</div>
-					</section>
-				{/if}
+				<section class="section" aria-labelledby="leave-h">
+					<h2 id="leave-h">Leave this group</h2>
+					<p class="muted">You can leave at any time. Your alliances stay as they are.</p>
+					<div class="actions">
+						<button class="secondary" type="button" onclick={openLeave}>Leave group…</button>
+					</div>
+				</section>
 			{/if}
 		{/if}
 	{/snippet}

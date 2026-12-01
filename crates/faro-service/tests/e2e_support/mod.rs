@@ -342,7 +342,7 @@ impl World {
     /// The member key fingerprint the member's browser puts into the
     /// enrollment link (`m`).
     pub fn member_key_id(&self) -> String {
-        enroll::member_fingerprint(&self.member_keys.sign.public())
+        enroll::key_fingerprint(&self.member_keys.sign.public())
     }
 
     /// The member creates an enroll code and the device enrolls with it,
@@ -396,6 +396,7 @@ impl World {
             utc_offset_minutes: 0,
             updates: faro_service::UpdateOverrides::default(),
             model_manifest: None,
+            domains: None,
             handle: None,
             _tmp: tmp,
         })
@@ -418,6 +419,7 @@ impl World {
             utc_offset_minutes: 0,
             updates: faro_service::UpdateOverrides::default(),
             model_manifest: None,
+            domains: None,
             handle: None,
             _tmp: tmp,
         }
@@ -635,6 +637,8 @@ pub struct Device {
     /// Load the image model from this manifest at the next
     /// [`Device::start`], instead of using the classifier passed to it.
     pub model_manifest: Option<PathBuf>,
+    /// The domain list for the next [`Device::start`] (none by default).
+    pub domains: Option<faro_detect::DomainCategorizer>,
     handle: Option<ServiceHandle>,
     _tmp: tempfile::TempDir,
 }
@@ -643,7 +647,7 @@ impl Device {
     /// The fingerprint the device displays for the member to compare.
     pub fn fingerprint(&self) -> String {
         let key = state::load_device_key(&self.dir).expect("device key");
-        enroll::device_fingerprint(&key.public())
+        enroll::key_fingerprint(&key.public())
     }
 
     /// Build and spawn the service on this state dir (again, after
@@ -678,6 +682,10 @@ impl Device {
             Some(m) => builder.model_manifest(m),
             None => builder.classifier(classifier),
         };
+        let builder = match &self.domains {
+            Some(d) => builder.domains(d.clone()),
+            None => builder,
+        };
         let service = builder
             .clock(Arc::new(self.clock.clone()))
             .boot_clock(Arc::new(self.boot.clone()))
@@ -707,6 +715,21 @@ impl Device {
             .await
             .expect("service stops in time")
             .expect("service stopped cleanly");
+    }
+
+    /// Wait for the service to stop by itself, and return how it ended.
+    #[allow(dead_code)]
+    pub async fn exited(&mut self) -> Result<(), faro_service::ServiceError> {
+        let h = self.handle.as_ref().expect("service is running");
+        let mut rx = h.subscribe();
+        tokio::time::timeout(REAL_TIMEOUT, rx.wait_for(|s| s.phase == Phase::Stopped))
+            .await
+            .expect("service stops by itself in time")
+            .expect("status channel open");
+        let h = self.handle.take().expect("service is running");
+        tokio::time::timeout(REAL_TIMEOUT, h.shutdown())
+            .await
+            .expect("service task ends in time")
     }
 
     /// Wait for `pred` without moving the device clock.

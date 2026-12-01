@@ -77,6 +77,18 @@ pub struct CoreStatus {
     /// The web app's Reach out dialog (`{instance}/?reach-out`), where the
     /// member chooses who to tell or writes a message.
     pub reach_out_web_url: Option<String>,
+    /// Not enrolled because the enrollment found here had no device key,
+    /// as after a backup restored onto another phone, and was cleared: the
+    /// phone enrolls again as a new device. Until it does.
+    pub cleared_without_keys: bool,
+    /// Why the phone refused the last recipient manifest the instance
+    /// served (rollback, equivocation, a bad signature), until it accepts
+    /// one again: it keeps sealing to the one it has. Show it to the
+    /// member, who should check their allies in the web app; it can be a
+    /// sign that the instance is attacking them (PROTOCOL.md §5.1).
+    pub manifest_warning: Option<String>,
+    /// When that manifest was refused, Unix ms.
+    pub manifest_warning_at_ms: Option<i64>,
 }
 
 /// How [`crate::FaroCore::reach_out`] ended; mirrors
@@ -152,6 +164,10 @@ pub struct RecipientsInfo {
     pub signed_at_ms: i64,
     /// Sorted by `ally_id`, as the manifest lists them.
     pub allies: Vec<AllyRecord>,
+    /// As [`CoreStatus::manifest_warning`]: these are the allies of the
+    /// last manifest accepted, and the instance served one that was refused.
+    pub manifest_warning: Option<String>,
+    pub manifest_warning_at_ms: Option<i64>,
 }
 
 /// An active tamper signal: an urgent `tamper` event, tamper-class on the
@@ -277,8 +293,9 @@ pub struct SettingChangeRecord {
     pub new_value: Option<String>,
 }
 
-/// Bounds on what a settings change may carry.
-pub const MAX_SETTING_CHANGES: usize = 32;
+/// Bounds on what a settings change may carry. The count is the core's
+/// `MAX_CHANGES_PER_EVENT`, which splits longer lists over several events.
+pub const MAX_SETTING_CHANGES: usize = faro_core::loosening::MAX_CHANGES_PER_EVENT;
 pub const MAX_SETTING_KEY: usize = 64;
 pub const MAX_SETTING_VALUE: usize = 512;
 

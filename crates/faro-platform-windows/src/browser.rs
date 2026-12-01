@@ -52,8 +52,8 @@
 //! # What leaves the agent
 //!
 //! Only `scheme://host/`, for `http` and `https` pages ([`reduce_url`],
-//! [`reduce_address_text`], shared in behavior with the macOS
-//! implementation). Domain categorization and the report's top domains use
+//! [`reduce_address_text`], shared with macOS and the service in
+//! `faro_platform::browser_url`). Domain categorization and the report's top domains use
 //! only the host, so the path, query, fragment, port and credentials are
 //! dropped here. The tab title is not sent: the window title carries it.
 //!
@@ -68,10 +68,15 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+pub use faro_platform::browser_url::{reduce_address_text, reduce_url};
+use std::ffi::c_void;
 use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoInitializeEx, CoUninitialize, IClassFactory, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
@@ -86,10 +91,6 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_ToolBarControlTypeId,
     UIA_ToolTipControlTypeId, UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
 };
-
-/// Longest URL or address-field text we parse. The host is always near the
-/// start and nothing past it is kept anyway.
-const MAX_URL_LEN: usize = 8 * 1024;
 
 /// Total time one read may take.
 pub const READ_BUDGET: Duration = Duration::from_millis(500);
@@ -149,57 +150,6 @@ impl Browser {
     pub fn is_chromium(self) -> bool {
         matches!(self, Browser::Edge | Browser::Chrome | Browser::Brave)
     }
-}
-
-/// Reduce a page URL to what leaves the agent: `scheme://host/` for `http`
-/// and `https`, `None` for anything else. The host comes out lowercased and,
-/// for international names, in punycode, as domain lists store it.
-pub fn reduce_url(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if raw.is_empty() || raw.len() > MAX_URL_LEN {
-        return None;
-    }
-    let url = url::Url::parse(raw).ok()?;
-    let scheme = url.scheme();
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    let host = match url.host()? {
-        url::Host::Domain(d) => d.trim_end_matches('.').to_owned(),
-        url::Host::Ipv4(ip) => ip.to_string(),
-        url::Host::Ipv6(ip) => format!("[{ip}]"),
-    };
-    if host.is_empty() {
-        return None;
-    }
-    Some(format!("{scheme}://{host}/"))
-}
-
-/// Reduce an address field's text like [`reduce_url`]. Browsers often hide
-/// the scheme (`example.com/page`), so text without one is read as
-/// `https`. Text with spaces, or a single word without a dot, is a search,
-/// not an address.
-pub fn reduce_address_text(text: &str) -> Option<String> {
-    let t = text.trim();
-    if t.is_empty() || t.len() > MAX_URL_LEN || t.chars().any(char::is_whitespace) {
-        return None;
-    }
-    if has_scheme(t) {
-        return reduce_url(t);
-    }
-    let reduced = reduce_url(&format!("https://{t}"))?;
-    let host = reduced.strip_prefix("https://")?.trim_end_matches('/');
-    let ip = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
-    (ip || host.contains('.')).then_some(reduced)
-}
-
-/// `scheme://…`, where the scheme has only the characters a scheme may.
-fn has_scheme(t: &str) -> bool {
-    t.split_once("://").is_some_and(|(s, _)| {
-        s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
 }
 
 /// One element as the walk sees it (from the cache; no extra calls).
@@ -276,6 +226,42 @@ fn is_leaf(ct: UIA_CONTROLTYPE_ID) -> bool {
     .contains(&ct)
 }
 
+/// The UIA client object, made by `System32\UIAutomationCore.dll` itself
+/// rather than through `CoCreateInstance`. COM looks an in-process class up
+/// in the member's own registry hive first, so `CoCreateInstance` would load
+/// whatever DLL the member registered for `CUIAutomation8` into the agent
+/// (`crate::harden`). The DLL is loaded from `System32` only and stays
+/// loaded for the life of the process.
+fn system_automation() -> windows::core::Result<IUIAutomation> {
+    type GetClassObject = unsafe extern "system" fn(
+        *const windows::core::GUID,
+        *const windows::core::GUID,
+        *mut *mut c_void,
+    ) -> windows::core::HRESULT;
+    // SAFETY: a System32 DLL by name, searched for in System32 only; never
+    // freed, so the function pointer below stays valid.
+    let module = unsafe {
+        LoadLibraryExW(
+            windows::core::w!("UIAutomationCore.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }?;
+    // SAFETY: a valid module and a NUL-terminated name.
+    let proc = unsafe { GetProcAddress(module, windows::core::s!("DllGetClassObject")) }
+        .ok_or_else(windows::core::Error::from_thread)?;
+    // SAFETY: DllGetClassObject has this signature (every COM server's).
+    let get: GetClassObject = unsafe { std::mem::transmute(proc) };
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    // SAFETY: valid GUIDs and out pointer; on success `factory` holds an
+    // IClassFactory reference, which `from_raw` takes over.
+    unsafe { get(&CUIAutomation8, &IClassFactory::IID, &mut factory) }.ok()?;
+    // SAFETY: as above.
+    let factory = unsafe { IClassFactory::from_raw(factory) };
+    // SAFETY: no aggregation; returns an IUIAutomation reference.
+    unsafe { factory.CreateInstance::<Option<&windows::core::IUnknown>, IUIAutomation>(None) }
+}
+
 /// COM for this thread, released when the thread exits.
 struct ComApartment {
     initialized: bool,
@@ -309,9 +295,7 @@ impl Uia {
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return Err(hr.into());
         }
-        // SAFETY: standard in-process creation of the UIA client object.
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }?;
+        let automation = system_automation()?;
         if let Ok(a2) = automation.cast::<IUIAutomation2>() {
             // SAFETY: plain setters.
             unsafe {
@@ -504,7 +488,7 @@ pub fn tab_url(hwnd: HWND, browser: Browser) -> Option<String> {
     })
 }
 
-/// For the `browser_probe` example: walk `hwnd` as [`tab_url`] does and
+/// For the `win_browser_probe` example: walk `hwnd` as [`tab_url`] does and
 /// report each visited node's depth, control type, class name, automation
 /// id and decision. Never names or values (those can be titles or page
 /// text). Returns whether the address field was found.
@@ -555,61 +539,6 @@ mod tests {
         }
         assert!(Browser::Brave.is_chromium());
         assert!(!Browser::LibreWolf.is_chromium());
-    }
-
-    #[test]
-    fn urls_reduce_to_scheme_and_host() {
-        let cases = [
-            (
-                "https://example.com/a/b?q=secret#frag",
-                Some("https://example.com/"),
-            ),
-            ("http://Example.COM", Some("http://example.com/")),
-            (
-                "https://user:pass@example.com:8443/x",
-                Some("https://example.com/"),
-            ),
-            (
-                "https://bücher.example/",
-                Some("https://xn--bcher-kva.example/"),
-            ),
-            ("https://192.168.1.1/admin", Some("https://192.168.1.1/")),
-            ("http://[::1]:8080/", Some("http://[::1]/")),
-            ("file:///C:/Users/sam/secret.pdf", None),
-            ("about:blank", None),
-            ("edge://settings", None),
-            ("chrome://newtab/", None),
-            ("javascript:alert(1)", None),
-            ("", None),
-        ];
-        for (raw, want) in cases {
-            assert_eq!(reduce_url(raw).as_deref(), want, "{raw}");
-        }
-        assert_eq!(
-            reduce_url(&format!("https://example.com/{}", "a".repeat(MAX_URL_LEN))),
-            None
-        );
-    }
-
-    #[test]
-    fn address_text_reduces_like_a_url() {
-        let cases = [
-            ("example.com/page?q=1", Some("https://example.com/")),
-            ("example.com", Some("https://example.com/")),
-            ("http://example.com/x", Some("http://example.com/")),
-            ("localhost:3000/x", None),
-            ("10.0.0.1/router", Some("https://10.0.0.1/")),
-            ("edge://settings", None),
-            ("a.com/?u=http://b.com", Some("https://a.com/")),
-            ("faro", None),
-            ("how to fix a bike", None),
-            ("", None),
-        ];
-        for (text, want) in cases {
-            assert_eq!(reduce_address_text(text).as_deref(), want, "{text}");
-        }
-        assert!(has_scheme("chrome-extension://abc"));
-        assert!(!has_scheme("1http://x"));
     }
 
     fn node(ct: UIA_CONTROLTYPE_ID, class: &str, id: &str) -> NodeInfo {

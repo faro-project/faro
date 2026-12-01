@@ -12,13 +12,14 @@
 //! `ally_links.origin_group_id` is set NULL by the database when a group
 //! is deleted.
 
-use super::parse_col;
+use super::{contains_pattern, parse_col};
 use crate::settings::WhoCanInvite;
 use crate::tokens::new_hex_id;
 use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
 use sqlx::any::AnyRow;
 use sqlx::{Any, Executor, Row};
+use std::collections::HashMap;
 
 /// Facilitators per group (GROUPS.md §6): "send to the facilitators" must
 /// fit one item's recipient list.
@@ -447,9 +448,12 @@ pub async fn add_participant<'e>(
 
 /// End `user`'s participation (left or removed). Their open invitations to
 /// others are voided with it (an invitation is only as good as its
-/// sender's standing), and so are the open alliance proposals to or from
-/// them in this group. Alliances, and links already started, are not
-/// touched. False if they were not an active participant.
+/// sender's standing), and so are open invitations *to* them, by id or by
+/// address (sent before they joined, so a removed person can't come back
+/// on a leftover one), the open alliance proposals to or from them in this
+/// group and an open offer of the facilitator role to them. Alliances, and
+/// links already started, are not touched. False if they were not an
+/// active participant.
 pub async fn end_participation(
     conn: &mut sqlx::AnyConnection,
     group: &str,
@@ -475,6 +479,16 @@ pub async fn end_participation(
          WHERE group_id = $2 AND inviter_id = $3 AND used_at IS NULL",
     )
     .bind(now_ms)
+    .bind(group)
+    .bind(user.as_str())
+    .execute(&mut *conn)
+    .await?;
+    close_invites_to(&mut *conn, group, user, None, "declined", now_ms).await?;
+    sqlx::query(
+        "UPDATE accountability_groups
+         SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL
+         WHERE id = $1 AND facilitator_offer_user_id = $2",
+    )
     .bind(group)
     .bind(user.as_str())
     .execute(&mut *conn)
@@ -738,19 +752,6 @@ pub fn parse_cursor(s: &str) -> Option<(i64, String)> {
     Some((n.parse().ok()?, id.to_owned()))
 }
 
-/// `%`, `_` and `\` in a user's search text are literal.
-fn like_pattern(q: &str) -> String {
-    let mut out = String::from("%");
-    for c in q.trim().to_lowercase().chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
-}
-
 /// The roster, [`PAGE_SIZE`] at a time: people the `viewer` has an alliance
 /// with first (partners, then their allies, then people they are allies of,
 /// then links waiting for safety codes), everyone else after, each group
@@ -764,7 +765,7 @@ pub async fn roster<'e>(
     cursor: Option<(i64, String)>,
 ) -> Result<Page<RosterEntry>, sqlx::Error> {
     let (after, after_id) = cursor.unwrap_or((i64::MIN, String::new()));
-    let pattern = like_pattern(q.unwrap_or(""));
+    let pattern = contains_pattern(q.unwrap_or(""));
     let rows = sqlx::query(concat!(
         "SELECT * FROM (
             SELECT p.id AS pid, p.user_id, p.role, p.joined_at, u.display_name, u.disabled,
@@ -884,7 +885,11 @@ pub const USER_SEARCH_MAX: i64 = 20;
 /// people to invite: only an id and a name, and never someone already in
 /// the group or whose account is disabled or being deleted. **Display names
 /// only**: matching email addresses would tell the searcher whether an
-/// address has an account.
+/// address has an account. So an account whose name is still its address's
+/// local part (what signing in starts with) is never listed either, in any
+/// case: "Sam" for `sam@…` gives the address away as much as "sam" does.
+/// That covers every name `crate::api::auth::name_is_default` flags, which
+/// asks the narrower question of whether the person ever set one.
 pub async fn search_users<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
@@ -894,13 +899,15 @@ pub async fn search_users<'e>(
         "SELECT u.id, u.display_name FROM users u
          WHERE LOWER(u.display_name) LIKE $2 ESCAPE '\\'
            AND u.disabled = 0 AND u.deletion_requested_at IS NULL
+           AND LOWER(SUBSTR(u.email, 1, LENGTH(u.display_name) + 1))
+               <> LOWER(u.display_name) || '@'
            AND NOT EXISTS (SELECT 1 FROM group_participants p
                            WHERE p.group_id = $1 AND p.user_id = u.id AND p.state = 'active')
          ORDER BY LOWER(u.display_name), u.id
          LIMIT $3",
     )
     .bind(group)
-    .bind(like_pattern(q))
+    .bind(contains_pattern(q))
     .bind(USER_SEARCH_MAX)
     .fetch_all(e)
     .await?
@@ -1111,8 +1118,56 @@ pub async fn close_invite<'e>(
     Ok(r.rows_affected() == 1)
 }
 
-/// Whether a live invite to `group` already exists for this address or
-/// user.
+/// Close every open invitation to `group` addressed to `user`, by id or by
+/// address (`email`, or their current one when `None`), with `outcome`.
+/// One person can hold several (one by address, one by id, from different
+/// inviters); once they have joined, none of them may be used again.
+pub async fn close_invites_to(
+    conn: &mut sqlx::AnyConnection,
+    group: &str,
+    user: &UserId,
+    email: Option<&str>,
+    outcome: &str,
+    now_ms: i64,
+) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE group_invites SET used_at = $1, used_by = $2, outcome = $3
+         WHERE group_id = $4 AND used_at IS NULL
+           AND (user_id = $2
+                OR email = COALESCE($5, (SELECT u.email FROM users u WHERE u.id = $2)))",
+    )
+    .bind(now_ms)
+    .bind(user.as_str())
+    .bind(outcome)
+    .bind(group)
+    .bind(email.map(str::to_owned))
+    .execute(&mut *conn)
+    .await?;
+    Ok(r.rows_affected())
+}
+
+/// Invitations `inviter` has out and open, in every group.
+pub async fn count_live_invites_by<'e>(
+    e: impl Executor<'e, Database = Any>,
+    inviter: &UserId,
+    now_ms: i64,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query(
+        "SELECT COUNT(*) AS n FROM group_invites
+         WHERE inviter_id = $1 AND used_at IS NULL AND expires_at > $2",
+    )
+    .bind(inviter.as_str())
+    .bind(now_ms)
+    .fetch_one(e)
+    .await?
+    .try_get("n")
+}
+
+/// Whether an invite to `group` already stands for this address or user: one
+/// still open, or one declined, which counts until it would have expired. A
+/// decline is the invitee's answer, and the inviter must not be able to tell
+/// it from an invitation that hasn't been answered (§8.7); it also keeps
+/// anyone from being invited again at once.
 pub async fn live_invite_exists<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
@@ -1122,7 +1177,8 @@ pub async fn live_invite_exists<'e>(
 ) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query(
         "SELECT 1 AS x FROM group_invites
-         WHERE group_id = $1 AND used_at IS NULL AND expires_at > $2
+         WHERE group_id = $1 AND expires_at > $2
+           AND (used_at IS NULL OR (outcome = 'declined' AND used_by IS NOT NULL))
            AND (email = $3 OR user_id = $4)",
     )
     .bind(group)
@@ -1162,7 +1218,8 @@ pub async fn live_invite_for_email<'e>(
         "SELECT 1 AS x FROM group_invites i
          JOIN accountability_groups g ON g.id = i.group_id
          WHERE i.email = $1 AND i.used_at IS NULL AND i.expires_at > $2
-           AND g.archived_at IS NULL",
+           AND g.archived_at IS NULL
+           AND i.inviter_id IN (SELECT id FROM users WHERE disabled = 0)",
     )
     .bind(email)
     .bind(now_ms)
@@ -1281,11 +1338,13 @@ pub async fn invites_of_group<'e>(
             let used_at: Option<i64> = r.try_get("used_at")?;
             let outcome: Option<String> = r.try_get("outcome")?;
             let expires_at_ms: i64 = r.try_get("expires_at")?;
+            // A decline reads as pending until the invitation would have
+            // expired, like an expiry reads afterwards: the inviter is never
+            // told which (§8.7).
             let state = match (used_at, outcome.as_deref()) {
                 (Some(_), Some("accepted")) => "accepted",
-                (Some(_), _) => "not_accepted",
-                (None, _) if expires_at_ms <= now_ms => "not_accepted",
-                (None, _) => "pending",
+                (_, _) if expires_at_ms <= now_ms => "not_accepted",
+                (_, _) => "pending",
             };
             let inviter_id: Option<String> = r.try_get("inviter_id")?;
             let inviter_name: Option<String> = r.try_get("inviter_name")?;
@@ -1357,21 +1416,58 @@ pub struct AdminGroupRow {
     pub delete_after_ms: Option<i64>,
 }
 
-/// Every group, newest first. Counts, names and facilitators only: no
-/// roster, no description, nothing inside a group.
-pub async fn list_for_admin(e: &sqlx::AnyPool) -> Result<Vec<AdminGroupRow>, sqlx::Error> {
+/// One page of groups, newest first (`limit` of them after `offset`), and
+/// whether there are more. Counts, names and facilitators only: no roster, no
+/// description, nothing inside a group.
+pub async fn list_for_admin(
+    e: &sqlx::AnyPool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<AdminGroupRow>, bool), sqlx::Error> {
+    // One more than asked for, to know whether another page follows.
     let rows = sqlx::query(
         "SELECT g.id, g.name, g.listed, g.created_at, g.archived_at, g.delete_after,
                 (SELECT COUNT(*) FROM group_participants c
                  WHERE c.group_id = g.id AND c.state = 'active') AS participant_count
-         FROM accountability_groups g ORDER BY g.created_at DESC, g.id",
+         FROM accountability_groups g ORDER BY g.created_at DESC, g.id
+         LIMIT $1 OFFSET $2",
     )
+    .bind(limit + 1)
+    .bind(offset)
     .fetch_all(e)
     .await?;
+    let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit;
+    // One query for the facilitators of the page's groups, not one per group.
+    let mut by_group: HashMap<String, Vec<Person>> = HashMap::new();
+    for r in sqlx::query(
+        "SELECT p.group_id, u.id, u.display_name FROM group_participants p
+         JOIN users u ON u.id = p.user_id
+         WHERE p.state = 'active' AND p.role = 'facilitator'
+           AND p.group_id IN (SELECT id FROM accountability_groups
+                              ORDER BY created_at DESC, id LIMIT $1 OFFSET $2)
+         ORDER BY p.joined_at, p.id",
+    )
+    .bind(limit + 1)
+    .bind(offset)
+    .fetch_all(e)
+    .await?
+    .iter()
+    {
+        by_group
+            .entry(r.try_get::<String, _>("group_id")?)
+            .or_default()
+            .push(Person {
+                user_id: UserId::new(r.try_get::<String, _>("id")?),
+                display_name: r.try_get("display_name")?,
+            });
+    }
     let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
+    for r in rows
+        .iter()
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+    {
         let id: String = r.try_get("id")?;
-        let facilitators = facilitators(e, &id).await?;
+        let facilitators = by_group.remove(&id).unwrap_or_default();
         out.push(AdminGroupRow {
             no_facilitator: facilitators.is_empty()
                 && r.try_get::<Option<i64>, _>("archived_at")?.is_none(),
@@ -1385,7 +1481,7 @@ pub async fn list_for_admin(e: &sqlx::AnyPool) -> Result<Vec<AdminGroupRow>, sql
             id,
         });
     }
-    Ok(out)
+    Ok((out, more))
 }
 
 // ---- Account purge and retention (§9, §18) ---------------------------------
@@ -1397,26 +1493,41 @@ pub async fn list_for_admin(e: &sqlx::AnyPool) -> Result<Vec<AdminGroupRow>, sql
 /// For each live group where `user` is the last active facilitator: the
 /// participant who joined first is offered the role for [`OFFER_TTL_MS`]
 /// (returned, so they can be told), or, if nobody else is left, the group is
-/// archived. Returns `(group, offered)` pairs.
+/// archived. A live group where `user` is the last participant, as a
+/// participant of a group that already had no facilitator, is archived too,
+/// not left with nobody in it. Returns `(group, offered)` pairs.
 pub async fn before_user_purge(
     conn: &mut sqlx::AnyConnection,
     user: &UserId,
     now_ms: i64,
 ) -> Result<Vec<(String, UserId)>, sqlx::Error> {
-    let groups: Vec<String> = sqlx::query(
-        "SELECT p.group_id FROM group_participants p
+    let groups: Vec<(String, bool)> = sqlx::query(
+        "SELECT p.group_id, p.role FROM group_participants p
          JOIN accountability_groups g ON g.id = p.group_id
-         WHERE p.user_id = $1 AND p.state = 'active' AND p.role = 'facilitator'
-           AND g.archived_at IS NULL",
+         WHERE p.user_id = $1 AND p.state = 'active' AND g.archived_at IS NULL",
     )
     .bind(user.as_str())
     .fetch_all(&mut *conn)
     .await?
     .iter()
-    .map(|r| r.try_get("group_id"))
-    .collect::<Result<_, _>>()?;
+    .map(|r| {
+        Ok((
+            r.try_get("group_id")?,
+            r.try_get::<String, _>("role")? == "facilitator",
+        ))
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
     let mut offered = Vec::new();
-    for g in groups {
+    for (g, facilitator) in groups {
+        if !facilitator {
+            // Only the last participant matters: with others left, the group
+            // goes on as it was.
+            if earliest_participant(&mut *conn, &g, user).await?.is_none() {
+                archive(&mut *conn, &g, None, now_ms).await?;
+                add_history(&mut *conn, &g, HistoryKind::Archived, None, None, now_ms).await?;
+            }
+            continue;
+        }
         let others: i64 = sqlx::query(
             "SELECT COUNT(*) AS n FROM group_participants
              WHERE group_id = $1 AND state = 'active' AND role = 'facilitator' AND user_id <> $2",
@@ -1468,7 +1579,8 @@ pub const INVITE_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
 /// after archiving (participants, history and invites go with them through
 /// the foreign keys; `ally_links.origin_group_id` becomes NULL and nothing
 /// else about an alliance changes), end facilitator offers nobody accepted
-/// (the group continues without facilitators, unlisted), and forget old
+/// (a group without facilitators continues without them, unlisted; one a
+/// facilitator offered the role in is unchanged), and forget old
 /// invitations.
 pub async fn sweep(
     conn: &mut sqlx::AnyConnection,
@@ -1485,15 +1597,22 @@ pub async fn sweep(
     sqlx::query(
         "UPDATE group_join_requests SET state = 'void', decided_at = $1
          WHERE state = 'open' AND group_id IN
-            (SELECT id FROM accountability_groups
-             WHERE facilitator_offer_until IS NOT NULL AND facilitator_offer_until <= $1)",
+            (SELECT g.id FROM accountability_groups g
+             WHERE g.facilitator_offer_until IS NOT NULL AND g.facilitator_offer_until <= $1
+               AND NOT EXISTS (SELECT 1 FROM group_participants p
+                               WHERE p.group_id = g.id AND p.state = 'active'
+                                 AND p.role = 'facilitator'))",
     )
     .bind(now_ms)
     .execute(&mut *conn)
     .await?;
     let offers_expired = sqlx::query(
         "UPDATE accountability_groups
-         SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL, listed = 0
+         SET facilitator_offer_user_id = NULL, facilitator_offer_until = NULL,
+             listed = CASE WHEN EXISTS (SELECT 1 FROM group_participants p
+                                        WHERE p.group_id = accountability_groups.id
+                                          AND p.state = 'active' AND p.role = 'facilitator')
+                           THEN listed ELSE 0 END
          WHERE facilitator_offer_until IS NOT NULL AND facilitator_offer_until <= $1",
     )
     .bind(now_ms)

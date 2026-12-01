@@ -27,7 +27,9 @@
 //! * **Updates trust the project, never the instance** (invariant 5):
 //!   metadata goes through `faro-update` against the caller's root.
 //! * **HTTP and TLS** are `reqwest` on rustls with ring and the OS trust
-//!   store, which build for macOS, Windows, Linux and iOS alike.
+//!   store, which build for macOS, Windows, Linux and iOS alike. Android
+//!   has no store `rustls-native-certs` can find, so there the client reads
+//!   the system's CA directories itself (`tls`).
 
 pub mod backoff;
 pub mod block;
@@ -37,8 +39,9 @@ pub mod enroll;
 pub mod fetch;
 pub mod link;
 pub mod reach_out;
+mod tls;
 pub mod uplink;
 
-pub use client::{ClientError, ClientOptions, InstanceClient};
+pub use client::{ClientError, ClientOptions, Failure, InstanceClient};
 pub use enroll::Enrollment;
 pub use reach_out::ReachOutOutcome;

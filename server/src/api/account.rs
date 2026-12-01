@@ -4,7 +4,7 @@
 //! * `DELETE /v1/me` with `{"confirm_email": …}` asks for the deletion. It
 //!   needs a session signed in within [`REAUTH_WINDOW_MS`] and the
 //!   account's own address typed out. Nothing is removed yet: a **hold** of
-//!   [`HOLD_MS`] starts, and everyone in an accountability partnership with
+//!   [`HOLD_MS`] starts, and everyone allied with
 //!   the person is told at once, by alerts that can't be switched off:
 //!   `account_deleted` on the person (to them and their allies) and
 //!   `ally_deleted` on each member they are an ally for (to that member and
@@ -49,7 +49,7 @@ use crate::db::repo::admin_log::{self, Action, Via};
 use crate::db::repo::alerts::{self, AlertSource, NewAlert};
 use crate::db::repo::proposals::{self, VoidScope};
 use crate::db::repo::users::{self, PendingDeletion};
-use crate::db::repo::{allies, sessions};
+use crate::db::repo::{allies, group_listing, sessions};
 use crate::error::{AppError, AppResult};
 use crate::retention::MIN_MEMBER_DAYS;
 use crate::state::AppState;
@@ -287,6 +287,7 @@ pub(crate) async fn start(
     // An account in its hold can't send or receive alliance proposals: the
     // open ones end now (GROUPS.md §7.6, §9). Links stay as they are.
     proposals::void(&mut *tx, VoidScope::User(id)).await?;
+    group_listing::void_for_user(&mut *tx, id, now).await?;
     let notice = Notice::Requested {
         purge_after_ms,
         by_admin,

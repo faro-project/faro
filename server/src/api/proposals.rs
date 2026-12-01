@@ -64,15 +64,6 @@ use serde::{Deserialize, Serialize};
 pub const MAX_PROPOSALS_PER_DAY: i64 = 10;
 const DAY_MS: i64 = 24 * 3600 * 1000;
 
-fn parse_user(id: &str) -> AppResult<UserId> {
-    let id = UserId::new(id);
-    if id.is_well_formed() {
-        Ok(id)
-    } else {
-        Err(AppError::NotFound)
-    }
-}
-
 fn closed() -> AppError {
     AppError::conflict("proposal_closed", "this proposal is no longer open")
 }
@@ -234,7 +225,7 @@ pub async fn create(
 ) -> AppResult<(StatusCode, Json<OutgoingProposal>)> {
     s.require_not_being_deleted()?;
     let me = &s.user.id;
-    let to = parse_user(req.to.as_str())?;
+    let to = super::parse_user(req.to.as_str())?;
     let kind = req.kind;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
@@ -631,7 +622,7 @@ pub async fn put_block(
     s: SessionUser,
     Path(user): Path<String>,
 ) -> AppResult<StatusCode> {
-    let other = parse_user(&user)?;
+    let other = super::parse_user(&user)?;
     if other == s.user.id {
         return Err(AppError::bad_request(
             "cannot_block_self",
@@ -662,7 +653,7 @@ pub async fn delete_block(
     s: SessionUser,
     Path(user): Path<String>,
 ) -> AppResult<StatusCode> {
-    let other = parse_user(&user)?;
+    let other = super::parse_user(&user)?;
     proposals::unblock(state.db().pool(), &s.user.id, &other).await?;
     Ok(StatusCode::NO_CONTENT)
 }

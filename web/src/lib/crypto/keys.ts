@@ -3,8 +3,10 @@
 // safety_code}` (docs/PROTOCOL.md §4.2).
 
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
+import { bytesToNumberLE } from '@noble/curves/utils.js';
 import { blake3 } from '@noble/hashes/blake3.js';
-import { compare, equal, hex, randomBytes, type Bytes } from './bytes.ts';
+import { sha512 } from '@noble/hashes/sha2.js';
+import { compare, concat, equal, hex, randomBytes, type Bytes } from './bytes.ts';
 import { Canonical, hash } from './canonical.ts';
 
 // ---- Ed25519 -------------------------------------------------------------
@@ -22,7 +24,10 @@ export function sign(seed: Uint8Array, msg: Uint8Array): Bytes {
 	return ed25519.sign(msg, seed) as Bytes;
 }
 
-/** Whether `pk` is a valid Ed25519 point that is not of small order. */
+/**
+ * Whether `pk` is the canonical encoding of an Ed25519 point that is not of
+ * small order: `faro_crypto::validate_sign_pubkey`.
+ */
 export function isUsableSignKey(pk: Uint8Array): boolean {
 	if (pk.length !== 32) return false;
 	try {
@@ -32,14 +37,28 @@ export function isUsableSignKey(pk: Uint8Array): boolean {
 	}
 }
 
+const ORDER = ed25519.Point.Fn.ORDER;
+
 /**
- * Strict verification, as `faro_crypto::verify`: canonical encodings only
- * (no ZIP-215 leniency) and no small-order public keys.
+ * Strict verification, exactly `faro_crypto::verify` (ed25519-dalek's
+ * `verify_strict`; docs/PROTOCOL.md §4.2): a usable key, `s` below the group
+ * order, an `R` that decodes canonically and is not of small order, and
+ * `[s]B - [k]A` encoding to exactly `R`. That last check is the
+ * cofactorless equation. `@noble/curves`' own `verify` checks the
+ * cofactored one, which also accepts an `R` with a torsion component, so it
+ * isn't used here.
  */
 export function verify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean {
 	if (sig.length !== 64 || !isUsableSignKey(pk)) return false;
 	try {
-		return ed25519.verify(sig, msg, pk, { zip215: false });
+		const r = sig.subarray(0, 32);
+		const s = bytesToNumberLE(sig.subarray(32));
+		if (s >= ORDER) return false;
+		if (ed25519.Point.fromBytes(r, false).isSmallOrder()) return false;
+		const a = ed25519.Point.fromBytes(pk, false);
+		const k = bytesToNumberLE(sha512(concat(r, pk, msg))) % ORDER;
+		const expected = ed25519.Point.BASE.multiplyUnsafe(s).subtract(a.multiplyUnsafe(k));
+		return equal(expected.toBytes(), r);
 	} catch {
 		return false;
 	}

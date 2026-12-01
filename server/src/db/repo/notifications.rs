@@ -86,6 +86,10 @@ pub struct DueNotification {
     /// removed after the row was queued is not. Always true for an admin
     /// log entry: its recipients were chosen when it was written.
     pub entitled: bool,
+    /// The recipient was an active ally of the member when the alert was
+    /// raised (whether or not they still are). A tamper-class alert raised
+    /// then is still delivered after the link ends (#236).
+    pub raised_while_ally: bool,
     /// The member, or for an admin log entry the account it is about.
     pub member_id: UserId,
     pub member_name: String,
@@ -194,6 +198,16 @@ pub async fn urgent_sent_since<'e>(
     .collect()
 }
 
+/// What [`due`] found.
+#[derive(Debug, Default)]
+pub struct DueBatch {
+    pub rows: Vec<DueNotification>,
+    /// Ids of due rows that could not be read (a value this binary doesn't
+    /// know, after a downgrade). They are left to the caller, so one such
+    /// row can't stop every other notification.
+    pub unreadable: Vec<String>,
+}
+
 /// Due pending notifications of one mode, **round-robin by member**: every
 /// member's oldest row comes before any member's second, so one member's
 /// flood cannot starve the others. Oldest first within a member.
@@ -202,7 +216,7 @@ pub async fn due<'e>(
     mode: Mode,
     now_ms: i64,
     limit: i64,
-) -> Result<Vec<DueNotification>, sqlx::Error> {
+) -> Result<DueBatch, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT n.id, n.recipient_id, n.urgency, n.attempts, n.created_at,
                 r.email AS recipient_email, r.disabled AS recipient_disabled,
@@ -227,7 +241,14 @@ pub async fn due<'e>(
                        OR EXISTS (SELECT 1 FROM ally_links l
                                   WHERE l.member_id = COALESCE(a.member_id, rp.member_id)
                                     AND l.ally_id = n.recipient_id AND l.state = 'active')
-                     THEN 1 ELSE 0 END AS entitled
+                     THEN 1 ELSE 0 END AS entitled,
+                CASE WHEN EXISTS (SELECT 1 FROM ally_links l
+                                  WHERE l.member_id = a.member_id
+                                    AND l.ally_id = n.recipient_id
+                                    AND l.activated_at IS NOT NULL
+                                    AND l.activated_at <= a.created_at
+                                    AND (l.state = 'active' OR l.removed_at > a.created_at))
+                     THEN 1 ELSE 0 END AS raised_while_ally
          FROM notifications n
          JOIN users r ON r.id = n.recipient_id
          LEFT JOIN alerts a ON a.id = n.alert_id
@@ -249,61 +270,72 @@ pub async fn due<'e>(
     .bind(limit)
     .fetch_all(e)
     .await?;
-    rows.iter()
-        .map(|r| {
-            let recipient_id = UserId::new(r.try_get::<String, _>("recipient_id")?);
-            let extra: Option<String> = r.try_get("extra_recipient_id")?;
-            let source: Option<String> = r.try_get("alert_source")?;
-            let kind: Option<String> = r.try_get("alert_kind")?;
-            let admin_log = match parse_opt_col(r, "log_action", Action::parse)? {
-                None => None,
-                Some(action) => Some(AdminLogNotice {
-                    action,
-                    via: parse_col(r, "log_via", Via::parse)?,
-                    user_email: r.try_get("member_email")?,
-                    actor_id: r
-                        .try_get::<Option<String>, _>("log_actor_id")?
-                        .map(UserId::new),
-                    actor_name: r.try_get("log_actor_name")?,
-                    detail: r.try_get("log_detail")?,
-                }),
-            };
-            Ok(DueNotification {
-                id: r.try_get("id")?,
-                to_extra_recipient: extra.as_deref() == Some(recipient_id.as_str()),
-                recipient_id,
-                recipient_email: r.try_get("recipient_email")?,
-                recipient_disabled: r.try_get::<i64, _>("recipient_disabled")? != 0,
-                entitled: r.try_get::<i64, _>("entitled")? != 0,
-                member_id: UserId::new(r.try_get::<String, _>("member_id")?),
-                member_name: r.try_get("member_name")?,
-                device_id: r
-                    .try_get::<Option<String>, _>("device_id")?
-                    .map(DeviceId::new),
-                device_name: r.try_get("device_name")?,
-                urgency: parse_col(r, "urgency", Urgency::parse)?,
-                attempts: r.try_get("attempts")?,
-                created_at_ms: r.try_get("created_at")?,
-                alert: source.zip(kind),
-                about_name: r.try_get("about_name")?,
-                alert_detail: r.try_get("alert_detail")?,
-                alert_created_at_ms: r.try_get("alert_created_at")?,
-                admin_log,
-                group_notice: r
-                    .try_get::<Option<String>, _>("group_kind")?
-                    .map(|kind| {
-                        Ok::<_, sqlx::Error>(GroupNoticeInfo {
-                            kind,
-                            summary: r.try_get::<Option<i64>, _>("group_summary")?.unwrap_or(0)
-                                != 0,
-                            actor_name: r.try_get("group_actor_name")?,
-                            detail: r.try_get("group_detail")?,
-                        })
-                    })
-                    .transpose()?,
+    let mut batch = DueBatch::default();
+    for r in &rows {
+        match due_row(r) {
+            Ok(n) => batch.rows.push(n),
+            Err(e) => {
+                let id: String = r.try_get("id")?;
+                tracing::warn!(notification = %id, error = %e, "unreadable notification row");
+                batch.unreadable.push(id);
+            }
+        }
+    }
+    Ok(batch)
+}
+
+fn due_row(r: &sqlx::any::AnyRow) -> Result<DueNotification, sqlx::Error> {
+    let recipient_id = UserId::new(r.try_get::<String, _>("recipient_id")?);
+    let extra: Option<String> = r.try_get("extra_recipient_id")?;
+    let source: Option<String> = r.try_get("alert_source")?;
+    let kind: Option<String> = r.try_get("alert_kind")?;
+    let admin_log = match parse_opt_col(r, "log_action", Action::parse)? {
+        None => None,
+        Some(action) => Some(AdminLogNotice {
+            action,
+            via: parse_col(r, "log_via", Via::parse)?,
+            user_email: r.try_get("member_email")?,
+            actor_id: r
+                .try_get::<Option<String>, _>("log_actor_id")?
+                .map(UserId::new),
+            actor_name: r.try_get("log_actor_name")?,
+            detail: r.try_get("log_detail")?,
+        }),
+    };
+    Ok(DueNotification {
+        id: r.try_get("id")?,
+        to_extra_recipient: extra.as_deref() == Some(recipient_id.as_str()),
+        recipient_id,
+        recipient_email: r.try_get("recipient_email")?,
+        recipient_disabled: r.try_get::<i64, _>("recipient_disabled")? != 0,
+        entitled: r.try_get::<i64, _>("entitled")? != 0,
+        raised_while_ally: r.try_get::<i64, _>("raised_while_ally")? != 0,
+        member_id: UserId::new(r.try_get::<String, _>("member_id")?),
+        member_name: r.try_get("member_name")?,
+        device_id: r
+            .try_get::<Option<String>, _>("device_id")?
+            .map(DeviceId::new),
+        device_name: r.try_get("device_name")?,
+        urgency: parse_col(r, "urgency", Urgency::parse)?,
+        attempts: r.try_get("attempts")?,
+        created_at_ms: r.try_get("created_at")?,
+        alert: source.zip(kind),
+        about_name: r.try_get("about_name")?,
+        alert_detail: r.try_get("alert_detail")?,
+        alert_created_at_ms: r.try_get("alert_created_at")?,
+        admin_log,
+        group_notice: r
+            .try_get::<Option<String>, _>("group_kind")?
+            .map(|kind| {
+                Ok::<_, sqlx::Error>(GroupNoticeInfo {
+                    kind,
+                    summary: r.try_get::<Option<i64>, _>("group_summary")?.unwrap_or(0) != 0,
+                    actor_name: r.try_get("group_actor_name")?,
+                    detail: r.try_get("group_detail")?,
+                })
             })
-        })
-        .collect()
+            .transpose()?,
+    })
 }
 
 pub async fn mark_sent<'e>(
@@ -398,25 +430,49 @@ pub async fn suppress<'e>(
     Ok(())
 }
 
-/// When an ally's link ends, drop their queued notifications about that
-/// member, except the notice telling them about the removal itself.
-pub async fn suppress_pending_about_member<'e>(
+/// A pending notification about one member (see [`pending_about_member`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAbout {
+    pub id: String,
+    /// `Some((source, kind))` for an alert, `None` for a report.
+    pub alert: Option<(String, String)>,
+    pub urgency: Urgency,
+}
+
+/// `recipient`'s pending notifications about `member`'s alerts and reports,
+/// except the notice telling them about their removal itself. When an
+/// ally's link ends, [`crate::notify::link_ended`] suppresses those it
+/// shouldn't send any more.
+pub async fn pending_about_member<'e>(
     e: impl Executor<'e, Database = Any>,
     recipient: &UserId,
     member: &UserId,
-) -> Result<u64, sqlx::Error> {
-    let r = sqlx::query(
-        "UPDATE notifications SET status = 'suppressed'
-         WHERE recipient_id = $1 AND status = 'pending'
-           AND (alert_id IN (SELECT id FROM alerts WHERE member_id = $2
-                               AND (extra_recipient_id IS NULL OR extra_recipient_id <> $1))
-                OR report_id IN (SELECT id FROM reports WHERE member_id = $2))",
+) -> Result<Vec<PendingAbout>, sqlx::Error> {
+    sqlx::query(
+        "SELECT n.id, n.urgency, a.source AS alert_source, a.kind AS alert_kind
+         FROM notifications n
+         LEFT JOIN alerts a ON a.id = n.alert_id
+         LEFT JOIN reports rp ON rp.id = n.report_id
+         WHERE n.recipient_id = $1 AND n.status = 'pending'
+           AND ((a.member_id = $2
+                 AND (a.extra_recipient_id IS NULL OR a.extra_recipient_id <> $1))
+                OR rp.member_id = $2)",
     )
     .bind(recipient.as_str())
     .bind(member.as_str())
-    .execute(e)
-    .await?;
-    Ok(r.rows_affected())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        let source: Option<String> = r.try_get("alert_source")?;
+        let kind: Option<String> = r.try_get("alert_kind")?;
+        Ok(PendingAbout {
+            id: r.try_get("id")?,
+            alert: source.zip(kind),
+            urgency: parse_col(r, "urgency", Urgency::parse)?,
+        })
+    })
+    .collect()
 }
 
 /// Delivery failure counts for the admin overview (counts only).
@@ -478,7 +534,7 @@ pub async fn get_prefs<'e>(
     member: &UserId,
 ) -> Result<RecipientPrefs, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT urgency, mode, quiet_start_min, quiet_end_min, tz_offset_min
+        "SELECT urgency, mode, quiet_start_min, quiet_end_min, tz_offset_min, tz_name
          FROM notification_prefs WHERE user_id = $1 AND member_id = $2 AND channel = 'email'",
     )
     .bind(user.as_str())
@@ -497,11 +553,13 @@ pub async fn get_prefs<'e>(
         let start: Option<i64> = r.try_get("quiet_start_min")?;
         let end: Option<i64> = r.try_get("quiet_end_min")?;
         let tz: Option<i64> = r.try_get("tz_offset_min")?;
+        let tz_name: Option<String> = r.try_get("tz_name")?;
         if let (Some(s), Some(e)) = (start, end) {
             let q = QuietHours {
                 start_min: u16::try_from(s).unwrap_or(0),
                 end_min: u16::try_from(e).unwrap_or(0),
                 tz_offset_min: i16::try_from(tz.unwrap_or(0)).unwrap_or(0),
+                time_zone: tz_name,
             };
             // Stored values were validated on write; anything else is
             // corruption and is ignored rather than mis-scheduling mail.
@@ -525,19 +583,21 @@ pub async fn put_prefs(
     for (u, m) in modes {
         sqlx::query(
             "INSERT INTO notification_prefs (user_id, member_id, urgency, channel, mode,
-                                             quiet_start_min, quiet_end_min, tz_offset_min)
-             VALUES ($1, $2, $3, 'email', $4, $5, $6, $7)
+                                             quiet_start_min, quiet_end_min, tz_offset_min, tz_name)
+             VALUES ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
              ON CONFLICT (user_id, member_id, urgency, channel) DO UPDATE SET
                 mode = excluded.mode, quiet_start_min = excluded.quiet_start_min,
-                quiet_end_min = excluded.quiet_end_min, tz_offset_min = excluded.tz_offset_min",
+                quiet_end_min = excluded.quiet_end_min, tz_offset_min = excluded.tz_offset_min,
+                tz_name = excluded.tz_name",
         )
         .bind(user.as_str())
         .bind(member.as_str())
         .bind(u.as_str())
         .bind(m.as_str())
-        .bind(quiet.map(|q| i64::from(q.start_min)))
-        .bind(quiet.map(|q| i64::from(q.end_min)))
-        .bind(quiet.map(|q| i64::from(q.tz_offset_min)))
+        .bind(quiet.as_ref().map(|q| i64::from(q.start_min)))
+        .bind(quiet.as_ref().map(|q| i64::from(q.end_min)))
+        .bind(quiet.as_ref().map(|q| i64::from(q.tz_offset_min)))
+        .bind(quiet.as_ref().and_then(|q| q.time_zone.clone()))
         .execute(&mut *conn)
         .await?;
     }

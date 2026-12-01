@@ -297,6 +297,121 @@ async fn facilitators_search_users_by_name_only() {
 }
 
 #[tokio::test]
+async fn search_never_shows_a_name_taken_from_an_address_and_is_rate_limited() {
+    let t = TestApp::new().await;
+    let ann = person(&t, "ann").await;
+    let gid = group_by(&t, &ann).await;
+    let path = |q: &str| format!("/v1/groups/{gid}/user-search?q={q}");
+    // Signing in names an account after its address's local part: such an
+    // account isn't listed (its name would confirm the address), until the
+    // person picks a name, even one that differs only in case or spacing.
+    let jo = person(&t, "jsmith").await;
+    assert_eq!(t.get(&path("jsm"), Some(&ann.s)).await.body, json!([]));
+    let r = t
+        .call(
+            Method::PATCH,
+            "/v1/me",
+            Some(json!({ "display_name": "JSmith" })),
+            Some(&jo.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(t.get(&path("jsm"), Some(&ann.s)).await.body, json!([]));
+    t.call(
+        Method::PATCH,
+        "/v1/me",
+        Some(json!({ "display_name": "Jo Smith" })),
+        Some(&jo.s),
+    )
+    .await;
+    assert_eq!(
+        names(&t.get(&path("smith"), Some(&ann.s)).await.body),
+        vec!["Jo Smith"]
+    );
+
+    // Each account has an hourly budget, across its groups (three
+    // searches above).
+    let other = group_by(&t, &ann).await;
+    for i in 4..=faro_server::api::groups::USER_SEARCHES_PER_HOUR {
+        let g = if i % 2 == 0 { &gid } else { &other };
+        let r = t
+            .get(&format!("/v1/groups/{g}/user-search?q=sm"), Some(&ann.s))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "search {i}");
+    }
+    let r = t.get(&path("sm"), Some(&ann.s)).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.error_code(), "rate_limited");
+    // Someone else's budget is their own.
+    let bea = person(&t, "bea").await;
+    let theirs = group_by(&t, &bea).await;
+    let r = t
+        .get(
+            &format!("/v1/groups/{theirs}/user-search?q=sm"),
+            Some(&bea.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_skipped_count_never_says_whose_address_is_whose() {
+    let t = TestApp::new().await;
+    let ann = person(&t, "ann").await;
+    let bob = person(&t, "bob").await;
+    let cat = person(&t, "cat").await;
+    let gid = group_by(&t, &ann).await;
+    add(&t, &gid, &bob.id, 1).await;
+    let invite = |body: Value| {
+        let path = format!("/v1/groups/{gid}/invites");
+        let s = ann.s.clone();
+        let t = &t;
+        async move { t.post(&path, body, Some(&s)).await }
+    };
+    // Cat's address and cat's id, or cat's address and someone else's id:
+    // the same answer.
+    let dan = person(&t, "dan").await;
+    for (email, id) in [(cat.email.as_str(), &cat.id), ("x@example.org", &dan.id)] {
+        let r = invite(json!({ "emails": [email], "user_ids": [id] })).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+        assert_eq!(r.body["invites"].as_array().unwrap().len(), 2);
+        assert_eq!(r.body["skipped"], 0);
+    }
+    // Bob's address, though bob is in the group, looks like any address.
+    let r = invite(json!({ "emails": [bob.email] })).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["invites"].as_array().unwrap().len(), 1);
+    assert_eq!(r.body["skipped"], 0);
+    // It isn't shown to bob as waiting, and it can't be used.
+    assert_eq!(
+        t.get("/v1/me/group-invites", Some(&bob.s)).await.body,
+        json!([])
+    );
+    // Accepting one of cat's two invitations spends the other.
+    let mine = t.get("/v1/me/group-invites", Some(&cat.s)).await;
+    let refs: Vec<String> = mine
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["invite_ref"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(refs.len(), 2, "{:?}", mine.body);
+    let r = t
+        .post(
+            &format!("/v1/group-invites/{}/accept", refs[0]),
+            json!({}),
+            Some(&cat.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(
+        t.get("/v1/me/group-invites", Some(&cat.s)).await.body,
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn the_group_view_has_the_groups_own_invite_setting_and_the_instances() {
     let t = TestApp::new().await;
     let ann = person(&t, "ann").await;

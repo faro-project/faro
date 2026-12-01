@@ -15,8 +15,8 @@
 //!   memory. The symbol is resolved with `dlsym` at runtime rather than
 //!   linked, because Apple marks it obsoleted in the macOS 15 SDK; a hard link
 //!   would risk the whole agent failing to load on a future macOS that drops
-//!   it. ARCHITECTURE.md suggests a single-frame `SCStream` on 13; see the
-//!   crate docs for why this deviates.
+//!   it. A single-frame `SCStream` would also work on 13; see the crate docs
+//!   for why it isn't used.
 //!
 //! # Permission
 //!
@@ -33,6 +33,16 @@
 //! offers the person a shortcut to System Settings, and a refusal is shown
 //! by the notice and the status menu, never by another request.
 //!
+//! # A display that fails while others work
+//!
+//! A capture succeeds when any display gives a frame, so one failing
+//! monitor doesn't throw away what the others show. Each such round is
+//! recorded in a [`DisplayHealth`] shared with [`crate::MacTamper`], which
+//! reports a display that fails [`faro_platform::DISPLAY_FAIL_AFTER`]
+//! captures in a row as `capture_failing` ([`MacScreenCapture::with_health`]).
+//! Without that, whatever is on that display would never be seen and every
+//! capture would count as a success.
+//!
 //! # Privacy
 //!
 //! Frames exist only in memory (see `convert`). Nothing here writes,
@@ -46,7 +56,8 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use faro_platform::{
-    Frame, PermissionState, PlatformError, Result as PlatformResult, ScreenCapture, MAX_FRAME_SIDE,
+    DisplayHealth, Frame, PermissionState, PlatformError, Result as PlatformResult, ScreenCapture,
+    MAX_FRAME_SIDE,
 };
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::AnyClass;
@@ -235,6 +246,7 @@ pub struct MacScreenCapture {
     backend: CaptureBackend,
     timeout: Duration,
     last_failures: Vec<DisplayFailure>,
+    health: DisplayHealth,
 }
 
 impl Default for MacScreenCapture {
@@ -254,7 +266,15 @@ impl MacScreenCapture {
             backend: CaptureBackend::detect(),
             timeout: DEFAULT_TIMEOUT,
             last_failures: Vec::new(),
+            health: DisplayHealth::default(),
         }
+    }
+
+    /// Record per-display failures in `health`, which the platform's
+    /// tamper source reads (see the module docs).
+    pub fn with_health(mut self, health: DisplayHealth) -> Self {
+        self.health = health;
+        self
     }
 
     /// Override the per-call deadline for ScreenCaptureKit round trips.
@@ -269,9 +289,11 @@ impl MacScreenCapture {
 
     /// Displays that failed during the most recent
     /// [`capture_all_displays`](ScreenCapture::capture_all_displays) call.
-    /// When some displays succeed the call still returns their frames, so
-    /// this is how the agent counts partial failures. Displays are captured
-    /// sequentially, each bounded by the timeout.
+    /// When some displays succeed the call still returns their frames; a
+    /// display that keeps failing reaches the service through the health
+    /// record ([`MacScreenCapture::with_health`]), not through this, which
+    /// is for probes and tests. Displays are captured sequentially, each
+    /// bounded by the timeout.
     pub fn last_failures(&self) -> &[DisplayFailure] {
         &self.last_failures
     }
@@ -321,12 +343,16 @@ impl ScreenCapture for MacScreenCapture {
         let results = self.capture_each()?;
         let mut frames = Vec::with_capacity(results.len());
         let mut failures = Vec::new();
+        let mut seen_ok = Vec::new();
         for DisplayCapture {
             display_id, result, ..
         } in results
         {
             match result {
-                Ok(f) => frames.push(f),
+                Ok(f) => {
+                    seen_ok.push(display_id);
+                    frames.push(f);
+                }
                 // Losing permission mid-call is never a "partial" failure.
                 Err(CaptureError::PermissionDenied) => {
                     return Err(CaptureError::PermissionDenied.into())
@@ -341,9 +367,14 @@ impl ScreenCapture for MacScreenCapture {
                 return Err(err.into());
             }
         }
-        // Partial success: return what we have, keep the rest for the caller
-        // to inspect. Frames from working displays are more useful to the
-        // member's allies than a blanket failure caused by one flaky monitor.
+        // Partial success: return what we have. Frames from working
+        // displays are more useful to the member's allies than a blanket
+        // failure caused by one flaky monitor; a display that keeps failing
+        // is reported through `health`.
+        self.health.record(
+            &seen_ok,
+            &failures.iter().map(|f| f.display_id).collect::<Vec<_>>(),
+        );
         self.last_failures = failures;
         Ok(frames)
     }

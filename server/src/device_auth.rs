@@ -30,8 +30,20 @@
 //! is gone with the account. Both mean allies were already told, so the
 //! uninstaller's `goodbye` can go ahead (PROTOCOL.md §6).
 //!
-//! The signed `path_and_query` is the URL as the device sent it, so a reverse
-//! proxy must forward paths unchanged.
+//! The signed `path_and_query` is the path relative to the instance's base
+//! URL, `/v1/...`: what this router sees. An instance served under a path
+//! prefix (`public_url = https://host/faro`) sits behind a proxy that strips
+//! the prefix, and devices sign the path without it (PROTOCOL.md §6). The
+//! proxy must forward the rest of the path and the query unchanged.
+//!
+//! **Replay.** A captured request verifies again within the ±5 minute
+//! window: there is no nonce. Every device endpoint is idempotent (a batch
+//! or report already held is a duplicate, a heartbeat or a key upload says
+//! the same thing twice) except the device reach out, which a replay could
+//! send again within its 3-an-hour limit. Only someone who can read the
+//! TLS traffic (the instance or its proxy) can capture one, and the
+//! instance can send a content-free reach out by itself anyway. A new
+//! device endpoint must be idempotent too, or bring a nonce.
 
 use crate::db::repo::deletion;
 use crate::db::repo::devices::{self, DeviceRow, DeviceStatus};
@@ -39,7 +51,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 use crate::tokens::{is_token_shaped, TokenPurpose};
 use axum::body::Body;
-use axum::extract::{FromRequest, OriginalUri, Request};
+use axum::extract::{FromRequest, Request};
 use axum::http::{header, HeaderMap, Method};
 use faro_proto::api::{auth_headers, request_signing_bytes, REQUEST_MAX_SKEW_MS};
 use faro_proto::{DeviceId, Signature};
@@ -133,7 +145,8 @@ pub async fn authenticate(
     let sig = header_str(headers, auth_headers::SIGNATURE)
         .and_then(|v| Signature::from_b64(v.trim()))
         .ok_or(AppError::Unauthorized)?;
-    if (state.now_ms() - ts).abs() > REQUEST_MAX_SKEW_MS {
+    // `abs_diff`, not `now - ts`: `ts` is the client's and may be `i64::MIN`.
+    if state.now_ms().abs_diff(ts) > REQUEST_MAX_SKEW_MS.unsigned_abs() {
         return Err(AppError::AuthFailed("clock_skew"));
     }
 
@@ -196,13 +209,12 @@ async fn read_limited(
     Ok((parts, bytes))
 }
 
+/// The path the device signed: relative to the instance's base URL (see
+/// the module docs). That is the URI this router sees, never the
+/// `OriginalUri` of a router this one is nested in, which would still
+/// carry the prefix.
 fn signed_path(parts: &axum::http::request::Parts) -> String {
-    // Use the original URI in case this router is ever nested.
-    let uri = parts
-        .extensions
-        .get::<OriginalUri>()
-        .map(|o| &o.0)
-        .unwrap_or(&parts.uri);
+    let uri = &parts.uri;
     uri.path_and_query()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_else(|| uri.path().to_owned())

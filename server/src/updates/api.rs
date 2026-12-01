@@ -16,7 +16,6 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use faro_proto::api::UpdatesInfo;
-use faro_update::metadata::MAX_ROOT_BYTES;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -42,12 +41,9 @@ pub async fn targets(State(state): State<AppState>) -> Result<Response, AppError
 
 /// `GET /v1/updates/roots/{n}.json`
 ///
-/// Rotations newer than the project's first root are held by the mirror.
-/// A client with an older root than the mirror's own may ask for one the
-/// mirror never needed (it started from a newer root file); that one is
-/// passed through from upstream unverified and uncached, since the mirror
-/// cannot verify a root older than the one it trusts. The client verifies
-/// every root itself.
+/// Only what the mirror holds (`Mirror::sync_roots`): its trusted root
+/// and the chain below it, down to root 2. Nothing is fetched from upstream
+/// on request.
 pub async fn root(
     State(state): State<AppState>,
     Path(file): Path<String>,
@@ -57,23 +53,9 @@ pub async fn root(
         .and_then(|s| s.parse().ok())
         .filter(|n| *n >= 1)
         .ok_or(AppError::NotFound)?;
-    let mirror = state.updates().ok_or(AppError::NotFound)?;
     let served = served(&state)?;
-    if let Some(b) = served.roots.get(&n) {
-        return Ok(json_bytes(b.clone()));
-    }
-    if n > served.root_version {
-        return Err(AppError::NotFound);
-    }
-    let up = mirror.upstream().ok_or(AppError::NotFound)?;
-    match up
-        .get_meta(&format!("roots/{n}.json"), MAX_ROOT_BYTES)
-        .await
-    {
-        Ok(Some(b)) => Ok(json_bytes(Bytes::from(b))),
-        Ok(None) => Err(AppError::NotFound),
-        Err(e) => Err(upstream_failed(&e)),
-    }
+    let b = served.roots.get(&n).ok_or(AppError::NotFound)?;
+    Ok(json_bytes(b.clone()))
 }
 
 /// `GET /v1/updates/targets/{*name}`: one artifact, with range support.
@@ -87,6 +69,9 @@ pub async fn artifact(
         Ok(Some(p)) => p,
         Ok(None) => return Err(AppError::NotFound),
         Err(MirrorError::Fetch(e)) => return Err(upstream_failed(&e)),
+        // A failure moments ago, or too many fetches at once: the client
+        // tries again at its next check.
+        Err(MirrorError::Throttled) => return Err(AppError::Unavailable("upstream_unavailable")),
         Err(e) => return Err(AppError::internal(e.to_string())),
     };
     let resp = match ServeFile::new(path).oneshot(req).await {

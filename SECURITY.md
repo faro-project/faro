@@ -2,14 +2,16 @@
 
 Faro handles some of the most sensitive data a person has. If you find a way to break its promises, please tell us privately first.
 
+*Reviewed 2026-11-29. The repository is public, and no release has been published yet.*
+
 ## Reporting a vulnerability
 
 **Please don't report vulnerabilities in public issues, pull requests or discussions.**
 
 - **By email:** send your report to **[TO FILL IN: monitored security address]**. Anyone can use this, including pilot operators, members and allies who have no access to this repository.
-- **Once this repository is public,** you can also use GitHub private vulnerability reporting: open the repository's **Security** tab and click **Report a vulnerability**. The report is visible only to you and the maintainers.
+- **Through GitHub,** once the maintainer has switched on private vulnerability reporting for this repository: open its **Security** tab and click **Report a vulnerability**. The report is visible only to you and the maintainers. If the tab doesn't offer it, use the email address above.
 
-Please don't put details of a vulnerability in an issue, even a private repository's.
+Please don't put details of a vulnerability in an issue: the repository is public.
 
 A useful report includes:
 
