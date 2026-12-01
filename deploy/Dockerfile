@@ -59,7 +59,7 @@ RUN npm run build
 # Third-party notices for faro-server's Rust crates, from Cargo.lock
 # (release/notices/third-party.sh). The same for every platform, so made
 # once on the build machine's own, like the web app.
-FROM --platform=$BUILDPLATFORM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS notices
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS notices
 
 WORKDIR /src
 COPY release/notices/third-party.sh /tmp/third-party.sh
@@ -73,7 +73,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Builder: Rust 1.99.1 on Debian 13 (trixie). The workspace needs Rust >= 1.94.
 # The runtime stage below must use the same Debian release, because the
 # binary links against that release's glibc.
-FROM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS builder
+FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS builder
 
 WORKDIR /src
 COPY . .
