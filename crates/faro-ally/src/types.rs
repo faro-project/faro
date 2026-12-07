@@ -190,6 +190,123 @@ pub trait PushTokens: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
+// Unlocking keys with a fingerprint or a face (docs/ALLY-APP.md §9.3).
+
+/// Which of a person's keys: the member keys, or the ally key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BioKind {
+    Member,
+    Ally,
+}
+
+impl BioKind {
+    pub const ALL: [BioKind; 2] = [BioKind::Member, BioKind::Ally];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BioKind::Member => "member",
+            BioKind::Ally => "ally",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// What the device has for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BioAvailability {
+    /// Nothing: no sensor, no secure hardware, or a build that can't use it.
+    Unavailable,
+    /// A sensor, with no fingerprint or face enrolled.
+    NotSetUp,
+    Ready,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BioMethod {
+    TouchId,
+    FaceId,
+    OpticId,
+}
+
+/// The device's answer, without asking the person anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BioDevice {
+    pub available: BioAvailability,
+    pub method: Option<BioMethod>,
+}
+
+/// What the pages are told about one key of one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BioStatus {
+    pub available: BioAvailability,
+    pub method: Option<BioMethod>,
+    /// A copy of this key is kept for the fingerprint or face to open.
+    pub enabled: bool,
+}
+
+/// The key the fingerprint or face released, for the pages to unlock with.
+#[derive(Clone, Serialize)]
+pub struct BioSecret {
+    /// What `bio_enable` was given: base64 as the API writes it (URL-safe,
+    /// unpadded).
+    pub secret: String,
+}
+
+impl std::fmt::Debug for BioSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BioSecret").finish_non_exhaustive()
+    }
+}
+
+impl Drop for BioSecret {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BioError {
+    /// The device can't do it, now or at all.
+    Unavailable,
+    /// The person, the app or the system dismissed the question.
+    Cancelled,
+    /// What was sealed can't be opened any more: other fingerprints or
+    /// another face are enrolled now, or it was sealed for something else.
+    Invalidated,
+    Failed(String),
+}
+
+/// The device's secure hardware and its fingerprint or face sensor. The
+/// shell implements it (on Apple devices, with the Secure Enclave); the
+/// core decides what is sealed, for whom, and where the result is kept.
+///
+/// What an implementation must guarantee: `open` succeeds only after the
+/// device itself has checked the person's fingerprint or face, for this
+/// one call, in hardware the app can't talk its way past; and what `seal`
+/// returns is useless on any other device and without that check.
+pub trait Biometrics: Send + Sync {
+    fn device(&self) -> BioDevice;
+    /// Seal `secret` for `context`. Asks the person nothing.
+    fn seal(&self, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError>;
+    /// Open what `seal` made for the same `context`. The system asks for
+    /// the fingerprint or face, showing `reason`, and this call waits for
+    /// the answer: it must not run on a thread the window needs.
+    fn open(
+        &self,
+        sealed: &[u8],
+        context: &[u8],
+        reason: &str,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, BioError>;
+}
+
+// ---------------------------------------------------------------------------
 // What is kept on disk (`accounts.json`). Never a secret.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +353,10 @@ pub(crate) struct Record {
     /// Per member, the newest urgent item already notified about.
     #[serde(default)]
     pub notified: BTreeMap<String, i64>,
+    /// The keys a sealed copy is kept of, for the fingerprint or face to
+    /// open. Only that there is one: the copy is in the secret store.
+    #[serde(default)]
+    pub bio: std::collections::BTreeSet<BioKind>,
 }
 
 fn yes() -> bool {

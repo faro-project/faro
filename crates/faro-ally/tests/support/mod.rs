@@ -7,8 +7,8 @@
 #![allow(dead_code)] // Not every test binary uses every helper.
 
 use faro_ally::{
-    AppInfo, Core, CoreError, CoreOptions, Event, Events, MemorySecrets, PushToken, PushTokens,
-    TokenFuture,
+    AppInfo, BioAvailability, BioDevice, BioError, BioMethod, Biometrics, Core, CoreError,
+    CoreOptions, Event, Events, MemorySecrets, PushToken, PushTokens, TokenFuture,
 };
 use faro_proto::push::{PushEnvironment, PushPlatform};
 use faro_proto::{EventKind, Urgency, UserId};
@@ -262,6 +262,88 @@ impl PushTokens for FakeTokens {
 }
 
 /// One installed app: a data directory, a keychain, a clock.
+/// A stand-in for the device's sensor and secure hardware. What it seals
+/// is unreadable without it (a key only it holds), opens only for the
+/// context it was sealed for, and only when the "person" says yes.
+pub struct FakeBiometrics {
+    key: [u8; 32],
+    pub device: Mutex<BioDevice>,
+    /// How the next questions are answered.
+    pub answer: Mutex<Result<(), BioError>>,
+    /// How many times the person was asked.
+    pub asked: AtomicUsize,
+    /// What the questions said.
+    pub reasons: Mutex<Vec<String>>,
+}
+
+impl FakeBiometrics {
+    pub fn new() -> Arc<Self> {
+        Arc::new(FakeBiometrics {
+            key: [0x5a; 32],
+            device: Mutex::new(BioDevice {
+                available: BioAvailability::Ready,
+                method: Some(BioMethod::TouchId),
+            }),
+            answer: Mutex::new(Ok(())),
+            asked: AtomicUsize::new(0),
+            reasons: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn stream(&self, context: &[u8], len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        blake3::Hasher::new_keyed(&self.key)
+            .update(context)
+            .finalize_xof()
+            .fill(&mut out);
+        out
+    }
+
+    fn tag(&self, context: &[u8], body: &[u8]) -> [u8; 32] {
+        *blake3::Hasher::new_keyed(&self.key)
+            .update(&(context.len() as u64).to_le_bytes())
+            .update(context)
+            .update(body)
+            .finalize()
+            .as_bytes()
+    }
+}
+
+impl Biometrics for FakeBiometrics {
+    fn device(&self) -> BioDevice {
+        *self.device.lock().unwrap()
+    }
+
+    fn seal(&self, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError> {
+        let mut body: Vec<u8> = secret.to_vec();
+        for (b, k) in body.iter_mut().zip(self.stream(context, secret.len())) {
+            *b ^= k;
+        }
+        let mut out = self.tag(context, &body).to_vec();
+        out.extend(body);
+        Ok(out)
+    }
+
+    fn open(
+        &self,
+        sealed: &[u8],
+        context: &[u8],
+        reason: &str,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, BioError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.reasons.lock().unwrap().push(reason.to_owned());
+        self.answer.lock().unwrap().clone()?;
+        if sealed.len() < 32 || self.tag(context, &sealed[32..])[..] != sealed[..32] {
+            return Err(BioError::Invalidated);
+        }
+        let mut body = sealed[32..].to_vec();
+        for (b, k) in body.iter_mut().zip(self.stream(context, sealed.len() - 32)) {
+            *b ^= k;
+        }
+        Ok(zeroize::Zeroizing::new(body))
+    }
+}
+
 pub struct App {
     _tmp: tempfile::TempDir,
     pub dir: PathBuf,
@@ -269,6 +351,8 @@ pub struct App {
     pub events: Arc<Recorder>,
     pub clock: Arc<AtomicI64>,
     pub tokens: Arc<FakeTokens>,
+    /// The device's fingerprint sensor, if the app may use one.
+    pub bio: Option<Arc<FakeBiometrics>>,
     /// A phone, built for this relay.
     pub phone: Option<String>,
     /// A development build (so `http://127.0.0.1` is allowed).
@@ -285,6 +369,7 @@ impl App {
             events: Arc::new(Recorder::default()),
             clock: Arc::new(AtomicI64::new(now_ms())),
             tokens: FakeTokens::new(),
+            bio: Some(FakeBiometrics::new()),
             phone: None,
             dev: true,
         }
@@ -315,6 +400,7 @@ impl App {
                 .phone
                 .is_some()
                 .then(|| self.tokens.clone() as Arc<dyn PushTokens>),
+            biometrics: self.bio.clone().map(|b| b as Arc<dyn Biometrics>),
             events: self.events.clone(),
             clock: Arc::new(move || clock.load(Ordering::SeqCst)),
         })

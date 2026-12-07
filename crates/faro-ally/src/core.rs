@@ -49,6 +49,11 @@ pub struct CoreOptions {
     pub relay_url: Option<String>,
     /// How to get the phone's push address. `None` on a computer.
     pub push_tokens: Option<Arc<dyn PushTokens>>,
+    /// The device's fingerprint or face sensor and the secure hardware
+    /// behind it. `None` where there is none the app can use, and wherever
+    /// `secrets` isn't the system's keychain: a sealed key is kept nowhere
+    /// else.
+    pub biometrics: Option<Arc<dyn Biometrics>>,
     pub events: Arc<dyn Events>,
     /// Unix milliseconds.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -145,6 +150,15 @@ fn token_key(account: &str) -> String {
 fn verifier_key(account: &str) -> String {
     format!("verifier:{account}")
 }
+
+fn bio_key(account: &str, kind: BioKind) -> String {
+    format!("bio:{account}:{}", kind.as_str())
+}
+
+/// The largest key the pages may have sealed. The member keys are 64 bytes.
+const MAX_BIO_SECRET: usize = 256;
+/// What the system's question says the app is doing.
+const BIO_REASON: &str = "unlock your keys";
 
 fn secret_err(e: crate::secrets::SecretError) -> CoreError {
     CoreError::storage(e)
@@ -420,6 +434,7 @@ impl Core {
                 pending: None,
                 seen_at_ms: 0,
                 notified: BTreeMap::new(),
+                bio: Default::default(),
             };
             let view = self.view(&record);
             if inner.file.active.is_none() {
@@ -488,6 +503,11 @@ impl Core {
             r.signed_in = false;
             r.push = None;
             r.notified.clear();
+            // Signed out, here or from somewhere else: the sealed copies
+            // of the keys go too.
+            for kind in std::mem::take(&mut r.bio) {
+                let _ = self.opts.secrets.delete(&bio_key(account, kind));
+            }
         }
         self.save(&inner)
     }
@@ -505,6 +525,9 @@ impl Core {
     pub async fn account_remove(&self, account: &str) -> CoreResult<()> {
         let r = self.record(account)?;
         self.end_session(&r).await?;
+        for kind in &r.bio {
+            let _ = self.opts.secrets.delete(&bio_key(account, *kind));
+        }
         {
             let mut inner = self.lock();
             inner.file.accounts.retain(|r| r.id != account);
@@ -763,6 +786,10 @@ impl Core {
             r.user = Some(user);
             r.pending = None;
             if !same_person {
+                // Someone else's keys are not this person's to unlock.
+                for kind in std::mem::take(&mut r.bio) {
+                    let _ = self.opts.secrets.delete(&bio_key(&r.id, kind));
+                }
                 r.push = None;
                 r.notified.clear();
                 // Counts start at the first poll: what was there before
@@ -1231,6 +1258,190 @@ impl Core {
             self.save(&inner)?;
         }
         self.emit(Event::SummaryChanged(self.summary()));
+        Ok(())
+    }
+
+    // -- unlocking keys with a fingerprint or a face ---------------------------
+    //
+    // The pages hold a person's keys in memory, unlocked with a passphrase
+    // (docs/ALLY-APP.md §9.1). When the person turns this on, the pages hand
+    // the core a copy of the unlocked key and the core has the device seal
+    // it (`Biometrics::seal`): encrypted to a key that lives in the device's
+    // secure hardware and works only after a fingerprint or face. The sealed
+    // copy goes in the secret store, which is the system's keychain. So a
+    // key is no longer in memory only, and that is the person's choice, per
+    // key and per device. What is on disk is useless without this device
+    // and that check.
+
+    fn bio_context(r: &Record, user: &UserBrief, kind: BioKind) -> Vec<u8> {
+        // What the copy is for. Sealed in, so a copy can't be opened for
+        // another person, key, account or instance.
+        format!(
+            "faro-ally biometric unlock v1\n{}\n{}\n{}\n{}",
+            r.instance_id,
+            r.id,
+            user.id,
+            kind.as_str()
+        )
+        .into_bytes()
+    }
+
+    fn bio_kind(kind: &str) -> CoreResult<BioKind> {
+        BioKind::parse(kind)
+            .ok_or_else(|| CoreError::new("invalid_key", "That isn't a key the app unlocks."))
+    }
+
+    fn bio_unavailable() -> CoreError {
+        CoreError::new(
+            "bio_unavailable",
+            "This device can't unlock your keys with a fingerprint or face right now.",
+        )
+    }
+
+    /// The signed-in person of a usable account.
+    fn bio_account(&self, account: &str) -> CoreResult<(Record, UserBrief)> {
+        let r = self.usable(account)?;
+        let user = r
+            .user
+            .clone()
+            .filter(|_| r.signed_in)
+            .ok_or_else(CoreError::not_signed_in)?;
+        Ok((r, user))
+    }
+
+    fn bio_view(&self, r: &Record, kind: BioKind) -> BioStatus {
+        match self.opts.biometrics.as_ref().map(|b| b.device()) {
+            Some(d) => BioStatus {
+                available: d.available,
+                method: d.method,
+                enabled: r.signed_in && r.bio.contains(&kind),
+            },
+            None => BioStatus {
+                available: BioAvailability::Unavailable,
+                method: None,
+                enabled: false,
+            },
+        }
+    }
+
+    /// What the device offers and whether a copy of this key is kept.
+    /// Reads no secret and asks the person nothing.
+    pub fn bio_status(&self, account: &str, kind: &str) -> CoreResult<BioStatus> {
+        let kind = Self::bio_kind(kind)?;
+        Ok(self.bio_view(&self.record(account)?, kind))
+    }
+
+    /// Keep a sealed copy of an unlocked key (`secret`, base64) that only
+    /// the device's fingerprint or face check opens. Replaces any earlier
+    /// copy.
+    pub fn bio_enable(&self, account: &str, kind: &str, secret: &str) -> CoreResult<BioStatus> {
+        let kind = Self::bio_kind(kind)?;
+        let (r, user) = self.bio_account(account)?;
+        let bio = self
+            .opts
+            .biometrics
+            .as_ref()
+            .filter(|b| b.device().available == BioAvailability::Ready)
+            .ok_or_else(Self::bio_unavailable)?;
+        let secret = Zeroizing::new(secret.to_owned());
+        let bytes = Zeroizing::new(
+            faro_proto::encoding::b64_decode(&secret)
+                .ok()
+                .filter(|b| !b.is_empty() && b.len() <= MAX_BIO_SECRET)
+                .ok_or_else(|| {
+                    CoreError::new("invalid_key", "That isn't a key the app unlocks.")
+                })?,
+        );
+        let sealed = bio
+            .seal(&bytes, &Self::bio_context(&r, &user, kind))
+            .map_err(|e| match e {
+                BioError::Unavailable => Self::bio_unavailable(),
+                e => CoreError::new(
+                    "bio_failed",
+                    format!("The device couldn't keep the key ({e:?})."),
+                ),
+            })?;
+        self.opts
+            .secrets
+            .set(
+                &bio_key(account, kind),
+                &faro_proto::encoding::b64_encode(&sealed),
+            )
+            .map_err(secret_err)?;
+        self.update(account, |r| r.bio.insert(kind))?;
+        Ok(self.bio_view(&self.record(account)?, kind))
+    }
+
+    /// Ask for the fingerprint or face and hand the pages the key. Waits
+    /// for the person: the shell calls it off the window's thread.
+    ///
+    /// Errors: `bio_not_enabled`, `bio_unavailable`, `bio_cancelled`,
+    /// `bio_invalidated` (the copy can no longer be opened and has been
+    /// deleted: unlock with the passphrase), `bio_failed`.
+    pub fn bio_unlock(&self, account: &str, kind: &str) -> CoreResult<BioSecret> {
+        let kind = Self::bio_kind(kind)?;
+        let (r, user) = self.bio_account(account)?;
+        let not_enabled = || {
+            CoreError::new(
+                "bio_not_enabled",
+                "No copy of this key is kept on this device. Unlock with your passphrase.",
+            )
+        };
+        if !r.bio.contains(&kind) {
+            return Err(not_enabled());
+        }
+        let bio = self
+            .opts
+            .biometrics
+            .as_ref()
+            .ok_or_else(Self::bio_unavailable)?;
+        let key = bio_key(account, kind);
+        let sealed = self
+            .opts
+            .secrets
+            .get(&key)
+            .map_err(secret_err)?
+            .and_then(|s| faro_proto::encoding::b64_decode(&s).ok());
+        let Some(sealed) = sealed else {
+            // The record says there is a copy and the store has none (or
+            // not one that reads): there isn't one.
+            self.bio_forget(account, kind)?;
+            return Err(not_enabled());
+        };
+        match bio.open(&sealed, &Self::bio_context(&r, &user, kind), BIO_REASON) {
+            Ok(secret) => Ok(BioSecret {
+                secret: faro_proto::encoding::b64_encode(&secret),
+            }),
+            Err(BioError::Cancelled) => Err(CoreError::new("bio_cancelled", "Cancelled.")),
+            Err(BioError::Unavailable) => Err(Self::bio_unavailable()),
+            Err(BioError::Invalidated) => {
+                self.bio_forget(account, kind)?;
+                Err(CoreError::new(
+                    "bio_invalidated",
+                    "The copy of this key on this device can no longer be opened, so it was deleted. Unlock with your passphrase.",
+                ))
+            }
+            Err(BioError::Failed(why)) => Err(CoreError::new(
+                "bio_failed",
+                format!("The device couldn't open the key ({why})."),
+            )),
+        }
+    }
+
+    /// Delete the sealed copy of a key. The key itself is untouched.
+    pub fn bio_disable(&self, account: &str, kind: &str) -> CoreResult<BioStatus> {
+        let kind = Self::bio_kind(kind)?;
+        self.record(account)?;
+        self.bio_forget(account, kind)?;
+        Ok(self.bio_view(&self.record(account)?, kind))
+    }
+
+    fn bio_forget(&self, account: &str, kind: BioKind) -> CoreResult<()> {
+        self.opts
+            .secrets
+            .delete(&bio_key(account, kind))
+            .map_err(secret_err)?;
+        self.update(account, |r| r.bio.remove(&kind))?;
         Ok(())
     }
 
