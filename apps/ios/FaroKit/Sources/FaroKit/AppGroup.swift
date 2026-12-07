@@ -5,7 +5,7 @@ import Foundation
 /// so no target spells a file name on its own.
 public struct AppGroup: Sendable {
     /// The app group identifier in every target's entitlements.
-    public static let identifier = "group.org.faro.ios"
+    public static let identifier = "group.org.faro-project.ios"
 
     /// The container's root.
     public let root: URL

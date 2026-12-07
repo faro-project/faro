@@ -22,7 +22,7 @@
 #      the launchd jobs, the state directory (device key and outbox), the
 #      sockets (/var/run/faro), the logs (/Library/Logs/Faro and each
 #      account's ~/Library/Logs/Faro), the enrollment right in the
-#      authorization database (org.faro.enroll), the agent's Screen
+#      authorization database (org.faro-project.enroll), the agent's Screen
 #      Recording and Accessibility grants, and the package receipt.
 #
 # Once you confirm, Ctrl-C, closing the terminal and SIGTERM are ignored
@@ -31,7 +31,7 @@
 # goodbye sent with Faro still installed (it would start again at the next
 # boot). The goodbye takes at most about a minute and a half.
 #
-# What stays: launchd's record that org.faro.service is enabled (launchctl
+# What stays: launchd's record that org.faro-project.service is enabled (launchctl
 # has no way to remove one; it does nothing without the job), and the
 # faro:// link handler in each account's LaunchServices database until
 # macOS notices the app is gone.
@@ -40,10 +40,10 @@
 #   --force  remove Faro even if allies can't be told first
 set -u
 
-DAEMON_LABEL=org.faro.service
-AGENT_LABEL=org.faro.agent
-DAEMON_PLIST=/Library/LaunchDaemons/org.faro.service.plist
-AGENT_PLIST=/Library/LaunchAgents/org.faro.agent.plist
+DAEMON_LABEL=org.faro-project.service
+AGENT_LABEL=org.faro-project.agent
+DAEMON_PLIST=/Library/LaunchDaemons/org.faro-project.service.plist
+AGENT_PLIST=/Library/LaunchAgents/org.faro-project.agent.plist
 FARO_DIR=/Library/Faro
 STATE_DIR="/Library/Application Support/Faro"
 # The agents' sockets (faro-service's default ipc.socket_path).
@@ -53,10 +53,10 @@ RUN_DIR=/var/run/faro
 LOG_DIR=/Library/Logs/Faro
 USERS_DIR=/Users
 SERVICE="$FARO_DIR/bin/faro-service"
-PKG_ID=org.faro.pkg
-AGENT_BUNDLE_ID=org.faro.agent
+PKG_ID=org.faro-project.pkg
+AGENT_BUNDLE_ID=org.faro-project.agent
 # faro_platform_macos::authorization::ENROLL_RIGHT
-ENROLL_RIGHT=org.faro.enroll
+ENROLL_RIGHT=org.faro-project.enroll
 # `faro-service goodbye` exit status: written but not delivered.
 EXIT_GOODBYE_QUEUED=3
 
@@ -172,8 +172,8 @@ if [[ ! -x "$SERVICE" ]] || ! "$SERVICE" restore-dns; then
 fi
 # An update install job left from an earlier update (its plist is in the
 # state directory, removed below).
-if launchctl print "system/org.faro.update" >/dev/null 2>&1; then
-    launchctl bootout "system/org.faro.update" 2>/dev/null || true
+if launchctl print "system/org.faro-project.update" >/dev/null 2>&1; then
+    launchctl bootout "system/org.faro-project.update" 2>/dev/null || true
 fi
 for uid in $(gui_uids); do
     if launchctl print "gui/$uid/$AGENT_LABEL" >/dev/null 2>&1; then

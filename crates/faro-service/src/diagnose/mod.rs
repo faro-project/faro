@@ -675,7 +675,7 @@ fn launchd(agent_uid: Option<u32>) -> String {
         let disabled = output("/bin/launchctl", &["print-disabled", &d]);
         let faro: Vec<&str> = disabled
             .lines()
-            .filter(|l| l.contains("org.faro."))
+            .filter(|l| l.contains("org.faro-project."))
             .map(str::trim)
             .collect();
         let _ = writeln!(

@@ -137,9 +137,9 @@ fn a_log_is_never_read_through_a_link_or_from_another_owner() {
 
 #[test]
 fn launchd_output_keeps_the_state_and_drops_the_environment() {
-    let print = "system/org.faro.service = {\n\
+    let print = "system/org.faro-project.service = {\n\
                  \tactive count = 1\n\
-                 \tpath = /Library/LaunchDaemons/org.faro.service.plist\n\
+                 \tpath = /Library/LaunchDaemons/org.faro-project.service.plist\n\
                  \tstate = running\n\
                  \tprogram = /Library/Faro/bin/faro-service\n\
                  \tenvironment = {\n\
@@ -155,7 +155,7 @@ fn launchd_output_keeps_the_state_and_drops_the_environment() {
     let kept = launchd_fields(print);
     assert_eq!(
         kept,
-        "  active count = 1\n  path = /Library/LaunchDaemons/org.faro.service.plist\n  \
+        "  active count = 1\n  path = /Library/LaunchDaemons/org.faro-project.service.plist\n  \
          state = running\n  program = /Library/Faro/bin/faro-service\n  runs = 3\n  \
          pid = 412\n  last exit code = (never exited)\n"
     );

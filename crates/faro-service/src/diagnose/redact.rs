@@ -9,7 +9,7 @@
 //! - **Email addresses.**
 //! - **Host names** other than the instance's (anything shaped like
 //!   `name.tld`), and IPv4 addresses other than loopback. Faro's own names
-//!   (`org.faro.service`), file names with the extensions Faro uses
+//!   (`org.faro-project.service`), file names with the extensions Faro uses
 //!   (`service.toml`, `faro-service.log`) and version numbers stay.
 //! - **Windows user paths** (`C:\Users\alex\…` becomes `C:\Users\[user]\…`)
 //!   and, when given with [`Redactor::with_local_names`], this computer's
@@ -365,7 +365,7 @@ impl Redactor {
         }
         let lower = name.to_ascii_lowercase();
         if FILE_EXTENSIONS.iter().any(|e| last.eq_ignore_ascii_case(e))
-            || lower.starts_with("org.faro.")
+            || lower.starts_with("org.faro-project.")
             || lower == "agent.app"
         {
             return None;
@@ -703,7 +703,7 @@ mod tests {
     fn faro_names_files_versions_and_times_stay() {
         let keep = "2026-11-25T10:00:00.123456Z  INFO faro_service::cli: version 0.1.0-beta.1 \
                     (1.0.0+int8) wrote /Library/Logs/Faro/faro-service.log.1, service.toml, \
-                    status.json, outbox.sqlite3 and /Library/LaunchDaemons/org.faro.service.plist \
+                    status.json, outbox.sqlite3 and /Library/LaunchDaemons/org.faro-project.service.plist \
                     for /Library/Faro/Faro Agent.app in 1.5s; e.g. 0.05; ipc.socket_path";
         assert_eq!(r().text(keep), keep);
     }

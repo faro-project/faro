@@ -11,7 +11,7 @@
 //!
 //! **Where the version is.** `build-pkg.sh` passes the full semver version
 //! (`0.1.0-beta.1`) to `pkgbuild --version`, which writes it into the
-//! component's `PackageInfo` (`<pkg-info identifier="org.faro.pkg"
+//! component's `PackageInfo` (`<pkg-info identifier="org.faro-project.pkg"
 //! version="…">`). The same version goes into the `Distribution`'s
 //! `pkg-ref`. Every Faro package has carried both since the first one.
 //! The app bundle's version can't serve: bundle versions are plain
@@ -46,7 +46,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// The identifier of Faro's component package (`pkgbuild --identifier`).
-pub const PKG_IDENTIFIER: &str = "org.faro.pkg";
+pub const PKG_IDENTIFIER: &str = "org.faro-project.pkg";
 
 /// The xar magic, at offset 0.
 const MAGIC: &[u8; 4] = b"xar!";
@@ -554,7 +554,7 @@ fn component_ref(doc: &roxmltree::Document<'_>) -> Result<(String, Version), Pac
     Ok((name.to_owned(), version))
 }
 
-/// From `PackageInfo`: `<pkg-info identifier="org.faro.pkg" version="…">`.
+/// From `PackageInfo`: `<pkg-info identifier="org.faro-project.pkg" version="…">`.
 fn package_info_version(doc: &roxmltree::Document<'_>) -> Result<Version, PackageCheckError> {
     let root = doc.root_element();
     if !root.has_tag_name("pkg-info") {
@@ -950,7 +950,7 @@ mod tests {
         // Two pkg-refs with different versions.
         let dist = distribution(PKG_IDENTIFIER, V).replace(
             "<bundle-version/></pkg-ref>",
-            "<bundle-version/></pkg-ref><pkg-ref id=\"org.faro.pkg\" version=\"99.0.0\"/>",
+            "<bundle-version/></pkg-ref><pkg-ref id=\"org.faro-project.pkg\" version=\"99.0.0\"/>",
         );
         let f = Fake::new(&dist, &package_info(PKG_IDENTIFIER, V));
         assert_eq!(

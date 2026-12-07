@@ -16,7 +16,7 @@ import os
 /// before the key ceremony, as on desktop without `FARO_UPDATE_ROOT`) the
 /// app logs that and checks nothing.
 enum DomainUpdates {
-    private static let log = Logger(subsystem: "org.faro.ios", category: "domain-updates")
+    private static let log = Logger(subsystem: "org.faro-project.ios", category: "domain-updates")
 
     /// The project's root of trust from the app bundle.
     static func rootOfTrust() -> Data? {

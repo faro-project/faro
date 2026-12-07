@@ -4,8 +4,8 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>org.faro.ios.refresh-domains</string>
-		<string>org.faro.ios.heartbeat-upload</string>
+		<string>org.faro-project.ios.refresh-domains</string>
+		<string>org.faro-project.ios.heartbeat-upload</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
@@ -27,7 +27,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>org.faro.ios</string>
+			<string>org.faro-project.ios</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>faro</string>

@@ -2,7 +2,7 @@
 agp = "8.7.3"
 kotlin = "2.0.21"
 coreKtx = "1.15.0"
-# The UI: Jetpack Compose with Material 3 (restyled with Faro's tokens, app/src/main/kotlin/org/faro/android/ui).
+# The UI: Jetpack Compose with Material 3 (restyled with Faro's tokens, app/src/main/kotlin/org/faro_project/android/ui).
 composeBom = "2024.12.01"
 activityCompose = "1.9.3"
 # UniFFI's generated Kotlin loads libfaro_android.so through JNA (Apache-2.0 / LGPL-2.1 dual).

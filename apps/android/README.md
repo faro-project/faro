@@ -1,7 +1,7 @@
 # Faro for Android
 
 The Android app: a Kotlin shell around the Rust core in `crates/faro-android` (UniFFI, package
-`org.faro.core`). Design: `docs/ARCHITECTURE.md` section 3 (process model, tamper table) and
+`org.faro_project.core`). Design: `docs/ARCHITECTURE.md` section 3 (process model, tamper table) and
 section 12 (never invisible). **This project has not been built yet**: it was written without a
 Gradle, NDK or cargo-ndk on the machine. The first build may need small fixes.
 

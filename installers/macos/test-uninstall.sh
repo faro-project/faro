@@ -71,8 +71,8 @@ install_fake() {
         "$root/Library/Logs/Faro" "$root/Users/ana/Library/Logs/Faro" \
         "$root/var/run/faro"
     touch "$root/var/run/faro/agent.501.sock"
-    touch "$root/Library/LaunchDaemons/org.faro.service.plist" \
-        "$root/Library/LaunchAgents/org.faro.agent.plist" \
+    touch "$root/Library/LaunchDaemons/org.faro-project.service.plist" \
+        "$root/Library/LaunchAgents/org.faro-project.agent.plist" \
         "$root/Library/Application Support/Faro/device.key" \
         "$root/Library/Logs/Faro/faro-service.log" \
         "$root/Users/ana/Library/Logs/Faro/faro-agent.log"
@@ -127,24 +127,24 @@ run() {
 removed() {
     [[ ! -e "$root/Library/Faro" ]] || fail "$1: /Library/Faro is still there"
     [[ ! -e "$root/Library/Application Support/Faro" ]] || fail "$1: the state directory is still there"
-    [[ ! -e "$root/Library/LaunchDaemons/org.faro.service.plist" ]] || fail "$1: the daemon plist is still there"
-    [[ ! -e "$root/Library/LaunchAgents/org.faro.agent.plist" ]] || fail "$1: the agent plist is still there"
+    [[ ! -e "$root/Library/LaunchDaemons/org.faro-project.service.plist" ]] || fail "$1: the daemon plist is still there"
+    [[ ! -e "$root/Library/LaunchAgents/org.faro-project.agent.plist" ]] || fail "$1: the agent plist is still there"
     [[ ! -e "$root/Library/Logs/Faro" ]] || fail "$1: the service's log is still there"
     [[ ! -e "$root/var/run/faro" ]] || fail "$1: the sockets are still there"
-    grep -q "^security authorizationdb remove org.faro.enroll" <<< "$calls" || fail "$1: the enrollment right was not removed"
-    grep -q "^tccutil reset ScreenCapture org.faro.agent" <<< "$calls" || fail "$1: the Screen Recording grant was not reset"
-    grep -q "^tccutil reset Accessibility org.faro.agent" <<< "$calls" || fail "$1: the Accessibility grant was not reset"
+    grep -q "^security authorizationdb remove org.faro-project.enroll" <<< "$calls" || fail "$1: the enrollment right was not removed"
+    grep -q "^tccutil reset ScreenCapture org.faro-project.agent" <<< "$calls" || fail "$1: the Screen Recording grant was not reset"
+    grep -q "^tccutil reset Accessibility org.faro-project.agent" <<< "$calls" || fail "$1: the Accessibility grant was not reset"
     [[ ! -e "$root/Users/ana/Library/Logs/Faro" ]] || fail "$1: an account's agent log is still there"
     [[ -e "$root/elsewhere/Faro/keep" ]] || fail "$1: followed a symbolic link in an account's home"
-    grep -q "^launchctl bootout gui/501/org.faro.agent" <<< "$calls" || fail "$1: the agent was not stopped"
-    grep -q "^launchctl bootout gui/201/org.faro.agent" <<< "$calls" || fail "$1: the Guest agent was not stopped"
+    grep -q "^launchctl bootout gui/501/org.faro-project.agent" <<< "$calls" || fail "$1: the agent was not stopped"
+    grep -q "^launchctl bootout gui/201/org.faro-project.agent" <<< "$calls" || fail "$1: the Guest agent was not stopped"
     if grep -q "gui/0/" <<< "$calls"; then fail "$1: touched the login window's session"; fi
-    grep -q "^pkgutil --forget org.faro.pkg" <<< "$calls" || fail "$1: the receipt was not forgotten"
+    grep -q "^pkgutil --forget org.faro-project.pkg" <<< "$calls" || fail "$1: the receipt was not forgotten"
 }
 kept() {
     [[ -e "$root/Library/Faro/bin/faro-service" ]] || fail "$1: the programs were removed"
     [[ -e "$root/Library/Application Support/Faro/device.key" ]] || fail "$1: the state was removed"
-    [[ -e "$root/Library/LaunchDaemons/org.faro.service.plist" ]] || fail "$1: the daemon plist was removed"
+    [[ -e "$root/Library/LaunchDaemons/org.faro-project.service.plist" ]] || fail "$1: the daemon plist was removed"
     [[ -e "$root/Library/Logs/Faro/faro-service.log" ]] || fail "$1: the service's log was removed"
     if grep -q "^security\|^tccutil" <<< "$calls"; then fail "$1: removed the right or the grants: $calls"; fi
 }
@@ -162,7 +162,7 @@ dns_restored() {
 # The service stops before the goodbye, which comes before any removal.
 ordered() {
     local stop goodbye
-    stop="$(grep -n "^launchctl bootout system/org.faro.service" <<< "$calls" | cut -d: -f1)"
+    stop="$(grep -n "^launchctl bootout system/org.faro-project.service" <<< "$calls" | cut -d: -f1)"
     goodbye="$(grep -n "^faro-service goodbye --reason uninstalled" <<< "$calls" | cut -d: -f1)"
     [[ -n "$stop" && -n "$goodbye" && "$stop" -lt "$goodbye" ]] || fail "$1: stop then goodbye, got: $calls"
 }
@@ -180,7 +180,7 @@ run unreachable 1 "" --yes
 (( status != 0 )) || fail "unreachable: exited 0"
 ordered unreachable; kept unreachable
 if grep -q "restore-dns\|networksetup\|pfctl" <<< "$calls"; then fail "unreachable: touched the DNS of a computer Faro stays on"; fi
-grep -q "^launchctl bootstrap system $root/Library/LaunchDaemons/org.faro.service.plist" <<< "$calls" \
+grep -q "^launchctl bootstrap system $root/Library/LaunchDaemons/org.faro-project.service.plist" <<< "$calls" \
     || fail "unreachable: the service was not started again: $calls"
 if grep -q "bootout gui/" <<< "$calls"; then fail "unreachable: agents were stopped"; fi
 
@@ -222,7 +222,7 @@ grep -q "run it as root" "$work/not_root.out" || fail "not_root: does not say wh
 
 # The service isn't loaded (it crashed, or someone booted it out): nothing
 # to stop, but allies are still told before anything is removed.
-export LOADED="gui/501/org.faro.agent gui/201/org.faro.agent"
+export LOADED="gui/501/org.faro-project.agent gui/201/org.faro-project.agent"
 run not_loaded 0 "" --yes
 unset LOADED
 (( status == 0 )) || fail "not_loaded: exit $status"
@@ -271,7 +271,7 @@ start() {
 }
 enabled_first() {
     local enable bootstrap
-    enable="$(grep -n "^launchctl enable system/org.faro.service" <<< "$calls" | head -n1 | cut -d: -f1)"
+    enable="$(grep -n "^launchctl enable system/org.faro-project.service" <<< "$calls" | head -n1 | cut -d: -f1)"
     bootstrap="$(grep -n "^launchctl bootstrap system" <<< "$calls" | head -n1 | cut -d: -f1)"
     [[ -n "$enable" && -n "$bootstrap" && "$enable" -lt "$bootstrap" ]] || fail "$1: not enabled before the bootstrap: $calls"
 }
@@ -289,9 +289,9 @@ enabled_first "start retried"
 if grep -q "kickstart" <<< "$calls"; then fail "start retried: restarted needlessly"; fi
 
 # It never goes away: restarted, so the new program runs.
-start still_loaded 99 "system/org.faro.service"
+start still_loaded 99 "system/org.faro-project.service"
 (( status == 0 )) || fail "start still_loaded: exit $status"
-grep -q "^launchctl kickstart -k system/org.faro.service" <<< "$calls" || fail "start still_loaded: not restarted: $calls"
+grep -q "^launchctl kickstart -k system/org.faro-project.service" <<< "$calls" || fail "start still_loaded: not restarted: $calls"
 
 # Can't be started at all: postinstall fails, so the installer says so.
 start impossible 99 ""

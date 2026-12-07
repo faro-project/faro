@@ -698,7 +698,7 @@ What clients do: they accept the new root, and from then on the old key counts f
    Merge it. `release/roots/1000.json` is published as `roots/1000.json` with the next release, which does no harm (clients that ship it never ask for it). Later rotations of the new chain are 1001, 1002, … as in [6.1](#61-signing-a-new-root).
 5. Cut a release ([DEVELOPMENT.md, "Cutting a release"](DEVELOPMENT.md#cutting-a-release)): new packages and images with the new `release/update-root.json`, and the layout built as the first one under it.
 6. Announce it. Members install the new package by hand over the old one. The updater uses the shipped root when it is newer than the one it stored (`load_trust` in `crates/faro-service/src/update/mod.rs`), so the new trust takes over and no data is lost. Instance admins replace their `update-root.json`, and the mirror does the same (`server/src/updates/mod.rs`).
-7. If an attacker pushed a client to an even higher root version, the shipped root isn't newer and is ignored. On that computer, delete `/Library/Application Support/Faro/update-trust.json` and restart the service (`sudo launchctl kickstart -k system/org.faro.service`).
+7. If an attacker pushed a client to an even higher root version, the shipped root isn't newer and is ignored. On that computer, delete `/Library/Application Support/Faro/update-trust.json` and restart the service (`sudo launchctl kickstart -k system/org.faro-project.service`).
 
 ---
 

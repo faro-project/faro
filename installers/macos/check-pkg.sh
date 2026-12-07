@@ -108,7 +108,7 @@ host_archs="$(sed -n 's/.*hostArchitectures="\([^"]*\)".*/\1/p' "$dist")"
 # Distribution before it installs a package (PROTOCOL.md §8.2, step 6;
 # crates/faro-service/src/update/package_version.rs). Both must name the
 # version in the file name, and the Distribution must install exactly the
-# one component, org.faro.pkg. The packaged faro-service must report the
+# one component, org.faro-project.pkg. The packaged faro-service must report the
 # same version (below). The app bundle can't carry a pre-release.
 pkg_stem="$(basename "$pkg" .pkg)"
 pkg_stem="${pkg_stem%-dev}"
@@ -116,17 +116,17 @@ version="${pkg_stem#Faro-}"
 semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
 [[ "$version" =~ $semver_re ]] || fail "cannot read a semver version from the file name $(basename "$pkg")"
 info_xml="$component/PackageInfo"
-[[ "$(xmllint --xpath 'string(/pkg-info/@identifier)' "$info_xml")" == org.faro.pkg ]] \
-    || fail "PackageInfo's identifier is not org.faro.pkg"
+[[ "$(xmllint --xpath 'string(/pkg-info/@identifier)' "$info_xml")" == org.faro-project.pkg ]] \
+    || fail "PackageInfo's identifier is not org.faro-project.pkg"
 got="$(xmllint --xpath 'string(/pkg-info/@version)' "$info_xml")"
 [[ "$got" == "$version" ]] || fail "PackageInfo's version is \"$got\" (want $version)"
 [[ "$(xmllint --xpath 'count(//pkg-ref[normalize-space(text()) != ""])' "$dist")" == 1 ]] \
     || fail "the Distribution must install exactly one component"
 [[ "$(xmllint --xpath 'string(//pkg-ref[normalize-space(text()) != ""])' "$dist")" == "#faro-component.pkg" ]] \
     || fail "the Distribution must install faro-component.pkg"
-[[ "$(xmllint --xpath 'string(//pkg-ref[normalize-space(text()) != ""]/@id)' "$dist")" == org.faro.pkg ]] \
-    || fail "the Distribution's component is not org.faro.pkg"
-for got in $(xmllint --xpath '//pkg-ref[@id="org.faro.pkg"]/@version' "$dist" | sed 's/ *version="\([^"]*\)"/\1 /g'); do
+[[ "$(xmllint --xpath 'string(//pkg-ref[normalize-space(text()) != ""]/@id)' "$dist")" == org.faro-project.pkg ]] \
+    || fail "the Distribution's component is not org.faro-project.pkg"
+for got in $(xmllint --xpath '//pkg-ref[@id="org.faro-project.pkg"]/@version' "$dist" | sed 's/ *version="\([^"]*\)"/\1 /g'); do
     [[ "$got" == "$version" ]] || fail "the Distribution names version \"$got\" (want $version)"
 done
 [[ "$(xmllint --xpath 'string(//pkg-ref[normalize-space(text()) != ""]/@version)' "$dist")" == "$version" ]] \
@@ -164,8 +164,8 @@ expect "Library/Faro/Faro Agent.app/Contents/MacOS/faro-agent" 100755
 expect "Library/Faro/Faro Agent.app/Contents/Info.plist" 100644
 expect "Library/Faro/Faro Agent.app/Contents/Resources/Faro.icns" 100644
 expect "Library/Faro/service.toml.default" 100644
-expect "Library/LaunchDaemons/org.faro.service.plist" 100644
-expect "Library/LaunchAgents/org.faro.agent.plist" 100644
+expect "Library/LaunchDaemons/org.faro-project.service.plist" 100644
+expect "Library/LaunchAgents/org.faro-project.agent.plist" 100644
 model_dir="Library/Faro/models/opennsfw"
 expect "$model_dir/manifest.json" 100644
 expect "$model_dir/opennsfw-int8.onnx" 100644
@@ -278,7 +278,7 @@ agent_log=Library/Logs/Faro/faro-agent.log
 LC_ALL=C grep -qaF "$service_log" "$service" || fail "faro-service does not log to $service_log"
 LC_ALL=C grep -qaF "$agent_log" "$work/payload/Library/Faro/Faro Agent.app/Contents/MacOS/faro-agent" \
     || fail "faro-agent does not log to ~/$agent_log"
-for plist in Library/LaunchDaemons/org.faro.service.plist Library/LaunchAgents/org.faro.agent.plist; do
+for plist in Library/LaunchDaemons/org.faro-project.service.plist Library/LaunchAgents/org.faro-project.agent.plist; do
     if grep -qE 'Standard(Out|Error)Path' "$work/payload/$plist"; then
         fail "/$plist sends output to a file; the programs keep their own logs"
     fi
@@ -330,14 +330,14 @@ else
 fi
 
 info="$work/payload/Library/Faro/Faro Agent.app/Contents/Info.plist"
-[[ "$(plutil -extract CFBundleIdentifier raw "$info")" == org.faro.agent ]] || fail "agent bundle id"
+[[ "$(plutil -extract CFBundleIdentifier raw "$info")" == org.faro-project.agent ]] || fail "agent bundle id"
 [[ "$(plutil -extract CFBundleIconFile raw "$info")" == Faro ]] || fail "agent CFBundleIconFile (want Faro)"
 [[ "$(plutil -extract LSMinimumSystemVersion raw "$info")" == "$min_os" ]] || fail "agent LSMinimumSystemVersion (want $min_os)"
-[[ "$(plutil -extract LimitLoadToSessionType raw "$work/payload/Library/LaunchAgents/org.faro.agent.plist")" == Aqua ]] \
+[[ "$(plutil -extract LimitLoadToSessionType raw "$work/payload/Library/LaunchAgents/org.faro-project.agent.plist")" == Aqua ]] \
     || fail "the agent must load in every GUI session"
 agent_app="$work/payload/Library/Faro/Faro Agent.app"
 codesign --verify --strict "$agent_app" || fail "agent signature"
-[[ "$(codesign -dv "$agent_app" 2>&1 | sed -n 's/^Identifier=//p')" == org.faro.agent ]] \
+[[ "$(codesign -dv "$agent_app" 2>&1 | sed -n 's/^Identifier=//p')" == org.faro-project.agent ]] \
     || fail "agent signing identifier"
 
 # A release package's signatures, as the service and Gatekeeper will
@@ -349,8 +349,8 @@ if [[ "$(basename "$pkg")" != *-dev.pkg ]]; then
     [[ -n "$req" ]] || fail "service.toml.default has no agent_requirement"
     codesign --verify --strict --test-requirement="=$req" "$agent_app" \
         || fail "the packaged agent does not satisfy service.toml.default's agent_requirement"
-    check_hardened "$agent_app" org.faro.agent "$team"
-    check_hardened "$service" org.faro.service "$team"
+    check_hardened "$agent_app" org.faro-project.agent "$team"
+    check_hardened "$service" org.faro-project.service "$team"
     # The installer itself: Faro's Developer ID Installer certificate.
     signature="$(pkgutil --check-signature "$pkg")" || fail "the package is not signed"
     grep -qE "^ *1\. Developer ID Installer: .* \($team\)" <<< "$signature" \

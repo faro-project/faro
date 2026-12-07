@@ -11,7 +11,7 @@
 #   <out-dir>/jniLibs/x86_64/libfaro_android.so
 #   <out-dir>/jniLibs/x86_64/libonnxruntime.so
 #   <out-dir>/notices/onnxruntime-*.txt          (ONNX Runtime's licence)
-#   <out-dir>/kotlin/org/faro/core/faro_android.kt   (package org.faro.core)
+#   <out-dir>/kotlin/org/faro_project/core/faro_android.kt   (package org.faro_project.core)
 #
 # The core is built with the `onnx` feature (the image classifier), linked
 # dynamically to Microsoft's ONNX Runtime for Android, which

@@ -43,7 +43,7 @@
 # What it installs (faro_platform_macos::pkg_layout):
 #   /Library/Faro/bin/faro-service              the privileged service
 #   /Library/Faro/bin/faro-uninstall            removes Faro, telling allies first
-#   /Library/Faro/Faro Agent.app                the session agent (org.faro.agent)
+#   /Library/Faro/Faro Agent.app                the session agent (org.faro-project.agent)
 #   /Library/Faro/models/opennsfw/              the image model and its manifest
 #   /Library/Faro/domains/                      the domain list and its manifest
 #   /Library/Faro/notices/                      licences and attribution of the model,
@@ -53,8 +53,8 @@
 #   /Library/Faro/service.toml.default          copied to the state dir if absent
 #   /Library/Faro/update-root.json              the project's update root of trust
 #                                               (FARO_UPDATE_ROOT; optional for --dev)
-#   /Library/LaunchDaemons/org.faro.service.plist
-#   /Library/LaunchAgents/org.faro.agent.plist  global: every account's session
+#   /Library/LaunchDaemons/org.faro-project.service.plist
+#   /Library/LaunchAgents/org.faro-project.agent.plist  global: every account's session
 #
 # A release package needs a Developer ID: the service refuses agents whose
 # code signature does not satisfy `ipc.agent_requirement`, which the
@@ -131,7 +131,7 @@ else
     # of this team. The service also requires the hardened runtime, which
     # the requirement language can't express
     # (crates/faro-service/src/source/codesign.rs).
-    agent_requirement="anchor apple generic and identifier \"org.faro.agent\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$FARO_TEAM_ID\""
+    agent_requirement="anchor apple generic and identifier \"org.faro-project.agent\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$FARO_TEAM_ID\""
 fi
 
 # Every slice is built for the oldest macOS the package installs on.
@@ -280,7 +280,7 @@ sign=(codesign --force --sign "$FARO_SIGN_IDENTITY")
 if (( ! dev )); then
     sign+=(--options runtime --timestamp)
 fi
-"${sign[@]}" --identifier org.faro.service "$root/Library/Faro/bin/faro-service"
+"${sign[@]}" --identifier org.faro-project.service "$root/Library/Faro/bin/faro-service"
 "${sign[@]}" "$app"
 codesign --verify --strict --verbose=1 "$app"
 codesign --verify --strict --verbose=1 "$root/Library/Faro/bin/faro-service"
@@ -306,7 +306,7 @@ chmod 755 "$here/scripts/preinstall" "$here/scripts/postinstall"
 COPYFILE_DISABLE=1 pkgbuild --root "$root" \
     --component-plist "$work/component.plist" \
     --scripts "$here/scripts" \
-    --identifier org.faro.pkg \
+    --identifier org.faro-project.pkg \
     --version "$version" \
     --install-location / \
     --ownership recommended \

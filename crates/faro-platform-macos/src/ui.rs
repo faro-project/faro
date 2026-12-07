@@ -141,7 +141,7 @@ struct StatusItems {
 
 /// The agent's bundle identifier: only the real bundle registers itself
 /// with LaunchServices for `faro://` links.
-const BUNDLE_ID: &str = "org.faro.agent";
+const BUNDLE_ID: &str = "org.faro-project.agent";
 
 /// Called on the main thread with a `faro:` link, or `None` from the menu.
 type EnrollHandler = Box<dyn Fn(Option<String>)>;

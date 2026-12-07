@@ -15,7 +15,7 @@
 name: Faro
 
 options:
-  bundleIdPrefix: org.faro
+  bundleIdPrefix: org.faro-project
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -91,9 +91,9 @@ targets:
         com.apple.developer.networking.networkextension:
           - packet-tunnel-provider
         com.apple.security.application-groups:
-          - group.org.faro.ios
+          - group.org.faro-project.ios
         keychain-access-groups:
-          - $(AppIdentifierPrefix)org.faro.ios.shared
+          - $(AppIdentifierPrefix)org.faro-project.ios.shared
     info:
       path: Faro/Info.plist
       properties:
@@ -113,19 +113,19 @@ targets:
           - UIInterfaceOrientationPortrait
         # faro://enroll?... (docs/IOS.md §14)
         CFBundleURLTypes:
-          - CFBundleURLName: org.faro.ios
+          - CFBundleURLName: org.faro-project.ios
             CFBundleURLSchemes:
               - faro
         NSCameraUsageDescription: Faro uses the camera only to scan the QR code that enrolls this phone.
         # The background refresh that looks for a newer domain list (docs/IOS.md §7.2).
         BGTaskSchedulerPermittedIdentifiers:
-          - org.faro.ios.refresh-domains
-          - org.faro.ios.heartbeat-upload
+          - org.faro-project.ios.refresh-domains
+          - org.faro-project.ios.heartbeat-upload
         UIBackgroundModes:
           - fetch
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.faro.ios
+        PRODUCT_BUNDLE_IDENTIFIER: org.faro-project.ios
 
   FaroTunnel:
     type: app-extension
@@ -166,9 +166,9 @@ targets:
         com.apple.developer.networking.networkextension:
           - packet-tunnel-provider
         com.apple.security.application-groups:
-          - group.org.faro.ios
+          - group.org.faro-project.ios
         keychain-access-groups:
-          - $(AppIdentifierPrefix)org.faro.ios.shared
+          - $(AppIdentifierPrefix)org.faro-project.ios.shared
     info:
       path: FaroTunnel/Info.plist
       properties:
@@ -198,7 +198,7 @@ targets:
     settings:
       base:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-        PRODUCT_BUNDLE_IDENTIFIER: org.faro.ios.tunnel
+        PRODUCT_BUNDLE_IDENTIFIER: org.faro-project.ios.tunnel
         # libresolv's resolver configuration, which Swift can't import.
         SWIFT_OBJC_BRIDGING_HEADER: FaroTunnel/FaroTunnel-Bridging-Header.h
 
@@ -221,7 +221,7 @@ targets:
       properties:
         com.apple.developer.family-controls: true
         com.apple.security.application-groups:
-          - group.org.faro.ios
+          - group.org.faro-project.ios
     info:
       path: FaroMonitor/Info.plist
       properties:
@@ -234,7 +234,7 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FaroMonitorExtension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.faro.ios.monitor
+        PRODUCT_BUNDLE_IDENTIFIER: org.faro-project.ios.monitor
 
   FaroShield:
     type: app-extension
@@ -253,7 +253,7 @@ targets:
       properties:
         com.apple.developer.family-controls: true
         com.apple.security.application-groups:
-          - group.org.faro.ios
+          - group.org.faro-project.ios
     info:
       path: FaroShield/Info.plist
       properties:
@@ -266,7 +266,7 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FaroShieldConfiguration
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.faro.ios.shield
+        PRODUCT_BUNDLE_IDENTIFIER: org.faro-project.ios.shield
 
   FaroShieldAction:
     type: app-extension
@@ -284,7 +284,7 @@ targets:
       properties:
         com.apple.developer.family-controls: true
         com.apple.security.application-groups:
-          - group.org.faro.ios
+          - group.org.faro-project.ios
     info:
       path: FaroShieldAction/Info.plist
       properties:
@@ -297,7 +297,7 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FaroShieldActionExtension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.faro.ios.shieldaction
+        PRODUCT_BUNDLE_IDENTIFIER: org.faro-project.ios.shieldaction
 
 schemes:
   Faro:

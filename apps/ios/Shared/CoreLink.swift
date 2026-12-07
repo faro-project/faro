@@ -12,7 +12,7 @@ import Security
 /// another phone carries none.
 ///
 /// No `kSecAttrAccessGroup` is set on purpose: the app and the tunnel both
-/// list the one shared group, `$(AppIdentifierPrefix)org.faro.ios.shared`,
+/// list the one shared group, `$(AppIdentifierPrefix)org.faro-project.ios.shared`,
 /// as their only `keychain-access-groups` entry, and the Keychain files new
 /// items under an app's first group. That way no code needs the team
 /// prefix, and both processes see the same items.
@@ -23,7 +23,7 @@ import Security
 final class KeychainKeyStore: KeyStore {
     private let service: String
 
-    init(service: String = "org.faro.ios") {
+    init(service: String = "org.faro-project.ios") {
         self.service = service
     }
 

@@ -12,10 +12,10 @@
         </allowed-os-versions>
     </volume-check>
     <choices-outline>
-        <line choice="org.faro.pkg"/>
+        <line choice="org.faro-project.pkg"/>
     </choices-outline>
-    <choice id="org.faro.pkg" visible="false" title="Faro">
-        <pkg-ref id="org.faro.pkg"/>
+    <choice id="org.faro-project.pkg" visible="false" title="Faro">
+        <pkg-ref id="org.faro-project.pkg"/>
     </choice>
-    <pkg-ref id="org.faro.pkg" version="@VERSION@" onConclusion="none">faro-component.pkg</pkg-ref>
+    <pkg-ref id="org.faro-project.pkg" version="@VERSION@" onConclusion="none">faro-component.pkg</pkg-ref>
 </installer-gui-script>

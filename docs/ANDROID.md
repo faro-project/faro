@@ -129,7 +129,7 @@ On a computer, a root service and a per-user agent are two processes (ARCHITECTU
 ```
 
 - **`apps/android`** (Kotlin, Jetpack Compose for the screens): the accessibility service, the foreground service, the device admin receiver, enrollment, the status screen, the monitoring notice, and the glue to the Rust library. `minSdk` 30, `targetSdk` and `compileSdk` 35.
-- **`crates/faro-android`**: the Rust half, built as a `cdylib` (`libfaro_android.so`) and a `lib`, with UniFFI 0.29 in proc-macro mode, the same as `faro-mobile`. Kotlin bindings are generated with `uniffi-bindgen` from the built library, into the package `org.faro.core`.
+- **`crates/faro-android`**: the Rust half, built as a `cdylib` (`libfaro_android.so`) and a `lib`, with UniFFI 0.29 in proc-macro mode, the same as `faro-mobile`. Kotlin bindings are generated with `uniffi-bindgen` from the built library, into the package `org.faro_project.core`.
 - **Reused, not copied:** `faro-service`'s runtime (scheduler, capture loop, tamper tracking, outbox and uploads), with `source::InProcessFrameSource` standing in for the desktop's agent connection; `faro-client` (enrollment, instance client, heartbeats), `faro-core` (writer, hash chain, outbox, urgency, reports), `faro-crypto`, `faro-proto`, `faro-detect` (image pipeline, domain bundle) and `faro-update` (verification).
 - **The platform boundary** is the `AndroidPlatform` trait, which Kotlin implements and Rust calls from its own worker threads, never the main thread: `capture_screen`, `permission_state`, `foreground_app`, `browser`, `idle_secs`, `is_locked`, `display_asleep`, `poll_tamper` and `show_notice`. Kotlin calls `FaroAndroid` for `preview_enrollment`, `enroll`, `poll_approval`, `start`, `stop`, `status`, `report_tamper_now` and `session_changed`.
 
@@ -351,7 +351,7 @@ These are facts the design depends on that platform documentation doesn't settle
 - **`minSdk` 30, `targetSdk` and `compileSdk` 35.**
 - **A project-signed APK**, not Play, for now.
 - **Device Admin for uninstall protection.** No Device Owner.
-- **UniFFI 0.29 in proc-macro mode**, in a new crate `faro-android`, package `org.faro.core`.
+- **UniFFI 0.29 in proc-macro mode**, in a new crate `faro-android`, package `org.faro_project.core`.
 - **Tamper signals reuse the existing variants** (§8). Context-only additions if needed.
 - **Keys in the no-backup directory**, Keystore wrapping later.
 - **A dismissed notification comes straight back** (§13), so Faro stays visible on Android 14 and later.

@@ -88,7 +88,7 @@ pub const TRUST_FILE: &str = "update-trust.json";
 pub const ATTEMPTS_FILE: &str = "update-attempts.json";
 /// Downloaded packages, in the state directory.
 pub const DOWNLOAD_DIR: &str = "updates";
-/// The install's output, in the state directory: the `org.faro.update`
+/// The install's output, in the state directory: the `org.faro-project.update`
 /// job's (`installer`) on macOS, `msiexec`'s verbose log on Windows.
 pub const INSTALL_LOG: &str = "update-install.log";
 /// Largest package accepted.

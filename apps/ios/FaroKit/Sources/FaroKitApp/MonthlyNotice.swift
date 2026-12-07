@@ -6,7 +6,7 @@ import Foundation
 /// and who it reports to. This is its schedule.
 public enum MonthlyNotice {
     /// The notification's request identifier.
-    public static let identifier = "org.faro.ios.monthly-notice"
+    public static let identifier = "org.faro-project.ios.monthly-notice"
     /// `userInfo[routeKey] == routeValue` on the notification, so the app
     /// knows to open the notice screen.
     public static let routeKey = "faro"

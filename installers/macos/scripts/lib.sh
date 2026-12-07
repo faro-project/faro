@@ -1,9 +1,9 @@
 # Shared by preinstall and postinstall (sourced; runs as root).
 
-DAEMON_LABEL=org.faro.service
-AGENT_LABEL=org.faro.agent
-DAEMON_PLIST=/Library/LaunchDaemons/org.faro.service.plist
-AGENT_PLIST=/Library/LaunchAgents/org.faro.agent.plist
+DAEMON_LABEL=org.faro-project.service
+AGENT_LABEL=org.faro-project.agent
+DAEMON_PLIST=/Library/LaunchDaemons/org.faro-project.service.plist
+AGENT_PLIST=/Library/LaunchAgents/org.faro-project.agent.plist
 
 log() { echo "faro: $*"; }
 
