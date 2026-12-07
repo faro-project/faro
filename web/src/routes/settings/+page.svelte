@@ -14,6 +14,7 @@
 	import { getMemberKeys } from '#lib/keys/member.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { AllyKeyBlob, MemberKeysBlob, RetentionView, RetentionWindows } from '#lib/types.ts';
+	import BiometricUnlock from '#lib/ui/BiometricUnlock.svelte';
 	import ChangePassphrase from '#lib/ui/ChangePassphrase.svelte';
 	import DeleteAccount from '#lib/ui/DeleteAccount.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
@@ -135,6 +136,7 @@
 						)}.
 						{keyring.memberFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
 					</p>
+					<BiometricUnlock kind="member" {user} />
 				{:else}
 					<p>Not set up yet. <a href={resolve('/keys')}>Set up your keys</a></p>
 				{/if}
@@ -148,6 +150,7 @@
 						Fingerprint <code>{allyKey.key_id}</code>, created {date(allyKey.created_at_ms)}.
 						{keyring.allyFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
 					</p>
+					<BiometricUnlock kind="ally" {user} />
 				{:else}
 					<p class="muted">No ally key yet.</p>
 				{/if}
@@ -167,7 +170,7 @@
 			{/if}
 			<p class="muted small">
 				{platform.isApp
-					? 'Keys unlock in this app only and lock again after 30 idle minutes.'
+					? 'Keys unlock in this app only and lock again after 30 idle minutes, however they were unlocked.'
 					: 'Keys unlock in one browser tab at a time and lock again after 30 idle minutes.'} Forgot your
 				passphrase? Unlock with your recovery code instead.
 			</p>

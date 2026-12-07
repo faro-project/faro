@@ -12,6 +12,7 @@ import { listen } from '@tauri-apps/api/event';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { ApiError } from '../api-error.ts';
+import { b64, unb64 } from '../crypto/bytes.ts';
 import { keyring } from '../keys/keyring.svelte.ts';
 import { savePendingInvite } from '../keys/pending-invite.ts';
 import { installStore } from '../storage.ts';
@@ -25,6 +26,9 @@ import type {
 	AppAccount,
 	AppEvents,
 	AppInfo,
+	Biometric,
+	BioKind,
+	BioStatus,
 	InstanceProbe,
 	PendingLink,
 	PageUrl,
@@ -240,6 +244,26 @@ function redirect(url: PageUrl): string | null {
 	return null;
 }
 
+/** The account the window shows, for a command about its keys. */
+function keyAccount(): string {
+	if (store.account === null) throw new ApiError(401, 'not_signed_in', 'No account is open.');
+	return store.account;
+}
+
+// The copy crosses to the core as text (a command's arguments are JSON), so
+// for a moment it is a string this code can't wipe, as a typed passphrase
+// is. The bytes it came from and goes to are the caller's to wipe.
+const biometric: Biometric = {
+	status: (kind: BioKind) => call<BioStatus>('bio_status', { account: keyAccount(), kind }),
+	enable: (kind, copy) =>
+		call<BioStatus>('bio_enable', { account: keyAccount(), kind, secret: b64(copy) }),
+	async unlock(kind) {
+		const r = await call<{ secret: string }>('bio_unlock', { account: keyAccount(), kind });
+		return unb64(r.secret);
+	},
+	disable: (kind) => call<BioStatus>('bio_disable', { account: keyAccount(), kind })
+};
+
 export const platform: Platform = {
 	isApp: true,
 	ready: () => (started ??= start()),
@@ -284,7 +308,8 @@ export const platform: Platform = {
 	get account() {
 		const a = shownAccount();
 		return a ? { name: a.instance_name, href: appHref('/app') } : null;
-	}
+	},
+	biometric
 };
 
 /** The app's own commands, for its accounts pages. */

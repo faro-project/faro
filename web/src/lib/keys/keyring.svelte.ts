@@ -2,7 +2,11 @@
 //
 // Nothing here is ever written to storage: reloading the page, signing out,
 // "Lock" or 30 idle minutes forget the keys, and the passphrase is needed
-// again. The member keys (signing seed and encryption secret) sign
+// again. (The one exception is the person's own choice, in Faro Ally on a
+// device with a fingerprint or face check: a copy sealed to the device's
+// secure hardware, which unlocks them instead of the passphrase. That is
+// biometric.svelte.ts and docs/ALLY-APP.md §9.3; this module never stores
+// anything, and locks the same either way.) The member keys (signing seed and encryption secret) sign
 // endorsements and recipient manifests and open the member's own items; the
 // ally key opens what members share. Locking also forgets everything
 // decrypted with them.

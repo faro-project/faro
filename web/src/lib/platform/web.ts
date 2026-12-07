@@ -38,5 +38,6 @@ export const platform: Platform = {
 	imageUrl: (path) => Promise.resolve(`${base()}${path}`),
 	instanceOrigin: () => location.origin,
 	redirect: () => null,
-	account: null
+	account: null,
+	biometric: null
 };
