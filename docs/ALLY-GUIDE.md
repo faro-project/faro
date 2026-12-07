@@ -77,7 +77,7 @@ What the member shares with you is locked on their computer before it is sent, a
 
 **When Faro asks you to unlock:**
 
-You type your passphrase on the **Supporting** pages whenever Faro needs to show you details. It stays unlocked in that browser tab until you click **Lock** (top of the page), sign out, close or reload the tab, or leave it alone for 30 minutes. On a shared computer, click **Lock** and **Sign out** when you're done.
+You type your passphrase on the **Supporting** pages whenever Faro needs to show you details. It stays unlocked in that browser tab until you click **Lock** (top of the page), sign out, close or reload the tab, or leave it alone for 30 minutes. If that is too often, **Settings**, under **Your keys**, has **Lock my keys again**, where you can choose 2 or 8 hours instead; the choice is for that browser only. On a shared computer, keep it at 30 minutes, and click **Lock** and **Sign out** when you're done.
 
 **If you forget your passphrase:** on any unlock screen, click **Forgot it? Use the recovery code** and type the recovery code instead. Faro then offers to set a new passphrase: click **Choose a new passphrase** in the note at the top of the page. Your recovery code keeps working afterwards.
 
@@ -90,13 +90,25 @@ Faro may ask you to unlock first. Nothing changes for the members you support: y
 
 ### If you lose your passphrase and your recovery code
 
-If you lose both, Faro can't get your key back, and nobody can reset it, not even the people who run your instance. It can't make you a new ally key either: Faro refuses, because you already have one. You can't read what the members you support share with you, and until you do something about it they don't know that. So:
+If you lose both, Faro can't get your key back, and nobody can reset it, not even the people who run your instance. You can't read what the members you support share with you, and until you do something about it they don't know that. What you can do is **replace the key with a new one**. You keep your account, and each member approves you again:
 
-1. **Tell each member,** so they know you can't read their reports. Their computers keep sending reports locked for your old key, and nobody can read them.
-2. **Delete your account** to start again: open **Settings**, choose **Delete your account** at the bottom (it asks you to have signed in within the last 10 minutes, and to type your email address). Everyone you support, and their other allies, are emailed straight away, or in their next digest. For 7 days nothing changes and you can cancel. After that your account and key are deleted, and you stop being anyone's ally.
-3. **Sign up again** with the same address, if the instance allows it, and ask each member to invite you again. You make a new key, compare the safety code again and the member approves you again. You see only what happens after that. What was shared with the old key stays unreadable.
+1. **Tell each member first,** so the email they get isn't a surprise, and so they know it was really you.
+2. Open **Settings** and find **Replace a lost ally key** (the unlock screen links to it too, under the recovery code box). Click **Replace my ally key…** and read what it will do.
+3. **Confirm it's you.** Faro emails you a sign-in link, because this needs a sign-in from the last 10 minutes. Open it, and you're back on the same card.
+4. **Choose a passphrase for the new key,** tick the box that says you can't unlock the old one, and click **Replace my ally key**. Faro shows a **new recovery code** once. Save it.
+5. **Compare safety codes again** with each member ([section 4](#4-comparing-the-safety-code)). Your code is new, because your key is. It's on **People you support**, under **Waiting for approval**. When a member has approved you, you see what they share from then on.
 
-If you only want to stop being someone's ally in the meantime, you can still do that without your key ([section 7](#7-if-you-want-to-stop-being-an-ally)).
+What happens when you replace your key:
+
+- Each member you supported is emailed (**"*your name* replaced their ally key"**), and it shows in their feed and their other allies' feeds as **"*your name* replaced their ally key"**. Nobody can switch that off.
+- You stop being their ally until they approve you again. Until then you see nothing of theirs and get no emails about them.
+- What was shared with your old key stays unreadable, for good. Faro shows those items as **Not shared with you**.
+- In groups, you receive what people share with the whole group again once a facilitator confirms your new key. If you were a group's only facilitator, there is nobody who can confirm it; that was already so once the key was lost, and the group needs starting again.
+- You can replace your key once a day.
+
+If you get an email saying your ally key was replaced and it wasn't you, someone else got into your account: sign in, end the other sessions under **Settings**, and tell the members you support **not** to approve the new key.
+
+If you only want to stop being someone's ally, you can do that without your key ([section 7](#7-if-you-want-to-stop-being-an-ally)).
 
 ## 4. Comparing the safety code
 

@@ -231,10 +231,10 @@ Passkeys, when they are built, will need their own answer for an app (§18 O6).
 Phase A changes nothing about keys.
 
 - The wrapped ally key comes from the instance, as now (PROTOCOL.md §4.3). The passphrase and the recovery code are the ones the person already has, and work in the web app and the app alike.
-- The pages unwrap it and hold it in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after 30 idle minutes. It is never written to disk and never handed to the core, with one exception the person chooses: unlocking with a fingerprint or face (§9.3).
+- The pages unwrap it and hold it in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after a time without use that the person chooses (§9.5; 30 minutes unless they change it). It is never written to disk and never handed to the core, with one exception the person chooses: unlocking with a fingerprint or face (§9.3).
 - The checks after unlocking are the web app's.
 
-Keeping the app running for days doesn't keep keys unlocked. The poller (§11) needs no key: it reads metadata.
+Keeping the app running for days doesn't keep keys unlocked, unless the person chose that (§9.5). The poller (§11) needs no key: it reads metadata.
 
 ### 9.2 The local store
 
@@ -254,7 +254,7 @@ Nothing decrypted is ever stored. Decrypted items live in the window's memory an
 
 ### 9.3 Unlocking with a fingerprint or face
 
-On a Mac with Touch ID, an iPhone or an iPad, a person can choose to unlock a key with Touch ID or Face ID instead of typing the passphrase (decision O3). It is off until they turn it on, for each key and each device, and it means **a copy of that key is kept on the device**. The passphrase and the recovery code keep working, and the 30-minute idle lock is the same however the key was unlocked.
+On a Mac with Touch ID, an iPhone or an iPad, a person can choose to unlock a key with Touch ID or Face ID instead of typing the passphrase (decision O3). It is off until they turn it on, for each key and each device, and it means **a copy of that key is kept on the device**. The passphrase and the recovery code keep working, and the idle lock (§9.5) is the same however the key was unlocked.
 
 **What is kept.** The key's secret bytes (for the member keys, the signing seed and the encryption secret; for the ally key, its secret), encrypted to a P-256 key made in the device's Secure Enclave, in an envelope:
 
@@ -293,6 +293,33 @@ A keychain item with biometric access control would be the more usual design. On
 **Where it isn't.** Windows Hello and Android's biometric prompt are not built: the core takes a `Biometrics` implementation (`crates/faro-ally/src/types.rs`) and those platforms give it none, so the pages never offer it. A browser never offers it.
 
 The code: `apps/ally/src-tauri/swift/` (the envelope and the enclave, with its tests), `apps/ally/src-tauri/src/biometric.rs`, the `bio_*` methods in `crates/faro-ally/src/core.rs`, and `web/src/lib/keys/device-copy.ts` and `biometric.svelte.ts`.
+
+### 9.4 An ally key with no passphrase
+
+Where §9.3 is available, a new ally key can be made with **no passphrase at all**. The form that makes a key (accepting an invitation or a proposal, a first key for a group, replacing a lost key) offers it first on such a device, with **Use a passphrase instead** beside it. The person then has two ways to open the key and no third:
+
+- **Touch ID or Face ID on this device,** through the copy of §9.3, kept as soon as the instance has stored the key (stored first, kept second, so the device never holds a copy of a key the instance doesn't have).
+- **The recovery code,** shown once when the key is made. It is the only way in from a browser or another device, and on this device once the copy stops working, which it does by design when a fingerprint or face is added or removed (§9.3).
+
+What the instance stores is the key under the recovery code only (PROTOCOL.md §4.3); there is no passphrase copy for anyone to guess at. The unlock form asks for the recovery code and never a passphrase, and doesn't suggest setting one afterwards.
+
+**Moving between the two.** In Settings a key with no passphrase can be given one (**Add a passphrase…**). A key with a passphrase can stop having it (**Stop using a passphrase…**), only in the app and only while the fingerprint or face already opens that key on the device; that makes a new recovery code, shown once, because the code is about to matter more. Both are the ordinary re-wrap, proven with the key itself.
+
+**What it costs.** The recovery code stops being a spare and becomes the only thing between the person and a lost key. Someone who loses it, and then changes a fingerprint, gets a new Mac or loses the phone, can't open the key again, and neither can anyone else. The way out is to replace the key (PROTOCOL.md §4.3; **Replace a lost ally key** in Settings), which each person they support approves again after comparing a new safety code, and which leaves everything shared until then closed. The form says so where the choice is made and the recovery-code screen says so again. A passphrase can also be forgotten; this trades one thing to remember for one thing to keep.
+
+If the device can't keep its copy after the key was stored, the key is still good: it is unlocked, the recovery-code screen says what happened, and the person turns the fingerprint or face on in Settings or adds a passphrase before locking.
+
+Member keys always have a passphrase: they sign approvals, and the member's own devices depend on them.
+
+The code: `web/src/lib/ui/NewAllyKeyLock.svelte`, `web/src/lib/keys/ally-new.ts`, `keepNewAllyKey` in `biometric.svelte.ts`, `hasPassphraseCopy` in `unlock.ts`, and `ChangePassphrase.svelte`. The core needed no change.
+
+### 9.5 How long keys stay unlocked
+
+Unlocked keys are forgotten when the person chooses **Lock**, signs out, or closes the tab or quits the app. They are also forgotten after a time without use, which the person picks in Settings (**Lock my keys again**): 30 minutes (the default), 2 hours or 8 hours, and in the app also **Only when I lock them or quit the app**. The choice is kept on that browser or device and applies to both keys.
+
+"Until I quit" is offered only in the app. A browser tab is easy to leave open on a shared computer and loads its code from the instance each time (§3), so there the longest choice is 8 hours. On a Mac, closing Faro Ally's window hides it and the app keeps running (§10), so with that choice the keys stay unlocked until **Lock** or Quit. Putting the Mac to sleep or locking its screen doesn't lock them. Someone who picks it is relying on the device's own lock.
+
+The code: `web/src/lib/keys/idle-lock.ts` and `keyring.svelte.ts`.
 
 ---
 

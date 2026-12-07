@@ -208,6 +208,16 @@ Your passphrase and your recovery code are the only two things that unlock your 
   4. Sign up again with the same address, if your instance allows it, set up new keys, and invite your allies again. They see only what happens after they approve you again. What was sent before can't be read by anyone any more.
 - **In those 7 days** your computers keep reporting to the allies you had approved, and your allies keep seeing alerts. You can't approve new allies or computers, and you can't add a computer, without your key.
 
+## If an ally replaces their key
+
+An ally who loses their passphrase and their recovery code can't read what you share with them, and nobody can unlock their key for them. They can make a new key instead. When they do:
+
+- You get an email, **"*Name* replaced their ally key"**, and your feed and your other allies' feeds say the same. From that moment they see nothing of yours.
+- Your **Allies** page shows **Confirm your updated ally list**. Unlock your keys and click **Sign the updated list**. Until you do, your computers keep locking new items for the key they lost, which nobody can open.
+- They then appear under **Waiting for your approval**, marked **Replaced their key**. Compare the safety code with them again, in person or on a call, and approve. The code is new, because their key is.
+- **If they didn't tell you they were doing this, ask them before you approve.** Someone who got into their account could have made the new key. The safety code is how you tell: read it with the person you know, not with whoever emailed you.
+- They read what you share from the approval on. What you shared before stays locked for their old key.
+
 ## A new, replaced, wiped or lost computer
 
 Every computer has its own enrollment. Your allies are told about each change.
