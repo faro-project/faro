@@ -41,7 +41,7 @@ enum ScreenTime {
 // MARK: The VPN configuration
 
 enum TunnelInstaller {
-    static let providerBundleID = "org.faro.ios.tunnel"
+    static let providerBundleID = "org.faro-project.ios.tunnel"
 
     /// Installs (or updates) Faro's VPN configuration with Connect On
     /// Demand for every interface (docs/IOS.md §7.1), which triggers iOS's
@@ -135,7 +135,7 @@ enum TunnelInstaller {
     /// network, so it never makes a filter that is waiting look off.
     static func networkUp() async -> Bool {
         await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            let queue = DispatchQueue(label: "org.faro.ios.path")
+            let queue = DispatchQueue(label: "org.faro-project.ios.path")
             let monitor = NWPathMonitor()
             var answered = false
             let answer = { (up: Bool) in

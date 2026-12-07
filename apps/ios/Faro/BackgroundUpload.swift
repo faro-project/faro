@@ -8,7 +8,7 @@ import os
 /// a phone whose tunnel is off still checks in, and events that wait in the
 /// outbox go out without the member opening Faro.
 enum BackgroundUpload {
-    private static let log = Logger(subsystem: "org.faro.ios", category: "background-upload")
+    private static let log = Logger(subsystem: "org.faro-project.ios", category: "background-upload")
 
     /// Registers the handler. Call before the app finishes launching.
     static func register(group: AppGroup?) {

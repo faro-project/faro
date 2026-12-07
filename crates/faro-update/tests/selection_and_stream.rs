@@ -510,3 +510,123 @@ fn incremental_verifier_matches_the_stream_rules() {
         Err(StreamError::ExceedsCap { .. })
     ));
 }
+
+/// A targets document signed by a newer release tool, listing a kind this
+/// build has never heard of.
+fn verified_with_future_kind() -> VerifiedTargets {
+    let keys = KeySet::new();
+    let mut up = updater(&keys);
+    let t = targets_meta(
+        1,
+        T0 + DAY,
+        vec![
+            ("c-1.9.0", client("1.9.0", &["stable"])),
+            // Newer than the client, same platform: must never be picked.
+            (
+                "widget-9.9.9",
+                target(
+                    TargetKind::Model,
+                    "macos",
+                    "aarch64",
+                    "9.9.9",
+                    &["stable"],
+                    b"w",
+                ),
+            ),
+        ],
+    );
+    let mut doc = serde_json::to_value(&t).unwrap();
+    doc["targets"]["widget-9.9.9"]["custom"]["kind"] = "widget".into();
+    let tb = sign_unchecked(faro_update::Role::Targets, &doc, &[&keys.targets]);
+    let ts = sign_ts(&timestamp_for(1, T0 + DAY, &tb, 1), &keys.timestamp);
+    up.verify_timestamp(&ts, T0).unwrap();
+    up.verify_targets(&tb, T0).unwrap()
+}
+
+#[test]
+fn a_kind_this_build_does_not_know_is_skipped_not_fatal() {
+    // The whole document still verifies, and the client still finds its own
+    // update in it.
+    let vt = verified_with_future_kind();
+    assert_eq!(pick(&vt, "stable", Some("1.8.0")).as_deref(), Some("1.9.0"));
+
+    // Nothing can select the unknown target: not under the kind it might
+    // have been mistaken for, and not by asking for `Unknown` itself.
+    let st = Channel::stable();
+    for kind in [
+        TargetKind::Model,
+        TargetKind::Ally,
+        TargetKind::Server,
+        TargetKind::Blocklist,
+        TargetKind::Unknown,
+    ] {
+        assert_eq!(
+            vt.select(&st, kind, "macos", "aarch64", None),
+            None,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn the_signer_refuses_a_kind_it_does_not_know() {
+    let keys = KeySet::new();
+    let t = targets_meta(
+        1,
+        T0 + DAY,
+        vec![(
+            "x",
+            target(
+                TargetKind::Unknown,
+                "macos",
+                "aarch64",
+                "1.0.0",
+                &["stable"],
+                b"x",
+            ),
+        )],
+    );
+    assert!(faro_update::MetadataSigner::new([&keys.targets])
+        .sign_to_bytes(&t)
+        .is_err());
+}
+
+#[test]
+fn ally_is_a_kind() {
+    assert_eq!(
+        serde_json::to_string(&TargetKind::Ally).unwrap(),
+        "\"ally\""
+    );
+    assert_eq!(
+        serde_json::from_str::<TargetKind>("\"ally\"").unwrap(),
+        TargetKind::Ally
+    );
+    assert_eq!(
+        serde_json::from_str::<TargetKind>("\"hologram\"").unwrap(),
+        TargetKind::Unknown
+    );
+
+    let vt = verified(vec![
+        ("c-2.0.0", client("2.0.0", &["stable"])),
+        (
+            "ally-1.2.0",
+            target(
+                TargetKind::Ally,
+                "macos",
+                "aarch64",
+                "1.2.0",
+                &["stable"],
+                b"a",
+            ),
+        ),
+    ]);
+    let st = Channel::stable();
+    assert_eq!(
+        vt.select(&st, TargetKind::Ally, "macos", "aarch64", None)
+            .map(|t| t.name)
+            .as_deref(),
+        Some("ally-1.2.0")
+    );
+    // The client never takes the app's package for its own.
+    assert_eq!(pick(&vt, "stable", Some("1.0.0")).as_deref(), Some("2.0.0"));
+}

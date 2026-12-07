@@ -6,6 +6,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import icon from '$brand/faro-icon.svg';
+	import { platform } from '#platform';
 	import { describeError } from '#lib/api.ts';
 	import { branding } from '#lib/branding.svelte.ts';
 	import { directory } from '#lib/directory.svelte.ts';
@@ -25,6 +26,17 @@
 	let cancelError = $state('');
 	let cancelled = $state(false);
 
+	// In Faro Ally nothing renders until the app's core has said which
+	// account the window shows and its store is loaded (platform/app.ts).
+	let ready = $state(!platform.isApp);
+	let startError = $state('');
+	// Where the platform sends this page instead (the app: to its accounts
+	// list, or to sign in again); never in a browser.
+	let redirectTo = $derived(ready ? platform.redirect(page.url) : null);
+	$effect(() => {
+		if (redirectTo) void goto(redirectTo, { replaceState: true });
+	});
+
 	async function cancelDeletion() {
 		cancelBusy = true;
 		cancelError = '';
@@ -39,11 +51,11 @@
 	}
 
 	// The sign-in pages show their own state; a "Sign in" link there is noise.
-	let onSignInPage = $derived(/\/(signin|auth\/verify)$/.test(page.url.pathname));
+	let onSignInPage = $derived(/\/(signin|auth\/verify|app|app\/add)$/.test(page.url.pathname));
 
 	// Pages that are a single form or message read better narrow.
 	let narrow = $derived(
-		/\/(signin|auth\/verify|invite|group-invite|setup|keys|privacy|licenses)$/.test(
+		/\/(signin|auth\/verify|invite|group-invite|setup|keys|privacy|licenses|app\/add)$/.test(
 			page.url.pathname
 		)
 	);
@@ -78,7 +90,10 @@
 				match: /^$never/
 			});
 		}
-		if (r.admin) items.push({ path: '/admin', label: 'Admin', match: /^\/admin/ });
+		// The app has no admin console: Home offers it on the web instead.
+		if (r.admin && !platform.isApp) {
+			items.push({ path: '/admin', label: 'Admin', match: /^\/admin/ });
+		}
 		return items;
 	});
 
@@ -90,7 +105,10 @@
 	// The instance's branding (operator content, see #lib/branding.ts): its
 	// logo next to Faro's, its name, and a support contact in the footer.
 	let showName = $derived(
-		!!instance.info && instance.info.name !== 'Faro' && (branding.info?.show_name ?? true)
+		!platform.account &&
+			!!instance.info &&
+			instance.info.name !== 'Faro' &&
+			(branding.info?.show_name ?? true)
 	);
 	let homeLabel = $derived(
 		branding.info?.logo ? `${branding.info.instance_name} and Faro, home` : 'Faro home'
@@ -110,11 +128,22 @@
 		else directory.clear();
 	});
 
-	onMount(() => {
+	function start() {
 		// Header only: pages that need the session handle errors themselves.
 		session.refresh().catch(() => {});
 		instance.load().catch(() => {});
 		branding.load().catch(() => {});
+	}
+
+	onMount(() => {
+		if (ready) return start();
+		platform.ready().then(
+			() => {
+				ready = true;
+				start();
+			},
+			(e) => (startError = describeError(e))
+		);
 	});
 
 	async function signOut() {
@@ -142,6 +171,13 @@
 				<span class="instance" title="This instance">{instance.info.name}</span>
 			{/if}
 		</a>
+		{#if platform.account}
+			<!-- Faro Ally: the instance this window shows, and the way to the others. -->
+			<a class="switch" href={platform.account.href} title="Your accounts">
+				<span class="visually-hidden">Instance:</span>
+				{platform.account.name}
+			</a>
+		{/if}
 		<div class="account">
 			{#if session.user}
 				{#if keyring.unlocked}
@@ -225,7 +261,13 @@
 			</p>
 		</div>
 	{/if}
-	{@render children()}
+	{#if startError}
+		<div class="notice error" role="alert"><p>Faro Ally could not start: {startError}</p></div>
+	{:else if !ready || redirectTo}
+		<p class="muted" role="status">Loading…</p>
+	{:else}
+		{@render children()}
+	{/if}
 </main>
 
 <footer class="site-footer">
@@ -320,6 +362,29 @@
 	}
 
 	.account :global(button.link:hover) {
+		color: var(--text);
+	}
+
+	/* Faro Ally's account switcher. */
+	.switch {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		min-width: 0;
+		margin-right: auto;
+		padding-left: 0.75rem;
+		border-left: 1px solid var(--border-strong);
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		font-weight: 500;
+		color: var(--muted);
+		text-decoration: none;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.switch:hover {
 		color: var(--text);
 	}
 

@@ -10,7 +10,7 @@ plugins {
 }
 
 // The Rust core (crates/faro-android) is built into native libraries and
-// Kotlin bindings (package org.faro.core) by build-android.sh. It needs the
+// Kotlin bindings (package org.faro_project.core) by build-android.sh. It needs the
 // Android NDK, cargo-ndk and the Rust Android targets (see ../README.md).
 val repoRoot = rootProject.projectDir.resolve("../..").canonicalFile
 val generatedDir = layout.buildDirectory.dir("generated/faro")
@@ -221,15 +221,15 @@ val prepareFaroRes = tasks.register<FaroResTask>("prepareFaroRes") {
 }
 
 android {
-    namespace = "org.faro.android"
+    namespace = "org.faro_project.android"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.faro.android"
+        applicationId = "org.faro_project.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1-beta.1"
+        versionCode = 3
+        versionName = "0.3.0-beta.1"
         // The Rust core is built for these.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }

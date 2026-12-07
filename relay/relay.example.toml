@@ -1,0 +1,35 @@
+# faro-push-relay configuration. Every setting can also be given as an
+# environment variable (FARO_RELAY_*), which wins over this file. See
+# relay/README.md.
+
+# Where the relay listens. Put a TLS proxy in front of it.
+listen = "127.0.0.1:8080"                     # FARO_RELAY_LISTEN
+
+# The proxy sets X-Forwarded-For; rate limits use its last entry.
+behind_proxy = true                           # FARO_RELAY_BEHIND_PROXY
+
+# Handle keys. The first one seals new handles; all of them open old ones.
+# Make one with `faro-push-relay gen-key`. Give the key inline (`key`) or
+# in a file (`key_path`).
+#   FARO_RELAY_HANDLE_KEYS="1:/run/secrets/handle-key-1"
+[[handle_keys]]
+id = 1
+key_path = "/run/secrets/handle-key-1"
+
+# Apple. Leave the section out and sends to iPhones answer 503 not_configured.
+[apns]
+team_id = "ABCDE12345"                        # FARO_RELAY_APNS_TEAM_ID
+key_id = "FGHIJ67890"                         # FARO_RELAY_APNS_KEY_ID
+key_path = "/run/secrets/apns-key.p8"         # FARO_RELAY_APNS_KEY_PATH
+topic = "org.faro-project.ally"               # FARO_RELAY_APNS_TOPIC
+
+# Google. Leave the section out and sends to Android answer 503 not_configured.
+[fcm]
+service_account_path = "/run/secrets/fcm-service-account.json"   # FARO_RELAY_FCM_SERVICE_ACCOUNT_PATH
+
+# Rate limits. These are the defaults.
+[limits]
+handles_per_hour_per_address = 30             # FARO_RELAY_HANDLES_PER_HOUR_PER_ADDRESS
+push_per_minute_per_address = 1200            # FARO_RELAY_PUSH_PER_MINUTE_PER_ADDRESS
+push_per_minute_per_handle = 6                # FARO_RELAY_PUSH_PER_MINUTE_PER_HANDLE
+push_per_minute_per_instance = 600            # FARO_RELAY_PUSH_PER_MINUTE_PER_INSTANCE

@@ -6,6 +6,8 @@
 // differs from the one the ally compared, which would mean the member set up
 // new keys, or someone is trying to impersonate them.
 
+import { localStore } from '../storage.ts';
+
 const PREFIX = 'faro.verified.';
 
 function storageKey(allyId: string, memberId: string) {
@@ -14,7 +16,7 @@ function storageKey(allyId: string, memberId: string) {
 
 export function verifiedKey(allyId: string, memberId: string): string | null {
 	try {
-		return localStorage.getItem(storageKey(allyId, memberId));
+		return localStore()?.getItem(storageKey(allyId, memberId)) ?? null;
 	} catch {
 		return null;
 	}
@@ -22,7 +24,7 @@ export function verifiedKey(allyId: string, memberId: string): string | null {
 
 export function markVerified(allyId: string, memberId: string, memberSignPk: string) {
 	try {
-		localStorage.setItem(storageKey(allyId, memberId), memberSignPk);
+		localStore()?.setItem(storageKey(allyId, memberId), memberSignPk);
 	} catch {
 		// Storage unavailable (private window): nothing is remembered.
 	}

@@ -1,0 +1,113 @@
+name: Faro Ally
+
+# The Faro Ally app's shell (apps/ally/src-tauri). It is outside the Cargo
+# workspace, with its own lock file, so the workspace jobs in ci.yml don't
+# build it. Its core (crates/faro-ally) and the push relay (relay/) are
+# workspace members and are tested there; the pages' app build
+# (`npm run build:app`) is checked by ci.yml's `web` job too.
+#
+# Nothing here signs, bundles or publishes: it formats, lints, builds and
+# tests the shell on the two desktop systems it targets. The iPhone and
+# Android builds are not in CI yet (docs/ALLY-APP-PLAN.md §11).
+#
+# It runs on pushes to main, on pull requests that touch the shell, the
+# pages or the crates the shell depends on, and on manual dispatch. The
+# two path lists below are the same: keep them in step with
+# `cargo tree` in apps/ally/src-tauri.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "apps/ally/**"
+      - "assets/brand/**"
+      - "crates/faro-ally/**"
+      - "crates/faro-client/**"
+      - "crates/faro-core/**"
+      - "crates/faro-crypto/**"
+      - "crates/faro-proto/**"
+      - "crates/faro-update/**"
+      - "web/**"
+      - "Cargo.toml"
+      - ".github/workflows/ally.yml"
+  pull_request:
+    paths:
+      - "apps/ally/**"
+      - "assets/brand/**"
+      - "crates/faro-ally/**"
+      - "crates/faro-client/**"
+      - "crates/faro-core/**"
+      - "crates/faro-crypto/**"
+      - "crates/faro-proto/**"
+      - "crates/faro-update/**"
+      - "web/**"
+      - "Cargo.toml"
+      - ".github/workflows/ally.yml"
+
+concurrency:
+  group: ally-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  shell:
+    name: shell (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            runner: macos-15
+          - os: windows
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # As in ci.yml: with WSL installed, the first `bash` on a Windows
+      # runner's PATH is WSL's launcher; put Git Bash ahead of it.
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The pages: the shell embeds web/build-app at compile time.
+      - name: Build the pages
+        working-directory: web
+        shell: bash
+        # Not `npm run build:app`: npm runs scripts with cmd.exe on Windows,
+        # which doesn't read `FARO_TARGET=app` as a variable.
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/ally/src-tauri
+      - name: Format
+        working-directory: apps/ally/src-tauri
+        run: cargo fmt --check
+      # --locked: the shell's own Cargo.lock is what a release is built from.
+      - name: Lint
+        working-directory: apps/ally/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Lint (development build)
+        working-directory: apps/ally/src-tauri
+        run: cargo clippy --locked --all-targets --features dev -- -D warnings
+      - name: Test
+        working-directory: apps/ally/src-tauri
+        run: cargo test --locked

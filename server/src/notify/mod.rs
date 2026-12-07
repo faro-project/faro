@@ -1179,6 +1179,7 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
             SendItem::Group(g)
         });
     }
+    push_for(state, &items, now).await;
     let mut items = items.into_iter();
     while let Some(item) = items.next() {
         let email = match &item {
@@ -1212,6 +1213,40 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
     }
     unreadable_error(unreadable)?;
     Ok(s)
+}
+
+/// Wake the phones of everyone about to be emailed ([`crate::push`]),
+/// once per notification. It runs before the emails so a phone isn't kept
+/// waiting on the mail server, and it never fails the pass: a push is an
+/// extra, and the email is how people are told.
+async fn push_for(state: &AppState, items: &[SendItem], now: i64) {
+    if state.push_sender().is_none() {
+        return;
+    }
+    let mut wakes = Vec::new();
+    let mut ids = Vec::new();
+    for item in items {
+        let fresh: Vec<&DueNotification> = item.rows().into_iter().filter(|n| !n.pushed).collect();
+        let Some(first) = fresh.first() else { continue };
+        wakes.push(crate::push::Wake {
+            recipient: first.recipient_id.clone(),
+            urgent: fresh.iter().any(|n| n.urgency == Urgency::Urgent),
+        });
+        ids.extend(fresh.iter().map(|n| n.id.clone()));
+    }
+    if wakes.is_empty() {
+        return;
+    }
+    if let Err(e) = crate::push::wake_all(state, wakes).await {
+        tracing::error!(error = %e, "push pass failed");
+    }
+    for id in &ids {
+        if let Err(e) =
+            crate::db::repo::push::mark_notification_pushed(state.db().pool(), id, now).await
+        {
+            tracing::error!(error = %e, "cannot record a push");
+        }
+    }
 }
 
 /// One email for several notifications about the same member.
@@ -1691,6 +1726,7 @@ mod tests {
             alert_created_at_ms: Some(REQUESTED + 3600 * 1000),
             admin_log: None,
             group_notice: None,
+            pushed: false,
         }
     }
 

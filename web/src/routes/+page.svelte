@@ -16,6 +16,7 @@
 	import ReachOut from '#lib/ui/ReachOut.svelte';
 	import ReachOuts from '#lib/ui/ReachOuts.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import WebOnlyLink from '#lib/ui/WebOnlyLink.svelte';
 
 	let reachOutVersion = $state(0);
 
@@ -129,7 +130,7 @@
 		<Logo height={64} />
 		<h1>This instance needs setting up</h1>
 		<p>Create the admin account with the one-time setup token from the server log.</p>
-		<a class="button primary" href={resolve('/setup')}>Start setup</a>
+		<WebOnlyLink class="button primary" path="/setup">Start setup</WebOnlyLink>
 	</section>
 {:else if session.user}
 	{@const u = session.user}
@@ -265,7 +266,7 @@
 				<p class="muted">
 					People, invitations, settings and email. Admins never see anyone's reports.
 				</p>
-				<a class="button secondary" href={resolve('/admin')}>Admin console</a>
+				<WebOnlyLink class="button secondary" path="/admin">Admin console</WebOnlyLink>
 			</section>
 		{/if}
 

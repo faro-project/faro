@@ -1,5 +1,6 @@
 import FamilyControls
 import FaroKit
+import FaroKitApp
 import ManagedSettings
 import SwiftUI
 

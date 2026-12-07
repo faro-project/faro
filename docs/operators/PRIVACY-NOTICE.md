@@ -86,7 +86,8 @@ Our server stores the following. Some of it is shown to our admins in Faro's adm
 | **Your settings** | Your notification choices (including quiet hours and your time-zone offset) and, for members, any shorter retention you chose | No |
 | **Website blocking** (members who block websites) | The list of blocked websites in encrypted form, which we can't read; its version number and when each version was saved; which version each computer last applied; and each computer's public key the list is encrypted to. So we can see how often a member's list changed, and when, but not which sites are on it | No, but it is in the database |
 | **Your keys** | Your public keys, and your private keys in locked form that we can't unlock (section 3) | No |
-| **Sign-in records** | Sign-ins last 30 days. Sign-in links expire after 15 minutes, invitations after 7 days | No |
+| **Sign-in records** | Sign-ins in a browser last 30 days. Sign-ins from the Faro Ally app last 90 days after the app was last used, and each keeps the name the app gave itself (for example "Faro Ally on iPhone": it names the kind of device, nothing about you), when it started and when it was last used. People can see these, and end any of them, under **Where you're signed in** in Settings. Sign-in links expire after 15 minutes, invitations after 7 days | No |
+| **Push registrations** (only if we turned push on, section 5) | For each Faro Ally session where the ally turned push on: whether it is an Apple or a Google phone, a sealed code (the "handle") that only the Faro project's push relay can open, and when it was last used. We never see the phone's own push address | No, but it is in the database |
 | **Network addresses** | Like any web server, ours sees the network (IP) address of each computer and browser that connects. Faro keeps them only in memory, to limit how many requests one address can make, and does not write them to its database or its logs | No |
 | **Server logs** | Faro's log records events such as "account deletion requested" or "ally approved", with internal account and computer codes (for example `usr_…`). At its normal log level it doesn't log names, email addresses or network addresses. We keep logs for [FILL IN: how long, and where. Faro doesn't rotate its own log: Docker or systemd does, as set up on your server]. [FILL IN: if a proxy or tunnel in front of Faro (Caddy, nginx, Cloudflare) keeps its own logs, which usually include network addresses, say so and say for how long] | No |
 | **Admin log** | What our admins did to accounts: who was made an admin or stopped being one, which accounts were disabled or re-enabled, which accounts an admin asked to delete, cancelled deletions, and accounts created on the server. Each entry says which account, which admin and when. An entry about a deleted account no longer names it | Yes |
@@ -114,6 +115,25 @@ Faro sends email for sign-in links, invitations and notifications. Emails never 
 - **Account changes:** when an account is disabled, re-enabled, being deleted, or a deletion is cancelled, the email says so in words, names the people concerned and gives the dates.
 - **Invitations:** the name of the person who invited you and our instance's name.
 - **Sign-in links:** a link that works once, for 15 minutes.
+
+### Push notifications to the Faro Ally app
+
+> Operators: this part applies only if you set `push.relay_url` (`FARO_PUSH_RELAY_URL`) on your instance. If you didn't, delete this part. If you did, you must keep it, and you can't turn it on without telling people. Check it against [SELF-HOSTING.md](../SELF-HOSTING.md).
+
+[FILL IN: "We have turned on push notifications for the Faro Ally app" or delete this part.] Push is off unless we turn it on **and** you turn it on in the app on your phone. If you don't, you are told by email, as described above, and nothing in this part happens.
+
+When both are on, a notification reaches your phone through two services we don't run: the push relay run by the Faro project, and then Apple (for an iPhone) or Google (for an Android phone). When you turn push on, the app gives your phone's push address (a token Apple or Google issues for that phone) to the relay, once. The relay seals it into a code that only it can open, and gives that code to us to store. We never see the push address.
+
+Each time we would email you an immediate notification, we also send the relay a short message: that sealed code, a random identifier, the time, whether the notification is urgent, and a signature from our instance's key. The relay then asks Apple or Google to show one of two fixed sentences, with the title "Faro": "New urgent alert. Open Faro Ally to view." or "Something new. Open Faro Ally to view."
+
+They do **not** receive: your name or email address, any member's name, a computer's name, our instance's name, how many alerts there are, or anything a report or alert says. The words on your phone are fixed by the relay, and we have no way to add to them. The app then fetches what is new from us itself.
+
+What they can learn from this:
+
+- **The Faro project's relay** sees that a phone with Faro Ally exists, which instance (by its public key and network address) woke it, when, and whether it was urgent. The relay keeps no database and, by design, doesn't keep these. [FILL IN: a link to the Faro project's statement of who runs the relay and what it logs, once the project has published one.]
+- **Apple or Google** see that the Faro Ally app on that phone was sent a notification, and when, and they show the fixed sentence. Their own privacy notices say what they do with that.
+
+You can turn push off in the app, or end the session under **Where you're signed in** in Settings, and we delete the registration straight away. Email notifications don't depend on push.
 
 We send email through [FILL IN: your email provider, for example Google Workspace, Microsoft 365, Mailgun or Amazon SES]. Like any email provider, it handles the addresses, subject lines and text of these emails, including who is reaching out to whom. [FILL IN: how long your provider keeps them, if you know.]
 
@@ -149,9 +169,10 @@ Faro deletes old data automatically, once a day. These are our settings:
 - **Our service providers**, who handle data for us:
   - hosting: [FILL IN: for example "Hetzner, a server in Germany" or "a computer in our church office"];
   - email: [FILL IN: your email provider];
+  - [FILL IN: only if push is on: the Faro project's push relay, then Apple or Google, as described in section 5];
   - [FILL IN: if you use one, a tunnel or proxy such as Cloudflare. With Cloudflare Tunnel, Cloudflare handles the encrypted connection and can see the same things we can (section 4), but not the encrypted reports];
   - [FILL IN: where backups are stored, if somewhere other than the server].
-- **Nobody else.** We don't sell your information or use it for advertising. The Faro project, which writes the software, runs no central service and has no access to our server. Our server downloads software updates from the Faro project but sends it nothing about you. [FILL IN: if your server gets its HTTPS certificate from Let's Encrypt (Faro's built-in HTTPS), keep the next sentence; otherwise delete it or say who issues your certificate: "Our server's security certificate comes from Let's Encrypt, which receives our domain name and our contact address, nothing about you."]
+- **Nobody else.** We don't sell your information or use it for advertising. The Faro project, which writes the software, has no access to our server. [FILL IN: if you did not turn on push notifications, keep this: "It runs no central service." If you did, replace it with: "Its push relay is the one exception, described in section 5, and only for people who turned push on in the app."] Our server downloads software updates from the Faro project but sends it nothing about you. [FILL IN: if your server gets its HTTPS certificate from Let's Encrypt (Faro's built-in HTTPS), keep the next sentence; otherwise delete it or say who issues your certificate: "Our server's security certificate comes from Let's Encrypt, which receives our domain name and our contact address, nothing about you."]
 - **When the law requires it.** [ASK YOUR LAWYER: when you would hand information to police or a court, and whether you would tell the person. Note that anything you hand over can only be what section 4 lists: you can't decrypt reports.]
 
 ## 8. Deleting your account

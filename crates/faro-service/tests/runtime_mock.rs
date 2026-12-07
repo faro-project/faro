@@ -116,6 +116,7 @@ async fn well_known(State(s): State<Shared>) -> Json<WellKnown> {
         server_version: "0.0.0".into(),
         min_client_version: "0.1.0".into(),
         protocol: 1,
+        ally_app: None,
     })
 }
 

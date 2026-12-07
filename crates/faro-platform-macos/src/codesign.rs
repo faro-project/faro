@@ -433,7 +433,7 @@ mod tests {
 
     fn hardened() -> SigningInfo {
         SigningInfo {
-            identifier: Some("org.faro.agent".into()),
+            identifier: Some("org.faro-project.agent".into()),
             team_id: Some("ABCDE12345".into()),
             static_flags: flags::CS_RUNTIME,
             dynamic_status: flags::CS_VALID | flags::CS_RUNTIME,

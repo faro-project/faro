@@ -60,26 +60,64 @@ pub async fn consume_setup_token<'e>(
     Ok(r.rows_affected() == 1)
 }
 
+/// What an app put on the sign-in link it asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLink {
+    /// Lowercase hex of the hash of the app's verifier
+    /// ([`crate::api::auth::app_challenge`]).
+    pub challenge: String,
+    /// The app's own name for itself.
+    pub label: String,
+}
+
 pub async fn insert_magic_link<'e>(
     e: impl Executor<'e, Database = Any>,
     token_hash: &str,
     email: &str,
     user_id: Option<&UserId>,
+    app: Option<&AppLink>,
     now_ms: i64,
     expires_at_ms: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO magic_links (token_hash, email, user_id, created_at, expires_at)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO magic_links (token_hash, email, user_id, created_at, expires_at,
+                                  app_challenge, app_label)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(token_hash)
     .bind(email)
     .bind(user_id.map(|u| u.as_str().to_owned()))
     .bind(now_ms)
     .bind(expires_at_ms)
+    .bind(app.map(|a| a.challenge.clone()))
+    .bind(app.map(|a| a.label.clone()))
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// Whether a live (unused, unexpired) link is an app's, without using it
+/// up. Outer `None`: there is no such live link.
+pub async fn live_magic_link_app<'e>(
+    e: impl Executor<'e, Database = Any>,
+    token_hash: &str,
+    now_ms: i64,
+) -> Result<Option<Option<AppLink>>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT app_challenge, app_label FROM magic_links
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2",
+    )
+    .bind(token_hash)
+    .bind(now_ms)
+    .fetch_optional(e)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let challenge: Option<String> = row.try_get("app_challenge")?;
+    let label: Option<String> = row.try_get("app_label")?;
+    Ok(Some(challenge.map(|challenge| AppLink {
+        challenge,
+        label: label.unwrap_or_default(),
+    })))
 }
 
 /// What a redeemed magic link was for.

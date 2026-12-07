@@ -8,13 +8,25 @@ export class ApiError extends Error {
 	readonly code: string;
 	/** Seconds to wait, from `Retry-After` on a 429. */
 	readonly retryAfterSecs?: number;
+	/**
+	 * The error answer's JSON, for the few codes that carry more than
+	 * `error` and `message` (`app_sign_in` carries the app's `label`).
+	 */
+	readonly body?: unknown;
 
-	constructor(status: number, code: string, message: string, retryAfterSecs?: number) {
+	constructor(
+		status: number,
+		code: string,
+		message: string,
+		retryAfterSecs?: number,
+		body?: unknown
+	) {
 		super(message);
 		this.name = 'ApiError';
 		this.status = status;
 		this.code = code;
 		this.retryAfterSecs = retryAfterSecs;
+		this.body = body;
 	}
 }
 

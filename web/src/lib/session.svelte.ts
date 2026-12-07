@@ -6,6 +6,7 @@
 // cookie is shared, so a sign-out there ends the session here too, and this
 // tab locks its keys at once rather than at its next request.
 
+import { platform } from '#platform';
 import { api, ApiError } from './api.ts';
 import { keyring } from './keys/keyring.svelte.ts';
 import type { DeletionCancelled, Me, PendingDeletion, User } from './types.ts';
@@ -70,10 +71,13 @@ class Session {
 		void this.refresh().catch(() => {});
 	}
 
-	/** End the session on the server; the cookie is cleared either way. */
+	/**
+	 * End the session on the server; the cookie is cleared either way. (In
+	 * Faro Ally the app's core ends it and forgets the token.)
+	 */
 	async signOut() {
 		keyring.lock();
-		await api.post<void>('/v1/auth/logout');
+		await platform.signOut();
 		channel?.postMessage({ type: 'signed-out' });
 		this.forget();
 	}

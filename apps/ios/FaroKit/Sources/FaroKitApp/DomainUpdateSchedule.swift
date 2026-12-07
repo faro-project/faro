@@ -7,7 +7,7 @@ import Foundation
 /// refresh, and skips a check made recently. The tunnel never downloads.
 public enum DomainUpdateSchedule {
     /// The `BGAppRefreshTask` identifier (also in Info.plist).
-    public static let taskIdentifier = "org.faro.ios.refresh-domains"
+    public static let taskIdentifier = "org.faro-project.ios.refresh-domains"
     /// Marker (in the app group) with the time of the last check, whether
     /// it found anything or not.
     public static let checkedMarker = "domains_checked"

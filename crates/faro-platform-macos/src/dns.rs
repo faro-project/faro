@@ -60,7 +60,7 @@ const SERVER_ADDRESSES: &str = "ServerAddresses";
 const SUPPLEMENTAL: &str = "SupplementalMatchDomains";
 /// Largest hosts file read.
 const MAX_HOSTS_FILE: u64 = 4 * 1024 * 1024;
-const NAME: &str = "org.faro.service";
+const NAME: &str = "org.faro-project.service";
 
 // ---- CoreFoundation <-> plist ---------------------------------------------
 
@@ -649,7 +649,7 @@ impl MacDnsWatch {
         let ok = unsafe {
             store.set_notification_keys(Some(keys_cf.as_opaque()), Some(pats_cf.as_opaque()))
         };
-        let queue = DispatchQueue::new("org.faro.service.dns-watch", None);
+        let queue = DispatchQueue::new("org.faro-project.service.dns-watch", None);
         // SAFETY: a serial queue of our own, kept alive by the watch.
         let ok = ok && unsafe { store.set_dispatch_queue(Some(&queue)) };
         if !ok {

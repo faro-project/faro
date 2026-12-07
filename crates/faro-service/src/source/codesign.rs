@@ -8,7 +8,7 @@
 //! system is asleep") while the real agent is locked out. With it, only a
 //! binary whose signature satisfies the configured **designated
 //! requirement** (`ipc.agent_requirement`, for example
-//! `anchor apple generic and identifier "org.faro.agent" and certificate
+//! `anchor apple generic and identifier "org.faro-project.agent" and certificate
 //! leaf[subject.OU] = "<TEAMID>"`) is accepted.
 //!
 //! **macOS.** The check runs in the `faro-ipc`
@@ -275,7 +275,7 @@ mod tests {
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         let signed = std::process::Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-", "--options", "runtime"])
-            .args(["--identifier", "org.faro.test.signed-child"])
+            .args(["--identifier", "org.faro-project.test.signed-child"])
             .arg(&exe)
             .output()
             .unwrap();
@@ -310,8 +310,8 @@ mod tests {
         let peer = seen.lock().unwrap().take();
         let checks = peer.map(|peer| {
             (
-                verify_peer(&peer, "identifier \"org.faro.test.signed-child\""),
-                verify_peer(&peer, "identifier \"org.faro.agent\""),
+                verify_peer(&peer, "identifier \"org.faro-project.test.signed-child\""),
+                verify_peer(&peer, "identifier \"org.faro-project.agent\""),
             )
         });
         let _ = child.kill();

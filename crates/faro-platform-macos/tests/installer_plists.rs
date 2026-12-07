@@ -51,7 +51,7 @@ fn the_agent_bundle_opens_faro_links() {
     let info: plist::Dictionary = plist::from_file(&path).expect("Info.plist.in parses");
     assert_eq!(
         info.get("CFBundleIdentifier").and_then(|v| v.as_string()),
-        Some("org.faro.agent")
+        Some("org.faro-project.agent")
     );
     let schemes: Vec<&str> = info
         .get("CFBundleURLTypes")

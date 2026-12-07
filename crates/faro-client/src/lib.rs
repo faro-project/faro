@@ -45,3 +45,22 @@ pub mod uplink;
 pub use client::{ClientError, ClientOptions, Failure, InstanceClient};
 pub use enroll::Enrollment;
 pub use reach_out::ReachOutOutcome;
+
+/// The HTTP client builder every Faro program that talks to an instance
+/// starts from: no redirects, a connect timeout, the `User-Agent`,
+/// `https_only` for an `https://` base, and the platform's trusted
+/// certificates (the system's own verifier on iOS, the system CA
+/// directories on Android; see `tls.rs`). For a program that is not a
+/// device and so has no use for [`InstanceClient`] (Faro Ally).
+pub fn http_client_builder(
+    base: &url::Url,
+    opts: &ClientOptions,
+) -> Result<reqwest::ClientBuilder, ClientError> {
+    tls::builder(base, opts)
+}
+
+/// What a failed request says to a person: a certificate that couldn't be
+/// verified, or the network failure with its cause.
+pub fn describe_transport_error(e: &reqwest::Error) -> String {
+    tls::describe_transport(e)
+}

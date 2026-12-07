@@ -1140,7 +1140,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "faro-agent"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "clap",
  "faro-client",
@@ -1160,8 +1160,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "faro-ally"
+version = "0.3.0-beta.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "faro-client",
+ "faro-crypto",
+ "faro-proto",
+ "faro-push-relay",
+ "faro-server",
+ "getrandom 0.2.17",
+ "hex",
+ "reqwest",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "faro-android"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "axum",
  "blake3",
@@ -1191,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "faro-client"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "axum",
  "faro-core",
@@ -1217,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "faro-core"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "faro-crypto",
  "faro-proto",
@@ -1236,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "faro-crypto"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "argon2",
  "blake3",
@@ -1258,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "faro-detect"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1282,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "faro-dnsfilter"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "faro-detect",
  "proptest",
@@ -1293,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "faro-ipc"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "faro-platform",
  "faro-proto",
@@ -1311,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "faro-mobile"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "axum",
  "blake3",
@@ -1340,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "faro-platform"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "faro-proto",
  "serde",
@@ -1352,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "faro-platform-macos"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1375,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "faro-platform-windows"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "faro-platform",
  "faro-proto",
@@ -1389,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "faro-proto"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1402,8 +1430,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "faro-push-relay"
+version = "0.3.0-beta.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chacha20poly1305",
+ "clap",
+ "faro-crypto",
+ "faro-proto",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml 0.8.23",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "faro-server"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1446,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "faro-service"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "axum",
  "blake3",
@@ -1497,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "faro-update"
-version = "0.1.1-beta.1"
+version = "0.3.0-beta.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1801,6 +1854,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1953,7 +2025,9 @@ checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -2919,9 +2993,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -3329,6 +3403,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -3685,9 +3760,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -4326,6 +4401,7 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "futures-util",
+ "libc",
  "pin-project-lite",
  "tokio",
 ]

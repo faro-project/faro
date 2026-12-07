@@ -111,7 +111,7 @@ impl Approver for SystemApprover {
             Ok(RuleCheck::Rewritten(why)) => {
                 tracing::warn!(
                     previous = why.as_deref().unwrap_or("missing"),
-                    "the org.faro.enroll authorization rule was set up again"
+                    "the org.faro-project.enroll authorization rule was set up again"
                 );
                 Ok(())
             }

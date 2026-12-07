@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-signin-pending"
+description = "Enables the signin_pending command without any pre-configured scope."
+commands.allow = ["signin_pending"]
+
+[[permission]]
+identifier = "deny-signin-pending"
+description = "Denies the signin_pending command without any pre-configured scope."
+commands.deny = ["signin_pending"]

@@ -1,0 +1,7 @@
+/node_modules
+/src-tauri/target
+# Schemas the Tauri CLI writes for the editor.
+/src-tauri/gen/schemas
+# The Xcode project (src-tauri/gen/apple) is checked in: its entitlements
+# and Info.plist are part of the app. Its own .gitignore leaves out what a
+# build writes.

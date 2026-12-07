@@ -35,7 +35,7 @@
 use crate::api::{
     account, admin, allies, auth, block_lists, branding, devices, events, feed, group_listing,
     group_posts, group_roster, group_sharing, groups, heartbeat, invites, keys, manifests, prefs,
-    privacy, proposals, reach_outs, reports, setup, well_known,
+    privacy, proposals, push, reach_outs, reports, sessions, setup, summary, well_known,
 };
 use crate::error::AppError;
 use crate::ratelimit;
@@ -89,7 +89,22 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             "/v1/auth/magic-link/verify",
             post(auth::verify_link.layer(limited.clone())),
         )
+        // Faro Ally: the same emailed link, for an app (ALLY-APP-PLAN.md §3.2).
+        .route(
+            "/v1/auth/app/start",
+            post(auth::app_start.layer(limited.clone())),
+        )
+        .route(
+            "/v1/auth/app/finish",
+            post(auth::app_finish.layer(limited.clone())),
+        )
         .route("/v1/auth/logout", post(auth::logout))
+        .route(
+            "/v1/me/push-registration",
+            get(push::get).put(push::put).delete(push::delete),
+        )
+        .route("/v1/me/sessions", get(sessions::list))
+        .route("/v1/me/sessions/{id}", delete(sessions::end))
         .route(
             "/v1/me",
             get(auth::me)
@@ -166,6 +181,7 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route("/v1/ally/members", get(allies::list_my_members))
         .route("/v1/ally/members/{member_id}", delete(allies::leave))
         .route("/v1/ally/feed", get(feed::get_feed))
+        .route("/v1/ally/summary", get(summary::get))
         .route("/v1/ally/chain", get(feed::get_chain))
         .route("/v1/blobs/{id}", get(feed::get_blob))
         // Groups (docs/GROUPS.md).

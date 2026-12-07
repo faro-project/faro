@@ -114,6 +114,8 @@ pub struct DueNotification {
     pub admin_log: Option<AdminLogNotice>,
     /// `Some` for a notice about a group.
     pub group_notice: Option<GroupNoticeInfo>,
+    /// The push for this notification already went out ([`crate::push`]).
+    pub pushed: bool,
 }
 
 /// What a notification about a group needs to word it: never the group.
@@ -218,7 +220,7 @@ pub async fn due<'e>(
     limit: i64,
 ) -> Result<DueBatch, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT n.id, n.recipient_id, n.urgency, n.attempts, n.created_at,
+        "SELECT n.id, n.recipient_id, n.urgency, n.attempts, n.created_at, n.pushed_at,
                 r.email AS recipient_email, r.disabled AS recipient_disabled,
                 COALESCE(a.member_id, rp.member_id, al.user_id, gn.recipient_id) AS member_id,
                 COALESCE(a.device_id, rp.device_id) AS device_id,
@@ -324,6 +326,7 @@ fn due_row(r: &sqlx::any::AnyRow) -> Result<DueNotification, sqlx::Error> {
         alert_detail: r.try_get("alert_detail")?,
         alert_created_at_ms: r.try_get("alert_created_at")?,
         admin_log,
+        pushed: r.try_get::<Option<i64>, _>("pushed_at")?.is_some(),
         group_notice: r
             .try_get::<Option<String>, _>("group_kind")?
             .map(|kind| {

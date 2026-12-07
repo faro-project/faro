@@ -7,3 +7,6 @@ bun.lockb
 
 # Miscellaneous
 /static/
+
+# The Faro Ally build (FARO_TARGET=app)
+/build-app/

@@ -6,10 +6,14 @@
 	// as soon as it loads, and only spends it when the person clicks: some
 	// mail filters open links, and run their scripts, to scan them, and
 	// would otherwise use up the one-time link before its owner does.
+	//
+	// A link Faro Ally asked for is refused here (`409 app_sign_in`) and not
+	// used up, and the page hands it to the app instead (ALLY-APP.md §8.1).
 
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { allySignInLink } from '#lib/ally-link.ts';
 	import { api, ApiError, describeError } from '#lib/api.ts';
 	import { inviteIsFor, pendingInvite } from '#lib/keys/pending-invite.ts';
 	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
@@ -17,12 +21,17 @@
 	import { session } from '#lib/session.svelte.ts';
 	import type { VerifyResponse, WellKnown } from '#lib/types.ts';
 
-	type State = 'loading' | 'missing' | 'ready' | 'verifying' | 'expired' | 'closed' | 'error';
+	type State =
+		'loading' | 'missing' | 'ready' | 'verifying' | 'expired' | 'closed' | 'app' | 'error';
 
 	let view = $state<State>('loading');
 	let error = $state('');
 	let instanceName = $state('');
 	let token = '';
+	/** The app's own word for itself, from the instance's `app_sign_in` answer. */
+	let appLabel = $state('');
+	/** The link for the app: the token stays in memory for it, not in the address bar. */
+	let appLink = $state('');
 
 	/** Take the token out of the fragment, and the fragment out of the URL. */
 	function readToken() {
@@ -63,7 +72,13 @@
 							: resolve('/');
 			await goto(to, { replaceState: true });
 		} catch (e) {
-			if (e instanceof ApiError && e.code === 'invalid_or_expired_link') {
+			if (e instanceof ApiError && e.code === 'app_sign_in') {
+				// The instance didn't use the link: the app finishes with it.
+				const label = (e.body as { label?: unknown } | undefined)?.label;
+				appLabel = typeof label === 'string' ? label : '';
+				appLink = allySignInLink(location.origin + resolve('/').replace(/\/$/, ''), token);
+				view = 'app';
+			} else if (e instanceof ApiError && e.code === 'invalid_or_expired_link') {
 				token = '';
 				view = 'expired';
 			} else if (e instanceof ApiError && e.code === 'registration_closed') {
@@ -98,6 +113,20 @@
 				{view === 'verifying' ? 'Signing in…' : view === 'error' ? 'Try again' : 'Sign in'}
 			</button>
 		</div>
+	</section>
+{:else if view === 'app'}
+	<section class="card">
+		<h2>Open this link in Faro Ally</h2>
+		<p>This link signs in the Faro Ally app, not this browser.</p>
+		{#if appLabel}
+			<p>The app calls itself: <strong>{appLabel}</strong></p>
+		{/if}
+		<div class="actions">
+			<a class="button primary" href={appLink}>Open Faro Ally</a>
+		</div>
+		<p class="muted">
+			If the app isn't on this device, copy the link from the email and paste it into Faro Ally.
+		</p>
 	</section>
 {:else if view === 'expired'}
 	<section class="card">

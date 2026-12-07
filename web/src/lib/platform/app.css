@@ -1,0 +1,18 @@
+/* Faro Ally only: platform/app.ts imports this, so the browser build never
+ * has it. The app's page (app.ally.html, viewport-fit=cover) draws under a
+ * phone's notch, status bar and home indicator; these keep the header,
+ * the pages and the footer out from under them. On a computer every inset
+ * is 0. */
+
+.app-root {
+	padding-left: env(safe-area-inset-left);
+	padding-right: env(safe-area-inset-right);
+}
+
+.site-header {
+	padding-top: env(safe-area-inset-top);
+}
+
+.site-footer {
+	padding-bottom: env(safe-area-inset-bottom);
+}

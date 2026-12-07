@@ -3,8 +3,8 @@
 //!
 //! # Process layout
 //!
-//! * `org.faro.service` — a **LaunchDaemon** (root, boot to shutdown).
-//! * `org.faro.agent` — a **LaunchAgent** limited to `Aqua` sessions, so
+//! * `org.faro-project.service` — a **LaunchDaemon** (root, boot to shutdown).
+//! * `org.faro-project.agent` — a **LaunchAgent** limited to `Aqua` sessions, so
 //!   launchd starts one copy inside every graphical login session and
 //!   restarts it if it is killed (`KeepAlive`). This is why
 //!   [`ServiceHost::spawn_agent_in_session`] is `Unavailable` on macOS: the
@@ -20,8 +20,8 @@
 //!    `installers/macos/build-pkg.sh`: the payload places the programs in
 //!    `/Library/Faro` ([`pkg_layout`]; the agent inside `Faro Agent.app`)
 //!    and the plists from [`pkg_daemon_job`] and [`pkg_agent_job`] in
-//!    `/Library/LaunchDaemons/org.faro.service.plist` and
-//!    `/Library/LaunchAgents/org.faro.agent.plist` (root-owned, 0644). The
+//!    `/Library/LaunchDaemons/org.faro-project.service.plist` and
+//!    `/Library/LaunchAgents/org.faro-project.agent.plist` (root-owned, 0644). The
 //!    `postinstall` script runs `launchctl bootstrap system …` for the
 //!    daemon and `launchctl bootstrap gui/<uid> …` for every logged-in
 //!    account; the global LaunchAgent covers later logins. Plists for this
@@ -52,9 +52,9 @@ use plist::{Dictionary, Value};
 use crate::cf;
 
 /// launchd label of the privileged service.
-pub const DAEMON_LABEL: &str = "org.faro.service";
+pub const DAEMON_LABEL: &str = "org.faro-project.service";
 /// launchd label of the per-session agent.
-pub const AGENT_LABEL: &str = "org.faro.agent";
+pub const AGENT_LABEL: &str = "org.faro-project.agent";
 /// Minimum seconds between launchd restarts. Throttling keeps a crash loop
 /// from burning CPU while still restarting a killed agent quickly enough
 /// that a gap in coverage is short (and the restart is reported).
@@ -291,16 +291,16 @@ pub mod pkg_layout {
     pub const SERVICE_PROGRAM: &str = "/Library/Faro/bin/faro-service";
     /// The agent, inside an app bundle so macOS attributes the Screen
     /// Recording permission (and the code-signing identifier
-    /// `org.faro.agent`) to "Faro Agent".
+    /// `org.faro-project.agent`) to "Faro Agent".
     pub const AGENT_APP: &str = "/Library/Faro/Faro Agent.app";
     pub const AGENT_PROGRAM: &str = "/Library/Faro/Faro Agent.app/Contents/MacOS/faro-agent";
     /// Bundle identifier of `Faro Agent.app`.
-    pub const AGENT_BUNDLE_ID: &str = "org.faro.agent";
+    pub const AGENT_BUNDLE_ID: &str = "org.faro-project.agent";
     /// The installed daemon plist.
-    pub const DAEMON_PLIST: &str = "/Library/LaunchDaemons/org.faro.service.plist";
+    pub const DAEMON_PLIST: &str = "/Library/LaunchDaemons/org.faro-project.service.plist";
     /// The installed **global** LaunchAgent: launchd starts it in every
     /// account's GUI session, including accounts created after install.
-    pub const AGENT_PLIST: &str = "/Library/LaunchAgents/org.faro.agent.plist";
+    pub const AGENT_PLIST: &str = "/Library/LaunchAgents/org.faro-project.agent.plist";
     /// The project's update root of trust (a signed root document), shipped
     /// in release packages (§3.8). Without it the service doesn't update.
     pub const UPDATE_ROOT: &str = "/Library/Faro/update-root.json";
@@ -396,12 +396,12 @@ pub fn pkg_agent_job() -> LaunchdJob {
     job
 }
 
-/// XML for the LaunchDaemon (`org.faro.service`).
+/// XML for the LaunchDaemon (`org.faro-project.service`).
 pub fn daemon_plist(program: ProgramLocation) -> Result<String, PlistError> {
     LaunchdJob::daemon(program).to_plist_xml()
 }
 
-/// XML for the LaunchAgent (`org.faro.agent`).
+/// XML for the LaunchAgent (`org.faro-project.agent`).
 pub fn agent_plist(program: ProgramLocation) -> Result<String, PlistError> {
     LaunchdJob::agent(program).to_plist_xml()
 }
@@ -474,7 +474,7 @@ struct ConsoleStore {
 /// store. Its `SessionInfo` array lists every CGS session, including users
 /// switched away from via fast user switching.
 fn read_console_store() -> Option<ConsoleStore> {
-    let name = CFString::from_str("org.faro.service");
+    let name = CFString::from_str("org.faro-project.service");
     // SAFETY: no callback and a null context, which SCDynamicStoreCreate
     // documents as valid for a store used only for synchronous reads.
     let store: objc2_core_foundation::CFRetained<SCDynamicStore> =
@@ -587,7 +587,7 @@ impl ServiceHost for MacServiceHost {
 
     fn spawn_agent_in_session(&self, _session: &SessionId) -> PlatformResult<AgentPid> {
         Err(PlatformError::Unavailable(
-            "on macOS launchd starts org.faro.agent in every Aqua session (LaunchAgent with \
+            "on macOS launchd starts org.faro-project.agent in every Aqua session (LaunchAgent with \
              LimitLoadToSessionType=Aqua and KeepAlive); the service does not spawn it"
                 .into(),
         ))
@@ -709,7 +709,7 @@ mod tests {
         let mut job = LaunchdJob::daemon(ProgramLocation::Absolute(
             "/usr/local/bin/faro-service".into(),
         ));
-        job.associated_bundle_ids = vec!["org.faro.app".into()];
+        job.associated_bundle_ids = vec!["org.faro-project.app".into()];
         job.throttle_interval = 30;
         job.keep_alive = false;
         job.stdout_path = Some("/tmp/out.log".into());
@@ -724,7 +724,7 @@ mod tests {
         ));
         assert_eq!(
             strings(&d["AssociatedBundleIdentifiers"]),
-            vec!["org.faro.app"]
+            vec!["org.faro-project.app"]
         );
         assert_eq!(d["ThrottleInterval"].as_unsigned_integer(), Some(30));
         assert_eq!(d["KeepAlive"].as_boolean(), Some(false));

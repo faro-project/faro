@@ -21,6 +21,7 @@ pub mod event;
 pub mod group;
 pub mod ids;
 pub mod keys;
+pub mod push;
 pub mod report;
 pub mod roster;
 

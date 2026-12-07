@@ -6,7 +6,7 @@ import Network
 import NetworkExtension
 import os
 
-private let log = Logger(subsystem: "org.faro.ios.tunnel", category: "tunnel")
+private let log = Logger(subsystem: "org.faro-project.ios.tunnel", category: "tunnel")
 
 /// The DNS filter's packet tunnel (docs/IOS.md §7, §10.1): a VPN in name
 /// only. Only the DNS address and the known encrypted-DNS resolvers are
@@ -45,9 +45,9 @@ private let log = Logger(subsystem: "org.faro.ios.tunnel", category: "tunnel")
 /// Nothing here writes, logs or keeps a looked-up name.
 final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     /// Packets, upstream sockets and the filter.
-    private let queue = DispatchQueue(label: "org.faro.ios.tunnel.dns", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "org.faro-project.ios.tunnel.dns", qos: .userInitiated)
     /// Calls into the Rust core that block (database, network).
-    private let coreQueue = DispatchQueue(label: "org.faro.ios.tunnel.core", qos: .utility)
+    private let coreQueue = DispatchQueue(label: "org.faro-project.ios.tunnel.core", qos: .utility)
 
     private let group = AppGroup.container()
     private let ledger = AppGroup.container().map(TamperLedger.init(group:))

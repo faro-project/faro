@@ -81,7 +81,7 @@ mod probe {
     fn print_agent_plist(log: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut job = LaunchdJob::agent(ProgramLocation::Absolute(exe));
-        job.label = "org.faro.capture-probe".into();
+        job.label = "org.faro-project.capture-probe".into();
         job.args = vec!["--repeat".into(), "1".into()];
         // Run once per load / login; launchd re-runs it every 5 minutes so
         // the spike can watch permission persistence over days.
@@ -92,8 +92,8 @@ mod probe {
         let xml = job.to_plist_xml().map_err(|e| e.to_string())?;
         print!("{xml}");
         eprintln!(
-            "# install: save as ~/Library/LaunchAgents/org.faro.capture-probe.plist, then\n\
-             #   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.faro.capture-probe.plist"
+            "# install: save as ~/Library/LaunchAgents/org.faro-project.capture-probe.plist, then\n\
+             #   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.faro-project.capture-probe.plist"
         );
         Ok(())
     }

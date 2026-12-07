@@ -25,6 +25,20 @@ pub struct WellKnown {
     pub server_version: String,
     pub min_client_version: String,
     pub protocol: u16,
+    /// What the instance offers the Faro Ally app. Absent from an instance
+    /// older than app sign-in, which the app cannot be used with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ally_app: Option<AllyAppSupport>,
+}
+
+/// [`WellKnown::ally_app`]. Its presence means the instance has app sign-in
+/// (`POST /v1/auth/app/start`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllyAppSupport {
+    /// The origin of the push relay the instance sends through, if its
+    /// operator turned push on. The app offers push only when this is the
+    /// relay it was built for.
+    pub push_relay: Option<String>,
 }
 
 /// Base path of the instance's update mirror (ARCHITECTURE.md §3.8,

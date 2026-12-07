@@ -1,6 +1,6 @@
 # Faro: what is built
 
-**As of 2026-11-29, for the `0.1.1-beta.1` release: checked against `release-0.1.1` at `eb9ee56`, which holds pull requests #349 to #365.** The version in the code is still `0.1.0-beta.1`; the bump to `0.1.1-beta.1` happens when the release is cut. Nothing has been published: no signed release exists, and the project's update root key has not been made.
+**As of 2026-11-29, for the `0.1.1-beta.1` release: checked against `release-0.1.1` at `eb9ee56`, which holds pull requests #349 to #365.** The version in the code has since moved to `0.3.0-beta.1`. Nothing has been published: no signed release exists, and the project's update root key has not been made.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) is the design. It describes the finished system, and parts of it are not built yet. This page says which parts. Where the two disagree, this page is right for today and ARCHITECTURE.md is right for the intent. Each item below was checked against the code on the date above; the evidence column names the file. "Built" means the code is in the tree and passes its automated tests. Much of it has never run on a real Mac, Windows PC or iPhone: [BETA.md](BETA.md) section 4 lists what is untested on real hardware. The phone clients have their own status in [IOS.md](IOS.md) and [ANDROID.md](ANDROID.md).
 
@@ -14,12 +14,16 @@
 - **Detection and tamper evidence:** clock-tamper detection, burst-mode capture, dHash dedupe (bounded), safety codes, hourly digests, version channel pinning, the IPC code-signature check (on macOS it also requires the hardened runtime), and alerts when a computer stops checking in or stops sending reports.
 - **Daily reports,** built on the device.
 
+- **Faro Ally, the instance side** (in development, not released: see "Partly built"): app sign-in and app sessions (`server/src/api/auth.rs`, `server/src/auth/session.rs`), the session list (`server/src/api/sessions.rs`), `GET /v1/ally/summary` (`server/src/api/summary.rs`), push registrations and the notifier's push hook (`server/src/api/push.rs`, `server/src/push.rs`), the opt-in `[push]` setting, and `faro-update` skipping unknown target kinds and knowing `ally`. Tested by `server/tests/app_sessions.rs`, `ally_summary.rs` and `push.rs`.
+- **The push relay** (`relay/`, `faro-push-relay`), tested against fake Apple and Google servers only. Not in service.
+
 ## Partly built
 
 | Item | What exists | What is missing | Evidence |
 |---|---|---|---|
 | Linux client | Session parsing, in the service (logind) | Capture, agent UI, packages; the agent refuses to run | `crates/faro-service/src/source/sessions.rs`, `crates/faro-agent/src/main.rs` (`native_platform`) |
 | iPhone app | The whole app, tunnel and shields; Leave Faro; blocking | The eight device checks in [IOS.md §17](IOS.md#17-spikes-what-to-confirm-on-a-device-first); Apple's approval of the entitlements, so no TestFlight build; that app-group files stay out of backups and that a restore clears an enrollment were only checked on the Simulator | `apps/ios`, `crates/faro-mobile`, [IOS.md](IOS.md) |
+| Faro Ally (app for allies) | The core (`crates/faro-ally`), tested against the real instance and the real relay in-process; the web app's second build (`FARO_TARGET=app`); the Tauri shell. The macOS desktop app was run by hand, unsigned, against a local dev instance. The iPhone app builds for the Simulator and starts there: its first page renders and iOS offers `faro-ally://` links to it | **Not verified:** any real iPhone or Android phone; real APNs or FCM (the relay has only met fakes); on the iPhone, everything past the first page: sign-in, a link arriving in the app, and the push plugin, which has only been compiled; the Windows build; signing and notarization; store distribution; the relay's Docker image; the relay itself isn't hosted, so no instance can use push. **Not built:** the Android app (no project is generated and there is no FCM plugin; needs the Android SDK); the desktop app updating itself; Windows Credential Manager and Android Keystore storage for the app's token (a per-user file is used there; the Apple keychain is used on macOS and iOS); a tray line per account; opening a member's feed from a notification click | `crates/faro-ally`, `apps/ally`, `relay/`, [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md) |
 | Android app | An app in the tree | No package is published, and [ANDROID.md](ANDROID.md) says what has and hasn't run on a real phone | `apps/android`, `crates/faro-android` |
 | Pausing | The service handles a pause request, sends `paused` and `resumed`, ends any pause after 24 hours, and a restart ends it | Nothing can start a pause: no web or menu control | `crates/faro-service/src/runtime/core.rs` (`MAX_PAUSE`), `crates/faro-service/src/runtime/mod.rs` (`pause` has no caller outside tests) |
 | Member settings (capture mean, urgency mapping, top domains, which reports are shared) | Settings in `service.toml`, announced to allies when changed | No web or menu control | `crates/faro-service/src/config.rs` |
@@ -57,7 +61,7 @@
 | A restore marker, so allies can tell a restored instance from tampering | After a restore each computer raises a chain-gap alert ([SELF-HOSTING.md §9](SELF-HOSTING.md#9-backups-and-restore)) |
 | Helm chart, `.deb` and `.rpm` packages | None in the tree |
 | A fully static server binary | The image links against Debian's glibc (`deploy/Dockerfile`) |
-| Faro Ally desktop app, OIDC/SAML SSO, an opt-in list of instances | Roadmap only (ARCHITECTURE.md §13) |
+| OIDC/SAML SSO, an opt-in list of instances | Roadmap only (ARCHITECTURE.md §13) |
 
 ## What this means for security
 

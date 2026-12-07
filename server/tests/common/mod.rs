@@ -215,6 +215,83 @@ impl TestApp {
         )
     }
 
+    /// A JSON (or bodyless) request with an app's bearer token.
+    pub async fn call_bearer(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        token: &str,
+    ) -> Resp {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let body = match body {
+            Some(v) => {
+                b = b.header(header::CONTENT_TYPE, "application/json");
+                Body::from(serde_json::to_vec(&v).expect("json"))
+            }
+            None => Body::empty(),
+        };
+        self.send(b.body(body).expect("request")).await
+    }
+
+    /// Ask for a sign-in link as Faro Ally does. Returns the emailed token
+    /// and the verifier the app keeps.
+    pub async fn app_link(&self, email: &str, label: &str) -> (String, String) {
+        let verifier = faro_server::tokens::new_token().as_str().to_owned();
+        let before = self.mailer.sent().len();
+        let r = self
+            .post(
+                "/v1/auth/app/start",
+                json!({
+                    "email": email,
+                    "challenge": faro_server::api::auth::app_challenge(&verifier),
+                    "label": label,
+                }),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let sent = self.mailer.sent();
+            // Other mail to the same address (a notice) may arrive first.
+            if let Some(token) = sent[before.min(sent.len())..]
+                .iter()
+                .rev()
+                .filter(|m| m.to == email)
+                .find_map(|m| token_from_email(&m.text))
+            {
+                return (token, verifier);
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no email for {email}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Sign in as Faro Ally does (creating the account under open
+    /// registration). Returns the app session's bearer token.
+    pub async fn app_sign_in(&self, email: &str, label: &str) -> (UserId, String) {
+        let (token, verifier) = self.app_link(email, label).await;
+        let r = self
+            .post(
+                "/v1/auth/app/finish",
+                json!({ "token": token, "verifier": verifier }),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        (
+            UserId::new(r.body["user"]["id"].as_str().expect("id")),
+            r.body["session_token"].as_str().expect("token").to_owned(),
+        )
+    }
+
     /// Generate member keys, upload them, and store the first (empty)
     /// recipient manifest, as the member's browser does at setup.
     pub async fn create_member_keys(&self, member: &UserId, session: &str) -> MemberKeys {

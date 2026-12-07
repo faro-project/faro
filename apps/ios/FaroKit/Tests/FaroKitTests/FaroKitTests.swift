@@ -7,7 +7,7 @@ final class FaroKitTests: TemporaryRootTestCase {
 
     func testAppGroupPaths() throws {
         let group = AppGroup(root: root)
-        XCTAssertEqual(AppGroup.identifier, "group.org.faro.ios")
+        XCTAssertEqual(AppGroup.identifier, "group.org.faro-project.ios")
         XCTAssertEqual(group.settingsFile.lastPathComponent, "settings.json")
         try group.prepare()
         try group.prepare()

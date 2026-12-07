@@ -1,0 +1,315 @@
+//! The poll, the notification words, and push from the phone to Apple's
+//! stand-in and back.
+
+mod support;
+
+use faro_ally::{Event, PushState};
+use faro_proto::{EventKind, Urgency};
+use std::sync::atomic::Ordering;
+use support::*;
+
+#[tokio::test]
+async fn the_poll_counts_and_notifies_once() {
+    let mut inst = instance(None).await;
+    let app = App::desktop();
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+
+    // Nothing new since signing in.
+    let s = core.summary_refresh().await;
+    assert_eq!(s.len(), 1);
+    assert!(s[0].ok);
+    assert_eq!(s[0].account, id);
+    let sam = s[0]
+        .members
+        .iter()
+        .find(|m| !m.is_self)
+        .expect("Sam is listed");
+    assert_eq!((sam.urgent, sam.normal), (0, 0));
+    assert!(app.events.notifications().is_empty());
+
+    // A normal item counts and doesn't notify.
+    inst.raise(EventKind::Flag, Urgency::Normal).await;
+    let s = core.summary_refresh().await;
+    assert_eq!(s[0].members.iter().find(|m| !m.is_self).unwrap().normal, 1);
+    assert!(app.events.notifications().is_empty());
+
+    // An urgent one notifies, with the email's words and nothing more.
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    app.events.clear();
+    let s = core.summary_refresh().await;
+    let sam = s[0].members.iter().find(|m| !m.is_self).unwrap().clone();
+    assert_eq!((sam.urgent, sam.normal), (1, 1));
+    let notes = app.events.notifications();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let n = &notes[0];
+    assert_eq!(n.account, id);
+    assert_eq!(n.member_id, inst.member.as_str());
+    assert_eq!(n.title, "Faro Ally");
+    assert!(n
+        .body
+        .starts_with(&format!("Urgent: new alert for {} on ", sam.display_name)));
+    assert!(n.body.ends_with(". Open Faro Ally to view."), "{}", n.body);
+    assert!(
+        !n.body.contains("secret") && !n.body.contains("https://"),
+        "{}",
+        n.body
+    );
+    assert!(matches!(
+        app.events.all().last(),
+        Some(Event::SummaryChanged(_))
+    ));
+    // The same words the email carries, with the app's name for the web's.
+    let mail = inst.t.alert_mail_to(ALLY_EMAIL);
+    assert!(
+        mail.iter().any(|m| m
+            .text
+            .contains(&n.body.replace("Open Faro Ally to view.", ""))),
+        "{:?} vs {}",
+        mail.iter().map(|m| &m.text).collect::<Vec<_>>(),
+        n.body
+    );
+
+    // Polling again says nothing new; `summary` needs no network.
+    app.events.clear();
+    core.summary_refresh().await;
+    assert!(app.events.notifications().is_empty());
+    assert_eq!(core.summary(), s);
+
+    // A second urgent item: one more notification, counting both.
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    core.summary_refresh().await;
+    let notes = app.events.notifications();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].body,
+        format!(
+            "Urgent: 2 new alerts for {}. Open Faro Ally to view.",
+            sam.display_name
+        )
+    );
+
+    // The person looks: counts start again, here and after a restart.
+    core.summary_seen(&id).unwrap();
+    let sam_now = core.summary()[0]
+        .members
+        .iter()
+        .find(|m| !m.is_self)
+        .unwrap()
+        .clone();
+    assert_eq!((sam_now.urgent, sam_now.normal), (0, 0));
+    drop(core);
+    let core = app.core();
+    app.events.clear();
+    let s = core.summary_refresh().await;
+    let sam_now = s[0].members.iter().find(|m| !m.is_self).unwrap();
+    assert_eq!((sam_now.urgent, sam_now.normal), (0, 0));
+    assert!(app.events.notifications().is_empty());
+
+    // Notifications off for the account: still counted, never shown.
+    let a = core.account_set_notifications(&id, false).unwrap();
+    assert!(!a.notifications);
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    let s = core.summary_refresh().await;
+    assert_eq!(s[0].members.iter().find(|m| !m.is_self).unwrap().urgent, 1);
+    assert!(app.events.notifications().is_empty());
+    // Turning them back on doesn't replay what was missed.
+    core.account_set_notifications(&id, true).unwrap();
+    core.summary_refresh().await;
+    assert!(app.events.notifications().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_poll_keeps_the_last_counts() {
+    let mut inst = instance(None).await;
+    let app = App::desktop();
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    inst.raise(EventKind::Flag, Urgency::Normal).await;
+    assert!(core.summary_refresh().await[0].ok);
+    drop(core);
+
+    // The instance can't be reached.
+    let gone = app.accounts_json().replace(&inst.url, "http://127.0.0.1:1");
+    std::fs::write(app.dir.join("accounts.json"), gone).unwrap();
+    let core = app.core();
+    let s = core.summary_refresh().await;
+    assert_eq!(s.len(), 1);
+    assert!(!s[0].ok);
+    // Unreachable is not "changed": the account is still usable.
+    let a = &core.accounts_list().accounts[0];
+    assert_eq!(a.problem, None);
+    assert!(a.signed_in);
+    assert_eq!(a.id, id);
+}
+
+#[tokio::test]
+async fn a_computer_has_no_push() {
+    let relay = relay().await;
+    let inst = instance(Some(&relay.url)).await;
+    let app = App::desktop();
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    assert_eq!(
+        core.accounts_list().accounts[0].push,
+        PushState::Unavailable
+    );
+    assert_eq!(
+        core.push_enable(&id).await.unwrap_err().code,
+        "push_unavailable"
+    );
+    assert_eq!(inst.registrations().await, 0);
+}
+
+#[tokio::test]
+async fn push_is_off_unless_the_instance_uses_this_apps_relay() {
+    let relay = relay().await;
+    let other_relay = relay_other().await;
+    // No relay at all, and a relay that isn't the app's.
+    for inst in [instance(None).await, instance(Some(&other_relay)).await] {
+        let app = App::phone(&relay.url);
+        let core = app.core();
+        let id = signed_in(&core, &inst).await;
+        assert_eq!(
+            core.accounts_list().accounts[0].push,
+            PushState::Unavailable
+        );
+        assert_eq!(
+            core.push_enable(&id).await.unwrap_err().code,
+            "push_unavailable"
+        );
+        // The person was never asked, and the relay never heard of it.
+        assert_eq!(app.tokens.prompts.load(Ordering::SeqCst), 0);
+        assert_eq!(inst.registrations().await, 0);
+    }
+}
+
+async fn relay_other() -> String {
+    relay().await.url
+}
+
+#[tokio::test]
+async fn push_from_the_phone_to_apple_and_back() {
+    let relay = relay().await;
+    let mut inst = instance(Some(&relay.url)).await;
+    let app = App::phone(&relay.url);
+    let core = app.core();
+    let probe = core.instance_probe(&inst.url).await.unwrap();
+    assert!(probe.push_relay);
+    let id = signed_in(&core, &inst).await;
+
+    // Off until the person turns it on.
+    assert_eq!(core.accounts_list().accounts[0].push, PushState::Off);
+    assert_eq!(inst.registrations().await, 0);
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    assert!(relay.apns.sent().is_empty());
+
+    // The person says no to the system's question: nothing is registered.
+    app.tokens.allow.store(false, Ordering::SeqCst);
+    assert_eq!(
+        core.push_enable(&id).await.unwrap_err().code,
+        "permission_denied"
+    );
+    assert_eq!(inst.registrations().await, 0);
+    app.tokens.allow.store(true, Ordering::SeqCst);
+
+    let a = core.push_enable(&id).await.unwrap();
+    assert_eq!(a.push, PushState::On);
+    assert_eq!(inst.registrations().await, 1);
+    // The instance holds a handle, never the phone's push address.
+    let dump = sqlite_dump(&inst).await;
+    assert!(dump.contains("fph1."), "{dump}");
+    assert!(!dump.contains(APNS_TOKEN), "{dump}");
+    // And the app keeps neither on disk.
+    let disk = app.everything_on_disk();
+    assert!(
+        !disk.contains(APNS_TOKEN) && !disk.contains("fph1."),
+        "{disk}"
+    );
+
+    // Sam's device raises something urgent: Apple's stand-in is asked to
+    // show the fixed sentence on Pat's phone, once.
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    let sent = relay.apns.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].target.token, APNS_TOKEN);
+    assert!(sent[0].urgent);
+    assert_eq!(
+        faro_proto::push::fixed_text(true).1,
+        "New urgent alert. Open Faro Ally to view."
+    );
+    inst.t.notify_now().await;
+    assert_eq!(relay.apns.sent().len(), 1);
+
+    // The system gives the phone a new push address: the next refresh
+    // re-registers without asking the person anything.
+    let prompts = app.tokens.prompts.load(Ordering::SeqCst);
+    let new_token = APNS_TOKEN.replace("00fc", "11fc");
+    *app.tokens.token.lock().unwrap() = new_token.clone();
+    core.summary_refresh().await;
+    assert_eq!(app.tokens.prompts.load(Ordering::SeqCst), prompts);
+    assert_eq!(inst.registrations().await, 1);
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    assert_eq!(relay.apns.sent().last().unwrap().target.token, new_token);
+
+    // The instance lost the registration (Apple said the address was gone):
+    // the next refresh puts it back.
+    sqlx::query("DELETE FROM push_registrations")
+        .execute(inst.t.state.db().pool())
+        .await
+        .unwrap();
+    core.summary_refresh().await;
+    assert_eq!(inst.registrations().await, 1);
+
+    // A handle a week old is replaced.
+    let before = sqlite_dump(&inst).await;
+    app.advance(8 * 24 * 3600 * 1000);
+    core.summary_refresh().await;
+    assert_ne!(sqlite_dump(&inst).await, before);
+
+    // Off again: the instance forgets the handle, and nothing more is sent.
+    let n = relay.apns.sent().len();
+    let a = core.push_disable(&id).await.unwrap();
+    assert_eq!(a.push, PushState::Off);
+    assert_eq!(inst.registrations().await, 0);
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    assert_eq!(relay.apns.sent().len(), n);
+
+    // Signing out ends push with the session.
+    core.push_enable(&id).await.unwrap();
+    assert_eq!(inst.registrations().await, 1);
+    core.account_sign_out(&id).await.unwrap();
+    assert_eq!(inst.registrations().await, 0);
+    assert_eq!(core.accounts_list().accounts[0].push, PushState::Off);
+}
+
+/// Every push registration row, as text.
+async fn sqlite_dump(inst: &Instance) -> String {
+    use sqlx::Row;
+    sqlx::query("SELECT handle FROM push_registrations")
+        .fetch_all(inst.t.state.db().pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.try_get::<String, _>(0).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn a_relay_that_cannot_be_reached_turns_nothing_on() {
+    let relay = relay().await;
+    let inst = instance(Some("http://127.0.0.1:1")).await;
+    // The app was built for the relay the instance names, but it is down.
+    let app = App::phone("http://127.0.0.1:1");
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    assert_eq!(core.accounts_list().accounts[0].push, PushState::Off);
+    assert_eq!(
+        core.push_enable(&id).await.unwrap_err().code,
+        "relay_unreachable"
+    );
+    assert_eq!(core.accounts_list().accounts[0].push, PushState::Off);
+    assert_eq!(inst.registrations().await, 0);
+    drop(relay);
+}

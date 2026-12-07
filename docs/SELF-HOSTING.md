@@ -2,7 +2,7 @@
 
 **Audience:** the person who runs a Faro instance for a church, a college, a small group or themselves. You don't need to be a programmer. You do need to be comfortable copying commands into a terminal on a server (over SSH) and editing a text file.
 
-> **Status: closed beta, in preparation (`0.1.1-beta.1`). Read this first.** *Checked against the code on 2026-11-29.*
+> **Status: closed beta, in preparation (`0.3.0-beta.1`). Read this first.** *Checked against the code on 2026-11-29.*
 >
 > - The server (`faro-server`) runs and its API works. Its web app has the **setup page**, **sign-in** by emailed link, the **admin console** (overview, inviting members, settings, email test), the **member and ally pages**, **groups**, and **website blocking** for members. Members set up their keys, add and approve computers, invite and approve allies and see their own activity; allies accept invitations and read the alerts and reports of the people they support. The Mac and Windows clients and the iPhone app are built, but **nothing is published to enroll with yet**: the project has no signed release, and no signed Windows installer. The closed beta ([BETA.md](BETA.md)) covers Macs and Windows 10 and 11 PCs (x64), and the iPhone through TestFlight once Apple has approved it. This guide is for pilot instances and testers.
 > - **There are no releases yet.** You can build the image yourself from the source code (one command; it takes a while the first time), or use the development image `ghcr.io/faro-project/faro-server:main` that CI builds from the latest code for amd64 and arm64 (see [Path B](#4-path-b-a-raspberry-pi)). **That image currently refuses anonymous pulls** (the package is private, and `docker pull` says `unauthorized` or 401). Until its visibility changes, either log in to ghcr.io with an account that has access, or build from source ([Path A](#3-path-a-a-vps-with-docker-compose)). [Path B](#4-path-b-a-raspberry-pi) says how.
@@ -10,7 +10,7 @@
 > - **The beta supports SQLite only.** Use the built-in SQLite database, which is the right choice for almost everyone anyway. `faro-server` can also run on Postgres (`FARO_DATABASE_URL=postgres://…`), but that is **experimental and not supported in this release**: nothing tests it, and `faro-server doctor` and the startup log warn about it.
 > - The **update mirror** is built, and the Mac and Windows clients install updates from it, but the Faro project hasn't published a signed release or its root of trust yet, so there is nothing to mirror. See [Updates for members' computers](#updates-for-members-computers).
 > - **Running a pilot instance in the closed beta?** Read [BETA.md](BETA.md) too: the `beta` update channel, what to check, and the alerts your members' allies should expect.
-> - Not built yet: passkey sign-in (you sign in with email links for now), Web Push notifications (email only), and S3 storage for attachments (local disk only). [STATUS.md](STATUS.md) lists everything built and planned.
+> - Not built yet: passkey sign-in (you sign in with email links for now), Web Push notifications in browsers (email only; the Faro Ally app can use the opt-in push relay, [Push notifications for Faro Ally](#push-notifications-for-faro-ally-push)), and S3 storage for attachments (local disk only). [STATUS.md](STATUS.md) lists everything built and planned.
 
 ## Contents
 
@@ -213,7 +213,7 @@ sudo docker compose pull faro
 sudo docker compose up -d
 ```
 
-Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.1.1-beta.1`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
+Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.3.0-beta.1`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
 
 **Check which code the image has.** The image records the commit it was built from. Compare it with the latest commit of `main` at <https://github.com/faro-project/faro/commits/main>:
 
@@ -343,6 +343,8 @@ sudo docker compose exec faro faro-server init
 - **Settings:** registration, retention and the missed check-in grace period.
 - **Branding:** your logo and a few things to show or hide (see below).
 - **Email:** send yourself a test message.
+
+Allies can also sign in from the Faro Ally app, which is in development and not released. That gives the app its own session, which lasts 90 days from last use and is never an admin session: the admin console and every `/admin/api/` route refuse it. People can see where they are signed in, and end any session, under **Where you're signed in** in Settings.
 
 If you've been signed out (sessions last 30 days), sign in at `/signin`: enter your email address and open the link Faro emails you. Signing in needs working email, so set it up ([section 7](#7-email-smtp)).
 
@@ -570,6 +572,25 @@ What the error codes mean:
 
 ---
 
+### Push notifications for Faro Ally (`[push]`)
+
+Faro Ally is the app for allies, in development and not released. Push is how a phone is woken when its app isn't open. **It is off by default.** With no setting, your instance sends nothing to any relay, and allies are told by email exactly as before. Email never depends on push.
+
+```toml
+[push]
+relay_url = "https://push.example.org"   # environment: FARO_PUSH_RELAY_URL
+```
+
+`relay_url` must be an `https://` address with no path, query or user name (`http://` only with `dev = true`). The relay is run by the Faro project, not by you, because only the app's publisher can send to Apple's and Google's push services. **The project has not put a relay in service and there is no address to use yet.** Treat this setting as being for testing until the project announces one, and don't point it at a relay you don't trust.
+
+Push needs two people to say yes. You set `relay_url`, **and** each ally turns push on in the app on their phone.
+
+**What leaves your instance when it is on.** When an ally turns push on, the app gives the phone's push address to the relay once, and the relay returns a sealed code (a "handle") that your instance stores. Your instance never sees the push address. Each time it would send that ally an immediate email, it also sends the relay `{v, handle, id, sent_at_ms, urgent, sig}`: the handle, a random identifier, the time, whether it is urgent, and a signature from your instance's key. There is no name, member, computer, instance name or content. The relay asks Apple or Google to show the title "Faro" and one of two fixed sentences: "New urgent alert. Open Faro Ally to view." or "Something new. Open Faro Ally to view."
+
+**What the relay and Apple or Google can still learn:** that this phone has Faro Ally, that an instance (identified by its public key and network address) woke it at a given time, and whether it was urgent. Your instance only sends to the relay in its own settings. A client can't name another.
+
+**If you turn it on, say so in your privacy notice.** [The template](operators/PRIVACY-NOTICE.md) has the wording. **Turning it off again** (remove `relay_url` and restart) stops sends at once. The stored handles stay in the database but are never used, and they expire at the relay after 60 days. `/.well-known/faro` shows `ally_app.push_relay`, which is `null` when push is off.
+
 ### Device limits
 
 Faro limits what one computer, and one member across all their computers, can push at your instance, so a modified or broken client cannot bury everyone else's alerts or fill the disk. The defaults suit normal use; change them in `faro.toml` under `[device_limits]`.
@@ -782,7 +803,7 @@ In short:
 - **You can see** account names and email addresses, who is connected to whom, device names and when they last checked in, *when* events happen and their kind and urgency (but not their content), delivery problems, storage use, and network addresses (kept only in memory, for rate limiting).
 - **You cannot read** reports, timelines, thumbnails, web addresses visited, or what triggered an alert: those are encrypted on members' computers, and only their chosen allies can decrypt them. Your server never has the keys. (Anything that goes through the web app depends on the one limit below.)
 - **You cannot** enroll a computer for someone else, make yourself someone's ally, or hide events from allies. Faro is for people who choose accountability for themselves; it must not be used to monitor anyone who hasn't opted in.
-- **One honest limit:** members and allies who use the web app in a browser trust the operator not to tamper with the code the server sends them. The notice says so too, and a separate desktop app for allies is planned for those who don't want to rely on that.
+- **One honest limit:** members and allies who use the web app in a browser trust the operator not to tamper with the code the server sends them. The notice says so too, and Faro Ally, an app for allies that is in development and not released, is meant for those who don't want to rely on that.
 
 Responsibilities that come with running an instance:
 

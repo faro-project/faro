@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-summary-seen"
+description = "Enables the summary_seen command without any pre-configured scope."
+commands.allow = ["summary_seen"]
+
+[[permission]]
+identifier = "deny-summary-seen"
+description = "Denies the summary_seen command without any pre-configured scope."
+commands.deny = ["summary_seen"]

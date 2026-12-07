@@ -1,0 +1,37 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Everything the pages may do: call the app's own commands and listen to its events. No file system, shell, HTTP, window or plugin command is allowed; the plugins the shell uses are called from Rust only.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-app-info",
+    "allow-accounts-list",
+    "allow-instance-probe",
+    "allow-account-add",
+    "allow-account-select",
+    "allow-account-remove",
+    "allow-account-sign-out",
+    "allow-account-set-notifications",
+    "allow-signin-start",
+    "allow-signin-pending",
+    "allow-signin-finish",
+    "allow-signin-cancel",
+    "allow-api",
+    "allow-api-bytes",
+    "allow-store-load",
+    "allow-store-set",
+    "allow-summary",
+    "allow-summary-refresh",
+    "allow-summary-seen",
+    "allow-push-enable",
+    "allow-push-disable",
+    "allow-settings-get",
+    "allow-settings-set",
+    "allow-open-external",
+    "allow-take-pending-link"
+  ]
+}

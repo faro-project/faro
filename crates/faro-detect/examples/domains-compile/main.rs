@@ -25,7 +25,7 @@
 //! A source is in one of three states:
 //!
 //! * **approved** (`approved = true`): always included. Its licence must be on
-//!   the Apache-2.0-compatible allowlist ([`ALLOWED_MODEL_LICENSES`]), and if
+//!   the permissive allowlist ([`ALLOWED_MODEL_LICENSES`], §11), and if
 //!   that licence requires attribution, the source must carry it (and the
 //!   config the licence text, where the licence asks for the text to travel
 //!   with copies), or the config is rejected. The manifest ships next to the
@@ -372,7 +372,7 @@ impl Source {
             ensure!(
                 license_is_allowed(&self.license),
                 "source {name} is approved, but its licence {:?} is not on the \
-                 Apache-2.0-compatible allowlist (ARCHITECTURE.md §11)",
+                 permissive allowlist (ARCHITECTURE.md §11)",
                 self.license
             );
             self.validate_attribution(license_texts)?;

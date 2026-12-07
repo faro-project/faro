@@ -2,6 +2,24 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
+## 0.3.0-beta.1 (in preparation)
+
+### Faro Ally (in development)
+
+- **Faro Ally,** a new app for allies, for macOS, Windows, iPhone and Android. It is not released, not signed, and has never run on a real phone; the desktop build has only been run by hand on a Mac against a local instance. It shows what is new for each person an ally supports, and can hold more than one account (one active per window). See [ALLY-APP-PLAN.md](docs/ALLY-APP-PLAN.md).
+
+### Changed for operators
+
+- **App sign-in and app sessions.** Allies can sign in from the Faro Ally app with an emailed link (`POST /v1/auth/app/start` and `/finish`). An app session is sent as `Authorization: Bearer`, lasts 90 days from last use, and is never an admin session: admin routes refuse it with `403 app_session`. Migration `0024_app_sessions_push.sql`.
+- **Where you're signed in.** Settings lists a person's sessions (browser and app) and lets them end any of them (`GET /v1/me/sessions`, `DELETE /v1/me/sessions/{id}`).
+- **Push notifications, off by default.** `[push] relay_url` (`FARO_PUSH_RELAY_URL`) lets an instance wake the Faro Ally app through a push relay, `faro-push-relay` (new, in `relay/`), which the Faro project is meant to run. A push carries no words: the relay shows one of two fixed sentences. It needs the operator to set the URL and each ally to turn push on in the app. There is no production relay yet. With no URL set, nothing is sent to any relay. Operators who turn it on must say so in their privacy notice ([template](docs/operators/PRIVACY-NOTICE.md)).
+- **`GET /v1/ally/summary`** answers, in one request, how many new and urgent items there are for each person the caller supports.
+- **`/.well-known/faro`** gains `ally_app`, which says the instance supports the app and which push relay it uses.
+
+### Changed for the update path
+
+- **The update format tolerates target kinds it doesn't know.** A client skips them, and the signer refuses to sign one. `ally` is a new kind.
+
 ## 0.1.1-beta.1 (in preparation)
 
 The review of the first beta ([#280](https://github.com/faro-project/faro/issues/280)) and what it found. Tracking issue: [#348](https://github.com/faro-project/faro/issues/348).

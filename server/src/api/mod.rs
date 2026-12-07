@@ -21,9 +21,12 @@ pub mod manifests;
 pub mod prefs;
 pub mod privacy;
 pub mod proposals;
+pub mod push;
 pub mod reach_outs;
 pub mod reports;
+pub mod sessions;
 pub mod setup;
+pub mod summary;
 pub mod well_known;
 
 use crate::error::AppError;

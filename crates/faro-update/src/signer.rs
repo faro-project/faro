@@ -29,6 +29,7 @@ impl<'k> MetadataSigner<'k> {
     /// Validate, serialize and sign `meta` with every configured key.
     pub fn sign<T: RoleMetadata>(&self, meta: &T) -> Result<Envelope, UpdateError> {
         meta.validate()
+            .and_then(|()| meta.validate_for_signing())
             .map_err(|reason| UpdateError::InvalidMetadata {
                 role: T::ROLE,
                 reason,

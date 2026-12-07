@@ -48,6 +48,8 @@ pub enum BootstrapError {
     Updates(#[from] MirrorError),
     #[error("update mirror: cannot set up the upstream client: {0}")]
     UpdatesClient(#[source] reqwest::Error),
+    #[error("push relay: cannot set up the client: {0}")]
+    PushClient(#[source] reqwest::Error),
     #[error(
         "the identity key in the data directory does not match the one recorded in the database; \
          refusing to start (restore the original identity.key, or point at the right database)"
@@ -123,8 +125,16 @@ pub async fn open(
 
     let settings = load_settings(&db, &config).await?;
     let updates = open_mirror(&config, clock.now_ms())?;
+    let push = match &config.push.relay_url {
+        Some(url) => {
+            let sender = crate::push::RelayPush::new(url).map_err(BootstrapError::PushClient)?;
+            Some(Arc::new(sender) as Arc<dyn crate::push::PushSender>)
+        }
+        None => None,
+    };
 
     Ok(AppState::new(StateParts {
+        push,
         updates,
         settings,
         config,

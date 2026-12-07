@@ -12,7 +12,7 @@
 //! leak.
 //!
 //! On macOS ([`LaunchdInstaller`]) the install runs as the one-shot launchd
-//! job `org.faro.update` (`faro_platform_macos::update_job`), because the
+//! job `org.faro-project.update` (`faro_platform_macos::update_job`), because the
 //! package's preinstall stops this service and would kill an `installer`
 //! running as its child. On Windows ([`MsiInstaller`]) the service starts
 //! `msiexec` as a detached process outside its own job: the MSI stops this
@@ -229,7 +229,7 @@ impl Installer for MsiInstaller {
     }
 }
 
-/// macOS: install through the `org.faro.update` launchd job.
+/// macOS: install through the `org.faro-project.update` launchd job.
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 pub struct LaunchdInstaller {
@@ -263,7 +263,7 @@ impl LaunchdInstaller {
         }
     }
 
-    /// Whether `org.faro.update` is loaded and still running. The new
+    /// Whether `org.faro-project.update` is loaded and still running. The new
     /// service is started by the package's postinstall while `installer`,
     /// inside the job, is still finishing: booting the job out then would
     /// kill the install.
@@ -387,8 +387,8 @@ mod tests {
     #[test]
     fn launchctl_print_state() {
         let running =
-            "system/org.faro.update = {\n\tactive count = 1\n\tstate = running\n\tpid = 812\n}";
-        let done = "system/org.faro.update = {\n\tactive count = 0\n\tstate = not running\n\tlast exit code = 0\n}";
+            "system/org.faro-project.update = {\n\tactive count = 1\n\tstate = running\n\tpid = 812\n}";
+        let done = "system/org.faro-project.update = {\n\tactive count = 0\n\tstate = not running\n\tlast exit code = 0\n}";
         assert!(job_is_running(running));
         assert!(!job_is_running(done));
         assert!(!job_is_running(""));

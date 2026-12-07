@@ -1,0 +1,22 @@
+# The iOS half of push: asks the system for this phone's push address.
+# Tauri has no remote-push support of its own (its pull requests #11652 and
+# tao #1015 are unmerged), so this small plugin does it.
+[package]
+name = "faro-ally-push"
+description = "Faro Ally's iOS push plugin: permission and the APNs device token"
+version = "0.3.0-beta.1"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+publish = false
+links = "faro-ally-push"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+faro-ally = { path = "../../../../crates/faro-ally" }
+faro-proto = { path = "../../../../crates/faro-proto" }
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["sync"] }

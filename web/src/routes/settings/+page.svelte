@@ -20,6 +20,7 @@
 	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 	import ProposalBlocks from '#lib/ui/groups/ProposalBlocks.svelte';
 	import ReachOutSettings from '#lib/ui/ReachOutSettings.svelte';
+	import Sessions from '#lib/ui/Sessions.svelte';
 
 	let memberKeys = $state<MemberKeysBlob | null | undefined>(undefined);
 	let allyKey = $state<AllyKeyBlob | null | undefined>(undefined);
@@ -240,6 +241,8 @@
 			</p>
 			<ReachOutSettings />
 		</section>
+
+		<Sessions />
 
 		<DeleteAccount {user} />
 	{/snippet}

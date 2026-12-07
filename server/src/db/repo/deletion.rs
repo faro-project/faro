@@ -17,6 +17,7 @@ use sqlx::{Any, AnyConnection, Executor, Row};
 /// name users without a foreign key.
 pub const USER_COLUMNS: &[(&str, &str, Clears)] = &[
     ("sessions", "user_id", Clears::Rows),
+    ("push_registrations", "user_id", Clears::Rows),
     ("magic_links", "user_id", Clears::Rows),
     ("member_keys", "user_id", Clears::Rows),
     ("devices", "owner_user_id", Clears::Rows),
@@ -140,6 +141,8 @@ pub const PURGE_BY_ID: &[&str] = &[
     "UPDATE invites SET used_by = NULL WHERE used_by = $1",
     "DELETE FROM invites WHERE inviter_id = $1",
     "DELETE FROM magic_links WHERE user_id = $1",
+    // Before the sessions they hang off.
+    "DELETE FROM push_registrations WHERE user_id = $1",
     "DELETE FROM sessions WHERE user_id = $1",
     // Groups (GROUPS.md §18). Alliances formed in a group are ally links,
     // removed above; history keeps its entries without the person

@@ -8,7 +8,7 @@
 //!   external_form() ── 32 bytes ──────▶ from_external_form()
 //!                                       ensure_enroll_rule()  ──────▶ read (and fix) the rule
 //!                                       copy_rights(no dialog) ─────▶ must be refused
-//!                                       copy_rights(org.faro.enroll,
+//!                                       copy_rights(org.faro-project.enroll,
 //!                                         prompt naming the instance) ▶ admin name + password
 //!                                       ◀───────────────────────────── yes / no
 //!                                       drop: DestroyRights
@@ -17,7 +17,7 @@
 //!
 //! **Why a right of our own.** `system.privilege.admin` has
 //! `allow-root: true`, so a root caller could be granted it with no prompt
-//! at all. `org.faro.enroll` is defined with [`enroll_rule`]: an
+//! at all. `org.faro-project.enroll` is defined with [`enroll_rule`]: an
 //! administrator must authenticate every time (`group: admin`,
 //! `shared: false`, `timeout: 0`, `allow-root: false`), and nothing is
 //! cached for a later request.
@@ -25,7 +25,7 @@
 //! **Why the rule is checked before every prompt.** The authorization
 //! database lets anyone *add* a right that doesn't exist yet
 //! (`config.add.` is `class: allow`), so a user could plant
-//! `org.faro.enroll` as "allow" before Faro defines it. Changing a right
+//! `org.faro-project.enroll` as "allow" before Faro defines it. Changing a right
 //! that exists needs root or an administrator (`config.modify.`). So the
 //! service reads the right before every prompt and accepts it only if
 //! [`definition_ok`] says it is exactly Faro's rule. A root service
@@ -49,7 +49,7 @@ use std::ptr::{self, NonNull};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 
 /// The right that approves enrolling this computer.
-pub const ENROLL_RIGHT: &str = "org.faro.enroll";
+pub const ENROLL_RIGHT: &str = "org.faro-project.enroll";
 
 /// The rule's comment in the authorization database.
 const RULE_COMMENT: &str = "Used by Faro to let an administrator approve enrolling this \
@@ -150,11 +150,11 @@ pub enum AuthError {
     /// screen of the session that asked).
     #[error("approval needs a dialog, and none can be shown")]
     InteractionNotAllowed,
-    /// `org.faro.enroll` is not in the authorization database, and this
+    /// `org.faro-project.enroll` is not in the authorization database, and this
     /// process may not add it.
     #[error("the `{ENROLL_RIGHT}` rule is not set up (the Faro service sets it up when it runs as root)")]
     RuleMissing,
-    /// `org.faro.enroll` is not exactly Faro's rule.
+    /// `org.faro-project.enroll` is not exactly Faro's rule.
     #[error("the `{ENROLL_RIGHT}` rule was changed: {0}")]
     RuleAltered(String),
     /// The authorization handed over already carried the right: approved
@@ -548,12 +548,12 @@ fn write_enroll_rule() -> Result<(), AuthError> {
 /// let someone other than root or an administrator rewrite Faro's rule
 /// between the check and the prompt, so the check fails closed.
 pub const GUARD_RIGHTS: &[&str] = &[
-    "config.add.org.faro.enroll",
-    "config.modify.org.faro.enroll",
-    "config.remove.org.faro.enroll",
-    "config.modify.org.faro.",
+    "config.add.org.faro-project.enroll",
+    "config.modify.org.faro-project.enroll",
+    "config.remove.org.faro-project.enroll",
+    "config.modify.org.faro-project.",
     "config.modify.org.",
-    "config.remove.org.faro.",
+    "config.remove.org.faro-project.",
     "config.remove.org.",
 ];
 
@@ -707,7 +707,7 @@ mod tests {
         let mut d = faro_rule();
         d.insert(
             "identifier".into(),
-            RuleValue::Text("org.faro.service".into()),
+            RuleValue::Text("org.faro-project.service".into()),
         );
         d.insert(
             "requirement".into(),
@@ -768,7 +768,7 @@ mod tests {
         assert!(matches!(def.get("timeout"), Some(RuleValue::Int(_))));
         assert!(matches!(def.get("shared"), Some(RuleValue::Bool(_))));
         assert!(definition_ok(&def).is_err());
-        assert_eq!(read_rule("org.faro.test.does-not-exist"), Ok(None));
+        assert_eq!(read_rule("org.faro-project.test.does-not-exist"), Ok(None));
     }
 
     /// The no-GUI check of the whole path: create a reference, export and
@@ -776,7 +776,7 @@ mod tests {
     /// allowing a dialog. It must not be granted.
     ///
     /// If an administrator authenticated in this login session in the last
-    /// few minutes and `org.faro.enroll` is not defined yet, authd's default
+    /// few minutes and `org.faro-project.enroll` is not defined yet, authd's default
     /// rule could reuse that credential; Faro's own rule never would
     /// (`shared: false`, `timeout: 0`), which is why the service checks the
     /// rule before every prompt.
@@ -825,7 +825,7 @@ mod tests {
         }
     }
 
-    /// Writes `org.faro.enroll` into this Mac's authorization database.
+    /// Writes `org.faro-project.enroll` into this Mac's authorization database.
     /// Run it on a test Mac only:
     /// `sudo -E cargo test -p faro-platform-macos authorization -- --ignored`.
     #[test]

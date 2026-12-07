@@ -270,7 +270,7 @@ impl FromRequest<AppState> for DeviceRequest {
     }
 }
 
-/// Either a device (token + signature) or a browser session. Used by endpoints
+/// Either a device (token + signature) or a person's session. Used by endpoints
 /// both can call, such as the member key directory.
 #[derive(Debug)]
 pub enum DeviceOrSession {
@@ -282,7 +282,13 @@ impl FromRequest<AppState> for DeviceOrSession {
     type Rejection = AppError;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, AppError> {
-        if req.headers().contains_key(header::AUTHORIZATION) {
+        // A device names itself in `faro-device`. `Authorization` alone
+        // doesn't tell the two apart: Faro Ally's session is a bearer token
+        // too ([`crate::auth::session`]).
+        if req
+            .headers()
+            .contains_key(faro_proto::api::auth_headers::DEVICE)
+        {
             let DeviceRequest(d) = DeviceRequest::from_request(req, state).await?;
             return Ok(DeviceOrSession::Device(d));
         }

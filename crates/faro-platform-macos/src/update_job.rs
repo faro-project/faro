@@ -2,10 +2,10 @@
 //! §3.8).
 //!
 //! **Why a job of its own.** The package's `preinstall` boots out
-//! `org.faro.service` so its files can be replaced. An `installer` started
+//! `org.faro-project.service` so its files can be replaced. An `installer` started
 //! as the service's child would die with the service, part way through the
 //! install. So the service writes this job's plist into its state directory
-//! (root-owned, 0700) and `launchctl bootstrap`s it as `org.faro.update`.
+//! (root-owned, 0700) and `launchctl bootstrap`s it as `org.faro-project.update`.
 //! launchd runs it independently of the service.
 //!
 //! **What it runs.** [`UPDATE_SCRIPT`] runs `installer`. Then, whether the
@@ -33,7 +33,7 @@ use plist::{Dictionary, Value};
 use std::path::Path;
 
 /// launchd label of the update job.
-pub const UPDATE_LABEL: &str = "org.faro.update";
+pub const UPDATE_LABEL: &str = "org.faro-project.update";
 
 /// `PATH` for the job: system tools only.
 pub const UPDATE_PATH_ENV: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -136,7 +136,7 @@ mod tests {
     fn script_uses_the_installed_layout() {
         let s = update_script();
         assert!(!s.contains('@'), "every placeholder is filled: {s}");
-        assert!(s.contains("system/org.faro.service"));
+        assert!(s.contains("system/org.faro-project.service"));
         assert!(s.contains(pkg_layout::DAEMON_PLIST));
         assert!(s.contains(pkg_layout::AGENT_PLIST));
     }
@@ -217,10 +217,10 @@ mod tests {
         let (status, calls) = run_script(
             0,
             &[
-                "system/org.faro.service",
-                "gui/201/org.faro.agent",
-                "gui/501/org.faro.agent",
-                "gui/502/org.faro.agent",
+                "system/org.faro-project.service",
+                "gui/201/org.faro-project.agent",
+                "gui/501/org.faro-project.agent",
+                "gui/502/org.faro-project.agent",
             ],
         );
         assert_eq!(status, 0);

@@ -7,6 +7,8 @@
 // there, the same way an invitation being accepted is remembered
 // (pending-invite.ts). Only known places are stored, never a URL.
 
+import { localStore } from './storage.ts';
+
 const KEY = 'faro.returnTo';
 const MAX_AGE_MS = 30 * 60 * 1000;
 
@@ -14,7 +16,7 @@ export type ReturnTo = 'delete-account' | 'admin-people';
 
 export function saveReturnTo(to: ReturnTo) {
 	try {
-		localStorage.setItem(KEY, JSON.stringify({ to, saved_at: Date.now() }));
+		localStore()?.setItem(KEY, JSON.stringify({ to, saved_at: Date.now() }));
 	} catch {
 		// No storage: the person goes back to the page themselves.
 	}
@@ -23,8 +25,8 @@ export function saveReturnTo(to: ReturnTo) {
 /** The saved place, if any and recent; it is forgotten once read. */
 export function takeReturnTo(): ReturnTo | null {
 	try {
-		const raw = localStorage.getItem(KEY);
-		localStorage.removeItem(KEY);
+		const raw = localStore()?.getItem(KEY);
+		localStore()?.removeItem(KEY);
 		if (!raw) return null;
 		const v = JSON.parse(raw) as { to?: unknown; saved_at?: unknown };
 		if ((v.to !== 'delete-account' && v.to !== 'admin-people') || typeof v.saved_at !== 'number')

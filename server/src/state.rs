@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::identity::Identity;
 use crate::mailer::Mailer;
+use crate::push::PushSender;
 use crate::ratelimit::RateLimiter;
 use crate::settings::InstanceSettings;
 use crate::tokens::TokenHasher;
@@ -31,6 +32,7 @@ struct Inner {
     device_locks: KeyedLocks,
     settings: RwLock<InstanceSettings>,
     updates: Option<Arc<Mirror>>,
+    push: RwLock<Option<Arc<dyn PushSender>>>,
 }
 
 /// Everything needed to build an [`AppState`]; see [`crate::bootstrap`].
@@ -46,6 +48,8 @@ pub struct StateParts {
     pub settings: InstanceSettings,
     /// The update mirror, when `updates.root` is configured.
     pub updates: Option<Arc<Mirror>>,
+    /// The push relay client, when `push.relay_url` is configured.
+    pub push: Option<Arc<dyn PushSender>>,
 }
 
 impl AppState {
@@ -62,6 +66,7 @@ impl AppState {
             device_locks: KeyedLocks::default(),
             settings: RwLock::new(p.settings),
             updates: p.updates,
+            push: RwLock::new(p.push),
         }))
     }
 
@@ -122,6 +127,22 @@ impl AppState {
     /// The update mirror, if this instance runs one.
     pub fn updates(&self) -> Option<&Arc<Mirror>> {
         self.0.updates.as_ref()
+    }
+
+    /// The push relay client, if this instance uses the relay
+    /// ([`crate::push`]).
+    pub fn push_sender(&self) -> Option<Arc<dyn PushSender>> {
+        self.0
+            .push
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Replace the push sender. Tests put a recording one here; `serve`
+    /// never calls it.
+    pub fn set_push_sender(&self, sender: Option<Arc<dyn PushSender>>) {
+        *self.0.push.write().unwrap_or_else(|p| p.into_inner()) = sender;
     }
 
     pub fn rate_limiter(&self) -> &RateLimiter {
