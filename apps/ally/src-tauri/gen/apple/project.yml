@@ -56,8 +56,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.1
-        CFBundleVersion: "0.1.1.1"
+        CFBundleShortVersionString: 0.3.0
+        CFBundleVersion: "0.3.0.1"
     entitlements:
       path: faro-ally-app_iOS/faro-ally-app_iOS.entitlements
     scheme:

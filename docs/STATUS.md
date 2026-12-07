@@ -1,6 +1,6 @@
 # Faro: what is built
 
-**As of 2026-11-29, for the `0.1.1-beta.1` release: checked against `release-0.1.1` at `eb9ee56`, which holds pull requests #349 to #365.** The version in the code is still `0.1.0-beta.1`; the bump to `0.1.1-beta.1` happens when the release is cut. Nothing has been published: no signed release exists, and the project's update root key has not been made.
+**As of 2026-11-29, for the `0.1.1-beta.1` release: checked against `release-0.1.1` at `eb9ee56`, which holds pull requests #349 to #365.** The version in the code has since moved to `0.3.0-beta.1`. Nothing has been published: no signed release exists, and the project's update root key has not been made.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) is the design. It describes the finished system, and parts of it are not built yet. This page says which parts. Where the two disagree, this page is right for today and ARCHITECTURE.md is right for the intent. Each item below was checked against the code on the date above; the evidence column names the file. "Built" means the code is in the tree and passes its automated tests. Much of it has never run on a real Mac, Windows PC or iPhone: [BETA.md](BETA.md) section 4 lists what is untested on real hardware. The phone clients have their own status in [IOS.md](IOS.md) and [ANDROID.md](ANDROID.md).
 
