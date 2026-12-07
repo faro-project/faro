@@ -4,6 +4,7 @@
 	// sign-in within the last 10 minutes, and the account's address typed
 	// out). Nothing is removed for 7 days; the banner at the top of every
 	// page offers to cancel until then.
+	import { onMount } from 'svelte';
 	import { api, ApiError, describeError } from '../api.ts';
 	import { date, plural } from '../format.ts';
 	import { joinNames } from '../groups.ts';
@@ -26,6 +27,13 @@
 	let loadedFor = '';
 
 	$effect(() => reauth.watch());
+
+	// Coming back from confirming it's you (`…/settings#delete-account`): the
+	// card isn't on the page yet when the browser looks for the fragment.
+	let card = $state<HTMLElement | null>(null);
+	onMount(() => {
+		if (location.hash === '#delete-account') card?.scrollIntoView();
+	});
 
 	$effect(() => {
 		if (user.id === loadedFor) return;
@@ -98,7 +106,12 @@
 
 <svelte:window onfocus={() => reauth.recheck()} />
 
-<section class="card danger-zone" id="delete-account" aria-labelledby="delete-account-title">
+<section
+	class="card danger-zone"
+	id="delete-account"
+	aria-labelledby="delete-account-title"
+	bind:this={card}
+>
 	<h2 id="delete-account-title">Delete your account</h2>
 	{#if session.deletion}
 		<p>

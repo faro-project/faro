@@ -24,6 +24,7 @@ import {
 	type SealedGroupMessage
 } from './crypto/group.ts';
 import type { RosterState } from './crypto/roster.ts';
+import { place } from '#place';
 import { verification, type Verification } from './keys/verified.ts';
 import type { AllyKey, MemberKeys } from './keys/keyring.svelte.ts';
 
@@ -233,7 +234,7 @@ export function checkRecipients(
 	if (inGroup) {
 		if (!roster || roster.next_seq === 0) {
 			throw new RecipientError(
-				"This group's member list hasn't been signed yet, so Faro can't check who would read this. A facilitator's browser does it when they open the group."
+				"This group's member list hasn't been signed yet, so Faro can't check who would read this. It is signed when a facilitator opens the group."
 			);
 		}
 		if (roster.group_id !== groupId || roster.instance_id !== r.instance_id) {
@@ -310,7 +311,7 @@ export function unverifiedLine(r: CheckedRecipients | null): string | null {
 	const u = unverifiedRecipients(r);
 	if (!u.length) return null;
 	const names = u.map((p) => p.display_name).join(', ');
-	return `The ${u.length === 1 ? 'key' : 'keys'} of ${names} ${u.length === 1 ? "isn't" : "aren't"} from your own ally list or a group member list this browser checked, so ${u.length === 1 ? "it's" : "they're"} not yet verified.`;
+	return `The ${u.length === 1 ? 'key' : 'keys'} of ${names} ${u.length === 1 ? "isn't" : "aren't"} from your own ally list or a group member list ${place.here} checked, so ${u.length === 1 ? "it's" : "they're"} not yet verified.`;
 }
 
 /**
@@ -411,7 +412,7 @@ export interface ReadBytes {
 }
 
 /** `ReadResult.reason` when a group message's author isn't in the group's verified roster. */
-export const NOT_IN_ROSTER = "the author isn't in the group's member list this browser checked";
+export const NOT_IN_ROSTER = `the author isn't in the group's member list ${place.here} checked`;
 
 /**
  * Check a served message and open its body as `me`, without parsing it:
@@ -561,7 +562,7 @@ const MESSAGES: Record<string, string> = {
 		'A reach out to the whole group is only for groups of 32 people or fewer. Choose your allies, the facilitators or people by name.',
 	posting_paused: 'Waiting for a facilitator to update the group. Choose people by name for now.',
 	group_key_missing:
-		"This group's encryption isn't set up yet. A facilitator's browser does it when they open the group.",
+		"This group's encryption isn't set up yet. It is set up when a facilitator opens the group.",
 	stale_epoch: "The group's key changed while you were writing. Try again."
 };
 

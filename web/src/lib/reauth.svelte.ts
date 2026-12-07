@@ -2,11 +2,10 @@
 // settings card and the admin's People page, so both read the window
 // against a clock that is current when it matters.
 
-import { api } from './api.ts';
+import { platform } from '#platform';
 import { signInIsFresh } from './reauth.ts';
-import { saveReturnTo, type ReturnTo } from './return-to.ts';
+import type { ReturnTo } from './return-to.ts';
 import { session } from './session.svelte.ts';
-import type { MagicLinkResponse } from './types.ts';
 
 export class Reauth {
 	/** The time `fresh` is read at: every 15 s while `watch` runs, and now on `tick`. */
@@ -33,10 +32,12 @@ export class Reauth {
 		if (!this.fresh && this.linkSentAt) void session.refresh().catch(() => {});
 	}
 
-	/** Email a sign-in link to `email` that brings the person back to `to`. */
+	/**
+	 * Email a sign-in link to `email` that brings the person back to `to`.
+	 * (Faro Ally starts its own sign-in instead and shows its page.)
+	 */
 	async sendLink(email: string, to: ReturnTo): Promise<void> {
-		saveReturnTo(to);
-		await api.post<MagicLinkResponse>('/v1/auth/magic-link', { email });
+		await platform.confirmSignIn(email, to);
 		this.linkSentAt = Date.now();
 	}
 }

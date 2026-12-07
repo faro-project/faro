@@ -1,14 +1,14 @@
-//! What only a computer has: the tray (menu-bar) item, a window that hides
-//! instead of quitting, desktop notifications, and the poll while running.
+//! What only a computer has: desktop notifications, the poll while the app
+//! runs, and on a Mac a window that hides instead of quitting.
+//!
+//! There is no tray or menu-bar item. The app is an ordinary one: it is in
+//! the Dock or the taskbar while it runs, and the counts are in its window.
 
-use faro_ally::{AccountSummary, Core, Notification};
+use faro_ally::{Core, Notification};
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-const TRAY: &str = "main";
 /// How often the running app asks each instance what is new.
 const POLL_EVERY: Duration = Duration::from_secs(120);
 /// Added to each wait, at random, so many apps don't ask at once.
@@ -23,7 +23,13 @@ pub fn show_window(app: &AppHandle) {
 }
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    // Closing the window hides it; the tray item brings it back.
+    // On a Mac, closing the window hides it and the app keeps running, as
+    // Mac apps do: it stays in the Dock, clicking it there shows the window
+    // again (`RunEvent::Reopen` in lib.rs), and Quit quits. So notifications
+    // keep coming with the window closed. On Windows and Linux nothing
+    // would be left to bring a hidden window back or to quit from, so
+    // closing the window quits the app.
+    #[cfg(target_os = "macos")]
     if let Some(w) = app.get_webview_window("main") {
         let window = w.clone();
         w.on_window_event(move |event| {
@@ -33,22 +39,6 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
         });
     }
-
-    let open = MenuItem::with_id(app, "open", "Open Faro Ally", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Faro Ally", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
-    let mut tray = TrayIconBuilder::with_id(TRAY)
-        .tooltip("Faro Ally")
-        .menu(&menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show_window(app),
-            "quit" => app.exit(0),
-            _ => {}
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
 
     // The poll, for as long as the app runs (ALLY-APP.md §11).
     let core = app.state::<Core>().inner().clone();
@@ -62,24 +52,6 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     Ok(())
-}
-
-/// The tray item's tooltip says how much is new. Counts only.
-pub fn show_counts(app: &AppHandle, all: &[AccountSummary]) {
-    let (mut urgent, mut normal) = (0u64, 0u64);
-    for m in all.iter().flat_map(|s| &s.members) {
-        urgent += u64::from(m.urgent);
-        normal += u64::from(m.normal);
-    }
-    let text = match (urgent, normal) {
-        (0, 0) => "Faro Ally".to_owned(),
-        (0, n) => format!("Faro Ally: {n} new"),
-        (u, 0) => format!("Faro Ally: {u} urgent"),
-        (u, n) => format!("Faro Ally: {u} urgent, {n} new"),
-    };
-    if let Some(tray) = app.tray_by_id(TRAY) {
-        let _ = tray.set_tooltip(Some(text));
-    }
 }
 
 /// A desktop notification with the core's words: what the alert email

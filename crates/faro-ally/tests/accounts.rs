@@ -246,6 +246,22 @@ async fn the_pages_reach_only_what_they_are_allowed() {
     // None of it left the app.
     assert_eq!(inst.seen.requests.load(Ordering::SeqCst), before);
 
+    // A member approving their own computer is a person's request, not a
+    // device's: it reaches the instance, which answers for itself (this
+    // account isn't a member, and there is no such computer).
+    let r = core
+        .api(
+            &id,
+            "POST",
+            "/v1/devices/dev_0000000000000000/endorse",
+            Some("{}".to_owned()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!((400..500).contains(&r.status), "{}", r.status);
+    assert_eq!(inst.seen.requests.load(Ordering::SeqCst), before + 1);
+
     let e = core
         .api("acct_0000000000000000", "GET", "/v1/me", None, None)
         .await;
@@ -284,6 +300,56 @@ async fn the_pages_reach_only_what_they_are_allowed() {
         .await
         .unwrap();
     assert_ne!(r.status, 200);
+}
+
+/// Deleting an account needs a sign-in within the last ten minutes
+/// (ARCHITECTURE.md §12). In the app, "Confirm it's you" is the app's own
+/// sign-in again, for the account that is already signed in.
+#[tokio::test]
+async fn signing_in_again_confirms_it_is_you_so_the_account_can_be_deleted() {
+    let inst = instance(None).await;
+    let app = App::desktop();
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    assert_eq!(inst.app_sessions().await, 1);
+    let confirm = serde_json::json!({ "confirm_email": ALLY_EMAIL }).to_string();
+
+    // Eleven minutes on, the sign-in is too old to delete the account with.
+    inst.t.clock.advance_ms(11 * 60 * 1000);
+    app.advance(11 * 60 * 1000);
+    let r = core
+        .api(&id, "DELETE", "/v1/me", Some(confirm.clone()), None)
+        .await
+        .unwrap();
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(r.body.contains("reauth_required"), "{}", r.body);
+
+    // The pages can't ask for a browser's sign-in link.
+    let e = core
+        .api(&id, "POST", "/v1/auth/magic-link", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "path_not_allowed");
+
+    // Pat signs in again, in the same account.
+    core.signin_start(&id, ALLY_EMAIL).await.unwrap();
+    let token = inst.mailed_token(ALLY_EMAIL).await;
+    let a = core.signin_finish(&inst.pasted(&token)).await.unwrap();
+    assert_eq!(a.id, id);
+    assert!(a.signed_in);
+    assert_eq!(core.accounts_list().accounts.len(), 1);
+    // The session it replaced was ended, not left in Pat's list.
+    assert_eq!(inst.app_sessions().await, 1);
+    assert_eq!(app.secrets.keys().len(), 1);
+
+    let r = core
+        .api(&id, "DELETE", "/v1/me", Some(confirm), None)
+        .await
+        .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let me = core.api(&id, "GET", "/v1/me", None, None).await.unwrap();
+    assert_eq!(me.status, 200);
+    assert!(me.body.contains("purge_after_ms"), "{}", me.body);
 }
 
 #[tokio::test]

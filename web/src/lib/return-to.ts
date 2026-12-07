@@ -7,12 +7,13 @@
 // there, the same way an invitation being accepted is remembered
 // (pending-invite.ts). Only known places are stored, never a URL.
 
+import type { ReturnTo } from './platform/types.ts';
 import { localStore } from './storage.ts';
+
+export type { ReturnTo };
 
 const KEY = 'faro.returnTo';
 const MAX_AGE_MS = 30 * 60 * 1000;
-
-export type ReturnTo = 'delete-account' | 'admin-people';
 
 export function saveReturnTo(to: ReturnTo) {
 	try {

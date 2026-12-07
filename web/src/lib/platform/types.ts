@@ -42,6 +42,45 @@ export interface PageUrl {
 	searchParams: { get(name: string): string | null };
 }
 
+/** Where a sign-in started from a page goes back to (return-to.ts). */
+export type ReturnTo = 'delete-account' | 'admin-people';
+
+/** A key the pages unlock: the member keys or the ally key. */
+export type BioKind = 'member' | 'ally';
+
+/** The device's fingerprint or face check. */
+export type BioMethod = 'touch_id' | 'face_id' | 'optic_id';
+
+export interface BioStatus {
+	/**
+	 * `unavailable`: no sensor or secure hardware, or a build that can't use
+	 * them. `not_set_up`: a sensor with no fingerprint or face enrolled.
+	 */
+	available: 'unavailable' | 'not_set_up' | 'ready';
+	method: BioMethod | null;
+	/** A sealed copy of this key is kept on the device. */
+	enabled: boolean;
+}
+
+/**
+ * Unlocking keys with the device's fingerprint or face check, in Faro Ally
+ * (docs/ALLY-APP.md §9.3). The app's core seals a copy of an unlocked key
+ * to the device's secure hardware and keeps it in the system's keychain;
+ * the copy opens only on this device, after that check. Each fails with an
+ * `ApiError` whose `code` is the core's (`bio_cancelled`, `bio_invalidated`,
+ * `bio_unavailable`, `bio_not_enabled`, `bio_failed`).
+ */
+export interface Biometric {
+	/** Asks the person nothing. */
+	status(kind: BioKind): Promise<BioStatus>;
+	/** Keep a copy of this key (`copy`: device-copy.ts). Asks the person nothing. */
+	enable(kind: BioKind, copy: Uint8Array): Promise<BioStatus>;
+	/** Ask for the fingerprint or face; answers with the copy. */
+	unlock(kind: BioKind): Promise<Uint8Array<ArrayBuffer>>;
+	/** Delete the copy. */
+	disable(kind: BioKind): Promise<BioStatus>;
+}
+
 /** Pages that only the instance's own website has, never the app. */
 export type WebOnlyPath = '/admin' | '/setup';
 
@@ -57,8 +96,18 @@ export interface Platform {
 	store(): Storage | null;
 	/** End this session on the instance. */
 	signOut(): Promise<void>;
-	/** Open a link outside the pages: `https:` and `mailto:` only. */
+	/**
+	 * Open a link outside the pages: `https:`, `mailto:`, and the
+	 * `faro://enroll` link Computers makes (the app's core checks its form).
+	 */
 	openExternal(url: string): Promise<void>;
+	/**
+	 * Start a fresh sign-in for the person who is signed in: the server wants
+	 * one before it deletes an account (reauth.ts). A browser is emailed a
+	 * sign-in link that comes back to `to`. The app starts its own sign-in
+	 * for the open account and shows its page, which comes back to `to`.
+	 */
+	confirmSignIn(email: string, to: ReturnTo): Promise<void>;
 	/** Open a page only the instance's website has. */
 	openOnWeb(path: WebOnlyPath): Promise<void>;
 	/** A URL an `<img>` can show for an image under the API (the instance's logo). */
@@ -69,6 +118,11 @@ export interface Platform {
 	redirect(url: PageUrl): string | null;
 	/** The account the window shows, for the header's switcher; null in a browser. */
 	readonly account: { name: string; href: string } | null;
+	/**
+	 * Unlocking keys with a fingerprint or face. Null in a browser, which
+	 * keeps keys in memory only and has nowhere safe to keep a copy.
+	 */
+	readonly biometric: Biometric | null;
 }
 
 // ---- The app's commands (apps/ally/README.md) ----------------------------

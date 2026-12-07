@@ -111,3 +111,10 @@ jobs:
       - name: Test
         working-directory: apps/ally/src-tauri
         run: cargo test --locked
+      # The Swift half of biometric unlock (ALLY-APP.md §9.3). A runner has
+      # no Secure Enclave with a fingerprint, so the one test that seals to
+      # a real one skips itself here.
+      - name: Test (Swift)
+        if: runner.os == 'macOS'
+        working-directory: apps/ally/src-tauri/swift
+        run: swift test

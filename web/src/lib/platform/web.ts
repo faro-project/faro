@@ -3,6 +3,7 @@
 
 import { resolve } from '$app/paths';
 import { apiRequest } from '../api-core.ts';
+import { saveReturnTo } from '../return-to.ts';
 import { browserStore } from '../storage.ts';
 import { fetchRequest } from './fetch.ts';
 import type { Platform, Transport } from './types.ts';
@@ -26,11 +27,17 @@ export const platform: Platform = {
 	async openExternal(url) {
 		window.open(url, '_blank', 'noopener,noreferrer');
 	},
+	async confirmSignIn(email, to) {
+		// The link opens /auth/verify, which goes back to `to`.
+		saveReturnTo(to);
+		await apiRequest<unknown>(request, 'POST', '/v1/auth/magic-link', { email });
+	},
 	async openOnWeb(path) {
 		location.assign(resolve(path));
 	},
 	imageUrl: (path) => Promise.resolve(`${base()}${path}`),
 	instanceOrigin: () => location.origin,
 	redirect: () => null,
-	account: null
+	account: null,
+	biometric: null
 };

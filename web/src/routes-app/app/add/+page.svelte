@@ -4,11 +4,16 @@
 	// and identity key, then signs in by email. The email's link opens the app
 	// ("Open Faro Ally" on the page it opens), or is pasted here, for an email
 	// read on another device or a link handler that fails (ALLY-APP-PLAN.md D6).
-	// `?account=` signs in again to an account the app already has.
+	// `?account=` signs in again to an account the app already has. With
+	// `&then=delete-account` that sign-in is "Confirm it's you": the person is
+	// signed in and deleting their account, which needs a sign-in within the
+	// last ten minutes (DeleteAccount.svelte, `confirmSignIn` in app.ts). The
+	// page then goes back to that card in Settings.
 	//
 	// Like /signin, it never says whether an account exists for an address.
 	// App build only (src/routes-app, see vite.config.ts).
 	import { onMount, untrack } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { ApiError, describeError } from '#lib/api.ts';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -70,6 +75,11 @@
 	}
 
 	let param = $derived(page.url.searchParams.get('account'));
+	/** Signing in again to confirm it's them, to delete the account. */
+	let confirming = $derived(
+		page.url.searchParams.get('then') === 'delete-account' && account?.signed_in === true
+	);
+	const settingsHref = `${resolve('/settings')}#delete-account`;
 	$effect(() => {
 		const id = param;
 		untrack(() => begin(id));
@@ -199,7 +209,8 @@
 		finishing = true;
 		busy = true;
 		try {
-			await openAccount(id, '/', { seen: true });
+			if (confirming) await openAccount(id, '/settings', { hash: '#delete-account' });
+			else await openAccount(id, '/', { seen: true });
 		} catch (err) {
 			finishing = false;
 			busy = false;
@@ -216,13 +227,21 @@
 </script>
 
 <svelte:head>
-	<title>Add an instance · Faro Ally</title>
+	<title>{confirming ? "Confirm it's you" : 'Add an instance'} · Faro Ally</title>
 </svelte:head>
 
 <div class="app-page">
-	<p><a class="back" href={appHref('/app')}><Icon name="arrow-left" /> Accounts</a></p>
-
-	<h1>{account ? 'Sign in' : 'Add an instance'}</h1>
+	{#if confirming}
+		<p><a class="back" href={settingsHref}><Icon name="arrow-left" /> Settings</a></p>
+		<h1>Confirm it's you</h1>
+		<p class="muted">
+			Deleting your account needs a sign-in from the last 10 minutes. Sign in again here, and Faro
+			Ally takes you back to Settings to finish.
+		</p>
+	{:else}
+		<p><a class="back" href={appHref('/app')}><Icon name="arrow-left" /> Accounts</a></p>
+		<h1>{account ? 'Sign in' : 'Add an instance'}</h1>
+	{/if}
 
 	{#if account && step !== 'address' && step !== 'confirm'}
 		<!-- The instance's own name, labelled as its. -->
@@ -318,6 +337,7 @@
 						type="email"
 						autocapitalize="off"
 						autocomplete="email"
+						readonly={confirming}
 						bind:value={email}
 						aria-invalid={fieldError ? 'true' : undefined}
 						aria-describedby={fieldError ? 'add-email-error' : undefined}
@@ -373,9 +393,11 @@
 				<button class="secondary" type="button" onclick={() => send()} disabled={busy}>
 					Send another link
 				</button>
-				<button class="link" type="button" onclick={differentAddress} disabled={busy}>
-					Use a different address
-				</button>
+				{#if !confirming}
+					<button class="link" type="button" onclick={differentAddress} disabled={busy}>
+						Use a different address
+					</button>
+				{/if}
 			</div>
 		</section>
 	{/if}

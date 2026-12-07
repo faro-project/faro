@@ -2,6 +2,8 @@
 	// Account settings: who you are here, your keys and their passphrases,
 	// (for members) how long your history is kept and how you hear about
 	// your own alerts, and deleting your account.
+	import { place } from '#place';
+	import { platform } from '#platform';
 	import { resolve } from '$app/paths';
 	import { api, describeError } from '#lib/api.ts';
 	import { unb64 } from '#lib/crypto/bytes.ts';
@@ -12,6 +14,7 @@
 	import { getMemberKeys } from '#lib/keys/member.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { AllyKeyBlob, MemberKeysBlob, RetentionView, RetentionWindows } from '#lib/types.ts';
+	import BiometricUnlock from '#lib/ui/BiometricUnlock.svelte';
 	import ChangePassphrase from '#lib/ui/ChangePassphrase.svelte';
 	import DeleteAccount from '#lib/ui/DeleteAccount.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
@@ -131,8 +134,9 @@
 						Fingerprint <code>{keyId(unb64(memberKeys.sign_pubkey))}</code>, created {date(
 							memberKeys.created_at_ms
 						)}.
-						{keyring.memberFor(user.id) ? 'Unlocked in this tab.' : 'Locked.'}
+						{keyring.memberFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
 					</p>
+					<BiometricUnlock kind="member" {user} />
 				{:else}
 					<p>Not set up yet. <a href={resolve('/keys')}>Set up your keys</a></p>
 				{/if}
@@ -144,8 +148,9 @@
 				{:else if allyKey}
 					<p>
 						Fingerprint <code>{allyKey.key_id}</code>, created {date(allyKey.created_at_ms)}.
-						{keyring.allyFor(user.id) ? 'Unlocked in this tab.' : 'Locked.'}
+						{keyring.allyFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
 					</p>
+					<BiometricUnlock kind="ally" {user} />
 				{:else}
 					<p class="muted">No ally key yet.</p>
 				{/if}
@@ -164,7 +169,9 @@
 				<ChangePassphrase {user} kind="ally" />
 			{/if}
 			<p class="muted small">
-				Keys unlock in one browser tab at a time and lock again after 30 idle minutes. Forgot your
+				{platform.isApp
+					? 'Keys unlock in this app only and lock again after 30 idle minutes, however they were unlocked.'
+					: 'Keys unlock in one browser tab at a time and lock again after 30 idle minutes.'} Forgot your
 				passphrase? Unlock with your recovery code instead.
 			</p>
 		</section>

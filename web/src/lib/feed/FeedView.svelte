@@ -9,6 +9,7 @@
 	// compared by safety code) and its device's signature and hash chain
 	// (`verify.ts`). Items that fail are marked and their details not shown;
 	// gaps in a computer's history are listed above the feed.
+	import { place } from '#place';
 	import { onDestroy, untrack } from 'svelte';
 	import { describeError } from '../api.ts';
 	import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
@@ -380,7 +381,7 @@
 				<h2>Unlock to see the details</h2>
 				<p class="muted">
 					Below is what the server knows: what kind of thing happened, and when. The details are
-					encrypted; your {keyKind === 'member' ? 'keys open' : 'ally key opens'} them in this browser.
+					encrypted; your {keyKind === 'member' ? 'keys open' : 'ally key opens'} them in {place.here}.
 				</p>
 			{/snippet}
 		</UnlockKeys>

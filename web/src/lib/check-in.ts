@@ -229,7 +229,7 @@ export const WAITING_LINE =
 const MESSAGES: Record<string, string> = {
 	posting_paused: 'Waiting for a facilitator to update the group. Choose people by name for now.',
 	group_key_missing:
-		"This group's encryption isn't set up yet. A facilitator's browser does it when they open the group.",
+		"This group's encryption isn't set up yet. It is set up when a facilitator opens the group.",
 	stale_epoch: "The group's key changed while you were writing. Try again.",
 	group_too_large: 'A reach out to the whole group is only for groups of 32 people or fewer.',
 	already_replied: 'You already replied to this check-in.',

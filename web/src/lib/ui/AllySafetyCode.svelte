@@ -4,6 +4,7 @@
 	// server's copy), to read to the member, who sees the same code when
 	// approving. Once checked, the ally can remember the member's key in this
 	// browser and be warned if it ever changes.
+	import { place } from '#place';
 	import { b64, unb64 } from '../crypto/bytes.ts';
 	import { safetyCode } from '../crypto/keys.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
@@ -41,9 +42,9 @@
 {#if status === 'changed'}
 	<div class="notice error" role="alert">
 		<p>
-			<strong>{member.display_name}'s key has changed</strong> since you compared safety codes in this
-			browser. Unless they told you they set up Faro again, ask them before trusting anything here, and
-			compare the new code.
+			<strong>{member.display_name}'s key has changed</strong> since you compared safety codes in
+			{place.here}. Unless they told you they set up Faro again, ask them before trusting anything
+			here, and compare the new code.
 		</p>
 	</div>
 {/if}
@@ -83,7 +84,7 @@
 			We compared it and it matches
 		</button>
 		<p class="muted small">
-			This browser then warns you if {member.display_name}'s key ever changes.
+			{place.Here} then warns you if {member.display_name}'s key ever changes.
 		</p>
 	{/if}
 {/if}

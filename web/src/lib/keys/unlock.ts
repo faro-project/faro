@@ -76,33 +76,66 @@ export async function unlockMemberKeys(
 	} finally {
 		wipe(k.key);
 	}
-	const signPk = signPublicKey(signSeed);
-	const encPk = encPublicKey(encSecret);
-	const binding = blob.enc_binding;
-	const ok =
-		signSeed.length === 32 &&
-		encSecret.length === 32 &&
-		equal(signPk, unb64Fixed(blob.sign_pubkey, 32)) &&
-		equal(encPk, unb64Fixed(binding.member_enc_pubkey, 32)) &&
-		binding.member_id === userId &&
-		verifySigned(signPk, binding, memberBindingSigningBytes);
-	if (!ok) {
-		wipe(signSeed, encSecret);
+	const keys = checkedMemberKeys(blob, userId, signSeed as Bytes, encSecret as Bytes);
+	if (!keys) {
 		throw new UnwrapError(
 			'unsupported',
 			'The keys stored on the server do not match their public halves.'
 		);
 	}
-	return {
-		keys: {
-			userId,
-			signSeed: signSeed as MemberKeys['signSeed'],
-			signPk,
-			encSecret: encSecret as MemberKeys['encSecret'],
-			encPk
-		},
-		wrappedAsTyped
-	};
+	return { keys, wrappedAsTyped };
+}
+
+/**
+ * The member keys these two secrets are, if they are the ones `blob` names:
+ * they match the stored public keys, and the encryption key binding is for
+ * `userId` and signed by the signing key. Otherwise null, and the secrets
+ * are wiped. However the secrets were come by (a passphrase, or the copy a
+ * device keeps: device-copy.ts), nothing else becomes the unlocked keys.
+ */
+export function checkedMemberKeys(
+	blob: MemberKeysBlob,
+	userId: string,
+	signSeed: Bytes,
+	encSecret: Bytes
+): MemberKeys | null {
+	let keys: MemberKeys | null = null;
+	try {
+		if (signSeed.length === 32 && encSecret.length === 32) {
+			const signPk = signPublicKey(signSeed);
+			const encPk = encPublicKey(encSecret);
+			const binding = blob.enc_binding;
+			const ok =
+				equal(signPk, unb64Fixed(blob.sign_pubkey, 32)) &&
+				equal(encPk, unb64Fixed(binding.member_enc_pubkey, 32)) &&
+				binding.member_id === userId &&
+				verifySigned(signPk, binding, memberBindingSigningBytes);
+			if (ok) keys = { userId, signSeed, signPk, encSecret, encPk };
+		}
+	} catch {
+		// A blob that doesn't read is not one these keys match.
+	}
+	if (!keys) wipe(signSeed, encSecret);
+	return keys;
+}
+
+/** The ally key this secret is, if it is the one `blob` names; else null, and it is wiped. */
+export function checkedAllyKey(
+	blob: AllyKeyBlob,
+	userId: string,
+	encSecret: Bytes
+): AllyKey | null {
+	let key: AllyKey | null = null;
+	try {
+		if (encSecret.length === 32) {
+			const encPk = encPublicKey(encSecret);
+			if (equal(encPk, unb64Fixed(blob.enc_pubkey, 32))) key = { userId, encSecret, encPk };
+		}
+	} catch {
+		// As above.
+	}
+	if (!key) wipe(encSecret);
+	return key;
 }
 
 /** Open the ally key with the passphrase or (normalized) recovery code. */
@@ -125,13 +158,12 @@ export async function unlockAllyKey(
 	} finally {
 		wipe(k.key);
 	}
-	const encPk = encPublicKey(encSecret);
-	if (encSecret.length !== 32 || !equal(encPk, unb64Fixed(blob.enc_pubkey, 32))) {
-		wipe(encSecret);
+	const keys = checkedAllyKey(blob, userId, encSecret);
+	if (!keys) {
 		throw new UnwrapError(
 			'unsupported',
 			'The key stored on the server does not match its public half.'
 		);
 	}
-	return { keys: { userId, encSecret, encPk }, wrappedAsTyped: k.asTyped };
+	return { keys, wrappedAsTyped: k.asTyped };
 }

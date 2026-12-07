@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { place } from '#place';
 	import '@fontsource-variable/fira-code';
 	import '../app.css';
 	import { onMount } from 'svelte';
@@ -185,7 +186,7 @@
 						class="secondary small lock"
 						type="button"
 						onclick={() => keyring.lock()}
-						title="Forget your unlocked keys in this tab"
+						title={`Forget your unlocked keys in ${place.tab}`}
 					>
 						<Icon name="lock" /> Lock
 					</button>

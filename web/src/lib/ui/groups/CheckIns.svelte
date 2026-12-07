@@ -15,6 +15,7 @@
 	// adds, or a key that isn't the one in the roster, is refused. A post
 	// is shown only if its author is in the roster with the key that signed
 	// it (GROUPS.md §10.3 item 6).
+	import { place } from '#place';
 	import { untrack } from 'svelte';
 	import { api, seg } from '../../api.ts';
 	import { createPost, epochKeyFor, checkInError, listPosts } from '../../check-in-api.ts';
@@ -288,7 +289,7 @@
 	<h2 id="checkins-h">Check-ins</h2>
 	<p class="muted small">
 		A short update you write for the group, usually before a meeting. Check-ins are encrypted in
-		your browser and signed by you. They show up here and never send anyone a notification.
+		{place.yours} and signed by you. They show up here and never send anyone a notification.
 	</p>
 
 	{#if promptDue && canWrite && !writing}
@@ -435,7 +436,7 @@
 				savePrompt();
 			}}
 		/>
-		Remind me here, the day before a meeting, to write a check-in (in this browser only)
+		Remind me here, the day before a meeting, to write a check-in (in {place.here} only)
 	</label>
 
 	{#if loadError}<div class="notice error" role="alert"><p>{loadError}</p></div>{/if}
@@ -459,7 +460,7 @@
 						<p class="muted small" role="status">Checking the group's member list…</p>
 					{:else if r.status === 'invalid' && r.reason === NOT_IN_ROSTER}
 						<p class="muted small">
-							This check-in is from someone who isn't in the group's member list this browser
+							This check-in is from someone who isn't in the group's member list {place.here}
 							checked, so it isn't shown.
 						</p>
 					{:else if r.status === 'invalid'}

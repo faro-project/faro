@@ -40,11 +40,12 @@
 </div>
 
 <section class="card">
-	<h2>This web app</h2>
 	{#if platform.isApp}
-		<p>The pages you are using include the packages below.</p>
+		<h2>This app's pages</h2>
+		<p>The pages of Faro Ally include the packages below.</p>
 		<iframe class="notices" src={NOTICES} title="Licences of the packages in these pages"></iframe>
 	{:else}
+		<h2>This web app</h2>
 		<p>
 			The pages you are using include the packages below. The same text is available as a
 			<a href={NOTICES} download>plain text file</a>.

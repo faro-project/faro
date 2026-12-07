@@ -5,6 +5,13 @@
 # never check out or run code from the pull request, and it runs on a
 # GitHub-hosted runner, never the project's self-hosted ones (see
 # DEVELOPMENT.md "CI runners"). The action only reads PR metadata and comments.
+#
+# GitHub blocks `pull_request_target` in public repositories unless an
+# Actions policy allows it. Two repository policies (Settings → Actions →
+# Policies) do: one allows `pull_request_target` and `issue_comment` for
+# this file only, the other allows every other workflow everything but
+# `pull_request_target`. Without the first, every run of this workflow
+# ends in "startup failure". A new trigger here needs adding to it.
 name: CLA
 
 on:

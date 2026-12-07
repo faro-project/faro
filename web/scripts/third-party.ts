@@ -129,18 +129,31 @@ export function readPackage(dir: string, allowed: ReadonlySet<string>): BundledP
 	return { name, version: String(pkg.version ?? ''), licence, homepage, texts };
 }
 
+/** What the pages are built for: an instance's web app, or the Faro Ally app. */
+export type NoticesTarget = 'web' | 'app';
+
 /** The notices file for these packages. */
-export function noticesText(packages: BundledPackage[]): string {
+export function noticesText(packages: BundledPackage[], target: NoticesTarget = 'web'): string {
 	const sorted = [...packages].sort((a, b) =>
 		a.name === b.name ? a.version.localeCompare(b.version) : a.name.localeCompare(b.name)
 	);
 	const rule = '-'.repeat(72);
 	const out = [
-		'Third-party software in the Faro web app',
-		'',
-		'The web app served by a Faro instance includes the following npm',
-		'packages. Each is listed with its licence, followed by the licence text',
-		'and notices it ships with.',
+		...(target === 'app'
+			? [
+					"Third-party software in the Faro Ally app's pages",
+					'',
+					'The pages of the Faro Ally app include the following npm packages.',
+					'Each is listed with its licence, followed by the licence text and',
+					'notices it ships with.'
+				]
+			: [
+					'Third-party software in the Faro web app',
+					'',
+					'The web app served by a Faro instance includes the following npm',
+					'packages. Each is listed with its licence, followed by the licence text',
+					'and notices it ships with.'
+				]),
 		'',
 		...sorted.map((p) => `  ${p.name} ${p.version} (${p.licence})`)
 	];
@@ -153,7 +166,7 @@ export function noticesText(packages: BundledPackage[]): string {
 }
 
 /** Writes NOTICES_FILE into the browser build: every package its chunks include. */
-export function thirdPartyNotices(): Plugin {
+export function thirdPartyNotices(target: NoticesTarget = 'web'): Plugin {
 	return {
 		name: 'faro-third-party-notices',
 		apply: 'build',
@@ -187,7 +200,7 @@ export function thirdPartyNotices(): Plugin {
 			this.emitFile({
 				type: 'asset',
 				fileName: NOTICES_FILE,
-				source: noticesText([...packages.values()])
+				source: noticesText([...packages.values()], target)
 			});
 		}
 	};

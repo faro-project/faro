@@ -13,6 +13,7 @@
 	// 3. Removing an active computer stops its monitoring, so the server
 	//    alerts the member's allies (urgent, can't be switched off).
 
+	import { place } from '#place';
 	import { onDestroy } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
@@ -192,6 +193,19 @@
 	let remainingText = $derived(
 		`${Math.floor(remaining / 60000)}:${String(Math.floor((remaining % 60000) / 1000)).padStart(2, '0')}`
 	);
+
+	// In Faro Ally: hand the enrollment link to the system, which opens Faro's
+	// client if it is installed on this device. (In a browser it is a link.)
+	let openError = $state('');
+	async function openInFaro() {
+		openError = '';
+		try {
+			await platform.openExternal(link);
+		} catch {
+			openError =
+				"Faro didn't open. It may not be installed on this device. Copy the link and paste it into Faro instead.";
+		}
+	}
 
 	let copied = $state('');
 	async function copy(text: string, what: string) {
@@ -556,12 +570,20 @@
 										<p>In Faro on the iPhone, scan this code with the camera on the link screen:</p>
 										<QrCode text={link} label="QR code for the iPhone enrollment link" />
 										<p class="muted small">
-											The code is made in this browser. The link is never sent anywhere to make it.
+											The code is made in {place.here}. The link is never sent anywhere to make it.
 										</p>
 										<p>Or copy the link and paste it into Faro on the iPhone:</p>
 										<pre class="command"><code>{link}</code></pre>
 										<div class="actions inline">
-											<a class="button primary small" href={link}>Open in Faro</a>
+											{#if platform.isApp}
+												<!-- The app's window opens no link itself: its core checks
+												     this one and hands it to the system. -->
+												<button class="primary small" type="button" onclick={openInFaro}>
+													Open in Faro
+												</button>
+											{:else}
+												<a class="button primary small" href={link}>Open in Faro</a>
+											{/if}
 											<button
 												class="secondary small"
 												type="button"
@@ -574,8 +596,13 @@
 												{/if}
 											</button>
 										</div>
+										{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
 										<p class="muted small">
-											"Open in Faro" works when this page is open on the iPhone itself.
+											{#if platform.isApp}
+												"Open in Faro" works when you are using Faro Ally on the iPhone itself.
+											{:else}
+												"Open in Faro" works when this page is open on the iPhone itself.
+											{/if}
 										</p>
 									{/if}
 								</li>
@@ -614,7 +641,15 @@
 											</div>{/if}
 										<p>On the computer, with Faro installed, open the enrollment link:</p>
 										<div class="actions inline">
-											<a class="button primary small" href={link}>Open in Faro</a>
+											{#if platform.isApp}
+												<!-- The app's window opens no link itself: its core checks
+												     this one and hands it to the system. -->
+												<button class="primary small" type="button" onclick={openInFaro}>
+													Open in Faro
+												</button>
+											{:else}
+												<a class="button primary small" href={link}>Open in Faro</a>
+											{/if}
 											<button
 												class="secondary small"
 												type="button"
@@ -627,6 +662,7 @@
 												{/if}
 											</button>
 										</div>
+										{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
 										<p class="muted small">
 											Using another device? Copy the link and send it to the computer. There, choose
 											<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on a

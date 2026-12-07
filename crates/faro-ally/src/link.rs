@@ -70,9 +70,9 @@ pub fn instance_url(s: &str, dev: bool) -> Result<Url, LinkError> {
     Ok(url)
 }
 
-/// A link the pages asked to open outside the app: `https:` to a host, or
-/// `mailto:`. Nothing else leaves the app (no `file:`, no other app's
-/// scheme, no plain `http`).
+/// A link the pages asked to open outside the app: `https:` to a host,
+/// `mailto:`, or a `faro://enroll` link ([`enroll_url`]). Nothing else
+/// leaves the app (no `file:`, no other app's scheme, no plain `http`).
 pub fn external_url(s: &str) -> Result<Url, LinkError> {
     if s.len() > MAX_LINK_LEN || s.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return Err(LinkError::NotALink);
@@ -81,8 +81,37 @@ pub fn external_url(s: &str) -> Result<Url, LinkError> {
     match url.scheme() {
         "https" if url.host_str().is_some_and(|h| !h.is_empty()) => Ok(url),
         "mailto" if !url.path().is_empty() => Ok(url),
+        ENROLL_SCHEME => enroll_url(s, url),
         _ => Err(LinkError::NotALink),
     }
+}
+
+/// The scheme of Faro's own client (the program on a member's computer or
+/// phone), which is another app than this one.
+const ENROLL_SCHEME: &str = "faro";
+
+/// The one link of Faro's client the pages may open: the enrollment link a
+/// member makes on **Computers** (`faro://enroll?i=…&c=…&m=…`), so "Open in
+/// Faro" works on the computer or phone being added. It must be exactly
+/// what the client's own parser takes, with the member key's fingerprint
+/// and nothing else: no credentials, port, path, fragment or extra
+/// parameter. Opening it enrolls nothing by itself: the client shows the
+/// instance and asks the person (and, on a computer, an administrator).
+fn enroll_url(s: &str, url: Url) -> Result<Url, LinkError> {
+    let link = faro_client::link::parse_enroll_link(s).map_err(|_| LinkError::NotALink)?;
+    let only_known = url
+        .query_pairs()
+        .all(|(k, _)| matches!(k.as_ref(), "i" | "c" | "m"));
+    if link.member_key.is_none()
+        || !only_known
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !url.path().is_empty()
+    {
+        return Err(LinkError::NotALink);
+    }
+    Ok(url)
 }
 
 /// Parse a link the app was opened with or a person pasted.
@@ -285,6 +314,9 @@ mod tests {
             "https://faro.example.org/admin",
             "https://example.org/a?b=c#d",
             "mailto:admin@example.org",
+            // The enrollment link Computers makes, as the page writes it.
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
+            "faro://enroll?i=https%3A%2F%2Fexample.org%2Ffaro%2F&c=0123-4567&m=0123456789abcdef",
         ] {
             assert!(external_url(ok).is_ok(), "{ok}");
         }
@@ -293,6 +325,21 @@ mod tests {
             "http://example.org",
             "file:///etc/passwd",
             "faro://enroll?i=x",
+            // An enrollment link, but not exactly the one the pages make:
+            // no fingerprint, something extra, something repeated, a
+            // fragment, another host or path, or an instance over http.
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH",
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef&x=1",
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef&m=fedcba9876543210",
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef#m=fedcba9876543210",
+            "faro://enroll/x?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
+            "faro://enroll:1?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
+            "faro://u@enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
+            "faro://other?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
+            "faro://enroll?i=http%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=nope&m=0123456789abcdef",
+            "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=xyz",
+            "faro:enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef",
             "faro-ally://signin",
             "javascript:alert(1)",
             "data:text/html,hi",

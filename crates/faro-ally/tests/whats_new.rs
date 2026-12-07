@@ -188,6 +188,33 @@ async fn relay_other() -> String {
     relay().await.url
 }
 
+/// Signing in again as the same person (to confirm it's them) ends the old
+/// session, and its push registration with it. Push stays on in the app,
+/// and the next poll registers the phone for the new session.
+#[tokio::test]
+async fn push_stays_on_when_the_same_person_signs_in_again() {
+    let relay = relay().await;
+    let inst = instance(Some(&relay.url)).await;
+    let app = App::phone(&relay.url);
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    assert_eq!(core.push_enable(&id).await.unwrap().push, PushState::On);
+    assert_eq!(inst.registrations().await, 1);
+    let prompts = app.tokens.prompts.load(Ordering::SeqCst);
+
+    core.signin_start(&id, ALLY_EMAIL).await.unwrap();
+    let token = inst.mailed_token(ALLY_EMAIL).await;
+    let a = core.signin_finish(&inst.pasted(&token)).await.unwrap();
+    assert_eq!(a.push, PushState::On);
+    assert_eq!(inst.app_sessions().await, 1);
+
+    core.summary_refresh().await;
+    assert_eq!(inst.registrations().await, 1);
+    assert_eq!(core.accounts_list().accounts[0].push, PushState::On);
+    // Without asking the person again.
+    assert_eq!(app.tokens.prompts.load(Ordering::SeqCst), prompts);
+}
+
 #[tokio::test]
 async fn push_from_the_phone_to_apple_and_back() {
     let relay = relay().await;

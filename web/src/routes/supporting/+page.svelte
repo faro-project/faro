@@ -1,5 +1,6 @@
 <script lang="ts">
 	// The members the viewer is an ally for (GET /v1/ally/members).
+	import { place } from '#place';
 	import { resolve } from '$app/paths';
 	import { api, describeError } from '#lib/api.ts';
 	import { ago, date } from '#lib/format.ts';
@@ -44,8 +45,8 @@
 		<div class="page-head">
 			<h1>People you support</h1>
 			<p>
-				You see their alerts and daily reports, decrypted in your browser with your ally key. Faro
-				is for honest conversations: when something comes up, talk to them.
+				You see their alerts and daily reports, decrypted in {place.yours} with your ally key. Faro is
+				for honest conversations: when something comes up, talk to them.
 			</p>
 		</div>
 

@@ -11,6 +11,7 @@
 	// What is waiting to unblock comes from the devices' own settings_change
 	// events (the device is the clock), checked as the feed checks them, not
 	// from the list the member saved.
+	import { place } from '#place';
 	import { untrack } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { describeError } from '#lib/api.ts';
@@ -283,8 +284,8 @@
 				{#snippet intro()}
 					<h2>Unlock your keys</h2>
 					<p class="muted">
-						Your list is signed with your member key and encrypted to your computers in this
-						browser. This server can't read it, and neither can your allies.
+						Your list is signed with your member key and encrypted to your computers in
+						{place.here}. This server can't read it, and neither can your allies.
 					</p>
 				{/snippet}
 			</UnlockKeys>

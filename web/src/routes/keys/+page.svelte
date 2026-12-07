@@ -8,6 +8,7 @@
 	// never sees it. Right after, the browser signs the first recipient
 	// list (version 1, no allies yet), which enrolling a computer needs.
 
+	import { place } from '#place';
 	import { resolve } from '$app/paths';
 	import { ApiError, describeError } from '#lib/api.ts';
 	import type { RecipientManifest } from '#lib/crypto/proto.ts';
@@ -139,7 +140,7 @@
 		<div class="page-head">
 			<h1>Your keys</h1>
 			<p>
-				Your keys are made and kept in your browser. They approve your computers and allies, and
+				Your keys are made and kept in {place.yours}. They approve your computers and allies, and
 				open your reports. The server stores them locked with your passphrase, which it never sees.
 			</p>
 		</div>
@@ -175,7 +176,7 @@
 					<dd><code>{formatKeyId(keyId(unb64(blob.sign_pubkey)))}</code></dd>
 					<dt>Created</dt>
 					<dd class="mono">{date(blob.created_at_ms)}</dd>
-					<dt>In this tab</dt>
+					<dt>In {place.tab}</dt>
 					<dd class="mono lock-state">
 						{#if keyring.memberFor(user.id)}
 							<Icon name="unlock" /> Unlocked
