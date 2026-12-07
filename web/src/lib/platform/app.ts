@@ -9,6 +9,7 @@
 
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { ApiError } from '../api-error.ts';
 import { keyring } from '../keys/keyring.svelte.ts';
@@ -97,8 +98,8 @@ export function updateAccount(a: AppAccount) {
  */
 export async function openAccount(
 	account: string,
-	to: '/' | '/invite' = '/',
-	opts: { seen?: boolean; before?: () => void } = {}
+	to: '/' | '/invite' | '/settings' = '/',
+	opts: { seen?: boolean; before?: () => void; hash?: `#${string}` } = {}
 ): Promise<never> {
 	switching = true;
 	keyring.lock();
@@ -118,7 +119,7 @@ export async function openAccount(
 		switching = false;
 		throw e;
 	}
-	location.assign(resolve(to));
+	location.assign(`${resolve(to)}${opts.hash ?? ''}`);
 	return new Promise<never>(() => {});
 }
 
@@ -145,7 +146,8 @@ async function takeLink() {
  * Links that leave the pages open in the system's browser or mail app,
  * never in this window (ALLY-APP.md §4 principle 1, §6.2): another origin,
  * `mailto:`, `target="_blank"` or a download. Only `https:` and `mailto:`
- * are opened; anything else is dropped.
+ * are opened; anything else is dropped. (An enrollment link is opened by
+ * its own button, through `openExternal`, so a failure can be shown.)
  */
 function externalLinks(e: MouseEvent) {
 	const a = (e.target as Element | null)?.closest?.('a[href]');
@@ -249,6 +251,16 @@ export const platform: Platform = {
 	},
 	async openExternal(url) {
 		await call<null>('open_external', { url });
+	},
+	async confirmSignIn(email, to) {
+		// The app's own sign-in, again, for the account that is open: the
+		// pages may not ask for a browser's link (`/v1/auth/` is the core's).
+		// Its page waits for the link, or takes a pasted one, then reopens
+		// the account at `to`.
+		const account = store.account;
+		if (account === null) throw new ApiError(401, 'not_signed_in', 'No account is open.');
+		await call<PendingSignIn>('signin_start', { account, email });
+		await goto(`${appHref('/app/add')}?${new URLSearchParams({ account, then: to })}`);
 	},
 	async openOnWeb(path) {
 		const a = shownAccount();

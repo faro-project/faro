@@ -42,6 +42,9 @@ export interface PageUrl {
 	searchParams: { get(name: string): string | null };
 }
 
+/** Where a sign-in started from a page goes back to (return-to.ts). */
+export type ReturnTo = 'delete-account' | 'admin-people';
+
 /** Pages that only the instance's own website has, never the app. */
 export type WebOnlyPath = '/admin' | '/setup';
 
@@ -57,8 +60,18 @@ export interface Platform {
 	store(): Storage | null;
 	/** End this session on the instance. */
 	signOut(): Promise<void>;
-	/** Open a link outside the pages: `https:` and `mailto:` only. */
+	/**
+	 * Open a link outside the pages: `https:`, `mailto:`, and the
+	 * `faro://enroll` link Computers makes (the app's core checks its form).
+	 */
 	openExternal(url: string): Promise<void>;
+	/**
+	 * Start a fresh sign-in for the person who is signed in: the server wants
+	 * one before it deletes an account (reauth.ts). A browser is emailed a
+	 * sign-in link that comes back to `to`. The app starts its own sign-in
+	 * for the open account and shows its page, which comes back to `to`.
+	 */
+	confirmSignIn(email: string, to: ReturnTo): Promise<void>;
 	/** Open a page only the instance's website has. */
 	openOnWeb(path: WebOnlyPath): Promise<void>;
 	/** A URL an `<img>` can show for an image under the API (the instance's logo). */
