@@ -25,12 +25,14 @@
 //! member: invites are created from the member's own session and approval
 //! needs the member's signing key.
 
+use super::account::REAUTH_WINDOW_MS;
+use super::allies::{end_link, EndReason};
 use super::keys::{parse_wrapped, RewrapResponse, MAX_WRAPPED_BYTES};
 use super::ApiJson;
 use crate::auth::normalize_email;
 use crate::auth::session::SessionUser;
 use crate::db::repo::invites::{self, InviteKind, InviteRow};
-use crate::db::repo::{allies, is_unique_violation, users};
+use crate::db::repo::{allies, group_roster, is_unique_violation, users};
 use crate::error::{AppError, AppResult};
 use crate::mailer::Email;
 use crate::state::AppState;
@@ -559,4 +561,155 @@ pub async fn put_my_wrapped_ally_key(
     }
     tracing::info!(ally = %s.user.id, "ally re-wrapped their key");
     Ok(Json(RewrapResponse { updated_at_ms: now }))
+}
+
+// ---- Replacing a lost ally key --------------------------------------------
+//
+// An ally who has lost both their passphrase and their recovery code can't
+// open their key again, and nobody can do it for them. They may replace the
+// key instead (PROTOCOL.md §4.3). No member's approval carries over: an
+// approval is a signature over one key, made after comparing its safety
+// code, so each active link ends and starts again as pending, and each
+// member approves the new key the way they approved the first one.
+//
+// This can't be proven with the old key (it is lost), so a session is all
+// it takes. What a stolen session gains is bounded by that:
+//
+// * it needs a fresh sign-in ([`REAUTH_WINDOW_MS`]), like deleting the
+//   account, and it is told to the ally by email at once;
+// * it shares nothing new with anyone: the new key is a recipient of
+//   nothing until a member compares its safety code with the ally and
+//   approves, and every member is told that the key changed and to ask
+//   the ally before approving;
+// * what it takes away (the ally's access to each member) a stolen session
+//   could already take away by leaving, and the member and their other
+//   allies hear of it the same way, by an `ally_removed` alert nobody can
+//   switch off;
+// * it can be done once in [`ALLY_KEY_REPLACE_EVERY_MS`], so it can't be
+//   used to flood members with alerts.
+//
+// Nothing sealed to the old key can be opened with the new one: reports and
+// events from before stay unreadable to this ally.
+
+/// How long after one replacement the next is refused.
+pub const ALLY_KEY_REPLACE_EVERY_MS: i64 = 24 * 3600 * 1000;
+
+/// `POST /v1/me/ally-key/replace` response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllyKeyReplaced {
+    pub enc_pubkey: EncPublicKey,
+    pub key_id: String,
+    /// The members who had approved the old key. The caller is not their
+    /// ally again until each approves the new one.
+    pub to_reapprove: Vec<UserId>,
+}
+
+/// `POST /v1/me/ally-key/replace`: the caller, who has lost their ally key,
+/// replaces it with a new one (above). `409 ally_key_required` without a
+/// key to replace (create one by accepting an invitation), `403
+/// reauth_required` unless they signed in within [`REAUTH_WINDOW_MS`], `409
+/// ally_key_replaced_recently` within [`ALLY_KEY_REPLACE_EVERY_MS`] of the
+/// last time.
+pub async fn replace_my_ally_key(
+    State(state): State<AppState>,
+    s: SessionUser,
+    ApiJson(up): ApiJson<AllyKeyUpload>,
+) -> AppResult<Json<AllyKeyReplaced>> {
+    s.require_not_being_deleted()?;
+    let now = state.now_ms();
+    if now.saturating_sub(s.session_started_at_ms) > REAUTH_WINDOW_MS {
+        return Err(AppError::Forbidden("reauth_required"));
+    }
+    validate_ally_key_upload(&up)?;
+    let me = &s.user.id;
+
+    let mut tx = state.db().begin_write().await?;
+    super::account::refuse_if_being_deleted(&mut *tx, me).await?;
+    let old = allies::live_key(&mut *tx, me).await?.ok_or_else(|| {
+        AppError::conflict(
+            "ally_key_required",
+            "you have no ally key to replace; accept an invitation first",
+        )
+    })?;
+    if old.enc_pubkey == up.enc_pubkey {
+        return Err(AppError::bad_request(
+            "ally_key_unchanged",
+            "that is the key you already have; make a new one",
+        ));
+    }
+    if let Some(at) = allies::last_key_replacement(&mut *tx, me).await? {
+        if now.saturating_sub(at) < ALLY_KEY_REPLACE_EVERY_MS {
+            return Err(AppError::conflict(
+                "ally_key_replaced_recently",
+                "you replaced your ally key less than a day ago; try again later",
+            ));
+        }
+    }
+    if !allies::revoke_key(&mut *tx, &old.id, now).await? {
+        return Err(AppError::conflict(
+            "stale_request",
+            "your key was changed while this request was being made",
+        ));
+    }
+    allies::insert_key(&mut *tx, me, &up.enc_pubkey, &up.wrapped_privkey, now).await?;
+    // A group signing key's seed is sealed to the old key: it is as lost.
+    // Without the row, they can make a new one (`PUT /v1/me/group-sign-key`).
+    group_roster::delete_sign_key(&mut *tx, me).await?;
+
+    // Each approved link was an approval of the old key. Pending ones were
+    // never approved: the member will be shown the new key's safety code.
+    let mut to_reapprove = Vec::new();
+    for l in allies::list_for_ally(&mut *tx, me).await? {
+        if l.state != allies::LinkState::Active {
+            continue;
+        }
+        end_link(&mut tx, &l.member_id, me, EndReason::KeyReplaced, now).await?;
+        allies::insert_pending_rekeyed(
+            &mut *tx,
+            &l.member_id,
+            me,
+            l.origin_group_id.as_deref(),
+            now,
+        )
+        .await?;
+        to_reapprove.push(l.member_id);
+    }
+    tx.commit().await?;
+    tracing::info!(ally = %me, members = to_reapprove.len(), "ally replaced their key");
+
+    let instance = &state.config().instance.name;
+    let name = &s.user.display_name;
+    crate::notify::send_notice(
+        &state,
+        me,
+        format!("Your ally key on {instance} was replaced"),
+        format!(
+            "The key that opens what people share with you on {instance} was replaced with \
+             a new one just now. Everyone you were an ally for has been asked to approve \
+             you again, and until they do you can't see anything of theirs. If this wasn't \
+             you, sign in, change how you sign in, and tell the people you support not to \
+             approve the new key."
+        ),
+    );
+    for member in &to_reapprove {
+        crate::notify::send_notice(
+            &state,
+            member,
+            format!("{name} replaced their ally key"),
+            format!(
+                "{name} replaced their ally key on {instance}, which people do when they \
+                 have lost the old one. They can't see anything of yours until you approve \
+                 them again: open Faro, compare the new safety code with them in person or \
+                 on a call, and approve. Until you open Faro, your devices keep encrypting \
+                 new items to the key they lost. If {name} didn't tell you about this, ask \
+                 them before you approve: someone who got into their account could have \
+                 done it."
+            ),
+        );
+    }
+    Ok(Json(AllyKeyReplaced {
+        enc_pubkey: up.enc_pubkey,
+        key_id: key_id(up.enc_pubkey.as_bytes()),
+        to_reapprove,
+    }))
 }

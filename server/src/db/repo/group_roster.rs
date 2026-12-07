@@ -523,6 +523,20 @@ pub async fn sign_key_of<'e>(
     }))
 }
 
+/// Forget `user`'s group signing key. Its seed is sealed to their
+/// encryption key, so it goes when that key is replaced: they make a new
+/// one, and a facilitator signs it into each roster.
+pub async fn delete_sign_key<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM participant_sign_keys WHERE user_id = $1")
+        .bind(user.as_str())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
 /// Store a group signing key; false if the user already has one. A key used
 /// by someone else surfaces as a unique violation.
 pub async fn insert_sign_key<'e>(

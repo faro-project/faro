@@ -139,6 +139,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "app_sessions_push",
                     include_str!("../../migrations/0024_app_sessions_push.sql"),
                 ),
+                (
+                    25,
+                    "ally_key_replaced",
+                    include_str!("../../migrations/0025_ally_key_replaced.sql"),
+                ),
             ]
         }
     }

@@ -175,6 +175,10 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             "/v1/me/ally-key/wrapped",
             put(invites::put_my_wrapped_ally_key),
         )
+        .route(
+            "/v1/me/ally-key/replace",
+            post(invites::replace_my_ally_key),
+        )
         .route("/v1/me/allies", get(allies::list_my_allies))
         .route("/v1/me/allies/{ally_id}", delete(allies::remove))
         .route("/v1/me/allies/{ally_id}/approve", post(allies::approve))
