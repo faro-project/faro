@@ -8,6 +8,7 @@ The app for allies: the web app's pages in a project-signed shell, for Mac, Wind
 |---|---|
 | `src-tauri/` | The Tauri shell. Its own Cargo lock file, outside the workspace |
 | `src-tauri/gen/apple/` | The Xcode project `tauri ios init` wrote, checked in for its entitlements (`aps-environment`) |
+| `src-tauri/swift/` | The Swift half of unlocking with Touch ID or Face ID: the Secure Enclave has no C API. `build.rs` compiles it with `swiftc` for a Mac or an iPhone; `swift test` there tests it |
 | `plugins/push/` | The iOS plugin that gets the phone's push address |
 | `../../crates/faro-ally` | The core: everything that needs no window |
 | `../../web` (`FARO_TARGET=app`) | The pages, built into `web/build-app` |
@@ -21,9 +22,9 @@ npm run tauri build -- --bundles app                  # Faro Ally.app (unsigned)
 npm run tauri ios build -- --target aarch64-sim --debug --features dev
 ```
 
-The shell is outside the Cargo workspace and has its own lock file, so `cargo` at the root doesn't build or test it. In `src-tauri`: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
+The shell is outside the Cargo workspace and has its own lock file, so `cargo` at the root doesn't build or test it. In `src-tauri`: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. In `src-tauri/swift`: `swift test`. A Mac or iPhone build needs Xcode's `swiftc` (the command line tools are enough for a Mac).
 
-- **`--features dev`** makes a development build: it may talk to an instance on `http://localhost`, and it keeps the session tokens in a file in the app's data folder, so a rebuilt binary doesn't raise a keychain prompt. A build without it is `https` only and uses the keychain on a Mac and an iPhone. An unsigned build is a different app to macOS after every rebuild, so the first keychain read after one asks "Faro Ally wants to use your confidential information…". The core reads each secret once per run (`CachedSecrets`), so **Allow** lasts until the app quits and **Always Allow** until the next rebuild. A build signed with the project's Developer ID isn't asked.
+- **`--features dev`** makes a development build: it may talk to an instance on `http://localhost`, and it keeps the session tokens in a file in the app's data folder, so a rebuilt binary doesn't raise a keychain prompt. A build without it is `https` only and uses the keychain on a Mac and an iPhone. An unsigned build is a different app to macOS after every rebuild, so the first keychain read after one asks "Faro Ally wants to use your confidential information…". The core reads each secret once per run (`CachedSecrets`), so **Allow** lasts until the app quits and **Always Allow** until the next rebuild. A build signed with the project's Developer ID isn't asked. A development build also offers no Touch ID or Face ID unlock: the copy that makes is only ever kept in the keychain.
 - **`FARO_ALLY_RELAY_URL`**, set when building, is the push relay the app uses. Without it the app never offers push. An instance must name the same relay.
 - **iPhone builds** need Xcode, `xcodegen`, CocoaPods and the Rust iOS targets from `rustup`. With Homebrew's Rust also installed, put `rustup`'s first: `PATH="$(brew --prefix rustup)/bin:$PATH"`. The Tauri CLI installs `libimobiledevice` with Homebrew by itself the first time.
 - **To try it by hand:** `cargo run -p faro-server -- serve --dev` prints its emails, sign-in links included; add `http://127.0.0.1:8080` in a `dev` build and paste the link.
@@ -137,6 +138,15 @@ type PendingLink = {
 	instance_url: string;
 	token: string;
 };
+
+/** Unlocking a key with the device's fingerprint or face check. */
+interface BioStatus {
+	/** `not_set_up`: a sensor with no fingerprint or face enrolled. */
+	available: 'unavailable' | 'not_set_up' | 'ready';
+	method: 'touch_id' | 'face_id' | 'optic_id' | null;
+	/** A sealed copy of this key is kept on the device. */
+	enabled: boolean;
+}
 ```
 
 ### The list
@@ -168,6 +178,10 @@ type PendingLink = {
 | `settings_set` | `{ open_at_login }` | same | |
 | `open_external` | `{ url }` | `null` | `https:` and `mailto:`, in the system browser or mail app, and a `faro://enroll` link in exactly the form Computers makes, in Faro's client. Nothing else. Errors: `not_allowed`, `open_failed` (the system refused; on a computer it usually shows its own message instead when nothing opens the link) |
 | `take_pending_link` | | `PendingLink \| null` | Returned once. An invitation to an instance the app doesn't have is returned once with `account: null`, and once more, with its account, after the instance is added (within 30 minutes) |
+| `bio_status` | `{ account, kind }` | `BioStatus` | `kind` is `member` or `ally`. Reads no secret and asks the person nothing |
+| `bio_enable` | `{ account, kind, secret }` | `BioStatus` | Keeps a copy of an unlocked key, sealed to the device's Secure Enclave, in the keychain. `secret` is the key's bytes in unpadded base64url, at most 256 bytes. Asks the person nothing. Errors: `not_signed_in`, `invalid_key`, `bio_unavailable`, `bio_failed` |
+| `bio_unlock` | `{ account, kind }` | `{ secret }` | Asks for the fingerprint or face and answers with what `bio_enable` was given. Errors: `bio_not_enabled`, `bio_cancelled`, `bio_unavailable` (locked out for now), `bio_invalidated` (the copy can't be opened any more and was deleted), `bio_failed` |
+| `bio_disable` | `{ account, kind }` | `BioStatus` | Deletes the copy |
 
 ### Events
 

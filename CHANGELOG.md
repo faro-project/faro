@@ -7,6 +7,7 @@ What changed in each version, for the people who use and run Faro. The format fo
 ### Faro Ally (in development)
 
 - **Faro Ally,** a new app for allies, for macOS, Windows, iPhone and Android. It is not released, not signed, and has never run on a real phone; the desktop build has only been run by hand on a Mac against a local instance. It shows what is new for each person an ally supports, and can hold more than one account (one active per window). See [ALLY-APP-PLAN.md](docs/ALLY-APP-PLAN.md).
+- **Unlocking with Touch ID or Face ID** in Faro Ally, on a Mac with Touch ID or an iPhone, for whoever turns it on. It keeps a copy of the key on that device, encrypted so that only that device's Secure Enclave opens it, and only for a fingerprint or face enrolled when it was turned on. Without it, keys are never stored. The passphrase still works. Not on Windows or Android, and never in a browser. See [ALLY-APP.md §9.3](docs/ALLY-APP.md#93-unlocking-with-a-fingerprint-or-face).
 
 ### Changed for operators
 

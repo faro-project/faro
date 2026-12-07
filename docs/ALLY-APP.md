@@ -231,12 +231,10 @@ Passkeys, when they are built, will need their own answer for an app (§18 O6).
 Phase A changes nothing about keys.
 
 - The wrapped ally key comes from the instance, as now (PROTOCOL.md §4.3). The passphrase and the recovery code are the ones the person already has, and work in the web app and the app alike.
-- The pages unwrap it and hold it in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after 30 idle minutes. It is never written to disk and never handed to the core.
+- The pages unwrap it and hold it in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after 30 idle minutes. It is never written to disk and never handed to the core, with one exception the person chooses: unlocking with a fingerprint or face (§9.3).
 - The checks after unlocking are the web app's.
 
 Keeping the app running for days doesn't keep keys unlocked. The poller (§11) needs no key: it reads metadata.
-
-Unlocking with Touch ID or Windows Hello would mean keeping an unlocked copy in the OS keychain. That changes "memory only", so it is a question, not part of Phase A (§18 O3).
 
 ### 9.2 The local store
 
@@ -253,6 +251,48 @@ In the app these live in one file per account in the app's data directory, writt
 The store also pins, per account, the `instance_id`, the `identity_pubkey` (§7) and the person's own public keys as first seen.
 
 Nothing decrypted is ever stored. Decrypted items live in the window's memory and go when the keys do.
+
+### 9.3 Unlocking with a fingerprint or face
+
+On a Mac with Touch ID, an iPhone or an iPad, a person can choose to unlock a key with Touch ID or Face ID instead of typing the passphrase (decision O3). It is off until they turn it on, for each key and each device, and it means **a copy of that key is kept on the device**. The passphrase and the recovery code keep working, and the 30-minute idle lock is the same however the key was unlocked.
+
+**What is kept.** The key's secret bytes (for the member keys, the signing seed and the encryption secret; for the ally key, its secret), encrypted to a P-256 key made in the device's Secure Enclave, in an envelope:
+
+```text
+"FAB1" | u16 length | the enclave key's blob | ephemeral P-256 public key (65 bytes) | ChaCha20-Poly1305 box
+```
+
+The box's key is HKDF-SHA256 over the ECDH secret of the ephemeral key and the enclave key, with both public keys and the context in its info. The context is also the box's associated data: the instance id, the app's account, the person's user id and which key it is. So an envelope opens only for the account, person and key it was made for.
+
+The envelope is kept in the system's keychain, with the session token (`bio:{account}:{member|ally}`). Only builds that keep their secrets in the keychain offer this at all: a development build, which uses a file, does not.
+
+**What protects it.** The enclave key never leaves the Secure Enclave; its "blob" is usable only by that enclave. Its access control is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with `.privateKeyUsage` and `.biometryCurrentSet`:
+
+- It works on this device only, and only while the device is unlocked.
+- Every use needs a match against the fingerprints or face enrolled **when the key was made**. The enclave checks that itself, so no code in the app can skip it.
+- There is no passcode or password fallback.
+- Enrolling another fingerprint or face, or removing them all, makes the key useless for good. The app then deletes the envelope and asks for the passphrase.
+
+Sealing uses only the public key, so turning it on asks nothing. Opening asks every time; nothing is cached between unlocks.
+
+A keychain item with biometric access control would be the more usual design. On a Mac it needs a keychain access group, which only a signed build has, so an unsigned build is refused (`errSecMissingEntitlement`). An enclave key needs no entitlement, and the guarantee is the same one: the enclave releases nothing without the match.
+
+**What the pages check.** What comes out of the envelope becomes the unlocked keys only if it matches the public keys the instance has for the person, by the same check a passphrase unlock passes (`checkedMemberKeys`, `checkedAllyKey` in `web/src/lib/keys/unlock.ts`). A copy of keys that were since replaced is refused and deleted.
+
+**When the copy is deleted.** When the person turns it off (Settings); on sign-out; when the account is removed; when the app learns its session was ended elsewhere; when someone else signs in to that account in the app; when the enclave key no longer opens it; and when it isn't of the person's current keys. Signing in again as the same person (**Confirm it's you**) keeps it.
+
+**What stays as it was.** Changing the passphrase doesn't touch the copy: the keys are the same keys. Someone who fears their passphrase is known and changes it has not thereby turned Touch ID unlock off, and doesn't need to: the copy never depended on the passphrase.
+
+**What it costs,** which the app says where the person turns it on:
+
+- "Private keys are in memory only" is no longer true on that device. What is on disk is ciphertext that only that device's enclave opens, and only for an enrolled finger or face; a copy of the disk, a backup or the keychain's contents is useless elsewhere.
+- Someone at the unlocked device needs an enrolled finger or face where they needed the passphrase. A finger can be forced or borrowed in ways a passphrase can't.
+- Software running as the person on that device could already read the key from the app's memory while it was unlocked. With a copy kept, software that gets the envelope out of the keychain can also ask the enclave to open it, at any time. The enclave still demands the match, with the system's own prompt (on a Mac it names the program that asked).
+- On its way between the pages and the core the copy is, for a moment, a string in the window's memory that can't be wiped (a command's arguments are JSON), as a typed passphrase is.
+
+**Where it isn't.** Windows Hello and Android's biometric prompt are not built: the core takes a `Biometrics` implementation (`crates/faro-ally/src/types.rs`) and those platforms give it none, so the pages never offer it. A browser never offers it.
+
+The code: `apps/ally/src-tauri/swift/` (the envelope and the enclave, with its tests), `apps/ally/src-tauri/src/biometric.rs`, the `bio_*` methods in `crates/faro-ally/src/core.rs`, and `web/src/lib/keys/device-copy.ts` and `biometric.svelte.ts`.
 
 ---
 
@@ -429,7 +469,7 @@ Phase A's server changes can ship first, on their own: the session list is usefu
 
 - **O1. The member's pages, and the name.** Phase C puts the member's key pages in an app called Faro Ally. Keep the name and explain it, rename the app (for example to plain "Faro" for the desktop reader, which collides with the client), or ship the same shell twice under two names?
 - **O2. Signing in when the email is on another device.** A short code shown on the web page and typed into the app would cover it. It also lets someone who started a sign-in ask the person to read them the code. Today's link has no such weakness, because the browser that opens it is the one signed in.
-- **O3. Unlocking with Touch ID or Windows Hello.** It needs an unlocked copy of the key in the OS keychain. More convenient, and more people would keep the app locked when away. It ends "private keys are held in memory only".
+- **O3. Unlocking with Touch ID or Windows Hello.** *(Decided: yes, as the person's choice, and built for Touch ID and Face ID: §9.3.)* It needs a copy of the key on the device. More convenient, and more people would keep the app locked when away. It ends "private keys are held in memory only" for whoever turns it on. Windows Hello and Android are not built.
 - **O4. Phones.** *(Answered by the plan, D1 and D2: yes, with an opt-in relay. The text below is v0.1's question.)* Tauri builds for iOS and Android, so the shell would carry over. Without push, a phone app adds little over the web app and email. With push, the project runs a relay that learns which device belongs to which account on which instance, and when it is alerted. Is that acceptable for content-free wake-ups, and who runs it?
 - **O5. Asking the project for updates directly.** If every instance the app knows is unreachable or serves no updates, may the app fetch from `updates.faro-project.org`? It tells the project's host the ally's address and that they run Faro Ally.
 - **O6. Passkeys in the app.** A passkey belongs to the instance's domain, and an app can use it only if that domain vouches for the app. A self-hosted instance could serve the file that does. Decide with the passkey work, not here.

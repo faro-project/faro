@@ -21,7 +21,7 @@ The design left phones and push notifications out. This plan puts both in.
 | D7 | **Phones update through their app store.** `faro-update` is for the desktop app only | Narrows ALLY-APP.md §13.2 |
 | D8 | **An instance says what it supports** in `/.well-known/faro` (`ally_app`), not by its version number | ALLY-APP.md §14, the `well_known.rs` row |
 
-Still open, and not decided here: O1 (the member's pages and the name), O3 (unlocking with Face ID or Windows Hello), O5 (asking the project for updates directly), O6 (passkeys).
+Still open, and not decided here: O1 (the member's pages and the name), O5 (asking the project for updates directly), O6 (passkeys). O3 (unlocking with Touch ID or Face ID) was decided after this plan, as the person's choice: ALLY-APP.md §9.3. Windows Hello and Android's prompt are not built.
 
 ### What the relay costs, plainly
 
