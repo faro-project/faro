@@ -744,6 +744,11 @@ impl Core {
         }
         let done: FinishWire = reply.json()?;
         let session = Zeroizing::new(done.session_token);
+        // The account may be signed in already: the person signed in again
+        // to confirm it's them (deleting an account needs a recent sign-in),
+        // or as someone else. The session this one replaces is ended below.
+        let replaced = self.token(&r).ok().filter(|old| **old != *session);
+        let same_person = r.signed_in && r.user.as_ref().is_some_and(|u| u.id == done.user.id);
         self.opts
             .secrets
             .set(&token_key(&r.id), &session)
@@ -757,12 +762,29 @@ impl Core {
             r.signed_in = true;
             r.user = Some(user);
             r.pending = None;
-            r.push = None;
-            r.notified.clear();
-            // Counts start at the first poll: what was there before isn't
-            // "new".
-            r.seen_at_ms = 0;
+            if !same_person {
+                r.push = None;
+                r.notified.clear();
+                // Counts start at the first poll: what was there before
+                // isn't "new".
+                r.seen_at_ms = 0;
+            }
+            // The same person again keeps their counts, and push stays on:
+            // the registration went with the old session, and the next poll
+            // makes it again for this one (`push_maintain`).
         })?;
+        if let Some(old) = replaced {
+            // Best effort, as signing out is: a session left behind would
+            // sit in the person's list of sessions until it expired.
+            let url = transport::join(&Self::base(&r)?, "/v1/auth/logout")?;
+            if let Err(e) = self
+                .http
+                .send("POST", url, Some(&old), None, SMALL_MAX)
+                .await
+            {
+                tracing::warn!(account = %r.id, error = %e.code, "the replaced session wasn't ended on the instance");
+            }
+        }
         self.emit_accounts();
         Ok(self.view(&self.record(&r.id)?))
     }

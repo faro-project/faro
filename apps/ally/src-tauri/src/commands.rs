@@ -192,8 +192,9 @@ fn set_open_at_login(_app: &AppHandle, _on: bool) -> Answer<()> {
     Ok(())
 }
 
-/// Open a link in the system's browser or mail app. The core decides what
-/// may leave: `https:` and `mailto:` only.
+/// Open a link in the system's browser or mail app, or an enrollment link
+/// in Faro's client. The core decides what may leave: `https:`, `mailto:`
+/// and a well-formed `faro://enroll` link, nothing else.
 #[tauri::command]
 pub fn open_external(app: AppHandle, url: String) -> Answer<()> {
     use tauri_plugin_opener::OpenerExt;

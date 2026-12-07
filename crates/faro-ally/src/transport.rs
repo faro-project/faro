@@ -55,6 +55,20 @@ const REFUSED: &[&str] = &["/v1/me/push-registration"];
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 
+/// The one request under `/v1/devices` that is a person's and not a
+/// device's: a member approving their own computer or phone,
+/// `POST /v1/devices/{id}/endorse`. The instance takes it from a signed-in
+/// member, with an endorsement the pages sign with the member's key. Every
+/// other path under `/v1/devices` is a device's own (enrolling, its inbox
+/// key, its block list) and stays refused.
+fn is_endorsement(method: &str, path: &str) -> bool {
+    method == "POST"
+        && path
+            .strip_prefix("/v1/devices/")
+            .and_then(|rest| rest.strip_suffix("/endorse"))
+            .is_some_and(|id| faro_proto::DeviceId::new(id).is_well_formed())
+}
+
 /// The part of `path_and_query` before `?`.
 fn path_of(path_and_query: &str) -> &str {
     path_and_query
@@ -120,6 +134,9 @@ pub fn allowed(method: &str, path_and_query: &str) -> bool {
     }
     if path == "/.well-known/faro" {
         return method == "GET";
+    }
+    if is_endorsement(method, path) {
+        return true;
     }
     path.strip_prefix("/v1/").is_some_and(|rest| {
         let first = rest.split('/').next().unwrap_or("");
@@ -319,6 +336,9 @@ mod tests {
             ("GET", "/v1/branding/logo"),
             ("GET", "/v1/members/usr_1/keys?x=a%2Fb"),
             ("GET", "/v1/members/a%20b"),
+            // A member approving their own computer.
+            ("POST", "/v1/devices/dev_1/endorse"),
+            ("POST", "/v1/devices/dev_01HZX-a_b/endorse"),
         ] {
             assert!(allowed(m, p), "{m} {p}");
         }
@@ -332,8 +352,27 @@ mod tests {
             ("POST", "/v1/auth/magic-link"),
             ("POST", "/v1/auth/app/start"),
             ("POST", "/v1/auth/logout"),
+            // A device's own routes, and anything near the one a member
+            // may call that isn't exactly it.
             ("GET", "/v1/devices"),
-            ("POST", "/v1/devices/dev_1/endorse"),
+            ("POST", "/v1/devices/enroll"),
+            ("GET", "/v1/devices/self"),
+            ("GET", "/v1/devices/dev_1"),
+            ("DELETE", "/v1/devices/dev_1"),
+            ("PUT", "/v1/devices/self/inbox-key"),
+            ("GET", "/v1/devices/self/block-list"),
+            ("POST", "/v1/devices/self/reach-out"),
+            ("GET", "/v1/devices/dev_1/endorse"),
+            ("PUT", "/v1/devices/dev_1/endorse"),
+            ("POST", "/v1/devices/dev_1/endorse/x"),
+            ("POST", "/v1/devices/dev_1/x/endorse"),
+            ("POST", "/v1/devices/endorse"),
+            ("POST", "/v1/devices/self/endorse"),
+            ("POST", "/v1/devices/enroll/endorse"),
+            ("POST", "/v1/devices/dev_/endorse"),
+            ("POST", "/v1/devices/usr_1/endorse"),
+            ("POST", "/v1/devices/dev_a%20b/endorse"),
+            ("POST", "/v1/devicesx/dev_1/endorse"),
             ("POST", "/v1/events:batch"),
             ("POST", "/v1/heartbeat"),
             ("GET", "/v1/reports"),
