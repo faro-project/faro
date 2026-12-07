@@ -7,6 +7,9 @@
 //! pages can reach: the capability file allows those commands and event
 //! listening, and nothing from any plugin.
 
+// Only where its sealed copies are kept in the keychain (`open_core`).
+#[cfg(all(target_vendor = "apple", not(feature = "dev")))]
+mod biometric;
 mod commands;
 #[cfg(desktop)]
 mod desktop;
@@ -90,6 +93,13 @@ fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
     let secrets: Arc<dyn faro_ally::SecretStore> =
         Arc::new(faro_ally::FileSecrets::new(data_dir.join("secrets.json")));
 
+    // Touch ID or Face ID to unlock keys (ALLY-APP.md §9.3), only where
+    // the sealed copy it makes is kept in the keychain.
+    #[cfg(all(target_vendor = "apple", not(feature = "dev")))]
+    let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = Some(Arc::new(biometric::Enclave));
+    #[cfg(not(all(target_vendor = "apple", not(feature = "dev"))))]
+    let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = None;
+
     #[cfg(target_os = "ios")]
     let push_tokens = Some(faro_ally_push::tokens(app.clone()));
     #[cfg(not(target_os = "ios"))]
@@ -107,6 +117,7 @@ fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
         label: label().to_owned(),
         relay_url: RELAY_URL.filter(|r| !r.is_empty()).map(str::to_owned),
         push_tokens,
+        biometrics,
         events: Arc::new(ShellEvents(app.clone())),
         clock: Arc::new(|| {
             std::time::SystemTime::now()
@@ -226,6 +237,10 @@ pub fn run() {
             commands::settings_set,
             commands::open_external,
             commands::take_pending_link,
+            commands::bio_status,
+            commands::bio_enable,
+            commands::bio_unlock,
+            commands::bio_disable,
         ])
         .build(tauri::generate_context!())
         .expect("Faro Ally couldn't start");

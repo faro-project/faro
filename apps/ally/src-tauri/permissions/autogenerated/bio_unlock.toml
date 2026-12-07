@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bio-unlock"
+description = "Enables the bio_unlock command without any pre-configured scope."
+commands.allow = ["bio_unlock"]
+
+[[permission]]
+identifier = "deny-bio-unlock"
+description = "Denies the bio_unlock command without any pre-configured scope."
+commands.deny = ["bio_unlock"]

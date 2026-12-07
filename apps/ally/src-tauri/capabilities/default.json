@@ -32,6 +32,10 @@
     "allow-settings-get",
     "allow-settings-set",
     "allow-open-external",
-    "allow-take-pending-link"
+    "allow-take-pending-link",
+    "allow-bio-status",
+    "allow-bio-enable",
+    "allow-bio-unlock",
+    "allow-bio-disable"
   ]
 }

@@ -2,8 +2,8 @@
 //! the core. Arguments are `snake_case`, as the contract writes them.
 
 use faro_ally::{
-    AccountList, AccountSummary, ApiBytes, ApiResponse, AppAccount, AppInfo, Core, CoreError,
-    InstanceProbe, PendingLink, PendingSignIn,
+    AccountList, AccountSummary, ApiBytes, ApiResponse, AppAccount, AppInfo, BioSecret, BioStatus,
+    Core, CoreError, InstanceProbe, PendingLink, PendingSignIn,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -208,4 +208,45 @@ pub fn open_external(app: AppHandle, url: String) -> Answer<()> {
 #[tauri::command]
 pub fn take_pending_link(core: State<'_, Core>) -> Option<PendingLink> {
     core.take_pending_link()
+}
+
+// Unlocking keys with a fingerprint or face (ALLY-APP.md §9.3). `kind` is
+// `member` or `ally`.
+
+#[tauri::command]
+pub fn bio_status(core: State<'_, Core>, account: String, kind: String) -> Answer<BioStatus> {
+    core.bio_status(&account, &kind)
+}
+
+/// Keep a sealed copy of an unlocked key. Asks the person nothing.
+#[tauri::command]
+pub fn bio_enable(
+    core: State<'_, Core>,
+    account: String,
+    kind: String,
+    secret: String,
+) -> Answer<BioStatus> {
+    let secret = zeroize::Zeroizing::new(secret);
+    core.bio_enable(&account, &kind, &secret)
+}
+
+/// Ask for the fingerprint or face and answer with the key. The question
+/// waits for the person, so it is asked off the window's thread, which
+/// keeps drawing and taking clicks meanwhile.
+#[tauri::command]
+pub async fn bio_unlock(core: State<'_, Core>, account: String, kind: String) -> Answer<BioSecret> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.bio_unlock(&account, &kind))
+        .await
+        .map_err(|e| {
+            CoreError::new(
+                "bio_failed",
+                format!("The device couldn't open the key ({e})."),
+            )
+        })?
+}
+
+#[tauri::command]
+pub fn bio_disable(core: State<'_, Core>, account: String, kind: String) -> Answer<BioStatus> {
+    core.bio_disable(&account, &kind)
 }
