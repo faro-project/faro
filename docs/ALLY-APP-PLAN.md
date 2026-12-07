@@ -230,7 +230,7 @@ The sentences are in the relay, not the request. An instance has no field to put
 | `push` | Relay handle, registration with the instance, refresh, turning off |
 | `Core` | The façade the shell calls |
 
-**The allowlist** is by prefix and method. Allowed: `/.well-known/faro`, and under `/v1/`: `me`, `members`, `ally`, `blobs`, `invites`, `groups`, `group-invites`, `group-directory`, `group-messages`, `proposals`, `join-requests`, `reach-outs`, `privacy-notice`, `branding`. Refused always: `/admin/api/`, `/v1/setup`, `/v1/auth/` (the core's own sign-in code is the only caller), `/v1/devices`, `/v1/events:batch`, `/v1/heartbeat`, `/v1/reports`, `/v1/updates`, and any path with `..`, `//`, a backslash, a control character or an encoded slash.
+**The allowlist** is by prefix and method. Allowed: `/.well-known/faro`, and under `/v1/`: `me`, `members`, `ally`, `blobs`, `invites`, `groups`, `group-invites`, `group-directory`, `group-messages`, `proposals`, `join-requests`, `reach-outs`, `privacy-notice`, `branding`. Refused always: `/admin/api/`, `/v1/setup`, `/v1/auth/` (the core's own sign-in code is the only caller), `/v1/devices` (but for `POST /v1/devices/{id}/endorse`, a member approving their own computer, which is matched by its whole path), `/v1/events:batch`, `/v1/heartbeat`, `/v1/reports`, `/v1/updates`, and any path with `..`, `//`, a backslash, a control character or an encoded slash.
 
 **Tests** run against the real instance in-process, with `server/tests/common` as `faro-mobile` does, and against a fake relay.
 
@@ -238,7 +238,7 @@ The sentences are in the relay, not the request. An instance has no field to put
 
 ## 6. The pages
 
-`npm run build:app` (`FARO_TARGET=app`) writes `web/build-app`. One import, `#platform`, is `src/lib/platform/web.ts` in the browser build and `app.ts` in the app build. The app build is a single-page app with one `index.html`: no page can render before the core says which account is open.
+`npm run build:app` (`FARO_TARGET=app`) writes `web/build-app`. One import, `#platform`, is `src/lib/platform/web.ts` in the browser build and `app.ts` in the app build. A second, `#place` (`src/lib/place/`), is swapped the same way and holds the words the pages use for where they run ("this browser" or "this app"), so the app never calls itself a browser, a tab or a web app. The app build is a single-page app with one `index.html`: no page can render before the core says which account is open.
 
 | | `web.ts` | `app.ts` |
 |---|---|---|
@@ -267,7 +267,7 @@ Tauri 2.13. One project for macOS, Windows, iPhone and Android.
 
 - **Commands** are thin calls into the core. `build.rs` lists them, and the one capability file allows only those, plus `deep-link:default`, `notification:default` and nothing from the file-system, shell or HTTP plugins.
 - **CSP:** `default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'`. Tauri adds the hash of SvelteKit's inline bootstrap script at build time. `freezePrototype` is on.
-- **The window** only ever shows the app's own pages (`on_navigation`). A link that leaves goes to the system's browser through `open_external`, which opens `https:` and `mailto:` and nothing else.
+- **The window** only ever shows the app's own pages (`on_navigation`). A link that leaves goes to the system's browser through `open_external`, which opens `https:`, `mailto:`, and one link of Faro's own client: the `faro://enroll` link a member makes on Computers, so **Open in Faro** works on the computer being added. The core takes that link only in the exact form the client's parser does, with the member key's fingerprint and nothing extra (`link::external_url`). Nothing else leaves.
 - **The session token** is in the keychain on a Mac and an iPhone. On Windows, Linux and Android it is in a file only the user can read, until those get their own keystores.
 - **Links:** `tauri-plugin-deep-link` for `faro-ally://`, with `tauri-plugin-single-instance` on the desktop so a second copy hands the link to the first.
 - **Desktop only:** the tray or menu-bar item, **Open at login**, the two-minute poll while running.

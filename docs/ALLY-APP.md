@@ -132,14 +132,14 @@ api(account, method, path, body) -> { status, headers: { retry-after }, body }
 ```
 
 - **The core adds the session token.** The pages never see it, so a rendering bug can't take a session.
-- **Paths are an allowlist:** `/.well-known/faro` and the `/v1/` routes a signed-in person uses. Never `/admin/api/`, `/v1/setup`, or a device route.
+- **Paths are an allowlist:** `/.well-known/faro` and the `/v1/` routes a signed-in person uses. Never `/admin/api/`, `/v1/setup`, or a device's own route. (`POST /v1/devices/{id}/endorse` is a member's request, approving their own computer, and is allowed by its whole path.)
 - **The host is the account's,** fixed when the account was added. A page can't name another host.
 - **Blobs and the instance logo** come the same way, as bytes.
 - **TLS** is `reqwest` on rustls with the OS trust store, the stack every Faro client uses (DEVELOPMENT.md, "Dependency notes"), so an instance on a locally installed CA works. `https` only, except `localhost` in a `dev` build.
 
 So the window's Content Security Policy allows the bundle and Tauri's own IPC, and nothing else: no remote origin in any directive, no inline script beyond what the build hashes, no `'unsafe-eval'`, no `'wasm-unsafe-eval'`. Only this app's commands are in the window's capability. No shell, file-system or HTTP plugin is.
 
-Links to anywhere else (an instance's privacy notice, a support address) open in the system browser, `https` and `mailto` only.
+Links to anywhere else (an instance's privacy notice, a support address) open in the system browser, `https` and `mailto` only. One more link leaves, to Faro's own client: the enrollment link on Computers (`faro://enroll`), checked by the core and opened by its own button.
 
 ### 6.3 One source, two builds
 
@@ -171,6 +171,8 @@ The app's pages are built from `web/` with `FARO_TARGET=app`, into `web/build-ap
 - instance text (its name, a welcome line, member and device names) is shown as text and labelled, as branding already is.
 
 **Removing an account** signs the session out on the instance, then deletes the token and the account's local store.
+
+**Deleting an account** (on the instance, from Settings) needs a sign-in within the last 10 minutes (ARCHITECTURE.md §12). The pages can't ask for a browser's sign-in link, so "Confirm it's you" is the app's own sign-in again, for the account that is open: the core takes the new session, ends the one it replaces, keeps the person's counts, and leaves push on (the next poll registers the phone for the new session). The page then goes back to the card in Settings.
 
 ---
 

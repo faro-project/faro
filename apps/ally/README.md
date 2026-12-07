@@ -151,7 +151,7 @@ type PendingLink = {
 | `account_remove` | `{ account }` | `null` | Signs out on the instance if it can, then deletes the token and the account's store |
 | `account_sign_out` | `{ account }` | `null` | Ends the session on the instance and deletes the token. The account stays in the list |
 | `account_set_notifications` | `{ account, on }` | `AppAccount` | |
-| `signin_start` | `{ account, email }` | `PendingSignIn` | Asks the instance to email a link. One pending sign-in per account |
+| `signin_start` | `{ account, email }` | `PendingSignIn` | Asks the instance to email a link. One pending sign-in per account. Also for an account that is signed in: that is "Confirm it's you" before deleting an account, and finishing it replaces the session (the old one is ended; the same person keeps their counts and push) |
 | `signin_pending` | | `PendingSignIn[]` | |
 | `signin_finish` | `{ link }` | `AppAccount` | A pasted link: `https://…/auth/verify#token=…` or `faro-ally://signin…`. Errors: `no_pending_sign_in`, `wrong_instance`, `invalid_or_expired_link`, `registration_closed` |
 | `signin_cancel` | `{ account }` | `null` | |
@@ -166,7 +166,7 @@ type PendingLink = {
 | `push_disable` | `{ account }` | `AppAccount` | |
 | `settings_get` | | `{ open_at_login: boolean \| null }` | `null` on a phone |
 | `settings_set` | `{ open_at_login }` | same | |
-| `open_external` | `{ url }` | `null` | `https:` and `mailto:` only, in the system browser or mail app |
+| `open_external` | `{ url }` | `null` | `https:` and `mailto:`, in the system browser or mail app, and a `faro://enroll` link in exactly the form Computers makes, in Faro's client. Nothing else. Errors: `not_allowed`, `open_failed` (the system refused; on a computer it usually shows its own message instead when nothing opens the link) |
 | `take_pending_link` | | `PendingLink \| null` | Returned once. An invitation to an instance the app doesn't have is returned once with `account: null`, and once more, with its account, after the instance is added (within 30 minutes) |
 
 ### Events
@@ -181,8 +181,8 @@ type PendingLink = {
 
 ### What `api` allows
 
-`GET /.well-known/faro`, and under `/v1/`: `me`, `members`, `ally`, `blobs`, `invites`, `groups`, `group-invites`, `group-directory`, `group-messages`, `proposals`, `join-requests`, `reach-outs`, `privacy-notice`, `branding`.
+`GET /.well-known/faro`, and under `/v1/`: `me`, `members`, `ally`, `blobs`, `invites`, `groups`, `group-invites`, `group-directory`, `group-messages`, `proposals`, `join-requests`, `reach-outs`, `privacy-notice`, `branding`. One more, by its whole path: `POST /v1/devices/{id}/endorse`, a member approving their own computer or phone.
 
-Never: `/admin/api/`, `/v1/setup`, `/v1/auth/`, any device route, `/v1/updates`, `/v1/me/push-registration` (the core's own), and any path with `..`, an empty part, a backslash, or an encoded slash, dot or percent sign. `/.well-known/faro`, `/v1/branding` and `/v1/privacy-notice` can be read while signed out.
+Never: `/admin/api/`, `/v1/setup`, `/v1/auth/`, any other path under `/v1/devices` (those are a device's own), `/v1/updates`, `/v1/me/push-registration` (the core's own), and any path with `..`, an empty part, a backslash, or an encoded slash, dot or percent sign. `/.well-known/faro`, `/v1/branding` and `/v1/privacy-notice` can be read while signed out.
 
 Other error codes a command can reject with: `no_such_account`, `instance_changed`, `instance_too_old`, `too_many_accounts`, `invalid_email`, `rate_limited`, `instance_refused`, `bad_response`, `invalid_key`, `store_full`, `storage`, `not_allowed`, `open_failed`, `settings`.
