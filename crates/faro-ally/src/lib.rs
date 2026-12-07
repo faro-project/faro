@@ -27,5 +27,5 @@ pub use crate::core::{Core, CoreOptions};
 pub use error::{CoreError, CoreResult};
 #[cfg(target_vendor = "apple")]
 pub use secrets::KeychainSecrets;
-pub use secrets::{FileSecrets, MemorySecrets, SecretStore};
+pub use secrets::{CachedSecrets, FileSecrets, MemorySecrets, SecretStore};
 pub use types::*;

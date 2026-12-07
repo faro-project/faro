@@ -79,9 +79,12 @@ fn label() -> &'static str {
 fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
+    // Read once per run, not once per request: a keychain read can ask the
+    // person (faro_ally::CachedSecrets says when).
     #[cfg(all(target_vendor = "apple", not(feature = "dev")))]
-    let secrets: Arc<dyn faro_ally::SecretStore> =
-        Arc::new(faro_ally::KeychainSecrets::new(KEYCHAIN_SERVICE));
+    let secrets: Arc<dyn faro_ally::SecretStore> = Arc::new(faro_ally::CachedSecrets::new(
+        faro_ally::KeychainSecrets::new(KEYCHAIN_SERVICE),
+    ));
     // Elsewhere, and in a development build: a file only the user can read.
     #[cfg(not(all(target_vendor = "apple", not(feature = "dev"))))]
     let secrets: Arc<dyn faro_ally::SecretStore> =
