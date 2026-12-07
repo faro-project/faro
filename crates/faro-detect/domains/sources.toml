@@ -8,8 +8,9 @@
 # at a fixed commit, never a branch.
 #
 # Each source is in one of three states, all decided by the maintainer:
-#   approved = true             shipped. The licence must be
-#                               Apache-2.0 compatible (the tool checks it
+#   approved = true             shipped. The licence must be permissive, so
+#                               every edition of Faro can include the list
+#                               (ARCHITECTURE.md §11; the tool checks it
 #                               against faro_detect::ALLOWED_MODEL_LICENSES)
 #                               and, where the licence asks for it, the source
 #                               needs a [source.attribution] table, and the
@@ -203,7 +204,7 @@ category = "adult"
 format = "domains"
 license = "GPL-3.0-only"
 approved = false
-refused = "GPL-3.0 (https://oisd.nl/faq): copyleft, so a bundle built from it would have to be distributed under the GPL, which is not Apache-2.0 compatible (ARCHITECTURE.md §11)."
+refused = "GPL-3.0 (https://oisd.nl/faq): copyleft. Faro's own code is AGPL, but third-party data must be permissive so every edition can include it (ARCHITECTURE.md §11): the list is packed into the iPhone app, and App Store terms conflict with the GPL for a work the project doesn't own."
 url = "https://raw.githubusercontent.com/sjhgvr/oisd/d1024579962a54177612e304b5bb46a3c8df50b3/domainswild2_nsfw.txt"
 blake3 = "41926164f1ad7ed4be07f01dcc5744d0cffca4ef82da87a44bada86251ce3ae9"
 homepage = "https://oisd.nl"
