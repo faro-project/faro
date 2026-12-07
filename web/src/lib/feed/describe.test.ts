@@ -213,3 +213,18 @@ test("an ally's feed words an iPhone's goodbye and missed check-in from the feed
 	// A device id can't reach into the object's prototype.
 	assert.equal(platformOf('constructor', fromFeed), undefined);
 });
+
+test('an ally who left, was removed, or replaced their key reads differently', () => {
+	const removed = (detail: string) =>
+		describeEntry(
+			{ ...missed(detail), kind: 'ally_removed', urgency: 'normal', device_id: null } as FeedEntry,
+			(id) => (id === 'usr_pat' ? 'Pat' : undefined),
+			''
+		);
+	assert.equal(removed('left:usr_pat').title, 'Pat stopped being an ally');
+	assert.equal(removed('removed:usr_pat').title, 'Pat was removed as an ally');
+	const rekeyed = removed('rekeyed:usr_pat');
+	assert.equal(rekeyed.title, 'Pat replaced their ally key');
+	assert.match(rekeyed.text ?? '', /approves them again/);
+	assert.equal(removed('rekeyed:usr_gone').title, 'An ally replaced their key');
+});

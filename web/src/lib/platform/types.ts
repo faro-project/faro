@@ -43,7 +43,7 @@ export interface PageUrl {
 }
 
 /** Where a sign-in started from a page goes back to (return-to.ts). */
-export type ReturnTo = 'delete-account' | 'admin-people';
+export type ReturnTo = 'delete-account' | 'admin-people' | 'replace-key';
 
 /** A key the pages unlock: the member keys or the ally key. */
 export type BioKind = 'member' | 'ally';

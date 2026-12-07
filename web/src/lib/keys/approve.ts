@@ -98,7 +98,7 @@ export function approveErrorMessage(e: unknown): string {
 		switch (e.code) {
 			case 'ally_not_active':
 			case 'ally_already_in_manifest':
-				return 'Your recipient list still names an ally who left. Confirm the updated list on the Allies page first.';
+				return 'Your recipient list still names an ally who left or replaced their key. Confirm the updated list on the Allies page first.';
 			case 'manifest_version_mismatch':
 			case 'manifest_prev_mismatch':
 				return 'Your recipient list changed in another tab. Reload this page and try again.';

@@ -5,58 +5,48 @@
 // Stored as `wrapped_privkey`: a `WrappedSecret` under the passphrase, with
 // a `recovery` field holding the same secret wrapped under the recovery
 // code (PROTOCOL.md §4.3). Rust readers parse it as a plain WrappedSecret.
+//
+// A key can also have no passphrase: only the `recovery` field. That is for
+// Faro Ally on a device with a fingerprint or face check, where a copy
+// kept on the device opens the key day to day (docs/ALLY-APP.md §9.4) and
+// the recovery code is the way in from anywhere else.
 
 import { api, nullOn404 } from '../api.ts';
 import { b64, equal, unb64, unb64Fixed, wipe, type Bytes } from '../crypto/bytes.ts';
-import { encPublicKey, newEncryptionSecret } from '../crypto/keys.ts';
-import {
-	deriveWrapKey,
-	generateRecoveryCode,
-	UnwrapError,
-	wrapWithKey,
-	type Progress
-} from '../crypto/passphrase.ts';
+import { UnwrapError, type Progress } from '../crypto/passphrase.ts';
 import { proveAllyKeyRewrap } from '../crypto/proto.ts';
 import { DecryptError, sealOpen } from '../crypto/seal.ts';
-import type { AllyKeyBlob, AllyKeyChallenge, AllyWrappedKey } from '../types.ts';
+import type { AllyKeyBlob, AllyKeyChallenge, AllyKeyReplaced } from '../types.ts';
+import type { NewAllyKey } from './ally-new.ts';
 import type { AllyKey } from './keyring.svelte.ts';
+import { hasPassphraseCopy } from './unlock.ts';
 import { rewrapAllyWrapped, sameJson, type RewrapChoice } from './wrapping.ts';
 
 export function getAllyKey(): Promise<AllyKeyBlob | null> {
 	return nullOn404(api.get<AllyKeyBlob>('/v1/me/ally-key'));
 }
 
-export interface NewAllyKey {
-	key: AllyKey;
-	wrapped: AllyWrappedKey;
-	recoveryCode: string;
+export { newAllyKey, type NewAllyKey } from './ally-new.ts';
+export { hasPassphraseCopy, unlockAllyKey } from './unlock.ts';
+
+/** Whether the stored key opens with a passphrase (false: recovery code only). */
+export function blobHasPassphrase(blob: AllyKeyBlob | null): boolean {
+	return !!blob && hasPassphraseCopy(blob.wrapped_privkey);
 }
 
-/** Generate and wrap a new ally key (not uploaded: accepting does that). */
-export async function newAllyKey(
-	userId: string,
-	passphrase: string,
-	onProgress?: Progress
-): Promise<NewAllyKey> {
-	const encSecret = newEncryptionSecret();
-	const encPk = encPublicKey(encSecret);
-	const recoveryCode = generateRecoveryCode();
-	const pw = await deriveWrapKey(passphrase, undefined, undefined, (f) => onProgress?.(f / 2));
-	const rc = await deriveWrapKey(recoveryCode, undefined, undefined, (f) =>
-		onProgress?.(0.5 + f / 2)
-	);
-	try {
-		const wrapped: AllyWrappedKey = {
-			...wrapWithKey(encSecret, pw),
-			recovery: wrapWithKey(encSecret, rc)
-		};
-		return { key: { userId, encSecret, encPk }, wrapped, recoveryCode };
-	} finally {
-		wipe(pw.key, rc.key);
-	}
+/**
+ * Replace a lost ally key with `k`, newly made (`POST
+ * /v1/me/ally-key/replace`, PROTOCOL.md §4.3). Every member who approved
+ * the old key is asked to approve this one, and until each does, nothing of
+ * theirs can be seen. Needs a sign-in within the last ten minutes
+ * (`reauth_required`).
+ */
+export function replaceAllyKey(k: NewAllyKey): Promise<AllyKeyReplaced> {
+	return api.post<AllyKeyReplaced>('/v1/me/ally-key/replace', {
+		enc_pubkey: b64(k.key.encPk),
+		wrapped_privkey: k.wrapped
+	});
 }
-
-export { unlockAllyKey } from './unlock.ts';
 
 /**
  * Re-wrap the unlocked ally key under a new passphrase and/or a new

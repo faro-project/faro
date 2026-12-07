@@ -457,8 +457,14 @@ export interface MemberKeysBlob {
  * An ally's wrapped private key as the web app uploads it: a
  * `WrappedSecret` under the passphrase, with the same secret wrapped under
  * the recovery code alongside (Rust readers ignore the extra field).
+ *
+ * A key with no passphrase (PROTOCOL.md §4.3: made in Faro Ally to be
+ * unlocked with a fingerprint or face) has only the `recovery` field. The
+ * outer object then holds no wrapped secret at all, so a reader that
+ * expects one reports that it can't read it and never a wrong passphrase.
  */
-export type AllyWrappedKey = WrappedSecret & { recovery?: WrappedSecret };
+export type AllyWrappedKey =
+	(WrappedSecret & { recovery?: WrappedSecret }) | { recovery: WrappedSecret };
 
 /** `GET /v1/me/ally-key` */
 export interface AllyKeyBlob {
@@ -531,6 +537,11 @@ export interface AllyLink {
 	deletion_purge_after_ms: number | null;
 	/** The group this alliance was proposed in, if it came from a proposal. */
 	origin_group_id: string | null;
+	/**
+	 * When the ally replaced their key, if this link took the place of one
+	 * approved for the old key: it waits for the member to approve again.
+	 */
+	rekeyed_at_ms?: number | null;
 }
 
 export interface ManifestStatus {
@@ -568,6 +579,16 @@ export interface SupportedMember {
 	deletion_purge_after_ms: number | null;
 	/** The group this alliance was proposed in, if it came from a proposal. */
 	origin_group_id: string | null;
+	/** When the viewer replaced their key, if this link waits (or waited) on that. */
+	rekeyed_at_ms?: number | null;
+}
+
+/** `POST /v1/me/ally-key/replace` */
+export interface AllyKeyReplaced {
+	enc_pubkey: string;
+	key_id: string;
+	/** The members who must approve the new key. */
+	to_reapprove: string[];
 }
 
 /** `POST /v1/invites/{token}/accept` */

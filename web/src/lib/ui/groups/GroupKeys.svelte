@@ -6,8 +6,8 @@
 	// * Everyone: the roster is checked against this browser's checkpoint
 	//   (`roster-sync.ts`). Anything that doesn't check out is refused, the
 	//   last accepted list is kept, and a warning is shown.
-	// * Someone with no encryption key creates one (passphrase and recovery
-	//   code, stored like an ally key).
+	// * Someone with no encryption key creates one (stored and locked like
+	//   an ally key: NewAllyKeyLock.svelte).
 	// * Facilitators: once their keys are unlocked, their browser signs what
 	//   is pending (leaves and removals) and rotates the group key. Joins,
 	//   other people's new keys and role changes are shown for approval
@@ -22,7 +22,8 @@
 	import { b64, unb64, wipe, type Bytes } from '../../crypto/bytes.ts';
 	import { formatKeyId, keyId, signPublicKey } from '../../crypto/keys.ts';
 	import { checkpointOf, type RosterChange, type RosterState } from '../../crypto/roster.ts';
-	import { getAllyKey, newAllyKey } from '../../keys/ally.ts';
+	import { getAllyKey } from '../../keys/ally.ts';
+	import { keepNewAllyKey, type KeptAllyKey } from '../../keys/biometric.svelte.ts';
 	import { keyring } from '../../keys/keyring.svelte.ts';
 	import { getMemberKeys } from '../../keys/member.ts';
 	import {
@@ -37,7 +38,7 @@
 	} from '../../roster-api.ts';
 	import { changeKey, type RosterPending } from '../../roster-sync.ts';
 	import type { GroupView, Page, RosterEntry as Person, User } from '../../types.ts';
-	import NewPassphrase from '../NewPassphrase.svelte';
+	import NewAllyKeyLock from '../NewAllyKeyLock.svelte';
 	import RecoveryCode from '../RecoveryCode.svelte';
 	import UnlockKeys from '../UnlockKeys.svelte';
 
@@ -200,25 +201,26 @@
 	}
 
 	// Someone with no encryption key makes one.
-	let passphrase = $state('');
-	let picker = $state<ReturnType<typeof NewPassphrase> | null>(null);
+	let lock = $state<ReturnType<typeof NewAllyKeyLock> | null>(null);
 	let progress = $state(0);
 	let recoveryCode = $state('');
+	let kept = $state<KeptAllyKey | null>(null);
 
 	async function createEncKey(e: SubmitEvent) {
 		e.preventDefault();
-		if (!picker?.check()) return;
+		if (!lock?.check()) return;
 		busy = true;
 		error = '';
 		progress = 0;
 		try {
-			const k = await newAllyKey(user.id, passphrase, (f) => (progress = f));
+			const k = await lock.make(user.id, (f) => (progress = f));
 			await api.put('/v1/me/ally-key', {
 				enc_pubkey: b64(k.key.encPk),
 				wrapped_privkey: k.wrapped
 			});
-			passphrase = '';
+			lock.clear();
 			keyring.setAlly(k.key);
+			kept = await keepNewAllyKey(k);
 			keyKind = 'ally';
 			recoveryCode = k.recoveryCode;
 		} catch (err) {
@@ -271,6 +273,7 @@
 	{#if recoveryCode}
 		<RecoveryCode
 			code={recoveryCode}
+			{kept}
 			ondone={() => {
 				recoveryCode = '';
 				void refresh();
@@ -281,10 +284,10 @@
 			<h3>Create your encryption key</h3>
 			<p>
 				What people share with the whole group is encrypted on their own devices, so only people in
-				the group can read it. To receive it, you need a key of your own. Choose a passphrase to
-				protect it; Faro then shows you a recovery code.
+				the group can read it. To receive it, you need a key of your own, locked so that only you
+				can open it. Faro then shows you a recovery code.
 			</p>
-			<NewPassphrase bind:this={picker} bind:value={passphrase} id="group-enc-passphrase" />
+			<NewAllyKeyLock bind:this={lock} id="group-enc-passphrase" disabled={busy} />
 			{#if busy}<progress max="1" value={progress} aria-label="Creating your key"></progress>{/if}
 			{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 			<div class="actions">
@@ -324,7 +327,7 @@
 				<p>
 					As a facilitator, you sign the group's member list, so everyone can check that the server
 					didn't add anyone. That needs a signing key. Faro makes it in {place.yours} and keeps it locked
-					with your encryption key, under the same passphrase and recovery code.
+					with your encryption key, so whatever unlocks that key unlocks it too.
 				</p>
 				{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 				<div class="actions">

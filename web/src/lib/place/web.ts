@@ -18,11 +18,14 @@ export interface Place {
 	yours: string;
 	/** Where unlocked keys stay: "this tab", or "this app". */
 	tab: string;
+	/** Whether the place is the app (and so can be quit, not just closed). */
+	isApp: boolean;
 }
 
 export const place: Place = {
 	here: 'this browser',
 	Here: 'This browser',
 	yours: 'your browser',
-	tab: 'this tab'
+	tab: 'this tab',
+	isApp: false
 };

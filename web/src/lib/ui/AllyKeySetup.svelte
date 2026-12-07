@@ -2,10 +2,11 @@
 	// The ally key a proposal needs (GROUPS.md §7.1): sending an offer or a
 	// partnership, or accepting a request or partnership, makes someone an
 	// ally, and an ally has one encryption key. If this person already has
-	// one, this renders nothing and `prepare()` says so. If not, it asks for
-	// a passphrase (the key is made in this browser and the server keeps it
-	// locked with that passphrase), exactly as accepting an email invitation
-	// does (routes/invite). The caller sends the returned upload with its
+	// one, this renders nothing and `prepare()` says so. If not, it asks how
+	// to lock one (the key is made here and the server keeps it locked: with
+	// a passphrase, or in Faro Ally with the device's fingerprint or face
+	// check and none), exactly as accepting an email invitation does
+	// (routes/invite). The caller sends the returned upload with its
 	// request, then calls `commit()`, which keeps the key unlocked for this
 	// session and shows the recovery code.
 	import { place } from '#place';
@@ -14,10 +15,11 @@
 	import { onMount } from 'svelte';
 	import { describeError } from '../api.ts';
 	import { b64 } from '../crypto/bytes.ts';
-	import { getAllyKey, newAllyKey, type NewAllyKey } from '../keys/ally.ts';
+	import { getAllyKey, type NewAllyKey } from '../keys/ally.ts';
+	import { keepNewAllyKey, type KeptAllyKey } from '../keys/biometric.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import type { AllyKeyUpload, User } from '../types.ts';
-	import NewPassphrase from './NewPassphrase.svelte';
+	import NewAllyKeyLock from './NewAllyKeyLock.svelte';
 	import RecoveryCode from './RecoveryCode.svelte';
 
 	let {
@@ -37,12 +39,12 @@
 
 	let need = $state(false);
 	let error = $state('');
-	let passphrase = $state('');
-	let picker = $state<ReturnType<typeof NewPassphrase> | null>(null);
+	let lock = $state<ReturnType<typeof NewAllyKeyLock> | null>(null);
 	let busy = $state(false);
 	let progress = $state(0);
 	let pending: NewAllyKey | null = null;
 	let recoveryCode = $state('');
+	let kept = $state<KeptAllyKey | null>(null);
 
 	onMount(async () => {
 		try {
@@ -55,17 +57,17 @@
 
 	/**
 	 * The key to send, `null` when there is already one on the server, or
-	 * `false` when the passphrase isn't acceptable yet (the form says why).
+	 * `false` when one can't be made yet (the form says why).
 	 */
 	export async function prepare(): Promise<AllyKeyUpload | null | false> {
 		if (!need) return null;
 		if (pending) return upload(pending);
-		if (!picker?.check()) return false;
+		if (!lock?.check()) return false;
 		busy = true;
 		error = '';
 		progress = 0;
 		try {
-			pending = await newAllyKey(user.id, passphrase, (f) => (progress = f));
+			pending = await lock.make(user.id, (f) => (progress = f));
 			return upload(pending);
 		} catch (e) {
 			error = describeError(e);
@@ -81,19 +83,26 @@
 
 	/** The server accepted the key: keep it unlocked and show the recovery code. */
 	export function commit() {
-		if (!pending) return;
-		keyring.setAlly(pending.key);
-		recoveryCode = pending.recoveryCode;
-		recovering = true;
+		const k = pending;
+		if (!k) return;
 		pending = null;
-		passphrase = '';
-		need = false;
+		keyring.setAlly(k.key);
+		recovering = true;
+		lock?.clear();
+		// A key with no passphrase gets its copy on the device before the
+		// recovery code shows, so that screen can say what opens the key.
+		void keepNewAllyKey(k).then((how) => {
+			kept = how;
+			recoveryCode = k.recoveryCode;
+			need = false;
+		});
 	}
 </script>
 
 {#if recoveryCode}
 	<RecoveryCode
 		code={recoveryCode}
+		{kept}
 		ondone={() => {
 			recoveryCode = '';
 			recovering = false;
@@ -105,7 +114,7 @@
 		<h3>Make your ally key</h3>
 		<p class="muted">
 			Being someone's ally needs a key that opens what they share with you. It is made in
-			{place.here} and locked with a passphrase only you know. The people who run this server can't read
+			{place.here} and locked so that only you can open it. The people who run this server can't read
 			it{#if !platform.isApp}, with one limit: this page comes from the server (<a
 					href={resolve('/privacy')}
 				>
@@ -113,7 +122,7 @@
 				</a>
 				says more){/if}.
 		</p>
-		<NewPassphrase bind:this={picker} bind:value={passphrase} id="proposal-ally-passphrase" />
+		<NewAllyKeyLock bind:this={lock} id="proposal-ally-passphrase" disabled={busy} />
 		{#if busy}<progress max="1" value={progress} aria-label="Creating your key"></progress>{/if}
 	</div>
 {/if}

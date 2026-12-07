@@ -23,7 +23,8 @@
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
 	import { b64 } from '#lib/crypto/bytes.ts';
 	import { date } from '#lib/format.ts';
-	import { getAllyKey, newAllyKey } from '#lib/keys/ally.ts';
+	import { getAllyKey } from '#lib/keys/ally.ts';
+	import { keepNewAllyKey, type KeptAllyKey } from '#lib/keys/biometric.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
 	import {
@@ -35,7 +36,7 @@
 	import type { AllyKeyBlob, InviteAccepted, InviteInfo, SupportedMember } from '#lib/types.ts';
 	import AllySafetyCode from '#lib/ui/AllySafetyCode.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
-	import NewPassphrase from '#lib/ui/NewPassphrase.svelte';
+	import NewAllyKeyLock from '#lib/ui/NewAllyKeyLock.svelte';
 	import RecoveryCode from '#lib/ui/RecoveryCode.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
 
@@ -49,8 +50,8 @@
 
 	// Ally acceptance.
 	let existingKey = $state<AllyKeyBlob | null | undefined>(undefined);
-	let passphrase = $state('');
-	let picker = $state<ReturnType<typeof NewPassphrase> | null>(null);
+	let lock = $state<ReturnType<typeof NewAllyKeyLock> | null>(null);
+	let kept = $state<KeptAllyKey | null>(null);
 	let namer = $state<ReturnType<typeof DisplayName> | null>(null);
 	let busy = $state(false);
 	let progress = $state(0);
@@ -168,16 +169,17 @@
 	async function acceptNew(e: SubmitEvent) {
 		e.preventDefault();
 		const user = session.user;
-		if (!user || !picker?.check()) return;
+		if (!user || !lock?.check()) return;
 		if (namer && !(await namer.save())) return;
 		busy = true;
 		acceptError = '';
 		progress = 0;
 		try {
-			const k = await newAllyKey(user.id, passphrase, (f) => (progress = f));
+			const k = await lock.make(user.id, (f) => (progress = f));
 			await upload(k.key.encPk, k.wrapped);
-			passphrase = '';
+			lock.clear();
 			keyring.setAlly(k.key);
+			kept = await keepNewAllyKey(k);
 			recoveryCode = k.recoveryCode;
 		} catch (err) {
 			acceptError = acceptMessage(err);
@@ -243,6 +245,7 @@
 	{:else if recoveryCode}
 		<RecoveryCode
 			code={recoveryCode}
+			{kept}
 			ondone={() => (recoveryCode = '')}
 			doneLabel="Show my safety code"
 		/>
@@ -276,7 +279,7 @@
 			</p>
 			<p class="muted">
 				As an ally you're told when something needs attention, and you can read what
-				{info.inviter_display_name} shares with you after unlocking it with your own passphrase. The people
+				{info.inviter_display_name} shares with you after unlocking it with a key only you hold. The people
 				who run this server can't read it{#if !platform.isApp}, with one limit: you unlock it in a
 					page this server sends you (<a href={resolve('/privacy')}>What this instance can see</a> says
 					more){/if}. Valid until {date(info.expires_at_ms)}.
@@ -330,7 +333,7 @@
 					<h2>Set up your ally key</h2>
 					<p class="muted">
 						Your ally key is made in {place.here}. It opens what the people you support share with
-						you. The server keeps it locked with this passphrase, which it never sees.
+						you. The server keeps it locked, and never sees what unlocks it.
 					</p>
 					<DisplayName
 						bind:this={namer}
@@ -338,7 +341,7 @@
 						hint="{info.inviter_display_name} sees it when approving you."
 						onsaved={() => {}}
 					/>
-					<NewPassphrase bind:this={picker} bind:value={passphrase} id="ally-passphrase" />
+					<NewAllyKeyLock bind:this={lock} id="ally-passphrase" disabled={busy} />
 					{#if busy}<progress max="1" value={progress} aria-label="Creating your key"
 						></progress>{/if}
 					{#if acceptError}<div class="notice error" role="alert"><p>{acceptError}</p></div>{/if}

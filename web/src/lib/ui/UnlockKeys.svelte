@@ -7,6 +7,10 @@
 	// can also choose to unlock with that (docs/ALLY-APP.md §9.3): a box
 	// here turns it on, and from then on a button asks for the fingerprint.
 	// The passphrase always still works.
+	//
+	// An ally key can have no passphrase (§9.4): then the fingerprint or
+	// face opens it on the device that keeps a copy, and the recovery code
+	// everywhere else, so this form asks for the code and never a passphrase.
 	import { place } from '#place';
 	import { onDestroy, onMount, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
@@ -14,8 +18,9 @@
 	import { wipe } from '../crypto/bytes.ts';
 	import { normalizeRecoveryCode, UnwrapError } from '../crypto/passphrase.ts';
 	import { instance } from '../instance.svelte.ts';
-	import { getAllyKey, rewrapAllyKey, unlockAllyKey } from '../keys/ally.ts';
+	import { blobHasPassphrase, getAllyKey, rewrapAllyKey, unlockAllyKey } from '../keys/ally.ts';
 	import { biometricUnlock } from '../keys/biometric.svelte.ts';
+	import { idleLockEnding, readIdleLock } from '../keys/idle-lock.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { getMemberKeys, rewrapMemberKeys, unlockMemberKeys } from '../keys/member.ts';
 	import type { AllyKeyBlob, MemberKeysBlob, User } from '../types.ts';
@@ -38,6 +43,8 @@
 	let allyBlob: AllyKeyBlob | null = null;
 	let secret = $state('');
 	let useRecovery = $state(false);
+	/** The key has no passphrase: only the recovery code can be typed. */
+	let noPassphrase = $state(false);
 	let busy = $state(false);
 	let progress = $state(0);
 	let error = $state('');
@@ -55,6 +62,8 @@
 
 	const id = $derived(`unlock-${kind}`);
 	const bioName = $derived(biometricUnlock.name(kind));
+	/** What is typed here when the fingerprint or face isn't used. */
+	const typed = $derived(noPassphrase ? 'recovery code' : 'passphrase');
 
 	onDestroy(() => unkept?.discard());
 
@@ -65,6 +74,8 @@
 			if (kind === 'member') memberBlob = await getMemberKeys();
 			else allyBlob = await getAllyKey();
 			await biometricUnlock.refresh(kind);
+			noPassphrase = kind === 'ally' && !!allyBlob && !blobHasPassphrase(allyBlob);
+			if (noPassphrase) useRecovery = true;
 			view = (kind === 'member' ? memberBlob : allyBlob) ? 'ready' : 'none';
 		} catch (e) {
 			error = describeError(e);
@@ -95,7 +106,10 @@
 		bioNote = '';
 		try {
 			const inst = instance.info;
-			const recovered = useRecovery;
+			// With no passphrase, the code is the ordinary way in: nothing to
+			// suggest changing afterwards.
+			const viaRecovery = useRecovery;
+			const recovered = viaRecovery && !noPassphrase;
 			// The keys, and what to do with them once any copy is kept.
 			let finish: (() => void) | null = null;
 			let discard = () => {};
@@ -117,7 +131,7 @@
 					// passphrase is typed. Only ever the passphrase copy (a recovery
 					// code is ASCII, so never needs it). Best effort; the next unlock
 					// tries again.
-					if (u.wrappedAsTyped && !recovered && inst) {
+					if (u.wrappedAsTyped && !viaRecovery && inst) {
 						const choice = { passphrase: input, newRecovery: false };
 						void rewrapMemberKeys(u.keys, inst.instance_id, choice).catch(() => {});
 					}
@@ -128,7 +142,7 @@
 				discard = () => wipe(u.keys.encSecret);
 				finish = () => {
 					keyring.setAlly(u.keys, recovered);
-					if (u.wrappedAsTyped && !recovered && inst) {
+					if (u.wrappedAsTyped && !viaRecovery && inst) {
 						const choice = { passphrase: input, newRecovery: false };
 						void rewrapAllyKey(u.keys, inst.instance_id, choice).catch(() => {});
 					}
@@ -180,9 +194,9 @@
 				secret = '';
 				onunlocked?.();
 			} else if (outcome === 'gone') {
-				bioNote = `The copy of ${kind === 'member' ? 'your keys' : 'your key'} kept on this device can no longer be used, so it was deleted. That happens when ${name} is changed on the device, or the keys are replaced. Unlock with your passphrase; you can turn ${name} on again.`;
+				bioNote = `The copy of ${kind === 'member' ? 'your keys' : 'your key'} kept on this device can no longer be used, so it was deleted. That happens when ${name} is changed on the device, or the keys are replaced. Unlock with your ${typed}; you can turn ${name} on again.`;
 			} else if (outcome === 'unavailable') {
-				bioNote = `${name} can't be used right now. Unlock with your passphrase.`;
+				bioNote = `${name} can't be used right now. Unlock with your ${typed}.`;
 			}
 		} catch (err) {
 			error = describeError(err);
@@ -220,16 +234,21 @@
 			<p class="muted">
 				{kind === 'member'
 					? 'Your passphrase unlocks the keys that approve your computers and allies and open your reports.'
-					: 'Your passphrase unlocks the key that opens what the people you support share with you.'}
-				They stay unlocked in {place.tab} until you lock them, sign out, or leave it for 30 minutes.
+					: noPassphrase
+						? biometricUnlock.on(kind)
+							? `${bioName} unlocks the key that opens what the people you support share with you. It has no passphrase.`
+							: 'This key opens what the people you support share with you. It has no passphrase: your recovery code unlocks it here.'
+						: 'Your passphrase unlocks the key that opens what the people you support share with you.'}
+				They stay unlocked in {place.tab} until you lock them, sign out, or
+				{idleLockEnding(readIdleLock(place.isApp))}.
 			</p>
 		{/if}
 		{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 		{#if unkept}
 			<div class="notice warn" role="alert">
 				<p>
-					Your passphrase is right, but {bioName} couldn't be turned on: {unkept.why} Nothing was kept
-					on this device. You can try again in Settings.
+					Your {typed} is right, but {bioName} couldn't be turned on: {unkept.why} Nothing was kept on
+					this device. You can try again in Settings.
 				</p>
 			</div>
 			<div class="actions">
@@ -251,7 +270,7 @@
 				{asking ? `Waiting for ${bioName}…` : `Unlock with ${bioName}`}
 			</button>
 		</div>
-		<p class="muted small or">Or with your passphrase:</p>
+		<p class="muted small or">Or with your {typed}:</p>
 	{/if}
 	{#if bioNote}<div class="notice info" role="status"><p>{bioNote}</p></div>{/if}
 	<div class="field">
@@ -277,8 +296,8 @@
 		<p class="muted small keep">
 			This keeps a copy of {kind === 'member' ? 'these keys' : 'this key'} in this device's keychain,
 			encrypted so that only this device can open it, and only with {bioName}. Without it, your keys
-			are never stored here: they are only in memory while unlocked. Your passphrase still works,
-			and you can turn this off in Settings.
+			are never stored here: they are only in memory while unlocked. Your {typed} still works, and you
+			can turn this off in Settings.
 		</p>
 	{/if}
 	{#if busy}
@@ -293,18 +312,27 @@
 			<Icon name="unlock" />
 			{busy ? 'Unlocking…' : 'Unlock'}
 		</button>
-		<button
-			class="link"
-			type="button"
-			onclick={() => {
-				useRecovery = !useRecovery;
-				secret = '';
-				fieldError = '';
-			}}
-		>
-			{useRecovery ? 'Use my passphrase' : 'Forgot it? Use the recovery code'}
-		</button>
+		{#if !noPassphrase}
+			<button
+				class="link"
+				type="button"
+				onclick={() => {
+					useRecovery = !useRecovery;
+					secret = '';
+					fieldError = '';
+				}}
+			>
+				{useRecovery ? 'Use my passphrase' : 'Forgot it? Use the recovery code'}
+			</button>
+		{/if}
 	</div>
+	{#if kind === 'ally' && useRecovery}
+		<p class="muted small lost">
+			{noPassphrase ? 'Lost your recovery code?' : 'Lost your recovery code as well?'}
+			<a href="{resolve('/settings')}#replace-ally-key">Replace your ally key</a>. Everyone you
+			support then approves you again.
+		</p>
+	{/if}
 {/snippet}
 
 <style>
@@ -322,5 +350,9 @@
 
 	.keep {
 		margin: 0.25rem 0 0;
+	}
+
+	.lost {
+		margin: 0.75rem 0 0;
 	}
 </style>

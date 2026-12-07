@@ -138,6 +138,19 @@ export function checkedAllyKey(
 	return key;
 }
 
+/**
+ * Whether an ally's `wrapped_privkey` holds a copy under a passphrase. One
+ * made to be unlocked with a fingerprint or face has only the copy under
+ * the recovery code (types.ts, `AllyWrappedKey`).
+ */
+export function hasPassphraseCopy(wrapped: unknown): boolean {
+	return (
+		!!wrapped &&
+		typeof wrapped === 'object' &&
+		typeof (wrapped as { ciphertext?: unknown }).ciphertext === 'string'
+	);
+}
+
 /** Open the ally key with the passphrase or (normalized) recovery code. */
 export async function unlockAllyKey(
 	blob: AllyKeyBlob,
@@ -147,6 +160,12 @@ export async function unlockAllyKey(
 	onProgress?: Progress
 ): Promise<Unlocked<AllyKey>> {
 	const w = blob.wrapped_privkey as AllyWrappedKey | null;
+	if (!recovery && !hasPassphraseCopy(w)) {
+		throw new UnwrapError(
+			'unsupported',
+			'This key has no passphrase. Unlock it with your recovery code.'
+		);
+	}
 	const target = recovery ? w?.recovery : w;
 	if (!target) {
 		throw new UnwrapError('unsupported', 'This key has no recovery copy.');

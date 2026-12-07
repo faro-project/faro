@@ -8,7 +8,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fromUtf8, hex, unb64, unhex, utf8 } from './bytes.ts';
+import { b64, fromUtf8, hex, unb64, unhex, utf8 } from './bytes.ts';
 import { Canonical, hashToString } from './canonical.ts';
 import {
 	encPublicKey,
@@ -482,6 +482,44 @@ test('sealing round trips, and Rust opens what the web app sealed', () => {
 	assert.deepEqual(
 		openItem(item, aad, V.ids.member, unb64(K.member_enc_secret)),
 		new Uint8Array([7, 7])
+	);
+});
+
+test('an item sealed to a key its reader replaced is "not shared", not damage', () => {
+	const aad = new Uint8Array([1, 2]);
+	// Sealed to ally A's old key. A now holds another key (B's, here).
+	const item = sealItem(new Uint8Array([7, 7]), aad, [
+		{ user_id: V.ids.ally_a, pubkey: unb64(K.ally_a_pubkey) },
+		{ user_id: V.ids.member, pubkey: unb64(K.member_enc_pubkey) }
+	]);
+	const reason = (f: () => unknown) => {
+		try {
+			f();
+		} catch (e) {
+			return e instanceof DecryptError ? e.reason : 'other';
+		}
+		return 'opened';
+	};
+	assert.equal(
+		reason(() => openItem(item, aad, V.ids.ally_a, unb64(K.ally_b_secret))),
+		'no_envelope'
+	);
+	// An envelope that names the reader's key and doesn't open is damage.
+	const mine = sealItem(new Uint8Array([7, 7]), aad, [
+		{ user_id: V.ids.ally_a, pubkey: unb64(K.ally_b_pubkey) }
+	]);
+	const broken = {
+		...mine,
+		envelopes: [{ ...mine.envelopes[0], wrapped_key: b64(new Uint8Array(80)) }]
+	};
+	assert.equal(
+		reason(() => openItem(broken, aad, V.ids.ally_a, unb64(K.ally_b_secret))),
+		'decrypt'
+	);
+	// And the wrong associated data, with the right key, still is.
+	assert.equal(
+		reason(() => openItem(mine, new Uint8Array([9]), V.ids.ally_a, unb64(K.ally_b_secret))),
+		'decrypt'
 	);
 });
 
