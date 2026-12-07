@@ -7,10 +7,21 @@
 //! (`/auth/verify#token=…`): fragments are never sent to servers, so the
 //! token cannot leak via access logs or `Referer` when the web app loads; the
 //! app then POSTs it to `/v1/auth/magic-link/verify`.
+//!
+//! **Signing in from Faro Ally** (docs/ALLY-APP-PLAN.md §3.2) uses the same
+//! emailed link. The app asks with the hash of a random verifier it keeps
+//! ([`app_start`]), and trades the link's token plus that verifier for a
+//! bearer session ([`app_finish`]). So the link signs in the app that asked
+//! and nothing else: someone who asks for a link to another person's
+//! address gets nothing (the token goes to that person's mailbox), and a
+//! program that intercepts the link has no verifier. A browser that opens
+//! such a link is told it is the app's ([`verify_link`], `app_sign_in`) and
+//! is not signed in.
 
 use super::ApiJson;
 use crate::auth::{normalize_display_name, normalize_email, session};
 use crate::config::RegistrationMode;
+use crate::db::repo::auth_tokens::AppLink;
 use crate::db::repo::invites::{self, InviteKind};
 use crate::db::repo::{auth_tokens, member_keys, sessions, users};
 use crate::error::{AppError, AppResult};
@@ -53,8 +64,68 @@ pub async fn request_link(
     State(state): State<AppState>,
     ApiJson(req): ApiJson<MagicLinkRequest>,
 ) -> AppResult<(StatusCode, Json<MagicLinkResponse>)> {
+    send_link(&state, &req.email, None).await
+}
+
+/// `POST /v1/auth/app/start` body.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppStartRequest {
+    pub email: String,
+    /// [`app_challenge`] of the verifier the app keeps: 64 lowercase hex
+    /// characters.
+    pub challenge: String,
+    /// The app's own name for itself, e.g. "Faro Ally on Sam's Mac". Shown
+    /// to the person where they see their sessions; never checked.
+    pub label: String,
+}
+
+/// The challenge for a verifier: lowercase hex of
+/// `blake3::derive_key("faro app-sign-in challenge v1", verifier)`.
+pub fn app_challenge(verifier: &str) -> String {
+    hex::encode(app_challenge_bytes(verifier))
+}
+
+fn app_challenge_bytes(verifier: &str) -> [u8; 32] {
+    blake3::derive_key("faro app-sign-in challenge v1", verifier.as_bytes())
+}
+
+fn is_challenge_shaped(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `POST /v1/auth/app/start`: [`request_link`] for Faro Ally. The answer is
+/// the same whether or not the address has an account.
+pub async fn app_start(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<AppStartRequest>,
+) -> AppResult<(StatusCode, Json<MagicLinkResponse>)> {
+    if !is_challenge_shaped(&req.challenge) {
+        return Err(AppError::bad_request(
+            "invalid_challenge",
+            "challenge must be 64 lowercase hex characters",
+        ));
+    }
+    let label = normalize_display_name(&req.label).ok_or_else(|| {
+        AppError::bad_request("invalid_label", "label must be 1-64 printable characters")
+    })?;
+    let app = AppLink {
+        challenge: req.challenge,
+        label,
+    };
+    send_link(&state, &req.email, Some(&app)).await
+}
+
+/// Email a sign-in link to `email`, if it may sign in. For an app's link,
+/// `app` goes on the stored link and never into the email: anyone can ask
+/// for a link to any address, so the email carries no text a stranger chose.
+async fn send_link(
+    state: &AppState,
+    email: &str,
+    app: Option<&AppLink>,
+) -> AppResult<(StatusCode, Json<MagicLinkResponse>)> {
     // A syntactically invalid address reveals nothing about accounts.
-    let email = normalize_email(&req.email)
+    let email = normalize_email(email)
         .ok_or_else(|| AppError::bad_request("invalid_email", "invalid email address"))?;
     let now = state.now_ms();
 
@@ -79,7 +150,7 @@ pub async fn request_link(
     let link_user: Option<Option<UserId>> = match &existing {
         Some(u) if !u.disabled => Some(Some(u.id.clone())),
         Some(_) => None,
-        None if may_register(&state, &email, now).await? => Some(None),
+        None if may_register(state, &email, now).await? => Some(None),
         None => None,
     };
     let Some(user_id) = link_user else {
@@ -92,17 +163,24 @@ pub async fn request_link(
         &state.hasher().hash(TokenPurpose::MagicLink, &token),
         &email,
         user_id.as_ref(),
+        app,
         now,
         now + MAGIC_LINK_TTL_MS,
     )
     .await?;
 
     let cfg = state.config();
+    let for_app = if app.is_some() {
+        "This link was asked for by the Faro Ally app. Open it on the device the app is on.\n"
+    } else {
+        ""
+    };
     let mail = Email {
         to: email,
         subject: format!("Sign in to {}", cfg.instance.name),
         text: format!(
             "Use this link to sign in to {name}:\n\n{url}/auth/verify#token={token}\n\n\
+             {for_app}\
              The link works once and expires in 15 minutes.\n\
              If you did not ask to sign in, you can ignore this email.\n",
             name = cfg.instance.name,
@@ -191,26 +269,18 @@ pub(crate) fn name_is_default(display_name: &str, email: &str) -> bool {
     display_name == default_display_name(email)
 }
 
-/// `POST /v1/auth/magic-link/verify`
-pub async fn verify_link(
-    State(state): State<AppState>,
-    ApiJson(req): ApiJson<VerifyRequest>,
-) -> AppResult<Response> {
-    let token = req.token.trim();
-    if !is_token_shaped(token) {
-        return Err(AppError::AuthFailed("invalid_or_expired_link"));
-    }
-    let hash = state.hasher().hash(TokenPurpose::MagicLink, token);
-    let now = state.now_ms();
-
-    let mut tx = state.db().begin_write().await?;
-    let link = auth_tokens::consume_magic_link(&mut tx, &hash, now)
-        .await?
-        .ok_or(AppError::AuthFailed("invalid_or_expired_link"))?;
-
-    let (user, created) = match link.user_id {
+/// Who a redeemed link signs in: the account, created now if the link was
+/// for a new address and registration still allows it. Runs inside the
+/// transaction that used the link up.
+async fn redeemed_user(
+    state: &AppState,
+    tx: &mut sqlx::AnyConnection,
+    link: &auth_tokens::RedeemedLink,
+    now: i64,
+) -> AppResult<(users::User, bool)> {
+    let (user, created) = match &link.user_id {
         Some(id) => {
-            let u = users::by_id(&mut *tx, &id)
+            let u = users::by_id(&mut *tx, id)
                 .await?
                 .filter(|u| !u.disabled)
                 .ok_or(AppError::AuthFailed("invalid_or_expired_link"))?;
@@ -229,7 +299,7 @@ pub async fn verify_link(
                 let open_ok = reg.mode == RegistrationMode::Open && reg.domain_allowed(&link.email);
                 let group_ok = !open_ok
                     && kinds.is_empty()
-                    && group_invite_allows(&state, &mut *tx, &link.email, now).await?;
+                    && group_invite_allows(state, &mut *tx, &link.email, now).await?;
                 if reg.mode == RegistrationMode::Closed
                     || (!open_ok && kinds.is_empty() && !group_ok)
                 {
@@ -258,11 +328,53 @@ pub async fn verify_link(
     };
     // An admin's member invite is redeemed by signing in.
     let mut user = user;
-    if invites::consume_member_invites(&mut tx, &user.email, &user.id, now).await? > 0 {
+    if invites::consume_member_invites(tx, &user.email, &user.id, now).await? > 0 {
         users::grant_member(&mut *tx, &user.id).await?;
         user.roles.member = true;
     }
     users::touch_login(&mut *tx, &user.id, now).await?;
+    Ok((user, created))
+}
+
+/// The `409 app_sign_in` answer to a browser that opened a link Faro Ally
+/// asked for. It carries the app's label so the page can say which app; the
+/// label was typed by whoever asked for the link, and the page shows it as
+/// that.
+fn app_sign_in_response(label: &str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({
+            "error": "app_sign_in",
+            "message": "this link signs in the Faro Ally app, not a browser",
+            "label": label,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /v1/auth/magic-link/verify`
+///
+/// A link Faro Ally asked for is not accepted here and is **not used up**:
+/// the answer is `409 app_sign_in`, and the page hands the token to the app.
+pub async fn verify_link(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<VerifyRequest>,
+) -> AppResult<Response> {
+    let token = req.token.trim();
+    if !is_token_shaped(token) {
+        return Err(AppError::AuthFailed("invalid_or_expired_link"));
+    }
+    let hash = state.hasher().hash(TokenPurpose::MagicLink, token);
+    let now = state.now_ms();
+
+    let mut tx = state.db().begin_write().await?;
+    if let Some(Some(app)) = auth_tokens::live_magic_link_app(&mut *tx, &hash, now).await? {
+        return Ok(app_sign_in_response(&app.label));
+    }
+    let link = auth_tokens::consume_magic_link(&mut tx, &hash, now)
+        .await?
+        .ok_or(AppError::AuthFailed("invalid_or_expired_link"))?;
+    let (user, created) = redeemed_user(&state, &mut tx, &link, now).await?;
     tx.commit().await?;
 
     let cookie = session::create(&state, &user).await?;
@@ -274,7 +386,86 @@ pub async fn verify_link(
         .into_response())
 }
 
+/// `POST /v1/auth/app/finish` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppFinishRequest {
+    /// The token from the emailed link.
+    pub token: String,
+    /// The verifier whose [`app_challenge`] the app sent to [`app_start`].
+    pub verifier: String,
+}
+
+impl std::fmt::Debug for AppFinishRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppFinishRequest { .. }")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AppFinishResponse {
+    /// The app's bearer token: `Authorization: Bearer <session_token>`.
+    /// Returned once.
+    pub session_token: String,
+    pub user: users::User,
+    /// True if this sign-in created the account.
+    pub created: bool,
+}
+
+impl std::fmt::Debug for AppFinishResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppFinishResponse")
+            .field("user", &self.user.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `POST /v1/auth/app/finish`: trade an app's sign-in link and its verifier
+/// for an app session.
+///
+/// A link no app asked for, and a verifier that doesn't match, get the same
+/// answer as a bad link, and **leave the link unused**: whoever intercepted
+/// a link can neither sign in with it nor spend it.
+pub async fn app_finish(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<AppFinishRequest>,
+) -> AppResult<Json<AppFinishResponse>> {
+    const BAD: AppError = AppError::AuthFailed("invalid_or_expired_link");
+    let token = req.token.trim();
+    if !is_token_shaped(token) || !is_token_shaped(&req.verifier) {
+        return Err(BAD);
+    }
+    let hash = state.hasher().hash(TokenPurpose::MagicLink, token);
+    let now = state.now_ms();
+
+    let mut tx = state.db().begin_write().await?;
+    let Some(Some(app)) = auth_tokens::live_magic_link_app(&mut *tx, &hash, now).await? else {
+        return Err(BAD);
+    };
+    // `blake3::Hash` compares in constant time.
+    let mut stored = [0u8; 32];
+    if hex::decode_to_slice(&app.challenge, &mut stored).is_err()
+        || blake3::Hash::from(stored) != blake3::Hash::from(app_challenge_bytes(&req.verifier))
+    {
+        return Err(BAD);
+    }
+    let link = auth_tokens::consume_magic_link(&mut tx, &hash, now)
+        .await?
+        .ok_or(BAD)?;
+    let (user, created) = redeemed_user(&state, &mut tx, &link, now).await?;
+    tx.commit().await?;
+
+    let session_token = session::create_app(&state, &user, &app.label).await?;
+    tracing::info!(user = %user.id, "app session created");
+    Ok(Json(AppFinishResponse {
+        session_token: session_token.as_str().to_owned(),
+        user,
+        created,
+    }))
+}
+
 /// `POST /v1/auth/logout`: always succeeds and always clears the cookie.
+/// An app's bearer session ends the same way.
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     if let Some(s) = session::from_headers(&state, &headers).await? {
         sessions::delete(state.db().pool(), &s.session_hash).await?;

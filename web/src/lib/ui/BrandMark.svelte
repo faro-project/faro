@@ -4,11 +4,12 @@
 	// recolours it (assets/brand/README.md). Its alt text and tooltip are
 	// the instance's name, so it reads as the instance's, not Faro's.
 	//
-	// The logo is the PNG the server re-encoded, served from this origin.
+	// The logo is the PNG the server re-encoded, served from this origin (in
+	// Faro Ally, fetched by the app's core and shown from a blob: URL).
 	// In the dark theme it sits on a white plate (--logo-plate), so a logo
 	// made for a light background stays readable.
 
-	import { apiUrl } from '#lib/api.ts';
+	import { platform } from '#platform';
 	import { logoPath, logoWidth } from '#lib/branding.ts';
 	import type { BrandingLogo } from '#lib/types.ts';
 	import Logo from './Logo.svelte';
@@ -21,13 +22,28 @@
 
 	let height = $derived(size === 'header' ? 22 : 56);
 	let path = $derived(logoPath(logo));
+
+	let src = $state<string | null>(null);
+	$effect(() => {
+		const p = path;
+		src = null;
+		if (!p) return;
+		let live = true;
+		platform.imageUrl(p).then(
+			(u) => {
+				if (live) src = u;
+			},
+			() => {}
+		);
+		return () => (live = false);
+	});
 </script>
 
 <span class="brand-mark {size}">
-	{#if logo && path}
+	{#if logo && src}
 		<img
 			class="instance-logo"
-			src={apiUrl(path)}
+			{src}
 			alt={name}
 			title={name}
 			width={logoWidth(logo, height)}

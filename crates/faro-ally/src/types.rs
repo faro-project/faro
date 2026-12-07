@@ -1,0 +1,252 @@
+//! What the core tells the shell and the pages: the command contract's
+//! types (apps/ally/README.md). Everything here is `snake_case` JSON.
+
+use crate::error::CoreError;
+use faro_proto::push::{PushEnvironment, PushPlatform};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppInfo {
+    pub version: String,
+    /// `macos`, `windows`, `linux`, `ios` or `android`.
+    pub platform: String,
+    pub mobile: bool,
+    /// A development build: `http://localhost` instances are allowed.
+    pub dev: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserBrief {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    /// The instance's id or key is no longer the pinned one.
+    IdentityChanged,
+    /// The instance has no app sign-in.
+    InstanceTooOld,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushState {
+    /// Not a phone, or the instance has no relay or names another one.
+    Unavailable,
+    Off,
+    On,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppAccount {
+    pub id: String,
+    /// Without a trailing slash.
+    pub instance_url: String,
+    pub instance_name: String,
+    pub instance_id: String,
+    pub identity_key_id: String,
+    pub signed_in: bool,
+    pub user: Option<UserBrief>,
+    pub problem: Option<Problem>,
+    pub notifications: bool,
+    pub push: PushState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountList {
+    pub accounts: Vec<AppAccount>,
+    pub active: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstanceProbe {
+    pub instance_url: String,
+    pub instance_name: String,
+    pub instance_id: String,
+    pub identity_key_id: String,
+    pub server_version: String,
+    pub supported: bool,
+    pub push_relay: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub retry_after_secs: Option<u64>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiBytes {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingSignIn {
+    pub account: String,
+    pub email: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MemberCount {
+    pub member_id: String,
+    pub display_name: String,
+    pub is_self: bool,
+    pub urgent: u32,
+    pub normal: u32,
+    pub newest_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountSummary {
+    pub account: String,
+    /// False if the last poll failed; the counts are then the previous ones.
+    pub ok: bool,
+    pub checked_at_ms: i64,
+    pub members: Vec<MemberCount>,
+}
+
+/// A link the app was opened with that the pages must handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PendingLink {
+    Invite {
+        /// The account on the link's instance, or `null` if the instance
+        /// isn't in the app yet: the pages add it first, showing its name.
+        account: Option<String>,
+        /// Without a trailing slash.
+        instance_url: String,
+        token: String,
+    },
+}
+
+/// A notification the shell should show. Never anything decrypted: only
+/// what the instance's own alert email says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notification {
+    pub account: String,
+    pub member_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// What the core tells the shell as things happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    AccountsChanged(AccountList),
+    SummaryChanged(Vec<AccountSummary>),
+    SigninFinished { account: String },
+    SigninFailed(CoreError),
+    LinkReceived,
+    Notify(Notification),
+}
+
+/// Where the core's events go. The shell forwards them to the window and
+/// the notification centre.
+pub trait Events: Send + Sync {
+    fn emit(&self, event: Event);
+}
+
+/// An [`Events`] that drops everything.
+pub struct NoEvents;
+
+impl Events for NoEvents {
+    fn emit(&self, _event: Event) {}
+}
+
+/// This phone's push address, as the system gave it to the app.
+#[derive(Clone)]
+pub struct PushToken {
+    pub platform: PushPlatform,
+    pub environment: PushEnvironment,
+    pub token: String,
+}
+
+impl std::fmt::Debug for PushToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushToken")
+            .field("platform", &self.platform)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type TokenFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<PushToken, CoreError>> + Send + 'a>>;
+
+/// How the core gets the phone's push address. The shell implements it
+/// with the platform's plugin; a computer has none.
+pub trait PushTokens: Send + Sync {
+    /// With `prompt`, ask the person for permission if they haven't been
+    /// asked. Without it, answer only if permission is already given.
+    /// Errors: `permission_denied`, `push_unavailable`.
+    fn token(&self, prompt: bool) -> TokenFuture<'_>;
+}
+
+// ---------------------------------------------------------------------------
+// What is kept on disk (`accounts.json`). Never a secret.
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PushRecord {
+    pub platform: PushPlatform,
+    pub registered_at_ms: i64,
+    /// BLAKE3 of the push address the registration was made with, to
+    /// notice when the system changes it.
+    pub token_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PendingRecord {
+    pub email: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub id: String,
+    /// Normalized, ending in `/`.
+    pub instance_url: String,
+    pub instance_name: String,
+    pub instance_id: String,
+    pub identity_pubkey: faro_proto::SignPublicKey,
+    /// The relay the instance last said it sends through.
+    #[serde(default)]
+    pub push_relay: Option<String>,
+    #[serde(default)]
+    pub user: Option<UserBrief>,
+    #[serde(default)]
+    pub signed_in: bool,
+    #[serde(default)]
+    pub problem: Option<Problem>,
+    #[serde(default = "yes")]
+    pub notifications: bool,
+    #[serde(default)]
+    pub push: Option<PushRecord>,
+    #[serde(default)]
+    pub pending: Option<PendingRecord>,
+    /// Counts start here: when the person last looked (the instance's clock).
+    #[serde(default)]
+    pub seen_at_ms: i64,
+    /// Per member, the newest urgent item already notified about.
+    #[serde(default)]
+    pub notified: BTreeMap<String, i64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct AccountsFile {
+    pub v: u32,
+    #[serde(default)]
+    pub active: Option<String>,
+    #[serde(default)]
+    pub accounts: Vec<Record>,
+}

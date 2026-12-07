@@ -1,0 +1,182 @@
+// What differs between the web app in a browser and the same pages in the
+// Faro Ally app (docs/ALLY-APP.md §6.3). Pages import `#platform`, which is
+// `web.ts` in the browser build and `app.ts` in the app build (the alias is
+// in vite.config.ts); both implement `Platform`.
+//
+// The app's types mirror the command contract in apps/ally/README.md, which
+// the Rust core implements. Change both together.
+
+/** What a transport hands back: the answer, not yet read as the API's. */
+export interface TransportResponse {
+	status: number;
+	/** The browser's status text, which the app's core doesn't pass on. */
+	statusText?: string;
+	/** `Retry-After` as a number, unchecked; null without one. */
+	retryAfterSecs: number | null;
+	/** The body as text: JSON, or empty. */
+	text: string;
+}
+
+export interface RequestOptions {
+	/** Refuse an answer larger than this (`too_large`), before it is parsed. */
+	maxBytes?: number;
+	/** A raw body with its own content type instead of JSON (an upload). */
+	raw?: { data: Blob; contentType: string };
+}
+
+/**
+ * One request to the instance's API. `body` is JSON text. Fails with an
+ * `ApiError` only when there is no answer (`network`, `too_large`, or in the
+ * app a refusal by the core); an HTTP error is an answer.
+ */
+export type Transport = (
+	method: string,
+	path: string,
+	body?: string,
+	opts?: RequestOptions
+) => Promise<TransportResponse>;
+
+/** What `redirect` reads of a page's URL (SvelteKit's `page.url` is read-only). */
+export interface PageUrl {
+	pathname: string;
+	searchParams: { get(name: string): string | null };
+}
+
+/** Pages that only the instance's own website has, never the app. */
+export type WebOnlyPath = '/admin' | '/setup';
+
+export interface Platform {
+	readonly isApp: boolean;
+	/**
+	 * Resolves when pages may render and make requests. In the app: once the
+	 * account the window shows is known and its store is loaded.
+	 */
+	ready(): Promise<void>;
+	request: Transport;
+	/** What pages remember between visits, or null where nothing can be kept. */
+	store(): Storage | null;
+	/** End this session on the instance. */
+	signOut(): Promise<void>;
+	/** Open a link outside the pages: `https:` and `mailto:` only. */
+	openExternal(url: string): Promise<void>;
+	/** Open a page only the instance's website has. */
+	openOnWeb(path: WebOnlyPath): Promise<void>;
+	/** A URL an `<img>` can show for an image under the API (the instance's logo). */
+	imageUrl(path: string): Promise<string>;
+	/** The instance's origin, for links that must name it (enrollment). */
+	instanceOrigin(): string;
+	/** Where to send the person instead of the page at `url`, or null to show it. */
+	redirect(url: PageUrl): string | null;
+	/** The account the window shows, for the header's switcher; null in a browser. */
+	readonly account: { name: string; href: string } | null;
+}
+
+// ---- The app's commands (apps/ally/README.md) ----------------------------
+
+export interface AppInfo {
+	version: string;
+	platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android';
+	mobile: boolean;
+	/** A development build: `http://localhost` instances are allowed. */
+	dev: boolean;
+}
+
+export type AccountProblem = 'identity_changed' | 'instance_too_old';
+
+export interface AppAccount {
+	/** Local to this app: `acct_` and 16 hex characters. */
+	id: string;
+	/** `https://faro.example.org`, with any path, without a trailing slash. */
+	instance_url: string;
+	/** The instance's own name, as it last said it. Operator text: show it as text. */
+	instance_name: string;
+	instance_id: string;
+	/** A short fingerprint of the pinned identity key, for display. */
+	identity_key_id: string;
+	signed_in: boolean;
+	/** Who signed in, as the instance last said. */
+	user: { id: string; email: string; display_name: string } | null;
+	problem: null | AccountProblem;
+	/** Desktop notifications from the poll, for this account. */
+	notifications: boolean;
+	/** `unavailable`: not a phone, or the instance has no relay or names another one. */
+	push: 'unavailable' | 'off' | 'on';
+}
+
+export interface AccountList {
+	accounts: AppAccount[];
+	/** The account the window is showing, if any. */
+	active: string | null;
+}
+
+export interface InstanceProbe {
+	instance_url: string;
+	instance_name: string;
+	instance_id: string;
+	identity_key_id: string;
+	server_version: string;
+	/** The instance offers app sign-in (`ally_app` in `/.well-known/faro`). */
+	supported: boolean;
+	/** The instance uses this app's relay, so push can be turned on. */
+	push_relay: boolean;
+}
+
+export interface ApiResponse {
+	status: number;
+	retry_after_secs: number | null;
+	/** The response body as text: JSON, or empty. */
+	body: string;
+}
+
+export interface ApiBytes {
+	status: number;
+	content_type: string | null;
+	body_b64: string;
+}
+
+export interface PendingSignIn {
+	account: string;
+	email: string;
+	expires_at_ms: number;
+}
+
+export interface AccountSummary {
+	account: string;
+	/** False if the last poll failed; the counts are then the previous ones. */
+	ok: boolean;
+	checked_at_ms: number;
+	members: {
+		member_id: string;
+		display_name: string;
+		is_self: boolean;
+		/** Since the person last opened this account in the app. */
+		urgent: number;
+		normal: number;
+		newest_ms: number | null;
+	}[];
+}
+
+/** A link the app was opened with that the pages must handle. */
+export type PendingLink = {
+	kind: 'invite';
+	/** Null if the link's instance isn't in the app yet: add it first. */
+	account: string | null;
+	/** Without a trailing slash. */
+	instance_url: string;
+	token: string;
+};
+
+/** How a command fails. */
+export interface CommandError {
+	code: string;
+	message: string;
+}
+
+/** The events the shell sends the window, with their payloads. */
+export interface AppEvents {
+	'accounts-changed': AccountList;
+	'summary-changed': AccountSummary[];
+	'signin-finished': { account: string };
+	'signin-failed': CommandError;
+	'link-received': null;
+}

@@ -1,0 +1,25 @@
+# Build-context exclusions for deploy/push-relay/Dockerfile (BuildKit reads
+# <Dockerfile>.dockerignore next to the Dockerfile; the context is the
+# repository root). Keeps secrets and build output out of the image.
+
+**/target
+.git
+**/node_modules
+web/build
+web/.svelte-kit
+**/*.db
+**/*.db-wal
+**/*.db-shm
+/data
+**/.DS_Store
+.claude
+scratch
+
+# Local deployment state.
+deploy/faro.env
+deploy/.env
+deploy/backups
+deploy/*.tar
+deploy/push-relay/relay.env
+deploy/push-relay/.env
+deploy/push-relay/secrets

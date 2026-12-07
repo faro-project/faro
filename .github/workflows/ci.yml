@@ -167,6 +167,8 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      # The same pages built for the Faro Ally app (web/build-app).
+      - run: npm run build:app
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
           toolchain: stable
@@ -191,12 +193,15 @@ jobs:
           tool: cargo-deny
       - run: cargo deny --all-features check licenses bans sources advisories
       # The crates outside the workspace, under the same policy: the iOS
-      # build's uniffi-bindgen (its own lockfile) and the fuzz harnesses
-      # (no lockfile: resolved now, as `cargo fuzz` would). Neither ships,
-      # but both run here and on developers' machines.
+      # build's uniffi-bindgen (its own lockfile), the Faro Ally shell (its
+      # own lockfile, and it would ship) and the fuzz harnesses (no
+      # lockfile: resolved now, as `cargo fuzz` would). The first and the
+      # last don't ship, but both run here and on developers' machines.
       - name: Crates outside the workspace
         run: |
           cargo deny --manifest-path apps/ios/uniffi-bindgen/Cargo.toml --config deny.toml \
+            --all-features check licenses bans sources advisories
+          cargo deny --manifest-path apps/ally/src-tauri/Cargo.toml --config deny.toml \
             --all-features check licenses bans sources advisories
           for c in crates/*/fuzz; do
             cargo deny --manifest-path "$c/Cargo.toml" --config deny.toml \

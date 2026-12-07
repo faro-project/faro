@@ -97,6 +97,12 @@ pub trait RoleMetadata: Serialize + DeserializeOwned {
     /// parsed payload and before signing, so the signer refuses to produce
     /// documents clients would reject.
     fn validate(&self) -> Result<(), String>;
+    /// Checks that apply only when producing a document, on top of
+    /// [`validate`](Self::validate): what a reader must tolerate from a
+    /// newer signer but a signer must never write itself.
+    fn validate_for_signing(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Which keys may sign for a role, and how many must.
@@ -219,6 +225,17 @@ impl RoleMetadata for Root {
 
 /// What kind of artifact a target is. Clients only ever select the kinds
 /// they consume; the server mirror fetches all of them.
+///
+/// **A kind this build doesn't know parses as [`TargetKind::Unknown`]**
+/// instead of failing the whole document. `targets.json` is read whole, so
+/// without this, the first release that listed a new kind would make every
+/// older client unable to read the file, and so unable to update to a
+/// build that could. An unknown target is never selected
+/// ([`VerifiedTargets::select_with`](crate::VerifiedTargets::select_with)),
+/// and the signer refuses to sign one
+/// ([`RoleMetadata::validate_for_signing`]). Verification is over the
+/// envelope's own payload bytes, never over a re-serialized document, so
+/// reading a kind as `Unknown` loses nothing a signature covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TargetKind {
@@ -230,6 +247,11 @@ pub enum TargetKind {
     Blocklist,
     /// `faro-server` release.
     Server,
+    /// The Faro Ally desktop app (docs/ALLY-APP.md §13.2).
+    Ally,
+    /// A kind added after this build. Skipped, never selected, never signed.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Per-artifact selection hints. Deliberately not `deny_unknown_fields`, so
@@ -335,6 +357,19 @@ impl RoleMetadata for Targets {
             }
         }
         Ok(())
+    }
+
+    /// A signer never writes a kind it doesn't know: serialized, it would
+    /// be the literal `unknown`, which means nothing to anyone.
+    fn validate_for_signing(&self) -> Result<(), String> {
+        match self
+            .targets
+            .iter()
+            .find(|(_, f)| f.custom.kind == TargetKind::Unknown)
+        {
+            Some((name, _)) => Err(format!("target {name:?}: unknown kind")),
+            None => Ok(()),
+        }
     }
 }
 

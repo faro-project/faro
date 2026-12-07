@@ -3,7 +3,11 @@
 	// bundle with their licence texts. `npm run build` writes them to
 	// /third-party-licenses.txt (scripts/third-party.ts); this page shows
 	// that file. The programs' own notices ship with them.
+	//
+	// Faro Ally's window may fetch nothing (its CSP's connect-src is the app's
+	// IPC only), so there the file is shown in a frame from the app's bundle.
 	import { onMount } from 'svelte';
+	import { platform } from '#platform';
 
 	const NOTICES = '/third-party-licenses.txt';
 
@@ -11,6 +15,7 @@
 	let error = $state('');
 
 	onMount(async () => {
+		if (platform.isApp) return;
 		try {
 			const r = await fetch(NOTICES, { cache: 'no-cache' });
 			if (!r.ok) throw new Error(`${r.status}`);
@@ -36,16 +41,21 @@
 
 <section class="card">
 	<h2>This web app</h2>
-	<p>
-		The pages you are using include the packages below. The same text is available as a
-		<a href={NOTICES} download>plain text file</a>.
-	</p>
-	{#if error}
-		<div class="notice error" role="alert"><p>{error}</p></div>
-	{:else if text === null}
-		<p class="muted" role="status">Loading…</p>
+	{#if platform.isApp}
+		<p>The pages you are using include the packages below.</p>
+		<iframe class="notices" src={NOTICES} title="Licences of the packages in these pages"></iframe>
 	{:else}
-		<pre class="notices">{text}</pre>
+		<p>
+			The pages you are using include the packages below. The same text is available as a
+			<a href={NOTICES} download>plain text file</a>.
+		</p>
+		{#if error}
+			<div class="notice error" role="alert"><p>{error}</p></div>
+		{:else if text === null}
+			<p class="muted" role="status">Loading…</p>
+		{:else}
+			<pre class="notices">{text}</pre>
+		{/if}
 	{/if}
 </section>
 
@@ -67,5 +77,14 @@
 		font-size: 0.75rem;
 		line-height: 1.6;
 		margin: 0.75rem 0 0;
+	}
+
+	iframe.notices {
+		display: block;
+		width: 100%;
+		height: 32rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: var(--surface);
 	}
 </style>

@@ -479,8 +479,12 @@ fn pack_data(manifest: &Path, payload: &Path, out: &Path) -> Result<()> {
 }
 
 fn parse_kind(kind: &str) -> Result<TargetKind> {
-    serde_json::from_value(serde_json::Value::String(kind.to_owned()))
-        .with_context(|| format!("--kind {kind:?}: expected client, model, blocklist or server"))
+    // An unknown word parses as `TargetKind::Unknown` (so old clients can
+    // skip new kinds); it is never something to publish.
+    match serde_json::from_value(serde_json::Value::String(kind.to_owned())) {
+        Ok(k) if k != TargetKind::Unknown => Ok(k),
+        _ => anyhow::bail!("--kind {kind:?}: expected client, model, blocklist, server or ally"),
+    }
 }
 
 fn read_roots(root: &Path, updates: &[PathBuf]) -> Result<Vec<Vec<u8>>> {

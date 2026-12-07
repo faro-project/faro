@@ -16,6 +16,8 @@
 // isn't there, so it isn't offered to a sign-in with another address after
 // that.
 
+import { localStore } from '../storage.ts';
+
 export type InviteKind = 'ally' | 'group';
 
 const KEYS: Record<InviteKind, string> = {
@@ -32,7 +34,7 @@ export interface PendingInvite {
 
 export function savePendingInvite(token: string, email: string | null, kind: InviteKind = 'ally') {
 	try {
-		localStorage.setItem(KEYS[kind], JSON.stringify({ token, email, saved_at: Date.now() }));
+		localStore()?.setItem(KEYS[kind], JSON.stringify({ token, email, saved_at: Date.now() }));
 	} catch {
 		// No storage: the person opens the invitation link again after signing in.
 	}
@@ -40,7 +42,7 @@ export function savePendingInvite(token: string, email: string | null, kind: Inv
 
 export function pendingInvite(kind: InviteKind = 'ally'): PendingInvite | null {
 	try {
-		const raw = localStorage.getItem(KEYS[kind]);
+		const raw = localStore()?.getItem(KEYS[kind]);
 		if (!raw) return null;
 		const v = JSON.parse(raw) as { token?: unknown; email?: unknown; saved_at?: unknown };
 		if (typeof v.token !== 'string' || typeof v.saved_at !== 'number') return null;
@@ -70,7 +72,7 @@ export function inviteMayBeFor(p: PendingInvite | null, email: string | null | u
 
 export function clearPendingInvite(kind: InviteKind = 'ally') {
 	try {
-		localStorage.removeItem(KEYS[kind]);
+		localStore()?.removeItem(KEYS[kind]);
 	} catch {
 		// Nothing to clear.
 	}

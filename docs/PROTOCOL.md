@@ -73,6 +73,8 @@ Tags in use:
 | `faro/device-inbox-key/v1` | Device-signed inbox key a block list is sealed to (§12.1) |
 | `faro/block-list/v1` | Member-signed, versioned block list (§12.2) |
 | `faro/block-list-body/v1` | Sealed block list AAD (§12.3) |
+| `faro/push-send/v1` | Instance-signed request to the push relay (§14.3) |
+| `faro/push-handle/v1` | AAD of a push handle, as the bare tag bytes (§14.2). Only the relay seals and opens one |
 
 ## 3. Events and the hash chain
 
@@ -855,3 +857,80 @@ Signed structures change by getting a new format and a new domain-separation tag
 | Device inbox key (§12.1) | New structure, `faro/device-inbox-key/v1`, signed by the device key | None: nothing could be sealed to a device before |
 | Block list (§12.2, §12.3) | New structure, `faro/block-list/v1`, member-signed and sealed under `faro/block-list-body/v1` | None |
 | Heartbeat (§7, §12.4) | Optional `block_list_applied`, appended to the signed bytes only when present, under its own label | Unchanged: a heartbeat without it signs the same bytes, so `faro/heartbeat/v1` stays |
+| Push send (§14.3) | New structure, `faro/push-send/v1`, signed by the **instance identity key**. It is the first thing that key signs: until now it was only pinned by clients and used to derive the instance's token-hashing key | None |
+| Update targets (§8.1) | A target whose `kind` a client doesn't know is skipped instead of making the whole `targets.json` unreadable, and the signer refuses to sign one. `ally` is a kind | Unchanged on the wire. No release was published under the old rule |
+
+## 14. The Faro Ally app: sign-in and push
+
+Faro Ally (docs/ALLY-APP.md, docs/ALLY-APP-PLAN.md) is not a device. It holds no device key and signs nothing. It is a second way for a person to hold a session, and on a phone it can be woken by a push. Nothing in this section changes what an ally can read or how items are sealed.
+
+### 14.1 App sign-in
+
+A browser signs in by opening an emailed link (`/auth/verify#token=…`), which sets a cookie. An app can't receive a cookie that way, and a link that signed in whoever opened it would sign in anything that can register a URL scheme. So the app's sign-in is bound to the app that asked:
+
+1. The app makes a random **verifier**: 32 bytes, as unpadded base64url. It never leaves the app.
+2. `POST /v1/auth/app/start { email, challenge, label }`, where `challenge` is 64 lowercase hex characters: `BLAKE3-derive-key("faro app-sign-in challenge v1", verifier)`, over the verifier's base64url text. `label` is the app's name for itself, shown where the person sees their sessions and never checked. The answer is `202` whether or not the address has an account, as for a browser.
+3. The instance emails the same kind of link, stored with the challenge. The email says the Faro Ally app asked. It never repeats `label`, which whoever asked for the link wrote.
+4. A browser that opens the link gets `409 app_sign_in` from `POST /v1/auth/magic-link/verify`, with the label. **The link is not consumed.** The page offers `faro-ally://signin?i=<instance>#t=<token>`.
+5. `POST /v1/auth/app/finish { token, verifier }` answers `{ session_token, user, created }` if the link is live, was asked for by an app, and `challenge` matches the verifier (compared in constant time). Anything else is `401 invalid_or_expired_link` and leaves the link unused, so someone who intercepts a link can neither sign in with it nor spend it.
+
+The app accepts a link only for a sign-in it started itself, to the same instance, within the link's 15 minutes. It sends the token nowhere otherwise.
+
+**App sessions.** `session_token` is sent as `Authorization: Bearer <token>`. It is stored the way a browser's session id is, as a keyed hash, with `kind = app`.
+
+- A request with an `Authorization` header is judged by it alone, and a cookie on the same request is ignored. A bearer token must name an app session and a cookie a browser session: neither works as the other.
+- A device request also carries `Authorization` (§6). It is told apart by its `faro-device` header.
+- An app session expires 90 days after it was last used. A browser session still expires 30 days after sign-in.
+- An app session is never an admin session: every admin route answers `403 app_session`.
+- `GET /v1/me/sessions` lists a person's sessions (kind, label, when created and last used, whether it has a push registration, never a token). `DELETE /v1/me/sessions/{id}` ends one; `id` is the first 24 hex characters of the stored hash.
+
+The app pins the instance's `instance_id` and `identity_pubkey` from `/.well-known/faro` when the account is added. If either later differs, it marks the account and sends nothing more, the session token included.
+
+### 14.2 Push handles
+
+Apple and Google deliver a push only from whoever holds the app's signing key with them. A self-hosted instance can't hold that key, so pushes go through a **relay** the project runs (`relay/`, `faro-push-relay`). An instance uses it only if its operator sets `push.relay_url`, and a person only if they turn push on in the app on their phone. `/.well-known/faro` names the relay in `ally_app.push_relay`, and the app offers push only when that is the relay it was built for.
+
+The app sends the relay `POST /v1/handles { platform, token, environment, instance_key }`: the phone's push address (`token`), `apns` or `fcm`, Apple's `production` or `sandbox`, and the pinned identity key of the one instance that may use the result. The relay answers `{ handle, expires_at_ms }`:
+
+```
+handle = "fph1." ‖ base64url( key_id(1) ‖ nonce(24) ‖ XChaCha20-Poly1305(K, nonce, body, aad) )
+body   = JSON { platform, environment, token, instance_key, issued_at_ms }
+aad    = the bare bytes "faro/push-handle/v1"
+```
+
+`K` is a key only the relay holds. The relay keeps no database: a handle is its own record. It works for 60 days, and the app asks for a new one after 7, when the system changes the push address, or when the instance no longer has one. The app gives the handle to its instance (`PUT /v1/me/push-registration { platform, handle }`, app sessions only), which stores it against the session and deletes it with the session. The instance never sees the push address, and the relay never sees who the person is.
+
+### 14.3 Sends
+
+When the notifier has something for a person with a registration, the instance asks the relay to wake the phone:
+
+```
+POST /v1/push { v: 1, handle, id, sent_at_ms, urgent, sig }
+sig = Ed25519(instance identity key,
+        Canonical("faro/push-send/v1").str(handle).str(id).i64(sent_at_ms).u16(urgent ? 1 : 0))
+```
+
+`id` is 32 lowercase hex characters, fresh for each send. Unknown fields are refused. **There is no field for words.** The relay opens the handle, checks `sig` against the `instance_key` sealed inside it, and asks Apple or Google to show one of two fixed sentences with the title "Faro":
+
+| `urgent` | The phone shows |
+|---|---|
+| `true` | New urgent alert. Open Faro Ally to view. |
+| `false` | Something new. Open Faro Ally to view. |
+
+So a handle is useless to anyone but the instance it was made for, and an instance can make a phone show nothing but those sentences. `id` is passed on as the collapse id, so a replayed send replaces the notification it copies.
+
+| The relay answers | When |
+|---|---|
+| `200 { "status": "sent" }` | Apple or Google accepted it |
+| `400` | Not a send, a handle that doesn't open, or `sent_at_ms` more than 5 minutes from the relay's clock |
+| `403` | The signature isn't the handle's instance's |
+| `410` | The handle has expired, or Apple or Google said the push address is gone. The instance deletes the registration |
+| `413` | A body over 64 KiB |
+| `429` | A limit (below), with `Retry-After` |
+| `502`, `503` | Apple or Google refused or couldn't be reached; the relay has no key for that platform |
+
+The checks run in that order, and the limits that belong to a phone (6 sends a minute, counted per push address) and to an instance (600 a minute, per identity key) are spent only after the signature verifies. A limit per network address (1,200 sends a minute, 30 handles an hour) covers everything before it.
+
+**The instance** sends one wake per person per notifier pass, before the emails and whatever happens to them, and marks each notification so it is pushed once. A relay that fails or is slow delays nothing: the email is the notification, and the push is a faster way to learn there is one.
+
+**What the relay and the push service learn:** that a phone has Faro Ally, which instance (by identity key and network address) woke it and when, and whether it was urgent. Not who the person is on the instance, whom they support, which member or device the item is about, or anything from the item.

@@ -149,7 +149,9 @@ impl VerifiedTargets {
     /// Selection with every knob.
     ///
     /// Candidates are targets of the requested `kind` whose platform and
-    /// arch match (or are `any`) and whose `min_os` is satisfied.
+    /// arch match (or are `any`) and whose `min_os` is satisfied. A target
+    /// whose kind this build doesn't know ([`TargetKind::Unknown`]) is
+    /// never one.
     ///
     /// * `Channel::Named(c)`: the highest semver among candidates listed in
     ///   channel `c`.
@@ -184,7 +186,10 @@ impl VerifiedTargets {
     fn select_filtered(&self, q: &Selection<'_>, client: Option<&Version>) -> Option<TargetInfo> {
         let candidates = self.iter().filter(|t| {
             let c = &t.custom;
+            // A kind this build doesn't know is never a candidate, even
+            // for a caller that asks for `Unknown`.
             c.kind == q.kind
+                && c.kind != TargetKind::Unknown
                 && (c.platform == q.platform || c.platform == "any")
                 && (c.arch == q.arch || c.arch == "any")
                 && os_ok(c.min_os.as_deref(), q.os_version)

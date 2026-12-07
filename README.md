@@ -37,6 +37,7 @@ There is no central Faro service. A church, a college, a small group or one pers
 - [Blocking websites](docs/BLOCKING.md): member-chosen site blocking, built on the Mac and Windows clients and in beta, with an unblock delay and alerts to allies. Android and the iPhone joining the shared list are still to come.
 - [iOS client](docs/IOS.md): the iPhone client, which blocks rather than watches, and what it can and can't do.
 - [Android client](docs/ANDROID.md) and [its README](apps/android/README.md): the design and build notes for the Android app, which isn't published.
+- [Faro Ally](docs/ALLY-APP.md): an app for allies (Mac, Windows, iPhone and Android), so that reading reports doesn't depend on code the instance serves. In development and not released; [the plan](docs/ALLY-APP-PLAN.md) says what is built.
 
 **Working on Faro**
 
@@ -54,7 +55,8 @@ crates/        Rust crates: faro-proto, faro-crypto, faro-core, faro-client, far
                faro-mobile (iPhone) and faro-android
 server/        faro-server, the self-hosted instance
 web/           the web app (SvelteKit) that every instance serves
-apps/          the iPhone app (apps/ios) and the Android app (apps/android)
+apps/          the iPhone app (apps/ios), the Android app (apps/android) and Faro Ally (apps/ally, in development)
+relay/         the push relay (faro-push-relay) that the project is meant to run; not in service
 deploy/        the Dockerfile, Docker Compose file, systemd unit and example settings for an instance
 installers/    the Mac package and the Windows MSI
 release/       the scripts that build and sign a release

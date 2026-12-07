@@ -68,6 +68,7 @@ pub mod mailer;
 pub mod meetings;
 pub mod messages;
 pub mod notify;
+pub mod push;
 pub mod ratelimit;
 pub mod retention;
 pub mod roles;

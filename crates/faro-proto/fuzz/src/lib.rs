@@ -1021,6 +1021,7 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
                 server_version: "1.0.0".into(),
                 min_client_version: "1.0.0".into(),
                 protocol: 1,
+                ally_app: None,
             },
         ),
         api(

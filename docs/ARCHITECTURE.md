@@ -312,7 +312,7 @@ Every urgent signal in this table, and removing an ally, reaches people as a tam
 2. The public-key directory: device signing keys and ally encryption keys, both counter-signed by members.
 3. **Encrypted mailbox**: accept signed and encrypted events and reports, and store the blobs.
 4. **Liveness monitor**: heartbeats → missed-check-in alerts.
-5. **Notifier**: email (Web Push is planned), timed by urgency. Notifications carry no content.
+5. **Notifier**: email (Web Push is planned), timed by urgency. Notifications carry no content. If the operator turns it on, it also wakes the Faro Ally app through the push relay (§4.6).
 6. Invites, relationships and instance administration.
 7. Update mirror.
 
@@ -406,6 +406,12 @@ The route table is `server/src/router.rs` (114 route registrations at the time o
 Everything else falls through to the embedded web app (`server/src/web.rs`); API paths it doesn't know keep the JSON 404.
 
 Device auth uses a device token **plus** an Ed25519 signature on every request, over the method, the path relative to the instance's base URL, the device, a timestamp and a hash of the body (PROTOCOL.md §6). Browser routes use the session cookie, which the CSRF middleware checks (§9). Behind a reverse proxy (`--behind-proxy`) the per-address rate limits read `X-Forwarded-For`, and only from a loopback or private peer; `faro-server doctor --behind-proxy` checks a configuration as that mode runs it (SELF-HOSTING.md).
+
+### 4.6 Faro Ally and the push relay (in development)
+
+**Faro Ally** is an app for allies, for macOS, Windows, iPhone and Android. It is in development and not released. It is a Tauri shell (`apps/ally`) around a second build of the web app, and all its network traffic goes through a Rust core (`crates/faro-ally`): the pages never reach the network themselves. It signs in with an emailed link and holds an app session (`Authorization: Bearer`, ending 90 days after last use, never an admin session). It polls `GET /v1/ally/summary` and shows notifications in the same words as the email. The design is [ALLY-APP.md](ALLY-APP.md), and [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md) says what changed from it.
+
+**The push relay** (`relay/`, binary `faro-push-relay`) is the one service the Faro project is meant to run, because only an app's publisher can send to Apple's and Google's push services. It keeps no database. It is off unless the operator sets `push.relay_url` and the ally turns push on in the app. A push shows one of two fixed sentences and names no one. The relay, and Apple or Google, can still learn that a phone has Faro Ally, which instance woke it (by its public key and address), when, and whether it was urgent ([ALLY-APP-PLAN.md §1](ALLY-APP-PLAN.md#what-the-relay-costs-plainly)). It is not in service yet.
 
 ---
 
@@ -621,7 +627,7 @@ What is built, what is in the beta, and what comes next. The dated, item-by-item
 
 - Linux client (capture on X11 and Wayland, packages), after a spike on GNOME, KDE and wlroots.
 - Browser extension, DNS and ETW signals, a full tamper table, a CLIP-head model, OCR.
-- Web Push, passkeys, signed web bundles and Subresource Integrity, the Faro Ally desktop app, OIDC and SAML sign-in.
+- Web Push, passkeys, signed web bundles and Subresource Integrity, OIDC and SAML sign-in. The Faro Ally app is in development (§4.6) and is not released.
 - Postgres and S3 support in earnest, `faro-server worker`, a Helm chart, reproducible builds, a third-party audit of the crypto and update design.
 - A tray app for pausing and ally management, if the agent's menu isn't enough.
 - Blocking on Android, and the iPhone taking the shared list ([BLOCKING.md §15](BLOCKING.md#15-rollout)).

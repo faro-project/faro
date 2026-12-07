@@ -381,6 +381,21 @@ impl Default for UpdatesConfig {
     }
 }
 
+/// Push notifications to Faro Ally on a phone (docs/ALLY-APP-PLAN.md §3.6).
+///
+/// Off unless `relay_url` is set. Apple and Google only let an app's
+/// publisher send to it, so the instance asks a relay the Faro project runs
+/// to wake the phone. With it on, the project's relay learns this
+/// instance's identity key and network address and when it alerts which
+/// phone. It is never told who anyone is or what happened
+/// ([`crate::push`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct PushConfig {
+    /// Base URL of the push relay, e.g. `https://push.faro-project.org`.
+    pub relay_url: Option<String>,
+}
+
 /// Check an update channel string (a channel name or `stable-1`).
 pub fn parse_update_channel(s: &str) -> Result<faro_update::Channel, ConfigError> {
     s.trim()
@@ -420,6 +435,7 @@ pub struct Config {
     pub device_limits: DeviceLimitsConfig,
     pub tls: TlsConfig,
     pub updates: UpdatesConfig,
+    pub push: PushConfig,
 }
 
 impl Default for Config {
@@ -441,6 +457,7 @@ impl Default for Config {
             device_limits: DeviceLimitsConfig::default(),
             tls: TlsConfig::default(),
             updates: UpdatesConfig::default(),
+            push: PushConfig::default(),
         }
     }
 }
@@ -559,6 +576,7 @@ impl Config {
                 "UPDATES_UPSTREAM" => self.updates.upstream = non_empty(&val),
                 "UPDATES_REFRESH_SECS" => self.updates.refresh_secs = parse_num(k, &val)?,
                 "UPDATES_CHANNEL" => self.updates.channel = val.trim().to_owned(),
+                "PUSH_RELAY_URL" => self.push.relay_url = non_empty(&val),
                 "RATE_LIMIT_PER_MINUTE" => {
                     self.rate_limit.unauthenticated_per_minute = parse_num(k, &val)?
                 }
@@ -683,6 +701,7 @@ impl Config {
         self.validate_smtp()?;
         self.validate_tls()?;
         self.validate_updates()?;
+        self.validate_push()?;
         if self.rate_limit.unauthenticated_per_minute == 0
             || self.rate_limit.magic_links_per_email_per_hour == 0
         {
@@ -805,6 +824,36 @@ impl Config {
             }
             u.upstream = Some(up);
         }
+        Ok(())
+    }
+
+    fn validate_push(&mut self) -> Result<(), ConfigError> {
+        let invalid = |m: String| Err(ConfigError::Invalid(m));
+        let Some(url) = &self.push.relay_url else {
+            return Ok(());
+        };
+        let url = url.trim().trim_end_matches('/').to_owned();
+        let rest = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+            (Some(r), _) => r,
+            (None, Some(r)) if self.dev => r,
+            (None, Some(_)) => {
+                return invalid(format!(
+                    "push.relay_url {url:?} must use https:// (dev = true allows http://)"
+                ))
+            }
+            _ => return invalid(format!("push.relay_url {url:?} must start with https://")),
+        };
+        // An origin only: the app compares it with the relay it was built
+        // for, and the instance appends the relay's own path.
+        if rest.is_empty()
+            || rest.contains(['/', '?', '#', '@', ' '])
+            || rest.chars().any(|c| c.is_control())
+        {
+            return invalid(format!(
+                "push.relay_url {url:?} must be an origin such as https://push.faro-project.org"
+            ));
+        }
+        self.push.relay_url = Some(url);
         Ok(())
     }
 
@@ -1071,6 +1120,50 @@ mod tests {
             sqlite_url_for(Path::new("/tmp/my dir/faro?.db")),
             "sqlite:///tmp/my%20dir/faro%3F.db?mode=rwc"
         );
+    }
+
+    #[test]
+    fn push_validation() {
+        let base = || Config {
+            public_url: "https://faro.example.org".into(),
+            ..Config::default()
+        };
+        // Off by default.
+        let mut c = base();
+        c.validate().unwrap();
+        assert_eq!(c.push.relay_url, None);
+
+        let mut c = base();
+        c.apply_env(env(&[(
+            "FARO_PUSH_RELAY_URL",
+            " https://push.faro-project.org/ ",
+        )]))
+        .unwrap();
+        c.validate().unwrap();
+        assert_eq!(
+            c.push.relay_url.as_deref(),
+            Some("https://push.faro-project.org")
+        );
+
+        for bad in [
+            "http://push.example.org",
+            "push.example.org",
+            "https://",
+            "https://user@push.example.org",
+            "https://push.example.org/v1/push",
+            "https://push.example.org?x=1",
+        ] {
+            let mut c = base();
+            c.push.relay_url = Some(bad.into());
+            assert!(c.validate().is_err(), "{bad}");
+        }
+        // Dev mode allows a local relay over http.
+        let mut c = Config {
+            dev: true,
+            ..Config::default()
+        };
+        c.push.relay_url = Some("http://127.0.0.1:9100".into());
+        c.validate().unwrap();
     }
 
     #[test]

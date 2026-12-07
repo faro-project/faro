@@ -333,6 +333,54 @@ export interface WellKnown {
 	identity_pubkey: string;
 	server_version: string;
 	protocol: number;
+	/**
+	 * The instance offers Faro Ally's sign-in; absent on an older instance.
+	 * `push_relay` is the push relay it sends through, if it has one.
+	 */
+	ally_app?: { push_relay: string | null };
+}
+
+// ---- Where you're signed in (`/v1/me/sessions`) -------------------------
+
+/** One row of `GET /v1/me/sessions`. */
+export interface SessionInfo {
+	/** Identifies the session to its owner only (not the token). */
+	id: string;
+	kind: 'browser' | 'app';
+	/** An app's own name for itself: its word, shown as text, never trusted. */
+	label: string | null;
+	created_at_ms: number;
+	/** Refreshed at most hourly. */
+	last_seen_at_ms: number;
+	/** The session making the request. */
+	current: boolean;
+	/** The instance wakes this app with push notifications. */
+	push: boolean;
+}
+
+// ---- What is new (`GET /v1/ally/summary`) -------------------------------
+// Counts and times only: metadata the feed already serves the same caller.
+// Faro Ally's core polls it; the pages see it through the app's `summary`.
+
+export interface SummaryMember {
+	member_id: string;
+	display_name: string;
+	/** The caller's own feed. */
+	is_self: boolean;
+	urgent: number;
+	normal: number;
+	reports: number;
+	newest_ms: number | null;
+	newest_urgent: { received_at_ms: number; device_name: string | null } | null;
+	/** The instance stopped counting early: the counts are a floor. */
+	capped: boolean;
+}
+
+/** `GET /v1/ally/summary?since_ms=` */
+export interface AllySummary {
+	/** The instance's clock: the next `since_ms`. */
+	now_ms: number;
+	members: SummaryMember[];
 }
 
 // ---- Instance branding (`/v1/branding`, `/admin/api/branding`) ----------

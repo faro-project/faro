@@ -1,0 +1,49 @@
+[package]
+name = "faro-push-relay"
+description = "The Faro project's push relay: wakes Faro Ally on a phone for an instance, and keeps no database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "faro_push_relay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "faro-push-relay"
+path = "src/main.rs"
+
+[dependencies]
+faro-proto.workspace = true
+faro-crypto.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+base64.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+
+tokio.workspace = true
+axum.workspace = true
+tower-http = { workspace = true, features = ["timeout"] }
+# Apple and Google. Same TLS stack as the server: rustls with ring and the
+# OS trust store, no native-tls/OpenSSL. http2 because APNs speaks nothing
+# else.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "json"] }
+# ES256 (APNs) and RS256 (FCM) JWTs, and the relay's randomness. Already in
+# the tree through rustls.
+ring = "0.17"
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }

@@ -1,0 +1,44 @@
+# The Faro project's push relay with Docker Compose (relay/README.md).
+#
+#     cd deploy/push-relay
+#     cp relay.env.example relay.env && chmod 600 relay.env   # then edit relay.env
+#     docker compose build
+#     mkdir -p secrets
+#     docker compose run --rm --no-TTY relay gen-key > secrets/handle-key-1
+#     # copy the APNs .p8 and the FCM service account JSON into secrets/
+#     sudo chown -R 10001:10001 secrets && sudo chmod 600 secrets/*
+#     docker compose run --rm relay check-config
+#     docker compose up -d
+#
+# The relay speaks plain HTTP on 127.0.0.1:8080. Put a TLS proxy on this
+# machine in front of it (Caddy, nginx) that sets X-Forwarded-For.
+
+name: faro-push-relay
+
+services:
+  relay:
+    build:
+      # The build context is the repository root (the whole Cargo workspace).
+      context: ../..
+      dockerfile: deploy/push-relay/Dockerfile
+    image: ${FARO_RELAY_IMAGE:-faro-push-relay:local}
+    restart: unless-stopped
+    env_file:
+      - relay.env
+    ports:
+      # Reachable from this machine only: the proxy.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # The handle key, the APNs .p8 and the FCM service account.
+      - ./secrets:/run/secrets:ro
+    stop_grace_period: 15s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"

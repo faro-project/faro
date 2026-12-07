@@ -1,152 +1,34 @@
-// A small fetch wrapper for the instance's JSON API.
+// The instance's JSON API.
 //
-// Requests go to the same origin as the page (the session cookie is
-// HttpOnly and SameSite=Strict), prefixed with `base` so the app also works
-// when the instance's public URL has a path.
+// In a browser, requests go to the same origin as the page (the session
+// cookie is HttpOnly and SameSite=Strict), prefixed with the base path so
+// the app also works when the instance's public URL has a path. In Faro Ally
+// they go through the app's core, which holds the session token. Either way
+// the answer is read by api-core.ts, so errors mean the same.
 
-import { resolve } from '$app/paths';
+import { platform } from '#platform';
+import { apiGetCapped, apiRequest, RawBody, type Transport } from './api-core.ts';
 import { ApiError } from './api-error.ts';
-import type { ApiErrorBody } from './types.ts';
 
 export { ApiError, nullOn404 } from './api-error.ts';
 
-/** The app's base path without a trailing slash ('' at the origin's root). */
-function apiBase(): string {
-	return resolve('/').replace(/\/$/, '');
-}
-
-/** The full URL of an API path on this instance, e.g. for an `<img>`. */
-export function apiUrl(path: string): string {
-	return `${apiBase()}${path}`;
-}
-
-/** A raw request body with its own content type (a file upload). */
-class RawBody {
-	constructor(
-		readonly data: Blob,
-		readonly contentType: string
-	) {}
-}
-
-function encodeBody(body: unknown): { headers: Record<string, string>; body?: BodyInit } {
-	if (body === undefined) return { headers: {} };
-	if (body instanceof RawBody) {
-		return { headers: { 'content-type': body.contentType }, body: body.data };
-	}
-	return { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-}
-
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-	let res: Response;
-	try {
-		res = await fetch(`${apiBase()}${path}`, {
-			method,
-			credentials: 'same-origin',
-			...encodeBody(body)
-		});
-	} catch {
-		throw new ApiError(0, 'network', 'Could not reach the Faro server.');
-	}
-
-	const text = await res.text();
-	let data: unknown = null;
-	if (text) {
-		try {
-			data = JSON.parse(text);
-		} catch {
-			// Not JSON: a proxy in front of Faro answered. Handled below.
-		}
-	}
-
-	if (!res.ok) {
-		const err = data as Partial<ApiErrorBody> | null;
-		const retry = Number(res.headers.get('retry-after'));
-		throw new ApiError(
-			res.status,
-			err?.error ?? `http_${res.status}`,
-			err?.message ?? (res.statusText || `HTTP ${res.status}`),
-			Number.isFinite(retry) && retry > 0 ? retry : undefined
-		);
-	}
-	if (res.status === 204) {
-		return undefined as T;
-	}
-	if (data === null) {
-		throw new ApiError(res.status, 'bad_response', 'The server sent an unexpected response.');
-	}
-	return data as T;
-}
-
-/**
- * GET a JSON response, refusing to read more than `maxBytes` of it: for
- * documents a hostile instance could make arbitrarily large (a group's
- * roster snapshot), the cap applies before parsing.
- */
-async function getCapped<T>(path: string, maxBytes: number): Promise<T> {
-	let res: Response;
-	try {
-		res = await fetch(`${apiBase()}${path}`, { credentials: 'same-origin' });
-	} catch {
-		throw new ApiError(0, 'network', 'Could not reach the Faro server.');
-	}
-	const declared = Number(res.headers.get('content-length'));
-	if (Number.isFinite(declared) && declared > maxBytes) {
-		await res.body?.cancel();
-		throw new ApiError(res.status, 'too_large', 'The server sent more than this page accepts.');
-	}
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	const reader = res.body?.getReader();
-	if (reader) {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			total += value.length;
-			if (total > maxBytes) {
-				await reader.cancel();
-				throw new ApiError(res.status, 'too_large', 'The server sent more than this page accepts.');
-			}
-			chunks.push(value);
-		}
-	}
-	const bytes = new Uint8Array(total);
-	let o = 0;
-	for (const c of chunks) {
-		bytes.set(c, o);
-		o += c.length;
-	}
-	let data: unknown = null;
-	try {
-		data = JSON.parse(new TextDecoder().decode(bytes));
-	} catch {
-		data = null;
-	}
-	if (!res.ok) {
-		const err = data as Partial<ApiErrorBody> | null;
-		throw new ApiError(
-			res.status,
-			err?.error ?? `http_${res.status}`,
-			err?.message ?? (res.statusText || `HTTP ${res.status}`)
-		);
-	}
-	if (data === null) {
-		throw new ApiError(res.status, 'bad_response', 'The server sent an unexpected response.');
-	}
-	return data as T;
-}
+// `platform` is read per call, never while modules load: the app's platform
+// module and the modules that use this one can import each other.
+const transport: Transport = (method, path, body, opts) =>
+	platform.request(method, path, body, opts);
 
 export const api = {
-	getCapped,
-	get: <T>(path: string) => request<T>('GET', path),
+	getCapped: <T>(path: string, maxBytes: number) => apiGetCapped<T>(transport, path, maxBytes),
+	get: <T>(path: string) => apiRequest<T>(transport, 'GET', path),
 	/** For a `204 No Content` answer, use `T = void`. */
-	post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
-	patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),
-	put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
-	/** `PUT` a file as the raw body, with its own `Content-Type`. */
+	post: <T>(path: string, body?: unknown) => apiRequest<T>(transport, 'POST', path, body),
+	patch: <T>(path: string, body: unknown) => apiRequest<T>(transport, 'PATCH', path, body),
+	put: <T>(path: string, body: unknown) => apiRequest<T>(transport, 'PUT', path, body),
+	/** `PUT` a file as the raw body, with its own `Content-Type`. Not in the app. */
 	putFile: <T>(path: string, data: Blob, contentType: string) =>
-		request<T>('PUT', path, new RawBody(data, contentType)),
+		apiRequest<T>(transport, 'PUT', path, new RawBody(data, contentType)),
 	/** For a `204 No Content` answer, use `T = void`. */
-	delete: <T>(path: string, body?: unknown) => request<T>('DELETE', path, body)
+	delete: <T>(path: string, body?: unknown) => apiRequest<T>(transport, 'DELETE', path, body)
 };
 
 /** `encodeURIComponent` for one path segment. */

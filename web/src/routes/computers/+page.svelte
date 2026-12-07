@@ -29,6 +29,7 @@
 	import { ago, date, dateTime } from '#lib/format.ts';
 	import { reissueIfNeeded } from '#lib/blocking-api.ts';
 	import { buildEnrollLink } from '#lib/enroll-link.ts';
+	import { platform } from '#platform';
 	import { anyBehind, lagText } from '#lib/feed/block-settings.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import {
@@ -178,7 +179,7 @@
 			// Built here, not from the server's `enroll_url`: the server must not
 			// be able to choose the fingerprint the device checks (#179).
 			return {
-				link: buildEnrollLink(window.location.origin, code.enroll_url, keyId(keys.signPk)),
+				link: buildEnrollLink(platform.instanceOrigin(), code.enroll_url, keyId(keys.signPk)),
 				error: ''
 			};
 		} catch (e) {

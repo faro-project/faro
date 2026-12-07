@@ -1,0 +1,36 @@
+// The platform in a browser: the instance serves the pages, so everything is
+// on the page's own origin and the session is the browser's cookie.
+
+import { resolve } from '$app/paths';
+import { apiRequest } from '../api-core.ts';
+import { browserStore } from '../storage.ts';
+import { fetchRequest } from './fetch.ts';
+import type { Platform, Transport } from './types.ts';
+
+/** The app's base path without a trailing slash ('' at the origin's root). */
+function base(): string {
+	return resolve('/').replace(/\/$/, '');
+}
+
+const request: Transport = (method, path, body, opts) =>
+	fetchRequest(base(), method, path, body, opts);
+
+export const platform: Platform = {
+	isApp: false,
+	ready: () => Promise.resolve(),
+	request,
+	store: browserStore,
+	async signOut() {
+		await apiRequest<void>(request, 'POST', '/v1/auth/logout');
+	},
+	async openExternal(url) {
+		window.open(url, '_blank', 'noopener,noreferrer');
+	},
+	async openOnWeb(path) {
+		location.assign(resolve(path));
+	},
+	imageUrl: (path) => Promise.resolve(`${base()}${path}`),
+	instanceOrigin: () => location.origin,
+	redirect: () => null,
+	account: null
+};

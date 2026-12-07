@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-set-notifications"
+description = "Enables the account_set_notifications command without any pre-configured scope."
+commands.allow = ["account_set_notifications"]
+
+[[permission]]
+identifier = "deny-account-set-notifications"
+description = "Denies the account_set_notifications command without any pre-configured scope."
+commands.deny = ["account_set_notifications"]

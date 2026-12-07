@@ -16,8 +16,14 @@ members = [
     "crates/faro-android",
     "crates/faro-service",
     "crates/faro-agent",
+    "crates/faro-ally",
     "server",
+    "relay",
 ]
+# The Faro Ally shell is a Tauri app with its own lock file: on Linux a Tauri
+# crate needs the system's web view libraries, which the workspace's CI
+# runners don't have (docs/ALLY-APP.md §6.1).
+exclude = ["apps/ally/src-tauri", "apps/ally/plugins"]
 
 [workspace.package]
 version = "0.1.1-beta.1"
