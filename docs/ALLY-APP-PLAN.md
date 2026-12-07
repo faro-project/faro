@@ -45,7 +45,7 @@ An instance that never sets `push.relay_url` sends the project nothing, and an a
 | Shared wire types for push | `crates/faro-proto/src/push.rs` | New |
 | The push relay | `relay/` (crate `faro-push-relay`, a workspace member) | New |
 | The app's core: accounts, transport, sign-in, links, poller, store, push | `crates/faro-ally` (workspace member, no Tauri types) | New |
-| The shell: window, commands, tray, links, notifications, the iOS push plugin | `apps/ally/src-tauri` (its own lock file, outside the workspace) | New |
+| The shell: window, commands, links, notifications, the iOS push plugin | `apps/ally/src-tauri` (its own lock file, outside the workspace) | New |
 | The pages: a second build of `web/` | `web/src/lib/platform`, `web/src/routes/app` | Changes |
 | Updates: tolerate unknown target kinds, add `ally` | `crates/faro-update` | Changes |
 
@@ -270,7 +270,7 @@ Tauri 2.13. One project for macOS, Windows, iPhone and Android.
 - **The window** only ever shows the app's own pages (`on_navigation`). A link that leaves goes to the system's browser through `open_external`, which opens `https:`, `mailto:`, and one link of Faro's own client: the `faro://enroll` link a member makes on Computers, so **Open in Faro** works on the computer being added. The core takes that link only in the exact form the client's parser does, with the member key's fingerprint and nothing extra (`link::external_url`). Nothing else leaves.
 - **The session token** is in the keychain on a Mac and an iPhone. On Windows, Linux and Android it is in a file only the user can read, until those get their own keystores.
 - **Links:** `tauri-plugin-deep-link` for `faro-ally://`, with `tauri-plugin-single-instance` on the desktop so a second copy hands the link to the first.
-- **Desktop only:** the tray or menu-bar item, **Open at login**, the two-minute poll while running.
+- **Desktop only:** **Open at login**, the two-minute poll while running. No tray or menu-bar item: on a Mac the app runs on in the Dock with its window closed, and on Windows closing the window quits it.
 - **Phones:** poll when the app comes to the front. Push is the only thing that reaches a phone whose app isn't open.
 - **The iOS push plugin** (`apps/ally/plugins/push`): Tauri has no remote-push support (its pull requests #11652 and tao #1015 are unmerged), so a small Swift plugin asks for permission, calls `registerForRemoteNotifications`, adds the two delegate methods to tao's app delegate at run time and returns the token. It displays nothing itself: the system shows the relay's sentence.
 - **Identifiers:** `org.faro-project.ally` (Apple, Windows), `org.faro_project.ally` (Android, which allows no hyphen).
@@ -332,7 +332,7 @@ As of 2026-12-07. "Tested" means automated tests that pass on a Mac; "run by han
 | 5 `faro-update` | Built and tested: an unknown kind is skipped, the signer refuses one, `ally` is a kind | No release of any kind is published |
 | 6 The core | Built and tested: 26 tests against the real instance and the real relay in-process. The keychain store's test is ignored by default and was run once on macOS | Windows Credential Manager and Android Keystore storage aren't built: a per-user file holds the token there |
 | 7 The pages | Built. `npm test`, `npm run check`, lint, and both builds pass | The app's pages were looked at on one Mac and one simulator, not across screen sizes |
-| 8 The shell, desktop | Builds on a Mac, debug and as a release `.app`. A development build was run by hand against a local instance: the pages render with the signed-in account, and from inside the window other plugins' commands, `fetch` to any site, `eval`, outside frames, an admin path and a `file:` link were all refused | Windows (`ally.yml` is written and has never run). The release build has never been started. A link reaching the bundled app, the tray, notifications and start at sign-in were not exercised. Signing and notarization. Self-update isn't built |
+| 8 The shell, desktop | Builds on a Mac, debug and as a release `.app`. A development build was run by hand against a local instance: the pages render with the signed-in account, and from inside the window other plugins' commands, `fetch` to any site, `eval`, outside frames, an admin path and a `file:` link were all refused | Windows (`ally.yml` is written and has never run). The release build has never been started. A link reaching the bundled app, notifications and start at sign-in were not exercised. Signing and notarization. Self-update isn't built |
 | 9 The shell, iPhone | Builds for the Simulator with the push plugin. Started in an iPhone 17 simulator (iOS 27.2): the accounts page renders, and iOS offers a `faro-ally://` link to the app | The link past iOS's own prompt; sign-in; the push plugin at run time (it adds two methods to the app delegate, and that has only been compiled); a real iPhone; APNs. No team id is set |
 | 10 The shell, Android | **Not built.** No Android project is generated and there is no FCM plugin; the core gets no push address off iOS | Needs the Android SDK and a Firebase project |
 | 11 Docs | Written: ALLY-APP.md v0.2, PROTOCOL.md §14, SELF-HOSTING.md, the privacy notice template, STATUS.md, DEVELOPMENT.md, ARCHITECTURE.md §4.6 | `faro/push-send/v1` and D1 to D8 are not signed off (§10) |

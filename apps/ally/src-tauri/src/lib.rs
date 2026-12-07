@@ -1,6 +1,6 @@
 //! Faro Ally's shell (docs/ALLY-APP-PLAN.md §7): a window around the pages,
 //! and the system's side of things the core has no business knowing about:
-//! the link handler, notifications, the tray, opening at login.
+//! the link handler, notifications, opening at login.
 //!
 //! Everything else is `faro-ally`'s [`Core`]. The commands in
 //! [`commands`] are one call each into it, and they are the only thing the
@@ -32,11 +32,7 @@ impl Events for ShellEvents {
         let app = &self.0;
         let sent = match event {
             Event::AccountsChanged(list) => app.emit("accounts-changed", list),
-            Event::SummaryChanged(all) => {
-                #[cfg(desktop)]
-                desktop::show_counts(app, &all);
-                app.emit("summary-changed", all)
-            }
+            Event::SummaryChanged(all) => app.emit("summary-changed", all),
             Event::SigninFinished { account } => {
                 app.emit("signin-finished", serde_json::json!({ "account": account }))
             }
@@ -235,9 +231,10 @@ pub fn run() {
         // The app came back to the front on a phone: see what's new.
         #[cfg(mobile)]
         tauri::RunEvent::Resumed => refresh(app),
-        #[cfg(desktop)]
+        // A Mac app runs on without a window (desktop.rs); only Quit quits.
+        // Elsewhere, closing the window is how the app is quit.
+        #[cfg(target_os = "macos")]
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            // Closing the window leaves the tray item; only Quit quits.
             if code.is_none() {
                 api.prevent_exit();
             }

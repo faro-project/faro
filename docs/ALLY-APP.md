@@ -119,7 +119,7 @@ A [Tauri 2](https://v2.tauri.app/) app: a Rust process and one window that shows
 |---|---|---|
 | **The pages** | In the window | The SvelteKit build of `web/` for the app (§6.3). Unlocked keys, in memory, as in a browser tab |
 | **The core** (`crates/faro-ally`) | In the Rust process | The account list, session tokens (in the OS keychain), every network request, the poller, the update check, the local store |
-| **The shell** (`apps/ally/src-tauri`) | In the Rust process | The window, the menu-bar or tray item, the `faro-ally://` handler, notifications. As thin as possible |
+| **The shell** (`apps/ally/src-tauri`) | In the Rust process | The window, the `faro-ally://` handler, notifications. As thin as possible |
 
 Everything that can be tested without a window is in the core, which is an ordinary workspace crate. The shell is **not** a workspace member: CI runs `cargo clippy` and `cargo test` over the whole workspace on every runner, and on the Linux one a Tauri crate needs the system's web view libraries. It has its own lock file and its own workflow.
 
@@ -234,7 +234,7 @@ Phase A changes nothing about keys.
 - The pages unwrap it and hold it in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after 30 idle minutes. It is never written to disk and never handed to the core.
 - The checks after unlocking are the web app's.
 
-Keeping the app in the menu bar for days doesn't keep keys unlocked. The poller (§11) needs no key: it reads metadata.
+Keeping the app running for days doesn't keep keys unlocked. The poller (§11) needs no key: it reads metadata.
 
 Unlocking with Touch ID or Windows Hello would mean keeping an unlocked copy in the OS keychain. That changes "memory only", so it is a question, not part of Phase A (§18 O3).
 
@@ -279,10 +279,10 @@ Email is unchanged and remains how allies are told. The app adds a desktop notif
 
 - **The poll.** The core asks each account for what is new: `GET /v1/ally/summary?since_ms=…` (new), one request per account, answering for every member the person supports (and themself): the newest receive time and the count of urgent and normal items since. Every 2 minutes with jitter, which is how often the feed page refreshes today, and at once when the computer wakes. It is metadata the feed already serves, without one request per member.
 - **The words** are the email's: *"Urgent: new alert for Sam on Laptop-X. Open Faro Ally to view."* The instance's name is added when the person has more than one account. Nothing decrypted is ever in a notification, even when the keys are unlocked: notification centres keep and sync their text.
-- **What notifies.** Urgent items, and reach outs. Normal items show as a count on the menu-bar item and in the window.
+- **What notifies.** Urgent items, and reach outs. Normal items show as a count in the window.
 - **Clicking** opens the member's feed, which asks for the passphrase if the account is locked.
 - **Quiet hours** set for a member on the instance are respected, with the reach-out exception the person chose (GROUPS.md §8.3).
-- **Running in the background.** Closing the window leaves a menu-bar (Mac) or tray (Windows) item, with **Open Faro Ally**, a line per account, and **Quit**. **Open at login** is offered on first run and off by default. If the app isn't running there are no desktop notifications, and the first-run screen says so.
+- **Running in the background.** There is no menu-bar or tray item. On a Mac, closing the window leaves the app running in the Dock, as Mac apps do: clicking it there opens the window again, and **Quit** quits. On Windows, closing the window quits the app, so notifications need the window open or minimized. **Open at login** is offered on first run and off by default. If the app isn't running there are no desktop notifications, and the first-run screen says so.
 - **Turning them off** is a setting in the app, per account. It changes nothing on the instance (§4 principle 7).
 
 ---
@@ -355,7 +355,7 @@ An instance older than the release with app sign-in can't be added to the app. T
 | Where | What |
 |---|---|
 | `crates/faro-ally` (new, workspace member) | The account list and keychain use behind a trait; the transport and its path allowlist; sign-in; the link parser; the poller; the local store; the update check and install. No window, no Tauri types, so it builds and tests on every CI runner |
-| `apps/ally/src-tauri` (new, outside the workspace) | The Tauri app: commands that call the core, the capability file, the CSP, the menu-bar and tray item, notifications, the link handler |
+| `apps/ally/src-tauri` (new, outside the workspace) | The Tauri app: commands that call the core, the capability file, the CSP, notifications, the link handler |
 | `apps/ally/` | Icons from `assets/brand`, `tauri.conf.json`, packaging scripts |
 | `web/` | `src/lib/platform`, the `app` build target, the account switcher, the pages in §14 |
 | `server/` | §14 |
