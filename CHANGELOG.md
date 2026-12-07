@@ -8,12 +8,21 @@ What changed in each version, for the people who use and run Faro. The format fo
 
 - **Faro Ally,** a new app for allies, for macOS, Windows, iPhone and Android. It is not released, not signed, and has never run on a real phone; the desktop build has only been run by hand on a Mac against a local instance. It shows what is new for each person an ally supports, and can hold more than one account (one active per window). See [ALLY-APP-PLAN.md](docs/ALLY-APP-PLAN.md).
 - **Unlocking with Touch ID or Face ID** in Faro Ally, on a Mac with Touch ID or an iPhone, for whoever turns it on. It keeps a copy of the key on that device, encrypted so that only that device's Secure Enclave opens it, and only for a fingerprint or face enrolled when it was turned on. Without it, keys are never stored. The passphrase still works. Not on Windows or Android, and never in a browser. See [ALLY-APP.md §9.3](docs/ALLY-APP.md#93-unlocking-with-a-fingerprint-or-face).
+- **An ally key with no passphrase,** in Faro Ally on a device with Touch ID or Face ID. A new key can be made to open with the fingerprint or face on that device and with the recovery code anywhere else, with nothing to remember. The recovery code is then the only way in besides that device, and the app says so where the choice is made. A passphrase can be added later in Settings, and a key that has one can stop having it there. Never in a browser, and not for member keys. See [ALLY-APP.md §9.4](docs/ALLY-APP.md#94-an-ally-key-with-no-passphrase).
+- **"Until I quit the app"** as a choice for how long keys stay unlocked in Faro Ally (below).
+
+### Changed for members and allies
+
+- **Replacing a lost ally key.** An ally who has lost their passphrase and their recovery code no longer has to delete their account, wait 7 days and be invited again. **Settings → Replace a lost ally key** makes a new key after a fresh sign-in. Every member who had approved them is told by an alert that can't be switched off, sees them under **Waiting for your approval** marked **Replaced their key**, and approves again after comparing a new safety code; until then the ally sees nothing of theirs. What was shared with the old key stays closed. Once a day at most. See [PROTOCOL.md §4.3](docs/PROTOCOL.md#43-passphrase-wrapping).
+- **How long keys stay unlocked is a choice.** Settings has **Lock my keys again**: after 30 minutes without use (as before, and still the default), 2 hours or 8 hours, and in Faro Ally also only on Lock or quitting. Kept per browser or device.
+- **Items sealed to a key you replaced** read as "Not shared with you" in the feed, not as damaged.
 
 ### Changed for operators
 
 - **App sign-in and app sessions.** Allies can sign in from the Faro Ally app with an emailed link (`POST /v1/auth/app/start` and `/finish`). An app session is sent as `Authorization: Bearer`, lasts 90 days from last use, and is never an admin session: admin routes refuse it with `403 app_session`. Migration `0024_app_sessions_push.sql`.
 - **Where you're signed in.** Settings lists a person's sessions (browser and app) and lets them end any of them (`GET /v1/me/sessions`, `DELETE /v1/me/sessions/{id}`).
 - **Push notifications, off by default.** `[push] relay_url` (`FARO_PUSH_RELAY_URL`) lets an instance wake the Faro Ally app through a push relay, `faro-push-relay` (new, in `relay/`), which the Faro project is meant to run. A push carries no words: the relay shows one of two fixed sentences. It needs the operator to set the URL and each ally to turn push on in the app. There is no production relay yet. With no URL set, nothing is sent to any relay. Operators who turn it on must say so in their privacy notice ([template](docs/operators/PRIVACY-NOTICE.md)).
+- **`POST /v1/me/ally-key/replace`** (above), with migration `0025`, which adds `ally_links.rekeyed_at`. `GET /v1/me/allies` and `GET /v1/ally/members` gain `rekeyed_at_ms`, and an `ally_removed` alert's detail can be `rekeyed:<ally id>`. A replaced key's wrapped private half is deleted from `ally_keys`; the row stays, marked revoked.
 - **`GET /v1/ally/summary`** answers, in one request, how many new and urgent items there are for each person the caller supports.
 - **`/.well-known/faro`** gains `ally_app`, which says the instance supports the app and which push relay it uses.
 

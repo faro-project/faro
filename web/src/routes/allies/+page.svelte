@@ -23,6 +23,7 @@
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
 	import type { RecipientManifest, Signed } from '#lib/crypto/proto.ts';
 	import { ago, date, dateTime } from '#lib/format.ts';
+	import { joinNames } from '#lib/groups.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import {
 		approvalManifest,
@@ -105,6 +106,14 @@
 	});
 
 	let pending = $derived(mine?.allies.filter((a) => a.state === 'pending') ?? []);
+	/**
+	 * Allies who replaced a lost key and whose old key the recipient list
+	 * still names: the list is signed without it before they are approved
+	 * again (the server refuses the other order).
+	 */
+	let rekeyedListed = $derived(
+		pending.filter((a) => a.rekeyed_at_ms && mine?.manifest?.departed.includes(a.ally_id))
+	);
 	let active = $derived(
 		(mine?.allies.filter((a) => a.state === 'active') ?? []).sort((a, b) =>
 			a.display_name.localeCompare(b.display_name)
@@ -352,13 +361,25 @@
 		{#if mine?.manifest?.needs_update}
 			<section class="card attention" aria-labelledby="refresh">
 				<h2 id="refresh">Confirm your updated ally list</h2>
-				<p>
-					{mine.manifest.departed.length === 1
-						? 'An ally'
-						: `${mine.manifest.departed.length} allies`} stopped being your ally. They can no longer see
-					anything here, but your computers keep encrypting new items to them until you sign your updated
-					list.
-				</p>
+				{#if rekeyedListed.length && rekeyedListed.length === mine.manifest.departed.length}
+					<p>
+						{joinNames(rekeyedListed.map((a) => a.display_name))}
+						replaced {rekeyedListed.length === 1 ? 'their ally key' : 'their ally keys'}, which
+						people do when they have lost the old one. They can't see anything here until you
+						approve them again, but your computers keep encrypting new items to the lost
+						{rekeyedListed.length === 1 ? 'key' : 'keys'} until you sign your updated list. Sign it, then
+						compare the new safety code with them below.
+					</p>
+				{:else}
+					<p>
+						{mine.manifest.departed.length === 1
+							? 'An ally'
+							: `${mine.manifest.departed.length} allies`} stopped being your ally{rekeyedListed.length
+							? ', or replaced their key'
+							: ''}. They can no longer see anything here, but your computers keep encrypting new
+						items to them until you sign your updated list.
+					</p>
+				{/if}
 				{#if keyring.memberFor(user.id)}
 					{#if refreshed && base}
 						<RecipientList
@@ -395,7 +416,11 @@
 									<div class="row-title">
 										<strong>{a.display_name}</strong>
 										<span class="chip pending">
-											{a.origin_group_id ? 'Accepted your proposal' : 'Accepted your invitation'}
+											{a.rekeyed_at_ms
+												? 'Replaced their key'
+												: a.origin_group_id
+													? 'Accepted your proposal'
+													: 'Accepted your invitation'}
 										</span>
 										{#if a.origin_group_id && groupNames[a.origin_group_id]}
 											<span class="chip normal">From {groupNames[a.origin_group_id]}</span>
@@ -410,7 +435,9 @@
 									</div>
 								</div>
 								<div class="row-actions">
-									{#if reviewing !== a.ally_id && !deleting && !a.deletion_purge_after_ms}
+									{#if rekeyedListed.includes(a)}
+										<span class="muted small">Sign your updated list above first</span>
+									{:else if reviewing !== a.ally_id && !deleting && !a.deletion_purge_after_ms}
 										<button
 											class="primary small"
 											type="button"
@@ -446,6 +473,16 @@
 												<p>
 													The key this server lists for {a.display_name} changed while you were looking
 													at it, so the code below is new. Compare it with them again before you approve.
+												</p>
+											</div>
+										{/if}
+										{#if a.rekeyed_at_ms}
+											<div class="notice info">
+												<p>
+													{a.display_name} was your ally and replaced their key on
+													{date(a.rekeyed_at_ms)}. Their safety code is new. If they didn't tell you
+													they were doing this, ask them before you approve: someone who got into
+													their account could have made the new key.
 												</p>
 											</div>
 										{/if}

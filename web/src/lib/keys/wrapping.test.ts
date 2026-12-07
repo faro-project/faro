@@ -99,6 +99,72 @@ test('an ally key gets both at once, and needs one of them', async () => {
 	);
 });
 
+test('an ally key stops having a passphrase, and gets one again', async () => {
+	const current = await storedAllyKey();
+	// Dropping it makes a new recovery code here, as Settings asks for.
+	const dropped = await rewrapAllyWrapped(
+		encSecret,
+		encPk,
+		current,
+		{ passphrase: null, newRecovery: true, dropPassphrase: true },
+		undefined,
+		cheap
+	);
+	const w = JSON.parse(dropped.wrapped);
+	assert.deepEqual(Object.keys(w), ['recovery']);
+	assert.ok(dropped.recoveryCode);
+	assert.ok(await opens(w.recovery, dropped.recoveryCode, encSecret));
+	assert.ok(!(await opens(w.recovery, 'OLD0-CODE', encSecret)));
+	assert.ok(!(await opens(w, 'old passphrase', encSecret)));
+
+	// Keeping the recovery code is allowed too, if there is one to keep.
+	const kept = await rewrapAllyWrapped(
+		encSecret,
+		encPk,
+		current,
+		{ passphrase: null, newRecovery: false, dropPassphrase: true },
+		undefined,
+		cheap
+	);
+	assert.deepEqual(JSON.parse(kept.wrapped), { recovery: current.recovery });
+	const { recovery: _none, ...passOnly } = current;
+	await assert.rejects(
+		rewrapAllyWrapped(
+			encSecret,
+			encPk,
+			passOnly,
+			{ passphrase: null, newRecovery: false, dropPassphrase: true },
+			undefined,
+			cheap
+		),
+		UnwrapError,
+		'a key nothing opens is never made'
+	);
+	await assert.rejects(
+		rewrapAllyWrapped(
+			encSecret,
+			encPk,
+			current,
+			{ passphrase: 'both at once', newRecovery: false, dropPassphrase: true },
+			undefined,
+			cheap
+		)
+	);
+
+	// Adding a passphrase to a key without one keeps its recovery code.
+	const added = await rewrapAllyWrapped(
+		encSecret,
+		encPk,
+		w,
+		{ passphrase: 'a new passphrase', newRecovery: false },
+		undefined,
+		cheap
+	);
+	const again = JSON.parse(added.wrapped);
+	assert.ok(await opens(again, 'a new passphrase', encSecret));
+	assert.deepEqual(again.recovery, w.recovery);
+});
+
 test('a copy that holds a different key is refused before upload', async () => {
 	// The secret in memory doesn't match the stored public key (a corrupted
 	// keyring, say): the new copy would lock the ally out, so nothing is made.

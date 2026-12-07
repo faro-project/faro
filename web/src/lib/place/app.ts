@@ -6,5 +6,6 @@ export const place: Place = {
 	here: 'this app',
 	Here: 'This app',
 	yours: 'the app',
-	tab: 'this app'
+	tab: 'this app',
+	isApp: true
 };

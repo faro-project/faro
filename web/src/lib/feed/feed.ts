@@ -122,7 +122,8 @@ export function thumbnailUrl(t: BlurredThumbnail): string | null {
 
 export const FAILURE_TEXT: Record<OpenFailure | 'unreadable', string> = {
 	unreadable: "The details were decrypted but aren't in a form this page can show.",
-	not_shared: 'Not shared with you: it was sealed before you were an ally, or to other keys.',
+	not_shared:
+		'Not shared with you: it was sealed before you were an ally, to other keys, or to a key you have since replaced.',
 	gone: 'The details are no longer stored (they expire under the retention settings).',
 	broken: "The details couldn't be decrypted. They may have been damaged or tampered with.",
 	tampered:

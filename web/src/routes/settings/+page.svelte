@@ -5,11 +5,13 @@
 	import { place } from '#place';
 	import { platform } from '#platform';
 	import { resolve } from '$app/paths';
+	import { onMount } from 'svelte';
 	import { api, describeError } from '#lib/api.ts';
 	import { unb64 } from '#lib/crypto/bytes.ts';
 	import { keyId } from '#lib/crypto/keys.ts';
 	import { date } from '#lib/format.ts';
 	import { getAllyKey } from '#lib/keys/ally.ts';
+	import { idleLockChoices, idleLockLabel, parseIdleLock } from '#lib/keys/idle-lock.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { getMemberKeys } from '#lib/keys/member.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -23,6 +25,7 @@
 	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 	import ProposalBlocks from '#lib/ui/groups/ProposalBlocks.svelte';
 	import ReachOutSettings from '#lib/ui/ReachOutSettings.svelte';
+	import ReplaceAllyKey from '#lib/ui/ReplaceAllyKey.svelte';
 	import Sessions from '#lib/ui/Sessions.svelte';
 
 	let memberKeys = $state<MemberKeysBlob | null | undefined>(undefined);
@@ -33,6 +36,10 @@
 	let retentionSaved = $state(false);
 	let retentionBusy = $state(false);
 	let loadedFor = '';
+
+	// The idle-lock choice is read where the pages keep things, which in the
+	// app is known only once the account's store is loaded: read it again.
+	onMount(() => keyring.touch());
 
 	$effect(() => {
 		const u = session.user;
@@ -50,10 +57,11 @@
 				})
 				.catch((e) => (retentionError = describeError(e)));
 		}
-		if (u.roles.ally)
-			getAllyKey()
-				.then((k) => (allyKey = k))
-				.catch(() => (allyKey = null));
+		// Asked for everyone: someone in a group who is nobody's ally has this
+		// key too (it opens what the group shares), and can lose it.
+		getAllyKey()
+			.then((k) => (allyKey = k))
+			.catch(() => (allyKey = null));
 	});
 
 	const WINDOWS: { key: keyof RetentionWindows; label: string; hint: string }[] = [
@@ -150,7 +158,7 @@
 						Fingerprint <code>{allyKey.key_id}</code>, created {date(allyKey.created_at_ms)}.
 						{keyring.allyFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
 					</p>
-					<BiometricUnlock kind="ally" {user} />
+					{#key allyKey.key_id}<BiometricUnlock kind="ally" {user} />{/key}
 				{:else}
 					<p class="muted">No ally key yet.</p>
 				{/if}
@@ -166,15 +174,43 @@
 			{/if}
 			{#if user.roles.ally && allyKey}
 				<h3>{user.roles.member && memberKeys ? 'Ally key passphrase' : 'Passphrase'}</h3>
-				<ChangePassphrase {user} kind="ally" />
+				{#key allyKey.key_id}<ChangePassphrase {user} kind="ally" />{/key}
 			{/if}
-			<p class="muted small">
-				{platform.isApp
-					? 'Keys unlock in this app only and lock again after 30 idle minutes, however they were unlocked.'
-					: 'Keys unlock in one browser tab at a time and lock again after 30 idle minutes.'} Forgot your
-				passphrase? Unlock with your recovery code instead.
-			</p>
+			{#if (user.roles.member && memberKeys) || allyKey}
+				<div class="field idle-lock">
+					<label for="idle-lock">
+						Lock my keys again
+						<span class="hint">
+							{platform.isApp
+								? 'Unlocked keys stay in this app only, however they were unlocked. Quitting the app, signing out and Lock always lock them.'
+								: 'Unlocked keys stay in one browser tab. Closing or reloading it, signing out and Lock always lock them.'}
+							This choice is for {place.here} only.
+						</span>
+					</label>
+					<select
+						id="idle-lock"
+						value={String(keyring.idleLock)}
+						onchange={(e) =>
+							keyring.setIdleLock(parseIdleLock(e.currentTarget.value, platform.isApp))}
+					>
+						{#each idleLockChoices(platform.isApp) as c (c)}
+							<option value={String(c)}>{idleLockLabel(c)}</option>
+						{/each}
+					</select>
+				</div>
+			{/if}
+			<p class="muted small">Forgot your passphrase? Unlock with your recovery code instead.</p>
 		</section>
+
+		{#if allyKey}
+			<ReplaceAllyKey
+				{user}
+				onreplaced={() =>
+					getAllyKey()
+						.then((k) => (allyKey = k))
+						.catch(() => {})}
+			/>
+		{/if}
 
 		{#if user.roles.member}
 			<form class="card" onsubmit={saveRetention} novalidate>
@@ -266,5 +302,13 @@
 
 	.days input {
 		max-width: 8rem;
+	}
+
+	.idle-lock {
+		margin-top: 1.1rem;
+	}
+
+	.idle-lock select {
+		max-width: 24rem;
 	}
 </style>

@@ -264,6 +264,15 @@ function describeAlert(
 				const n = who(left);
 				return { title: n ? `${n} stopped being an ally` : 'An ally left', tone: 'info' };
 			}
+			const rekeyed = after('rekeyed:');
+			if (rekeyed) {
+				const n = who(rekeyed);
+				return {
+					title: n ? `${n} replaced their ally key` : 'An ally replaced their key',
+					text: 'They stay off the ally list until the member compares the new safety code with them and approves them again.',
+					tone: 'info'
+				};
+			}
 			const n = who(after('removed:'));
 			return { title: n ? `${n} was removed as an ally` : 'An ally was removed', tone: 'info' };
 		}

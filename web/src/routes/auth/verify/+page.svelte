@@ -65,11 +65,13 @@
 			const to =
 				back === 'delete-account'
 					? `${resolve('/settings')}#delete-account`
-					: back === 'admin-people'
-						? resolve('/admin/people')
-						: inviteIsFor(pendingInvite(), res.user.email)
-							? resolve('/invite')
-							: resolve('/');
+					: back === 'replace-key'
+						? `${resolve('/settings')}#replace-ally-key`
+						: back === 'admin-people'
+							? resolve('/admin/people')
+							: inviteIsFor(pendingInvite(), res.user.email)
+								? resolve('/invite')
+								: resolve('/');
 			await goto(to, { replaceState: true });
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'app_sign_in') {

@@ -97,7 +97,10 @@ export function sealTo(pub: Uint8Array, msg: Uint8Array): Bytes {
 /**
  * Decrypt an item as `me` with the X25519 `secret`. Tries the envelope
  * whose key id matches first, then any other envelope addressed to `me`.
- * Wrong keys, a tampered ciphertext and the wrong `aad` all fail alike.
+ * Wrong keys, a tampered ciphertext and the wrong `aad` all fail alike,
+ * except an item whose envelopes for `me` all name other keys and don't
+ * open: that was sealed to a key `me` had before (an ally who replaced a
+ * lost key), which is `no_envelope`, not damage.
  */
 export function openItem(
 	item: EncryptedItem,
@@ -111,6 +114,7 @@ export function openItem(
 		.filter((e) => e.recipient === me)
 		.sort((a, b) => Number(a.key_id !== mine) - Number(b.key_id !== mine));
 	if (candidates.length === 0) throw new DecryptError('no_envelope', 'no envelope for you');
+	const forThisKey = candidates.some((e) => e.key_id === mine);
 	let nonce: Bytes;
 	let ciphertext: Bytes;
 	try {
@@ -138,6 +142,7 @@ export function openItem(
 			wipe(ck);
 		}
 	}
+	if (!forThisKey) throw new DecryptError('no_envelope', 'sealed to a key you no longer have');
 	throw new DecryptError('decrypt');
 }
 

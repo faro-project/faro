@@ -8,6 +8,7 @@ import { ApiError } from '../api-error.ts';
 import { wipe, type Bytes } from '../crypto/bytes.ts';
 import type { BioKind, BioStatus } from '../platform/types.ts';
 import type { AllyKeyBlob, MemberKeysBlob } from '../types.ts';
+import type { NewAllyKey } from './ally-new.ts';
 import {
 	allyKeyCopy,
 	allyKeyFromCopy,
@@ -17,6 +18,7 @@ import {
 	StaleCopyError
 } from './device-copy.ts';
 import { keyring, type AllyKey, type MemberKeys } from './keyring.svelte.ts';
+import { hasPassphraseCopy } from './unlock.ts';
 
 /** How unlocking with the fingerprint or face ended, when not with the keys. */
 export type BioOutcome =
@@ -133,3 +135,37 @@ class BiometricUnlock {
 }
 
 export const biometricUnlock = new BiometricUnlock();
+
+/** How a newly stored ally key is opened from now on, for its recovery-code screen. */
+export interface KeptAllyKey {
+	/** The key has no passphrase: the recovery code is the only other way in. */
+	noPassphrase: boolean;
+	/** The fingerprint or face check that opens it on this device, if one does. */
+	bio: string | null;
+	/** Why the device couldn't keep its copy, when it was meant to. */
+	problem: string;
+}
+
+/**
+ * After the instance stored a key made with no passphrase
+ * (NewAllyKeyLock.svelte): keep the device's copy of it, which is what
+ * opens it day to day. Stored first and kept second, so the device never
+ * holds a copy of a key the instance doesn't have. If the copy can't be
+ * kept the key is still good: the recovery code opens it, and the copy can
+ * be made in Settings while the key is unlocked. Never fails.
+ */
+export async function keepNewAllyKey(k: NewAllyKey): Promise<KeptAllyKey> {
+	if (hasPassphraseCopy(k.wrapped)) return { noPassphrase: false, bio: null, problem: '' };
+	const name = biometricUnlock.name('ally');
+	try {
+		await biometricUnlock.enable('ally', k.key);
+		return { noPassphrase: true, bio: name, problem: '' };
+	} catch (e) {
+		const why = e instanceof Error ? e.message : '';
+		return {
+			noPassphrase: true,
+			bio: null,
+			problem: `${name} couldn't be turned on for this key${why ? ` (${why})` : ''}. Your key is safe and unlocked now. Before you lock it or quit, turn ${name} on in Settings, or add a passphrase there; otherwise only the recovery code below opens it.`
+		};
+	}
+}

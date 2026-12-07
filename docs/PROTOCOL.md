@@ -285,7 +285,7 @@ The member and ally private keys are wrapped in the browser and stored on the in
 | `PUT /v1/me/keys` `wrapped_sign_key` | The member's Ed25519 seed (32 bytes) under the passphrase |
 | `PUT /v1/me/keys` `wrapped_enc_key` | The member's X25519 secret (32 bytes) under the passphrase, with the **same salt and parameters** as `wrapped_sign_key` (its own random nonce), so unlocking costs one Argon2id run |
 | `PUT /v1/me/keys` `recovery_wrapped` | `{"sign": WrappedSecret, "enc": WrappedSecret}`: the same two secrets under the recovery code, sharing one derivation likewise |
-| `POST /v1/invites/{token}/accept` `wrapped_privkey` | The ally's X25519 secret under the passphrase, as a `WrappedSecret`, plus a `"recovery"` field: the same secret under the recovery code. A reader that knows only `WrappedSecret` ignores `recovery` and still opens it with the passphrase |
+| `POST /v1/invites/{token}/accept` `wrapped_privkey` | The ally's X25519 secret under the passphrase, as a `WrappedSecret`, plus a `"recovery"` field: the same secret under the recovery code. A reader that knows only `WrappedSecret` ignores `recovery` and still opens it with the passphrase. An ally key with no passphrase has the `"recovery"` field alone (below) |
 
 After unlocking, clients check the secrets against the public keys stored next to them (and the member's `enc_binding` signature), so a modified blob can't substitute other keys.
 
@@ -320,6 +320,24 @@ The instance can't tell a good wrapped key from garbage, so the signature is wha
 `proof_bytes = Canonical("faro/ally-key-rewrap/v1").str(instance_id).str(ally_id).fixed(enc_pubkey).i64(issued_at_ms).str(wrapped_privkey)`.
 
 The browser never sends the opened challenge itself, only a MAC keyed with it. Otherwise a hostile instance could pass off an item's sealed key as a "challenge" and have the ally's browser open it. Before uploading, the browser opens each new copy it made, from the exact text it will send, and checks that the secret inside has the stored public key, because a bad copy would lock the ally out of every member they support. Members' browsers do the same check before `PUT /v1/me/keys/wrapped`. Neither change notifies anyone.
+
+**An ally key with no passphrase.** An ally key's `wrapped_privkey` may hold only the copy under the recovery code:
+
+```json
+{ "recovery": { "v": 1, "kdf": "argon2id13", "params": { … }, "salt": "…", "nonce": "…", "ciphertext": "…" } }
+```
+
+The outer object then has no `ciphertext`, which is how a reader tells: there is nothing a passphrase could open, so it asks for the recovery code and reports "can't" rather than "wrong passphrase" for anything else. Faro Ally makes keys this way on a device with a fingerprint or face check, where a copy of the key kept on the device opens it day to day (ALLY-APP.md §9.3 and §9.4); the recovery code is then the only way in from anywhere else. The same change that sets a new passphrase adds one to such a key or removes one (`PUT /v1/me/ally-key/wrapped`, above), and the web app only removes a passphrase together with a new recovery code. Member keys always have a passphrase. The instance sees no difference it acts on: either form is a JSON object of at most 8 KiB.
+
+**Replacing a lost ally key.** An ally who can open neither copy can't be helped by anyone: the instance holds only the wrapped key. They may replace it: `POST /v1/me/ally-key/replace` with `{enc_pubkey, wrapped_privkey}` (a new key, in the format above), answered with `{enc_pubkey, key_id, to_reapprove: [member ids]}`. No member's approval carries over, because an approval is a signature over one key, made after comparing its safety code. In one transaction the instance:
+
+1. marks the old key revoked and drops its wrapped private half, and stores the new one;
+2. deletes the ally's group signing key, if any (§10.1: its seed is sealed to the old key);
+3. for each **active** link the ally has: ends it, raising the same `ally_removed` alert as an ally who leaves, with detail `rekeyed:<ally id>` (to the member and their other allies, and never switched off), and starts a **pending** link in its place, marked `rekeyed_at`. Links that were already pending stay as they were: nobody had approved the old key for them.
+
+From then on it is the ordinary approval (§5): the member's list still names the old key until they sign the next one without it (§5.1, as for an ally who left), then they compare the new safety code with the ally and approve, which signs the endorsement and the list with the new key. Until then the ally is not an ally: no feed or blob access, and no alerts. Items sealed to the old key stay sealed to it; a reader holding only the new key reports them as not shared with it.
+
+The old key can't prove anything (it is lost), so this takes only a session, with these limits on what a stolen one gains. It needs a sign-in within the last 10 minutes, like deleting the account (`403 reauth_required`), and the ally is emailed at once. It shares nothing: the new key receives nothing until a member compares its safety code with the ally, and each member is told the key changed and to ask the ally before approving. What it takes away, the ally's access, a stolen session could already take away by leaving, and is announced the same way. And it is refused for 24 hours after the last replacement (`409 ally_key_replaced_recently`), so it can't be used to flood members with alerts. Other refusals: `409 ally_key_required` (no key to replace; a first key is made by accepting), `400 ally_key_unchanged`, and an account that is being deleted.
 
 ## 5. Trust: endorsements
 
@@ -559,7 +577,7 @@ Every participant needs an X25519 encryption key, and every facilitator an Ed255
 | Ally (no member keys) | Their ally key | Made when they become a facilitator (`PUT /v1/me/group-sign-key`) |
 | Neither | Made when they first open a group (`PUT /v1/me/ally-key`), stored as an ally key in the §4.3 format: passphrase copy plus `recovery` | As for an ally |
 
-An ally-only person's signing key is a fresh Ed25519 seed, sealed (`crypto_box_seal`) to their own encryption key and stored with its public half and the encryption key it is sealed to. Their passphrase or recovery code unlocks the encryption key, which opens the seed, so a passphrase change (§4.3) keeps it working. The browser checks that the opened seed has the stored public key, and signs only once the roster lists that key for them.
+An ally-only person's signing key is a fresh Ed25519 seed, sealed (`crypto_box_seal`) to their own encryption key and stored with its public half and the encryption key it is sealed to. Their passphrase or recovery code unlocks the encryption key, which opens the seed, so a passphrase change (§4.3) keeps it working. Replacing a lost encryption key (§4.3) loses the signing key with it: the instance forgets it, the person makes a new one, and the roster's entry for them changes like any other key change (§10.7), signed by a facilitator. A group's only facilitator who loses an ally-only key can't have the new one signed in by anyone. The browser checks that the opened seed has the stored public key, and signs only once the roster lists that key for them.
 
 ### 10.2 Entries
 
@@ -646,6 +664,7 @@ A facilitator's browser signs one at the head whenever the head is 256 or more e
 | `POST /v1/groups/{id}/roster/snapshot` | A signed snapshot, facilitators |
 | `GET /v1/groups/{id}/epoch-key?epoch=` | `{epoch, seq, key_check, sealed_key}`: the caller's copy |
 | `PUT /v1/me/ally-key` | `{enc_pubkey, wrapped_privkey}`: an encryption key for someone with none |
+| `POST /v1/me/ally-key/replace` | `{enc_pubkey, wrapped_privkey}`: a new key in place of a lost one (§4.3) |
 | `GET`, `PUT /v1/me/group-sign-key` | `{sign_pubkey, enc_pubkey, sealed_seed}` |
 
 The instance runs the §10.2 checks on uploads against its own copy of the roster, but only to keep garbage out: clients don't rely on it. It also ties the roster to the group: a `join` or `keys` change must carry the keys the instance holds for that person and their current role, a `leave` or `remove` must name someone no longer active, and a new epoch must come with exactly one sealed copy for each person in the roster after the entry, **all of them active participants**. Everything here answers `404` to anyone who isn't an active participant, from the moment they leave or are removed, before any facilitator has signed anything.

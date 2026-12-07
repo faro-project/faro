@@ -33,6 +33,12 @@ export interface RewrapChoice {
 	passphrase: string | null;
 	/** Make a new recovery code (the old one stops working). */
 	newRecovery: boolean;
+	/**
+	 * Ally key only: remove the passphrase copy, leaving the recovery code
+	 * (and whatever copy a device keeps) as the ways to open the key. Not
+	 * together with a new passphrase.
+	 */
+	dropPassphrase?: boolean;
 }
 
 const CHECK_FAILED =
@@ -88,8 +94,11 @@ async function derive(
 	params: KdfParams,
 	onProgress?: Progress
 ): Promise<{ pw: WrapKey | null; rc: WrapKey | null; recoveryCode: string | null }> {
-	if (!choice.passphrase && !choice.newRecovery) throw new Error('Nothing to change.');
-	const steps = (choice.passphrase ? 1 : 0) + (choice.newRecovery ? 1 : 0);
+	if (choice.passphrase && choice.dropPassphrase) throw new Error('Nothing to change.');
+	if (!choice.passphrase && !choice.newRecovery && !choice.dropPassphrase) {
+		throw new Error('Nothing to change.');
+	}
+	const steps = Math.max(1, (choice.passphrase ? 1 : 0) + (choice.newRecovery ? 1 : 0));
 	let done = 0;
 	const step = () => {
 		const from = done++ / steps;
@@ -145,6 +154,8 @@ export async function rewrapAllyWrapped(
 		let pass: Record<string, unknown>;
 		if (pw) {
 			pass = JSON.parse(wrapChecked(encSecret, pw, encPublicKey, encPk));
+		} else if (choice.dropPassphrase) {
+			pass = {};
 		} else {
 			pass = { ...cur };
 			delete pass.recovery;
@@ -152,6 +163,14 @@ export async function rewrapAllyWrapped(
 		const recovery: unknown = rc
 			? JSON.parse(wrapChecked(encSecret, rc, encPublicKey, encPk))
 			: cur.recovery;
+		// Without a passphrase the recovery copy is the only one the instance
+		// holds: never upload a key that nothing opens.
+		if (choice.dropPassphrase && !recovery) {
+			throw new UnwrapError(
+				'unsupported',
+				'This key has no recovery code yet. Make a new recovery code first.'
+			);
+		}
 		const wrapped = JSON.stringify(recovery ? { ...pass, recovery } : pass);
 		// The passphrase copy is the outer object, so check it in place too.
 		if (pw) checkWrapped(wrapped, pw, encPublicKey, encPk);

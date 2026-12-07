@@ -2,7 +2,8 @@
 //
 // Nothing here is ever written to storage: reloading the page, signing out,
 // "Lock" or 30 idle minutes forget the keys, and the passphrase is needed
-// again. (The one exception is the person's own choice, in Faro Ally on a
+// again. (The 30 minutes is the default: Settings offers longer, and Faro
+// Ally no timer at all: idle-lock.ts.) (The one exception is the person's own choice, in Faro Ally on a
 // device with a fingerprint or face check: a copy sealed to the device's
 // secure hardware, which unlocks them instead of the passphrase. That is
 // biometric.svelte.ts and docs/ALLY-APP.md §9.3; this module never stores
@@ -11,8 +12,10 @@
 // ally key opens what members share. Locking also forgets everything
 // decrypted with them.
 
+import { place } from '#place';
 import { wipe, type Bytes } from '../crypto/bytes.ts';
 import { clearOpened } from '../feed/feed.ts';
+import { idleLockMs, readIdleLock, saveIdleLock, type IdleLock } from './idle-lock.ts';
 
 export interface MemberKeys {
 	userId: string;
@@ -28,8 +31,6 @@ export interface AllyKey {
 	encPk: Bytes;
 }
 
-const IDLE_MS = 30 * 60 * 1000;
-
 class Keyring {
 	member = $state.raw<MemberKeys | null>(null);
 	ally = $state.raw<AllyKey | null>(null);
@@ -37,6 +38,13 @@ class Keyring {
 	memberRecovered = $state(false);
 	/** The ally key was unlocked with the recovery code. */
 	allyRecovered = $state(false);
+
+	/**
+	 * How long unused keys stay unlocked (idle-lock.ts). Read where the pages
+	 * keep things each time the timer starts, so this is only what Settings
+	 * shows; `setIdleLock` changes it.
+	 */
+	idleLock = $state<IdleLock>(readIdleLock(place.isApp));
 
 	private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -76,8 +84,20 @@ class Keyring {
 	/** Restart the idle timer. */
 	touch() {
 		if (this.timer) clearTimeout(this.timer);
+		this.timer = null;
+		// In the app the choice is the open account's, known once its store
+		// is loaded: read it now, not when this module loaded.
+		const idle = readIdleLock(place.isApp);
+		if (idle !== this.idleLock) this.idleLock = idle;
 		if (!this.unlocked) return;
-		this.timer = setTimeout(() => this.lock(), IDLE_MS);
+		const ms = idleLockMs(idle);
+		if (ms !== null) this.timer = setTimeout(() => this.lock(), ms);
+	}
+
+	/** Choose how long unused keys stay unlocked, from now on. */
+	setIdleLock(v: IdleLock) {
+		saveIdleLock(v);
+		this.touch();
 	}
 
 	private forgetMember() {

@@ -64,9 +64,21 @@
 							<li>
 								<div class="row-title">
 									<strong>{m.display_name}</strong>
-									<span class="chip pending">Waiting for them to approve you</span>
+									<span class="chip pending">
+										{m.rekeyed_at_ms
+											? 'Waiting for them to approve your new key'
+											: 'Waiting for them to approve you'}
+									</span>
 								</div>
-								<div class="row-meta">You accepted {ago(m.created_at_ms)}.</div>
+								<div class="row-meta">
+									{#if m.rekeyed_at_ms}
+										You replaced your ally key {ago(m.rekeyed_at_ms)}, so your safety code is new.
+										Read it to them, in person or on a call; you see what they share again once they
+										approve.
+									{:else}
+										You accepted {ago(m.created_at_ms)}.
+									{/if}
+								</div>
 								<div class="code">
 									<AllySafetyCode member={m} viewer={user} />
 								</div>

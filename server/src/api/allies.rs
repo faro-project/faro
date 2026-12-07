@@ -29,6 +29,14 @@
 //! Ally side (`/v1/ally/members…`): list the members one supports, and
 //! leave (`DELETE`), which tells the member and the remaining allies.
 //!
+//! **An ally who replaces a lost key**
+//! ([`super::invites::replace_my_ally_key`]) is, to each member, an ally who
+//! left and was accepted again at once: the active link ends with an
+//! `ally_removed` alert (detail `rekeyed:{ally}`) and a pending link takes
+//! its place, marked `rekeyed_at`. Nothing is shared with the new key until
+//! the member compares its safety code and approves, exactly as for a new
+//! ally.
+//!
 //! **Leaving cannot update the manifest.** Only the member can sign one, so
 //! when an ally leaves the link ends at once (feed and blob access stop with
 //! it, because active links are the only authority for those) while the
@@ -77,6 +85,11 @@ pub struct AllyLink {
     pub deletion_purge_after_ms: Option<i64>,
     /// The group the link was proposed in, if any (a label only).
     pub origin_group_id: Option<String>,
+    /// When the ally replaced their key, if this link took the place of one
+    /// approved for the old key. A pending link with this set is waiting
+    /// for the member to compare the new safety code and approve again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekeyed_at_ms: Option<i64>,
 }
 
 /// `GET /v1/me/allies` response.
@@ -103,6 +116,7 @@ impl From<LinkView> for AllyLink {
             member_sign_pubkey: v.member_sign_pubkey,
             deletion_purge_after_ms: v.other_deletion_purge_after_ms,
             origin_group_id: v.origin_group_id,
+            rekeyed_at_ms: v.rekeyed_at_ms,
         }
     }
 }
@@ -272,6 +286,10 @@ pub(crate) enum EndReason {
     RemovedByMember,
     /// The ally left.
     Left,
+    /// The ally replaced their key ([`super::invites::replace_my_ally_key`]):
+    /// the link the member approved was for the old one. A pending link
+    /// takes its place in the same transaction.
+    KeyReplaced,
     /// The purge of one side's account (§12). Nobody is alerted again: the
     /// deletion notices told everyone, with the date, when it was asked.
     AccountDeleted,
@@ -280,7 +298,8 @@ pub(crate) enum EndReason {
 /// Inside `tx`: end the live link and, if it was active and the reason
 /// calls for it, raise the `ally_removed` alert. Removed by the member: the
 /// ally is the extra recipient, because they are no longer an ally but must
-/// be told. Left: the member is told anyway.
+/// be told. Left, or replaced their key: the member is told anyway, and the
+/// ally did it themself.
 pub(crate) async fn end_link(
     tx: &mut sqlx::AnyConnection,
     member: &UserId,
@@ -294,7 +313,11 @@ pub(crate) async fn end_link(
     let by_member = reason == EndReason::RemovedByMember;
     if prev == LinkState::Active && reason != EndReason::AccountDeleted {
         let kind = ServerAlertKind::AllyRemoved;
-        let verb = if by_member { "removed" } else { "left" };
+        let verb = match reason {
+            EndReason::RemovedByMember => "removed",
+            EndReason::KeyReplaced => "rekeyed",
+            EndReason::Left | EndReason::AccountDeleted => "left",
+        };
         alerts::insert_with_extra_recipient(
             &mut *tx,
             &NewAlert {
@@ -378,6 +401,10 @@ pub struct SupportedMember {
     pub deletion_purge_after_ms: Option<i64>,
     /// The group the link was proposed in, if any (a label only).
     pub origin_group_id: Option<String>,
+    /// When the caller replaced their key, if this link is waiting (or
+    /// waited) for the member to approve the new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekeyed_at_ms: Option<i64>,
 }
 
 /// `GET /v1/ally/members`
@@ -398,6 +425,7 @@ pub async fn list_my_members(
                 ally_enc_pubkey: v.ally_enc_pubkey,
                 deletion_purge_after_ms: v.other_deletion_purge_after_ms,
                 origin_group_id: v.origin_group_id,
+                rekeyed_at_ms: v.rekeyed_at_ms,
             })
             .collect(),
     ))

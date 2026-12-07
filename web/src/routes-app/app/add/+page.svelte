@@ -8,7 +8,8 @@
 	// `&then=delete-account` that sign-in is "Confirm it's you": the person is
 	// signed in and deleting their account, which needs a sign-in within the
 	// last ten minutes (DeleteAccount.svelte, `confirmSignIn` in app.ts). The
-	// page then goes back to that card in Settings.
+	// page then goes back to that card in Settings. `&then=replace-key` is
+	// the same for replacing a lost ally key (ReplaceAllyKey.svelte).
 	//
 	// Like /signin, it never says whether an account exists for an address.
 	// App build only (src/routes-app, see vite.config.ts).
@@ -75,11 +76,15 @@
 	}
 
 	let param = $derived(page.url.searchParams.get('account'));
-	/** Signing in again to confirm it's them, to delete the account. */
+	/** Signing in again to confirm it's them: to delete the account, or replace a lost key. */
+	let then = $derived(page.url.searchParams.get('then'));
 	let confirming = $derived(
-		page.url.searchParams.get('then') === 'delete-account' && account?.signed_in === true
+		(then === 'delete-account' || then === 'replace-key') && account?.signed_in === true
 	);
-	const settingsHref = `${resolve('/settings')}#delete-account`;
+	let settingsHash = $derived<`#${string}`>(
+		then === 'replace-key' ? '#replace-ally-key' : '#delete-account'
+	);
+	let settingsHref = $derived(`${resolve('/settings')}${settingsHash}`);
 	$effect(() => {
 		const id = param;
 		untrack(() => begin(id));
@@ -209,7 +214,7 @@
 		finishing = true;
 		busy = true;
 		try {
-			if (confirming) await openAccount(id, '/settings', { hash: '#delete-account' });
+			if (confirming) await openAccount(id, '/settings', { hash: settingsHash });
 			else await openAccount(id, '/', { seen: true });
 		} catch (err) {
 			finishing = false;
@@ -235,8 +240,8 @@
 		<p><a class="back" href={settingsHref}><Icon name="arrow-left" /> Settings</a></p>
 		<h1>Confirm it's you</h1>
 		<p class="muted">
-			Deleting your account needs a sign-in from the last 10 minutes. Sign in again here, and Faro
-			Ally takes you back to Settings to finish.
+			{then === 'replace-key' ? 'Replacing your ally key' : 'Deleting your account'} needs a sign-in from
+			the last 10 minutes. Sign in again here, and Faro Ally takes you back to Settings to finish.
 		</p>
 	{:else}
 		<p><a class="back" href={appHref('/app')}><Icon name="arrow-left" /> Accounts</a></p>

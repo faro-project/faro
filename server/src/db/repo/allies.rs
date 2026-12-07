@@ -8,8 +8,13 @@
 //!
 //! An ally has **one** live encryption key, shared by all the members they
 //! support: replacing it would silently drop them from every other member's
-//! key directory, so a second, different key is refused (see
-//! [`crate::api::invites`]).
+//! key directory, so a second, different key is refused wherever a key is
+//! uploaded along with something else (see [`crate::api::invites`]). The one
+//! way to replace it is the ally's own, announced request
+//! ([`crate::api::invites::replace_my_ally_key`]): the old key is marked
+//! revoked ([`revoke_key`]), every active link ends, and each starts again
+//! as `pending` with `rekeyed_at` set ([`insert_pending_rekeyed`]) for the
+//! member to approve.
 
 use super::parse_col;
 use crate::tokens::new_hex_id;
@@ -68,6 +73,9 @@ pub struct LinkView {
     /// The group the link was proposed in, if any: a label only, never used
     /// to authorize anything (GROUPS.md §5).
     pub origin_group_id: Option<String>,
+    /// When the ally replaced their key, if this link began that way: it
+    /// took the place of one the member had approved for the old key.
+    pub rekeyed_at_ms: Option<i64>,
 }
 
 /// The shared `SELECT … FROM ally_links l` prefix of the link views, as a
@@ -81,7 +89,7 @@ macro_rules! view_select {
               ORDER BY k.created_at DESC LIMIT 1) AS ally_enc_pubkey,
             (SELECT m.sign_pubkey FROM member_keys m WHERE m.user_id = l.member_id)
               AS member_sign_pubkey,
-            l.origin_group_id
+            l.origin_group_id, l.rekeyed_at
          FROM ally_links l"
     };
 }
@@ -100,6 +108,7 @@ fn view_from_row(r: &sqlx::any::AnyRow) -> Result<LinkView, sqlx::Error> {
         ally_enc_pubkey: super::parse_opt_col(r, "ally_enc_pubkey", EncPublicKey::from_b64)?,
         member_sign_pubkey: super::parse_opt_col(r, "member_sign_pubkey", SignPublicKey::from_b64)?,
         origin_group_id: r.try_get("origin_group_id")?,
+        rekeyed_at_ms: r.try_get("rekeyed_at")?,
     })
 }
 
@@ -208,6 +217,31 @@ pub async fn insert_pending<'e>(
     Ok(id)
 }
 
+/// A pending link in place of one that ended because the ally replaced
+/// their key. Like [`insert_pending`], with `rekeyed_at` set.
+pub async fn insert_pending_rekeyed<'e>(
+    e: impl Executor<'e, Database = Any>,
+    member: &UserId,
+    ally: &UserId,
+    origin_group: Option<&str>,
+    now_ms: i64,
+) -> Result<String, sqlx::Error> {
+    let id = new_hex_id();
+    sqlx::query(
+        "INSERT INTO ally_links
+            (id, member_id, ally_id, state, created_at, origin_group_id, rekeyed_at)
+         VALUES ($1, $2, $3, 'pending', $4, $5, $4)",
+    )
+    .bind(&id)
+    .bind(member.as_str())
+    .bind(ally.as_str())
+    .bind(now_ms)
+    .bind(origin_group.map(str::to_owned))
+    .execute(e)
+    .await?;
+    Ok(id)
+}
+
 /// pending → active with the member's endorsement. False if not pending.
 pub async fn activate<'e>(
     e: impl Executor<'e, Database = Any>,
@@ -305,6 +339,38 @@ pub async fn insert_key<'e>(
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// Mark the live key `key_row_id` revoked: it is no longer anyone's key
+/// here, and its wrapped private half is dropped, since nobody is to unlock
+/// it from this instance again. Returns whether a row changed (false if it
+/// was already revoked).
+pub async fn revoke_key<'e>(
+    e: impl Executor<'e, Database = Any>,
+    key_row_id: &str,
+    now_ms: i64,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE ally_keys SET revoked_at = $1, wrapped_privkey = '{}'
+         WHERE id = $2 AND revoked_at IS NULL",
+    )
+    .bind(now_ms)
+    .bind(key_row_id)
+    .execute(e)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// When `ally` last replaced their key, if they ever did.
+pub async fn last_key_replacement<'e>(
+    e: impl Executor<'e, Database = Any>,
+    ally: &UserId,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query("SELECT MAX(revoked_at) AS at FROM ally_keys WHERE user_id = $1")
+        .bind(ally.as_str())
+        .fetch_one(e)
+        .await?
+        .try_get("at")
 }
 
 /// Replace the wrapped private half of the live ally key `key_row_id`, if

@@ -11,6 +11,7 @@ import { b64, randomBytes, utf8, type Bytes } from '../crypto/bytes.ts';
 import { encPublicKey, signPublicKey } from '../crypto/keys.ts';
 import {
 	deriveWrapKey,
+	normalizeRecoveryCode,
 	UnwrapError,
 	wrapWithKey,
 	type KdfParams,
@@ -18,7 +19,8 @@ import {
 } from '../crypto/passphrase.ts';
 import { memberBindingSigningBytes, signWith } from '../crypto/proto.ts';
 import type { AllyKeyBlob, MemberKeysBlob } from '../types.ts';
-import { unlockAllyKey, unlockMemberKeys } from './unlock.ts';
+import { newAllyKey } from './ally-new.ts';
+import { hasPassphraseCopy, unlockAllyKey, unlockMemberKeys } from './unlock.ts';
 
 const cheap: KdfParams = { m_cost_kib: 256, t_cost: 1, p_cost: 1 };
 const USER = 'usr_member01';
@@ -129,4 +131,48 @@ test('an ally key opens, and a legacy copy asks to be wrapped again', async () =
 	const wrongKey = { ...blob, enc_pubkey: b64(signPk) };
 	await assert.rejects(unlockAllyKey(wrongKey, 'usr_ally', NFD, false), isRefused);
 	await assert.rejects(unlockAllyKey(blob, 'usr_ally', NFD, true), isRefused, 'no recovery copy');
+});
+
+test('a key with no passphrase opens with its recovery code only', async () => {
+	const made = await newAllyKey('usr_ally', null, undefined, cheap);
+	const w = made.wrapped as Record<string, unknown>;
+	assert.deepEqual(Object.keys(w), ['recovery'], 'nothing is wrapped under a passphrase');
+	assert.equal(hasPassphraseCopy(w), false);
+	const blob: AllyKeyBlob = {
+		enc_pubkey: b64(made.key.encPk),
+		key_id: '',
+		wrapped_privkey: JSON.parse(JSON.stringify(w)),
+		created_at_ms: 1
+	};
+	const code = normalizeRecoveryCode(made.recoveryCode);
+	assert.ok(code);
+	const u = await unlockAllyKey(blob, 'usr_ally', code, true);
+	assert.deepEqual(u.keys.encSecret, made.key.encSecret);
+	// Whatever is typed as a passphrase, it is "can't", never "wrong": there
+	// is nothing to guess at.
+	for (const typed of ['', 'anything', made.recoveryCode]) {
+		await assert.rejects(unlockAllyKey(blob, 'usr_ally', typed, false), isRefused);
+	}
+	await assert.rejects(
+		unlockAllyKey(blob, 'usr_ally', 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA', true),
+		(e: unknown) => e instanceof UnwrapError && e.reason === 'wrong_passphrase'
+	);
+});
+
+test('a key made with a passphrase has both copies', async () => {
+	const made = await newAllyKey('usr_ally', NFD, undefined, cheap);
+	assert.equal(hasPassphraseCopy(made.wrapped), true);
+	const blob: AllyKeyBlob = {
+		enc_pubkey: b64(made.key.encPk),
+		key_id: '',
+		wrapped_privkey: made.wrapped,
+		created_at_ms: 1
+	};
+	assert.deepEqual((await unlockAllyKey(blob, 'usr_ally', NFC, false)).keys.encPk, made.key.encPk);
+	const code = normalizeRecoveryCode(made.recoveryCode);
+	assert.ok(code);
+	assert.deepEqual((await unlockAllyKey(blob, 'usr_ally', code, true)).keys.encPk, made.key.encPk);
+	assert.equal(hasPassphraseCopy(null), false);
+	assert.equal(hasPassphraseCopy({}), false);
+	assert.equal(hasPassphraseCopy('ciphertext'), false);
 });
