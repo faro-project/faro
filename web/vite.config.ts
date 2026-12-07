@@ -40,6 +40,8 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 // as `#platform`: package.json maps it to platform/web.ts (so TypeScript,
 // svelte-check and Node see the browser's), and the app build aliases it to
 // platform/app.ts, the only module that imports @tauri-apps/api.
+// `#place` (place/web.ts, place/app.ts) is swapped the same way: the words
+// the pages use for where they run, so the app never calls itself a browser.
 //
 // Routes. The browser build uses src/routes as it is. The app build uses a
 // routes tree made here, in .svelte-kit, of links into the real one: every
@@ -145,12 +147,15 @@ export default defineConfig({
 		}),
 		// third-party-licenses.txt: the npm packages in the browser bundle,
 		// their licences checked against deny.toml (scripts/third-party.ts).
-		thirdPartyNotices()
+		thirdPartyNotices(APP ? 'app' : 'web')
 	],
 	resolve: {
 		alias: {
 			$brand: BRAND,
-			...(APP && { '#platform': here('./src/lib/platform/app.ts') })
+			...(APP && {
+				'#platform': here('./src/lib/platform/app.ts'),
+				'#place': here('./src/lib/place/app.ts')
+			})
 		}
 	},
 	build: {

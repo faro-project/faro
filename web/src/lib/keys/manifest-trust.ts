@@ -33,6 +33,7 @@ import {
 	type Signed
 } from '../crypto/proto.ts';
 import type { MemberKeys } from './keyring.svelte.ts';
+import { place } from '#place';
 
 export type ManifestTrustProblem = 'invalid' | 'rollback' | 'fork';
 
@@ -132,7 +133,7 @@ export function acceptServed(
 	if (!served) {
 		if (have) {
 			throw new ManifestTrustError(
-				`it says you have none, but this browser has already seen version ${have.version}`,
+				`it says you have none, but ${place.here} has already seen version ${have.version}`,
 				'rollback'
 			);
 		}
@@ -147,13 +148,13 @@ export function acceptServed(
 	if (have) {
 		if (got.version < have.version) {
 			throw new ManifestTrustError(
-				`it is version ${got.version}, older than version ${have.version}, which this browser has already seen`,
+				`it is version ${got.version}, older than version ${have.version}, which ${place.here} has already seen`,
 				'rollback'
 			);
 		}
 		if (got.version === have.version && got.hash !== have.hash) {
 			throw new ManifestTrustError(
-				`it is a different list from the version ${have.version} this browser has already seen`,
+				`it is a different list from the version ${have.version} ${place.here} has already seen`,
 				'fork'
 			);
 		}
@@ -163,7 +164,7 @@ export function acceptServed(
 			served.prev_hash !== have.hash
 		) {
 			throw new ManifestTrustError(
-				`it was built on another list than the version ${have.version} this browser has already seen`,
+				`it was built on another list than the version ${have.version} ${place.here} has already seen`,
 				'fork'
 			);
 		}

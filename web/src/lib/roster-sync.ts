@@ -32,6 +32,7 @@ import {
 	type RosterState
 } from './crypto/roster.ts';
 import type { Signed } from './crypto/proto.ts';
+import { place } from '#place';
 
 /** `GET /v1/groups/{id}/roster?after_seq=` */
 export interface RosterPage {
@@ -92,9 +93,9 @@ export function rosterWarning(p: SyncProblem): string {
 	const keep = 'Faro keeps using the last member list it checked.';
 	switch (p) {
 		case 'fork':
-			return `The server sent a member list for this group whose history differs from the one this browser checked before. ${keep} Ask a facilitator to compare the group safety code with you.`;
+			return `The server sent a member list for this group whose history differs from the one ${place.here} checked before. ${keep} Ask a facilitator to compare the group safety code with you.`;
 		case 'rollback':
-			return `The server sent an older member list for this group than this browser already checked. ${keep}`;
+			return `The server sent an older member list for this group than ${place.here} already checked. ${keep}`;
 		case 'gap':
 		case 'incomplete':
 			return `The server left out part of this group's member list. ${keep} Try again later.`;
@@ -202,10 +203,13 @@ async function rebuild(
 	if (r.error) throw r.error;
 	const c = checkpointOf(r.state);
 	if (!c || c.seq < head.seq) {
-		throw new RosterError('rollback', 'the server no longer has the entries this browser checked');
+		throw new RosterError('rollback', `the server no longer has the entries ${place.here} checked`);
 	}
 	if (c.hash !== head.hash || (saved.digest && rosterStateDigest(r.state) !== saved.digest)) {
-		throw new RosterError('fork', "the roster's history differs from the one this browser checked");
+		throw new RosterError(
+			'fork',
+			`the roster's history differs from the one ${place.here} checked`
+		);
 	}
 	return r.state;
 }

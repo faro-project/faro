@@ -2,6 +2,7 @@
 	// Unlock the member keys or the ally key with the passphrase (or the
 	// recovery code). Decryption happens here, in the browser; the server
 	// only ever sees the wrapped form.
+	import { place } from '#place';
 	import { onMount, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { describeError } from '../api.ts';
@@ -145,7 +146,7 @@
 				{kind === 'member'
 					? 'Your passphrase unlocks the keys that approve your computers and allies and open your reports.'
 					: 'Your passphrase unlocks the key that opens what the people you support share with you.'}
-				They stay unlocked in this tab until you lock them, sign out, or leave it for 30 minutes.
+				They stay unlocked in {place.tab} until you lock them, sign out, or leave it for 30 minutes.
 			</p>
 		{/if}
 		{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}

@@ -7,6 +7,7 @@
 	// message in a group (other than a join request's note, whose author
 	// isn't in it yet), the key must also be the author's in the group's
 	// member list as this browser verified it.
+	import { place } from '#place';
 	import type { RosterState } from '../crypto/roster.ts';
 	import { epochKeyFor } from '../check-in-api.ts';
 	import { instance } from '../instance.svelte.ts';
@@ -119,7 +120,7 @@
 			{#snippet intro()}
 				<h3>Unlock to read</h3>
 				<p class="muted small">
-					The message is encrypted for you. Your passphrase opens it here, in this tab.
+					The message is encrypted for you. Your passphrase opens it here, in {place.tab}.
 				</p>
 			{/snippet}
 		</UnlockKeys>

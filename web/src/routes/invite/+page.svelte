@@ -15,6 +15,8 @@
 	// The token leaves the address bar as soon as the page loads. It is kept
 	// in localStorage across the sign-in (see pending-invite.ts).
 
+	import { place } from '#place';
+	import { platform } from '#platform';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -275,10 +277,9 @@
 			<p class="muted">
 				As an ally you're told when something needs attention, and you can read what
 				{info.inviter_display_name} shares with you after unlocking it with your own passphrase. The people
-				who run this server can't read it, with one limit: you unlock it in a page this server sends you
-				(<a href={resolve('/privacy')}>What this instance can see</a> says more). Valid until {date(
-					info.expires_at_ms
-				)}.
+				who run this server can't read it{#if !platform.isApp}, with one limit: you unlock it in a
+					page this server sends you (<a href={resolve('/privacy')}>What this instance can see</a> says
+					more){/if}. Valid until {date(info.expires_at_ms)}.
 			</p>
 
 			{#if !session.loaded}
@@ -328,7 +329,7 @@
 				<form onsubmit={acceptNew} novalidate>
 					<h2>Set up your ally key</h2>
 					<p class="muted">
-						Your ally key is made in this browser. It opens what the people you support share with
+						Your ally key is made in {place.here}. It opens what the people you support share with
 						you. The server keeps it locked with this passphrase, which it never sees.
 					</p>
 					<DisplayName

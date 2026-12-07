@@ -16,6 +16,7 @@
 	//   facilitator first makes a group signing key (decision 6).
 	// * While someone who left is still in the signed list, whole-group
 	//   posting waits: "Waiting for a facilitator to update the group".
+	import { place } from '#place';
 	import { onDestroy, untrack } from 'svelte';
 	import { api, describeError, seg } from '../../api.ts';
 	import { b64, unb64, wipe, type Bytes } from '../../crypto/bytes.ts';
@@ -279,9 +280,9 @@
 		<form class="card" onsubmit={createEncKey} novalidate>
 			<h3>Create your encryption key</h3>
 			<p>
-				What people share with the whole group is encrypted in their browsers, so only people in the
-				group can read it. To receive it, you need a key of your own. Choose a passphrase to protect
-				it; Faro then shows you a recovery code.
+				What people share with the whole group is encrypted on their own devices, so only people in
+				the group can read it. To receive it, you need a key of your own. Choose a passphrase to
+				protect it; Faro then shows you a recovery code.
 			</p>
 			<NewPassphrase bind:this={picker} bind:value={passphrase} id="group-enc-passphrase" />
 			{#if busy}<progress max="1" value={progress} aria-label="Creating your key"></progress>{/if}
@@ -293,7 +294,7 @@
 	{:else if roster}
 		<p class="muted">
 			{#if inRoster}
-				This browser checked the group's signed member list: {memberCount}
+				{place.Here} checked the group's signed member list: {memberCount}
 				{memberCount === 1 ? 'person' : 'people'}, update {roster.next_seq}.
 			{:else if roster.next_seq === 0}
 				The group's member list hasn't been signed yet.
@@ -311,7 +312,7 @@
 						<h3>Update the group</h3>
 						<p class="muted">
 							The group's member list has changes to sign. Unlock your
-							{keyKind === 'member' ? 'keys' : 'key'} and your browser signs them and makes a new group
+							{keyKind === 'member' ? 'keys' : 'key'} and {place.yours} signs them and makes a new group
 							key, so people who left can't read what comes next.
 						</p>
 					{/snippet}
@@ -322,8 +323,8 @@
 				<h3>Make your signing key</h3>
 				<p>
 					As a facilitator, you sign the group's member list, so everyone can check that the server
-					didn't add anyone. That needs a signing key. Faro makes it in your browser and keeps it
-					locked with your encryption key, under the same passphrase and recovery code.
+					didn't add anyone. That needs a signing key. Faro makes it in {place.yours} and keeps it locked
+					with your encryption key, under the same passphrase and recovery code.
 				</p>
 				{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 				<div class="actions">
@@ -335,10 +336,10 @@
 		{:else if signerNow && roster && !mayAct}
 			<p class="muted small">
 				{#if keyKind === 'ally' && !mySignListed}
-					Another facilitator's browser adds your signing key to the group the next time they open
-					it. Until then, they sign the group's changes.
+					Another facilitator adds your signing key to the group the next time they open it. Until
+					then, they sign the group's changes.
 				{:else}
-					Another facilitator's browser signs the group's changes.
+					Another facilitator signs the group's changes.
 				{/if}
 			</p>
 		{:else if mayAct}
@@ -347,7 +348,7 @@
 			{#if refused.length}
 				<div class="notice warn" role="alert">
 					<p>
-						The server offered keys for you that aren't the ones in your browser. They weren't
+						The server offered keys for you that aren't the ones in {place.yours}. They weren't
 						signed. Ask the person who runs this instance.
 					</p>
 				</div>
@@ -357,8 +358,8 @@
 					<h3>Changes to the group's member list</h3>
 					<p>
 						The server says these changes are due. Each one changes who can read what the group
-						shares, or who facilitates it, so your browser signs it only once you approve. Check
-						that each is something the group expects. Key ids are shown so you can compare them.
+						shares, or who facilitates it, so {place.yours} signs it only once you approve. Check that
+						each is something the group expects. Key ids are shown so you can compare them.
 					</p>
 					<ul class="approve">
 						{#each needsApproval as c (c.user_id)}

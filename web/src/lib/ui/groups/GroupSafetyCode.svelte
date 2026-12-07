@@ -32,8 +32,8 @@
 		</p>
 	{:else}
 		<p class="muted">
-			There's no code yet: the group's member list hasn't been signed. A facilitator's browser signs
-			it when they open the group.
+			There's no code yet: the group's member list hasn't been signed. It is signed when a
+			facilitator opens the group.
 		</p>
 	{/if}
 </section>
