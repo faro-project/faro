@@ -2,14 +2,14 @@
 //!
 //! Link lifecycle: `pending` (the ally accepted an invitation or a
 //! proposal) → `active` (the member signed a `PersonEndorsement` of the
-//! ally's account signing key, PROTOCOL.md §15.5) → `removed` (by the
+//! ally's account signing key, PROTOCOL.md §5.1) → `removed` (by the
 //! member, or the ally left). At most one live (pending or active) link
 //! exists per (member, ally) pair, enforced by a partial unique index.
 //! Removed links are kept as a record until retention removes them.
 //!
-//! Each side's keys are their account keys (`account_keys`, §15.2): one key
+//! Each side's keys are their account keys (`account_keys`, §4.3): one key
 //! set per account, whatever it does. When either side replaces lost keys
-//! (§15.7, [`crate::api::keys::replace_my_keys`]), every active link it has,
+//! (§4.3, [`crate::api::keys::replace_my_keys`]), every active link it has,
 //! in either direction, ends and starts again as `pending` with
 //! `rekeyed_at` set ([`insert_pending_rekeyed`]) for the member to approve.
 

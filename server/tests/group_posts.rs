@@ -115,7 +115,7 @@ fn offered(v: &Value) -> Vec<MessageRecipient> {
         .filter(|r| !r["keys"].is_null())
         .map(|r| {
             // What a browser does first with served keys (PROTOCOL.md
-            // §15.2): check the binding under the signing key.
+            // §4.3): check the binding under the signing key.
             let user_id = UserId::new(r["user_id"].as_str().unwrap());
             let keys: faro_proto::keys::AccountPublicKeys =
                 serde_json::from_value(r["keys"].clone()).unwrap();

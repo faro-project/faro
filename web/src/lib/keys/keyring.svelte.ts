@@ -1,6 +1,6 @@
 // The unlocked account keys, held in this tab's memory only.
 //
-// An account has one key set (docs/PROTOCOL.md §15.2): a seed, and the
+// An account has one key set (docs/PROTOCOL.md §4.3): a seed, and the
 // signing and encryption keys derived from it. They sign the account's
 // recipient lists, endorsements, block lists, roster entries and messages,
 // and open everything sealed to the account, whatever the person does on

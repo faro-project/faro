@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Send my keys to another device (docs/PROTOCOL.md §15.8), the sending
+	// Send my keys to another device (docs/PROTOCOL.md §4.4), the sending
 	// side. The other device showed a link, `/keys/send#k=…`, which holds a
 	// one-use public key (so it is fine in the address bar). Scanning its QR
 	// code with a phone camera, or pasting the link in Settings, brings the

@@ -1,7 +1,7 @@
 <script lang="ts">
 	// "Group encryption" (GROUPS.md §10.3, §10.5): the group's signed member
 	// list, and the roster work facilitators' browsers do. Everyone uses
-	// their account keys (docs/PROTOCOL.md §15.6): nothing is made here, and
+	// their account keys (docs/PROTOCOL.md §10.1): nothing is made here, and
 	// nothing is sealed to a key that depends on what kind of person someone
 	// is.
 	//

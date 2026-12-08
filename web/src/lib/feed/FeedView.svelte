@@ -71,7 +71,7 @@
 		viewing: 'member' | 'ally';
 		/**
 		 * For an ally: the member's keys as the server reports them. Trusted
-		 * only once the ally compared the safety code (docs/PROTOCOL.md §15.4).
+		 * only once the ally compared the safety code (docs/PROTOCOL.md §5.2).
 		 */
 		memberKeys?: AccountPublicKeys | null;
 		nameOf?: NameOf;
@@ -217,7 +217,7 @@
 			return k && k.userId === viewer.id ? { pk: k.signPk, trust: 'own' } : null;
 		}
 		// An ally checks against the key they compared, even when the
-		// instance now serves another (docs/PROTOCOL.md §15.4). Until their
+		// instance now serves another (docs/PROTOCOL.md §5.2). Until their
 		// comparisons are known (and the keys that read them are open) nothing
 		// is checked against a key the instance merely reports.
 		const inst = instance.info?.instance_id;

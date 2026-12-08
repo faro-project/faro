@@ -158,7 +158,7 @@ test('a forged signature and a signer who was not a facilitator are refused', ()
 	// is refused before any signature check.
 	const byAlly = { ...structuredClone(entries[1]), signer: V.ids.ally_a };
 	throwsKind(() => applyEntry(s, byAlly), 'not_facilitator');
-	// Everyone has a signing key (PROTOCOL.md §15.6): a join without one is
+	// Everyone has a signing key (PROTOCOL.md §10.1): a join without one is
 	// refused before any signature check.
 	const s2 = replay(entries.slice(0, 2));
 	const keyless = structuredClone(entries[2]);

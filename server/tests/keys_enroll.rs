@@ -1,4 +1,4 @@
-//! Account keys (PROTOCOL.md §15.2, §15.3), the key directory, enrollment
+//! Account keys (PROTOCOL.md §4.3), the key directory, enrollment
 //! codes and device endorsement, including the boundaries an instance admin
 //! must not be able to cross (§12).
 
@@ -89,7 +89,7 @@ async fn account_keys_reject_a_bad_binding_signature() {
     assert_eq!(r.error_code(), "invalid_enc_pubkey");
 
     // The wrapped copies are opaque, but must be a JSON object of at most
-    // 16 KiB (PROTOCOL.md §15.3).
+    // 16 KiB (PROTOCOL.md §4.3).
     for bad in [
         json!("plaintext-seed?"),
         json!([1, 2, 3]),

@@ -12,10 +12,10 @@
 //!   size.
 //! * **Which keys to seal to** ([`recipient_keys`]): each person's account
 //!   keys, `{sign_pubkey, enc_pubkey, enc_binding}` together (PROTOCOL.md
-//!   §15.2). The browser trusts none of this: it checks every recipient's
+//!   §4.3). The browser trusts none of this: it checks every recipient's
 //!   keys against the sender's own signed manifest (their allies), their
 //!   endorsements (anyone they verified) or, in a group, the roster it
-//!   verified, in that order, and refuses the rest (PROTOCOL.md §15.6).
+//!   verified, in that order, and refuses the rest (PROTOCOL.md §11).
 //!   `sender_ally` is a hint it recomputes.
 //! * **Checking an upload** ([`check_message`]): the instance verifies the
 //!   author's signature and that the message is for this place and these
@@ -24,7 +24,7 @@
 //! * **Sending a reach out** ([`send_reach_out`]): at most
 //!   [`MAX_REACH_OUTS_PER_HOUR`] per sender, an urgent, content-free notice
 //!   to each recipient ([`crate::groups::tell_reach_out`]). Anyone with
-//!   account keys can sign a message (PROTOCOL.md §15.6). A reach out
+//!   account keys can sign a message (PROTOCOL.md §11). A reach out
 //!   without one is the unverifiable kind a person whose keys are locked
 //!   sends; the app marks it "Sent through the server. Can't be verified."
 

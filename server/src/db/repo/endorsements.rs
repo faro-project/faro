@@ -1,4 +1,4 @@
-//! `person_endorsements` (PROTOCOL.md §15.4): one signed `PersonEndorsement`
+//! `person_endorsements` (PROTOCOL.md §5.2): one signed `PersonEndorsement`
 //! for each signer and subject, served to the signer only. The rules are in
 //! [`crate::api::endorsements`].
 
@@ -112,7 +112,7 @@ pub async fn delete<'e>(
 }
 
 /// Delete every endorsement `user` made and every one made of them: what
-/// replacing their keys does (§15.7 step 4). Returns how many.
+/// replacing their keys does (§4.3 step 4). Returns how many.
 pub async fn delete_all_of<'e>(
     e: impl Executor<'e, Database = Any>,
     user: &UserId,
@@ -125,7 +125,7 @@ pub async fn delete_all_of<'e>(
 }
 
 /// Whether `a` and `b` share an ally link in any state, either way, or are
-/// both active participants of one group: who may endorse whom (§15.4).
+/// both active participants of one group: who may endorse whom (§5.2).
 pub async fn related<'e>(
     e: impl Executor<'e, Database = Any>,
     a: &UserId,

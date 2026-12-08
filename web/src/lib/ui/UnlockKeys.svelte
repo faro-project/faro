@@ -8,7 +8,7 @@
 	// them, in place (`MakeKeys`), and goes on once the recovery code is saved.
 	//
 	// Decryption happens in the browser; the server only ever sees copies it
-	// can't open (docs/PROTOCOL.md §15.3).
+	// can't open (docs/PROTOCOL.md §4.3).
 	import { place } from '#place';
 	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';

@@ -716,7 +716,7 @@ async fn purge_expired(
             .await?
             .rows_affected();
     }
-    // Key transfers (PROTOCOL §15.8): sealed contents go when they expire
+    // Key transfers (PROTOCOL §4.4): sealed contents go when they expire
     // (5 minutes); the rows, which hold nothing secret, once they no longer
     // count toward the hourly limit.
     s.expired_secrets += crate::db::repo::key_transfers::clear_expired(pool, now).await?;

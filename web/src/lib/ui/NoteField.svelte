@@ -1,7 +1,7 @@
 <script lang="ts">
 	// An optional short message, signed with your keys and encrypted to the
 	// people it is for (GROUPS.md §10.2). Everyone has one set of keys
-	// (docs/PROTOCOL.md §15.6), so anyone can write one; it needs them
+	// (docs/PROTOCOL.md §11), so anyone can write one; it needs them
 	// unlocked, to sign it, and <UnlockKeys> makes them first if there are
 	// none.
 	import { keyring } from '../keys/keyring.svelte.ts';

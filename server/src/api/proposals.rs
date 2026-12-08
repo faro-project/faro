@@ -8,7 +8,7 @@
 //!   `POST /v1/proposals/{id}/decline` answer one (the recipient only).
 //!
 //! Sending or accepting a proposal needs account keys (`409 keys_required`,
-//! PROTOCOL.md §15.2): an ally's keys are their account keys, and the member
+//! PROTOCOL.md §4.3): an ally's keys are their account keys, and the member
 //! approves with theirs. The member's side of a link also needs the member
 //! role (`403 not_a_member` for the caller; `409 cannot_propose` when the
 //! other person would be the member and can't be).
@@ -408,7 +408,7 @@ pub async fn create(
 // ---- Answer ----------------------------------------------------------------------
 
 /// `POST /v1/proposals/{id}/accept` body: `{}`. It carries no key
-/// (PROTOCOL.md §15.2); a JSON body is still required.
+/// (PROTOCOL.md §4.3); a JSON body is still required.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptProposal {}

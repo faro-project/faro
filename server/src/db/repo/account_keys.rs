@@ -1,8 +1,8 @@
-//! `account_keys`: each account's one key set (PROTOCOL.md §15.2) with the
-//! opaque wrapped copies of its seed (§15.3).
+//! `account_keys`: each account's one key set (PROTOCOL.md §4.3) with the
+//! opaque wrapped copies of its seed (§4.3).
 //!
 //! An account has at most one **live** row (`revoked_at IS NULL`, a partial
-//! unique index). Replacing lost keys (§15.7, [`revoke_live`] then
+//! unique index). Replacing lost keys (§4.3, [`revoke_live`] then
 //! [`insert`]) keeps the old row with its public keys and drops its wrapped
 //! copies, so [`keys_at`] can still name the key a message was signed with,
 //! and [`last_replacement`] knows when the last replacement was.
@@ -218,7 +218,7 @@ pub async fn update_wrapped<'e>(
 }
 
 /// Mark `user`'s live keys revoked and drop their wrapped copies: nobody is
-/// to open them from this instance again (§15.7 step 1). The public keys
+/// to open them from this instance again (§4.3 step 1). The public keys
 /// stay. False if there were no live keys.
 pub async fn revoke_live<'e>(
     e: impl Executor<'e, Database = Any>,

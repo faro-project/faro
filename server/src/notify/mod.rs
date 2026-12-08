@@ -1041,7 +1041,7 @@ async fn record_failure(
 }
 
 /// Whether this tells an ally that the member replaced their keys
-/// (`ally_removed`, detail `rekeyed:`, PROTOCOL.md §15.7). The link ended as
+/// (`ally_removed`, detail `rekeyed:`, PROTOCOL.md §4.3). The link ended as
 /// it does for a removed ally, but the member did not remove them and a
 /// pending link waits in its place, so it has its own wording.
 fn rekeyed_by_member(n: &DueNotification) -> bool {

@@ -1,7 +1,7 @@
 //! The group roster log, snapshots and epoch keys (docs/GROUPS.md §10.3,
 //! §10.5, §19 "Phase C"): what the instance accepts and serves, and that it
 //! stops serving a departed participant at once. Everyone's keys in a group
-//! are their account keys (PROTOCOL.md §15.6).
+//! are their account keys (PROTOCOL.md §10.1).
 
 mod common;
 
@@ -151,7 +151,7 @@ async fn genesis_join_leave_and_epoch_keys() {
     .unwrap();
     assert_eq!(*k, keys[0].1);
 
-    // Someone with no keys can't join (PROTOCOL.md §15.2): everyone in a
+    // Someone with no keys can't join (PROTOCOL.md §4.3): everyone in a
     // roster has a signing key. Once they make their account keys, their
     // join is pending with those keys, served together for the
     // facilitator's browser to check, and signing it rotates.
@@ -282,7 +282,7 @@ async fn the_instance_refuses_bad_entries() {
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 
     // A join or key change without a signing key: refused before anything
-    // else (PROTOCOL.md §15.6).
+    // else (PROTOCOL.md §10.1).
     let (e, _) = entry(
         &t,
         &state,
@@ -478,7 +478,7 @@ async fn snapshots_and_facilitators_sign_with_their_account_keys() {
     assert_eq!(state.members.len(), 1);
 
     // Version 1's routes for keys of people without member keys are gone
-    // (PROTOCOL.md §15.2, "Retired").
+    // (PROTOCOL.md §4.3, "Retired").
     for (method, path) in [
         (Method::PUT, "/v1/me/ally-key"),
         (Method::GET, "/v1/me/ally-key"),

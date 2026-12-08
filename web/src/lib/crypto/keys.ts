@@ -106,7 +106,7 @@ export function keyId(pubkey: Uint8Array): string {
 }
 
 /**
- * The safety code two people compare (PROTOCOL.md §4.2, §15.4): 12 groups of
+ * The safety code two people compare (PROTOCOL.md §4.2, §5.2): 12 groups of
  * 5 digits from their two account signing keys. Order-independent, so there
  * is one code for a pair of people, the same on both screens.
  */

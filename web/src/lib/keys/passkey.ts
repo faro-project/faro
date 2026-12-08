@@ -1,4 +1,4 @@
-// Passkey copies of the account seed (docs/PROTOCOL.md §15.9): the part
+// Passkey copies of the account seed (docs/PROTOCOL.md §4.3): the part
 // that needs no browser. The WebAuthn requests are in keys/webauthn.ts,
 // which nothing here imports, so `npm test` can run this. What the browser
 // does with the 32-byte `prf.results.first` (`out`) is here: lock the seed
@@ -34,7 +34,7 @@ export function passkeyLabelProblem(label: string): string | null {
 
 /**
  * Lock the unlocked keys' seed under a passkey's PRF output, then open the
- * copy again with the same output and check it holds the seed (§15.3: it
+ * copy again with the same output and check it holds the seed (§4.3: it
  * can't be opened later without asking the person). `credentialId` is the
  * raw credential id, `prfSalt` the salt the output was asked for with.
  * `prfOutput` is the caller's to wipe.
@@ -84,7 +84,7 @@ export interface PasskeyAsk {
 }
 
 /**
- * The request that opens any of `w`'s passkey copies (§15.9): every copy's
+ * The request that opens any of `w`'s passkey copies (§4.3): every copy's
  * credential, each with its own salt. Null when there are none.
  */
 export function passkeyAsk(w: WrappedKeys): PasskeyAsk | null {

@@ -262,7 +262,7 @@ pub async fn create_request(
         .await?
         .filter(|g| g.listed && !g.is_archived())
         .ok_or(AppError::NotFound)?;
-    // Everyone in a roster has a signing key (PROTOCOL.md §15.6).
+    // Everyone in a roster has a signing key (PROTOCOL.md §10.1).
     super::keys::require_keys(&mut *tx, &s.user.id).await?;
     group_listing::expire_due(&mut tx, now, Some(&s.user.id)).await?;
     if groups::active_participant(&mut *tx, &id, &s.user.id)

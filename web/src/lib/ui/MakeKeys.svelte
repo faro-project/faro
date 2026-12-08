@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Making an account's keys (docs/PROTOCOL.md §15.2, §15.3), once: a
+	// Making an account's keys (docs/PROTOCOL.md §4.3), once: a
 	// recovery code always, and a passphrase unless there is another way to
 	// open the keys on this device: in Faro Ally a fingerprint or face check,
 	// in a browser a passkey. The keys are made here and the server keeps

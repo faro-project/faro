@@ -87,7 +87,7 @@
 		error = '';
 	}
 
-	/** Accepting makes someone an ally, whichever way: the account's keys come first (§15.2). */
+	/** Accepting makes someone an ally, whichever way: the account's keys come first (§4.3). */
 	let needsKeys = $derived(!session.hasKeys);
 
 	async function accept() {

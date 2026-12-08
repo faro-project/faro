@@ -1,5 +1,5 @@
 // Giving a new device the account seed from one that is unlocked
-// (docs/PROTOCOL.md §15.8), a port of `faro_crypto::transfer`.
+// (docs/PROTOCOL.md §4.4), a port of `faro_crypto::transfer`.
 //
 // The new device N makes a one-use X25519 key pair (`t_sk`, `t_pk`) and
 // shows `t_pk`. The unlocked device U picks six check digits
@@ -144,7 +144,7 @@ export class OpenedKeyTransfer {
 
 	/**
 	 * Check the seed against the keys the instance stores for the account
-	 * (`openAccountKeys`, PROTOCOL.md §15.8 step 4), before the digits are
+	 * (`openAccountKeys`, PROTOCOL.md §4.4 step 4), before the digits are
 	 * asked for. Throws `AccountKeyError`, or `KeyTransferError` once
 	 * forgotten. Nothing derived is kept.
 	 */

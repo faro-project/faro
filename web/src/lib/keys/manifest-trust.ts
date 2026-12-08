@@ -12,9 +12,9 @@
 //   older list that still names a removed ally, and the page would anchor a
 //   new computer to it or sign the next version on top of it.
 // * The checkpoint is kept for each member **and signing key** (PROTOCOL.md
-//   §15.7): after the member replaces their keys, the first list under the
+//   §4.3): after the member replaces their keys, the first list under the
 //   new key starts again at version 1 and isn't a rollback of the old one.
-// * Lists are format 4 only (§15.5): each ally with the signing key the
+// * Lists are format 4 only (§5.1): each ally with the signing key the
 //   member endorsed and the encryption key bound to it.
 // * Allies keep the name the last list signed (`namesToSign`); a new name
 //   from the instance is signed only once the member confirms it on screen.
@@ -72,7 +72,7 @@ function isRef(v: unknown): v is ManifestRef {
 
 /**
  * A checkpoint store on a Storage (localStorage), one key per instance,
- * member and signing key (`signPk`, the member's own, PROTOCOL.md §15.7).
+ * member and signing key (`signPk`, the member's own, PROTOCOL.md §4.3).
  */
 export function storageManifestStore(
 	storage: Storage | null,

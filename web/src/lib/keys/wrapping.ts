@@ -1,4 +1,4 @@
-// Wrapped copies of the account seed (docs/PROTOCOL.md §15.3): for new keys
+// Wrapped copies of the account seed (docs/PROTOCOL.md §4.3): for new keys
 // (`makeAccountKeys`), and new copies of keys that are already unlocked
 // (`planRewrap`): set, change or remove the passphrase, a new recovery
 // code, add or remove a passkey copy. The keys themselves never change.
@@ -129,11 +129,11 @@ export interface MadeKeys {
 }
 
 /**
- * Make an account's keys (§15.2): a new seed, its keys and binding, and its
+ * Make an account's keys (§4.3): a new seed, its keys and binding, and its
  * copies under a new recovery code and, unless `passphrase` is null, a
  * passphrase. Leave the passphrase out only where another copy the person
  * can open on this device is kept right after: Faro Ally's device copy or
- * a passkey copy (§15.3). Each copy is opened again from the text to be
+ * a passkey copy (§4.3). Each copy is opened again from the text to be
  * uploaded before this returns.
  */
 export async function makeAccountKeys(
@@ -237,7 +237,7 @@ export interface Rewrapped {
 
 /**
  * New copies of the unlocked `keys`, with `choice` made of `stored` (what
- * `GET /v1/me/keys` served), signed into a `KeyRewrap` (§15.3). Whatever
+ * `GET /v1/me/keys` served), signed into a `KeyRewrap` (§4.3). Whatever
  * `choice` doesn't change is kept exactly as stored. Throws `UnwrapError`
  * when the stored keys aren't `keys`, or a copy doesn't check out, and an
  * `Error` with `rewrapProblem`'s sentence for a choice that can't be made.

@@ -1,6 +1,6 @@
-// Opening the account keys (docs/PROTOCOL.md §15.3): with the recovery
-// code, the passphrase, a passkey copy (§15.9), the copy a device keeps
-// (device-copy.ts) or a seed another device sent (§15.8). Each way ends the
+// Opening the account keys (docs/PROTOCOL.md §4.3): with the recovery
+// code, the passphrase, a passkey copy (§4.3), the copy a device keeps
+// (device-copy.ts) or a seed another device sent (§4.4). Each way ends the
 // same: the seed's keys are derived and checked against the keys the
 // instance stores (`openAccountKeys`): the stored binding must verify, and
 // both public keys must be the derived ones. So a changed copy, or a seed
@@ -28,7 +28,7 @@ import type { MyKeys } from '../types.ts';
 
 /**
  * How keys were opened. `device`: the copy Faro Ally keeps (fingerprint or
- * face). `transfer`: sent by another device (§15.8). `new`: just made.
+ * face). `transfer`: sent by another device (§4.4). `new`: just made.
  */
 export type UnlockWay = 'recovery' | 'passphrase' | 'passkey' | 'device' | 'transfer' | 'new';
 

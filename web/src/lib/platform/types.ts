@@ -64,7 +64,7 @@ export interface BioStatus {
  * (docs/ALLY-APP.md §9.3). The app's core seals a copy of the unlocked keys
  * to the device's secure hardware and keeps it in the system's keychain;
  * the copy opens only on this device, after that check. An account has one
- * key set (PROTOCOL.md §15.2), so there is one copy for each account: the
+ * key set (PROTOCOL.md §4.3), so there is one copy for each account: the
  * 32-byte seed (device-copy.ts). Each fails with an `ApiError` whose `code`
  * is the core's (`bio_cancelled`, `bio_invalidated`, `bio_unavailable`,
  * `bio_not_enabled`, `bio_failed`).

@@ -135,7 +135,7 @@ pub const PURGE_BY_ID: &[&str] = &[
     "DELETE FROM member_manifests WHERE member_id = $1",
     "DELETE FROM block_lists WHERE member_id = $1",
     // Their keys, replaced ones included, the endorsements they made and
-    // those made of them (PROTOCOL.md §15.4), and any key transfer.
+    // those made of them (PROTOCOL.md §5.2), and any key transfer.
     "DELETE FROM account_keys WHERE user_id = $1",
     "DELETE FROM person_endorsements WHERE signer_id = $1 OR subject_id = $1",
     "DELETE FROM key_transfers WHERE user_id = $1",

@@ -5,7 +5,7 @@
 // copy holds and how it becomes the unlocked keys again.
 //
 // A copy is the account's 32-byte seed and nothing else (PROTOCOL.md
-// §15.2). What it opens to is checked against the instance's stored public
+// §4.3). What it opens to is checked against the instance's stored public
 // keys exactly as any unlock is (unlock.ts), so a copy of keys that have
 // since been replaced, or anything else the device hands back, never
 // becomes the unlocked keys. No platform or API calls here, so `npm test`

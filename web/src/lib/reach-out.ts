@@ -8,7 +8,7 @@
 // says it is. Anything else is refused without showing a word of it. A
 // valid signature proves the author's key wrote it; whether that key is
 // really the author's is what the reader's endorsements say (`verified`,
-// PROTOCOL.md §15.4, §15.6).
+// PROTOCOL.md §5.2, §11).
 
 import {
 	personStatus,
@@ -49,7 +49,7 @@ export interface RecipientKey {
 	user_id: string;
 	display_name: string;
 	/**
-	 * Their account keys (PROTOCOL.md §15.2); null: they have none yet, so
+	 * Their account keys (PROTOCOL.md §4.3); null: they have none yet, so
 	 * they can't read a message.
 	 */
 	keys: AccountPublicKeys | null;
@@ -115,7 +115,7 @@ export interface MessageView extends SealedGroupMessage {
 	parent_id?: string | null;
 	id: string;
 	kind: GroupMessageKind;
-	/** The author's account keys as served (§15.2): the signature is checked with `sign_pubkey`. */
+	/** The author's account keys as served (§4.3): the signature is checked with `sign_pubkey`. */
 	author: { user_id: string; display_name: string; keys: AccountPublicKeys | null };
 	created_at_ms: number;
 }
@@ -154,14 +154,14 @@ export function sealable<T extends RecipientKey>(r: { recipients: T[] }): T[] {
 // (`GET /v1/me/message-recipients`), and it could add a key of its own or
 // swap one. So before anything is sealed, every recipient is checked here
 // against what this browser verified itself (GROUPS.md §10.2, §10.3 item 6,
-// PROTOCOL.md §15.6), in this order:
+// PROTOCOL.md §11), in this order:
 //
 // * every recipient's served encryption key must be bound to the signing
-//   key served with it (§15.2), or nothing is sent;
+//   key served with it (§4.3), or nothing is sent;
 // * your own allies' keys, from your recipient manifest, which your key
 //   signed after you compared safety codes (`ally`);
 // * anyone you have verified: your endorsement of them names the signing
-//   key served now (`verified`, §15.4), such as the member you support;
+//   key served now (`verified`, §5.2), such as the member you support;
 // * everyone else in a group, against the group's roster as this browser
 //   verified it (`roster`);
 // * outside a group, people you have a link with whom you haven't
@@ -439,7 +439,7 @@ export interface ReadResult {
 	 */
 	status: 'ok' | 'invalid' | 'locked' | 'unreadable';
 	text: string | null;
-	/** Whether the author is verified for you (§15.4): `changed` if they replaced their keys since. */
+	/** Whether the author is verified for you (§5.2): `changed` if they replaced their keys since. */
 	verified: Verification;
 	/** Why it was refused, for the console. */
 	reason?: string;

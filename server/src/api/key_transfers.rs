@@ -1,5 +1,5 @@
 //! Key transfers: a person's seed sealed by one of their unlocked devices to
-//! another of their devices (PROTOCOL.md §15.8).
+//! another of their devices (PROTOCOL.md §4.4).
 //!
 //! * `PUT /v1/me/key-transfers/{id}` with `{sealed}` (base64): stores a
 //!   transfer and answers `201 {id, expires_at_ms}`. `id` is 32 lowercase hex

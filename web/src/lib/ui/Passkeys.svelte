@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Passkeys that open your keys in a browser (docs/PROTOCOL.md §15.9): the
+	// Passkeys that open your keys in a browser (docs/PROTOCOL.md §4.3): the
 	// list, adding one, removing one. A passkey is a way to unlock keys you
 	// are already signed in with; it is not a way to sign in. Not offered in
 	// Faro Ally, which keeps its own copy (fingerprint or face).

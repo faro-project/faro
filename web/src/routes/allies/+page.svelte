@@ -10,7 +10,7 @@
 	//   added, and the server stores both in one transaction. Someone the
 	//   member already compared (a partner who compared the other way, a
 	//   person met in a group) is approved with no second comparison, but the
-	//   list change is shown first all the same (docs/PROTOCOL.md §15.4, §15.5).
+	//   list change is shown first all the same (docs/PROTOCOL.md §5.2, §5.1).
 	// * Removing an approved ally signs the next list without them; the
 	//   server tells them and the other allies. When an ally leaves on their
 	//   own, the list still names them until the member signs a new one.

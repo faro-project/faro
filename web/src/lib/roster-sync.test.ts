@@ -41,7 +41,7 @@ function joinOf(id: string, n: number, sign?: Uint8Array): RosterChange {
 		user_id: id,
 		role: sign ? 'facilitator' : 'participant',
 		enc_pubkey: b64(encPublicKey(new Uint8Array(32).fill(n))),
-		// Everyone has a signing key (PROTOCOL.md §15.6); a facilitator's signs.
+		// Everyone has a signing key (PROTOCOL.md §10.1); a facilitator's signs.
 		sign_pubkey: b64(signPublicKey(sign ?? new Uint8Array(32).fill(n + 100)))
 	};
 }
@@ -292,7 +292,7 @@ test('pending work: removals are signed automatically, new keys and roles need a
 		r.auto.map((c) => c.user_id),
 		['usr_b', 'usr_c', F]
 	);
-	// Someone without a signing key can't be on the roster (§15.6).
+	// Someone without a signing key can't be on the roster (§10.1).
 	assert.deepEqual(
 		r.refused.map((c) => c.user_id),
 		['usr_k']

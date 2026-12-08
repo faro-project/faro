@@ -1,4 +1,4 @@
-// Passkey copies (passkey.ts, PROTOCOL.md §15.9): a copy is checked when it
+// Passkey copies (passkey.ts, PROTOCOL.md §4.3): a copy is checked when it
 // is made, it opens only with its credential's PRF output for this account,
 // and the request asks each credential for its own salt. The WebAuthn calls
 // (webauthn.ts) aren't run here. Run with `npm test`.

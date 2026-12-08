@@ -1,5 +1,5 @@
 //! A person's endorsements of other people's signing keys (PROTOCOL.md
-//! §15.4).
+//! §5.2).
 //!
 //! When two people compare their safety code and it matches, each client
 //! signs a `PersonEndorsement` of the other's signing key and stores it here:
@@ -14,7 +14,7 @@
 //! * `DELETE /v1/me/endorsements/{user_id}`: `204`, or `404` if there was
 //!   none.
 //!
-//! The instance checks only what keeps junk out (§15.4), in this order,
+//! The instance checks only what keeps junk out (§5.2), in this order,
 //! cheapest first:
 //!
 //! 1. the body is well formed (`400 invalid_endorsement`) and names this
@@ -35,7 +35,7 @@
 //! after verifying it under its own unlocked key (`faro_crypto::person_status`).
 //! Approving an ally (`POST /v1/me/allies/{ally_id}/approve`) stores the
 //! member's endorsement of the ally here too. Replacing keys deletes every
-//! endorsement the account made and every one made of it (§15.7 step 4), and
+//! endorsement the account made and every one made of it (§4.3 step 4), and
 //! so does deleting the account.
 
 use super::keys::keys_required;

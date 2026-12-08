@@ -1,4 +1,4 @@
-//! Replacing lost keys (`POST /v1/me/keys/replace`, PROTOCOL.md §15.7), for
+//! Replacing lost keys (`POST /v1/me/keys/replace`, PROTOCOL.md §4.3), for
 //! an ally, for a member and for someone in a group: every numbered step,
 //! the emails, the limits and the refusals. Nothing carries over, and
 //! nothing is shared with the new keys until a person approves them.

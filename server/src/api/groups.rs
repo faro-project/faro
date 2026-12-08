@@ -340,7 +340,7 @@ pub async fn create(
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
     // A facilitator signs the roster with their account key (PROTOCOL.md
-    // §15.6).
+    // §10.1).
     super::keys::require_keys(&mut *tx, &s.user.id).await?;
     if groups::count_live_groups_of(&mut *tx, &s.user.id).await?
         >= i64::from(settings.max_groups_per_user)
@@ -1458,7 +1458,7 @@ pub async fn accept_invite(
     if group.is_archived() {
         return Err(AppError::NotFound);
     }
-    // Everyone in a roster has a signing key (PROTOCOL.md §15.6).
+    // Everyone in a roster has a signing key (PROTOCOL.md §10.1).
     super::keys::require_keys(&mut *tx, &s.user.id).await?;
     if groups::active_participant(&mut *tx, &group.id, &s.user.id)
         .await?

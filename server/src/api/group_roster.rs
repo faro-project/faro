@@ -1,5 +1,5 @@
 //! Group roster log, snapshots and epoch keys (docs/GROUPS.md §10.3, §10.5,
-//! §16 "Phase C"; docs/PROTOCOL.md §10, §15.6).
+//! §16 "Phase C"; docs/PROTOCOL.md §10, §10.1).
 //!
 //! A person's keys in a group are their account keys (`PUT /v1/me/keys`):
 //! nothing is made on first opening a group, and everyone in a roster has a
@@ -169,7 +169,7 @@ pub struct RosterPending {
     /// The signed encryption key binding of everyone a `join` or `keys`
     /// change names, by user id. The change itself carries both keys; the
     /// facilitator's browser signs it only if this binding verifies under
-    /// its `sign_pubkey` and names its `enc_pubkey` (PROTOCOL.md §15.6).
+    /// its `sign_pubkey` and names its `enc_pubkey` (PROTOCOL.md §10.1).
     pub bindings: BTreeMap<UserId, Signed<MemberEncKeyBinding>>,
     /// Participants who have no account keys yet, so can't be added.
     pub waiting_for_keys: Vec<UserId>,
@@ -307,7 +307,7 @@ fn check_against_group(
     changes: &[RosterChange],
     people: &HashMap<UserId, KeyedParticipant>,
 ) -> AppResult<()> {
-    // A signing key is required: everyone has account keys (§15.6).
+    // A signing key is required: everyone has account keys (§10.1).
     let keys_match = |p: &KeyedParticipant, enc: &EncPublicKey, sign: &Option<SignPublicKey>| {
         p.keys
             .as_ref()

@@ -31,7 +31,7 @@ export const SEALED_EPOCH_KEY_LEN = 80;
 
 export type GroupRole = 'facilitator' | 'participant';
 
-// A person's keys in a group are their account keys (PROTOCOL.md §15.6), so
+// A person's keys in a group are their account keys (PROTOCOL.md §10.1), so
 // every `join`, `keys` change and roster member carries a `sign_pubkey`. The
 // encoding keeps version 1's optional form, so `null` still encodes; the
 // structural checks refuse it (`no_signing_key`).
@@ -194,7 +194,7 @@ function structureKind(bad: string): RosterErrorKind {
 /**
  * `RosterEntry::validate`: the structural rules that need no keys, among
  * them that every `join` and `keys` change carries a signing key (protocol
- * version 2, PROTOCOL.md §15.6). The encoding keeps the optional form, so a
+ * version 2, PROTOCOL.md §10.1). The encoding keeps the optional form, so a
  * missing key still encodes, and is refused here.
  */
 export function validateRosterEntry(e: RosterEntry): string | null {
@@ -297,7 +297,7 @@ export function groupSafetyCode(instanceId: string, groupId: string, head: Roste
 
 // ---- Snapshots ------------------------------------------------------------
 
-/** Ids, bounds, sort order, and a signing key for every member (PROTOCOL.md §15.6). */
+/** Ids, bounds, sort order, and a signing key for every member (PROTOCOL.md §10.1). */
 export function validateSnapshot(s: RosterSnapshot): string | null {
 	const bad = checkIds(s.instance_id, s.group_id, s.signer);
 	if (bad) return bad;

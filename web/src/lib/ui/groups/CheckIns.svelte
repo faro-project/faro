@@ -166,7 +166,7 @@
 	let error = $state('');
 	let sent = $state(false);
 
-	// Everyone has keys that sign (docs/PROTOCOL.md §15.6), allies included.
+	// Everyone has keys that sign (docs/PROTOCOL.md §11), allies included.
 	let canWrite = $derived(!readOnly);
 	let wholeGroupBlocked = $derived(postingPaused || !roster || roster.epoch === 0);
 

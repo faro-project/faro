@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Comparing safety codes with one person (GROUPS.md §7.4, §7.5), on one
-	// screen. There is one code for a pair of people (PROTOCOL.md §15.4), so
+	// screen. There is one code for a pair of people (PROTOCOL.md §5.2), so
 	// it is shown once: if they are your ally and waiting for you, you
 	// compare it and approve them; if you are only their ally and waiting for
 	// them, you confirm it so you know it is them, and they approve you on

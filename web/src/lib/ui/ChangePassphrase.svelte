@@ -2,7 +2,7 @@
 	// Your passphrase and recovery code, for keys that are unlocked: set,
 	// change or remove the passphrase, or make a new recovery code. The keys
 	// themselves stay the same; only the copies the server holds change
-	// (docs/PROTOCOL.md §15.3), so nobody else sees a difference.
+	// (docs/PROTOCOL.md §4.3), so nobody else sees a difference.
 	//
 	// A passphrase is removed only together with a new recovery code, and only
 	// where another way in exists on this device (the fingerprint or face

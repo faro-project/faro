@@ -1,4 +1,4 @@
-//! Account keys (PROTOCOL.md §15.2, §15.3, §15.7) and the key directory a
+//! Account keys (PROTOCOL.md §4.3) and the key directory a
 //! member's devices read.
 //!
 //! **Every account has one key set**, made once in the client, whatever the
@@ -28,7 +28,7 @@
 //! cheapest first: sizes and shapes, then the keys themselves, then what the
 //! binding names, then the signature.
 //!
-//! ## Replacing lost keys (§15.7)
+//! ## Replacing lost keys (§4.3)
 //!
 //! Someone who can open no copy of their seed can't be helped by anyone:
 //! the instance holds only wrapped copies. They may start a new key set.
@@ -122,7 +122,7 @@ fn invalid_wrapped(msg: &str) -> AppError {
 }
 
 /// `wrapped_keys` is a JSON object of at most [`MAX_WRAPPED_KEYS_BYTES`],
-/// and nothing more to the instance (§15.3).
+/// and nothing more to the instance (§4.3).
 fn check_wrapped(v: &serde_json::Value) -> AppResult<()> {
     if !v.is_object() {
         return Err(invalid_wrapped("wrapped_keys must be a JSON object"));
@@ -214,7 +214,7 @@ pub struct RewrapResponse {
 }
 
 /// `PUT /v1/me/keys/wrapped`: new wrapped copies of the caller's keys
-/// (§15.3): setting, changing or removing a passphrase, a new recovery
+/// (§4.3): setting, changing or removing a passphrase, a new recovery
 /// code, adding or removing a passkey copy. The keys never change, so
 /// nobody else is affected or told.
 ///
@@ -290,7 +290,7 @@ struct Ended {
 }
 
 /// `POST /v1/me/keys/replace`: new keys in place of lost ones (module
-/// docs, §15.7).
+/// docs, §4.3).
 pub async fn replace_my_keys(
     State(state): State<AppState>,
     s: SessionUser,

@@ -1,4 +1,4 @@
-// Key transfers against the API (docs/PROTOCOL.md §15.8), for the pages:
+// Key transfers against the API (docs/PROTOCOL.md §4.4), for the pages:
 // `ReceiveTransfer` on the new device, `SendTransfer` on the unlocked one.
 // The rules are in transfer.ts; this polls, uploads, and keeps the state
 // the pages show. Start and stop them from event handlers or `onMount`,

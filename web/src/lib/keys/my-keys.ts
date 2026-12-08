@@ -1,5 +1,5 @@
-// The account's keys on the instance (docs/PROTOCOL.md §15.2, §15.3,
-// §15.7): made, read, re-wrapped and replaced. The instance stores only the
+// The account's keys on the instance (docs/PROTOCOL.md §4.3,
+// §4.3): made, read, re-wrapped and replaced. The instance stores only the
 // public keys and wrapped copies it can't open. What is checked before
 // anything is sent is in wrapping.ts and unlock.ts; this binds them to the
 // API.
@@ -86,7 +86,7 @@ export async function unlockKeys(
 }
 
 /**
- * Change the copies of the unlocked keys (`PUT /v1/me/keys/wrapped`, §15.3):
+ * Change the copies of the unlocked keys (`PUT /v1/me/keys/wrapped`, §4.3):
  * set, change or remove the passphrase, a new recovery code, add or remove
  * a passkey copy, as `choice` says. One signed `KeyRewrap`, checked before
  * it is sent (wrapping.ts). Returns the new recovery code, if one was made.
@@ -112,7 +112,7 @@ export async function rewrapKeys(
 }
 
 /**
- * Replace lost keys with new ones (`POST /v1/me/keys/replace`, §15.7). For
+ * Replace lost keys with new ones (`POST /v1/me/keys/replace`, §4.3). For
  * someone who can open no copy of their seed: nothing carries over. Every
  * active ally link, either way, waits for a new comparison and approval;
  * every device is removed and must be enrolled again; the old recipient

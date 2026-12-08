@@ -4,7 +4,7 @@
 	// §10.2). It is shown only if the author's signature checks out; the
 	// server can't read it or write one in someone's name. Whether the keys
 	// are really the author's is what comparing safety codes tells you (the
-	// signed-in account's comparisons, docs/PROTOCOL.md §15.4); for a
+	// signed-in account's comparisons, docs/PROTOCOL.md §5.2); for a
 	// message in a group (other than a join request's note, whose author
 	// isn't in it yet), the key must also be the author's in the group's
 	// member list as this browser verified it.

@@ -1,4 +1,4 @@
-// Account keys (docs/PROTOCOL.md §15.2, §15.4): one key set for each
+// Account keys (docs/PROTOCOL.md §4.3, §5.2): one key set for each
 // account, derived from one 32-byte seed, and the checks every client runs
 // on the keys it is served. A port of `faro_crypto::account`.
 //
@@ -88,7 +88,7 @@ export function wipeAccountKeys(k: AccountKeys | null | undefined) {
 
 /**
  * One person's public account keys, as the instance serves them to anyone
- * else, always together (PROTOCOL.md §15.2). `enc_pubkey` is used only after
+ * else, always together (PROTOCOL.md §4.3). `enc_pubkey` is used only after
  * `verifyAccountKeys`; what `sign_pubkey` is worth is `personStatus`.
  */
 export interface AccountPublicKeys {
@@ -187,7 +187,7 @@ export class AccountKeyError extends Error {
 /**
  * `AccountKeys::open`: derive the keys of an opened seed and check them
  * against the keys the instance stores for this account (PROTOCOL.md
- * §15.3): the stored keys and binding must verify (`verifyAccountKeys`),
+ * §4.3): the stored keys and binding must verify (`verifyAccountKeys`),
  * and both public keys must be the derived ones. A changed copy can't put
  * other keys in their place. Call this after opening any copy, and after a
  * key transfer. `seed` is the caller's to wipe; on failure the derived keys
@@ -217,7 +217,7 @@ export function openAccountKeys(
 	return keys;
 }
 
-// ---- Verifying a person (PROTOCOL.md §15.4) ------------------------------------
+// ---- Verifying a person (PROTOCOL.md §5.2) ------------------------------------
 
 /**
  * What the signed-in account may take another person's keys for

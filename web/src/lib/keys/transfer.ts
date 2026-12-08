@@ -1,4 +1,4 @@
-// Adding a device from one that is unlocked (docs/PROTOCOL.md §15.8): the
+// Adding a device from one that is unlocked (docs/PROTOCOL.md §4.4): the
 // two sides as plain state, without the API or Svelte, so `npm test` can
 // run them. transfer.svelte.ts drives them against the API.
 //

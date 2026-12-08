@@ -1,7 +1,7 @@
 //! `group_roster_log`, `group_roster_members`, `group_roster_snapshots`,
 //! `group_epochs` and `group_epoch_keys` (docs/GROUPS.md §10.3, §15
 //! "Phase C"; docs/PROTOCOL.md §10). A person's keys in a group are their
-//! account keys (PROTOCOL.md §15.6), read from `account_keys`.
+//! account keys (PROTOCOL.md §10.1), read from `account_keys`.
 //!
 //! Only SQL lives here; the rules are in [`crate::api::group_roster`].
 //! `group_roster_members` mirrors the roster as of the log's head, so the
@@ -386,7 +386,7 @@ pub async fn epoch_key_of<'e>(
 pub struct KeyedParticipant {
     pub user_id: UserId,
     pub role: Role,
-    /// Their account keys (PROTOCOL.md §15.6). None: they have none yet,
+    /// Their account keys (PROTOCOL.md §10.1). None: they have none yet,
     /// so they can't be added to the roster.
     pub keys: Option<AccountPublicKeys>,
 }

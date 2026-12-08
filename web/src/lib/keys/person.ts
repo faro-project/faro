@@ -1,5 +1,5 @@
 // Whether a person is verified for the signed-in account (docs/PROTOCOL.md
-// §15.4), from the account's own endorsements. When two people compare
+// §5.2), from the account's own endorsements. When two people compare
 // their safety code (over their two signing keys, one code for the pair)
 // and it matches, each signs a `PersonEndorsement` of the other's signing
 // key. A person is verified when this account's endorsement of them
@@ -104,7 +104,7 @@ export function endorsedKey(
 
 /**
  * The safety code this account and `person` compare: over the two signing
- * keys (§15.4). Null unless the keys served for them check out (the binding
+ * keys (§5.2). Null unless the keys served for them check out (the binding
  * verifies under the signing key), since a code over keys that don't is
  * nothing to compare.
  */

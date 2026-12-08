@@ -290,7 +290,7 @@ async fn a_request_accepted_is_a_pending_link_until_the_member_approves() {
     assert!(find(&theirs, "outgoing", &id).is_none());
 
     // Accepting carries no key: B's keys are their account keys, served
-    // back for A to compare (PROTOCOL.md §15.2). A key is refused.
+    // back for A to compare (PROTOCOL.md §4.3). A key is refused.
     let r = t
         .post(
             &format!("/v1/proposals/{id}/accept"),
@@ -1021,7 +1021,7 @@ async fn ten_proposals_a_day_and_keys_each_side_needs() {
     // But they can be asked to be an ally, and accept.
     let id = id_of(&propose(t, &w.gid, &w.c, &ally_only, "request").await);
     assert_eq!(accept(t, &ally_only, &id).await.status, StatusCode::CREATED);
-    // Nor can someone without keys take part (PROTOCOL.md §15.2): not
+    // Nor can someone without keys take part (PROTOCOL.md §4.3): not
     // reachable through a route, since joining a group needs keys, so the
     // keys are taken away here.
     let id = id_of(&propose(t, &w.gid, &w.d, &w.e, "request").await);

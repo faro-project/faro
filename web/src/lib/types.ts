@@ -51,7 +51,7 @@ export interface SetupResponse {
 /** `GET /v1/me` */
 export interface Me {
 	user: User;
-	/** The account has made its keys (`PUT /v1/me/keys`, PROTOCOL.md §15.2). */
+	/** The account has made its keys (`PUT /v1/me/keys`, PROTOCOL.md §4.3). */
 	has_keys: boolean;
 	/** When this session signed in: deleting the account needs a recent sign-in. */
 	session_started_at_ms: number;
@@ -428,7 +428,7 @@ export interface AdminBranding {
 
 /**
  * `PUT /v1/me/keys` body, `GET /v1/me/keys`, and `POST /v1/me/keys/replace`
- * body (`faro_proto::api::MyKeys`, §15.2): the account's public keys, the
+ * body (`faro_proto::api::MyKeys`, §4.3): the account's public keys, the
  * binding, and its wrapped copies of the seed.
  */
 export interface MyKeys {
@@ -442,7 +442,7 @@ export interface MyKeys {
 	wrapped_keys: unknown;
 }
 
-/** `POST /v1/me/keys/replace` answer (§15.7). */
+/** `POST /v1/me/keys/replace` answer (§4.3). */
 export interface ReplaceKeysResponse {
 	sign_pubkey: string;
 	enc_pubkey: string;
@@ -450,12 +450,12 @@ export interface ReplaceKeysResponse {
 	to_reapprove: string[];
 }
 
-/** `GET /v1/me/endorsements`: the caller's own (§15.4). */
+/** `GET /v1/me/endorsements`: the caller's own (§5.2). */
 export interface MyEndorsements {
 	endorsements: Signed<PersonEndorsement>[];
 }
 
-/** `PUT` and `GET /v1/me/key-transfers/{id}` (§15.8): `sealed` is base64url. */
+/** `PUT` and `GET /v1/me/key-transfers/{id}` (§4.4): `sealed` is base64url. */
 export interface KeyTransferBody {
 	sealed: string;
 }
@@ -507,7 +507,7 @@ export interface AllyLink {
 	created_at_ms: number;
 	activated_at_ms: number | null;
 	/**
-	 * The ally's account keys (PROTOCOL.md §15.2), null until they have made
+	 * The ally's account keys (PROTOCOL.md §4.3), null until they have made
 	 * them. Check them (`verifyAccountKeys`) and whether they are verified
 	 * (keys/person.ts) before using them.
 	 */
@@ -518,7 +518,7 @@ export interface AllyLink {
 	origin_group_id: string | null;
 	/**
 	 * When either of you replaced your keys, if this link took the place of
-	 * an active one (PROTOCOL.md §15.7): it waits for the member to approve
+	 * an active one (PROTOCOL.md §4.3): it waits for the member to approve
 	 * again, after a new comparison.
 	 */
 	rekeyed_at_ms?: number | null;
@@ -535,7 +535,7 @@ export interface MyAllies {
 	manifest: ManifestStatus | null;
 }
 
-/** `POST /v1/me/allies/{ally_id}/approve` body (PROTOCOL.md §15.5). */
+/** `POST /v1/me/allies/{ally_id}/approve` body (PROTOCOL.md §5.1). */
 export interface ApproveAlly {
 	endorsement: Signed<PersonEndorsement>;
 	manifest: Signed<RecipientManifest>;
@@ -555,7 +555,7 @@ export interface SupportedMember {
 	created_at_ms: number;
 	activated_at_ms: number | null;
 	/**
-	 * The member's account keys (PROTOCOL.md §15.2), null until they have
+	 * The member's account keys (PROTOCOL.md §4.3), null until they have
 	 * made them. Nothing is shown as coming from the member, or sealed to
 	 * them, until they are verified (keys/person.ts).
 	 */
@@ -568,7 +568,7 @@ export interface SupportedMember {
 	rekeyed_at_ms?: number | null;
 }
 
-/** `POST /v1/invites/{token}/accept`: no key in the request (PROTOCOL.md §15.2). */
+/** `POST /v1/invites/{token}/accept`: no key in the request (PROTOCOL.md §4.3). */
 export interface InviteAccepted {
 	member_id: string;
 	state: LinkState;

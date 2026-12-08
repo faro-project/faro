@@ -1,7 +1,7 @@
 // Whether the account's keys can be unlocked with the device's fingerprint
 // or face check, in Faro Ally (docs/ALLY-APP.md §9.3). Shared, so the unlock
 // form and Settings agree without asking the app's core again. An account
-// has one key set (PROTOCOL.md §15.2), so there is one copy and one status.
+// has one key set (PROTOCOL.md §4.3), so there is one copy and one status.
 // In a browser there is no such thing and nothing here ever says otherwise.
 
 import { platform } from '#platform';

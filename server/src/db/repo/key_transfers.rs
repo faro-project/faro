@@ -1,4 +1,4 @@
-//! `key_transfers` (PROTOCOL.md §15.8): a seed sealed from one of a
+//! `key_transfers` (PROTOCOL.md §4.4): a seed sealed from one of a
 //! person's devices to another. The rules are in
 //! [`crate::api::key_transfers`].
 //!

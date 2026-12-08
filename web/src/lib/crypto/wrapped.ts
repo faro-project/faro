@@ -1,4 +1,4 @@
-// Wrapped copies of an account seed (docs/PROTOCOL.md §15.3, §15.9): what the
+// Wrapped copies of an account seed (docs/PROTOCOL.md §4.3): what the
 // instance stores as `wrapped_keys`, opaque to it. A port of
 // `faro_crypto::wrapped`.
 //
@@ -44,7 +44,7 @@ export const PASSKEY_COPY_KEY_CONTEXT = 'faro passkey copy v1';
 const PASSKEY_CIPHERTEXT_LEN = SEED_LEN + 16;
 
 /**
- * A copy of the seed under a passkey's PRF output (PROTOCOL.md §15.9). The
+ * A copy of the seed under a passkey's PRF output (PROTOCOL.md §4.3). The
  * browser makes the WebAuthn requests (`keys/webauthn.ts`); this is what it
  * does with the 32-byte `prf.results.first` (`out`):
  * `key = BLAKE3-derive-key("faro passkey copy v1", out)` and
@@ -252,7 +252,7 @@ function seedOf(b: Bytes): Bytes {
 	return b;
 }
 
-// ---- Passkey copies (PROTOCOL.md §15.9) ------------------------------------------
+// ---- Passkey copies (PROTOCOL.md §4.3) ------------------------------------------
 
 /**
  * `Canonical("faro/passkey-copy/v1").str(instance_id).str(account_id)

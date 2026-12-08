@@ -1,6 +1,6 @@
-//! Endorsements of other people's keys (PROTOCOL.md §15.4), key transfers
-//! between a person's own devices (§15.8), and `409 keys_required` wherever
-//! the caller's keys are needed (§15.2): every refusal, in order.
+//! Endorsements of other people's keys (PROTOCOL.md §5.2), key transfers
+//! between a person's own devices (§4.4), and `409 keys_required` wherever
+//! the caller's keys are needed (§4.3): every refusal, in order.
 
 mod common;
 

@@ -1,11 +1,11 @@
 //! Member ↔ ally links (§4.3, §5.2 steps 2 and 4, §3.7 "ally removed";
-//! PROTOCOL.md §15.4, §15.5).
+//! PROTOCOL.md §5.2, §5.1).
 //!
 //! Member side (`/v1/me/allies…`, member role required):
 //!
 //! * `GET` lists live links, each with the ally's account keys
 //!   (`ally_keys`: `{sign_pubkey, enc_pubkey, enc_binding}`, served
-//!   together, PROTOCOL.md §15.2). The browser computes the **safety code**
+//!   together, PROTOCOL.md §4.3). The browser computes the **safety code**
 //!   over the two signing keys (`faro_proto::keys::safety_code`) so member
 //!   and ally can compare it in person, and checks the binding before it
 //!   uses the encryption key. The server deliberately does not compute the
@@ -81,7 +81,7 @@ pub struct AllyLink {
     pub state: LinkState,
     pub created_at_ms: i64,
     pub activated_at_ms: Option<i64>,
-    /// The ally's account keys, served together (PROTOCOL.md §15.2): the
+    /// The ally's account keys, served together (PROTOCOL.md §4.3): the
     /// safety code is over their `sign_pubkey` and the caller's own.
     pub ally_keys: Option<AccountPublicKeys>,
     /// When the ally's account will be deleted, if they asked for that
@@ -399,7 +399,7 @@ pub struct SupportedMember {
     pub state: LinkState,
     pub created_at_ms: i64,
     pub activated_at_ms: Option<i64>,
-    /// The member's account keys, served together (PROTOCOL.md §15.2).
+    /// The member's account keys, served together (PROTOCOL.md §4.3).
     pub member_keys: Option<AccountPublicKeys>,
     /// When the member's account will be deleted, if they asked for that
     /// (§12). Their items can be opened until then.

@@ -90,7 +90,7 @@ pub async fn insert<'e>(
 }
 
 /// Delete every version of `member`'s list: what replacing their keys does
-/// (PROTOCOL.md §15.7 step 4). The old signing key signed them.
+/// (PROTOCOL.md §4.3 step 4). The old signing key signed them.
 pub async fn delete_all<'e>(
     e: impl Executor<'e, Database = Any>,
     member: &UserId,

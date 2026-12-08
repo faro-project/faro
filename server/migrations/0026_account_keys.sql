@@ -20,10 +20,10 @@ DROP TABLE participant_sign_keys;
 DROP TABLE ally_keys;
 DROP TABLE member_keys;
 
--- One key set for each account (§15.2): the public keys, the binding of the
+-- One key set for each account (§4.3): the public keys, the binding of the
 -- encryption key to the signing key, and the wrapped copies of the seed
--- (§15.3, opaque JSON). At most one live row per account. A replacement
--- (§15.7) marks the live row revoked, drops its wrapped copies (`'{}'`) and
+-- (§4.3, opaque JSON). At most one live row per account. A replacement
+-- (§4.3) marks the live row revoked, drops its wrapped copies (`'{}'`) and
 -- adds a new one: revoked rows keep their public keys, so a message an
 -- account signed before it replaced its keys can still be checked
 -- (`account_keys::keys_at`), and the latest `revoked_at` is when the last
@@ -36,7 +36,7 @@ CREATE TABLE account_keys (
     enc_binding_json TEXT NOT NULL,                   -- Signed<MemberEncKeyBinding>
     wrapped_keys     TEXT NOT NULL,                   -- opaque JSON object
     created_at       BIGINT NOT NULL,
-    -- The `issued_at_ms` of the last `KeyRewrap` (§15.3), else
+    -- The `issued_at_ms` of the last `KeyRewrap` (§4.3), else
     -- `created_at`: a rewrap must be later.
     updated_at       BIGINT NOT NULL,
     revoked_at       BIGINT
@@ -45,13 +45,13 @@ CREATE UNIQUE INDEX account_keys_live ON account_keys(user_id) WHERE revoked_at 
 CREATE INDEX account_keys_user ON account_keys(user_id, created_at);
 
 -- `ally_links.endorsement_json` now holds the member's
--- `Signed<PersonEndorsement>` of the ally (§15.5). The column is unchanged.
+-- `Signed<PersonEndorsement>` of the ally (§5.1). The column is unchanged.
 
 -- A proposal's label of the sender's key is the `key_id` of their account
 -- signing key.
 ALTER TABLE alliance_proposals RENAME COLUMN offer_ally_key_id TO offer_key_id;
 
--- One `PersonEndorsement` (§15.4) for each signer and subject: the signer
+-- One `PersonEndorsement` (§5.2) for each signer and subject: the signer
 -- compared the safety code with the subject. Served to the signer only. A
 -- newer one replaces the stored one.
 CREATE TABLE person_endorsements (
@@ -65,7 +65,7 @@ CREATE TABLE person_endorsements (
 );
 CREATE INDEX person_endorsements_subject ON person_endorsements(subject_id);
 
--- Key transfers (§15.8): a seed sealed by one of a person's devices to a
+-- Key transfers (§4.4): a seed sealed by one of a person's devices to a
 -- one-use key of another. `sealed` (base64url) is kept for 5 minutes and
 -- set to NULL when it is served or expires; the row itself stays an hour,
 -- for the limit of 10 an hour, and the retention worker deletes it after.

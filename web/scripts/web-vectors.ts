@@ -120,11 +120,11 @@ const k = await deriveWrapKey('shared derivation', cheap);
 const s1 = new Uint8Array(32).fill(0x21);
 const s2 = new Uint8Array(32).fill(0x31);
 
-// The web account's wrapped keys (§15.3): its seed under the recovery code
+// The web account's wrapped keys (§4.3): its seed under the recovery code
 // and under the decomposed passphrase (as its NFC form).
 const wrappedKeys = await wrapSeed(accountSeed, recoveryCode, nfdTyped, cheap);
 
-// A key transfer sealed here to a new device's one-use key (§15.8).
+// A key transfer sealed here to a new device's one-use key (§4.4).
 const tSecret = new Uint8Array(32).fill(0x5b);
 const transferCheck = '314159';
 const transferSealed = sealKeyTransfer(
@@ -135,7 +135,7 @@ const transferSealed = sealKeyTransfer(
 	accountSeed
 );
 
-// A passkey copy made here from a PRF output (§15.9).
+// A passkey copy made here from a PRF output (§4.3).
 const prfOutput = new Uint8Array(32).fill(0x6c);
 const passkeyCopy = sealPasskeyCopy(
 	accountSeed,

@@ -1,8 +1,8 @@
-// What approving an ally signs (docs/PROTOCOL.md §15.5): the member's
+// What approving an ally signs (docs/PROTOCOL.md §5.1): the member's
 // `PersonEndorsement` of the ally and the next recipient list with the ally
 // added, with exactly the signing key endorsed and the encryption key bound
 // to it. The ally must be verified first: either this account already
-// endorsed the signing key the instance serves for them (§15.4), or the
+// endorsed the signing key the instance serves for them (§5.2), or the
 // member has just compared the code for that key. No API calls here
 // (approve.ts sends it), so `npm test` can run it.
 

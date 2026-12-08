@@ -1,5 +1,5 @@
 <script lang="ts">
-	// "Send my keys to another device" (docs/PROTOCOL.md §15.8), the start of
+	// "Send my keys to another device" (docs/PROTOCOL.md §4.4), the start of
 	// it, in Settings. The other device shows a link and a QR code; the
 	// person pastes the link here, or scans the code with a phone camera,
 	// which opens the same page. The page itself (`/keys/send`) does the

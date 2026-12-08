@@ -70,7 +70,7 @@ function chosenFor(kind: GroupMessageKind, opts: RecipientsOpts): Chosen {
  * Check `r` (from `loadRecipients(kind, opts)`) against your own verified
  * recipient manifest, your endorsements and, for a message in a group, the
  * group's roster as this browser verifies it now (`checkRecipients`, in that
- * order: PROTOCOL.md §15.6). Throws a `RecipientError` (or the manifest's
+ * order: PROTOCOL.md §11). Throws a `RecipientError` (or the manifest's
  * `ManifestTrustError`) if anything is off: then nothing may be sealed.
  */
 export async function checkLoadedRecipients(

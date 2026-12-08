@@ -1,5 +1,5 @@
 // Verifying a person and approving an ally (person.ts, approval.ts,
-// PROTOCOL.md §15.4, §15.5): an endorsement counts only for the signing key
+// PROTOCOL.md §5.2, §5.1): an endorsement counts only for the signing key
 // it names and only under this account's own key, a comparison is recorded
 // only for the key on screen, and the list approving an ally holds exactly
 // the key endorsed. Run with `npm test`.
@@ -37,7 +37,7 @@ const INST = 'inst_test';
 const keysOf = (id: string, n: number) => accountKeysFromSeed(id, new Uint8Array(32).fill(n));
 const me = keysOf('usr_member', 1);
 const jo = keysOf('usr_jo', 2);
-/** Jo after replacing their keys (§15.7). */
+/** Jo after replacing their keys (§4.3). */
 const jo2 = keysOf('usr_jo', 3);
 const pub = (k: AccountKeys) => accountPublicKeys(k, INST, 1000);
 const isCompare = (re: RegExp) => (e: unknown) => e instanceof CompareError && re.test(e.message);

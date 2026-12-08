@@ -355,7 +355,7 @@ impl TestApp {
     }
 
     /// `signer` (holding `keys`) endorses `subject`'s signing key, as their
-    /// client does when the safety codes match (PROTOCOL.md §15.4).
+    /// client does when the safety codes match (PROTOCOL.md §5.2).
     pub fn person_endorsement(
         &self,
         signer: &UserId,
@@ -536,7 +536,7 @@ pub fn token_from_email(text: &str) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
-/// A person's account keys (PROTOCOL.md §15.2), made from a seed as the
+/// A person's account keys (PROTOCOL.md §4.3), made from a seed as the
 /// browser does. Every account has one set, whatever it does; the name is
 /// version 1's.
 pub struct MemberKeys {
@@ -711,7 +711,7 @@ impl MemberKeys {
         })
     }
 
-    /// A signed `KeyRewrap` (PROTOCOL.md §15.3) of `wrapped_keys` (JSON
+    /// A signed `KeyRewrap` (PROTOCOL.md §4.3) of `wrapped_keys` (JSON
     /// text), for `PUT /v1/me/keys/wrapped`.
     pub fn rewrap(
         &self,

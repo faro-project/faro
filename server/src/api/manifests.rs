@@ -1,4 +1,4 @@
-//! Recipient manifests (PROTOCOL.md §5.1, §15.5): the member-signed,
+//! Recipient manifests (PROTOCOL.md §5.1): the member-signed,
 //! versioned list of everyone a device may encrypt to. Format 4 is the only
 //! format: each ally is `{ally_id, sign_pubkey, enc_pubkey, name}`, both
 //! keys the ally's account keys.

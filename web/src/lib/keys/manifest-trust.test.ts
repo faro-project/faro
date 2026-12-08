@@ -3,7 +3,7 @@
 // (one step and two steps), a different list at the same version, a list
 // built on another branch, a 404 after this browser signed, and swapped
 // ally names; and format 4 only, with a checkpoint for each signing key
-// (PROTOCOL.md §15.5, §15.7). Run with `npm test`.
+// (PROTOCOL.md §5.1, §4.3). Run with `npm test`.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -267,7 +267,7 @@ test('the checkpoint persists in storage and never moves backwards', () => {
 	assert.equal(off.load(), null);
 });
 
-test('after the keys are replaced, the lists start again at version 1 (§15.7)', async () => {
+test('after the keys are replaced, the lists start again at version 1 (§4.3)', async () => {
 	const data = new Map<string, string>();
 	const storage = {
 		getItem: (k: string) => data.get(k) ?? null,

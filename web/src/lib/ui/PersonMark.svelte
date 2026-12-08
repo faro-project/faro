@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The small mark beside a person's name: whether this account has
-	// compared safety codes with them (docs/PROTOCOL.md §15.4). One component
+	// compared safety codes with them (docs/PROTOCOL.md §5.2). One component
 	// for every list, so the three states read the same everywhere. It loads
 	// the account's comparisons itself, and shows nothing until they have
 	// loaded or while the keys that read them are locked.

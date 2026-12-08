@@ -2,7 +2,7 @@
 	// The settings card for someone who can no longer unlock their keys: they
 	// lost the passphrase (if any), the recovery code and every other way in.
 	// Nobody can open the keys for them, so they make new ones (docs/PROTOCOL.md
-	// §15.7). Nothing carries over: every ally link, in both directions, is
+	// §4.3). Nothing carries over: every ally link, in both directions, is
 	// approved again after comparing new codes, and the person's computers and
 	// phones are enrolled again. Like deleting the account, the server wants a
 	// sign-in within the last 10 minutes.

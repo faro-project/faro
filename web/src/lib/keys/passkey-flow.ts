@@ -1,4 +1,4 @@
-// Passkey copies end to end (docs/PROTOCOL.md §15.9): the WebAuthn requests
+// Passkey copies end to end (docs/PROTOCOL.md §4.3): the WebAuthn requests
 // (webauthn.ts), what is done with their answers (passkey.ts, unlock.ts)
 // and the API (my-keys.ts). In a browser only: Faro Ally keeps its device
 // copy instead (biometric.svelte.ts).
@@ -12,7 +12,7 @@ import { makePasskeyCopy, newPrfSalt, passkeyAsk } from './passkey.ts';
 import { storedWrapped, unlockWithPasskey, type Unlocked } from './unlock.ts';
 import { createPasskey, PasskeyError, passkeyPrf, passkeysAvailable } from './webauthn.ts';
 
-/** The relying party id: the instance's host (§15.9). */
+/** The relying party id: the instance's host (§4.3). */
 export function passkeyRpId(): string {
 	return new URL(platform.instanceOrigin()).hostname;
 }

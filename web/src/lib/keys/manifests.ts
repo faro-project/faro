@@ -1,4 +1,4 @@
-// The member's recipient manifests (docs/PROTOCOL.md §5.1, §15.5), against
+// The member's recipient manifests (docs/PROTOCOL.md §5.1), against
 // the API and localStorage. The rules are in `manifest-trust.ts`; this
 // binds them to both. Lists are signed with the account's signing key.
 

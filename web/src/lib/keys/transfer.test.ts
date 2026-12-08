@@ -1,5 +1,5 @@
 // Adding a device from one that is unlocked (transfer.ts, PROTOCOL.md
-// §15.8): the link holds a key for this instance only, the keys are used
+// §4.4): the link holds a key for this instance only, the keys are used
 // only after the six digits match and they are the account's stored keys,
 // three wrong entries forget them, and the sender needs its keys opened
 // afresh after confirming. Run with `npm test`.

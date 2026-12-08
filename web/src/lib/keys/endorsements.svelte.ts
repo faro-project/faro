@@ -1,4 +1,4 @@
-// The signed-in account's endorsements (docs/PROTOCOL.md §15.4), loaded
+// The signed-in account's endorsements (docs/PROTOCOL.md §5.2), loaded
 // once and shared: who it has verified. `GET /v1/me/endorsements` serves
 // them to their signer only. What they mean is decided in person.ts
 // against the account's own unlocked signing key, never on the instance's

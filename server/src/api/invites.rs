@@ -1,5 +1,5 @@
 //! Ally invitations (§4.3, §5.2 step 1, §7 "Member" step 4; PROTOCOL.md
-//! §15.2).
+//! §4.3).
 //!
 //! 1. A member with account keys invites an address:
 //!    `POST /v1/me/invites {email}` (`409 keys_required` without keys). The
@@ -249,7 +249,7 @@ pub async fn get_invite(
 }
 
 /// `POST /v1/invites/{token}/accept` body: `{}`. It carries no key
-/// (PROTOCOL.md §15.2); a JSON body is still required, like every
+/// (PROTOCOL.md §4.3); a JSON body is still required, like every
 /// state-changing request.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -320,7 +320,7 @@ pub async fn accept(
 // (`POST /v1/me/allies/{ally_id}/approve`) ever makes it active.
 
 /// Inside a transaction: `ally` agrees to be `member`'s ally. Both need
-/// account keys (`409 keys_required`, PROTOCOL.md §15.2): the member
+/// account keys (`409 keys_required`, PROTOCOL.md §4.3): the member
 /// approves with theirs, and endorses the ally's. Creates the **pending**
 /// link (labelled with `origin_group` when it was proposed in a group).
 /// Neither side may be on the way out: the member was not told about a new

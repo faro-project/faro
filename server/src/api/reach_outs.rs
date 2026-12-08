@@ -6,7 +6,7 @@
 //! * `POST /v1/me/reach-outs` `{audience, group_id?, user_ids?, message?}`:
 //!   reach out. `message` is a [`SealedGroupMessage`] signed with the
 //!   sender's account signing key (anyone with keys can send one,
-//!   PROTOCOL.md §15.6); without it the reach out is content-free and
+//!   PROTOCOL.md §11); without it the reach out is content-free and
 //!   can't be verified (what a person whose keys are locked sends).
 //! * `POST /v1/devices/self/reach-out` `{}` (device-signed): reach out to
 //!   the device's member's allies from the native app, with one tap. It is
@@ -429,7 +429,7 @@ pub struct MessageAuthor {
     /// Their account keys when the message arrived (they may have replaced
     /// them since), as the instance holds them. The browser trusts them
     /// only as far as it can check them (the reader endorsed that signing
-    /// key, PROTOCOL.md §15.4); otherwise it is "not yet verified". `null`
+    /// key, PROTOCOL.md §5.2); otherwise it is "not yet verified". `null`
     /// for someone who never had keys.
     pub keys: Option<AccountPublicKeys>,
 }

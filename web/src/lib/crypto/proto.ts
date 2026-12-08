@@ -21,7 +21,7 @@ export interface ManifestRef {
 
 /**
  * One ally in a recipient manifest: their account keys and their name, all
- * inside the member's signature (PROTOCOL.md §15.5).
+ * inside the member's signature (PROTOCOL.md §5.1).
  */
 export interface ManifestAlly {
 	ally_id: string;
@@ -35,8 +35,8 @@ export interface ManifestAlly {
 
 /**
  * The only recipient manifest format in protocol version 2 (PROTOCOL.md
- * §15.5): format 3 with each ally's signing key. Formats 1 to 3 are refused
- * as unknown.
+ * §5.1): each ally is listed with their signing key. Formats 1 to 3 are
+ * refused as unknown.
  */
 export const MANIFEST_FORMAT = 4;
 
@@ -69,7 +69,7 @@ export interface DeviceEndorsement {
 }
 
 /**
- * `faro_proto::keys::PersonEndorsement` (PROTOCOL.md §15.4): "on this
+ * `faro_proto::keys::PersonEndorsement` (PROTOCOL.md §5.2): "on this
  * instance, account `signer_id` compared the safety code with `subject_id`,
  * whose signing key is `subject_sign_pubkey`, and it matched". Signed with
  * the signer's account key; kept by the instance for the signer only.
@@ -85,7 +85,7 @@ export interface PersonEndorsement {
 
 /**
  * An account binding its encryption key to its signing key (PROTOCOL.md §5,
- * §15.2). `member_id` is the account's id, whatever the account does.
+ * §4.3). `member_id` is the account's id, whatever the account does.
  */
 export interface MemberEncKeyBinding {
 	instance_id: string;
@@ -267,7 +267,7 @@ export function memberBindingSigningBytes(b: MemberEncKeyBinding): Bytes {
 }
 
 /**
- * `faro_proto::keys::KeyRewrap`, format 2 (PROTOCOL.md §15.3): replace the
+ * `faro_proto::keys::KeyRewrap`, format 2 (PROTOCOL.md §4.3): replace the
  * stored wrapped copies of the account seed, signed with the account key.
  * `wrapped_keys` is the exact JSON text that is signed.
  */
@@ -317,7 +317,7 @@ export function verifySigned<T extends object>(
 }
 
 /**
- * `faro_crypto::validate_manifest_keys` (PROTOCOL.md §5.1 rule 4, §15.5): no
+ * `faro_crypto::validate_manifest_keys` (PROTOCOL.md §5.1 rule 4): no
  * encryption key is a small-order X25519 point and every ally's signing key
  * is usable. Returns the reason, or null.
  */

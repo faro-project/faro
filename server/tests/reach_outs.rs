@@ -1,7 +1,7 @@
 //! Reach out and signed, encrypted notes (docs/GROUPS.md §8.3, §10.2, §14;
 //! PROTOCOL.md §11): a signed reach out that recipients verify and open
 //! while the instance can't; forged and misdirected messages refused;
-//! anyone with account keys signs (PROTOCOL.md §15.6), and the content-free
+//! anyone with account keys signs (PROTOCOL.md §11), and the content-free
 //! reach out stays for a sender who sends no message; the 3-an-hour limit; quiet
 //! hours and the per-person bypass; answers; audiences; notes on proposals
 //! and join requests, and who may read them.
@@ -104,7 +104,7 @@ fn compose(
         .filter(|r| !r["keys"].is_null())
         .map(|r| {
             // What a browser does first with served keys (PROTOCOL.md
-            // §15.2): check the binding under the signing key.
+            // §4.3): check the binding under the signing key.
             let user_id = UserId::new(r["user_id"].as_str().unwrap());
             let keys: faro_proto::keys::AccountPublicKeys =
                 serde_json::from_value(r["keys"].clone()).unwrap();
@@ -607,7 +607,7 @@ async fn anyone_with_keys_signs_content_free_stays_and_groups_bound_audiences() 
     assert_eq!(inc["incoming"][0]["signed"], false);
     assert_eq!(inc["incoming"][0]["group_name"], NAME);
     // With his keys unlocked, Al signs one like anyone else (PROTOCOL.md
-    // §15.6), and Fay reads it.
+    // §11), and Fay reads it.
     let m = compose(
         &t,
         &al,

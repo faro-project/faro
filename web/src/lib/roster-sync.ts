@@ -349,7 +349,7 @@ export interface RosterPending {
 	/**
 	 * For each person a `join` or `keys` change names, by user id: the
 	 * binding of the encryption key in it to the signing key in it
-	 * (PROTOCOL.md §15.2, §15.6). A facilitator's browser verifies it before
+	 * (PROTOCOL.md §4.3, §10.1). A facilitator's browser verifies it before
 	 * the change is approved; one without it is never signed.
 	 */
 	bindings?: Record<string, Signed<MemberEncKeyBinding>>;
@@ -394,7 +394,7 @@ export function splitPending(changes: RosterChange[], me: OwnKeys): SplitPending
 		} else if (c.kind === 'role') {
 			out.approve.push(c);
 		} else if (!c.sign_pubkey) {
-			// Everyone has a signing key (§15.6): the roster refuses one without.
+			// Everyone has a signing key (§10.1): the roster refuses one without.
 			out.refused.push(c);
 		} else if (c.user_id === me.userId) {
 			const mine = c.enc_pubkey === me.encPk && c.sign_pubkey === me.signPk;
@@ -410,11 +410,11 @@ export function splitPending(changes: RosterChange[], me: OwnKeys): SplitPending
 export type PendingKeyCheck =
 	/** The binding doesn't verify: never signed. */
 	| { ok: false; reason: string }
-	/** It does; whether the facilitator has verified this person (§15.4). */
+	/** It does; whether the facilitator has verified this person (§5.2). */
 	| { ok: true; status: PersonStatus };
 
 /**
- * Check the keys a `join` or `keys` change names (PROTOCOL.md §15.6): the
+ * Check the keys a `join` or `keys` change names (PROTOCOL.md §10.1): the
  * binding the instance served for them (`bindings`) must verify under the
  * signing key in the change and name its encryption key; then say whether
  * the facilitator (`me`, with their endorsements) has verified that person.

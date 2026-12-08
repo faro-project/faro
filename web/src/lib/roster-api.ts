@@ -116,7 +116,7 @@ export async function currentEpochKey(
 
 // ---- Facilitators: signing pending work ---------------------------------------
 //
-// Everyone signs with their account keys (PROTOCOL.md §15.6): there is no
+// Everyone signs with their account keys (PROTOCOL.md §10.1): there is no
 // group signing key, and anyone with unlocked keys can sign roster entries
 // once the roster lists them as a facilitator.
 
@@ -140,7 +140,7 @@ export interface WorkResult {
 	needsApproval: RosterChange[];
 	/**
 	 * Changes never signed: about this facilitator with keys that aren't
-	 * theirs, or naming keys whose binding doesn't verify (§15.6).
+	 * theirs, or naming keys whose binding doesn't verify (§10.1).
 	 */
 	refused: RosterChange[];
 }

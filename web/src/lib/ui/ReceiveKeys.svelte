@@ -1,5 +1,5 @@
 <script lang="ts">
-	// "Get my keys from another device" (docs/PROTOCOL.md §15.8), the
+	// "Get my keys from another device" (docs/PROTOCOL.md §4.4), the
 	// receiving side. This device shows a link and a QR code; the person
 	// opens it on a device where their keys are unlocked, which sends the
 	// keys and shows six digits. This device then asks for those digits

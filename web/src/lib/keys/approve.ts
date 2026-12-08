@@ -1,4 +1,4 @@
-// Approving an ally (ARCHITECTURE.md §5.2 step 4, PROTOCOL.md §15.5), shared
+// Approving an ally (ARCHITECTURE.md §5.2 step 4, PROTOCOL.md §5.1), shared
 // by the Allies page and the group page: the member compares the safety
 // code with the ally (unless they already verified them), then signs a
 // `PersonEndorsement` of the ally's signing key and the next recipient list

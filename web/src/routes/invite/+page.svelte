@@ -6,7 +6,7 @@
 	// * A member invitation is accepted by signing in with the invited
 	//   address, so this page hands over to /signin.
 	// * An ally invitation needs a session for the invited address, then the
-	//   account's keys (docs/PROTOCOL.md §15.2): <UnlockKeys> makes them on a
+	//   account's keys (docs/PROTOCOL.md §4.3): <UnlockKeys> makes them on a
 	//   first invitation and opens them after that. `POST
 	//   /v1/invites/{token}/accept` carries no key. Afterwards the page shows
 	//   the safety code to compare with the member.

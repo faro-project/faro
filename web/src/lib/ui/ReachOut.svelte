@@ -4,7 +4,7 @@
 	// with no details ("Sam is reaching out. Open Faro to see."), and can
 	// answer "I'll call" or "I'm here". An optional message is encrypted to
 	// them and signed with your keys, so the server can neither read nor
-	// fake it. Everyone has the same one set of keys (docs/PROTOCOL.md §15.6),
+	// fake it. Everyone has the same one set of keys (docs/PROTOCOL.md §11),
 	// ally-only people included. Sent with your keys locked, or to people who
 	// have none yet, a reach out carries no message and is marked "Sent
 	// through the server. Can't be verified."

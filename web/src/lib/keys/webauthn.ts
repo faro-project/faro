@@ -1,4 +1,4 @@
-// The WebAuthn requests behind passkey copies (docs/PROTOCOL.md §15.9): a
+// The WebAuthn requests behind passkey copies (docs/PROTOCOL.md §4.3): a
 // thin wrapper around `navigator.credentials`, kept apart so that nothing
 // the tests import touches it. What is done with the answers is in
 // passkey.ts and unlock.ts.

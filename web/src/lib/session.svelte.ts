@@ -17,7 +17,7 @@ class Session {
 	user = $state<User | null>(null);
 	/** False until the first `/v1/me` answer. */
 	loaded = $state(false);
-	/** Whether the account has made its keys (`has_keys` in `/v1/me`, PROTOCOL.md §15.2). */
+	/** Whether the account has made its keys (`has_keys` in `/v1/me`, PROTOCOL.md §4.3). */
 	hasKeys = $state(false);
 	/** The display name is still the default one (`name_is_default`). */
 	nameIsDefault = $state(false);

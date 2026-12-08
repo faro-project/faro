@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Comparing safety codes with one person, for every place that does it
-	// (docs/PROTOCOL.md §15.4). There is one code for a pair of people, over
+	// (docs/PROTOCOL.md §5.2). There is one code for a pair of people, over
 	// both signing keys: the same on both screens, whoever is the member.
 	//
 	// When the codes match the person says so and this browser signs a

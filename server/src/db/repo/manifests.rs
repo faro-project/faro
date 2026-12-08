@@ -4,7 +4,7 @@
 //! Rows are only ever inserted, never updated: the history is what lets an
 //! operator (or a future audit view) see which recipient list was current
 //! when. The one exception is a member replacing their keys (PROTOCOL.md
-//! §15.7), which deletes them all ([`delete_all`]). The rules for what may be inserted live in
+//! §4.3), which deletes them all ([`delete_all`]). The rules for what may be inserted live in
 //! [`crate::api::manifests`]; this module only stores and loads.
 
 use super::parse_col;
@@ -86,7 +86,7 @@ pub async fn insert<'e>(
 }
 
 /// Delete every version `member` stored: what replacing their keys does
-/// (PROTOCOL.md §15.7 step 4). The old signing key signed them, and the
+/// (PROTOCOL.md §4.3 step 4). The old signing key signed them, and the
 /// member starts again at version 1 under the new one.
 pub async fn delete_all<'e>(
     e: impl Executor<'e, Database = Any>,

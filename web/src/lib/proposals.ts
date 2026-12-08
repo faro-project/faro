@@ -146,7 +146,7 @@ export interface RowInput {
 	readOnly: boolean;
 	/** Your own account is being deleted. */
 	deleting: boolean;
-	/** Your account has its keys: every proposal needs them (PROTOCOL.md §15.2). */
+	/** Your account has its keys: every proposal needs them (PROTOCOL.md §4.3). */
 	hasKeys: boolean;
 	links: Links;
 	incoming: IncomingProposal[];
