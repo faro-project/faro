@@ -268,7 +268,7 @@ function describeAlert(
 			if (rekeyed) {
 				const n = who(rekeyed);
 				return {
-					title: n ? `${n} replaced their ally key` : 'An ally replaced their key',
+					title: n ? `${n} replaced their keys` : 'An ally replaced their keys',
 					text: 'They stay off the ally list until the member compares the new safety code with them and approves them again.',
 					tone: 'info'
 				};

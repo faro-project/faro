@@ -728,7 +728,7 @@ After a restore the log says "previous run did not shut down cleanly". That's ex
 > **Version `0.4.0-beta.1` starts with a new, empty database. There is no upgrade from an earlier version.** Accounts, keys, enrolled computers and ally approvals from the old database can't be carried over. Everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. If the new version starts on an old database that still has accounts in it, it refuses to start, says why, and changes nothing. So, before you move to `0.4.0-beta.1`:
 >
 > 1. Make a backup ([section 9](#9-backups-and-restore)) and copy it off the server.
-> 2. Stop Faro and move the old database files out of the way: `faro.db`, `faro.db-wal` and `faro.db-shm` in the data folder (`/data` inside the container). Move them; don't delete them. **Keep them until you are sure you don't need them.** [TO CONFIRM: what happens to `identity.key` when the database is new.]
+> 2. Stop Faro and move the old database files out of the way: `faro.db`, `faro.db-wal` and `faro.db-shm` in the data folder (`/data` inside the container). Move them; don't delete them. **Keep them until you are sure you don't need them.** Move the `blobs` folder away with them: it holds the old encrypted items, which nothing in the new database points to. Leave `identity.key` where it is. The new database is paired with it, so the server keeps the identity the apps already know.
 > 3. Start `0.4.0-beta.1` and tell your members and their allies that everyone sets up their keys and enrolls their computers again.
 >
 > Older backups still hold the older database. `0.4.0-beta.1` won't start on them, so restore such a backup only into the version it came from.

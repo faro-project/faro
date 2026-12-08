@@ -2,7 +2,7 @@
 //
 // Deleting an account needs a recent sign-in, so the settings page sends a
 // sign-in link to the person's own address (and the People page to the
-// admin's, to delete someone else's). Replacing a lost ally key needs one
+// admin's, to delete someone else's). Replacing lost keys needs one
 // too. The link opens /auth/verify,
 // often in a new tab; this remembers to go back to the page from
 // there, the same way an invitation being accepted is remembered
