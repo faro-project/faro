@@ -11,7 +11,7 @@
 
 ## 1. Summary
 
-An ally reads reports in the web app, which is JavaScript their instance serves. Whoever runs the instance can change that JavaScript and take the ally's key, and nothing built today stops it ([STATUS.md](STATUS.md#what-this-means-for-security)).
+An ally reads reports in the web app, which is JavaScript their instance serves. Whoever runs the instance can change that JavaScript and take the ally's keys, and nothing built today stops it ([STATUS.md](STATUS.md#what-this-means-for-security)).
 
 **Faro Ally** is the same web app, packaged as a desktop app that the project signs. The pages come from inside the app, never from the instance. The instance supplies data only: ciphertext, signed headers and metadata, which the pages already treat as untrusted.
 
@@ -89,7 +89,7 @@ These add to DEVELOPMENT.md's invariants and would join that list when Phase A s
 
 Faro Ally is its own app, with its own bundle id (`org.faro-project.ally`) and name.
 
-- **On a computer there is no member app to add it to.** The member side is a root service and a session agent. The agent runs in every OS account's session, can't be quit, and holds as little state as possible (ARCHITECTURE.md §3.1). It is the wrong process to hold an ally's key or show someone else's reports.
+- **On a computer there is no member app to add it to.** The member side is a root service and a session agent. The agent runs in every OS account's session, can't be quit, and holds as little state as possible (ARCHITECTURE.md §3.1). It is the wrong process to hold an ally's keys or show someone else's reports.
 - **An ally is often not a member.** They shouldn't install a monitoring client, with its service, its permissions and its notices, to read a friend's reports.
 - **A member's computer enrolls with one instance.** An ally may have accounts on several.
 - **They ship differently.** The client is installed by an administrator and updated by a root service. Faro Ally is one user's app.
@@ -161,7 +161,7 @@ The app's pages are built from `web/` with `FARO_TARGET=app`, into `web/build-ap
 
 **Adding an account.** The person types their instance's address, or opens a link that carries it (§12). The app fetches `/.well-known/faro` and shows the instance's name and address to confirm, as the agent does before enrolling. It then records the `instance_id` and `identity_pubkey`. If either later changes, the app stops using the account and says so. It doesn't carry on quietly.
 
-**Several accounts.** Each account is one person on one instance: its own session, its own ally key, its own passphrase, its own lock. The home page lists everyone the person supports, grouped under the instance's name. A feed item always shows which instance it came from.
+**Several accounts.** Each account is one person on one instance: its own session, its own keys, its own passphrase (if it has one), its own lock. The home page lists everyone the person supports, grouped under the instance's name. A feed item always shows which instance it came from.
 
 **Instances stay apart** (§4 principle 3). The web gives each instance its own origin, and the app gives that up, so the separation is by construction instead:
 
@@ -228,23 +228,26 @@ Passkeys, when they are built, will need their own answer for an app (§18 O6).
 
 ### 9.1 Keys
 
-Phase A changes nothing about keys.
+An account has one key set, whatever the person does on the instance (PROTOCOL.md §4.3). In the app there is no separate ally key.
 
-- The wrapped ally key comes from the instance, as now (PROTOCOL.md §4.3). The passphrase and the recovery code are the ones the person already has, and work in the web app and the app alike.
-- The pages unwrap it and hold it in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after a time without use that the person chooses (§9.5; 30 minutes unless they change it). It is never written to disk and never handed to the core, with one exception the person chooses: unlocking with a fingerprint or face (§9.3).
-- The checks after unlocking are the web app's.
+- The wrapped copies come from the instance (`wrapped_keys`: the seed under the recovery code and, if there is one, under a passphrase). The passphrase and the recovery code are the ones the person already has, and work in the web app and the app alike. A browser can also keep a passkey copy (PROTOCOL.md §4.3); the app doesn't offer it, because it has its own device copy (§9.3).
+- The pages unwrap them and hold the keys in memory (`keyring.svelte.ts`): forgotten on **Lock**, on quitting, and after a time without use that the person chooses (§9.5; 30 minutes unless they change it). They are never written to disk and never handed to the core, with one exception the person chooses: unlocking with a fingerprint or face (§9.3).
+- The checks after unlocking are the web app's: both public keys derived from the seed must be the stored ones, and the stored binding must verify.
+- **Another device can give the app the keys** (PROTOCOL.md §4.4). The pages offer **Get my keys from another device** and **Send my keys to another device**, with six digits typed on the receiving side. The recovery code is then needed only when no device holds them.
+- **Replacing lost keys** (Settings, **Replace lost keys**, after a fresh sign-in) is the web app's page unchanged (PROTOCOL.md §4.3). It costs more than it did for an ally alone: every person linked with the account approves again after comparing a new safety code, and every device the account has enrolled is removed and has to be enrolled again. The device copy of the old keys is refused and deleted the next time it is used.
 
 Keeping the app running for days doesn't keep keys unlocked, unless the person chose that (§9.5). The poller (§11) needs no key: it reads metadata.
 
 ### 9.2 The local store
 
-The web app keeps three things in `localStorage` that matter for trust, and says itself that it is "a convenience only":
+The web app keeps two things in `localStorage` that matter for trust, and says itself that it is "a convenience only":
 
 | What | Why it matters |
 |---|---|
-| Recipient-manifest and group-roster checkpoints | They stop an instance serving an older signed list (a rollback). Clearing browsing data forgets them |
-| "Verified" marks: the member key an ally compared by safety code | They let the app notice a member key that changed after it was checked |
+| Recipient-manifest (for each member and signing key) and group-roster checkpoints | They stop an instance serving an older signed list (a rollback). Clearing browsing data forgets them |
 | The pending invitation | Carries an invitation across sign-in |
+
+The marks of who compared a safety code with whom are not kept here: they are signed `PersonEndorsement`s kept by the instance, so every device of the person sees them (PROTOCOL.md §5.2).
 
 In the app these live in one file per account in the app's data directory, written by the core (atomically, and readable only by the user). They survive what clears a browser, so a rollback or a changed key is caught months later, not only until the next cleanup.
 
@@ -254,32 +257,32 @@ Nothing decrypted is ever stored. Decrypted items live in the window's memory an
 
 ### 9.3 Unlocking with a fingerprint or face
 
-On a Mac with Touch ID, an iPhone or an iPad, a person can choose to unlock a key with Touch ID or Face ID instead of typing the passphrase (decision O3). It is off until they turn it on, for each key and each device, and it means **a copy of that key is kept on the device**. The passphrase and the recovery code keep working, and the idle lock (§9.5) is the same however the key was unlocked.
+On a Mac with Touch ID, an iPhone or an iPad, a person can choose to unlock their keys with Touch ID or Face ID instead of typing the passphrase (decision O3). It is off until they turn it on, for each account and each device, and it means **a copy of the account's keys is kept on the device**: one copy for each account. The passphrase, if there is one, and the recovery code keep working, and the idle lock (§9.5) is the same however the keys were unlocked.
 
-**What is kept.** The key's secret bytes (for the member keys, the signing seed and the encryption secret; for the ally key, its secret), encrypted to a P-256 key made in the device's Secure Enclave, in an envelope:
+**What is kept.** The account's 32-byte seed (PROTOCOL.md §4.3), from which both keys are derived, encrypted to a P-256 key made in the device's Secure Enclave, in an envelope:
 
 ```text
 "FAB1" | u16 length | the enclave key's blob | ephemeral P-256 public key (65 bytes) | ChaCha20-Poly1305 box
 ```
 
-The box's key is HKDF-SHA256 over the ECDH secret of the ephemeral key and the enclave key, with both public keys and the context in its info. The context is also the box's associated data: the instance id, the app's account, the person's user id and which key it is. So an envelope opens only for the account, person and key it was made for.
+The box's key is HKDF-SHA256 over the ECDH secret of the ephemeral key and the enclave key, with both public keys and the context in its info. The context is also the box's associated data: the instance id, the app's account and the person's user id. So an envelope opens only for the account and person it was made for.
 
-The envelope is kept in the system's keychain, with the session token (`bio:{account}:{member|ally}`). Only builds that keep their secrets in the keychain offer this at all: a development build, which uses a file, does not.
+The envelope is kept in the system's keychain, with the session token, one for each account. Only builds that keep their secrets in the keychain offer this at all: a development build, which uses a file, does not.
 
 **What protects it.** The enclave key never leaves the Secure Enclave; its "blob" is usable only by that enclave. Its access control is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with `.privateKeyUsage` and `.biometryCurrentSet`:
 
 - It works on this device only, and only while the device is unlocked.
 - Every use needs a match against the fingerprints or face enrolled **when the key was made**. The enclave checks that itself, so no code in the app can skip it.
 - There is no passcode or password fallback.
-- Enrolling another fingerprint or face, or removing them all, makes the key useless for good. The app then deletes the envelope and asks for the passphrase.
+- Enrolling another fingerprint or face, or removing them all, makes the key useless for good. The app then deletes the envelope and asks for the passphrase, or the recovery code if there is no passphrase.
 
 Sealing uses only the public key, so turning it on asks nothing. Opening asks every time; nothing is cached between unlocks.
 
 A keychain item with biometric access control would be the more usual design. On a Mac it needs a keychain access group, which only a signed build has, so an unsigned build is refused (`errSecMissingEntitlement`). An enclave key needs no entitlement, and the guarantee is the same one: the enclave releases nothing without the match.
 
-**What the pages check.** What comes out of the envelope becomes the unlocked keys only if it matches the public keys the instance has for the person, by the same check a passphrase unlock passes (`checkedMemberKeys`, `checkedAllyKey` in `web/src/lib/keys/unlock.ts`). A copy of keys that were since replaced is refused and deleted.
+**What the pages check.** What comes out of the envelope becomes the unlocked keys only if it is a seed whose keys are the ones the instance has for the person, by the same check any unlock passes (`fromSeed` in `web/src/lib/keys/unlock.ts`, called by `keysFromCopy` in `device-copy.ts`). A copy of keys that were since replaced is refused and deleted.
 
-**When the copy is deleted.** When the person turns it off (Settings); on sign-out; when the account is removed; when the app learns its session was ended elsewhere; when someone else signs in to that account in the app; when the enclave key no longer opens it; and when it isn't of the person's current keys. Signing in again as the same person (**Confirm it's you**) keeps it.
+**When the copy is deleted.** When the person turns it off (Settings); on sign-out; when the account is removed; when the app learns its session was ended elsewhere; when someone else signs in to that account in the app; when the enclave key no longer opens it; and when it isn't of the person's current keys, which is what replacing the keys does to it. Signing in again as the same person (**Confirm it's you**) keeps it.
 
 **What stays as it was.** Changing the passphrase doesn't touch the copy: the keys are the same keys. Someone who fears their passphrase is known and changes it has not thereby turned Touch ID unlock off, and doesn't need to: the copy never depended on the passphrase.
 
@@ -287,35 +290,35 @@ A keychain item with biometric access control would be the more usual design. On
 
 - "Private keys are in memory only" is no longer true on that device. What is on disk is ciphertext that only that device's enclave opens, and only for an enrolled finger or face; a copy of the disk, a backup or the keychain's contents is useless elsewhere.
 - Someone at the unlocked device needs an enrolled finger or face where they needed the passphrase. A finger can be forced or borrowed in ways a passphrase can't.
-- Software running as the person on that device could already read the key from the app's memory while it was unlocked. With a copy kept, software that gets the envelope out of the keychain can also ask the enclave to open it, at any time. The enclave still demands the match, with the system's own prompt (on a Mac it names the program that asked).
+- Software running as the person on that device could already read the keys from the app's memory while they were unlocked. With a copy kept, software that gets the envelope out of the keychain can also ask the enclave to open it, at any time. The enclave still demands the match, with the system's own prompt (on a Mac it names the program that asked).
 - On its way between the pages and the core the copy is, for a moment, a string in the window's memory that can't be wiped (a command's arguments are JSON), as a typed passphrase is.
+
+**The commands.** The pages reach the copy through four commands of the core, each naming the account and nothing else about which keys: `bio_status {account}`, `bio_enable {account, secret}`, `bio_unlock {account}`, which answers `{secret}`, and `bio_disable {account}`. The secret is the seed in base64.
 
 **Where it isn't.** Windows Hello and Android's biometric prompt are not built: the core takes a `Biometrics` implementation (`crates/faro-ally/src/types.rs`) and those platforms give it none, so the pages never offer it. A browser never offers it.
 
 The code: `apps/ally/src-tauri/swift/` (the envelope and the enclave, with its tests), `apps/ally/src-tauri/src/biometric.rs`, the `bio_*` methods in `crates/faro-ally/src/core.rs`, and `web/src/lib/keys/device-copy.ts` and `biometric.svelte.ts`.
 
-### 9.4 An ally key with no passphrase
+### 9.4 Keys with no passphrase
 
-Where §9.3 is available, a new ally key can be made with **no passphrase at all**. The form that makes a key (accepting an invitation or a proposal, a first key for a group, replacing a lost key) offers it first on such a device, with **Use a passphrase instead** beside it. The person then has two ways to open the key and no third:
+A passphrase is optional wherever the person has another way to open their keys on that device: the device copy of §9.3 here, or a passkey copy in a browser (PROTOCOL.md §4.3). On a device where §9.3 is available, the form that makes keys offers it first (the first sign-in, accepting an invitation or a proposal, opening a group, replacing lost keys), with **Use a passphrase instead** beside it. The person then has two ways to open the keys and no third:
 
-- **Touch ID or Face ID on this device,** through the copy of §9.3, kept as soon as the instance has stored the key (stored first, kept second, so the device never holds a copy of a key the instance doesn't have).
-- **The recovery code,** shown once when the key is made. It is the only way in from a browser or another device, and on this device once the copy stops working, which it does by design when a fingerprint or face is added or removed (§9.3).
+- **Touch ID or Face ID on this device,** through the copy of §9.3, kept as soon as the instance has stored the keys (stored first, kept second, so the device never holds a copy of keys the instance doesn't have).
+- **The recovery code,** shown once when the keys are made. It is the only way in from a browser, or from another device that holds no copy, and on this device once the copy stops working, which it does by design when a fingerprint or face is added or removed (§9.3). Another device that is unlocked can also hand the keys over (§9.1).
 
-What the instance stores is the key under the recovery code only (PROTOCOL.md §4.3); there is no passphrase copy for anyone to guess at. The unlock form asks for the recovery code and never a passphrase, and doesn't suggest setting one afterwards.
+What the instance stores is the seed under the recovery code only (PROTOCOL.md §4.3); there is no passphrase copy for anyone to guess at. The unlock form asks for the recovery code and never a passphrase, and doesn't suggest setting one afterwards.
 
-**Moving between the two.** In Settings a key with no passphrase can be given one (**Add a passphrase…**). A key with a passphrase can stop having it (**Stop using a passphrase…**), only in the app and only while the fingerprint or face already opens that key on the device; that makes a new recovery code, shown once, because the code is about to matter more. Both are the ordinary re-wrap, proven with the key itself.
+**Moving between the two.** In Settings keys with no passphrase can be given one (**Add a passphrase…**). Keys with a passphrase can stop having it (**Remove my passphrase…**), in the app only while the fingerprint or face already opens them on the device, and in a browser only while a passkey copy exists; that makes a new recovery code, shown once, because the code is about to matter more. Both are the ordinary change of copies, signed with the account's key (PROTOCOL.md §4.3).
 
-**What it costs.** The recovery code stops being a spare and becomes the only thing between the person and a lost key. Someone who loses it, and then changes a fingerprint, gets a new Mac or loses the phone, can't open the key again, and neither can anyone else. The way out is to replace the key (PROTOCOL.md §4.3; **Replace a lost ally key** in Settings), which each person they support approves again after comparing a new safety code, and which leaves everything shared until then closed. The form says so where the choice is made and the recovery-code screen says so again. A passphrase can also be forgotten; this trades one thing to remember for one thing to keep.
+**What it costs.** The recovery code stops being a spare and becomes the only thing between the person and lost keys. Someone who loses it, and then changes a fingerprint, gets a new Mac or loses the phone, can't open the keys again, and neither can anyone else, unless another device is still unlocked. The way out is to replace the keys (PROTOCOL.md §4.3; **Replace lost keys** in Settings), which every person linked with the account approves again after comparing a new safety code, and which removes the account's enrolled devices, so they have to be enrolled again. The form says so where the choice is made and the recovery-code screen says so again. A passphrase can also be forgotten; this trades one thing to remember for one thing to keep.
 
-If the device can't keep its copy after the key was stored, the key is still good: it is unlocked, the recovery-code screen says what happened, and the person turns the fingerprint or face on in Settings or adds a passphrase before locking.
+If the device can't keep its copy after the keys were stored, the keys are still good: they are unlocked, the recovery-code screen says what happened, and the person turns the fingerprint or face on in Settings or adds a passphrase before locking.
 
-Member keys always have a passphrase: they sign approvals, and the member's own devices depend on them.
-
-The code: `web/src/lib/ui/NewAllyKeyLock.svelte`, `web/src/lib/keys/ally-new.ts`, `keepNewAllyKey` in `biometric.svelte.ts`, `hasPassphraseCopy` in `unlock.ts`, and `ChangePassphrase.svelte`. The core needed no change.
+The code: `web/src/lib/ui/MakeKeys.svelte`, `keepNewKeys` in `biometric.svelte.ts`, `hasPassphrase` in `web/src/lib/crypto/wrapped.ts`, and `ChangePassphrase.svelte`. The core needed no change except the commands above.
 
 ### 9.5 How long keys stay unlocked
 
-Unlocked keys are forgotten when the person chooses **Lock**, signs out, or closes the tab or quits the app. They are also forgotten after a time without use, which the person picks in Settings (**Lock my keys again**): 30 minutes (the default), 2 hours or 8 hours, and in the app also **Only when I lock them or quit the app**. The choice is kept on that browser or device and applies to both keys.
+Unlocked keys are forgotten when the person chooses **Lock**, signs out, or closes the tab or quits the app. They are also forgotten after a time without use, which the person picks in Settings (**Lock my keys again**): 30 minutes (the default), 2 hours or 8 hours, and in the app also **Only when I lock them or quit the app**. The choice is kept on that browser or device.
 
 "Until I quit" is offered only in the app. A browser tab is easy to leave open on a shared computer and loads its code from the instance each time (§3), so there the longest choice is 8 hours. On a Mac, closing Faro Ally's window hides it and the app keeps running (§10), so with that choice the keys stay unlocked until **Lock** or Quit. Putting the Mac to sleep or locking its screen doesn't lock them. Someone who picks it is relying on the device's own lock.
 
@@ -329,14 +332,14 @@ The code: `web/src/lib/keys/idle-lock.ts` and `keyring.svelte.ts`.
 |---|---|---|
 | Sign-in, accounts | A | New (§7, §8) |
 | `/supporting`, `/supporting/member` | A | The feed, reports, notifications tab, safety code, leaving |
-| `/invite` (ally invitations) | A | Creates or unlocks the ally key and accepts. Opened by a link (§12) |
-| `/settings` | A | Name, fingerprints, passphrase and recovery code, sessions, deleting the account |
+| `/invite` (ally invitations) | A | Makes or unlocks the account's keys and accepts. Opened by a link (§12) |
+| `/settings` | A | Name, fingerprints, passphrase and recovery code, the fingerprint or face copy, sending and receiving keys, replacing lost keys, sessions, deleting the account |
 | `/groups`, reach outs and check-ins | A | An ally answers a reach out here (GROUPS.md §8.3) |
 | `/privacy`, `/licenses` | A | The instance's notice, as text; the app's own notices |
 | `/keys`, `/allies`, `/computers`, `/activity`, `/blocking` | C | The member's pages. See below |
 | `/setup`, `/admin/…` | Never | **Open on the web** |
 
-**The member's pages matter more than the name suggests.** The member's signing key approves allies and computers, and it is unlocked in the same instance-served JavaScript. An operator who takes it can add an ally of their own, which is the one thing "ally keys must be member-signed" exists to prevent. Phase C puts those pages in the app. Whether an app called Faro Ally is where a member looks for them is §18 O1.
+**The member's pages matter more than the name suggests.** The member's signing key approves allies and computers, and it is unlocked in the same instance-served JavaScript. An operator who takes it can add an ally of their own, which is the one thing signing every recipient list with the member's key exists to prevent. Phase C puts those pages in the app. Whether an app called Faro Ally is where a member looks for them is §18 O1.
 
 ---
 
