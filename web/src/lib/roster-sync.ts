@@ -31,8 +31,15 @@ import {
 	type RosterSnapshot,
 	type RosterState
 } from './crypto/roster.ts';
-import type { Signed } from './crypto/proto.ts';
+import {
+	personStatus,
+	verifyAccountKeys,
+	type AccountKeys,
+	type PersonStatus
+} from './crypto/account.ts';
+import type { MemberEncKeyBinding, PersonEndorsement, Signed } from './crypto/proto.ts';
 import { place } from '#place';
+import { endorsementOf } from './keys/person.ts';
 
 /** `GET /v1/groups/{id}/roster?after_seq=` */
 export interface RosterPage {
@@ -339,13 +346,20 @@ export interface RosterPending {
 	posting_paused: boolean;
 	snapshot_due: boolean;
 	latest_snapshot_seq: number | null;
+	/**
+	 * For each person a `join` or `keys` change names, by user id: the
+	 * binding of the encryption key in it to the signing key in it
+	 * (PROTOCOL.md §15.2, §15.6). A facilitator's browser verifies it before
+	 * the change is approved; one without it is never signed.
+	 */
+	bindings?: Record<string, Signed<MemberEncKeyBinding>>;
 }
 
 /** The keys this facilitator's browser holds, to recognize changes about them. */
 export interface OwnKeys {
 	userId: string;
 	encPk: string;
-	signPk: string | null;
+	signPk: string;
 }
 
 export interface SplitPending {
@@ -379,12 +393,64 @@ export function splitPending(changes: RosterChange[], me: OwnKeys): SplitPending
 			(c.user_id === me.userId ? out.approve : out.auto).push(c);
 		} else if (c.kind === 'role') {
 			out.approve.push(c);
+		} else if (!c.sign_pubkey) {
+			// Everyone has a signing key (§15.6): the roster refuses one without.
+			out.refused.push(c);
 		} else if (c.user_id === me.userId) {
-			const mine = c.enc_pubkey === me.encPk && (c.sign_pubkey ?? null) === me.signPk;
+			const mine = c.enc_pubkey === me.encPk && c.sign_pubkey === me.signPk;
 			(mine ? out.auto : out.refused).push(c);
 		} else {
 			out.approve.push(c);
 		}
+	}
+	return out;
+}
+
+/** What a facilitator is told about the keys in a join or a key change. */
+export type PendingKeyCheck =
+	/** The binding doesn't verify: never signed. */
+	| { ok: false; reason: string }
+	/** It does; whether the facilitator has verified this person (§15.4). */
+	| { ok: true; status: PersonStatus };
+
+/**
+ * Check the keys a `join` or `keys` change names (PROTOCOL.md §15.6): the
+ * binding the instance served for them (`bindings`) must verify under the
+ * signing key in the change and name its encryption key; then say whether
+ * the facilitator (`me`, with their endorsements) has verified that person.
+ * Null for a change that names no keys.
+ */
+export function checkPendingKeys(
+	instanceId: string,
+	c: RosterChange,
+	bindings: Record<string, Signed<MemberEncKeyBinding>> | undefined,
+	me: Pick<AccountKeys, 'userId' | 'signPk'>,
+	endorsements: readonly Signed<PersonEndorsement>[] | null
+): PendingKeyCheck | null {
+	if (c.kind !== 'join' && c.kind !== 'keys') return null;
+	if (!c.sign_pubkey) return { ok: false, reason: 'they have no signing key' };
+	const binding = bindings && Object.hasOwn(bindings, c.user_id) ? bindings[c.user_id] : undefined;
+	const served = { sign_pubkey: c.sign_pubkey, enc_pubkey: c.enc_pubkey, enc_binding: binding! };
+	const bad = verifyAccountKeys(instanceId, c.user_id, served);
+	if (bad) return { ok: false, reason: `their keys don't check out (${bad})` };
+	const e = endorsementOf(endorsements, me.userId, c.user_id);
+	return { ok: true, status: personStatus(instanceId, me.userId, me.signPk, c.user_id, served, e) };
+}
+
+/**
+ * `split` with the joins and other people's key changes whose keys don't
+ * check out (`checkPendingKeys`) moved from `approve` to `refused`.
+ */
+export function refuseUnbound(
+	split: SplitPending,
+	instanceId: string,
+	bindings: Record<string, Signed<MemberEncKeyBinding>> | undefined,
+	me: Pick<AccountKeys, 'userId' | 'signPk'>
+): SplitPending {
+	const out: SplitPending = { auto: split.auto, approve: [], refused: [...split.refused] };
+	for (const c of split.approve) {
+		const k = checkPendingKeys(instanceId, c, bindings, me, null);
+		(k && !k.ok ? out.refused : out.approve).push(c);
 	}
 	return out;
 }

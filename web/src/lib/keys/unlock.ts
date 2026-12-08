@@ -1,188 +1,142 @@
-// Opening the member keys and the ally key with a passphrase or recovery
-// code (PROTOCOL.md §4.3). No API calls here (`member.ts` and `ally.ts` fetch
-// the blobs), so `npm test` can check what is refused: a copy that opens to
-// a key other than the stored public one, an encryption key binding signed
-// for someone else, and the wrong passphrase.
+// Opening the account keys (docs/PROTOCOL.md §15.3): with the recovery
+// code, the passphrase, a passkey copy (§15.9), the copy a device keeps
+// (device-copy.ts) or a seed another device sent (§15.8). Each way ends the
+// same: the seed's keys are derived and checked against the keys the
+// instance stores (`openAccountKeys`): the stored binding must verify, and
+// both public keys must be the derived ones. So a changed copy, or a seed
+// from anywhere else, never becomes the unlocked keys.
+//
+// No API calls here (keys/my-keys.ts fetches what the instance stores), so
+// `npm test` can check what is refused.
 
-import { equal, unb64Fixed, wipe, type Bytes } from '../crypto/bytes.ts';
-import { encPublicKey, signPublicKey } from '../crypto/keys.ts';
 import {
-	deriveFor,
-	sameDerivation,
-	unwrapWithKey,
-	UnwrapError,
-	type Progress
-} from '../crypto/passphrase.ts';
-import { memberBindingSigningBytes, verifySigned } from '../crypto/proto.ts';
-import type { AllyKeyBlob, AllyWrappedKey, MemberKeysBlob, RecoveryWrapped } from '../types.ts';
-import type { AllyKey, MemberKeys } from './keyring.svelte.ts';
+	AccountKeyError,
+	openAccountKeys,
+	type AccountKeys,
+	type AccountPublicKeys
+} from '../crypto/account.ts';
+import { wipe, type Bytes } from '../crypto/bytes.ts';
+import { UnwrapError, type Progress } from '../crypto/passphrase.ts';
+import {
+	openPasskeyCopy,
+	openPassphraseCopy,
+	openRecoveryCopy,
+	readWrappedKeys,
+	type WrappedKeys
+} from '../crypto/wrapped.ts';
+import type { MyKeys } from '../types.ts';
 
-/** Unlocked keys, and whether their wrapped copy should be made again. */
-export interface Unlocked<K> {
-	keys: K;
-	/**
-	 * The passphrase opened them only exactly as typed, not in its NFC form
-	 * (`deriveFor`): the copy predates normalization (#228). Wrapping it again
-	 * with the same passphrase (`rewrapMemberKeys`, `rewrapAllyKey`) fixes it.
-	 */
-	wrappedAsTyped: boolean;
+/**
+ * How keys were opened. `device`: the copy Faro Ally keeps (fingerprint or
+ * face). `transfer`: sent by another device (§15.8). `new`: just made.
+ */
+export type UnlockWay = 'recovery' | 'passphrase' | 'passkey' | 'device' | 'transfer' | 'new';
+
+/** Keys that were opened and checked, with how and when (`Date.now()`). */
+export interface Unlocked {
+	keys: AccountKeys;
+	how: UnlockWay;
+	at: number;
+}
+
+/** The public half of what the instance stores: what every opened seed is checked against. */
+export function storedPublic(stored: MyKeys): AccountPublicKeys {
+	return {
+		sign_pubkey: stored.sign_pubkey,
+		enc_pubkey: stored.enc_pubkey,
+		enc_binding: stored.enc_binding
+	};
 }
 
 /**
- * Open the member keys with the passphrase, or with the recovery code when
- * `recovery` is set (the code must already be normalized). Checks that the
- * secrets match the stored public keys and that the encryption key binding
- * is signed by the signing key, so a tampered blob can't slip in other keys.
+ * The stored wrapped copies, read and checked (version 2, a recovery copy,
+ * at most eight well-formed passkey copies). Throws `UnwrapError`.
  */
-export async function unlockMemberKeys(
-	blob: MemberKeysBlob,
+export function storedWrapped(stored: MyKeys): WrappedKeys {
+	return readWrappedKeys(stored.wrapped_keys);
+}
+
+/** Check an opened seed against the stored keys; the seed is wiped either way. */
+export function fromSeed(
+	stored: MyKeys,
+	instanceId: string,
 	userId: string,
-	secret: string,
-	recovery: boolean,
-	onProgress?: Progress
-): Promise<Unlocked<MemberKeys>> {
-	let wSign: unknown, wEnc: unknown;
-	if (recovery) {
-		const r = blob.recovery_wrapped as Partial<RecoveryWrapped> | null;
-		if (!r?.sign || !r?.enc) {
-			throw new UnwrapError('unsupported', 'These keys have no recovery copy in this format.');
-		}
-		wSign = r.sign;
-		wEnc = r.enc;
-	} else {
-		wSign = blob.wrapped_sign_key;
-		wEnc = blob.wrapped_enc_key;
-	}
-	const k = await deriveFor(wSign, secret, onProgress);
-	let wrappedAsTyped = k.asTyped;
-	let signSeed: Uint8Array | null = null;
-	let encSecret: Uint8Array | null = null;
+	seed: Bytes,
+	how: UnlockWay,
+	now = Date.now()
+): Unlocked {
 	try {
-		signSeed = unwrapWithKey(wSign, k);
-		if (sameDerivation(wEnc, k)) {
-			encSecret = unwrapWithKey(wEnc, k);
-		} else {
-			const k2 = await deriveFor(wEnc, secret);
-			wrappedAsTyped ||= k2.asTyped;
-			try {
-				encSecret = unwrapWithKey(wEnc, k2);
-			} finally {
-				wipe(k2.key);
+		return { keys: openAccountKeys(seed, instanceId, userId, storedPublic(stored)), how, at: now };
+	} finally {
+		wipe(seed);
+	}
+}
+
+/** Open the keys with a recovery code, as typed (normalized as in §4.3). */
+export async function unlockWithRecoveryCode(
+	stored: MyKeys,
+	instanceId: string,
+	userId: string,
+	typed: string,
+	onProgress?: Progress
+): Promise<Unlocked> {
+	const seed = await openRecoveryCopy(storedWrapped(stored), typed, onProgress);
+	return fromSeed(stored, instanceId, userId, seed, 'recovery');
+}
+
+/** Open the keys with the passphrase (its NFC form). */
+export async function unlockWithPassphrase(
+	stored: MyKeys,
+	instanceId: string,
+	userId: string,
+	passphrase: string,
+	onProgress?: Progress
+): Promise<Unlocked> {
+	const seed = await openPassphraseCopy(storedWrapped(stored), passphrase, onProgress);
+	return fromSeed(stored, instanceId, userId, seed, 'passphrase');
+}
+
+/**
+ * Open the keys with a passkey: `credentialId` (base64url) is the credential
+ * that answered, and `prfOutput` its 32-byte `prf.results.first`
+ * (keys/webauthn.ts). `prfOutput` is the caller's to wipe.
+ */
+export function unlockWithPasskey(
+	stored: MyKeys,
+	instanceId: string,
+	userId: string,
+	credentialId: string,
+	prfOutput: Uint8Array
+): Unlocked {
+	const copy = (storedWrapped(stored).passkeys ?? []).find((c) => c.credential_id === credentialId);
+	if (!copy) {
+		throw new UnwrapError('unsupported', 'That passkey has no copy of your keys.');
+	}
+	const seed = openPasskeyCopy(copy, prfOutput, instanceId, userId);
+	return fromSeed(stored, instanceId, userId, seed, 'passkey');
+}
+
+/** A sentence for why opening the keys failed. */
+export function unlockErrorMessage(e: unknown, way: UnlockWay = 'passphrase'): string {
+	if (e instanceof AccountKeyError) {
+		return e.reason === 'bad_keys'
+			? "The keys stored on the server don't check out, so they weren't used. Tell the person who runs this instance."
+			: way === 'transfer' || way === 'device'
+				? 'These are not the keys your account has now, so they were not used.'
+				: "What opened isn't your account's keys, so it was not used. Tell the person who runs this instance.";
+	}
+	if (e instanceof UnwrapError) {
+		if (e.reason === 'wrong_passphrase') {
+			switch (way) {
+				case 'recovery':
+					return "That recovery code doesn't open your keys. Check it and try again.";
+				case 'passkey':
+					return "That passkey doesn't open your keys.";
+				default:
+					return "That passphrase doesn't open your keys. Check it and try again.";
 			}
 		}
-	} catch (e) {
-		wipe(signSeed, encSecret);
-		throw e;
-	} finally {
-		wipe(k.key);
+		return e.message;
 	}
-	const keys = checkedMemberKeys(blob, userId, signSeed as Bytes, encSecret as Bytes);
-	if (!keys) {
-		throw new UnwrapError(
-			'unsupported',
-			'The keys stored on the server do not match their public halves.'
-		);
-	}
-	return { keys, wrappedAsTyped };
-}
-
-/**
- * The member keys these two secrets are, if they are the ones `blob` names:
- * they match the stored public keys, and the encryption key binding is for
- * `userId` and signed by the signing key. Otherwise null, and the secrets
- * are wiped. However the secrets were come by (a passphrase, or the copy a
- * device keeps: device-copy.ts), nothing else becomes the unlocked keys.
- */
-export function checkedMemberKeys(
-	blob: MemberKeysBlob,
-	userId: string,
-	signSeed: Bytes,
-	encSecret: Bytes
-): MemberKeys | null {
-	let keys: MemberKeys | null = null;
-	try {
-		if (signSeed.length === 32 && encSecret.length === 32) {
-			const signPk = signPublicKey(signSeed);
-			const encPk = encPublicKey(encSecret);
-			const binding = blob.enc_binding;
-			const ok =
-				equal(signPk, unb64Fixed(blob.sign_pubkey, 32)) &&
-				equal(encPk, unb64Fixed(binding.member_enc_pubkey, 32)) &&
-				binding.member_id === userId &&
-				verifySigned(signPk, binding, memberBindingSigningBytes);
-			if (ok) keys = { userId, signSeed, signPk, encSecret, encPk };
-		}
-	} catch {
-		// A blob that doesn't read is not one these keys match.
-	}
-	if (!keys) wipe(signSeed, encSecret);
-	return keys;
-}
-
-/** The ally key this secret is, if it is the one `blob` names; else null, and it is wiped. */
-export function checkedAllyKey(
-	blob: AllyKeyBlob,
-	userId: string,
-	encSecret: Bytes
-): AllyKey | null {
-	let key: AllyKey | null = null;
-	try {
-		if (encSecret.length === 32) {
-			const encPk = encPublicKey(encSecret);
-			if (equal(encPk, unb64Fixed(blob.enc_pubkey, 32))) key = { userId, encSecret, encPk };
-		}
-	} catch {
-		// As above.
-	}
-	if (!key) wipe(encSecret);
-	return key;
-}
-
-/**
- * Whether an ally's `wrapped_privkey` holds a copy under a passphrase. One
- * made to be unlocked with a fingerprint or face has only the copy under
- * the recovery code (types.ts, `AllyWrappedKey`).
- */
-export function hasPassphraseCopy(wrapped: unknown): boolean {
-	return (
-		!!wrapped &&
-		typeof wrapped === 'object' &&
-		typeof (wrapped as { ciphertext?: unknown }).ciphertext === 'string'
-	);
-}
-
-/** Open the ally key with the passphrase or (normalized) recovery code. */
-export async function unlockAllyKey(
-	blob: AllyKeyBlob,
-	userId: string,
-	secret: string,
-	recovery: boolean,
-	onProgress?: Progress
-): Promise<Unlocked<AllyKey>> {
-	const w = blob.wrapped_privkey as AllyWrappedKey | null;
-	if (!recovery && !hasPassphraseCopy(w)) {
-		throw new UnwrapError(
-			'unsupported',
-			'This key has no passphrase. Unlock it with your recovery code.'
-		);
-	}
-	const target = recovery ? w?.recovery : w;
-	if (!target) {
-		throw new UnwrapError('unsupported', 'This key has no recovery copy.');
-	}
-	const k = await deriveFor(target, secret, onProgress);
-	let encSecret: Bytes;
-	try {
-		encSecret = unwrapWithKey(target, k);
-	} finally {
-		wipe(k.key);
-	}
-	const keys = checkedAllyKey(blob, userId, encSecret);
-	if (!keys) {
-		throw new UnwrapError(
-			'unsupported',
-			'The key stored on the server does not match its public half.'
-		);
-	}
-	return { keys, wrappedAsTyped: k.asTyped };
+	return e instanceof Error ? e.message : String(e);
 }

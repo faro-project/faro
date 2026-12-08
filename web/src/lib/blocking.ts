@@ -147,7 +147,7 @@ export function loosenings(prev: BlockChoice, next: BlockChoice): string[] {
 
 // ---- Sealing -----------------------------------------------------------------
 
-/** The member's keys as sealing needs them (a `MemberKeys` fits). */
+/** The member's keys as sealing needs them (an `AccountKeys` fits). */
 export interface SigningKeys {
 	userId: string;
 	signSeed: Uint8Array;

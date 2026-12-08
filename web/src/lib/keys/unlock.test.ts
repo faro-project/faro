@@ -1,178 +1,166 @@
-// Opening member and ally keys (unlock.ts): the right passphrase or recovery
-// code opens them, a tampered blob is refused, and a copy wrapped before
-// passphrases were normalized (#228) still opens and asks to be wrapped
-// again. Run with `npm test`.
+// Opening the account keys (unlock.ts): each way opens to keys that are
+// checked against what the instance stores, a copy of other keys or keys
+// that don't check out are refused, and the passphrase is its NFC form.
+// Run with `npm test`.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { argon2idAsync } from '@noble/hashes/argon2.js';
-import { b64, randomBytes, utf8, type Bytes } from '../crypto/bytes.ts';
-import { encPublicKey, signPublicKey } from '../crypto/keys.ts';
+import { AccountKeyError } from '../crypto/account.ts';
+import { b64, equal } from '../crypto/bytes.ts';
+import { UnwrapError, type KdfParams } from '../crypto/passphrase.ts';
+import { readWrappedKeys, wrappedKeysJson } from '../crypto/wrapped.ts';
+import type { MyKeys } from '../types.ts';
+import { makePasskeyCopy } from './passkey.ts';
 import {
-	deriveWrapKey,
-	normalizeRecoveryCode,
-	UnwrapError,
-	wrapWithKey,
-	type KdfParams,
-	type WrappedSecret
-} from '../crypto/passphrase.ts';
-import { memberBindingSigningBytes, signWith } from '../crypto/proto.ts';
-import type { AllyKeyBlob, MemberKeysBlob } from '../types.ts';
-import { newAllyKey } from './ally-new.ts';
-import { hasPassphraseCopy, unlockAllyKey, unlockMemberKeys } from './unlock.ts';
+	fromSeed,
+	storedPublic,
+	unlockErrorMessage,
+	unlockWithPasskey,
+	unlockWithPassphrase,
+	unlockWithRecoveryCode
+} from './unlock.ts';
+import { makeAccountKeys, planRewrap } from './wrapping.ts';
 
-const cheap: KdfParams = { m_cost_kib: 256, t_cost: 1, p_cost: 1 };
+const cheap: KdfParams = { m_cost_kib: 256, t_cost: 2, p_cost: 1 };
+const INST = 'inst_test';
 const USER = 'usr_member01';
-const signSeed = new Uint8Array(32).fill(0x11) as Bytes;
-const encSecret = new Uint8Array(32).fill(0x22) as Bytes;
-const signPk = signPublicKey(signSeed);
-const encPk = encPublicKey(encSecret);
-/** "Tiếng Việt" typed decomposed, as some platforms send it. */
-const NFD = 'Tiếng Việt passphrase';
-const NFC = NFD.normalize('NFC');
+const NFC = 'Tiếng Việt passphrase'.normalize('NFC');
+/** The same typed decomposed, as some platforms send it. */
+const NFD = NFC.normalize('NFD');
+assert.notEqual(NFC, NFD);
 
-/** A copy wrapped the way the web app did before #228: the bytes as typed. */
-async function legacyWrap(secret: Bytes, passphrase: string): Promise<WrappedSecret> {
-	const salt = randomBytes(16);
-	const nonce = randomBytes(24);
-	const key = await argon2idAsync(utf8(passphrase), salt, { t: 1, m: 256, p: 1, dkLen: 32 });
-	const ct = xchacha20poly1305(key, nonce, utf8('faro/wrapped-secret/v1')).encrypt(secret);
-	return {
-		v: 1,
-		kdf: 'argon2id13',
-		params: { ...cheap },
-		salt: b64(salt),
-		nonce: b64(nonce),
-		ciphertext: b64(ct)
-	};
-}
+const made = await makeAccountKeys(USER, INST, NFC, undefined, cheap, 1000);
+const stored = made.upload;
+const other = await makeAccountKeys(USER, INST, NFC, undefined, cheap, 1000);
 
-async function memberBlob(opts: { legacy?: boolean; bindingFor?: string } = {}) {
-	let sign: WrappedSecret, enc: WrappedSecret;
-	if (opts.legacy) {
-		sign = await legacyWrap(signSeed, NFD);
-		enc = await legacyWrap(encSecret, NFD);
-	} else {
-		const k = await deriveWrapKey(NFD, cheap);
-		sign = wrapWithKey(signSeed, k);
-		enc = wrapWithKey(encSecret, k);
-	}
-	const rc = await deriveWrapKey('ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789', cheap);
-	const blob: MemberKeysBlob = {
-		sign_pubkey: b64(signPk),
-		enc_binding: signWith(
-			signSeed,
-			{
-				instance_id: 'inst_0123456789abcdef',
-				member_id: opts.bindingFor ?? USER,
-				member_enc_pubkey: b64(encPk),
-				endorsed_at_ms: 1
-			},
-			memberBindingSigningBytes
-		),
-		wrapped_sign_key: sign,
-		wrapped_enc_key: enc,
-		recovery_wrapped: { sign: wrapWithKey(signSeed, rc), enc: wrapWithKey(encSecret, rc) },
-		created_at_ms: 1
-	};
-	return blob;
-}
+/** `stored` with another account's copies: they open, to keys that aren't these. */
+const swapped: MyKeys = { ...stored, wrapped_keys: other.upload.wrapped_keys };
 
-const isWrong = (e: unknown) => e instanceof UnwrapError && e.reason === 'wrong_passphrase';
-const isRefused = (e: unknown) => e instanceof UnwrapError && e.reason === 'unsupported';
+const same = (a: { keys: { signPk: Uint8Array } }) => equal(a.keys.signPk, made.keys.signPk);
 
-test('member keys open with the passphrase however it is typed', async () => {
-	const blob = await memberBlob();
-	for (const typed of [NFD, NFC]) {
-		const u = await unlockMemberKeys(blob, USER, typed, false);
-		assert.deepEqual(u.keys.signPk, signPk);
-		assert.deepEqual(u.keys.encPk, encPk);
-		assert.equal(u.wrappedAsTyped, false);
-	}
-	const r = await unlockMemberKeys(blob, USER, 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789', true);
-	assert.deepEqual(r.keys.signPk, signPk);
-	await assert.rejects(unlockMemberKeys(blob, USER, 'not it', false), isWrong);
-});
-
-test('member keys wrapped before normalization open and ask to be wrapped again', async () => {
-	const blob = await memberBlob({ legacy: true });
-	const u = await unlockMemberKeys(blob, USER, NFD, false);
-	assert.deepEqual(u.keys.signPk, signPk);
-	assert.equal(u.wrappedAsTyped, true);
-	// Typed in the other form, the old copy can't open: re-wrapping fixes that.
-	await assert.rejects(unlockMemberKeys(blob, USER, NFC, false), isWrong);
-});
-
-test('a blob whose keys are not its public halves, or bound for someone else, is refused', async () => {
-	const other = await memberBlob();
-	other.sign_pubkey = b64(signPublicKey(new Uint8Array(32).fill(0x99)));
-	await assert.rejects(unlockMemberKeys(other, USER, NFD, false), isRefused);
-	const forOther = await memberBlob({ bindingFor: 'usr_someone' });
-	await assert.rejects(unlockMemberKeys(forOther, USER, NFD, false), isRefused);
-	const swapped = await memberBlob();
-	swapped.enc_binding = { ...swapped.enc_binding, member_enc_pubkey: b64(signPk) };
-	await assert.rejects(unlockMemberKeys(swapped, USER, NFD, false), isRefused);
-});
-
-test('an ally key opens, and a legacy copy asks to be wrapped again', async () => {
-	const k = await deriveWrapKey(NFD, cheap);
-	const blob: AllyKeyBlob = {
-		enc_pubkey: b64(encPk),
-		key_id: '',
-		wrapped_privkey: wrapWithKey(encSecret, k),
-		created_at_ms: 1
-	};
-	const u = await unlockAllyKey(blob, 'usr_ally', NFC, false);
-	assert.deepEqual(u.keys.encPk, encPk);
-	assert.equal(u.wrappedAsTyped, false);
-	const legacy = { ...blob, wrapped_privkey: await legacyWrap(encSecret, NFD) };
-	assert.equal((await unlockAllyKey(legacy, 'usr_ally', NFD, false)).wrappedAsTyped, true);
-	const wrongKey = { ...blob, enc_pubkey: b64(signPk) };
-	await assert.rejects(unlockAllyKey(wrongKey, 'usr_ally', NFD, false), isRefused);
-	await assert.rejects(unlockAllyKey(blob, 'usr_ally', NFD, true), isRefused, 'no recovery copy');
-});
-
-test('a key with no passphrase opens with its recovery code only', async () => {
-	const made = await newAllyKey('usr_ally', null, undefined, cheap);
-	const w = made.wrapped as Record<string, unknown>;
-	assert.deepEqual(Object.keys(w), ['recovery'], 'nothing is wrapped under a passphrase');
-	assert.equal(hasPassphraseCopy(w), false);
-	const blob: AllyKeyBlob = {
-		enc_pubkey: b64(made.key.encPk),
-		key_id: '',
-		wrapped_privkey: JSON.parse(JSON.stringify(w)),
-		created_at_ms: 1
-	};
-	const code = normalizeRecoveryCode(made.recoveryCode);
-	assert.ok(code);
-	const u = await unlockAllyKey(blob, 'usr_ally', code, true);
-	assert.deepEqual(u.keys.encSecret, made.key.encSecret);
-	// Whatever is typed as a passphrase, it is "can't", never "wrong": there
-	// is nothing to guess at.
-	for (const typed of ['', 'anything', made.recoveryCode]) {
-		await assert.rejects(unlockAllyKey(blob, 'usr_ally', typed, false), isRefused);
-	}
+test('the recovery code opens the keys, however it is typed', async () => {
+	const u = await unlockWithRecoveryCode(stored, INST, USER, made.recoveryCode);
+	assert.ok(same(u));
+	assert.equal(u.how, 'recovery');
+	assert.ok(equal(u.keys.encPk, made.keys.encPk));
+	const loose = ` ${made.recoveryCode.toLowerCase().replaceAll('-', ' ')} `;
+	assert.ok(same(await unlockWithRecoveryCode(stored, INST, USER, loose)));
 	await assert.rejects(
-		unlockAllyKey(blob, 'usr_ally', 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA', true),
+		unlockWithRecoveryCode(stored, INST, USER, 'not a code'),
+		(e: unknown) => e instanceof UnwrapError && e.reason === 'wrong_passphrase'
+	);
+	await assert.rejects(
+		unlockWithRecoveryCode(stored, INST, USER, other.recoveryCode),
 		(e: unknown) => e instanceof UnwrapError && e.reason === 'wrong_passphrase'
 	);
 });
 
-test('a key made with a passphrase has both copies', async () => {
-	const made = await newAllyKey('usr_ally', NFD, undefined, cheap);
-	assert.equal(hasPassphraseCopy(made.wrapped), true);
-	const blob: AllyKeyBlob = {
-		enc_pubkey: b64(made.key.encPk),
-		key_id: '',
-		wrapped_privkey: made.wrapped,
-		created_at_ms: 1
-	};
-	assert.deepEqual((await unlockAllyKey(blob, 'usr_ally', NFC, false)).keys.encPk, made.key.encPk);
-	const code = normalizeRecoveryCode(made.recoveryCode);
-	assert.ok(code);
-	assert.deepEqual((await unlockAllyKey(blob, 'usr_ally', code, true)).keys.encPk, made.key.encPk);
-	assert.equal(hasPassphraseCopy(null), false);
-	assert.equal(hasPassphraseCopy({}), false);
-	assert.equal(hasPassphraseCopy('ciphertext'), false);
+test('the passphrase opens the keys in either Unicode form', async () => {
+	for (const p of [NFC, NFD]) {
+		const u = await unlockWithPassphrase(stored, INST, USER, p);
+		assert.ok(same(u));
+		assert.equal(u.how, 'passphrase');
+	}
+	await assert.rejects(
+		unlockWithPassphrase(stored, INST, USER, 'wrong passphrase'),
+		(e: unknown) => e instanceof UnwrapError && e.reason === 'wrong_passphrase'
+	);
+	// Keys with no passphrase copy say so.
+	const bare = await makeAccountKeys(USER, INST, null, undefined, cheap);
+	await assert.rejects(unlockWithPassphrase(bare.upload, INST, USER, NFC), /no passphrase/);
+});
+
+test('copies of other keys, or stored keys that do not check out, are refused', async () => {
+	// The instance serves another account's copies with these public keys.
+	await assert.rejects(
+		unlockWithRecoveryCode(swapped, INST, USER, other.recoveryCode),
+		(e: unknown) => e instanceof AccountKeyError && e.reason === 'mismatch'
+	);
+	await assert.rejects(
+		unlockWithPassphrase(swapped, INST, USER, NFC),
+		(e: unknown) => e instanceof AccountKeyError && e.reason === 'mismatch'
+	);
+	// The binding doesn't verify, or names another account or instance.
+	for (const [s, inst, user] of [
+		[{ ...stored, enc_binding: other.upload.enc_binding }, INST, USER],
+		[stored, 'inst_other', USER],
+		[stored, INST, 'usr_other']
+	] as const) {
+		await assert.rejects(
+			unlockWithPassphrase(s, inst, user, NFC),
+			(e: unknown) => e instanceof AccountKeyError && e.reason === 'bad_keys'
+		);
+	}
+	// Copies that aren't version 2, or have no recovery copy.
+	const w = readWrappedKeys(stored.wrapped_keys);
+	await assert.rejects(
+		unlockWithPassphrase({ ...stored, wrapped_keys: { ...w, v: 1 } }, INST, USER, NFC),
+		UnwrapError
+	);
+	const { recovery: _r, ...noRecovery } = w;
+	await assert.rejects(
+		unlockWithPassphrase({ ...stored, wrapped_keys: noRecovery }, INST, USER, NFC),
+		UnwrapError
+	);
+	assert.ok(wrappedKeysJson(w).length > 0);
+});
+
+test('a seed from a device copy or a transfer is checked the same way, and wiped', () => {
+	const seed = made.keys.seed.slice();
+	const u = fromSeed(stored, INST, USER, seed, 'transfer', 5);
+	assert.ok(same(u));
+	assert.deepEqual([u.how, u.at], ['transfer', 5]);
+	assert.ok(
+		seed.every((b) => b === 0),
+		'the seed is wiped'
+	);
+	const wrong = other.keys.seed.slice();
+	assert.throws(
+		() => fromSeed(stored, INST, USER, wrong, 'transfer'),
+		(e: unknown) => e instanceof AccountKeyError && e.reason === 'mismatch'
+	);
+	assert.ok(wrong.every((b) => b === 0));
+	assert.deepEqual(Object.keys(storedPublic(stored)).sort(), [
+		'enc_binding',
+		'enc_pubkey',
+		'sign_pubkey'
+	]);
+});
+
+test('a passkey copy opens with its own credential and PRF output only', async () => {
+	const cred = new Uint8Array(16).fill(4);
+	const prf = new Uint8Array(32).fill(5);
+	const copy = makePasskeyCopy(made.keys, INST, cred, new Uint8Array(32).fill(6), prf, 'Laptop');
+	const r = await planRewrap(made.keys, stored, INST, { addPasskey: copy }, undefined, cheap);
+	const s: MyKeys = { ...stored, wrapped_keys: JSON.parse(r.body.wrapped_keys) };
+	const u = unlockWithPasskey(s, INST, USER, b64(cred), prf);
+	assert.ok(same(u));
+	assert.equal(u.how, 'passkey');
+	assert.throws(
+		() => unlockWithPasskey(s, INST, USER, b64(cred), new Uint8Array(32).fill(7)),
+		(e: unknown) => e instanceof UnwrapError && e.reason === 'wrong_passphrase'
+	);
+	assert.throws(
+		() => unlockWithPasskey(s, INST, USER, b64(new Uint8Array(16).fill(8)), prf),
+		/no copy/
+	);
+	assert.throws(() => unlockWithPasskey(stored, INST, USER, b64(cred), prf), /no copy/);
+	// Bound to the account: the same copy under another account id doesn't open.
+	assert.throws(() => unlockWithPasskey(s, INST, 'usr_other', b64(cred), prf), UnwrapError);
+});
+
+test('each failure has a sentence', () => {
+	const wrong = new UnwrapError('wrong_passphrase', 'x');
+	assert.match(unlockErrorMessage(wrong, 'recovery'), /recovery code/);
+	assert.match(unlockErrorMessage(wrong, 'passphrase'), /passphrase/);
+	assert.match(unlockErrorMessage(wrong, 'passkey'), /passkey/);
+	assert.match(
+		unlockErrorMessage(new AccountKeyError('bad_keys', 'x')),
+		/don't check out.*Tell the person/
+	);
+	assert.match(
+		unlockErrorMessage(new AccountKeyError('mismatch', 'x'), 'transfer'),
+		/not the keys your account has now/
+	);
+	assert.equal(unlockErrorMessage(new Error('plain')), 'plain');
 });

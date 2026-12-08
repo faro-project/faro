@@ -7,21 +7,27 @@
 // * It must not be older than the highest list this browser has signed or
 //   seen (the checkpoint, kept in localStorage like a group roster's), nor a
 //   different list at that version, nor, when it is the next version, one
-//   built on another list (format 3 `prev_hash`). A 404 once this browser
-//   has a checkpoint is a rollback too. Otherwise an instance could serve an
+//   built on another list (`prev_hash`). A 404 once this browser has a
+//   checkpoint is a rollback too. Otherwise an instance could serve an
 //   older list that still names a removed ally, and the page would anchor a
 //   new computer to it or sign the next version on top of it.
+// * The checkpoint is kept for each member **and signing key** (PROTOCOL.md
+//   §15.7): after the member replaces their keys, the first list under the
+//   new key starts again at version 1 and isn't a rollback of the old one.
+// * Lists are format 4 only (§15.5): each ally with the signing key the
+//   member endorsed and the encryption key bound to it.
 // * Allies keep the name the last list signed (`namesToSign`); a new name
 //   from the instance is signed only once the member confirms it on screen.
 //
-// Nothing here talks to the API or to storage directly: `member.ts` binds it
+// Nothing here talks to the API or to storage directly: `manifests.ts` binds it
 // to both, and `npm test` runs it against a lying server
 // (`manifest-trust.test.ts`).
 
 import { b64, equal, unb64Fixed } from '../crypto/bytes.ts';
 import {
 	checkManifest,
-	MANIFEST_FORMAT_V3,
+	checkManifestKeys,
+	MANIFEST_FORMAT,
 	manifestRef,
 	manifestSigningBytes,
 	nextManifest,
@@ -32,7 +38,7 @@ import {
 	type RecipientManifest,
 	type Signed
 } from '../crypto/proto.ts';
-import type { MemberKeys } from './keyring.svelte.ts';
+import type { AccountKeys } from '../crypto/account.ts';
 import { place } from '#place';
 
 export type ManifestTrustProblem = 'invalid' | 'rollback' | 'fork';
@@ -47,7 +53,7 @@ export class ManifestTrustError extends Error {
 	}
 }
 
-/** The highest list this browser has signed or seen, per member. */
+/** The highest list this browser has signed or seen, per member and signing key. */
 export interface ManifestCheckpointStore {
 	load(): ManifestRef | null;
 	/** Never moves backwards: a lower version than the stored one is ignored. */
@@ -64,13 +70,17 @@ function isRef(v: unknown): v is ManifestRef {
 	);
 }
 
-/** A checkpoint store on a Storage (localStorage), one key per instance and member. */
+/**
+ * A checkpoint store on a Storage (localStorage), one key per instance,
+ * member and signing key (`signPk`, the member's own, PROTOCOL.md §15.7).
+ */
 export function storageManifestStore(
 	storage: Storage | null,
 	instanceId: string,
-	userId: string
+	userId: string,
+	signPk: Uint8Array
 ): ManifestCheckpointStore {
-	const key = `faro.manifest.v1.${instanceId}.${userId}`;
+	const key = `faro.manifest.v2.${instanceId}.${userId}.${b64(signPk)}`;
 	const load = (): ManifestRef | null => {
 		try {
 			const raw = storage?.getItem(key);
@@ -139,7 +149,8 @@ export function acceptServed(
 		}
 		return null;
 	}
-	const bad = checkManifest(served, owner.signPk, instanceId, owner.userId);
+	const bad =
+		checkManifest(served, owner.signPk, instanceId, owner.userId) ?? checkManifestKeys(served);
 	if (bad) throw new ManifestTrustError(bad);
 	if (!equal(unb64Fixed(served.member_enc_pubkey, 32), owner.encPk)) {
 		throw new ManifestTrustError('it lists a different key for you');
@@ -192,14 +203,14 @@ export interface ManifestSource {
  * says about active allies is ever signed here (#178).
  */
 export function firstManifest(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	now = Date.now()
 ): Signed<RecipientManifest> {
 	return signWith(
 		keys.signSeed,
 		{
-			format: MANIFEST_FORMAT_V3,
+			format: MANIFEST_FORMAT,
 			instance_id: instanceId,
 			member_id: keys.userId,
 			version: 1,
@@ -218,7 +229,7 @@ export function firstManifest(
  */
 export async function ensureManifestWith(
 	src: ManifestSource,
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	store: ManifestCheckpointStore
 ): Promise<Signed<RecipientManifest>> {
@@ -300,6 +311,7 @@ export function planNext(
 		.filter((a) => !removed.has(a.ally_id))
 		.map((a) => ({
 			ally_id: a.ally_id,
+			sign_pubkey: a.sign_pubkey,
 			enc_pubkey: a.enc_pubkey,
 			name: names.get(a.ally_id) ?? a.name ?? ''
 		}));

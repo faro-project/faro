@@ -4,8 +4,9 @@
 import { api, ApiError, describeError, seg } from './api.ts';
 import type { GroupMessageKind } from './crypto/group.ts';
 import { instance } from './instance.svelte.ts';
-import type { MemberKeys } from './keys/keyring.svelte.ts';
-import { latestManifest } from './keys/member.ts';
+import type { AccountKeys } from './keys/keyring.svelte.ts';
+import { endorsements } from './keys/endorsements.svelte.ts';
+import { latestManifest } from './keys/manifests.ts';
 import { proposalErrorMessage } from './proposals.ts';
 import { loadRoster } from './roster-api.ts';
 import {
@@ -67,13 +68,13 @@ function chosenFor(kind: GroupMessageKind, opts: RecipientsOpts): Chosen {
 
 /**
  * Check `r` (from `loadRecipients(kind, opts)`) against your own verified
- * recipient manifest and, for a message in a group, the group's roster as
- * this browser verifies it now (`checkRecipients`). Throws a
- * `RecipientError` (or the manifest's `ManifestTrustError`) if anything is
- * off: then nothing may be sealed.
+ * recipient manifest, your endorsements and, for a message in a group, the
+ * group's roster as this browser verifies it now (`checkRecipients`, in that
+ * order: PROTOCOL.md §15.6). Throws a `RecipientError` (or the manifest's
+ * `ManifestTrustError`) if anything is off: then nothing may be sealed.
  */
 export async function checkLoadedRecipients(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	r: Recipients,
 	kind: GroupMessageKind,
 	opts: RecipientsOpts = {}
@@ -84,20 +85,22 @@ export async function checkLoadedRecipients(
 		throw new RecipientError("The server named another instance's people. Nothing was sent.");
 	}
 	const manifest = await latestManifest(keys, inst.instance_id);
+	const endorsed = await endorsements.load(keys.userId);
 	const groupId = opts.groupId ?? null;
 	const roster =
 		groupId && chosen.audience !== 'join_request'
 			? (await loadRoster(groupId, keys.userId)).state
 			: null;
-	return checkRecipients(r, keys.userId, groupId, chosen, {
+	return checkRecipients(r, keys, groupId, chosen, {
 		allies: manifest?.allies ?? [],
+		endorsements: endorsed,
 		roster
 	});
 }
 
 /** `loadRecipients`, then `checkLoadedRecipients`: who a message may be sealed to. */
 export async function loadCheckedRecipients(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	kind: GroupMessageKind,
 	opts: RecipientsOpts = {}
 ): Promise<CheckedRecipients> {

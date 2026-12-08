@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { b64 } from './crypto/bytes.ts';
+import { accountKeysFromSeed, accountPublicKeys, endorsePerson } from './crypto/account.ts';
 import { encPublicKey, signPublicKey } from './crypto/keys.ts';
 import type { Signed } from './crypto/proto.ts';
 import {
@@ -21,6 +22,8 @@ import {
 import {
 	memoryStore,
 	changeKey,
+	checkPendingKeys,
+	refuseUnbound,
 	splitPending,
 	syncRoster,
 	type RosterPage,
@@ -38,7 +41,8 @@ function joinOf(id: string, n: number, sign?: Uint8Array): RosterChange {
 		user_id: id,
 		role: sign ? 'facilitator' : 'participant',
 		enc_pubkey: b64(encPublicKey(new Uint8Array(32).fill(n))),
-		sign_pubkey: sign ? b64(signPublicKey(sign)) : null
+		// Everyone has a signing key (PROTOCOL.md §15.6); a facilitator's signs.
+		sign_pubkey: b64(signPublicKey(sign ?? new Uint8Array(32).fill(n + 100)))
 	};
 }
 
@@ -274,18 +278,24 @@ test('pending work: removals are signed automatically, new keys and roles need a
 	const me = { userId: F, encPk: 'E', signPk: 'S' };
 	const r = splitPending(
 		[
-			{ kind: 'join', user_id: 'usr_a', role: 'participant', enc_pubkey: 'x', sign_pubkey: null },
+			{ kind: 'join', user_id: 'usr_a', role: 'participant', enc_pubkey: 'x', sign_pubkey: 'xs' },
 			{ kind: 'leave', user_id: 'usr_b' },
 			{ kind: 'remove', user_id: 'usr_c' },
 			{ kind: 'role', user_id: 'usr_d', role: 'facilitator' },
-			{ kind: 'keys', user_id: 'usr_e', enc_pubkey: 'y', sign_pubkey: null },
-			{ kind: 'join', user_id: F, role: 'facilitator', enc_pubkey: 'E', sign_pubkey: 'S' }
+			{ kind: 'keys', user_id: 'usr_e', enc_pubkey: 'y', sign_pubkey: 'ys' },
+			{ kind: 'join', user_id: F, role: 'facilitator', enc_pubkey: 'E', sign_pubkey: 'S' },
+			{ kind: 'join', user_id: 'usr_k', role: 'participant', enc_pubkey: 'z', sign_pubkey: null }
 		],
 		me
 	);
 	assert.deepEqual(
 		r.auto.map((c) => c.user_id),
 		['usr_b', 'usr_c', F]
+	);
+	// Someone without a signing key can't be on the roster (§15.6).
+	assert.deepEqual(
+		r.refused.map((c) => c.user_id),
+		['usr_k']
 	);
 	// A role change decides who signs the member list: the instance proposing
 	// one isn't enough.
@@ -314,4 +324,66 @@ test('pending work: removals are signed automatically, new keys and roles need a
 	);
 	assert.equal(evil.refused.length, 1);
 	assert.equal(evil.auto.length + evil.approve.length, 0);
+});
+
+test('a join is approved only with keys whose binding verifies, and says if they are verified', () => {
+	const me = accountKeysFromSeed(F, new Uint8Array(32).fill(0x31));
+	const jo = accountKeysFromSeed('usr_jo', new Uint8Array(32).fill(0x32));
+	const pub = accountPublicKeys(jo, INST, 1000);
+	const join: RosterChange = {
+		kind: 'join',
+		user_id: 'usr_jo',
+		role: 'participant',
+		enc_pubkey: pub.enc_pubkey,
+		sign_pubkey: pub.sign_pubkey
+	};
+	const bindings = { usr_jo: pub.enc_binding };
+	assert.deepEqual(checkPendingKeys(INST, join, bindings, me, []), {
+		ok: true,
+		status: 'unverified'
+	});
+	const e = endorsePerson(me, INST, 'usr_jo', pub.sign_pubkey, 2000);
+	assert.deepEqual(checkPendingKeys(INST, join, bindings, me, [e]), {
+		ok: true,
+		status: 'verified'
+	});
+	// A role change names no keys.
+	assert.equal(
+		checkPendingKeys(
+			INST,
+			{ kind: 'role', user_id: 'usr_jo', role: 'facilitator' },
+			bindings,
+			me,
+			[]
+		),
+		null
+	);
+
+	// No binding, one for another key, or the instance's own encryption key.
+	const other = accountPublicKeys(accountKeysFromSeed('usr_jo', new Uint8Array(32).fill(9)), INST);
+	const swapped: RosterChange = { ...join, enc_pubkey: other.enc_pubkey };
+	for (const [c, b] of [
+		[join, undefined],
+		[join, {}],
+		[join, { usr_jo: other.enc_binding }],
+		[swapped, bindings],
+		[{ ...join, sign_pubkey: null }, bindings]
+	] as const) {
+		const k = checkPendingKeys(INST, c, b, me, [e]);
+		assert.equal(k?.ok, false);
+	}
+
+	const split = refuseUnbound(
+		splitPending([join, swapped, { kind: 'leave', user_id: 'usr_b' }], {
+			userId: F,
+			encPk: b64(me.encPk),
+			signPk: b64(me.signPk)
+		}),
+		INST,
+		bindings,
+		me
+	);
+	assert.deepEqual(split.approve, [join]);
+	assert.deepEqual(split.refused, [swapped]);
+	assert.equal(split.auto.length, 1);
 });

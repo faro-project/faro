@@ -1,15 +1,14 @@
-// The member-signed structures (docs/PROTOCOL.md §5), block lists and device
-// inbox keys (§12) and encryption AADs (§4.1): ports of `faro_proto::keys`,
-// `faro_proto::block` and the `body_aad` helpers.
+// The account-signed structures (docs/PROTOCOL.md §5, §15), block lists and
+// device inbox keys (§12) and encryption AADs (§4.1): ports of
+// `faro_proto::keys`, `faro_proto::block` and the `body_aad` helpers.
 //
 // JSON is transport only; every signature is over `signingBytes`, built
 // field by field. On the wire a signed structure is its fields flattened
 // together with `sig` (`Signed<T>`).
 
-import { blake3 } from '@noble/hashes/blake3.js';
 import { b64, fromUtf8, unb64Fixed, utf8, type Bytes } from './bytes.ts';
 import { Canonical, hash, hashFromString, hashToString } from './canonical.ts';
-import { isWeakX25519, sign, verify } from './keys.ts';
+import { isUsableSignKey, isWeakX25519, sign, verify } from './keys.ts';
 import { openItem, sealItem, type EncryptedItem, type SealRecipient } from './seal.ts';
 
 export type Signed<T> = T & { sig: string };
@@ -20,39 +19,39 @@ export interface ManifestRef {
 	hash: string;
 }
 
+/**
+ * One ally in a recipient manifest: their account keys and their name, all
+ * inside the member's signature (PROTOCOL.md §15.5).
+ */
 export interface ManifestAlly {
 	ally_id: string;
-	/** base64url X25519 key */
+	/** base64url Ed25519 key: the ally's account signing key, as the member endorsed it. */
+	sign_pubkey: string;
+	/** base64url X25519 key: the ally's account encryption key, bound to `sign_pubkey`. */
 	enc_pubkey: string;
-	/**
-	 * The ally's display name, signed (format 2 only, where every ally has
-	 * one, possibly empty). Absent in format 1.
-	 */
-	name?: string;
+	/** The ally's display name when the member signed (possibly empty). */
+	name: string;
 }
 
-/** The original format: ally ids and keys, no names. */
-export const MANIFEST_FORMAT_V1 = 1;
-/** Format 2 adds each ally's display name, inside the signed bytes. */
-export const MANIFEST_FORMAT_V2 = 2;
 /**
- * Format 3 is format 2 plus `prev_hash`, the hash of the version it was
- * built on, so a device can tell a fork from a successor.
+ * The only recipient manifest format in protocol version 2 (PROTOCOL.md
+ * §15.5): format 3 with each ally's signing key. Formats 1 to 3 are refused
+ * as unknown.
  */
-export const MANIFEST_FORMAT_V3 = 3;
+export const MANIFEST_FORMAT = 4;
 
-/** The 32 zero bytes format 3 signs for "no previous version" (version 1). */
+/** The 32 zero bytes signed for "no previous version" (version 1). */
 const NO_PREV = new Uint8Array(32);
 
 export interface RecipientManifest {
-	/** Absent means format 1 (`MANIFEST_FORMAT_V1`). */
-	format?: number;
+	/** `MANIFEST_FORMAT`; any other is refused. */
+	format: number;
 	instance_id: string;
 	member_id: string;
 	version: number;
 	/**
-	 * Format 3: `b3:<hex>` of version `version - 1`, the list this one was
-	 * built on. Present above version 1, absent at 1 and in formats 1 and 2.
+	 * `b3:<hex>` of version `version - 1`, the list this one was built on.
+	 * Present above version 1, absent at 1.
 	 */
 	prev_hash?: string;
 	issued_at_ms: number;
@@ -69,14 +68,25 @@ export interface DeviceEndorsement {
 	min_manifest: ManifestRef;
 }
 
-export interface AllyEndorsement {
+/**
+ * `faro_proto::keys::PersonEndorsement` (PROTOCOL.md §15.4): "on this
+ * instance, account `signer_id` compared the safety code with `subject_id`,
+ * whose signing key is `subject_sign_pubkey`, and it matched". Signed with
+ * the signer's account key; kept by the instance for the signer only.
+ */
+export interface PersonEndorsement {
 	instance_id: string;
-	member_id: string;
-	ally_id: string;
-	ally_enc_pubkey: string;
+	signer_id: string;
+	subject_id: string;
+	/** base64url: the subject's account signing key, as the code covered it. */
+	subject_sign_pubkey: string;
 	endorsed_at_ms: number;
 }
 
+/**
+ * An account binding its encryption key to its signing key (PROTOCOL.md §5,
+ * §15.2). `member_id` is the account's id, whatever the account does.
+ */
 export interface MemberEncKeyBinding {
 	instance_id: string;
 	member_id: string;
@@ -90,7 +100,7 @@ export const MAX_MANIFEST_ALLIES = 32;
 
 /** `UserId::is_well_formed` and friends. */
 export function isWellFormedId(id: string, prefix: 'usr_' | 'dev_' | 'inst_'): boolean {
-	if (!id.startsWith(prefix)) return false;
+	if (typeof id !== 'string' || !id.startsWith(prefix)) return false;
 	const rest = id.slice(prefix.length);
 	return rest.length >= 1 && rest.length <= 64 && /^[A-Za-z0-9_-]+$/.test(rest);
 }
@@ -114,9 +124,9 @@ const NAME_SPACED = /[\u0009-\u000d\u0085\u2028\u2029]/gu;
 
 /**
  * `faro_proto::keys::sanitize_ally_name`: an ally's display name made safe
- * to sign and to show. Applied to every name before signing a format 2
- * manifest; devices apply the Rust version again before showing it. The two
- * must agree byte for byte (`ally_names` in the shared vectors):
+ * to sign and to show. Applied to every name before signing a manifest;
+ * devices apply the Rust version again before showing it. The two must
+ * agree byte for byte (`ally_names` in the shared vectors):
  *
  * 1. remove C0 and C1 controls, DEL and the bidi and invisible format
  *    characters above, and turn tabs and line breaks into spaces;
@@ -143,19 +153,16 @@ export function sanitizeAllyName(input: string): string {
 	return out.replace(/ +$/, '');
 }
 
-/** `RecipientManifest::validate`: the structural checks that need no keys. */
+/**
+ * `RecipientManifest::validate`: the structural checks that need no keys.
+ * Only format 4 is known: a document without a `format`, or with any other,
+ * is refused, and so is an ally without a signing key or a name.
+ */
 export function validateManifest(m: RecipientManifest): string | null {
-	// Only a missing `format` is format 1: Rust refuses `"format": null`.
-	const format = m.format === undefined ? MANIFEST_FORMAT_V1 : m.format;
-	if (
-		format !== MANIFEST_FORMAT_V1 &&
-		format !== MANIFEST_FORMAT_V2 &&
-		format !== MANIFEST_FORMAT_V3
-	) {
-		return `unknown format ${format}`;
-	}
+	if (!m || typeof m !== 'object') return 'not a recipient list';
+	if (m.format !== MANIFEST_FORMAT) return `unknown format ${m.format}`;
 	if (!Number.isSafeInteger(m.version) || m.version < 1) return 'version must be at least 1';
-	const links = format === MANIFEST_FORMAT_V3 && m.version > 1;
+	const links = m.version > 1;
 	if (links && m.prev_hash == null) return 'it does not name the version it follows';
 	if (!links && m.prev_hash != null) return 'it carries an unexpected prev_hash';
 	if (m.prev_hash != null) {
@@ -165,45 +172,47 @@ export function validateManifest(m: RecipientManifest): string | null {
 			return 'it carries a malformed prev_hash';
 		}
 	}
+	if (!Array.isArray(m.allies)) return 'it has no ally list';
 	if (m.allies.length > MAX_MANIFEST_ALLIES) return 'too many allies';
 	if (!isWellFormedId(m.instance_id, 'inst_')) return 'malformed instance id';
 	if (!isWellFormedId(m.member_id, 'usr_')) return 'malformed member id';
 	for (let i = 0; i < m.allies.length; i++) {
 		const a = m.allies[i];
-		if (!isWellFormedId(a.ally_id, 'usr_')) return 'malformed ally id';
+		if (!isWellFormedId(a?.ally_id, 'usr_')) return 'malformed ally id';
 		if (a.ally_id === m.member_id) return 'the member is listed as their own ally';
 		if (i > 0 && compareIds(m.allies[i - 1].ally_id, a.ally_id) >= 0) {
 			return 'allies are not sorted or not unique';
 		}
-		// A name in format 1 isn't covered by the signature.
-		if (format === MANIFEST_FORMAT_V1 && a.name != null) return 'it carries unsigned names';
-		if (format !== MANIFEST_FORMAT_V1) {
-			if (typeof a.name !== 'string') return 'an ally has no name';
-			if (utf8(a.name).length > MAX_ALLY_NAME_BYTES) return 'an ally name is too long';
-		}
+		if (typeof a.sign_pubkey !== 'string') return 'an ally has no signing key';
+		if (typeof a.enc_pubkey !== 'string') return 'an ally has no encryption key';
+		if (typeof a.name !== 'string') return 'an ally has no name';
+		if (utf8(a.name).length > MAX_ALLY_NAME_BYTES) return 'an ally name is too long';
 	}
 	return null;
 }
 
 /**
- * Format 1: tag `faro/recipient-manifest/v1`, each ally its id and key.
- * Format 2: tag `faro/recipient-manifest/v2`, each ally its id, key and name.
- * Format 3: tag `faro/recipient-manifest/v3`, as format 2 with `prev_hash`
- * after `version` (32 zero bytes at version 1).
+ * Tag `faro/recipient-manifest/v4`: the ids, `version`, `prev_hash` (32 zero
+ * bytes at version 1), `issued_at_ms`, the member's encryption key, then
+ * each ally's id, signing key, encryption key and name. A document that
+ * claims another format is encoded under that format's tag, as in Rust, so
+ * it never shares bytes with a format 4 one (`validateManifest` refuses it
+ * first anyway).
  */
 export function manifestSigningBytes(m: RecipientManifest): Bytes {
-	const format = m.format ?? MANIFEST_FORMAT_V1;
-	const c = new Canonical(`faro/recipient-manifest/v${format}`)
+	const c = new Canonical(`faro/recipient-manifest/v${m.format}`)
 		.str(m.instance_id)
 		.str(m.member_id)
-		.u64(m.version);
-	if (format === MANIFEST_FORMAT_V3) {
-		c.fixed(m.prev_hash == null ? NO_PREV : hashFromString(m.prev_hash));
-	}
-	c.i64(m.issued_at_ms).fixed(key32(m.member_enc_pubkey, 'member_enc_pubkey')).u64(m.allies.length);
+		.u64(m.version)
+		.fixed(m.prev_hash == null ? NO_PREV : hashFromString(m.prev_hash))
+		.i64(m.issued_at_ms)
+		.fixed(key32(m.member_enc_pubkey, 'member_enc_pubkey'))
+		.u64(m.allies.length);
 	for (const a of m.allies) {
-		c.str(a.ally_id).fixed(key32(a.enc_pubkey, 'ally enc_pubkey'));
-		if (format !== MANIFEST_FORMAT_V1) c.str(a.name ?? '');
+		c.str(a.ally_id)
+			.fixed(key32(a.sign_pubkey, 'ally sign_pubkey'))
+			.fixed(key32(a.enc_pubkey, 'ally enc_pubkey'))
+			.str(a.name);
 	}
 	return c.finish();
 }
@@ -224,12 +233,26 @@ export function deviceEndorsementSigningBytes(e: DeviceEndorsement): Bytes {
 		.finish();
 }
 
-export function allyEndorsementSigningBytes(e: AllyEndorsement): Bytes {
-	return new Canonical('faro/ally-endorsement/v1')
+/** `PersonEndorsement::validate`: well-formed ids, and a subject who isn't the signer. */
+export function validatePersonEndorsement(e: PersonEndorsement): string | null {
+	if (!isWellFormedId(e.instance_id, 'inst_')) return 'malformed instance id';
+	if (!isWellFormedId(e.signer_id, 'usr_') || !isWellFormedId(e.subject_id, 'usr_')) {
+		return 'malformed user id';
+	}
+	if (e.signer_id === e.subject_id) return "an endorsement's subject is never its signer";
+	return null;
+}
+
+/**
+ * `Canonical("faro/person-endorsement/v1").str(instance_id).str(signer_id)
+ * .str(subject_id).fixed(subject_sign_pubkey).i64(endorsed_at_ms)`.
+ */
+export function personEndorsementSigningBytes(e: PersonEndorsement): Bytes {
+	return new Canonical('faro/person-endorsement/v1')
 		.str(e.instance_id)
-		.str(e.member_id)
-		.str(e.ally_id)
-		.fixed(key32(e.ally_enc_pubkey, 'ally_enc_pubkey'))
+		.str(e.signer_id)
+		.str(e.subject_id)
+		.fixed(key32(e.subject_sign_pubkey, 'subject_sign_pubkey'))
 		.i64(e.endorsed_at_ms)
 		.finish();
 }
@@ -244,69 +267,30 @@ export function memberBindingSigningBytes(b: MemberEncKeyBinding): Bytes {
 }
 
 /**
- * `faro_proto::keys::KeyRewrap`: replace the stored wrapped copies of the
- * member's private keys, signed by the member key. The wrapped values are
- * the exact JSON text that is signed.
+ * `faro_proto::keys::KeyRewrap`, format 2 (PROTOCOL.md §15.3): replace the
+ * stored wrapped copies of the account seed, signed with the account key.
+ * `wrapped_keys` is the exact JSON text that is signed.
  */
 export interface KeyRewrap {
 	instance_id: string;
-	member_id: string;
+	account_id: string;
 	sign_pubkey: string;
 	issued_at_ms: number;
-	wrapped_sign_key: string;
-	wrapped_enc_key: string;
-	recovery_wrapped: string;
+	wrapped_keys: string;
 }
 
+/**
+ * `Canonical("faro/key-rewrap/v2").str(instance_id).str(account_id)
+ * .fixed(sign_pubkey).i64(issued_at_ms).str(wrapped_keys)`.
+ */
 export function keyRewrapSigningBytes(r: KeyRewrap): Bytes {
-	return new Canonical('faro/key-rewrap/v1')
+	return new Canonical('faro/key-rewrap/v2')
 		.str(r.instance_id)
-		.str(r.member_id)
+		.str(r.account_id)
 		.fixed(key32(r.sign_pubkey, 'sign_pubkey'))
 		.i64(r.issued_at_ms)
-		.str(r.wrapped_sign_key)
-		.str(r.wrapped_enc_key)
-		.str(r.recovery_wrapped)
+		.str(r.wrapped_keys)
 		.finish();
-}
-
-/**
- * `faro_proto::keys::AllyKeyRewrap`: replace the stored wrapped copy of the
- * ally key. An X25519 key can't sign, so the request is proven with a MAC
- * keyed by a challenge the instance sealed to the ally key
- * (`allyKeyRewrapProof`). `wrapped_privkey` is the exact JSON text.
- */
-export interface AllyKeyRewrap {
-	instance_id: string;
-	ally_id: string;
-	enc_pubkey: string;
-	issued_at_ms: number;
-	wrapped_privkey: string;
-}
-
-export function allyKeyRewrapProofBytes(r: AllyKeyRewrap): Bytes {
-	return new Canonical('faro/ally-key-rewrap/v1')
-		.str(r.instance_id)
-		.str(r.ally_id)
-		.fixed(key32(r.enc_pubkey, 'enc_pubkey'))
-		.i64(r.issued_at_ms)
-		.str(r.wrapped_privkey)
-		.finish();
-}
-
-/**
- * The wire form: `r` flattened with `proof`, `BLAKE3-keyed(challenge,
- * proof bytes)` as `b3:<hex>`. Only the MAC leaves the browser, never the
- * challenge, so a hostile instance can't use this to have other sealed boxes
- * (such as item keys) opened for it.
- */
-export function proveAllyKeyRewrap(
-	r: AllyKeyRewrap,
-	challenge: Uint8Array
-): AllyKeyRewrap & { proof: string } {
-	if (challenge.length !== 32) throw new Error('the challenge must be 32 bytes');
-	const mac = blake3(allyKeyRewrapProofBytes(r), { key: challenge });
-	return { ...r, proof: hashToString(mac) };
 }
 
 /** Sign `body` with the Ed25519 `seed`, giving the flattened wire form. */
@@ -333,9 +317,27 @@ export function verifySigned<T extends object>(
 }
 
 /**
+ * `faro_crypto::validate_manifest_keys` (PROTOCOL.md §5.1 rule 4, §15.5): no
+ * encryption key is a small-order X25519 point and every ally's signing key
+ * is usable. Returns the reason, or null.
+ */
+export function checkManifestKeys(m: RecipientManifest): string | null {
+	try {
+		if (isWeakX25519(key32(m.member_enc_pubkey, 'key'))) return 'it lists an unusable key';
+		for (const a of m.allies) {
+			if (isWeakX25519(key32(a.enc_pubkey, 'key'))) return 'it lists an unusable key';
+			if (!isUsableSignKey(key32(a.sign_pubkey, 'key'))) return 'it lists an unusable key';
+		}
+	} catch {
+		return 'it lists a malformed key';
+	}
+	return null;
+}
+
+/**
  * Check a manifest the instance served before building on it: structure,
- * the member's own signature, the expected instance and member, and no
- * small-order keys. Returns the reason it fails, or null.
+ * the member's own signature, the expected instance and member, and every
+ * key usable. Returns the reason it fails, or null.
  */
 export function checkManifest(
 	m: Signed<RecipientManifest>,
@@ -349,20 +351,13 @@ export function checkManifest(
 	if (m.instance_id !== instanceId || m.member_id !== memberId) {
 		return 'it names a different instance or member';
 	}
-	try {
-		const keys = [m.member_enc_pubkey, ...m.allies.map((a) => a.enc_pubkey)];
-		if (keys.some((k) => isWeakX25519(key32(k, 'key')))) return 'it lists an unusable key';
-	} catch {
-		return 'it lists a malformed key';
-	}
-	return null;
+	return checkManifestKeys(m);
 }
 
 /** Strip `sig` and normalize the field set, for building the next version. */
 export function manifestBody(m: RecipientManifest): RecipientManifest {
-	const named = (m.format ?? MANIFEST_FORMAT_V1) !== MANIFEST_FORMAT_V1;
 	return {
-		...(named ? { format: m.format } : {}),
+		format: m.format,
 		instance_id: m.instance_id,
 		member_id: m.member_id,
 		version: m.version,
@@ -371,18 +366,18 @@ export function manifestBody(m: RecipientManifest): RecipientManifest {
 		member_enc_pubkey: m.member_enc_pubkey,
 		allies: m.allies.map((a) => ({
 			ally_id: a.ally_id,
+			sign_pubkey: a.sign_pubkey,
 			enc_pubkey: a.enc_pubkey,
-			...(named ? { name: a.name ?? '' } : {})
+			name: a.name
 		}))
 	};
 }
 
 /**
- * The next version of `prev` with `allies` (sorted here), issued now. It is
- * always format 3, linked to `prev` by its hash. Each ally's `name` is the
- * display name to sign (the caller decides which: the name the last list
- * signed, unless the member confirmed a new one), sanitized here; a missing
- * name is signed as empty.
+ * The next version of `prev` with `allies` (sorted here), issued now,
+ * linked to `prev` by its hash. Each ally's `name` is the display name to
+ * sign (the caller decides which: the name the last list signed, unless the
+ * member confirmed a new one), sanitized here.
  */
 export function nextManifest(
 	prev: RecipientManifest,
@@ -391,7 +386,7 @@ export function nextManifest(
 ): RecipientManifest {
 	const base = manifestBody(prev);
 	return {
-		format: MANIFEST_FORMAT_V3,
+		format: MANIFEST_FORMAT,
 		instance_id: base.instance_id,
 		member_id: base.member_id,
 		version: prev.version + 1,
@@ -402,6 +397,7 @@ export function nextManifest(
 		allies: [...allies]
 			.map((a) => ({
 				ally_id: a.ally_id,
+				sign_pubkey: a.sign_pubkey,
 				enc_pubkey: a.enc_pubkey,
 				name: sanitizeAllyName(a.name ?? '')
 			}))

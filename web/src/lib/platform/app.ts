@@ -27,7 +27,6 @@ import type {
 	AppEvents,
 	AppInfo,
 	Biometric,
-	BioKind,
 	BioStatus,
 	InstanceProbe,
 	PendingLink,
@@ -252,16 +251,17 @@ function keyAccount(): string {
 
 // The copy crosses to the core as text (a command's arguments are JSON), so
 // for a moment it is a string this code can't wipe, as a typed passphrase
-// is. The bytes it came from and goes to are the caller's to wipe.
+// is. The bytes it came from and goes to are the caller's to wipe. An
+// account has one key set (PROTOCOL.md §15), so there is one copy for each
+// account and no `kind`.
 const biometric: Biometric = {
-	status: (kind: BioKind) => call<BioStatus>('bio_status', { account: keyAccount(), kind }),
-	enable: (kind, copy) =>
-		call<BioStatus>('bio_enable', { account: keyAccount(), kind, secret: b64(copy) }),
-	async unlock(kind) {
-		const r = await call<{ secret: string }>('bio_unlock', { account: keyAccount(), kind });
+	status: () => call<BioStatus>('bio_status', { account: keyAccount() }),
+	enable: (copy) => call<BioStatus>('bio_enable', { account: keyAccount(), secret: b64(copy) }),
+	async unlock() {
+		const r = await call<{ secret: string }>('bio_unlock', { account: keyAccount() });
 		return unb64(r.secret);
 	},
-	disable: (kind) => call<BioStatus>('bio_disable', { account: keyAccount(), kind })
+	disable: () => call<BioStatus>('bio_disable', { account: keyAccount() })
 };
 
 export const platform: Platform = {
