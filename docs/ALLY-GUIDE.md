@@ -135,7 +135,7 @@ You compare one code for the two of you. If you are each other's ally, you compa
 
 After that, if the member replaces their keys, you see **"*Name* replaced their keys"** wherever they are named. That's normal if they replaced them after losing them. If they didn't, ask them before you trust anything from them, and compare the new code.
 
-If you ever see **"The server lists a different key for you than the one you unlocked"**, don't let the member approve anything. Tell them and the person who runs the instance.
+If unlocking ever answers **"These are not the keys your account has now, so they were not used."** and you didn't replace your keys yourself, don't let the member approve anything. Tell them and the person who runs the instance.
 
 ## 5. Reading what Faro shows you
 
