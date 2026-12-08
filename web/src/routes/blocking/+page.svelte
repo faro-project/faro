@@ -3,7 +3,7 @@
 	// phones block (docs/BLOCKING.md §5, §6 and §13).
 	//
 	// Saving builds the next version of the list, signs it with the unlocked
-	// member key and seals it in this browser to each approved device's
+	// keys and seals it in this browser to each approved device's
 	// verified inbox key and to the member's own key. The instance stores the
 	// ciphertext and never sees what is in it, so reading the current list
 	// back also needs the keys unlocked.
@@ -87,7 +87,7 @@
 	let sealedTo = $derived(targets?.recipients.length ?? 0);
 
 	function unlocked() {
-		return keyring.memberFor(session.user?.id);
+		return keyring.for(session.user?.id);
 	}
 
 	async function load(keepDraft = false) {
@@ -136,7 +136,7 @@
 	// Once the keys are unlocked, read the list and what the devices say.
 	$effect(() => {
 		const u = session.user;
-		const keys = u ? keyring.member : null;
+		const keys = u ? keyring.keys : null;
 		const inst = instance.info;
 		if (u?.roles.member && keys && keys.userId === u.id && inst) {
 			const k = `${u.id}:${inst.instance_id}`;
@@ -273,22 +273,14 @@
 			</p>
 		</div>
 
-		{#if !session.hasMemberKeys}
-			<div class="notice info">
-				<p>
-					Before choosing, <a href={resolve('/keys')}>set up your keys</a>. They sign your list.
-				</p>
-			</div>
-		{:else if !keyring.memberFor(user.id)}
-			<UnlockKeys kind="member" {user}>
-				{#snippet intro()}
-					<h2>Unlock your keys</h2>
-					<p class="muted">
-						Your list is signed with your member key and encrypted to your computers in
-						{place.here}. This server can't read it, and neither can your allies.
-					</p>
-				{/snippet}
-			</UnlockKeys>
+		{#if !keyring.for(user.id)}
+			<h2>Unlock your keys</h2>
+			<p class="muted">
+				Your list is signed with your keys and encrypted to your computers in {place.here}. This
+				server can't read it, and neither can your allies. If you have no keys yet, you make them
+				here.
+			</p>
+			<UnlockKeys {user} />
 		{:else}
 			<section class="card explain" aria-label="How blocking works">
 				<p>
@@ -617,7 +609,7 @@
 						{/if}
 					</div>
 					<p class="muted small">
-						Saving signs the list with your key and seals it to you and to {sealedTo === 0
+						Saving signs the list with your keys and seals it to you and to {sealedTo === 0
 							? 'no computer yet'
 							: sealedTo === 1
 								? 'one computer'

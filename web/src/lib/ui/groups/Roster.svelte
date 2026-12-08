@@ -8,18 +8,21 @@
 	// `actions` renders at the end of a row (the Manage tab's facilitator
 	// buttons, or the group page's RosterPersonActions).
 	import type { Snippet } from 'svelte';
+	import type { RosterState } from '#lib/crypto/roster.ts';
 	import { api, seg } from '#lib/api.ts';
 	import { date } from '#lib/format.ts';
 	import { joinNames, RELATIONSHIP_LABEL, STATUS_LABEL } from '#lib/groups.ts';
 	import { groupError } from '#lib/groups-api.ts';
 	import type { Page, RosterEntry, SharedAllies, StatusDot } from '#lib/types.ts';
+	import PersonMark from '../PersonMark.svelte';
 
 	let {
 		groupId,
 		myId,
 		actions,
 		version = 0,
-		onloaded
+		onloaded,
+		signed = null
 	}: {
 		groupId: string;
 		myId: string;
@@ -28,6 +31,11 @@
 		version?: number;
 		/** Called with everyone loaded so far. */
 		onloaded?: (entries: RosterEntry[]) => void;
+		/**
+		 * The member list this browser verified: with it, each person is
+		 * marked by whether you compared safety codes with them.
+		 */
+		signed?: RosterState | null;
 	} = $props();
 
 	let entries = $state<RosterEntry[]>([]);
@@ -134,6 +142,13 @@
 							{#if p.user_id === myId}<span class="chip normal">You</span>{/if}
 							{#if p.role === 'facilitator'}<span class="chip good">Facilitator</span>{/if}
 							{#if p.unavailable}<span class="chip off">Unavailable</span>{/if}
+							{#if signed && p.user_id !== myId && Object.hasOwn(signed.members, p.user_id)}
+								<PersonMark
+									viewer={myId}
+									person={p.user_id}
+									signKey={signed.members[p.user_id].sign_pubkey}
+								/>
+							{/if}
 							{#if rel}<span class="chip pending">{RELATIONSHIP_LABEL[rel]}</span>{/if}
 							{#if p.status}
 								<span class="chip {DOT_CLASS[p.status]}">{STATUS_LABEL[p.status]}</span>

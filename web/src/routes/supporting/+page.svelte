@@ -4,12 +4,11 @@
 	import { resolve } from '$app/paths';
 	import { api, describeError } from '#lib/api.ts';
 	import { ago, date } from '#lib/format.ts';
-	import { verification } from '#lib/keys/verified.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { SupportedMember } from '#lib/types.ts';
-	import AllySafetyCode from '#lib/ui/AllySafetyCode.svelte';
+	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
-	import Icon from '#lib/ui/Icon.svelte';
+	import PersonMark from '#lib/ui/PersonMark.svelte';
 
 	let members = $state<SupportedMember[] | null>(null);
 	let error = $state('');
@@ -45,8 +44,8 @@
 		<div class="page-head">
 			<h1>People you support</h1>
 			<p>
-				You see their alerts and daily reports, decrypted in {place.yours} with your ally key. Faro is
-				for honest conversations: when something comes up, talk to them.
+				You see their alerts and daily reports, decrypted in {place.yours} with your keys. Faro is for
+				honest conversations: when something comes up, talk to them.
 			</p>
 		</div>
 
@@ -66,21 +65,25 @@
 									<strong>{m.display_name}</strong>
 									<span class="chip pending">
 										{m.rekeyed_at_ms
-											? 'Waiting for them to approve your new key'
+											? 'Waiting for them to approve you again'
 											: 'Waiting for them to approve you'}
 									</span>
 								</div>
 								<div class="row-meta">
 									{#if m.rekeyed_at_ms}
-										You replaced your ally key {ago(m.rekeyed_at_ms)}, so your safety code is new.
-										Read it to them, in person or on a call; you see what they share again once they
-										approve.
+										You or {m.display_name} replaced keys {ago(m.rekeyed_at_ms)}, so your safety
+										code is new. Read it to them, in person or on a call; you see what they share
+										again once they approve.
 									{:else}
 										You accepted {ago(m.created_at_ms)}.
 									{/if}
 								</div>
 								<div class="code">
-									<AllySafetyCode member={m} viewer={user} />
+									<ComparePerson
+										person={{ id: m.member_id, name: m.display_name }}
+										served={m.member_keys}
+										viewer={user}
+									/>
 								</div>
 							</li>
 						{/each}
@@ -101,7 +104,6 @@
 				{:else}
 					<ul class="rows">
 						{#each active as m (m.member_id)}
-							{@const v = verification(user.id, m.member_id, m.member_sign_pubkey)}
 							<li>
 								<div class="row-main">
 									<div>
@@ -112,10 +114,7 @@
 											>
 												{m.display_name}
 											</a>
-											{#if v === 'changed'}<span class="chip urgent">Key changed</span>{/if}
-											{#if v === 'verified'}<span class="chip good">
-													<Icon name="check" /> Code checked
-												</span>{/if}
+											<PersonMark viewer={user.id} person={m.member_id} served={m.member_keys} />
 										</div>
 										<div class="row-meta">
 											Ally since <span class="when">

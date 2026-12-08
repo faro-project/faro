@@ -1,13 +1,17 @@
 <script lang="ts">
 	// Comparing safety codes with one person (GROUPS.md §7.4, §7.5), on one
-	// screen: if they are your ally and waiting for you, you compare their
-	// code and approve them; if you are their ally and waiting for them, you
-	// read them your code and they approve you on their side. A partnership
-	// shows both. Each person approves only their own side, and approving
-	// is the same signing the Allies page does (keys/approve.ts), so nothing
-	// here can make a link active some other way. The list it signs is built
-	// on the checked latest one and shown first; other allies keep the names
-	// it signed (a new name is confirmed on the Allies page).
+	// screen. There is one code for a pair of people (PROTOCOL.md §15.4), so
+	// it is shown once: if they are your ally and waiting for you, you
+	// compare it and approve them; if you are only their ally and waiting for
+	// them, you confirm it so you know it is them, and they approve you on
+	// their side. A partnership is the first case, and approving them
+	// settles your side of the second too. Each person approves only their
+	// own side, and approving is the same signing the Allies page does
+	// (keys/approve.ts), so nothing here can make a link active some other
+	// way. A person you already compared (here or elsewhere) is approved
+	// with no second comparison. The list it signs is built on the checked
+	// latest one and shown first; other allies keep the names it signed (a
+	// new name is confirmed on the Allies page).
 	import { api } from '#lib/api.ts';
 	import type { RecipientManifest, Signed } from '#lib/crypto/proto.ts';
 	import { instance } from '#lib/instance.svelte.ts';
@@ -17,18 +21,12 @@
 		approveErrorMessage,
 		codeForAlly
 	} from '#lib/keys/approve.ts';
-	import {
-		beginReview,
-		isTicked,
-		keyChanged,
-		keyToApprove,
-		setTick,
-		type KeyReview
-	} from '#lib/keys/compared.ts';
+	import { beginReview, isTicked, keyToApprove, type KeyReview } from '#lib/keys/compared.ts';
+	import { endorsements } from '#lib/keys/endorsements.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
-	import { ensureManifest } from '#lib/keys/member.ts';
+	import { ensureManifest } from '#lib/keys/manifests.ts';
 	import type { AllyLink, MyAllies, SupportedMember, User } from '#lib/types.ts';
-	import AllySafetyCode from '../AllySafetyCode.svelte';
+	import ComparePerson from '../ComparePerson.svelte';
 	import RecipientList from '../RecipientList.svelte';
 	import UnlockKeys from '../UnlockKeys.svelte';
 
@@ -55,6 +53,11 @@
 	let busy = $state(false);
 	let approved = $state(false);
 
+	let keys = $derived(keyring.for(user.id));
+	let inst = $derived(instance.info?.instance_id ?? null);
+	/** Their keys as the instance serves them now, from whichever side lists them. */
+	let served = $derived(mine?.ally_keys ?? theirs?.member_keys ?? null);
+
 	async function load() {
 		error = '';
 		try {
@@ -64,10 +67,11 @@
 			]);
 			mine = allies?.allies.find((a) => a.ally_id === person.id && a.state === 'pending') ?? null;
 			theirs = members?.find((m) => m.member_id === person.id && m.state === 'pending') ?? null;
-			// A reload that finds another key keeps the first as the one the
-			// review started with, so the page can say it changed.
-			if (!mine) review = null;
-			else if (review?.id !== person.id) review = beginReview(person.id, mine.ally_enc_pubkey);
+			// A reload that finds other keys keeps the first as the ones the
+			// review started with, so the page can say they changed.
+			if (!mine && !theirs) review = null;
+			else if (review?.id !== person.id)
+				review = beginReview(person.id, (mine?.ally_keys ?? theirs?.member_keys)?.sign_pubkey);
 		} catch (e) {
 			error = approveErrorMessage(e);
 		}
@@ -79,16 +83,21 @@
 		void load();
 	});
 
-	let keys = $derived(keyring.memberFor(user.id));
-	let code = $derived(mine ? codeForAlly(keys, mine) : null);
-	let next = $derived(base && mine?.ally_enc_pubkey ? approvalManifest(base, mine) : null);
+	$effect(() => {
+		endorsements.load(user.id).catch(() => {});
+	});
+
+	let verified = $derived(
+		!!keys && !!inst && endorsements.status(inst, keys, person.id, served) === 'verified'
+	);
+	let code = $derived(mine && inst ? codeForAlly(keys, inst, mine) : null);
+	let next = $derived(base && code && mine && inst ? approvalManifest(base, inst, mine) : null);
 
 	async function loadBase() {
-		const inst = instance.info;
 		if (!keys || !inst) return;
 		baseFor = person.id;
 		try {
-			base = await ensureManifest(keys, inst.instance_id);
+			base = await ensureManifest(keys, inst);
 		} catch (e) {
 			base = null;
 			error = approveErrorMessage(e);
@@ -101,14 +110,14 @@
 
 	async function approve() {
 		const link = mine;
-		const inst = instance.info;
-		// The key whose code is on screen, and only if the box was ticked for it.
-		const allyPk = keyToApprove(review, link?.ally_enc_pubkey);
-		if (!link || !keys || !inst || !base || !allyPk) return;
+		// The key whose code is on screen, and only if the box was ticked for
+		// it; none needed for someone already compared.
+		const shown = keyToApprove(review, link?.ally_keys?.sign_pubkey);
+		if (!link || !keys || !inst || !base || (!shown && !verified)) return;
 		busy = true;
 		error = '';
 		try {
-			await approveAlly(keys, inst.instance_id, { ...link, ally_enc_pubkey: allyPk }, base);
+			await approveAlly(keys, inst, link, base, shown);
 			base = null;
 			baseFor = '';
 			approved = true;
@@ -139,77 +148,53 @@
 
 	{#if mine && theirs}
 		<p>
-			You're partnering up with <strong>{person.name}</strong>. You each compare a code and approve
-			the other. <strong>Each of you approves only your own side:</strong> you approve {person.name},
-			and
-			{person.name} approves you.
+			You're partnering up with <strong>{person.name}</strong>. You compare one code, then each of
+			you approves the other. <strong>Each of you approves only your own side:</strong> you approve
+			{person.name}, and {person.name} approves you.
 		</p>
 	{/if}
 
 	{#if mine}
 		<section class="side" aria-labelledby="approve-h">
 			<h3 id="approve-h">Approve {person.name} as your ally</h3>
-			{#if !keys}
-				<UnlockKeys kind="member" {user}>
-					{#snippet intro()}
-						<p class="muted">
-							The safety code is worked out from your own key, so it needs unlocking.
-						</p>
-					{/snippet}
-				</UnlockKeys>
-			{:else if !code}
-				<div class="notice error">
-					<p>{person.name} has no key yet. Ask them to accept again.</p>
-				</div>
-			{:else}
-				<p>
-					Ask <strong>{person.name}</strong> to open Faro and read you their safety code, in person or
-					on a call (not by email or text). It must be exactly:
-				</p>
-				<p class="code-display digits" aria-label="Safety code to match">
-					{#each code.split(' ') as g, i (i)}<span>{g}</span>{/each}
-				</p>
-				{#if next && base}
-					<RecipientList title="Your recipient list with {person.name}" list={next} {base} />
-				{:else}
-					<p class="muted" role="status">Checking your recipient list…</p>
-				{/if}
-				{#if keyChanged(review, mine.ally_enc_pubkey)}
-					<div class="notice warn" role="alert">
-						<p>
-							The key this server lists for {person.name} changed while you were looking at it, so the
-							code above is new. Compare it with them again before you approve.
-						</p>
+			<UnlockKeys {user}>
+				<ComparePerson
+					{person}
+					{served}
+					viewer={user}
+					confirm="tick"
+					bind:review
+					lead="Ask {person.name} to open Faro and read you their safety code, in person or on a call (not by email or text). It must be exactly this one, the same on both screens:"
+				/>
+				{#if code}
+					{#if next && base}
+						<RecipientList title="Your recipient list with {person.name}" list={next} {base} />
+					{:else}
+						<p class="muted" role="status">Checking your recipient list…</p>
+					{/if}
+					<div class="actions">
+						<button
+							class="primary"
+							type="button"
+							disabled={!(verified || isTicked(review, mine.ally_keys?.sign_pubkey)) ||
+								busy ||
+								!next}
+							onclick={approve}
+						>
+							{busy ? 'Approving…' : `Approve ${person.name}`}
+						</button>
 					</div>
 				{/if}
-				<label class="check">
-					<input
-						type="checkbox"
-						checked={isTicked(review, mine.ally_enc_pubkey)}
-						onchange={(e) => {
-							review = setTick(review!, e.currentTarget.checked, mine?.ally_enc_pubkey);
-						}}
-					/>
-					{person.name}'s code is the same
-				</label>
-				<div class="actions">
-					<button
-						class="primary"
-						type="button"
-						disabled={!isTicked(review, mine.ally_enc_pubkey) || busy || !next}
-						onclick={approve}
-					>
-						{busy ? 'Approving…' : `Approve ${person.name}`}
-					</button>
-				</div>
-			{/if}
+			</UnlockKeys>
 		</section>
-	{/if}
-
-	{#if theirs}
+	{:else if theirs}
 		<section class="side" aria-labelledby="show-h">
 			<h3 id="show-h">{person.name} approves you</h3>
-			<AllySafetyCode member={theirs} viewer={user} />
+			<ComparePerson
+				person={{ id: theirs.member_id, name: theirs.display_name }}
+				served={theirs.member_keys}
+				viewer={user}
+			/>
 		</section>
 	{/if}
 
@@ -226,7 +211,7 @@
 		border-top: 1px solid var(--border);
 	}
 
-	.side .code-display {
+	.side :global(.code-display) {
 		margin: 0.5rem 0 1rem;
 	}
 
