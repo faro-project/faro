@@ -41,7 +41,11 @@
 		if (served === undefined && signKey !== undefined) {
 			if (!signKey || endorsements.list === null) return null;
 			const e = endorsements.endorsedKey(inst, keys, person);
-			return !e ? ('unverified' as const) : e === signKey ? ('verified' as const) : ('changed' as const);
+			return !e
+				? ('unverified' as const)
+				: e === signKey
+					? ('verified' as const)
+					: ('changed' as const);
 		}
 		const s = endorsements.status(inst, keys, person, served);
 		return s === null ? null : verificationOf(s);

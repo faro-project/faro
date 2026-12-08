@@ -190,7 +190,11 @@
 	{:else if theirs}
 		<section class="side" aria-labelledby="show-h">
 			<h3 id="show-h">{person.name} approves you</h3>
-			<ComparePerson person={{ id: theirs.member_id, name: theirs.display_name }} served={theirs.member_keys} viewer={user} />
+			<ComparePerson
+				person={{ id: theirs.member_id, name: theirs.display_name }}
+				served={theirs.member_keys}
+				viewer={user}
+			/>
 		</section>
 	{/if}
 

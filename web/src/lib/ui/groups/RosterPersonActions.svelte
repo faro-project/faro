@@ -240,12 +240,7 @@
 		{:else if !sent}
 			{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 			<div class="actions">
-				<button
-					class="primary"
-					type="button"
-					disabled={busy || noteTooLong}
-					onclick={send}
-				>
+				<button class="primary" type="button" disabled={busy || noteTooLong} onclick={send}>
 					{busy ? 'Sending…' : 'Send'}
 				</button>
 				<button class="secondary" type="button" onclick={close}>Cancel</button>

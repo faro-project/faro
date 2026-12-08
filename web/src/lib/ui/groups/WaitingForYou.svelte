@@ -260,12 +260,7 @@
 			{/if}
 			{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 			<div class="actions">
-				<button
-					class="primary"
-					type="button"
-					disabled={busy || needsKeys}
-					onclick={accept}
-				>
+				<button class="primary" type="button" disabled={busy || needsKeys} onclick={accept}>
 					{busy ? 'One moment…' : 'Accept'}
 				</button>
 				<button

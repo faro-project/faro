@@ -42,7 +42,7 @@
 		type KeyReview
 	} from '#lib/keys/compared.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
-	import { ensureManifest, latestManifest } from '#lib/keys/manifests.ts';
+	import { ensureManifest } from '#lib/keys/manifests.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, EnrollCode, Platform } from '#lib/types.ts';
 	import Gate from '#lib/ui/Gate.svelte';
@@ -236,8 +236,9 @@
 		anchorFor = deviceId;
 		anchorError = '';
 		try {
-			const m = await latestManifest(keys, inst.instance_id);
-			if (!m) throw new Error('Sign your recipient list first (Your keys page).');
+			// The first list is signed here if there is none yet: making keys
+			// no longer makes one.
+			const m = await ensureManifest(keys, inst.instance_id);
 			if (review?.id === deviceId) anchor = m;
 		} catch (e) {
 			anchor = null;
@@ -528,8 +529,7 @@
 						<p class="muted">
 							The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
 								? 'iPhone'
-								: 'computer'} can check it is joining your account. It is read from your unlocked
-							keys.
+								: 'computer'} can check it is joining your account. It is read from your unlocked keys.
 						</p>
 						<UnlockKeys {user} />
 					{:else}

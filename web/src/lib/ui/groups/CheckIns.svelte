@@ -493,8 +493,8 @@
 								<Icon name="check" /> Signed by {p.author.display_name}, whose keys you checked with
 								a safety code.
 							{:else if r.verified === 'changed'}
-								Signed with keys that aren't the ones you checked with {p.author.display_name}.
-								They replaced their keys; compare safety codes again to be sure.
+								Signed with keys that aren't the ones you checked with {p.author.display_name}. They
+								replaced their keys; compare safety codes again to be sure.
 							{:else}
 								Signed with {p.author.display_name}'s keys. Not yet verified.
 							{/if}

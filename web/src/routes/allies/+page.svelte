@@ -378,9 +378,8 @@
 				{#if rekeyedListed.length && rekeyedListed.length === mine.manifest.departed.length}
 					<p>
 						{joinNames(rekeyedListed.map((a) => a.display_name))}
-						replaced their keys, which
-						people do when they have lost the old ones. They can't see anything here until you
-						approve them again, but your computers keep encrypting new items to the lost
+						replaced their keys, which people do when they have lost the old ones. They can't see anything
+						here until you approve them again, but your computers keep encrypting new items to the lost
 						{rekeyedListed.length === 1 ? 'key' : 'keys'} until you sign your updated list. Sign it, then
 						compare the new safety code with them below.
 					</p>

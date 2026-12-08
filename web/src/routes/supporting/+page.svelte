@@ -4,7 +4,7 @@
 	import { resolve } from '$app/paths';
 	import { api, describeError } from '#lib/api.ts';
 	import { ago, date } from '#lib/format.ts';
-		import { session } from '#lib/session.svelte.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import type { SupportedMember } from '#lib/types.ts';
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
@@ -44,8 +44,8 @@
 		<div class="page-head">
 			<h1>People you support</h1>
 			<p>
-				You see their alerts and daily reports, decrypted in {place.yours} with your keys. Faro is
-				for honest conversations: when something comes up, talk to them.
+				You see their alerts and daily reports, decrypted in {place.yours} with your keys. Faro is for
+				honest conversations: when something comes up, talk to them.
 			</p>
 		</div>
 
@@ -71,9 +71,9 @@
 								</div>
 								<div class="row-meta">
 									{#if m.rekeyed_at_ms}
-										You or {m.display_name} replaced keys {ago(m.rekeyed_at_ms)}, so your safety code is new.
-										Read it to them, in person or on a call; you see what they share again once they
-										approve.
+										You or {m.display_name} replaced keys {ago(m.rekeyed_at_ms)}, so your safety
+										code is new. Read it to them, in person or on a call; you see what they share
+										again once they approve.
 									{:else}
 										You accepted {ago(m.created_at_ms)}.
 									{/if}
