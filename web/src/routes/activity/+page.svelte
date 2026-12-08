@@ -48,7 +48,7 @@
 				point.
 			</p>
 		</div>
-		{#if !session.hasMemberKeys}
+		{#if !session.hasKeys}
 			<div class="notice info">
 				<p>
 					Nothing to show yet. <a href={resolve('/keys')}>Set up your keys</a>, then
@@ -59,7 +59,7 @@
 			<FeedView
 				memberId={user.id}
 				viewer={user}
-				keyKind="member"
+				viewing="member"
 				{deviceNames}
 				{devicePlatforms}
 				nameOf={(id) => allyNames[id]}

@@ -93,7 +93,7 @@
 	type Step = { done: boolean; title: string; text: string; href: string; cta: string };
 	let steps = $derived.by((): Step[] => [
 		{
-			done: session.hasMemberKeys,
+			done: session.hasKeys,
 			title: 'Set up your keys',
 			text: 'A passphrase protects the keys that approve your computers and allies.',
 			href: resolve('/keys'),

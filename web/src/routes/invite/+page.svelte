@@ -6,26 +6,20 @@
 	// * A member invitation is accepted by signing in with the invited
 	//   address, so this page hands over to /signin.
 	// * An ally invitation needs a session for the invited address, then the
-	//   ally's encryption key: created here (wrapped with a passphrase they
-	//   choose, plus a recovery code) on their first invitation, or unlocked
-	//   if they already have one. `POST /v1/invites/{token}/accept` uploads
-	//   the public key and the wrapped private key. Afterwards the page shows
-	//   the safety code to read to the member.
+	//   account's keys (docs/PROTOCOL.md §15.2): <UnlockKeys> makes them on a
+	//   first invitation and opens them after that. `POST
+	//   /v1/invites/{token}/accept` carries no key. Afterwards the page shows
+	//   the safety code to compare with the member.
 	//
 	// The token leaves the address bar as soon as the page loads. It is kept
 	// in localStorage across the sign-in (see pending-invite.ts).
 
-	import { place } from '#place';
 	import { platform } from '#platform';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
-	import { b64 } from '#lib/crypto/bytes.ts';
 	import { date } from '#lib/format.ts';
-	import { getAllyKey } from '#lib/keys/ally.ts';
-	import { keepNewAllyKey, type KeptAllyKey } from '#lib/keys/biometric.svelte.ts';
-	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
 	import {
 		clearPendingInvite,
@@ -33,11 +27,9 @@
 		savePendingInvite
 	} from '#lib/keys/pending-invite.ts';
 	import { session } from '#lib/session.svelte.ts';
-	import type { AllyKeyBlob, InviteAccepted, InviteInfo, SupportedMember } from '#lib/types.ts';
-	import AllySafetyCode from '#lib/ui/AllySafetyCode.svelte';
+	import type { InviteAccepted, InviteInfo, SupportedMember } from '#lib/types.ts';
+	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
-	import NewAllyKeyLock from '#lib/ui/NewAllyKeyLock.svelte';
-	import RecoveryCode from '#lib/ui/RecoveryCode.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
 
 	type View = 'loading' | 'missing' | 'invalid' | 'ok' | 'error';
@@ -49,14 +41,9 @@
 	let token = '';
 
 	// Ally acceptance.
-	let existingKey = $state<AllyKeyBlob | null | undefined>(undefined);
-	let lock = $state<ReturnType<typeof NewAllyKeyLock> | null>(null);
-	let kept = $state<KeptAllyKey | null>(null);
 	let namer = $state<ReturnType<typeof DisplayName> | null>(null);
 	let busy = $state(false);
-	let progress = $state(0);
 	let acceptError = $state('');
-	let recoveryCode = $state('');
 	/** Set once the instance stored the acceptance, whatever fails after. */
 	let done = $state(false);
 	let accepted = $state<SupportedMember | null>(null);
@@ -106,39 +93,6 @@
 		!!info && !!session.user && session.user.email.toLowerCase() === info.email.toLowerCase()
 	);
 
-	// Once signed in as the invitee, see whether they already have an ally key.
-	$effect(() => {
-		if (rightAccount && info?.kind === 'ally' && existingKey === undefined) {
-			getAllyKey()
-				.then((k) => (existingKey = k))
-				.catch((e) => (acceptError = describeError(e)));
-		}
-	});
-
-	/**
-	 * Accept with this key. Returns once the instance has stored it; what
-	 * follows (the session, the safety code) is best effort, so nothing after
-	 * the store can keep a new recovery code from being shown (#250).
-	 */
-	async function upload(encPk: Uint8Array, wrapped: unknown) {
-		let memberId: string | null = null;
-		try {
-			const res = await api.post<InviteAccepted>(`/v1/invites/${seg(token)}/accept`, {
-				enc_pubkey: b64(encPk),
-				wrapped_privkey: wrapped
-			});
-			memberId = res.member_id;
-		} catch (e) {
-			// The answer may be lost after the instance stored the acceptance.
-			// A new key that is now stored can only have come from it.
-			const now = existingKey ? null : await getAllyKey().catch(() => null);
-			if (!now || now.enc_pubkey !== b64(encPk)) throw e;
-		}
-		done = true;
-		clearPendingInvite();
-		void showAccepted(memberId);
-	}
-
 	async function showAccepted(memberId: string | null) {
 		try {
 			await session.refresh();
@@ -156,8 +110,8 @@
 					return `This invitation is for ${info?.email}. Sign in with that address.`;
 				case 'already_linked':
 					return `You are already ${info?.inviter_display_name}'s ally.`;
-				case 'ally_key_mismatch':
-					return 'You already have an ally key. Reload this page and unlock it instead.';
+				case 'keys_required':
+					return 'You need your keys first. Reload this page to set them up.';
 				case 'cannot_invite_self':
 					return "You can't be your own ally.";
 			}
@@ -166,35 +120,21 @@
 		return describeError(err);
 	}
 
-	async function acceptNew(e: SubmitEvent) {
+	/**
+	 * Accept the invitation. No key goes with it: the account's keys already
+	 * exist. Once the instance has stored the acceptance, what follows (the
+	 * session, the safety code) is best effort (#250).
+	 */
+	async function accept(e: SubmitEvent) {
 		e.preventDefault();
-		const user = session.user;
-		if (!user || !lock?.check()) return;
 		if (namer && !(await namer.save())) return;
 		busy = true;
 		acceptError = '';
-		progress = 0;
 		try {
-			const k = await lock.make(user.id, (f) => (progress = f));
-			await upload(k.key.encPk, k.wrapped);
-			lock.clear();
-			keyring.setAlly(k.key);
-			kept = await keepNewAllyKey(k);
-			recoveryCode = k.recoveryCode;
-		} catch (err) {
-			acceptError = acceptMessage(err);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function acceptExisting() {
-		const k = keyring.allyFor(session.user?.id);
-		if (!k || !existingKey) return;
-		busy = true;
-		acceptError = '';
-		try {
-			await upload(k.encPk, existingKey.wrapped_privkey);
+			const res = await api.post<InviteAccepted>(`/v1/invites/${seg(token)}/accept`, {});
+			done = true;
+			clearPendingInvite();
+			void showAccepted(res.member_id);
 		} catch (err) {
 			acceptError = acceptMessage(err);
 		} finally {
@@ -242,20 +182,19 @@
 				<a class="button primary" href={signinHref}>Sign in with {info.email}</a>
 			</div>
 		</section>
-	{:else if recoveryCode}
-		<RecoveryCode
-			code={recoveryCode}
-			{kept}
-			ondone={() => (recoveryCode = '')}
-			doneLabel="Show my safety code"
-		/>
 	{:else if accepted}
 		<section class="card">
 			<p>
 				You accepted <strong>{info.inviter_display_name}</strong>'s invitation. Before you see
 				anything, they approve you, after you both compare this safety code.
 			</p>
-			{#if session.user}<AllySafetyCode member={accepted} viewer={session.user} />{/if}
+			{#if session.user}
+				<ComparePerson
+					person={{ id: accepted.member_id, name: accepted.display_name }}
+					served={accepted.member_keys}
+					viewer={session.user}
+				/>
+			{/if}
 			<div class="actions">
 				<a class="button secondary" href={resolve('/supporting')}>People you support</a>
 			</div>
@@ -279,7 +218,7 @@
 			</p>
 			<p class="muted">
 				As an ally you're told when something needs attention, and you can read what
-				{info.inviter_display_name} shares with you after unlocking it with a key only you hold. The people
+				{info.inviter_display_name} shares with you after unlocking it with keys only you hold. The people
 				who run this server can't read it{#if !platform.isApp}, with one limit: you unlock it in a
 					page this server sends you (<a href={resolve('/privacy')}>What this instance can see</a> says
 					more){/if}. Valid until {date(info.expires_at_ms)}.
@@ -307,50 +246,23 @@
 						Sign out and switch
 					</button>
 				</div>
-			{:else if existingKey === undefined}
-				<p class="muted" role="status">Loading…</p>
-			{:else if existingKey}
-				{#if !keyring.allyFor(session.user.id)}
-					<UnlockKeys kind="ally" user={session.user}>
-						{#snippet intro()}
-							<h2>Unlock your ally key</h2>
-							<p class="muted">
-								You already have an ally key from another invitation. You use the same key for
-								everyone you support.
-							</p>
-						{/snippet}
-					</UnlockKeys>
-				{:else}
-					{#if acceptError}<div class="notice error" role="alert"><p>{acceptError}</p></div>{/if}
-					<div class="actions">
-						<button class="primary" type="button" onclick={acceptExisting} disabled={busy}>
-							{busy ? 'Accepting…' : `Accept ${info.inviter_display_name}'s invitation`}
-						</button>
-					</div>
-				{/if}
 			{:else}
-				<form onsubmit={acceptNew} novalidate>
-					<h2>Set up your ally key</h2>
-					<p class="muted">
-						Your ally key is made in {place.here}. It opens what the people you support share with
-						you. The server keeps it locked, and never sees what unlocks it.
-					</p>
-					<DisplayName
-						bind:this={namer}
-						label="Your name"
-						hint="{info.inviter_display_name} sees it when approving you."
-						onsaved={() => {}}
-					/>
-					<NewAllyKeyLock bind:this={lock} id="ally-passphrase" disabled={busy} />
-					{#if busy}<progress max="1" value={progress} aria-label="Creating your key"
-						></progress>{/if}
-					{#if acceptError}<div class="notice error" role="alert"><p>{acceptError}</p></div>{/if}
-					<div class="actions">
-						<button class="primary" type="submit" disabled={busy}>
-							{busy ? 'Creating your key…' : 'Create my key and accept'}
-						</button>
-					</div>
-				</form>
+				<UnlockKeys user={session.user}>
+					<form onsubmit={accept} novalidate>
+						<DisplayName
+							bind:this={namer}
+							label="Your name"
+							hint="{info.inviter_display_name} sees it when approving you."
+							onsaved={() => {}}
+						/>
+						{#if acceptError}<div class="notice error" role="alert"><p>{acceptError}</p></div>{/if}
+						<div class="actions">
+							<button class="primary" type="submit" disabled={busy}>
+								{busy ? 'Accepting…' : `Accept ${info.inviter_display_name}'s invitation`}
+							</button>
+						</div>
+					</form>
+				</UnlockKeys>
 			{/if}
 			<p class="muted small not-now">
 				Not ready to decide?
@@ -385,10 +297,6 @@
 <style>
 	h1 {
 		margin-bottom: 1rem;
-	}
-
-	progress {
-		margin-top: 0.5rem;
 	}
 
 	.not-now {

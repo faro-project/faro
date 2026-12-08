@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Check-ins (GROUPS.md §8.6): a short update you write for your allies in
 	// the group, the facilitators, people you choose or the whole group.
-	// Encrypted in this browser, signed with your member key, and shown only
+	// Encrypted in this browser, signed with your keys, and shown only
 	// in this feed: a check-in never sends a notification. Others can reply
 	// to you privately.
 	//
@@ -39,6 +39,7 @@
 	} from '../../check-in.ts';
 	import { ago, dateTime } from '../../format.ts';
 	import { instance } from '../../instance.svelte.ts';
+	import { endorsements } from '../../keys/endorsements.svelte.ts';
 	import { keyring } from '../../keys/keyring.svelte.ts';
 	import { loadCheckedRecipients } from '../../reach-out-api.ts';
 	import type { RosterState } from '../../crypto/roster.ts';
@@ -85,8 +86,13 @@
 		if (group.id) untrack(() => void load());
 	});
 
-	let memberKeys = $derived(keyring.memberFor(user.id));
-	let unlocked = $derived(!!memberKeys || !!keyring.allyFor(user.id));
+	let myKeys = $derived(keyring.for(user.id));
+	let unlocked = $derived(!!myKeys);
+
+	// Who is verified for this account, to mark each author.
+	$effect(() => {
+		endorsements.load(user.id).catch(() => {});
+	});
 
 	// Open the keys of the epochs the feed uses, once something is unlocked.
 	$effect(() => {
@@ -113,8 +119,8 @@
 					p,
 					user.id,
 					{
-						member: keyring.member,
-						ally: keyring.ally,
+						keys: keyring.keys,
+						endorsements: endorsements.list,
 						epochKey: p.epoch != null ? (epochKeys[p.epoch] ?? null) : null
 					},
 					instance.info?.instance_id,
@@ -160,7 +166,8 @@
 	let error = $state('');
 	let sent = $state(false);
 
-	let canWrite = $derived(!readOnly && user.roles.member);
+	// Everyone has keys that sign (docs/PROTOCOL.md §15.6), allies included.
+	let canWrite = $derived(!readOnly);
 	let wholeGroupBlocked = $derived(postingPaused || !roster || roster.epoch === 0);
 
 	function start() {
@@ -209,7 +216,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
-		const keys = keyring.memberFor(user.id);
+		const keys = keyring.for(user.id);
 		if (!keys || scale === null) return;
 		busy = true;
 		error = '';
@@ -255,7 +262,7 @@
 	let replyError = $state('');
 
 	async function reply(p: PostView) {
-		const keys = keyring.memberFor(user.id);
+		const keys = keyring.for(user.id);
 		if (!keys) return;
 		replyBusy = true;
 		replyError = '';
@@ -395,13 +402,10 @@
 					{/if}
 				{/if}
 
-				{#if !unlocked || !memberKeys}
-					<UnlockKeys kind="member" {user}>
-						{#snippet intro()}
-							<h3>Unlock to sign</h3>
-							<p class="muted small">Your keys sign the check-in, so it needs your passphrase.</p>
-						{/snippet}
-					</UnlockKeys>
+				{#if !myKeys}
+					<h3>Unlock to sign</h3>
+					<p class="muted small">Your keys sign the check-in, so they need to be unlocked.</p>
+					<UnlockKeys {user} />
 				{/if}
 				{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 				<div class="actions">
@@ -409,7 +413,7 @@
 						class="primary"
 						type="submit"
 						disabled={busy ||
-							!memberKeys ||
+							!myKeys ||
 							scale === null ||
 							tooLong ||
 							(audience === 'people' && chosen.length === 0)}
@@ -420,11 +424,6 @@
 				</div>
 			</form>
 		{/if}
-	{:else if !readOnly && !user.roles.member}
-		<p class="muted small">
-			Writing a check-in needs your member keys (they sign it). You can still read the ones sent to
-			you.
-		</p>
 	{/if}
 
 	<label class="check small">
@@ -472,7 +471,7 @@
 							{#if unlocked}Opening it…{:else}Unlock your keys above to read it.{/if}
 						</p>
 					{:else if r.status === 'unreadable'}
-						<p class="muted small">None of your keys opens this check-in.</p>
+						<p class="muted small">Your keys don't open this check-in.</p>
 					{:else if r.checkIn}
 						<p class="score">
 							<strong>{r.checkIn.scale} / 5</strong>
@@ -491,13 +490,13 @@
 							{#if p.author.user_id === user.id}
 								Signed by you.
 							{:else if r.verified === 'verified'}
-								<Icon name="check" /> Signed by {p.author.display_name}, whose key you checked with
+								<Icon name="check" /> Signed by {p.author.display_name}, whose keys you checked with
 								a safety code.
 							{:else if r.verified === 'changed'}
-								Signed with a key that isn't the one you checked with {p.author.display_name}.
-								Compare safety codes again to be sure.
+								Signed with keys that aren't the ones you checked with {p.author.display_name}.
+								They replaced their keys; compare safety codes again to be sure.
 							{:else}
-								Signed with {p.author.display_name}'s key. Not yet verified.
+								Signed with {p.author.display_name}'s keys. Not yet verified.
 							{/if}
 						</p>
 					{/if}
@@ -525,12 +524,9 @@
 									{noteLength(replyText)} / {MAX_NOTE_CHARS}. Only {p.author.display_name} sees it.
 								</span>
 							</div>
-							{#if !memberKeys}
-								<UnlockKeys kind="member" {user}>
-									{#snippet intro()}
-										<p class="muted small">Unlock your keys to sign the reply.</p>
-									{/snippet}
-								</UnlockKeys>
+							{#if !myKeys}
+								<p class="muted small">Unlock your keys to sign the reply.</p>
+								<UnlockKeys {user} />
 							{/if}
 							{#if replyError}<div class="notice error" role="alert"><p>{replyError}</p></div>{/if}
 							<div class="actions">
@@ -538,7 +534,7 @@
 									class="primary small"
 									type="button"
 									disabled={replyBusy ||
-										!memberKeys ||
+										!myKeys ||
 										!replyText.trim() ||
 										noteLength(replyText) > MAX_NOTE_CHARS}
 									onclick={() => reply(p)}

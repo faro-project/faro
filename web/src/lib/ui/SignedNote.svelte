@@ -2,15 +2,18 @@
 	// A signed, encrypted message (a reach out's text, or a note on a
 	// proposal or join request), opened here in the browser (GROUPS.md
 	// §10.2). It is shown only if the author's signature checks out; the
-	// server can't read it or write one in someone's name. Whether the key
-	// is really the author's is what comparing safety codes tells you; for a
+	// server can't read it or write one in someone's name. Whether the keys
+	// are really the author's is what comparing safety codes tells you (the
+	// signed-in account's comparisons, docs/PROTOCOL.md §15.4); for a
 	// message in a group (other than a join request's note, whose author
 	// isn't in it yet), the key must also be the author's in the group's
 	// member list as this browser verified it.
 	import { place } from '#place';
 	import type { RosterState } from '../crypto/roster.ts';
 	import { epochKeyFor } from '../check-in-api.ts';
+	import { describeError } from '../api.ts';
 	import { instance } from '../instance.svelte.ts';
+	import { endorsements } from '../keys/endorsements.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { getMessage, reachOutError } from '../reach-out-api.ts';
 	import { readMessage, type MessageView } from '../reach-out.ts';
@@ -33,7 +36,6 @@
 	let view = $state<MessageView | null>(null);
 	let error = $state('');
 	let unlocking = $state(false);
-	let unlockKind = $state<'member' | 'ally'>('member');
 	let loadedFor = '';
 	/** The key of a whole-group message's epoch, opened against the verified roster. */
 	let epochKey = $state.raw<Uint8Array | null>(null);
@@ -56,15 +58,16 @@
 			.catch((e) => (error = reachOutError(e)));
 	});
 
+	// Who is verified for this account: loaded for the mark under the note.
 	$effect(() => {
-		unlockKind = user.roles.member ? 'member' : 'ally';
+		endorsements.load(user.id).catch((e) => console.warn(describeError(e)));
 	});
 
 	// A whole-group message opens with its epoch's key: once something is
 	// unlocked, check the group's roster and open this browser's copy of it.
 	$effect(() => {
 		const m = view?.message;
-		const unlockedNow = !!keyring.memberFor(user.id) || !!keyring.allyFor(user.id);
+		const unlockedNow = keyring.keys?.userId === user.id;
 		if (!m || m.epoch == null || !m.group_id || !unlockedNow) return;
 		const key = `${m.item_id}:${m.epoch}`;
 		if (epochTried === key) return;
@@ -92,7 +95,7 @@
 			? readMessage(
 					view,
 					user.id,
-					{ member: keyring.member, ally: keyring.ally, epochKey },
+					{ keys: keyring.keys, epochKey, endorsements: endorsements.list },
 					instance.info?.instance_id,
 					author,
 					null,
@@ -116,23 +119,11 @@
 	</div>
 {:else if result.status === 'locked'}
 	{#if unlocking}
-		<UnlockKeys kind={unlockKind} {user} onunlocked={() => (unlocking = false)}>
-			{#snippet intro()}
-				<h3>Unlock to read</h3>
-				<p class="muted small">
-					The message is encrypted for you. Your passphrase opens it here, in {place.tab}.
-				</p>
-			{/snippet}
-		</UnlockKeys>
-		{#if user.roles.member && user.roles.ally}
-			<button
-				class="link small"
-				type="button"
-				onclick={() => (unlockKind = unlockKind === 'member' ? 'ally' : 'member')}
-			>
-				{unlockKind === 'member' ? 'Use my ally key instead' : 'Use my member key instead'}
-			</button>
-		{/if}
+		<h3>Unlock to read</h3>
+		<p class="muted small">
+			The message is encrypted for you. Your passphrase opens it here, in {place.tab}.
+		</p>
+		<UnlockKeys {user} onunlocked={() => (unlocking = false)} />
 	{:else}
 		<p class="small">
 			{view.author.display_name} wrote a message.
@@ -140,24 +131,24 @@
 		</p>
 	{/if}
 {:else if result.status === 'unreadable'}
-	<p class="muted small">None of your unlocked keys opens this message.</p>
+	<p class="muted small">Your keys don't open this message.</p>
 {:else}
 	{#if result.text !== null}
 		<blockquote class="note">{result.text}</blockquote>
 	{/if}
 	<p class="muted small signed">
 		{#if result.verified === 'verified'}
-			<Icon name="check" /> Signed by {view.author.display_name}, whose key you checked with a
+			<Icon name="check" /> Signed by {view.author.display_name}, whose keys you checked with a
 			safety code.
 		{:else if result.verified === 'changed'}
 			<span class="warn">
-				Signed with a key that isn't the one you checked with {view.author.display_name}. They may
-				have set up new keys; compare safety codes again to be sure.
+				Signed with keys that aren't the ones you checked with {view.author.display_name}. They
+				replaced their keys; compare safety codes again to be sure.
 			</span>
 		{:else if view.author.user_id === user.id}
 			Signed by you.
 		{:else}
-			Signed with {view.author.display_name}'s key. Not yet verified: comparing safety codes in
+			Signed with {view.author.display_name}'s keys. Not yet verified: comparing safety codes in
 			person confirms it's theirs.
 		{/if}
 	</p>

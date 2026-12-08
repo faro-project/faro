@@ -337,7 +337,7 @@
 
 				<section class="section" aria-labelledby="roster-h">
 					<h2 id="roster-h">People</h2>
-					<Roster groupId={group.id} myId={user.id}>
+					<Roster groupId={group.id} myId={user.id} signed={roster}>
 						{#snippet actions(person)}
 							<RosterPersonActions {groupId} {person} {readOnly} />
 						{/snippet}

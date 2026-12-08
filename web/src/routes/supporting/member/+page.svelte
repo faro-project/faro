@@ -11,7 +11,7 @@
 	import { date } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { SupportedMember } from '#lib/types.ts';
-	import AllySafetyCode from '#lib/ui/AllySafetyCode.svelte';
+	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
@@ -147,8 +147,8 @@
 						<FeedView
 							memberId={member.member_id}
 							viewer={user}
-							keyKind="ally"
-							memberSignPk={member.member_sign_pubkey}
+							viewing="ally"
+							memberKeys={member.member_keys}
 							nameOf={(id) => (id === user.id ? 'You' : undefined)}
 						/>
 					{:else}
@@ -167,7 +167,11 @@
 				{:else}
 					<section class="card">
 						<h2>Safety code</h2>
-						<AllySafetyCode {member} viewer={user} />
+						<ComparePerson
+							person={{ id: member.member_id, name: member.display_name }}
+							served={member.member_keys}
+							viewer={user}
+						/>
 					</section>
 				{/if}
 			</div>

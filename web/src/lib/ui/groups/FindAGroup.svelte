@@ -125,7 +125,7 @@
 		try {
 			let message = null;
 			if (note.trim()) {
-				const keys = keyring.memberFor(u.id);
+				const keys = keyring.for(u.id);
 				if (!keys) {
 					askError = 'Unlock your keys to sign the note, or remove it.';
 					return;
@@ -283,7 +283,6 @@
 		<NoteField
 			user={session.user}
 			bind:text={note}
-			canSign={session.hasMemberKeys}
 			label="A note to the facilitators (optional)"
 			placeholder="I'm new to the church and was told to ask about this group."
 		/>
