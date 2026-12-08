@@ -642,8 +642,13 @@ async fn a_failing_model_is_a_model_fault_not_a_capture_failure() {
     let captures = s.dev.status().captures;
 
     mode.store(FAIL, Ordering::SeqCst);
-    // Five failed frames at the 60 s mean: well within half an hour.
-    let st = advance(&s.dev, 30 * 60_000, |st| st.tamper_events > tampers).await;
+    // Five failed frames at the 60 s mean: well within half an hour. The
+    // core raises the signal before it counts the fifth frame as a capture,
+    // so wait for both.
+    let st = advance(&s.dev, 30 * 60_000, |st| {
+        st.tamper_events > tampers && st.captures >= captures + 5
+    })
+    .await;
     assert_eq!(st.tamper_events, tampers + 1, "{st:?}");
     assert_eq!(st.capture_failures, 0, "{st:?}");
     assert!(st.captures >= captures + 5, "{st:?}");
