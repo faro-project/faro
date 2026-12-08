@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Show a freshly generated recovery code once, and make the person
 	// confirm they kept it before moving on.
-	import type { KeptAllyKey } from '../keys/biometric.svelte.ts';
+	import type { KeptKeys } from '../keys/biometric.svelte.ts';
 	import Icon from './Icon.svelte';
 
 	let {
@@ -13,8 +13,8 @@
 		code: string;
 		ondone: () => void;
 		doneLabel?: string;
-		/** For a new ally key: whether it has a passphrase, and what else opens it. */
-		kept?: KeptAllyKey | null;
+		/** For new keys: whether they have a passphrase, and what else opens them here. */
+		kept?: KeptKeys | null;
 	} = $props();
 
 	let saved = $state(false);
@@ -38,19 +38,19 @@
 	{/if}
 	{#if kept?.noPassphrase}
 		<p>
-			Your key has no passphrase.
+			Your keys have no passphrase.
 			{#if kept.bio}
-				{kept.bio} opens it on this device. This code is the only way to open it anywhere else, and here
-				if {kept.bio} is ever changed or reset.
+				{kept.bio} opens them on this device. This code is the only way to open them anywhere else, and
+				here if that stops working.
 			{:else}
-				This code is the only thing that opens it.
+				This code is the only thing that opens them.
 			{/if}
 			Write it down or keep it in a password manager, somewhere other than this device.
 		</p>
 	{:else}
 		<p>
-			If you forget your passphrase, this code is the only way to unlock your keys. Write it down or
-			keep it in a password manager, somewhere other than this computer.
+			If you forget your passphrase, this code opens your keys. Write it down or keep it in a
+			password manager, somewhere other than this device.
 		</p>
 	{/if}
 	<p class="code-display" aria-label="Recovery code">{code}</p>

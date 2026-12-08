@@ -9,7 +9,7 @@
 	// signed in and deleting their account, which needs a sign-in within the
 	// last ten minutes (DeleteAccount.svelte, `confirmSignIn` in app.ts). The
 	// page then goes back to that card in Settings. `&then=replace-key` is
-	// the same for replacing a lost ally key (ReplaceAllyKey.svelte).
+	// the same for replacing lost keys (ReplaceKeys.svelte).
 	//
 	// Like /signin, it never says whether an account exists for an address.
 	// App build only (src/routes-app, see vite.config.ts).
@@ -17,6 +17,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { ApiError, describeError } from '#lib/api.ts';
+	import { protocolProblem } from '#lib/protocol.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import { ally, appHref, commands, on, openAccount, updateAccount } from '#lib/platform/app.ts';
 	import type { AppAccount, InstanceProbe, PendingSignIn } from '#lib/platform/types.ts';
@@ -82,7 +83,7 @@
 		(then === 'delete-account' || then === 'replace-key') && account?.signed_in === true
 	);
 	let settingsHash = $derived<`#${string}`>(
-		then === 'replace-key' ? '#replace-ally-key' : '#delete-account'
+		then === 'replace-key' ? '#replace-keys' : '#delete-account'
 	);
 	let settingsHref = $derived(`${resolve('/settings')}${settingsHash}`);
 	$effect(() => {
@@ -127,6 +128,12 @@
 			const p = await commands.instanceProbe(url);
 			if (!p.supported) {
 				error = TOO_OLD;
+				return;
+			}
+			// An instance of another protocol version stores keys this app can't use.
+			const protocol = protocolProblem(p.protocol);
+			if (protocol) {
+				error = protocol;
 				return;
 			}
 			probe = p;
@@ -240,7 +247,7 @@
 		<p><a class="back" href={settingsHref}><Icon name="arrow-left" /> Settings</a></p>
 		<h1>Confirm it's you</h1>
 		<p class="muted">
-			{then === 'replace-key' ? 'Replacing your ally key' : 'Deleting your account'} needs a sign-in from
+			{then === 'replace-key' ? 'Replacing your keys' : 'Deleting your account'} needs a sign-in from
 			the last 10 minutes. Sign in again here, and Faro Ally takes you back to Settings to finish.
 		</p>
 	{:else}

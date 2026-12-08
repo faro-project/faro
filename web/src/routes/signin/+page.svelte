@@ -13,6 +13,7 @@
 	import SupportContact from '#lib/ui/SupportContact.svelte';
 	import { api, ApiError, describeError } from '#lib/api.ts';
 	import { branding } from '#lib/branding.svelte.ts';
+	import { checkProtocol, ProtocolMismatchError } from '#lib/protocol.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { MagicLinkResponse, WellKnown } from '#lib/types.ts';
 
@@ -22,6 +23,8 @@
 	let error = $state('');
 	let fieldError = $state('');
 	let instanceName = $state('');
+	/** Why this instance can't be used: it speaks another protocol version. */
+	let protocolError = $state('');
 
 	onMount(() => {
 		// The invitation page passes the invited address along.
@@ -30,8 +33,10 @@
 		void branding.load().catch(() => {});
 		api
 			.get<WellKnown>('/.well-known/faro')
-			.then((w) => (instanceName = w.name))
-			.catch(() => {});
+			.then((w) => (instanceName = checkProtocol(w).name))
+			.catch((e) => {
+				if (e instanceof ProtocolMismatchError) protocolError = e.message;
+			});
 	});
 
 	async function send(e?: SubmitEvent) {
@@ -91,7 +96,12 @@
 	<div class="notice error" role="alert">{error}</div>
 {/if}
 
-{#if session.user}
+{#if protocolError}
+	<section class="card">
+		<h2>This server can't be used</h2>
+		<div class="notice error" role="alert"><p>{protocolError}</p></div>
+	</section>
+{:else if session.user}
 	<section class="card">
 		<h2>You are signed in</h2>
 		<p>
