@@ -65,7 +65,7 @@ The Windows items below describe the client as built. No Windows package is publ
 - **Linux.** There is no package for it.
 - **Windows on ARM.** Only x64 is supported for now.
 - **Signed Windows packages.** No Windows release is published until a signing provider is chosen. Until then there are only unsigned development builds, which are not safe to use on anyone.
-- **Passkeys.** Everyone signs in with an emailed link.
+- **Passkey sign-in.** Everyone signs in with an emailed link. A passkey can open your keys in a browser, but it doesn't sign you in ([the member guide](MEMBER-GUIDE.md#ways-to-open-your-keys)).
 - **Web Push and phone notifications.** Alerts come by email only.
 - **S3 storage.** Encrypted attachments are kept on the instance's own disk.
 - **The browser extension.** Faro reads the website from the browser's address bar instead: through the Mac's Accessibility permission, and, on Windows, through Windows' accessibility features (called UI Automation). Neither can tell a private window from an ordinary one.
@@ -85,11 +85,13 @@ The Windows items below describe the client as built. No Windows package is publ
 
 ### 2.1 Set up or upgrade the instance
 
+**`0.4.0-beta.1` starts on a new, empty database.** There is no upgrade from an earlier version, so a pilot instance that already has accounts starts again: everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. A server started on an old database that still has accounts refuses to start and says why. Keep the old database file until you are sure you don't need it. [SELF-HOSTING.md, section 10](SELF-HOSTING.md#10-upgrading) has the steps.
+
 Follow [SELF-HOSTING.md](SELF-HOSTING.md): what you need, the three ways to host it, the first admin account, email, `doctor`, backups and upgrading. Everything there applies to the beta.
 
 **Get the `0.4.0-beta.1` server.** [TO FILL IN: how pilot operators get the `0.4.0-beta.1` server. A release tags the container image `ghcr.io/faro-project/faro-server:0.4.0-beta.1`, and the GitHub Release has the `faro-server` binaries. The repository is public, but the container package `ghcr.io/faro-project/faro-server` still refuses anonymous pulls: until that changes, log in to ghcr.io or build from source ([SELF-HOSTING.md, Path B](SELF-HOSTING.md#4-path-b-a-raspberry-pi)).] Until a release exists, the development image `:main` from SELF-HOSTING.md is the latest code, which can be broken.
 
-**Before every upgrade, make a backup** and copy it off the server ([section 9](SELF-HOSTING.md#9-backups-and-restore) and [section 10](SELF-HOSTING.md#10-upgrading) of SELF-HOSTING.md). Database changes only go forward: the only way back to an older version is restoring the backup you made before upgrading. Keep a copy of `faro.env` too, which isn't in the backup.
+**Before every upgrade, make a backup** and copy it off the server ([section 9](SELF-HOSTING.md#9-backups-and-restore) and [section 10](SELF-HOSTING.md#10-upgrading) of SELF-HOSTING.md). Database changes only go forward: the only way back to an older version is restoring the backup you made before upgrading. (`0.4.0-beta.1` is the exception: it doesn't change an older database, so see section 2.1 above.) Keep a copy of `faro.env` too, which isn't in the backup.
 
 ### 2.2 Choose the beta update channel
 
@@ -178,9 +180,9 @@ On Windows, the MSI installs Faro to `C:\Program Files\Faro` for the whole compu
 ### 3.3 Your account, your keys and your allies
 
 1. **Accept the invitation.** Your operator invites you by email. Open the link and sign in: Faro emails you a sign-in link (there is no password). The link opens a page with a **Sign in** button: click it.
-2. **Set up your keys.** On the web app's Home page, choose **Set up keys**. (The **Keys** page isn't in the top menu: Home and **Settings** link to it.) Choose a passphrase, click **Create my keys**, and save the recovery code the page shows once. Faro signs your recipient list (the list of allies your computers send reports to) by itself while you save the code. Only if that failed does the page show **Sign my recipient list**: click it, because your computers can't start without a signed list. Read [If you lose your passphrase and recovery code](MEMBER-GUIDE.md#if-you-lose-your-passphrase-and-recovery-code) now: Faro can't create your member keys a second time.
+2. **Set up your keys.** On the web app's Home page, choose **Set up keys**. (The **Your keys** page is also at `/keys`, and it is shown in **Settings**.) Choose a passphrase and click **Make my keys**, or, on a device with a fingerprint or face check in the Faro Ally app or a passkey in a browser, leave the passphrase out. Then save the recovery code the page shows once; it always opens your keys. Faro signs your recipient list (the list of allies your computers send reports to) by itself while you save the code. Only if that failed does the page show **Sign my recipient list**: click it, because your computers can't start without a signed list. Read [If you lose your keys](MEMBER-GUIDE.md#if-you-lose-your-keys) now: your recovery code is the one thing you must keep, and replacing lost keys costs your allies' links.
 3. **Invite your allies** on the **Allies** page: type their email address and click **Send invitation**. Each invitation works for 7 days. Send them the [ally guide](ALLY-GUIDE.md).
-4. **Approve each ally** once they have accepted: compare the safety code with them in person or on a call, then approve them on the **Allies** page ([Comparing the safety code](ALLY-GUIDE.md#4-comparing-the-safety-code)). Allies only see what happened after you approved them.
+4. **Approve each ally** once they have accepted: compare the safety code with them in person or on a call, then approve them on the **Allies** page ([Comparing the safety code](ALLY-GUIDE.md#4-comparing-the-safety-code)). You compare one code for the two of you, once. Allies only see what happened after you approved them.
 
 ### 3.4 Enroll the computer
 
