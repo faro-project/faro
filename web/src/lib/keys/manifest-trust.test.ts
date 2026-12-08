@@ -2,15 +2,17 @@
 // lying instance (#178, #180): a 404 with a fake active ally, an older list
 // (one step and two steps), a different list at the same version, a list
 // built on another branch, a 404 after this browser signed, and swapped
-// ally names. Run with `npm test`.
+// ally names; and format 4 only, with a checkpoint for each signing key
+// (PROTOCOL.md §15.5, §15.7). Run with `npm test`.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { accountKeysFromSeed } from '../crypto/account.ts';
 import { b64, type Bytes } from '../crypto/bytes.ts';
 import { encPublicKey, signPublicKey } from '../crypto/keys.ts';
 import {
 	checkManifest,
-	MANIFEST_FORMAT_V3,
+	MANIFEST_FORMAT,
 	manifestRef,
 	manifestSigningBytes,
 	signWith,
@@ -19,10 +21,10 @@ import {
 	type RecipientManifest,
 	type Signed
 } from '../crypto/proto.ts';
-import type { MemberKeys } from './keyring.svelte.ts';
 import {
 	acceptServed,
 	ensureManifestWith,
+	firstManifest,
 	ManifestTrustError,
 	memoryManifestStore,
 	nameChanges,
@@ -35,15 +37,10 @@ import {
 
 const INST = 'inst_test';
 const secret = (n: number) => new Uint8Array(32).fill(n) as Bytes;
-const keys: MemberKeys = {
-	userId: 'usr_member',
-	signSeed: secret(1),
-	signPk: signPublicKey(secret(1)),
-	encSecret: secret(2),
-	encPk: encPublicKey(secret(2))
-};
+const keys = accountKeysFromSeed('usr_member', secret(1));
 const ally = (id: string, n: number, name: string): ManifestAlly => ({
 	ally_id: id,
+	sign_pubkey: b64(signPublicKey(secret(n + 100))),
 	enc_pubkey: b64(encPublicKey(secret(n))),
 	name
 });
@@ -76,15 +73,7 @@ function liar(served: Signed<RecipientManifest> | null) {
 
 /** The genuine history: Eve was approved at 2 and removed at 3. */
 function history() {
-	const v1 = sign({
-		format: MANIFEST_FORMAT_V3,
-		instance_id: INST,
-		member_id: keys.userId,
-		version: 1,
-		issued_at_ms: 1000,
-		member_enc_pubkey: b64(keys.encPk),
-		allies: []
-	});
+	const v1 = firstManifest(keys, INST, 1000);
 	const v2 = sign(planNext(v1, { kind: 'add', ally: EVE }, undefined, 2000));
 	const v3 = sign(planNext(v2, { kind: 'remove', ids: new Set([EVE.ally_id]) }, undefined, 3000));
 	return { v1, v2, v3 };
@@ -182,6 +171,16 @@ test('lists not signed by the member, or for someone else, are refused', () => {
 	rejects(() => acceptServed(v3, keys, 'inst_other', store), 'invalid', /different instance/);
 	const otherKey = sign({ ...planNext(v3, { kind: 'same' }), member_enc_pubkey: EVE.enc_pubkey });
 	rejects(() => acceptServed(otherKey, keys, INST, store), 'invalid', /different key for you/);
+	// Version 1's formats, signed by the member's own key, and an ally with
+	// an unusable signing key.
+	const { sig: _sig, ...body } = v3;
+	for (const format of [1, 2, 3]) {
+		rejects(() => acceptServed(sign({ ...body, format }), keys, INST, store), 'invalid', /format/);
+	}
+	const unusable = sign(
+		planNext(v3, { kind: 'add', ally: { ...PAT, sign_pubkey: b64(new Uint8Array(32)) } })
+	);
+	rejects(() => acceptServed(unusable, keys, INST, store), 'invalid', /unusable/);
 	assert.equal(store.stored, null, 'nothing was seen');
 });
 
@@ -231,10 +230,15 @@ test('#180: allies keep their signed names unless the member confirms a change',
 
 test('the next list links to the one it was built on', () => {
 	const { v2, v3 } = history();
-	assert.equal(v3.format, MANIFEST_FORMAT_V3);
+	assert.equal(v3.format, MANIFEST_FORMAT);
 	assert.equal(v3.prev_hash, manifestRef(v2).hash);
 	assert.equal(validateManifest(v3), null);
 	assert.deepEqual(v3.allies, []);
+	// Each ally keeps the signing key the member endorsed.
+	const withPat = planNext(v3, { kind: 'add', ally: PAT });
+	const kept = planNext(withPat, { kind: 'same' });
+	assert.deepEqual(kept.allies, [PAT]);
+	assert.equal(validateManifest(kept), null);
 });
 
 test('the checkpoint persists in storage and never moves backwards', () => {
@@ -244,21 +248,46 @@ test('the checkpoint persists in storage and never moves backwards', () => {
 		setItem: (k: string, v: string) => void data.set(k, v)
 	} as unknown as Storage;
 	const { v2, v3 } = history();
-	const a = storageManifestStore(storage, INST, keys.userId);
+	const a = storageManifestStore(storage, INST, keys.userId, keys.signPk);
 	assert.equal(a.load(), null);
 	a.save(manifestRef(v3));
 	a.save(manifestRef(v2));
 	// Another page load reads it back.
-	const b = storageManifestStore(storage, INST, keys.userId);
+	const b = storageManifestStore(storage, INST, keys.userId, keys.signPk);
 	assert.deepEqual(b.load(), manifestRef(v3));
 	rejects(() => acceptServed(v2, keys, INST, b), 'rollback', /older/);
 	// Per instance and member.
-	assert.equal(storageManifestStore(storage, INST, 'usr_other').load(), null);
-	assert.equal(storageManifestStore(storage, 'inst_other', keys.userId).load(), null);
+	assert.equal(storageManifestStore(storage, INST, 'usr_other', keys.signPk).load(), null);
+	assert.equal(storageManifestStore(storage, 'inst_other', keys.userId, keys.signPk).load(), null);
 	// Junk in storage is ignored, and storage that is off doesn't break.
-	data.set(`faro.manifest.v1.${INST}.usr_junk`, '{"version":"9","hash":"x"}');
-	assert.equal(storageManifestStore(storage, INST, 'usr_junk').load(), null);
-	const off = storageManifestStore(null, INST, keys.userId);
+	data.set(`faro.manifest.v2.${INST}.usr_junk.${b64(keys.signPk)}`, '{"version":"9","hash":"x"}');
+	assert.equal(storageManifestStore(storage, INST, 'usr_junk', keys.signPk).load(), null);
+	const off = storageManifestStore(null, INST, keys.userId, keys.signPk);
 	off.save(manifestRef(v3));
 	assert.equal(off.load(), null);
+});
+
+test('after the keys are replaced, the lists start again at version 1 (§15.7)', async () => {
+	const data = new Map<string, string>();
+	const storage = {
+		getItem: (k: string) => data.get(k) ?? null,
+		setItem: (k: string, v: string) => void data.set(k, v)
+	} as unknown as Storage;
+	const { v3 } = history();
+	recordSigned(storageManifestStore(storage, INST, keys.userId, keys.signPk), v3);
+	// New keys for the same account: the instance has no list under them yet.
+	const fresh = accountKeysFromSeed(keys.userId, secret(3));
+	const store = storageManifestStore(storage, INST, fresh.userId, fresh.signPk);
+	assert.equal(store.load(), null);
+	const src = liar(null);
+	const m = await ensureManifestWith(src, fresh, INST, store);
+	assert.equal(m.version, 1);
+	assert.equal(checkManifest(m, fresh.signPk, INST, fresh.userId), null);
+	// The old key's checkpoint is still there, and the old key's lists are
+	// not the new key's.
+	assert.deepEqual(
+		storageManifestStore(storage, INST, keys.userId, keys.signPk).load(),
+		manifestRef(v3)
+	);
+	rejects(() => acceptServed(v3, fresh, INST, store), 'invalid', /signature/);
 });

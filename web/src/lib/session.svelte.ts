@@ -8,6 +8,7 @@
 
 import { platform } from '#platform';
 import { api, ApiError } from './api.ts';
+import { endorsements } from './keys/endorsements.svelte.ts';
 import { keyring } from './keys/keyring.svelte.ts';
 import type { DeletionCancelled, Me, PendingDeletion, User } from './types.ts';
 
@@ -16,8 +17,8 @@ class Session {
 	user = $state<User | null>(null);
 	/** False until the first `/v1/me` answer. */
 	loaded = $state(false);
-	/** Whether the user has set up member keys (from `/v1/me`). */
-	hasMemberKeys = $state(false);
+	/** Whether the account has made its keys (`has_keys` in `/v1/me`, PROTOCOL.md §15.2). */
+	hasKeys = $state(false);
 	/** The display name is still the default one (`name_is_default`). */
 	nameIsDefault = $state(false);
 	/** The pending deletion of this account, if any (from `/v1/me`). */
@@ -36,9 +37,9 @@ class Session {
 			try {
 				const me = await api.get<Me>('/v1/me');
 				if (gen === this.generation) {
-					if (me.user.id !== this.user?.id) keyring.lock();
+					if (me.user.id !== this.user?.id) forgetKeys();
 					this.user = me.user;
-					this.hasMemberKeys = me.has_member_keys;
+					this.hasKeys = me.has_keys;
 					this.nameIsDefault = me.name_is_default;
 					this.deletion = me.deletion;
 					this.startedAt = me.session_started_at_ms;
@@ -48,7 +49,7 @@ class Session {
 				if (gen === this.generation) {
 					this.user = null;
 					this.deletion = null;
-					keyring.lock();
+					forgetKeys();
 				}
 			} finally {
 				this.loaded = true;
@@ -61,13 +62,13 @@ class Session {
 
 	/** After a sign-in or account creation answered with the user. */
 	signedIn(user: User) {
-		if (user.id !== this.user?.id) keyring.lock();
+		if (user.id !== this.user?.id) forgetKeys();
 		channel?.postMessage({ type: 'signed-in', user_id: user.id });
 		this.generation++;
 		this.pending = null;
 		this.user = user;
 		this.loaded = true;
-		// The sign-in answer doesn't say whether member keys exist.
+		// The sign-in answer doesn't say whether the account has keys.
 		void this.refresh().catch(() => {});
 	}
 
@@ -76,7 +77,7 @@ class Session {
 	 * Faro Ally the app's core ends it and forgets the token.)
 	 */
 	async signOut() {
-		keyring.lock();
+		forgetKeys();
 		await platform.signOut();
 		channel?.postMessage({ type: 'signed-out' });
 		this.forget();
@@ -84,7 +85,7 @@ class Session {
 
 	/** Another tab signed out, or in as someone else: start over. */
 	endedElsewhere() {
-		keyring.lock();
+		forgetKeys();
 		this.forget();
 		this.pending = null;
 		void this.refresh().catch(() => {});
@@ -93,7 +94,7 @@ class Session {
 	private forget() {
 		this.generation++;
 		this.user = null;
-		this.hasMemberKeys = false;
+		this.hasKeys = false;
 		this.nameIsDefault = false;
 		this.deletion = null;
 	}
@@ -107,6 +108,12 @@ class Session {
 }
 
 export const session = new Session();
+
+/** Lock the keys and forget what was loaded for the account (its endorsements). */
+function forgetKeys() {
+	keyring.lock();
+	endorsements.clear();
+}
 
 /** The browser's other tabs of this app (none while prerendering). */
 const channel: BroadcastChannel | null =

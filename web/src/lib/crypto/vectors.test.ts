@@ -385,13 +385,16 @@ test('formats 1 to 3 and malformed format 4 manifests are refused', () => {
 		assert.match(validateManifest(old) ?? '', /unknown format/, String(format));
 	}
 	const { format: _f, ...unformatted } = m;
-	assert.match(validateManifest(unformatted as RecipientManifest) ?? '', /unknown format/);
+	assert.match(
+		validateManifest(unformatted as unknown as RecipientManifest) ?? '',
+		/unknown format/
+	);
 	// An ally without a signing key, or without a name (format 1 and 2 shapes).
 	const noSign = {
 		...m,
 		allies: m.allies.map(({ ally_id, enc_pubkey, name }) => ({ ally_id, enc_pubkey, name }))
 	};
-	assert.match(validateManifest(noSign as RecipientManifest) ?? '', /no signing key/);
+	assert.match(validateManifest(noSign as unknown as RecipientManifest) ?? '', /no signing key/);
 	const noName = {
 		...m,
 		allies: m.allies.map(({ ally_id, sign_pubkey, enc_pubkey }) => ({
@@ -400,7 +403,7 @@ test('formats 1 to 3 and malformed format 4 manifests are refused', () => {
 			enc_pubkey
 		}))
 	};
-	assert.match(validateManifest(noName as RecipientManifest) ?? '', /no name/);
+	assert.match(validateManifest(noName as unknown as RecipientManifest) ?? '', /no name/);
 	const long = { ...m, allies: m.allies.map((a) => ({ ...a, name: 'é'.repeat(129) })) };
 	assert.match(validateManifest(long) ?? '', /too long/);
 	assert.match(validateManifest({ ...m, allies: [...m.allies].reverse() }) ?? '', /sorted/);

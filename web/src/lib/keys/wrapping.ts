@@ -1,17 +1,28 @@
-// New wrapped copies of keys that are already unlocked (PROTOCOL.md §4.3):
-// a new passphrase, a new recovery code, or both. The keys themselves never
-// change.
+// Wrapped copies of the account seed (docs/PROTOCOL.md §15.3): for new keys
+// (`makeAccountKeys`), and new copies of keys that are already unlocked
+// (`planRewrap`): set, change or remove the passphrase, a new recovery
+// code, add or remove a passkey copy. The keys themselves never change.
 //
 // The instance can't tell a good wrapped copy from a broken one, and a
-// broken one would lock the person out of their keys. So every new copy is
-// opened again here, from the exact JSON text that will be uploaded, and
-// what comes out must have the stored public key. Only then is it sent.
+// broken one would lock the person out of their keys. So every copy made
+// here is opened again from the exact JSON text that will be uploaded, and
+// what comes out must be the seed. Copies kept from before must be the
+// stored ones, unchanged. A passkey copy can't be opened again without
+// asking the person, so it is checked once, when it is made (passkey.ts).
+// Only then is anything sent.
 //
-// No API calls here (`member.ts` and `ally.ts` make them), so `npm test`
-// can run it.
+// No API calls here (keys/my-keys.ts makes them), so `npm test` can run it.
 
-import { equal, wipe, type Bytes } from '../crypto/bytes.ts';
-import { encPublicKey, signPublicKey } from '../crypto/keys.ts';
+import {
+	accountKeysFromSeed,
+	accountPublicKeys,
+	keysMatch,
+	newAccountSeed,
+	verifyAccountKeys,
+	wipeAccountKeys,
+	type AccountKeys
+} from '../crypto/account.ts';
+import { b64, equal, wipe, type Bytes } from '../crypto/bytes.ts';
 import {
 	DEFAULT_KDF,
 	deriveWrapKey,
@@ -25,56 +36,36 @@ import {
 	type WrapKey,
 	type WrappedSecret
 } from '../crypto/passphrase.ts';
-import type { AllyWrappedKey, RecoveryWrapped } from '../types.ts';
+import { keyRewrapSigningBytes, signWith, type KeyRewrap, type Signed } from '../crypto/proto.ts';
+import {
+	MAX_PASSKEY_COPIES,
+	parseWrappedKeys,
+	readWrappedKeys,
+	validatePasskeyCopy,
+	WRAPPED_KEYS_VERSION,
+	wrappedKeysJson,
+	type PasskeyCopy,
+	type WrappedKeys
+} from '../crypto/wrapped.ts';
+import type { MyKeys } from '../types.ts';
 
-/** What to replace. At least one must be set. */
-export interface RewrapChoice {
-	/** The new passphrase, or null to keep the current passphrase copy. */
-	passphrase: string | null;
-	/** Make a new recovery code (the old one stops working). */
-	newRecovery: boolean;
-	/**
-	 * Ally key only: remove the passphrase copy, leaving the recovery code
-	 * (and whatever copy a device keeps) as the ways to open the key. Not
-	 * together with a new passphrase.
-	 */
-	dropPassphrase?: boolean;
+export const MIN_PASSPHRASE = 10;
+
+/** A short reason a passphrase is not acceptable, or null. */
+export function passphraseProblem(p: string): string | null {
+	if ([...p].length < MIN_PASSPHRASE) return `Use at least ${MIN_PASSPHRASE} characters.`;
+	if (/^(.)\1+$/u.test(p)) return 'Use more than one repeated character.';
+	return null;
 }
 
 const CHECK_FAILED =
-	"The new copy of your key didn't open to the same key, so nothing was changed. Reload the page and try again.";
-
-/**
- * Open `text` (the JSON that will be uploaded) with `k` and check that the
- * secret inside has the public key `pk`. Throws if not.
- */
-export function checkWrapped(
-	text: string,
-	k: WrapKey,
-	publicOf: (secret: Bytes) => Bytes,
-	pk: Uint8Array
-): void {
-	let secret: Bytes | null = null;
-	let ok = false;
-	try {
-		const w: unknown = JSON.parse(text);
-		if (sameDerivation(w, k)) {
-			secret = unwrapWithKey(w, k);
-			ok = secret.length === 32 && equal(publicOf(secret), pk);
-		}
-	} catch {
-		ok = false;
-	} finally {
-		wipe(secret);
-	}
-	if (!ok) throw new UnwrapError('unsupported', CHECK_FAILED);
-}
+	"The new copy of your keys didn't open to the same keys, so nothing was changed. Reload the page and try again.";
 
 /**
  * Whether two JSON values are the same, whatever the order of their keys:
- * whether the wrapped copy the instance holds is the one this page sent.
- * Used when an upload's answer was lost (#250): the request may still have
- * been stored, and then the new recovery code must be shown.
+ * whether what the instance holds is what this page sent. Used when an
+ * upload's answer was lost (#250): the request may still have been stored,
+ * and then the new recovery code must be shown.
  */
 export function sameJson(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
@@ -88,143 +79,236 @@ export function sameJson(a: unknown, b: unknown): boolean {
 	return ka.every((k) => Object.hasOwn(ob, k) && sameJson(oa[k], ob[k]));
 }
 
-/** Run the Argon2id derivations a choice needs, reporting overall progress. */
-async function derive(
-	choice: RewrapChoice,
+/** Whether `w` (as read back from text) opens with `k` to `seed`. */
+function opensTo(w: unknown, k: WrapKey, seed: Uint8Array): boolean {
+	let got: Bytes | null = null;
+	try {
+		if (!sameDerivation(w, k)) return false;
+		got = unwrapWithKey(w, k);
+		return equal(got, seed);
+	} catch {
+		return false;
+	} finally {
+		wipe(got);
+	}
+}
+
+/** Run the Argon2id derivations for the copies being made, reporting overall progress. */
+async function deriveAll(
+	secrets: (string | null)[],
 	params: KdfParams,
 	onProgress?: Progress
-): Promise<{ pw: WrapKey | null; rc: WrapKey | null; recoveryCode: string | null }> {
-	if (choice.passphrase && choice.dropPassphrase) throw new Error('Nothing to change.');
-	if (!choice.passphrase && !choice.newRecovery && !choice.dropPassphrase) {
-		throw new Error('Nothing to change.');
-	}
-	const steps = Math.max(1, (choice.passphrase ? 1 : 0) + (choice.newRecovery ? 1 : 0));
+): Promise<(WrapKey | null)[]> {
+	const steps = Math.max(1, secrets.filter((s) => s !== null).length);
 	let done = 0;
-	const step = () => {
-		const from = done++ / steps;
-		return (f: number) => onProgress?.(from + f / steps);
-	};
-	const pw = choice.passphrase
-		? await deriveWrapKey(choice.passphrase, params, undefined, step())
-		: null;
-	const recoveryCode = choice.newRecovery ? generateRecoveryCode() : null;
+	const out: (WrapKey | null)[] = [];
 	try {
-		const rc = recoveryCode ? await deriveWrapKey(recoveryCode, params, undefined, step()) : null;
-		return { pw, rc, recoveryCode };
+		for (const s of secrets) {
+			if (s === null) {
+				out.push(null);
+				continue;
+			}
+			const from = done++ / steps;
+			out.push(await deriveWrapKey(s, params, undefined, (f) => onProgress?.(from + f / steps)));
+		}
+		return out;
 	} catch (e) {
-		wipe(pw?.key);
+		for (const k of out) wipe(k?.key);
 		throw e;
 	}
 }
 
-/** Wrap `secret` under `k` and check the result; returns its JSON text. */
-function wrapChecked(
-	secret: Bytes,
-	k: WrapKey,
-	publicOf: (secret: Bytes) => Bytes,
-	pk: Uint8Array
-): string {
-	const text = JSON.stringify(wrapWithKey(secret, k));
-	checkWrapped(text, k, publicOf, pk);
-	return text;
-}
+// ---- New keys -----------------------------------------------------------------
 
-export interface AllyRewrapped {
-	/** The new `wrapped_privkey`, as the JSON text to upload. */
-	wrapped: string;
-	recoveryCode: string | null;
+/** New keys, not yet uploaded: `PUT /v1/me/keys` or `POST /v1/me/keys/replace` takes `upload`. */
+export interface MadeKeys {
+	keys: AccountKeys;
+	upload: MyKeys;
+	/** Shown to the person once; it opens the keys from anywhere. */
+	recoveryCode: string;
 }
 
 /**
- * New `wrapped_privkey` for the unlocked ally key (`encSecret`, whose public
- * key is `encPk`). Whatever `choice` doesn't replace is kept from `current`,
- * the stored value.
+ * Make an account's keys (§15.2): a new seed, its keys and binding, and its
+ * copies under a new recovery code and, unless `passphrase` is null, a
+ * passphrase. Leave the passphrase out only where another copy the person
+ * can open on this device is kept right after: Faro Ally's device copy or
+ * a passkey copy (§15.3). Each copy is opened again from the text to be
+ * uploaded before this returns.
  */
-export async function rewrapAllyWrapped(
-	encSecret: Bytes,
-	encPk: Uint8Array,
-	current: unknown,
-	choice: RewrapChoice,
+export async function makeAccountKeys(
+	userId: string,
+	instanceId: string,
+	passphrase: string | null,
 	onProgress?: Progress,
-	params: KdfParams = DEFAULT_KDF
-): Promise<AllyRewrapped> {
-	const cur = (current && typeof current === 'object' ? current : {}) as Partial<AllyWrappedKey>;
-	const { pw, rc, recoveryCode } = await derive(choice, params, onProgress);
+	params: KdfParams = DEFAULT_KDF,
+	now = Date.now()
+): Promise<MadeKeys> {
+	const recoveryCode = generateRecoveryCode();
+	const seed = newAccountSeed();
+	const keys = accountKeysFromSeed(userId, seed);
+	wipe(seed);
+	let rc: WrapKey | null = null;
+	let pw: WrapKey | null = null;
 	try {
-		let pass: Record<string, unknown>;
-		if (pw) {
-			pass = JSON.parse(wrapChecked(encSecret, pw, encPublicKey, encPk));
-		} else if (choice.dropPassphrase) {
-			pass = {};
-		} else {
-			pass = { ...cur };
-			delete pass.recovery;
+		[rc, pw] = await deriveAll([recoveryCode, passphrase], params, onProgress);
+		const w: WrappedKeys = { v: WRAPPED_KEYS_VERSION, recovery: wrapWithKey(keys.seed, rc!) };
+		if (pw) w.passphrase = wrapWithKey(keys.seed, pw);
+		const text = wrappedKeysJson(w);
+		const back = parseWrappedKeys(text);
+		if (
+			!opensTo(back.recovery, rc!, keys.seed) ||
+			(pw && !opensTo(back.passphrase, pw, keys.seed)) ||
+			(!pw && back.passphrase)
+		) {
+			throw new UnwrapError('unsupported', CHECK_FAILED);
 		}
-		const recovery: unknown = rc
-			? JSON.parse(wrapChecked(encSecret, rc, encPublicKey, encPk))
-			: cur.recovery;
-		// Without a passphrase the recovery copy is the only one the instance
-		// holds: never upload a key that nothing opens.
-		if (choice.dropPassphrase && !recovery) {
-			throw new UnwrapError(
-				'unsupported',
-				'This key has no recovery code yet. Make a new recovery code first.'
-			);
+		const upload: MyKeys = {
+			...accountPublicKeys(keys, instanceId, now),
+			wrapped_keys: JSON.parse(text)
+		};
+		if (verifyAccountKeys(instanceId, userId, upload) !== null) {
+			throw new UnwrapError('unsupported', CHECK_FAILED);
 		}
-		const wrapped = JSON.stringify(recovery ? { ...pass, recovery } : pass);
-		// The passphrase copy is the outer object, so check it in place too.
-		if (pw) checkWrapped(wrapped, pw, encPublicKey, encPk);
-		return { wrapped, recoveryCode };
+		return { keys, upload, recoveryCode };
+	} catch (e) {
+		wipeAccountKeys(keys);
+		throw e;
 	} finally {
-		wipe(pw?.key, rc?.key);
+		wipe(rc?.key, pw?.key);
 	}
 }
 
-export interface MemberSecrets {
-	signSeed: Bytes;
-	signPk: Uint8Array;
-	encSecret: Bytes;
-	encPk: Uint8Array;
+// ---- Changing the copies --------------------------------------------------------
+
+/** What to change. At least one must be set. */
+export interface RewrapChoice {
+	/**
+	 * A passphrase to set or change to; null removes it (only together with
+	 * `newRecovery`); left out, the passphrase copy is kept as it is.
+	 */
+	passphrase?: string | null;
+	/** Make a new recovery code (the old one stops working). */
+	newRecovery?: boolean;
+	/** A passkey copy made and checked with `makePasskeyCopy` (passkey.ts). */
+	addPasskey?: PasskeyCopy;
+	/** The credential id (base64url) of a passkey copy to remove. */
+	removePasskey?: string;
 }
 
-export interface MemberRewrapped {
-	/** The JSON text of each new value, as signed in a `KeyRewrap`. */
-	wrapped_sign_key: string;
-	wrapped_enc_key: string;
-	recovery_wrapped: string;
+/** Why `choice` can't be made of `current`, or null. */
+export function rewrapProblem(current: WrappedKeys, choice: RewrapChoice): string | null {
+	const changesPassphrase = choice.passphrase !== undefined;
+	if (!changesPassphrase && !choice.newRecovery && !choice.addPasskey && !choice.removePasskey) {
+		return 'Nothing to change.';
+	}
+	if (choice.passphrase === null) {
+		if (!current.passphrase) return 'Your keys have no passphrase to remove.';
+		if (!choice.newRecovery) {
+			return 'A passphrase is removed only together with a new recovery code.';
+		}
+	}
+	const passkeys = current.passkeys ?? [];
+	if (choice.removePasskey && !passkeys.some((c) => c.credential_id === choice.removePasskey)) {
+		return 'That passkey has no copy of your keys.';
+	}
+	if (choice.addPasskey) {
+		const bad = validatePasskeyCopy(choice.addPasskey);
+		if (bad) return `That passkey copy can't be kept (${bad}).`;
+		const kept = passkeys.filter((c) => c.credential_id !== choice.removePasskey);
+		if (kept.some((c) => c.credential_id === choice.addPasskey!.credential_id)) {
+			return 'That passkey already has a copy of your keys.';
+		}
+		if (kept.length >= MAX_PASSKEY_COPIES) {
+			return `Your keys can have at most ${MAX_PASSKEY_COPIES} passkeys. Remove one first.`;
+		}
+	}
+	return null;
+}
+
+/** A signed `KeyRewrap` ready to upload (`PUT /v1/me/keys/wrapped`), and what it holds. */
+export interface Rewrapped {
+	body: Signed<KeyRewrap>;
+	/** The new copies, as read back from `body.wrapped_keys`. */
+	wrapped: WrappedKeys;
+	/** The new recovery code, if one was made: show it once. */
 	recoveryCode: string | null;
 }
 
 /**
- * New wrapped copies of the unlocked member keys. Whatever `choice` doesn't
- * replace is kept from `current`, the stored values.
+ * New copies of the unlocked `keys`, with `choice` made of `stored` (what
+ * `GET /v1/me/keys` served), signed into a `KeyRewrap` (§15.3). Whatever
+ * `choice` doesn't change is kept exactly as stored. Throws `UnwrapError`
+ * when the stored keys aren't `keys`, or a copy doesn't check out, and an
+ * `Error` with `rewrapProblem`'s sentence for a choice that can't be made.
  */
-export async function rewrapMemberWrapped(
-	keys: MemberSecrets,
-	current: { wrapped_sign_key: unknown; wrapped_enc_key: unknown; recovery_wrapped: unknown },
+export async function planRewrap(
+	keys: AccountKeys,
+	stored: MyKeys,
+	instanceId: string,
 	choice: RewrapChoice,
 	onProgress?: Progress,
-	params: KdfParams = DEFAULT_KDF
-): Promise<MemberRewrapped> {
-	const { pw, rc, recoveryCode } = await derive(choice, params, onProgress);
+	params: KdfParams = DEFAULT_KDF,
+	now = Date.now()
+): Promise<Rewrapped> {
+	if (
+		verifyAccountKeys(instanceId, keys.userId, stored) !== null ||
+		!keysMatch(keys, stored.sign_pubkey, stored.enc_pubkey)
+	) {
+		throw new UnwrapError('unsupported', 'The keys on the server are not the ones you unlocked.');
+	}
+	const current = readWrappedKeys(stored.wrapped_keys);
+	const problem = rewrapProblem(current, choice);
+	if (problem) throw new Error(problem);
+
+	const recoveryCode = choice.newRecovery ? generateRecoveryCode() : null;
+	const newPassphrase = typeof choice.passphrase === 'string' ? choice.passphrase : null;
+	let rc: WrapKey | null = null;
+	let pw: WrapKey | null = null;
 	try {
-		const sign = (k: WrapKey) => wrapChecked(keys.signSeed, k, signPublicKey, keys.signPk);
-		const enc = (k: WrapKey) => wrapChecked(keys.encSecret, k, encPublicKey, keys.encPk);
-		let recovery_wrapped = JSON.stringify(current.recovery_wrapped);
-		if (rc) {
-			const r: RecoveryWrapped = {
-				sign: JSON.parse(sign(rc)) as WrappedSecret,
-				enc: JSON.parse(enc(rc)) as WrappedSecret
-			};
-			recovery_wrapped = JSON.stringify(r);
-		}
-		return {
-			wrapped_sign_key: pw ? sign(pw) : JSON.stringify(current.wrapped_sign_key),
-			wrapped_enc_key: pw ? enc(pw) : JSON.stringify(current.wrapped_enc_key),
-			recovery_wrapped,
-			recoveryCode
+		[rc, pw] = await deriveAll([recoveryCode, newPassphrase], params, onProgress);
+		const next: WrappedKeys = {
+			v: WRAPPED_KEYS_VERSION,
+			recovery: rc ? wrapWithKey(keys.seed, rc) : current.recovery
 		};
+		const passphrase: WrappedSecret | undefined = pw
+			? wrapWithKey(keys.seed, pw)
+			: choice.passphrase === null
+				? undefined
+				: current.passphrase;
+		if (passphrase) next.passphrase = passphrase;
+		const passkeys = (current.passkeys ?? []).filter(
+			(c) => c.credential_id !== choice.removePasskey
+		);
+		if (choice.addPasskey) passkeys.push(choice.addPasskey);
+		if (passkeys.length) next.passkeys = passkeys;
+
+		// Read back the exact text to be signed and sent, and check each copy.
+		const text = wrappedKeysJson(next);
+		const back = parseWrappedKeys(text);
+		const ok =
+			(rc ? opensTo(back.recovery, rc, keys.seed) : sameJson(back.recovery, current.recovery)) &&
+			(pw
+				? opensTo(back.passphrase, pw, keys.seed)
+				: choice.passphrase === null
+					? !back.passphrase
+					: sameJson(back.passphrase ?? null, current.passphrase ?? null)) &&
+			sameJson(back.passkeys ?? [], passkeys);
+		if (!ok) throw new UnwrapError('unsupported', CHECK_FAILED);
+
+		const body = signWith(
+			keys.signSeed,
+			{
+				instance_id: instanceId,
+				account_id: keys.userId,
+				sign_pubkey: b64(keys.signPk),
+				issued_at_ms: now,
+				wrapped_keys: text
+			},
+			keyRewrapSigningBytes
+		);
+		return { body, wrapped: back, recoveryCode };
 	} finally {
-		wipe(pw?.key, rc?.key);
+		wipe(rc?.key, pw?.key);
 	}
 }

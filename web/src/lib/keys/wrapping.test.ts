@@ -1,257 +1,264 @@
-// Re-wrapping unlocked keys (wrapping.ts): the new copies open with the new
-// passphrase or recovery code to the same keys, whatever isn't replaced is
-// kept exactly, and a copy that doesn't hold the right key is refused.
-// Run with `npm test`.
+// Making the account keys and changing their copies (wrapping.ts): every
+// new copy opens to the same seed, whatever isn't changed is kept exactly,
+// the KeyRewrap is signed by the account, and a choice that would lock the
+// person out is refused. Run with `npm test`.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { equal, type Bytes } from '../crypto/bytes.ts';
-import { encPublicKey, signPublicKey } from '../crypto/keys.ts';
+import { verifyAccountKeys } from '../crypto/account.ts';
+import { b64, equal, unb64 } from '../crypto/bytes.ts';
+import { type KdfParams, UnwrapError } from '../crypto/passphrase.ts';
+import { keyRewrapSigningBytes, verifySigned } from '../crypto/proto.ts';
 import {
-	deriveWrapKey,
-	unwrapSecret,
-	UnwrapError,
-	wrapSecret,
-	wrapWithKey,
-	type KdfParams
-} from '../crypto/passphrase.ts';
-import { checkWrapped, rewrapAllyWrapped, rewrapMemberWrapped, sameJson } from './wrapping.ts';
+	MAX_PASSKEY_COPIES,
+	openPassphraseCopy,
+	openRecoveryCopy,
+	readWrappedKeys,
+	type WrappedKeys
+} from '../crypto/wrapped.ts';
+import type { MyKeys } from '../types.ts';
+import { makePasskeyCopy } from './passkey.ts';
+import {
+	makeAccountKeys,
+	passphraseProblem,
+	planRewrap,
+	rewrapProblem,
+	sameJson,
+	type MadeKeys,
+	type Rewrapped
+} from './wrapping.ts';
 
 /** Cheap enough for a test, still a real Argon2id run. */
-const cheap: KdfParams = { m_cost_kib: 256, t_cost: 1, p_cost: 1 };
+const cheap: KdfParams = { m_cost_kib: 256, t_cost: 2, p_cost: 1 };
+const INST = 'inst_test';
+const USER = 'usr_member01';
+const PASS = 'old passphrase';
 
-const secret = (b: number) => new Uint8Array(32).fill(b) as Bytes;
-const encSecret = secret(0x12);
-const encPk = encPublicKey(encSecret);
+const make = (passphrase: string | null = PASS): Promise<MadeKeys> =>
+	makeAccountKeys(USER, INST, passphrase, undefined, cheap, 1000);
+const wrappedOf = (s: MyKeys): WrappedKeys => readWrappedKeys(s.wrapped_keys);
+/** What the instance stores after a rewrap. */
+const after = (s: MyKeys, r: Rewrapped): MyKeys => ({
+	...s,
+	wrapped_keys: JSON.parse(r.body.wrapped_keys)
+});
 
-async function storedAllyKey() {
-	return {
-		...(await wrapSecret(encSecret, 'old passphrase', cheap)),
-		recovery: await wrapSecret(encSecret, 'OLD0-CODE', cheap)
-	};
-}
-
-async function opens(w: unknown, pass: string, expected: Uint8Array): Promise<boolean> {
+async function opens(
+	how: 'recovery' | 'passphrase',
+	w: WrappedKeys,
+	secret: string,
+	seed: Uint8Array
+): Promise<boolean> {
 	try {
-		return equal(await unwrapSecret(w, pass), expected);
+		const got =
+			how === 'recovery' ? await openRecoveryCopy(w, secret) : await openPassphraseCopy(w, secret);
+		return equal(got, seed);
 	} catch {
 		return false;
 	}
 }
 
-test('an ally key gets a new passphrase and keeps its recovery code', async () => {
-	const current = await storedAllyKey();
-	const r = await rewrapAllyWrapped(
-		encSecret,
-		encPk,
-		current,
-		{ passphrase: 'new passphrase', newRecovery: false },
+function passkey(m: MadeKeys, n: number) {
+	return makePasskeyCopy(
+		m.keys,
+		INST,
+		new Uint8Array(16).fill(n),
+		new Uint8Array(32).fill(n + 1),
+		new Uint8Array(32).fill(n + 2),
+		`Key ${n}`,
+		2000
+	);
+}
+
+test('new keys: bound, and each copy opens to the seed', async () => {
+	const steps: number[] = [];
+	const m = await makeAccountKeys(USER, INST, PASS, (f) => steps.push(f), cheap, 1000);
+	assert.equal(verifyAccountKeys(INST, USER, m.upload), null);
+	assert.equal(m.upload.sign_pubkey, b64(m.keys.signPk));
+	assert.equal(m.upload.enc_pubkey, b64(m.keys.encPk));
+	assert.equal(m.upload.enc_binding.endorsed_at_ms, 1000);
+	const w = wrappedOf(m.upload);
+	assert.equal(w.v, 2);
+	assert.ok(await opens('recovery', w, m.recoveryCode, m.keys.seed));
+	assert.ok(await opens('recovery', w, m.recoveryCode.toLowerCase(), m.keys.seed));
+	assert.ok(await opens('passphrase', w, PASS, m.keys.seed));
+	assert.ok(!(await opens('passphrase', w, 'not the passphrase', m.keys.seed)));
+	assert.ok(steps.length > 0 && steps.every((f) => f >= 0 && f <= 1));
+	// Without a passphrase, only the recovery copy (Faro Ally or a passkey keeps another).
+	const bare = await make(null);
+	assert.equal(wrappedOf(bare.upload).passphrase, undefined);
+	assert.ok(await opens('recovery', wrappedOf(bare.upload), bare.recoveryCode, bare.keys.seed));
+	// Two accounts never share keys.
+	assert.ok(!equal(m.keys.seed, bare.keys.seed));
+});
+
+test('a new passphrase keeps the recovery copy exactly, and the rewrap is signed', async () => {
+	const m = await make();
+	const r = await planRewrap(
+		m.keys,
+		m.upload,
+		INST,
+		{ passphrase: 'new passphrase' },
 		undefined,
-		cheap
+		cheap,
+		3000
 	);
 	assert.equal(r.recoveryCode, null);
-	const w = JSON.parse(r.wrapped);
-	assert.ok(await opens(w, 'new passphrase', encSecret));
-	assert.ok(!(await opens(w, 'old passphrase', encSecret)));
-	assert.deepEqual(w.recovery, current.recovery);
-	assert.ok(await opens(w.recovery, 'OLD0-CODE', encSecret));
-});
-
-test('an ally key gets a new recovery code and keeps its passphrase', async () => {
-	const current = await storedAllyKey();
-	let last = 0;
-	const r = await rewrapAllyWrapped(
-		encSecret,
-		encPk,
-		current,
-		{ passphrase: null, newRecovery: true },
-		(f) => (last = f),
-		cheap
-	);
-	assert.ok(r.recoveryCode);
-	assert.ok(last > 0.9 && last <= 1);
-	const w = JSON.parse(r.wrapped);
-	const { recovery: _old, ...pass } = current;
-	void _old;
-	const { recovery, ...kept } = w;
-	assert.deepEqual(kept, pass);
-	assert.ok(await opens(w, 'old passphrase', encSecret));
-	assert.ok(await opens(recovery, r.recoveryCode, encSecret));
-	assert.ok(!(await opens(recovery, 'OLD0-CODE', encSecret)));
-});
-
-test('an ally key gets both at once, and needs one of them', async () => {
-	const current = await storedAllyKey();
-	const r = await rewrapAllyWrapped(
-		encSecret,
-		encPk,
-		current,
-		{ passphrase: 'new passphrase', newRecovery: true },
-		undefined,
-		cheap
-	);
-	const w = JSON.parse(r.wrapped);
-	assert.ok(await opens(w, 'new passphrase', encSecret));
-	assert.ok(await opens(w.recovery, r.recoveryCode!, encSecret));
-	await assert.rejects(
-		rewrapAllyWrapped(encSecret, encPk, current, { passphrase: null, newRecovery: false }),
-		/Nothing to change/
-	);
-});
-
-test('an ally key stops having a passphrase, and gets one again', async () => {
-	const current = await storedAllyKey();
-	// Dropping it makes a new recovery code here, as Settings asks for.
-	const dropped = await rewrapAllyWrapped(
-		encSecret,
-		encPk,
-		current,
-		{ passphrase: null, newRecovery: true, dropPassphrase: true },
-		undefined,
-		cheap
-	);
-	const w = JSON.parse(dropped.wrapped);
-	assert.deepEqual(Object.keys(w), ['recovery']);
-	assert.ok(dropped.recoveryCode);
-	assert.ok(await opens(w.recovery, dropped.recoveryCode, encSecret));
-	assert.ok(!(await opens(w.recovery, 'OLD0-CODE', encSecret)));
-	assert.ok(!(await opens(w, 'old passphrase', encSecret)));
-
-	// Keeping the recovery code is allowed too, if there is one to keep.
-	const kept = await rewrapAllyWrapped(
-		encSecret,
-		encPk,
-		current,
-		{ passphrase: null, newRecovery: false, dropPassphrase: true },
-		undefined,
-		cheap
-	);
-	assert.deepEqual(JSON.parse(kept.wrapped), { recovery: current.recovery });
-	const { recovery: _none, ...passOnly } = current;
-	await assert.rejects(
-		rewrapAllyWrapped(
-			encSecret,
-			encPk,
-			passOnly,
-			{ passphrase: null, newRecovery: false, dropPassphrase: true },
-			undefined,
-			cheap
-		),
-		UnwrapError,
-		'a key nothing opens is never made'
-	);
-	await assert.rejects(
-		rewrapAllyWrapped(
-			encSecret,
-			encPk,
-			current,
-			{ passphrase: 'both at once', newRecovery: false, dropPassphrase: true },
-			undefined,
-			cheap
-		)
-	);
-
-	// Adding a passphrase to a key without one keeps its recovery code.
-	const added = await rewrapAllyWrapped(
-		encSecret,
-		encPk,
-		w,
-		{ passphrase: 'a new passphrase', newRecovery: false },
-		undefined,
-		cheap
-	);
-	const again = JSON.parse(added.wrapped);
-	assert.ok(await opens(again, 'a new passphrase', encSecret));
-	assert.deepEqual(again.recovery, w.recovery);
-});
-
-test('a copy that holds a different key is refused before upload', async () => {
-	// The secret in memory doesn't match the stored public key (a corrupted
-	// keyring, say): the new copy would lock the ally out, so nothing is made.
-	const other = await storedAllyKey();
-	await assert.rejects(
-		rewrapAllyWrapped(
-			secret(0x13),
-			encPk,
-			other,
-			{ passphrase: 'new passphrase', newRecovery: false },
-			undefined,
-			cheap
-		),
-		(e: unknown) => e instanceof UnwrapError && e.reason === 'unsupported'
-	);
-	const k = await deriveWrapKey('p', cheap);
-	const good = JSON.stringify(wrapWithKey(encSecret, k));
-	checkWrapped(good, k, encPublicKey, encPk);
-	const wrongKey = JSON.stringify(wrapWithKey(secret(0x14), k));
-	assert.throws(() => checkWrapped(wrongKey, k, encPublicKey, encPk), UnwrapError);
-	const k2 = await deriveWrapKey('p', cheap);
-	assert.throws(() => checkWrapped(good, k2, encPublicKey, encPk), UnwrapError, 'other salt');
-	const broken = JSON.parse(good);
-	broken.ciphertext = broken.ciphertext.slice(0, -4) + 'AAAA';
-	assert.throws(() => checkWrapped(JSON.stringify(broken), k, encPublicKey, encPk), UnwrapError);
-	assert.throws(() => checkWrapped('not json', k, encPublicKey, encPk), UnwrapError);
-});
-
-test('member keys round-trip through a re-wrap', async () => {
-	const keys = {
-		signSeed: secret(0x21),
-		signPk: signPublicKey(secret(0x21)),
-		encSecret: secret(0x31),
-		encPk: encPublicKey(secret(0x31))
-	};
-	const k = await deriveWrapKey('old passphrase', cheap);
-	const rk = await deriveWrapKey('OLD0-CODE', cheap);
-	const current = {
-		wrapped_sign_key: wrapWithKey(keys.signSeed, k),
-		wrapped_enc_key: wrapWithKey(keys.encSecret, k),
-		recovery_wrapped: {
-			sign: wrapWithKey(keys.signSeed, rk),
-			enc: wrapWithKey(keys.encSecret, rk)
+	assert.deepEqual(
+		{ ...r.body, sig: '', wrapped_keys: '' },
+		{
+			instance_id: INST,
+			account_id: USER,
+			sign_pubkey: m.upload.sign_pubkey,
+			issued_at_ms: 3000,
+			wrapped_keys: '',
+			sig: ''
 		}
-	};
-	const pass = await rewrapMemberWrapped(
-		keys,
-		current,
-		{ passphrase: 'new passphrase', newRecovery: false },
-		undefined,
-		cheap
 	);
-	assert.ok(await opens(JSON.parse(pass.wrapped_sign_key), 'new passphrase', keys.signSeed));
-	assert.ok(await opens(JSON.parse(pass.wrapped_enc_key), 'new passphrase', keys.encSecret));
-	assert.deepEqual(JSON.parse(pass.recovery_wrapped), current.recovery_wrapped);
+	assert.ok(verifySigned(m.keys.signPk, r.body, keyRewrapSigningBytes));
+	assert.ok(!verifySigned(m.keys.signPk, { ...r.body, issued_at_ms: 3001 }, keyRewrapSigningBytes));
+	const w = wrappedOf(after(m.upload, r));
+	assert.deepEqual(w, r.wrapped);
+	assert.ok(await opens('passphrase', w, 'new passphrase', m.keys.seed));
+	assert.ok(!(await opens('passphrase', w, PASS, m.keys.seed)));
+	assert.deepEqual(w.recovery, wrappedOf(m.upload).recovery);
+	assert.ok(await opens('recovery', w, m.recoveryCode, m.keys.seed));
+});
 
-	const code = await rewrapMemberWrapped(
-		keys,
-		current,
+test('a new recovery code keeps the passphrase copy, and the old code stops working', async () => {
+	const m = await make();
+	const r = await planRewrap(m.keys, m.upload, INST, { newRecovery: true }, undefined, cheap);
+	assert.ok(r.recoveryCode && r.recoveryCode !== m.recoveryCode);
+	const w = r.wrapped;
+	assert.ok(await opens('recovery', w, r.recoveryCode!, m.keys.seed));
+	assert.ok(!(await opens('recovery', w, m.recoveryCode, m.keys.seed)));
+	assert.deepEqual(w.passphrase, wrappedOf(m.upload).passphrase);
+});
+
+test('the passphrase is removed only together with a new recovery code', async () => {
+	const m = await make();
+	await assert.rejects(
+		planRewrap(m.keys, m.upload, INST, { passphrase: null }, undefined, cheap),
+		/only together with a new recovery code/
+	);
+	const r = await planRewrap(
+		m.keys,
+		m.upload,
+		INST,
 		{ passphrase: null, newRecovery: true },
 		undefined,
 		cheap
 	);
-	assert.deepEqual(JSON.parse(code.wrapped_sign_key), current.wrapped_sign_key);
-	assert.deepEqual(JSON.parse(code.wrapped_enc_key), current.wrapped_enc_key);
-	const r = JSON.parse(code.recovery_wrapped);
-	assert.ok(await opens(r.sign, code.recoveryCode!, keys.signSeed));
-	assert.ok(await opens(r.enc, code.recoveryCode!, keys.encSecret));
+	assert.equal(r.wrapped.passphrase, undefined);
+	assert.ok(await opens('recovery', r.wrapped, r.recoveryCode!, m.keys.seed));
+	// And set again later, keeping the new code.
+	const s = after(m.upload, r);
+	const again = await planRewrap(
+		m.keys,
+		s,
+		INST,
+		{ passphrase: 'third passphrase' },
+		undefined,
+		cheap
+	);
+	assert.ok(await opens('passphrase', again.wrapped, 'third passphrase', m.keys.seed));
+	assert.deepEqual(again.wrapped.recovery, r.wrapped.recovery);
+});
+
+test('passkey copies are added and removed, the other copies kept', async () => {
+	const m = await make();
+	const pk = passkey(m, 1);
+	const added = await planRewrap(m.keys, m.upload, INST, { addPasskey: pk }, undefined, cheap);
+	assert.deepEqual(added.wrapped.passkeys, [pk]);
+	assert.deepEqual(added.wrapped.recovery, wrappedOf(m.upload).recovery);
+	assert.deepEqual(added.wrapped.passphrase, wrappedOf(m.upload).passphrase);
+	const s = after(m.upload, added);
+	const second = passkey(m, 5);
+	const both = await planRewrap(m.keys, s, INST, { addPasskey: second }, undefined, cheap);
+	assert.deepEqual(both.wrapped.passkeys, [pk, second]);
+	const removed = await planRewrap(
+		m.keys,
+		after(s, both),
+		INST,
+		{ removePasskey: pk.credential_id },
+		undefined,
+		cheap
+	);
+	assert.deepEqual(removed.wrapped.passkeys, [second]);
+	// The last one removed: no passkeys field at all.
+	const none = await planRewrap(
+		m.keys,
+		s,
+		INST,
+		{ removePasskey: pk.credential_id },
+		undefined,
+		cheap
+	);
+	assert.equal(none.wrapped.passkeys, undefined);
+});
+
+test('choices that change nothing or would break the copies are refused', async () => {
+	const m = await make(null);
+	const w = wrappedOf(m.upload);
+	assert.match(rewrapProblem(w, {}) ?? '', /Nothing/);
+	assert.match(rewrapProblem(w, { passphrase: null, newRecovery: true }) ?? '', /no passphrase/);
+	assert.match(rewrapProblem(w, { removePasskey: b64(new Uint8Array(16)) }) ?? '', /no copy/);
+	const pk = passkey(m, 1);
+	const one: WrappedKeys = { ...w, passkeys: [pk] };
+	assert.match(rewrapProblem(one, { addPasskey: pk }) ?? '', /already/);
+	// Replacing a copy of the same credential in one go is fine.
+	assert.equal(rewrapProblem(one, { addPasskey: pk, removePasskey: pk.credential_id }), null);
+	const full: WrappedKeys = {
+		...w,
+		passkeys: Array.from({ length: MAX_PASSKEY_COPIES }, (_, i) => passkey(m, 10 + i * 3))
+	};
+	assert.match(rewrapProblem(full, { addPasskey: pk }) ?? '', /at most 8/);
+	assert.match(
+		rewrapProblem(w, { addPasskey: { ...pk, label: 'x'.repeat(65) } }) ?? '',
+		/can't be kept/
+	);
+	assert.equal(rewrapProblem(w, { passphrase: 'a passphrase' }), null);
+	assert.equal(rewrapProblem(w, { newRecovery: true }), null);
+});
+
+test('a rewrap of keys the server no longer has is refused', async () => {
+	const m = await make();
+	const other = await make();
 	await assert.rejects(
-		rewrapMemberWrapped(
-			{ ...keys, encSecret: secret(0x32) },
-			current,
-			{ passphrase: 'new passphrase', newRecovery: false },
-			undefined,
-			cheap
-		),
+		planRewrap(m.keys, other.upload, INST, { newRecovery: true }, undefined, cheap),
+		(e: unknown) => e instanceof UnwrapError && /not the ones you unlocked/.test(e.message)
+	);
+	// Stored keys whose binding doesn't verify.
+	const unbound = { ...m.upload, enc_binding: other.upload.enc_binding };
+	await assert.rejects(
+		planRewrap(m.keys, unbound, INST, { newRecovery: true }, undefined, cheap),
 		UnwrapError
 	);
+	// Another instance's.
+	await assert.rejects(
+		planRewrap(m.keys, m.upload, 'inst_other', { newRecovery: true }, undefined, cheap),
+		UnwrapError
+	);
+	// Unknown fields in the stored copies are dropped, as faro-crypto does.
+	const extra = { ...m.upload, wrapped_keys: { ...wrappedOf(m.upload), note: 'x' } };
+	const r = await planRewrap(
+		m.keys,
+		extra,
+		INST,
+		{ passphrase: 'new passphrase' },
+		undefined,
+		cheap
+	);
+	assert.ok(!('note' in JSON.parse(r.body.wrapped_keys)));
+	assert.ok(unb64(r.body.sig).length === 64);
 });
 
-test('a stored copy is recognised whatever its key order (#250)', async () => {
-	const w = await wrapSecret(encSecret, 'p', cheap);
-	const reordered = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(w).reverse())));
-	assert.ok(sameJson(reordered, w));
-	assert.ok(sameJson({ sign: w, enc: w }, { enc: reordered, sign: reordered }));
-	assert.ok(!sameJson({ ...w, nonce: 'x' }, w));
-	assert.ok(!sameJson({ ...w, extra: 1 }, w));
+test('passphrases and JSON comparison', () => {
+	assert.match(passphraseProblem('short') ?? '', /at least 10/);
+	assert.match(passphraseProblem('aaaaaaaaaaaa') ?? '', /repeated/);
+	assert.equal(passphraseProblem('a fine passphrase'), null);
+	assert.ok(sameJson({ a: 1, b: [1, { c: 2 }] }, { b: [1, { c: 2 }], a: 1 }));
+	assert.ok(!sameJson({ a: 1 }, { a: 1, b: undefined }));
 	assert.ok(!sameJson([1, 2], { 0: 1, 1: 2 }));
-	assert.ok(!sameJson(null, {}));
+	assert.ok(!sameJson({ a: '1' }, { a: 1 }));
 });

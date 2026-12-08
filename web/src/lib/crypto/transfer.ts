@@ -14,7 +14,13 @@
 
 import { concat, equal, fromUtf8, hex, randomBytes, utf8, wipe, type Bytes } from './bytes.ts';
 import { Canonical } from './canonical.ts';
-import { deriveKey, SEED_LEN } from './account.ts';
+import {
+	deriveKey,
+	openAccountKeys,
+	SEED_LEN,
+	wipeAccountKeys,
+	type AccountPublicKeys
+} from './account.ts';
 import { encPublicKey, isWeakX25519 } from './keys.ts';
 import { sealOpen, sealTo } from './seal.ts';
 
@@ -134,6 +140,17 @@ export class OpenedKeyTransfer {
 	confirm(typed: string): Bytes | null {
 		if (!this.#seed || !checkDigitsMatch(this.#check, typed)) return null;
 		return this.#seed.slice();
+	}
+
+	/**
+	 * Check the seed against the keys the instance stores for the account
+	 * (`openAccountKeys`, PROTOCOL.md §15.8 step 4), before the digits are
+	 * asked for. Throws `AccountKeyError`, or `KeyTransferError` once
+	 * forgotten. Nothing derived is kept.
+	 */
+	checkKeys(instanceId: string, accountId: string, stored: AccountPublicKeys) {
+		if (!this.#seed) throw new KeyTransferError('key transfer: forgotten');
+		wipeAccountKeys(openAccountKeys(this.#seed, instanceId, accountId, stored));
 	}
 
 	/** Forget the seed and the digits. */
