@@ -10,7 +10,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 
 1. [A few words you'll see](#1-a-few-words-youll-see)
 2. [Accepting the invitation](#2-accepting-the-invitation)
-3. [Your passphrase and recovery code](#3-your-passphrase-and-recovery-code)
+3. [Your keys and recovery code](#3-your-keys-and-recovery-code)
 4. [Comparing the safety code](#4-comparing-the-safety-code)
 5. [Reading what Faro shows you](#5-reading-what-faro-shows-you)
 6. [Choosing which emails you get](#6-choosing-which-emails-you-get)
@@ -29,12 +29,14 @@ That last part is the point. Faro exists to make honest conversations easier, no
 
 - **Member:** the person who uses Faro on their computer and invited you. Faro's pages call them one of the "People you support".
 - **Ally:** you. Someone a member trusts to see their reports and alerts.
+- **Your keys:** the one set of keys Faro makes for you, once, the first time something needs them. It's the same whether you are an ally, a member, or both.
 - **Instance:** the Faro service your invitation came from. A church, a college, a small group or one person runs it. Its name is at the top of each page.
 - **Operator:** the person or people who run your instance. (The admin console is where they work. This guide doesn't say "admin" or "server" for them.)
-- **Passphrase:** like a password, but longer, for example a few unrelated words strung together. You choose it. It unlocks what the member shares with you.
-- **Recovery code:** a long code Faro makes for you, as a spare key. If you forget your passphrase, the recovery code unlocks things instead. You can get a new one in **Settings**.
+- **Passphrase:** like a password, but longer, for example a few unrelated words strung together. You choose it, or leave it out if your device can open your keys another way. It unlocks what the member shares with you.
+- **Recovery code:** a long code Faro makes for you, as a spare key. It always opens your keys. If you forget your passphrase, the recovery code unlocks things instead. You can get a new one in **Settings**.
+- **Passkey:** a way to open your keys in a browser, with your device's own check (such as a fingerprint, face or PIN) instead of typing.
 - **Web filter:** the part of Faro that blocks websites a member chose, on a computer or an iPhone. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals.
-- **Safety code:** the 60 digits (12 groups of 5) that you and the member compare, to make sure the member is approving *you* and not an impostor. It is not the 16-character **fingerprint** that identifies a key, which you may see under **Settings → Your keys**.
+- **Safety code:** the 60 digits (12 groups of 5) that you and the member compare, to make sure the member is approving *you* and not an impostor. You compare one code for the two of you, once. It is the same on both screens. It is not the 16-character **fingerprint** that identifies a key, which you may see under **Settings → Your keys**.
 
 ## 2. Accepting the invitation
 
@@ -42,16 +44,20 @@ You'll get an email with the subject **"*Name* invited you to be their ally on *
 
 1. **Open the link** in the email. The page says **"You're invited to *instance*"**.
 2. **Sign in.** Click **Sign in with *your email***, then **Email me a sign-in link**. There is no password: Faro emails you a link instead. Open that link within 15 minutes, on the same computer and browser. The page it opens says you opened a sign-in link: click **Sign in** on it. That brings you back to the invitation. (If it doesn't, open the invitation link from the first email again.)
-3. **Set up your ally key.** Under **"Set up your ally key"**:
+3. **Make your keys.** The first time, the page shows **"Make your keys"**. Read [section 3](#3-your-keys-and-recovery-code) first. Choose how your keys open:
+   - A **Passphrase**, typed twice (under **Type it again**). It must be at least 10 characters.
+   - Or, if this device has a fingerprint or face check in the Faro Ally app, or a passkey in a browser, click the link that says so, for example **Use a passkey instead, with no passphrase**. Then no passphrase is needed.
+
+   Click **Make my keys**. It takes a few seconds.
+4. **Save your recovery code.** The page **"Save your recovery code"** shows it once and never again. Write it down, print it (**Print**) or copy it into a password manager (**Copy**). Then tick **I have saved my recovery code somewhere safe** and click **Continue**.
+5. **Accept.** The page now shows **Your name** and the button **Accept *Name*'s invitation**:
    - Type **Your name** as the member knows you. They see it when they approve you, and the member signs it into the list of people their devices report to, so their iPhone shows it too. If you change your name later, their phone shows the new one after the member next changes their allies.
-   - Choose a **Passphrase** and type it again under **Type it again**. It must be at least 10 characters. Read [section 3](#3-your-passphrase-and-recovery-code) first.
-   - Click **Create my key and accept**. It takes a few seconds.
-4. **Save your recovery code.** The page **"Save your recovery code"** shows it once and never again. Write it down, print it (**Print**) or copy it into a password manager (**Copy**). Then tick **I have saved my recovery code somewhere safe** and click **Show my safety code**.
-5. **Compare the safety code** with the member. The page now says **"Invitation accepted"** and shows a long row of numbers. See [section 4](#4-comparing-the-safety-code).
+   - Click **Accept *Name*'s invitation**.
+6. **Compare the safety code** with the member. The page now says **"Invitation accepted"** and shows a long row of numbers. See [section 4](#4-comparing-the-safety-code).
 
 Until the member approves you, you see nothing about them, and the **Supporting** page lists them under **Waiting for approval**.
 
-**If you are already someone else's ally,** step 3 is different: the page says **"Unlock your ally key"**. Type the passphrase you already have, click **Unlock**, then click **Accept *Name*'s invitation**. You use the same passphrase for everyone you support.
+**If you already have keys** (because you are someone else's ally, or a member), step 3 is different: the page says **"Unlock your keys"**. Unlock with your passphrase or another way ([section 3](#3-your-keys-and-recovery-code)), type **Your name** if the page asks, then click **Accept *Name*'s invitation**. You use the same keys for everyone you support.
 
 **If something goes wrong:**
 
@@ -59,15 +65,20 @@ Until the member approves you, you see nothing about them, and the **Supporting*
 - **"This invitation no longer works"**: it expired, was already used, or the link was cut short when copying it. Ask the member to send a new one.
 - **No sign-in email?** Check your spam folder. On the sign-in page, **Send another link** tries again.
 
-## 3. Your passphrase and recovery code
+## 3. Your keys and recovery code
 
-What the member shares with you is locked on their computer before it is sent, and only your passphrase (or your recovery code) can unlock it. It's unlocked inside your own browser. Your instance never sees your passphrase, so **nobody can reset it for you**, not even the people who run it.
+What the member shares with you is locked on their computer before it is sent, and only your keys can unlock it. It's unlocked inside your own browser. Your instance never sees your passphrase or your keys, so **nobody can reset them for you**, not even the people who run it.
+
+Your keys always have a **recovery code**. A **passphrase** is optional. Your keys can also open with a fingerprint or face check in the Faro Ally app, with a passkey in a browser, or with keys sent from another device.
 
 **Choosing a passphrase:**
 
 - Use at least 10 characters. A few unrelated words, like `kettle orbit marigold canyon`, are easy to remember and hard to guess.
 - Don't use one you use anywhere else, and don't tell anyone, including the member.
 - A password manager is a good place to keep it.
+- You can leave it out if this device has a fingerprint or face check, or a passkey. Without a passphrase, and without either of those on the device, you type your recovery code each time you unlock there.
+
+**Getting your keys on another device:** on the new device, choose **Get my keys from another device** on the unlock screen. It shows a QR code and a link. On a device where your keys are already unlocked, open **Settings**, under **Your keys**, and choose **Send my keys to another device**. Scan the QR code with the phone's camera, or paste the link. Confirm, and unlock again. The device you sent from then shows six digits. Type them into the new device; it gives you three tries. Only do this with a device that is yours and in front of you.
 
 **Keeping the recovery code safe:**
 
@@ -77,49 +88,52 @@ What the member shares with you is locked on their computer before it is sent, a
 
 **When Faro asks you to unlock:**
 
-You type your passphrase on the **Supporting** pages whenever Faro needs to show you details. It stays unlocked in that browser tab until you click **Lock** (top of the page), sign out, close or reload the tab, or leave it alone for 30 minutes. If that is too often, **Settings**, under **Your keys**, has **Lock my keys again**, where you can choose 2 or 8 hours instead; the choice is for that browser only. On a shared computer, keep it at 30 minutes, and click **Lock** and **Sign out** when you're done.
+You unlock your keys on the **Supporting** pages whenever Faro needs to show you details, with your passphrase or another way above. It stays unlocked in that browser tab until you click **Lock** (top of the page), sign out, close or reload the tab, or leave it alone for 30 minutes. If that is too often, **Settings**, under **Your keys**, has **Lock my keys again**, where you can choose 2 or 8 hours instead; the choice is for that browser only. On a shared computer, keep it at 30 minutes, and click **Lock** and **Sign out** when you're done.
 
-**If you forget your passphrase:** on any unlock screen, click **Forgot it? Use the recovery code** and type the recovery code instead. Faro then offers to set a new passphrase: click **Choose a new passphrase** in the note at the top of the page. Your recovery code keeps working afterwards.
+**If you forget your passphrase, or have none:** on any unlock screen, click **Forgot it? Use the recovery code** and type the recovery code instead. Then, in **Settings**, under **Your keys**, Faro asks you to choose a passphrase or add a passkey, so that you don't need the recovery code next time. Your recovery code keeps working afterwards.
 
-**Changing your passphrase or recovery code:** open **Settings** (your name, top right). Under **Your keys**:
+**Changing your passphrase or recovery code:** open **Settings** (your name, top right). Under **Your keys**, in the part called **Passphrase and recovery code**:
 
-- **Change my passphrase…** sets a new passphrase. Tick **Also make a new recovery code** if you want a new code too.
+- **Change my passphrase…** sets a new passphrase. (If you have none, the button says **Add a passphrase…**.) Tick **Also make a new recovery code** if you want a new code too.
+- **Remove my passphrase…** takes the passphrase away. It's offered only when a fingerprint, face or passkey can still open your keys.
 - **Get a new recovery code…** replaces your recovery code and keeps your passphrase. Use it if you lost the code, or think someone else has seen it. The old code stops working, and the new one is shown once, so save it.
 
 Faro may ask you to unlock first. Nothing changes for the members you support: your safety code stays the same, they aren't told, and you can still read everything they share.
 
-### If you lose your passphrase and your recovery code
+### If you lose every way to open your keys
 
-If you lose both, Faro can't get your key back, and nobody can reset it, not even the people who run your instance. You can't read what the members you support share with you, and until you do something about it they don't know that. What you can do is **replace the key with a new one**. You keep your account, and each member approves you again:
+If you lose your recovery code and every other way to open your keys (your passphrase if you have one, your passkeys, and your fingerprint or face), Faro can't get them back, and nobody can reset them, not even the people who run your instance. You can't read what the members you support share with you, and until you do something about it they don't know that. What you can do is **replace your keys with new ones**. You keep your account, and each member approves you again:
 
 1. **Tell each member first,** so the email they get isn't a surprise, and so they know it was really you.
-2. Open **Settings** and find **Replace a lost ally key** (the unlock screen links to it too, under the recovery code box). Click **Replace my ally key…** and read what it will do.
-3. **Confirm it's you.** Faro emails you a sign-in link, because this needs a sign-in from the last 10 minutes. Open it, and you're back on the same card.
-4. **Choose a passphrase for the new key,** tick the box that says you can't unlock the old one, and click **Replace my ally key**. Faro shows a **new recovery code** once. Save it.
-5. **Compare safety codes again** with each member ([section 4](#4-comparing-the-safety-code)). Your code is new, because your key is. It's on **People you support**, under **Waiting for approval**. When a member has approved you, you see what they share from then on.
+2. Open **Settings** and find **Replace lost keys** (the unlock screen links to it too, under **Lost your recovery code too?**). Click **Replace my keys…** and read what it will do.
+3. **Confirm it's you.** Click **Confirm it's you**. Faro emails you a sign-in link, because this needs a sign-in from the last 10 minutes. Open it, and you're back on the same card.
+4. **Choose how the new keys are locked:** a passphrase, or none. Tick the box that says you can't unlock your keys, and click **Replace my keys**. Faro shows a **new recovery code** once. Save it, tick **I have saved my recovery code somewhere safe**, and click **Continue**.
+5. **Compare safety codes again** with each member ([section 4](#4-comparing-the-safety-code)). Your code is new, because your keys are. It's on **People you support**, under **Waiting for approval**. When a member has approved you, you see what they share from then on.
 
-What happens when you replace your key:
+What happens when you replace your keys:
 
-- Each member you supported is emailed (**"*your name* replaced their ally key"**), and it shows in their feed and their other allies' feeds as **"*your name* replaced their ally key"**. Nobody can switch that off.
+- Each member you supported is emailed (**"*your name* replaced their keys"**), and it shows in their feed and their other allies' feeds as **"*your name* replaced their keys"**. Nobody can switch that off.
 - You stop being their ally until they approve you again. Until then you see nothing of theirs and get no emails about them.
-- What was shared with your old key stays unreadable, for good. Faro shows those items as **Not shared with you**.
-- In groups, you receive what people share with the whole group again once a facilitator confirms your new key. If you were a group's only facilitator, there is nobody who can confirm it; that was already so once the key was lost, and the group needs starting again.
-- You can replace your key once a day.
+- What was shared with your old keys stays unreadable, for good. Faro shows those items as **Not shared with you**.
+- In groups, you receive what people share with the whole group again once a facilitator confirms your new keys. If you were a group's only facilitator, there is nobody who can confirm it; that was already so once the keys were lost, and the group needs starting again.
+- You can replace your keys once a day.
 
-If you get an email saying your ally key was replaced and it wasn't you, someone else got into your account: sign in, end the other sessions under **Settings**, and tell the members you support **not** to approve the new key.
+If you get an email saying your keys were replaced and it wasn't you, someone else got into your account: sign in, end the other sessions under **Settings**, and tell the members you support **not** to approve the new keys.
 
-If you only want to stop being someone's ally, you can do that without your key ([section 7](#7-if-you-want-to-stop-being-an-ally)).
+If you only want to stop being someone's ally, you can do that without your keys ([section 7](#7-if-you-want-to-stop-being-an-ally)).
 
 ## 4. Comparing the safety code
 
 When you accept, the member has to approve you. Before they do, the two of you compare a **safety code**: 12 groups of 5 numbers that both of your screens show. If the numbers match, the member knows the person they are approving is really you, and that nobody (not even someone who broke into the instance) has slipped in their own key instead.
 
 1. **Meet in person or call each other.** Don't send the code by email or text message: the point is to hear it from each other.
-2. **Read your code out loud.** You find it on the **"Invitation accepted"** page, on the **Supporting** page under **Waiting for approval** (unlock with your passphrase first if it asks), or later in the **Safety code** tab on the member's page.
+2. **Read your code out loud.** You find it on the **"Invitation accepted"** page, on the **Supporting** page under **Waiting for approval** (unlock your keys first if it asks), or later in the **Safety code** tab on the member's page.
 3. **The member checks it** against the code on their screen (on their **Allies** page, under **Compare codes and approve**), ticks that it is the same, and clicks **Approve *your name***.
-4. **On your side, click We compared it and it matches.** The code then shows **✓ Checked**, and this browser remembers it.
+4. **On your side, click We compared it and it matches.** The code then shows **✓ Checked**. From then on you are shown as verified to each other everywhere: as an ally, as the person they support, in groups and on messages. It counts on every device you use.
 
-After that, if the member's key ever changes, this browser warns you: **"*Name*'s key has changed"**. That's normal if they set up Faro again from scratch. If they didn't, ask them before you trust anything on the page, and compare the new code.
+You compare one code for the two of you. If you are each other's ally, you compare it once, not twice.
+
+After that, if the member replaces their keys, you see **"*Name* replaced their keys"** wherever they are named. That's normal if they replaced them after losing them. If they didn't, ask them before you trust anything from them, and compare the new code.
 
 If you ever see **"The server lists a different key for you than the one you unlocked"**, don't let the member approve anything. Tell them and the person who runs the instance.
 
@@ -129,7 +143,7 @@ Click **Supporting** at the top of any page to see **"People you support"**. Cli
 
 ### Unlocking the details
 
-At first, the **Activity** tab shows only what your instance knows: *what kind* of thing happened and *when*, with **🔒 Details encrypted** underneath. Type your passphrase in the box headed **"Unlock to see the details"** and click **Unlock**. Faro then opens each item in your browser.
+At first, the **Activity** tab shows only what your instance knows: *what kind* of thing happened and *when*, with **🔒 Details encrypted** underneath. Unlock your keys in the box headed **"Unlock to see the details"**, with your passphrase or another way ([section 3](#3-your-keys-and-recovery-code)). Faro then opens each item in your browser.
 
 You only see things from after the member approved you. Older items say **"Not shared with you"**.
 
@@ -270,9 +284,9 @@ What happens:
 - Faro tells them by email (**"*your name* is no longer your ally"**) and in their feed (**"*your name* stopped being an ally"**). Their other allies see that in their feeds too.
 - They're asked to confirm their updated list of allies. Until they do, their computer still locks new items for you, but the server won't give you anything.
 
-If they invite you again later, you can accept with your existing passphrase.
+If they invite you again later, you can accept with your existing keys.
 
-**Deleting your Faro account** ends all of this at once: open **Settings** (your name, top right) and use **Delete your account** at the bottom. You need to have signed in within the last 10 minutes (it offers to send you a sign-in link), and you type your email address to confirm. Everyone you support, and their other allies, are emailed straight away, or in their next digest. For 7 days nothing else changes, you can still sign in, and every page has a **Cancel deletion** button. After that you stop being anyone's ally and your account, your ally key and your settings are deleted.
+**Deleting your Faro account** ends all of this at once: open **Settings** (your name, top right) and use **Delete your account** at the bottom. You need to have signed in within the last 10 minutes (it offers to send you a sign-in link), and you type your email address to confirm. Everyone you support, and their other allies, are emailed straight away, or in their next digest. For 7 days nothing else changes, you can still sign in, and every page has a **Cancel deletion** button. After that you stop being anyone's ally and your account, your keys and your settings are deleted.
 
 If the member removes you as an ally, Faro tells you, and their page says **"You aren't an ally for this person (any more)"**. A member can't remove an ally without the other allies being told either.
 
@@ -290,10 +304,10 @@ Someone runs the Faro instance your invitation came from: maybe your church's IT
 **They can't see:**
 
 - reports, flagged moments, pictures, web addresses or what triggered an alert. These are locked on the member's computer and only unlocked in your browser and the member's;
-- your passphrase, recovery code or key;
+- your passphrase, recovery code or keys;
 - a way in: they can't make themselves (or anyone else) someone's ally, and an admin account gives no access to anyone's reports.
 
-**One honest limit:** the web page you use to read reports comes from your instance. If the person running it changed that page on purpose, they could in principle capture your passphrase, and with it read what the member shares with you. So it matters that the instance is run by someone you trust. A separate desktop app for allies, which wouldn't depend on the server for this, is planned.
+**One honest limit:** the web page you use to read reports comes from your instance. If the person running it changed that page on purpose, they could in principle capture what you type to unlock your keys, and with it read what the member shares with you. So it matters that the instance is run by someone you trust. A separate desktop app for allies, which wouldn't depend on the server for this, is planned.
 
 Every instance publishes its own notice saying exactly what its operator can see. Click **What this instance can see** at the bottom of any Faro page to read it. The people who run your instance may also publish a longer privacy notice of their own, saying who they are, how long they keep backups and how to contact them (the Faro project gives them [a template](operators/PRIVACY-NOTICE.md)). Ask them for it if you can't find it.
 
@@ -322,6 +336,7 @@ Some people using Faro also belong to a **group**: a recovery group, a small gro
 
 - **Joining.** Someone invites you by email, or you ask to join a listed group (below). Open the invitation from the email, or choose **Look at it** under **Invitations** on the **Groups** page. Read the group's name, its description and who invited you, then choose **Join this group** or **No thanks**. Whoever invited you sees only whether you accepted.
 - **Leaving.** Open the group, choose **Leave group…**, then **Leave group**. The facilitators are told, unless the group is archived. You can leave an archived group, and untick your sharing there. Your alliances stay as they are.
+- **Writing and facilitating.** Anyone with their keys can write check-ins, replies and notes in a group, and can be asked to facilitate, whether or not they are someone's ally.
 - **Being asked to facilitate.** A facilitator can only *ask* you to facilitate. You become one only by accepting, within 14 days. The notice names whoever asked, never the group.
 - **Being asked, offered or partnered.** Proposals to you from people in a group wait under **Waiting for you** on the group's page. Someone can ask you to be their ally, offer to be yours, or suggest you partner up, which makes you allies of each other. Choose **Accept** or **Not now**, or **Decide later** to leave it. If you say no, the person is never told that. Their proposal shows as pending until it runs out after two weeks.
 - **Comparing safety codes.** Accepting doesn't make the alliance active yet. It waits under **Compare at your next meeting**. Meet in person or on a call, choose **Compare codes**, and follow [section 4](#4-comparing-the-safety-code). Each of you approves only your own side.
