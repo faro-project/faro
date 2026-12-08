@@ -17,16 +17,27 @@
 	import { api, ApiError, describeError } from '#lib/api.ts';
 	import { inviteIsFor, pendingInvite } from '#lib/keys/pending-invite.ts';
 	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
+	import { checkProtocol, ProtocolMismatchError } from '#lib/protocol.ts';
 	import { takeReturnTo } from '#lib/return-to.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { VerifyResponse, WellKnown } from '#lib/types.ts';
 
 	type State =
-		'loading' | 'missing' | 'ready' | 'verifying' | 'expired' | 'closed' | 'app' | 'error';
+		| 'loading'
+		| 'missing'
+		| 'ready'
+		| 'verifying'
+		| 'expired'
+		| 'closed'
+		| 'app'
+		| 'protocol'
+		| 'error';
 
 	let view = $state<State>('loading');
 	let error = $state('');
 	let instanceName = $state('');
+	/** Why this instance can't be used: it speaks another protocol version. */
+	let protocolError = $state('');
 	let token = '';
 	/** The app's own word for itself, from the instance's `app_sign_in` answer. */
 	let appLabel = $state('');
@@ -35,6 +46,7 @@
 
 	/** Take the token out of the fragment, and the fragment out of the URL. */
 	function readToken() {
+		if (protocolError) return;
 		if (!location.hash && view !== 'loading') return;
 		token = tokenFromHash(location.hash);
 		if (location.hash) {
@@ -48,8 +60,18 @@
 		readToken();
 		api
 			.get<WellKnown>('/.well-known/faro')
-			.then((w) => (instanceName = w.name))
-			.catch(() => {});
+			.then((w) => {
+				instanceName = checkProtocol(w).name;
+			})
+			.catch((e) => {
+				// An instance of another protocol version can't be used: say so now,
+				// before a sign-in that would lead to keys this page can't open.
+				if (e instanceof ProtocolMismatchError) {
+					protocolError = e.message;
+					token = '';
+					view = 'protocol';
+				}
+			});
 	});
 
 	async function verify() {
@@ -66,7 +88,7 @@
 				back === 'delete-account'
 					? `${resolve('/settings')}#delete-account`
 					: back === 'replace-key'
-						? `${resolve('/settings')}#replace-ally-key`
+						? `${resolve('/settings')}#replace-keys`
 						: back === 'admin-people'
 							? resolve('/admin/people')
 							: inviteIsFor(pendingInvite(), res.user.email)
@@ -104,7 +126,12 @@
 
 <h1>Sign in{instanceName ? ` to ${instanceName}` : ''}</h1>
 
-{#if view === 'ready' || view === 'verifying' || view === 'error'}
+{#if view === 'protocol'}
+	<section class="card">
+		<h2>This server can't be used</h2>
+		<div class="notice error" role="alert"><p>{protocolError}</p></div>
+	</section>
+{:else if view === 'ready' || view === 'verifying' || view === 'error'}
 	<section class="card">
 		{#if error}
 			<div class="notice error" role="alert">{error}</div>
