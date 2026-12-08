@@ -1237,7 +1237,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "faro-ally"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "faro-ally-app"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "faro-ally",
  "faro-ally-push",
@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "faro-ally-push"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "faro-ally",
  "faro-proto",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "faro-client"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "faro-core",
  "faro-crypto",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "faro-core"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "faro-crypto",
  "faro-proto",
@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "faro-crypto"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "argon2",
  "blake3",
@@ -1349,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "faro-proto"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1362,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "faro-update"
-version = "0.3.0-beta.1"
+version = "0.4.0-beta.1"
 dependencies = [
  "blake3",
  "faro-crypto",

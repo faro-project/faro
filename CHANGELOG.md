@@ -2,7 +2,7 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.3.0-beta.1 (in preparation)
+## 0.4.0-beta.1 (in preparation)
 
 ### Faro Ally (in development)
 
