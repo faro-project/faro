@@ -138,12 +138,12 @@ mod tests {
         InstanceId::new("inst_a")
     }
 
-    fn join(p: &P, role: GroupRole, with_sign: bool) -> RosterChange {
+    fn join(p: &P, role: GroupRole) -> RosterChange {
         RosterChange::Join {
             user_id: p.id.clone(),
             role,
             enc_pubkey: p.enc.public(),
-            sign_pubkey: with_sign.then(|| p.sign.public()),
+            sign_pubkey: Some(p.sign.public()),
         }
     }
 
@@ -172,16 +172,13 @@ mod tests {
         let a = p("usr_a");
         let mut s = RosterState::new(inst(), "g".into());
         assert_eq!(s.head, genesis_prev_hash(&inst(), "g"));
-        let g = f.sign.endorse(entry(
-            &s,
-            &f,
-            vec![join(&f, GroupRole::Facilitator, true)],
-            true,
-        ));
+        let g = f
+            .sign
+            .endorse(entry(&s, &f, vec![join(&f, GroupRole::Facilitator)], true));
         apply_entry(&mut s, &g).unwrap();
 
         // A forged signature (by someone else's key) is refused, state unchanged.
-        let e = entry(&s, &f, vec![join(&a, GroupRole::Participant, false)], true);
+        let e = entry(&s, &f, vec![join(&a, GroupRole::Participant)], true);
         let forged = a.sign.endorse(e.clone());
         let before = s.clone();
         assert_eq!(apply_entry(&mut s, &forged), Err(RosterError::BadSignature));
@@ -213,13 +210,64 @@ mod tests {
     fn weak_keys_are_refused() {
         let f = p("usr_f");
         let mut s = RosterState::new(inst(), "g".into());
-        let mut e = entry(&s, &f, vec![join(&f, GroupRole::Facilitator, true)], true);
+        let mut e = entry(&s, &f, vec![join(&f, GroupRole::Facilitator)], true);
         if let RosterChange::Join { enc_pubkey, .. } = &mut e.changes[0] {
             *enc_pubkey = EncPublicKey([0; 32]);
         }
         assert_eq!(
             apply_entry(&mut s, &f.sign.endorse(e)),
             Err(RosterError::WeakKey(f.id.clone()))
+        );
+    }
+
+    #[test]
+    fn everyone_joins_with_their_signing_key() {
+        // Protocol version 2: a participant without a signing key is
+        // refused before any key work, in an entry or a snapshot.
+        let f = p("usr_f");
+        let a = p("usr_a");
+        let mut s = RosterState::new(inst(), "g".into());
+        let mut no_key = join(&a, GroupRole::Participant);
+        if let RosterChange::Join { sign_pubkey, .. } = &mut no_key {
+            *sign_pubkey = None;
+        }
+        let e = entry(&s, &f, vec![no_key, join(&f, GroupRole::Facilitator)], true);
+        assert_eq!(
+            apply_entry(&mut s, &f.sign.endorse(e)),
+            Err(RosterError::NoSigningKey(a.id.clone()))
+        );
+        let e = entry(
+            &s,
+            &f,
+            vec![
+                join(&a, GroupRole::Participant),
+                join(&f, GroupRole::Facilitator),
+            ],
+            true,
+        );
+        apply_entry(&mut s, &f.sign.endorse(e)).unwrap();
+        let mut snap = s.snapshot(2, f.id.clone()).unwrap();
+        snap.members[0].sign_pubkey = None;
+        assert_eq!(
+            verify_snapshot(&f.sign.endorse(snap)),
+            Err(RosterError::NoSigningKey(a.id.clone()))
+        );
+        // An unusable signing key is refused like a weak encryption key.
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        let e = entry(
+            &s,
+            &f,
+            vec![RosterChange::Keys {
+                user_id: a.id.clone(),
+                enc_pubkey: a.enc.public(),
+                sign_pubkey: Some(SignPublicKey(identity)),
+            }],
+            true,
+        );
+        assert_eq!(
+            apply_entry(&mut s, &f.sign.endorse(e)),
+            Err(RosterError::WeakKey(a.id.clone()))
         );
     }
 

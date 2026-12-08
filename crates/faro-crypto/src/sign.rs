@@ -4,7 +4,7 @@ use crate::CryptoError;
 use ed25519_dalek::Signer;
 use faro_proto::api::{Heartbeat, SignedHeartbeat};
 use faro_proto::keys::{
-    AllyEndorsement, DeviceEndorsement, KeyRewrap, MemberEncKeyBinding, RecipientManifest, Signed,
+    DeviceEndorsement, KeyRewrap, MemberEncKeyBinding, PersonEndorsement, RecipientManifest, Signed,
 };
 use faro_proto::report::ReportHeader;
 use faro_proto::roster::{RosterEntry, RosterSnapshot};
@@ -25,7 +25,7 @@ macro_rules! impl_signed_bytes {
 }
 impl_signed_bytes!(
     EventHeader,
-    AllyEndorsement,
+    PersonEndorsement,
     DeviceEndorsement,
     KeyRewrap,
     MemberEncKeyBinding,
@@ -151,18 +151,36 @@ mod tests {
 
     #[test]
     fn endorsement_roundtrip() {
-        let member = SigningKey::generate();
-        let e = member.endorse(AllyEndorsement {
+        let signer = SigningKey::generate();
+        let e = signer.endorse(PersonEndorsement {
             instance_id: InstanceId::new("inst_a"),
-            member_id: UserId::new("usr_m"),
-            ally_id: UserId::new("usr_a"),
-            ally_enc_pubkey: EncPublicKey([4; 32]),
+            signer_id: UserId::new("usr_m"),
+            subject_id: UserId::new("usr_a"),
+            subject_sign_pubkey: SigningKey::generate().public(),
             endorsed_at_ms: 10,
         });
-        assert!(verify_signed(&member.public(), &e).is_ok());
+        assert!(verify_signed(&signer.public(), &e).is_ok());
         let mut forged = e.clone();
-        forged.body.ally_enc_pubkey = EncPublicKey([5; 32]);
-        assert!(verify_signed(&member.public(), &forged).is_err());
-        let _ = DeviceId::new("dev_x");
+        forged.body.subject_sign_pubkey = SigningKey::generate().public();
+        assert!(verify_signed(&signer.public(), &forged).is_err());
+        let d = signer.endorse(DeviceEndorsement {
+            instance_id: InstanceId::new("inst_a"),
+            member_id: UserId::new("usr_m"),
+            device_id: DeviceId::new("dev_x"),
+            device_sign_pubkey: SigningKey::generate().public(),
+            endorsed_at_ms: 10,
+            min_manifest: faro_proto::keys::ManifestRef {
+                version: 1,
+                hash: faro_proto::Hash32::ZERO,
+            },
+        });
+        assert!(verify_signed(&signer.public(), &d).is_ok());
+        let b = signer.endorse(MemberEncKeyBinding {
+            instance_id: InstanceId::new("inst_a"),
+            member_id: UserId::new("usr_m"),
+            member_enc_pubkey: EncPublicKey([4; 32]),
+            endorsed_at_ms: 10,
+        });
+        assert!(verify_signed(&signer.public(), &b).is_ok());
     }
 }
