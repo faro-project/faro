@@ -484,7 +484,7 @@ mod tests {
             instance_id: f.enrollment.instance_id.clone(),
             member_id: f.enrollment.member_id.clone(),
             version,
-            prev_hash: (version > 1).then(|| faro_proto::Hash32([9; 32])),
+            prev_hash: (version > 1).then_some(faro_proto::Hash32([9; 32])),
             issued_at_ms: 1000 + version as i64,
             member_enc_pubkey: member.enc_pubkey(),
             allies: allies

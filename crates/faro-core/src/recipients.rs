@@ -332,9 +332,7 @@ pub(crate) mod tests {
     use crate::writer::{open_event_body, EventWriter};
     use faro_crypto::{AccountKeys, ChainHead, EncryptionKeypair, SigningKey};
     use faro_proto::body::EventBody;
-    use faro_proto::keys::{
-        RecipientManifest, Signed, MANIFEST_FORMAT, MAX_MANIFEST_ALLIES,
-    };
+    use faro_proto::keys::{RecipientManifest, Signed, MANIFEST_FORMAT, MAX_MANIFEST_ALLIES};
     use faro_proto::{DeviceId, Signature, SignedEvent, Urgency};
 
     pub(crate) struct Fixture {

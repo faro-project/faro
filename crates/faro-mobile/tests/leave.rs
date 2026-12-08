@@ -183,10 +183,8 @@ async fn allies_come_from_the_manifest_the_member_signed() {
     );
     // The code the member and the ally compared when the ally was approved:
     // over the two signing keys.
-    let code = faro_proto::keys::safety_code(
-        &w.member_keys.sign.public(),
-        &w.ally.keys.sign.public(),
-    );
+    let code =
+        faro_proto::keys::safety_code(&w.member_keys.sign.public(), &w.ally.keys.sign.public());
     assert_eq!(info.allies[0].safety_code, code);
 
     // The member re-signs, naming the ally differently (they renamed

@@ -115,7 +115,7 @@ async fn well_known(State(s): State<Shared>) -> Json<WellKnown> {
         identity_pubkey: m.identity,
         server_version: "0.0.0".into(),
         min_client_version: "0.1.0".into(),
-        protocol: 1,
+        protocol: faro_proto::api::PROTOCOL_VERSION,
         ally_app: None,
     })
 }
@@ -566,7 +566,15 @@ async fn full_lifecycle_against_mock_instance() {
     .await;
 
     // ---- manifest: removal accepted, rollback refused ---------------------
-    let v2 = manifest_doc(&member, &instance_id, &member_id, 2, &member_enc, &[], Some(&v1));
+    let v2 = manifest_doc(
+        &member,
+        &instance_id,
+        &member_id,
+        2,
+        &member_enc,
+        &[],
+        Some(&v1),
+    );
     shared.lock().unwrap().manifest = v2.clone();
     handle.refresh_manifest_now();
     wait_for(&handle, "manifest v2", |s| {
