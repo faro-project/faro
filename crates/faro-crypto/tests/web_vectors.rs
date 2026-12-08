@@ -11,12 +11,22 @@
 //!
 //! The `from_web` section goes the other way: secrets the TypeScript code
 //! wrapped and signatures it made, which this test opens and verifies.
-//! `npm run vectors` in `web/` (re)writes that section.
+//! `npm run vectors` in `web/` (re)writes that section. Each of its entries
+//! is checked only when it is there, so an entry the web app hasn't made
+//! yet (or a structure that changed and must be made again) is skipped.
 //!
 //! Regenerate the Rust-made part (keeping `from_web`) with
 //! `FARO_BLESS=1 cargo test -p faro-crypto --test web_vectors`. Sealed boxes
-//! and wrapped secrets are randomized, so blessing changes them; everything
-//! else is deterministic.
+//! and wrapped secrets are randomized: blessing keeps the ones already in
+//! the file ([`RANDOMIZED`]), which the test still opens, and makes only
+//! the missing ones. Everything else is deterministic.
+//!
+//! Protocol version 2 (PROTOCOL.md §15) added the account key vectors
+//! (`account_keys`, `manifest_v4`, `person_endorsement`, `person_status`,
+//! `key_rewrap_v2`, `wrapped_keys`, `key_transfer`, `passkey_copy`), made
+//! with keys derived from account seeds. Structures that didn't change
+//! (events, items, block lists, group messages, the device endorsement)
+//! keep the fixed keys of `keys` and their exact vectors.
 
 // `generate`'s one `json!` is large enough to need more than the default 128.
 #![recursion_limit = "256"]
@@ -27,10 +37,12 @@ use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::{Identity, IsIdentity};
 use faro_crypto::roster::{apply_entry, open_epoch_key, verify_snapshot, SignedRosterEntry};
 use faro_crypto::{
-    open_block_list, open_group_message, open_group_message_with_epoch, open_item,
-    passphrase_bytes, seal_block_list, seal_group_message, seal_group_message_to_epoch, seal_item,
-    seal_to, unwrap_secret, unwrap_with_passphrase, verify, verify_group_message, verify_inbox_key,
-    verify_signed, wrap_secret, EncryptionKeypair, KdfParams, Recipient, SigningKey, WrappedSecret,
+    key_transfer_id, open_block_list, open_group_message, open_group_message_with_epoch, open_item,
+    open_key_transfer, passkey_copy_aad, passphrase_bytes, person_status, seal_block_list,
+    seal_group_message, seal_group_message_to_epoch, seal_item, seal_key_transfer, seal_to,
+    unwrap_secret, unwrap_with_passphrase, validate_manifest_keys, verify, verify_group_message,
+    verify_inbox_key, verify_signed, wrap_secret, AccountKeys, AccountSeed, EncryptionKeypair,
+    KdfParams, PasskeyCopy, PersonStatus, Recipient, SigningKey, WrappedKeys, WrappedSecret,
 };
 use faro_proto::block::{
     block_list_aad, device_recipient, BlockList, DeviceInboxKey, SealedBlockList,
@@ -44,9 +56,9 @@ use faro_proto::group::{
     SealedGroupMessage,
 };
 use faro_proto::keys::{
-    key_id, safety_code, sanitize_ally_name, AllyEndorsement, AllyKeyRewrap, DeviceEndorsement,
-    KeyRewrap, ManifestAlly, ManifestRef, MemberEncKeyBinding, ProvenAllyKeyRewrap,
-    RecipientManifest, Signed, MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2, MANIFEST_FORMAT_V3,
+    key_id, safety_code, sanitize_ally_name, AccountPublicKeys, DeviceEndorsement, KeyRewrap,
+    ManifestAlly, ManifestRef, MemberEncKeyBinding, PersonEndorsement, RecipientManifest, Signed,
+    MANIFEST_FORMAT,
 };
 use faro_proto::report::ReportHeader;
 use faro_proto::roster::{
@@ -173,50 +185,185 @@ fn block_list_readers(member_enc: EncPublicKey) -> Vec<Recipient> {
     ]
 }
 
-fn manifest() -> RecipientManifest {
+/// The account seeds of the protocol version 2 vectors (PROTOCOL.md §15.2).
+const MEMBER_SEED: [u8; 32] = [0xa1; 32];
+const ALLY_A_SEED: [u8; 32] = [0xa2; 32];
+const ALLY_B_SEED: [u8; 32] = [0xa3; 32];
+
+fn account(seed: &[u8; 32]) -> AccountKeys {
+    AccountKeys::from_seed(AccountSeed::from_bytes(seed))
+}
+
+/// The member's, ally A's and ally B's account keys, from their seeds.
+fn accounts() -> [(&'static str, [u8; 32]); 3] {
+    [
+        (MEMBER, MEMBER_SEED),
+        (ALLY_A, ALLY_A_SEED),
+        (ALLY_B, ALLY_B_SEED),
+    ]
+}
+
+/// When every account bound its encryption key.
+const BOUND_AT_MS: i64 = 1_790_000_000_000;
+
+/// One account's public keys, as the instance serves them.
+fn public_keys(id: &str, seed: &[u8; 32]) -> AccountPublicKeys {
+    account(seed).public_keys(InstanceId::new(INSTANCE), UserId::new(id), BOUND_AT_MS)
+}
+
+/// The member's first recipient manifest in format 4, listing both allies
+/// with their account keys and names that need no sanitizing (the
+/// sanitizer has its own vectors, `ALLY_NAMES`).
+fn manifest_v4() -> RecipientManifest {
+    let ally = |id: &str, seed: &[u8; 32], name: &str| {
+        let k = account(seed);
+        ManifestAlly {
+            ally_id: UserId::new(id),
+            sign_pubkey: k.sign_pubkey(),
+            enc_pubkey: k.enc_pubkey(),
+            name: name.into(),
+        }
+    };
     RecipientManifest {
-        format: MANIFEST_FORMAT_V1,
+        format: MANIFEST_FORMAT,
         instance_id: InstanceId::new(INSTANCE),
         member_id: UserId::new(MEMBER),
-        version: 3,
+        version: 1,
         prev_hash: None,
         issued_at_ms: 1_790_000_000_123,
-        member_enc_pubkey: member_enc().public(),
+        member_enc_pubkey: account(&MEMBER_SEED).enc_pubkey(),
         allies: vec![
-            ManifestAlly {
-                ally_id: UserId::new(ALLY_A),
-                enc_pubkey: ally_a().public(),
-                name: None,
-            },
-            ManifestAlly {
-                ally_id: UserId::new(ALLY_B),
-                enc_pubkey: ally_b().public(),
-                name: None,
-            },
+            ally(ALLY_A, &ALLY_A_SEED, "Zoë Ångström 🙏"),
+            ally(ALLY_B, &ALLY_B_SEED, ""),
         ],
     }
 }
 
-/// `manifest()` in format 2, with names that need no sanitizing (the
-/// sanitizer has its own vectors, `ALLY_NAMES`).
-fn manifest_v2() -> RecipientManifest {
-    let mut m = manifest();
-    m.format = MANIFEST_FORMAT_V2;
-    m.version = 4;
-    m.allies[0].name = Some("Zoë Ångström 🙏".into());
-    m.allies[1].name = Some(String::new());
-    m
-}
-
-/// `manifest_v2()`'s successor in format 3, linked to it by `prev_hash`.
-fn manifest_v3() -> RecipientManifest {
-    let prev = manifest_v2();
+/// `manifest_v4()`'s successor, linked to it by `prev_hash`: ally B removed.
+fn manifest_v4_next() -> RecipientManifest {
+    let prev = manifest_v4();
     let mut m = prev.clone();
-    m.format = MANIFEST_FORMAT_V3;
     m.version = prev.version + 1;
     m.prev_hash = Some(prev.hash());
     m.issued_at_ms = prev.issued_at_ms + 1;
+    m.allies.truncate(1);
     m
+}
+
+/// `subject`'s keys as `signer` compared them.
+fn person_endorsement(signer: &str, subject: &str, subject_seed: &[u8; 32]) -> PersonEndorsement {
+    PersonEndorsement {
+        instance_id: InstanceId::new(INSTANCE),
+        signer_id: UserId::new(signer),
+        subject_id: UserId::new(subject),
+        subject_sign_pubkey: account(subject_seed).sign_pubkey(),
+        endorsed_at_ms: 1_790_000_200_000,
+    }
+}
+
+/// The `wrapped_keys` text the `KeyRewrap` vector signs: exact text, never
+/// re-serialized.
+const REWRAP_WRAPPED_KEYS: &str = r#"{"v":2,"note":"pässwörd ✓","recovery":{}}"#;
+
+fn key_rewrap_v2() -> KeyRewrap {
+    KeyRewrap {
+        instance_id: InstanceId::new(INSTANCE),
+        account_id: UserId::new(MEMBER),
+        sign_pubkey: account(&MEMBER_SEED).sign_pubkey(),
+        issued_at_ms: 1_790_000_300_000,
+        wrapped_keys: REWRAP_WRAPPED_KEYS.into(),
+    }
+}
+
+/// The recovery code and passphrase the `wrapped_keys` vector is wrapped
+/// under (the passphrase typed decomposed, so its NFC form is what opens).
+const RECOVERY_CODE: &str = "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789";
+const ACCOUNT_PASSPHRASE: &str = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t ✓";
+
+/// The receiving device's one-use key of the key transfer vector, and the
+/// digits the sending device shows.
+const TRANSFER_SECRET: [u8; 32] = [0x5a; 32];
+const TRANSFER_CHECK: &str = "042917";
+
+/// The passkey copy vector's PRF output and credential.
+const PRF_OUTPUT: [u8; 32] = [0x6b; 32];
+const PRF_SALT: [u8; 32] = [0x7c; 32];
+const CREDENTIAL_ID: &[u8] = b"credential-0001\xff";
+
+/// The canonical bytes a key transfer seals (PROTOCOL.md §15.8), rebuilt
+/// here so the vector pins them independently of `seal_key_transfer`.
+fn key_transfer_payload(t_pk: &EncPublicKey, check: &str, seed: &[u8; 32]) -> Vec<u8> {
+    faro_proto::encoding::Canonical::new("faro/key-transfer/v1")
+        .str(INSTANCE)
+        .str(MEMBER)
+        .fixed(t_pk.as_bytes())
+        .str(check)
+        .fixed(seed)
+        .finish()
+}
+
+/// Cases for `person_status` (PROTOCOL.md §15.4): what the member sees for
+/// ally A, given what the instance serves and the endorsement it holds.
+fn person_status_cases() -> Value {
+    let me = UserId::new(MEMBER);
+    let inst = InstanceId::new(INSTANCE);
+    let ms = account(&MEMBER_SEED);
+    let served = public_keys(ALLY_A, &ALLY_A_SEED);
+    let good = ms
+        .signing_key()
+        .endorse(person_endorsement(MEMBER, ALLY_A, &ALLY_A_SEED));
+    // Ally A replaced their keys: the instance serves ally B's seed's keys
+    // for them now.
+    let replaced = public_keys(ALLY_A, &ALLY_B_SEED);
+    // An encryption key whose binding is for another account.
+    let mut unbound = served.clone();
+    unbound.enc_binding =
+        account(&ALLY_A_SEED).bind(inst.clone(), UserId::new(ALLY_B), BOUND_AT_MS);
+    // Signed by the subject, not by the member.
+    let by_subject = account(&ALLY_A_SEED)
+        .signing_key()
+        .endorse(person_endorsement(MEMBER, ALLY_A, &ALLY_A_SEED));
+    // Signed by the member, but naming ally B as the subject.
+    let other_subject = ms
+        .signing_key()
+        .endorse(person_endorsement(MEMBER, ALLY_B, &ALLY_A_SEED));
+    let cases: Vec<(&str, &AccountPublicKeys, Option<&Signed<PersonEndorsement>>)> = vec![
+        ("verified", &served, Some(&good)),
+        ("no endorsement", &served, None),
+        ("keys replaced", &replaced, Some(&good)),
+        ("binding for another account", &unbound, Some(&good)),
+        ("signed by the subject", &served, Some(&by_subject)),
+        ("another subject", &served, Some(&other_subject)),
+    ];
+    Value::Array(
+        cases
+            .into_iter()
+            .map(|(name, keys, e)| {
+                let status = match person_status(
+                    &inst,
+                    &me,
+                    &ms.sign_pubkey(),
+                    &UserId::new(ALLY_A),
+                    keys,
+                    e,
+                ) {
+                    PersonStatus::Verified => "verified",
+                    PersonStatus::Unverified => "unverified",
+                    PersonStatus::KeysReplaced => "keys_replaced",
+                    PersonStatus::BadKeys => "bad_keys",
+                };
+                json!({
+                    "name": name,
+                    "me": MEMBER,
+                    "my_sign_pubkey": ms.sign_pubkey(),
+                    "person": ALLY_A,
+                    "served": keys,
+                    "endorsement": e,
+                    "status": status,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Inputs for `sanitize_ally_name`: the web app's `sanitizeAllyName` must
@@ -253,7 +400,16 @@ fn device_endorsement() -> DeviceEndorsement {
         device_id: DeviceId::new(DEVICE),
         device_sign_pubkey: device_sign().public(),
         endorsed_at_ms: 1_790_000_100_000,
-        min_manifest: manifest().reference(),
+        // The reference of a format 1 manifest from before protocol version
+        // 2, kept as a constant so this vector's bytes stay as they were:
+        // the endorsement's encoding doesn't depend on what the hash is of.
+        min_manifest: ManifestRef {
+            version: 3,
+            hash: Hash32::from_prefixed_hex(
+                "b3:0a7c32b0f8ec8d6ca0f57536ceaad99fef111c26f9ed4b83368da9b266aa53b6",
+            )
+            .unwrap(),
+        },
     }
 }
 
@@ -310,44 +466,12 @@ fn report_header() -> ReportHeader {
     }
 }
 
-fn ally_endorsement() -> AllyEndorsement {
-    AllyEndorsement {
-        instance_id: InstanceId::new(INSTANCE),
-        member_id: UserId::new(MEMBER),
-        ally_id: UserId::new(ALLY_A),
-        ally_enc_pubkey: ally_a().public(),
-        endorsed_at_ms: 1_790_000_200_000,
-    }
-}
-
 fn member_binding() -> MemberEncKeyBinding {
     MemberEncKeyBinding {
         instance_id: InstanceId::new(INSTANCE),
         member_id: UserId::new(MEMBER),
         member_enc_pubkey: member_enc().public(),
         endorsed_at_ms: 1_790_000_000_000,
-    }
-}
-
-fn key_rewrap() -> KeyRewrap {
-    KeyRewrap {
-        instance_id: InstanceId::new(INSTANCE),
-        member_id: UserId::new(MEMBER),
-        sign_pubkey: member_sign().public(),
-        issued_at_ms: 1_790_000_300_000,
-        wrapped_sign_key: r#"{"v":1,"note":"pässwörd ✓"}"#.into(),
-        wrapped_enc_key: "{}".into(),
-        recovery_wrapped: r#"{"sign":{},"enc":{}}"#.into(),
-    }
-}
-
-fn ally_key_rewrap() -> AllyKeyRewrap {
-    AllyKeyRewrap {
-        instance_id: InstanceId::new(INSTANCE),
-        ally_id: UserId::new(ALLY_A),
-        enc_pubkey: ally_a().public(),
-        issued_at_ms: 1_790_000_400_000,
-        wrapped_privkey: r#"{"v":1,"note":"pässwörd ✓","recovery":{}}"#.into(),
     }
 }
 
@@ -406,9 +530,6 @@ fn reply_message() -> GroupMessage {
     m
 }
 
-/// The challenge the ally key re-wrap vector is proven with.
-const REWRAP_CHALLENGE: [u8; 32] = [0x55; 32];
-
 const GROUP: &str = "0123456789abcdef0123456789abcdef";
 
 /// The epoch key of roster epoch `n` in the vectors (deterministic, so the
@@ -424,29 +545,29 @@ fn rotation(n: u64) -> Option<EpochRotation> {
     })
 }
 
-/// A three-entry roster log signed by the member (the group's creator):
-/// the member and ally A join; ally A becomes a facilitator and ally B
-/// joins; ally B is removed. Every entry rotates the epoch.
+/// A three-entry roster log signed by the member (the group's creator),
+/// everyone with their account keys (PROTOCOL.md §15.6): the member and
+/// ally A join; ally A becomes a facilitator and ally B joins; ally B is
+/// removed. Every entry rotates the epoch.
 fn roster_log() -> Vec<SignedRosterEntry> {
-    let ms = member_sign();
+    let ms = account(&MEMBER_SEED);
     let inst = InstanceId::new(INSTANCE);
     let mut state = RosterState::new(inst.clone(), GROUP.into());
     let mut out = Vec::new();
+    let join = |id: &str, role, seed: &[u8; 32]| {
+        let k = account(seed);
+        RosterChange::Join {
+            user_id: UserId::new(id),
+            role,
+            enc_pubkey: k.enc_pubkey(),
+            sign_pubkey: Some(k.sign_pubkey()),
+        }
+    };
     let steps: Vec<(Vec<RosterChange>, Option<EpochRotation>)> = vec![
         (
             vec![
-                RosterChange::Join {
-                    user_id: UserId::new(ALLY_A),
-                    role: GroupRole::Participant,
-                    enc_pubkey: ally_a().public(),
-                    sign_pubkey: None,
-                },
-                RosterChange::Join {
-                    user_id: UserId::new(MEMBER),
-                    role: GroupRole::Facilitator,
-                    enc_pubkey: member_enc().public(),
-                    sign_pubkey: Some(ms.public()),
-                },
+                join(ALLY_A, GroupRole::Participant, &ALLY_A_SEED),
+                join(MEMBER, GroupRole::Facilitator, &MEMBER_SEED),
             ],
             rotation(1),
         ),
@@ -456,12 +577,7 @@ fn roster_log() -> Vec<SignedRosterEntry> {
                     user_id: UserId::new(ALLY_A),
                     role: GroupRole::Facilitator,
                 },
-                RosterChange::Join {
-                    user_id: UserId::new(ALLY_B),
-                    role: GroupRole::Participant,
-                    enc_pubkey: ally_b().public(),
-                    sign_pubkey: None,
-                },
+                join(ALLY_B, GroupRole::Participant, &ALLY_B_SEED),
             ],
             rotation(2),
         ),
@@ -483,7 +599,7 @@ fn roster_log() -> Vec<SignedRosterEntry> {
             changes,
             epoch,
         };
-        let signed = ms.endorse(e);
+        let signed = ms.signing_key().endorse(e);
         apply_entry(&mut state, &signed).unwrap();
         out.push(signed);
     }
@@ -887,17 +1003,126 @@ fn block_names() -> Value {
     })
 }
 
+/// The protocol version 2 part of the file (PROTOCOL.md §15).
+fn account_vectors() -> Value {
+    let inst = InstanceId::new(INSTANCE);
+    let member = UserId::new(MEMBER);
+    let ms = account(&MEMBER_SEED);
+    let msk = ms.signing_key();
+    let a = account(&ALLY_A_SEED);
+    let (m1, m2) = (manifest_v4(), manifest_v4_next());
+    let pe_member = person_endorsement(MEMBER, ALLY_A, &ALLY_A_SEED);
+    let pe_ally = person_endorsement(ALLY_A, MEMBER, &MEMBER_SEED);
+    let kr = key_rewrap_v2();
+    let wrapped =
+        WrappedKeys::wrap(ms.seed(), RECOVERY_CODE, Some(ACCOUNT_PASSPHRASE), cheap()).unwrap();
+    let t = EncryptionKeypair::from_secret_bytes(&TRANSFER_SECRET);
+    let sealed_transfer =
+        seal_key_transfer(&inst, &member, &t.public(), TRANSFER_CHECK, ms.seed()).unwrap();
+    let copy = PasskeyCopy::seal(
+        ms.seed(),
+        &PRF_OUTPUT,
+        &inst,
+        &member,
+        CREDENTIAL_ID.to_vec(),
+        PRF_SALT,
+        "Phone ✓".into(),
+        1_790_000_400_000,
+    )
+    .unwrap();
+    let manifest = |m: &RecipientManifest| {
+        json!({
+            "signed": signed_json(m.clone(), msk.sign(m)),
+            "signing_bytes_hex": hex::encode(m.signing_bytes()),
+            "hash": m.hash(),
+        })
+    };
+    let endorsement = |e: &PersonEndorsement, by: &AccountKeys| {
+        json!({
+            "signed": signed_json(e.clone(), by.signing_key().sign(e)),
+            "signing_bytes_hex": hex::encode(e.signing_bytes()),
+        })
+    };
+    json!({
+        "account_keys": accounts().iter().map(|(id, seed)| {
+            let k = account(seed);
+            json!({
+                "account_id": id,
+                "seed_hex": hex::encode(seed),
+                "sign_seed_hex": hex::encode(*k.signing_key().to_bytes()),
+                "sign_pubkey": k.sign_pubkey(),
+                "enc_secret_hex": hex::encode(*k.encryption_keypair().secret_bytes()),
+                "enc_pubkey": k.enc_pubkey(),
+                "public": public_keys(id, seed),
+            })
+        }).collect::<Vec<_>>(),
+        "account_safety_code": {
+            "a": ms.sign_pubkey(),
+            "b": a.sign_pubkey(),
+            "code": safety_code(&ms.sign_pubkey(), &a.sign_pubkey()),
+        },
+        "manifest_v4": { "first": manifest(&m1), "next": manifest(&m2) },
+        "person_endorsement": {
+            "by_member": endorsement(&pe_member, &ms),
+            "by_ally": endorsement(&pe_ally, &a),
+        },
+        "person_status": person_status_cases(),
+        "key_rewrap_v2": {
+            "signed": signed_json(kr.clone(), msk.sign(&kr)),
+            "signing_bytes_hex": hex::encode(kr.signing_bytes()),
+        },
+        "wrapped_keys": {
+            "account_id": MEMBER,
+            "recovery_code": RECOVERY_CODE,
+            "passphrase_hex": hex::encode(ACCOUNT_PASSPHRASE),
+            "seed_hex": hex::encode(MEMBER_SEED),
+            "wrapped": wrapped,
+        },
+        "key_transfer": {
+            "account_id": MEMBER,
+            "t_secret_hex": hex::encode(TRANSFER_SECRET),
+            "t_pk": t.public(),
+            "link_fragment": format!("k={}", t.public().to_b64()),
+            "id": key_transfer_id(&t.public()),
+            "check": TRANSFER_CHECK,
+            "seed_hex": hex::encode(MEMBER_SEED),
+            "payload_hex": hex::encode(key_transfer_payload(&t.public(), TRANSFER_CHECK, &MEMBER_SEED)),
+            "sealed": b64_encode(&sealed_transfer),
+        },
+        "passkey_copy": {
+            "account_id": MEMBER,
+            "prf_output_hex": hex::encode(PRF_OUTPUT),
+            "key_hex": hex::encode(blake3::derive_key("faro passkey copy v1", &PRF_OUTPUT)),
+            "aad_hex": hex::encode(passkey_copy_aad(&inst, &member, CREDENTIAL_ID)),
+            "seed_hex": hex::encode(MEMBER_SEED),
+            "copy": copy,
+        },
+    })
+}
+
+/// Values that are randomized. Blessing keeps the ones already in the file
+/// rather than making new ones, so the file changes only where the
+/// protocol did; the test checks that each still opens.
+const RANDOMIZED: &[&str] = &[
+    "/sealed_box/sealed",
+    "/event_item/item",
+    "/report_item/item",
+    "/roster_sealed_epoch_key/sealed",
+    "/wrapped",
+    "/passphrase_nfc_wrapped",
+    "/group_message_sealed/sealed",
+    "/group_message_epoch/sealed",
+    "/block_list_sealed",
+    "/wrapped_keys/wrapped",
+    "/key_transfer/sealed",
+    "/passkey_copy/copy",
+];
+
 /// The Rust-made part of the file.
 fn generate() -> Value {
     let ms = member_sign();
-    let m = manifest();
-    let m2 = manifest_v2();
-    let m3 = manifest_v3();
     let de = device_endorsement();
-    let ae = ally_endorsement();
     let mb = member_binding();
-    let kr = key_rewrap();
-    let akr = ally_key_rewrap();
     let recips = |pairs: &[(&str, &EncryptionKeypair)]| -> Vec<Recipient> {
         pairs
             .iter()
@@ -978,7 +1203,7 @@ fn generate() -> Value {
     };
     let bl_sealed =
         seal_block_list(&bl2_signed, &block_list_readers(member_enc().public())).unwrap();
-    json!({
+    let mut v = json!({
         "comment": "Generated by crates/faro-crypto/tests/web_vectors.rs; checked by that test and by web/src/lib/crypto/vectors.test.ts. Do not edit by hand.",
         "ids": { "instance": INSTANCE, "member": MEMBER, "ally_a": ALLY_A, "ally_b": ALLY_B, "device": DEVICE },
         "canonical": {
@@ -1005,10 +1230,13 @@ fn generate() -> Value {
             { "pubkey": a.to_b64(), "key_id": key_id(a.as_bytes()) },
             { "pubkey": ms.public().to_b64(), "key_id": key_id(ms.public().as_bytes()) },
         ],
+        // The function over two 32-byte keys, as version 1 called it (a
+        // signing key and an encryption key). Version 2 calls it with two
+        // signing keys (`account_safety_code`); the bytes are the same.
         "safety_code": {
             "a": ms.public().to_b64(),
             "b": a.to_b64(),
-            "code": safety_code(ms.public().as_bytes(), a.as_bytes()),
+            "code": safety_code(&ms.public(), &faro_proto::SignPublicKey(a.0)),
         },
         "ed25519": {
             "msg_hex": hex::encode(msg),
@@ -1044,21 +1272,6 @@ fn generate() -> Value {
         ],
         "passphrase_nfc": passphrase_nfc,
         "passphrase_nfc_wrapped": passphrase_nfc_wrapped,
-        "manifest": {
-            "signed": signed_json(m.clone(), ms.sign(&m)),
-            "signing_bytes_hex": hex::encode(m.signing_bytes()),
-            "hash": m.hash(),
-        },
-        "manifest_v2": {
-            "signed": signed_json(m2.clone(), ms.sign(&m2)),
-            "signing_bytes_hex": hex::encode(m2.signing_bytes()),
-            "hash": m2.hash(),
-        },
-        "manifest_v3": {
-            "signed": signed_json(m3.clone(), ms.sign(&m3)),
-            "signing_bytes_hex": hex::encode(m3.signing_bytes()),
-            "hash": m3.hash(),
-        },
         "ally_names": ALLY_NAMES
             .iter()
             .map(|n| json!({ "input_hex": hex::encode(n), "output": sanitize_ally_name(n) }))
@@ -1081,22 +1294,9 @@ fn generate() -> Value {
             "sig": device_sign().sign(&report_header()),
             "signing_bytes_hex": hex::encode(report_header().signing_bytes()),
         },
-        "ally_endorsement": {
-            "signed": signed_json(ae.clone(), ms.sign(&ae)),
-            "signing_bytes_hex": hex::encode(ae.signing_bytes()),
-        },
         "member_binding": {
             "signed": signed_json(mb.clone(), ms.sign(&mb)),
             "signing_bytes_hex": hex::encode(mb.signing_bytes()),
-        },
-        "key_rewrap": {
-            "signed": signed_json(kr.clone(), ms.sign(&kr)),
-            "signing_bytes_hex": hex::encode(kr.signing_bytes()),
-        },
-        "ally_key_rewrap": {
-            "challenge_hex": hex::encode(REWRAP_CHALLENGE),
-            "proven": ProvenAllyKeyRewrap { proof: akr.proof(&REWRAP_CHALLENGE), body: akr.clone() },
-            "proof_bytes_hex": hex::encode(akr.proof_bytes()),
         },
         "group_message": {
             "content_free": {
@@ -1157,12 +1357,17 @@ fn generate() -> Value {
                 "key_check": epoch_key_check(&inst, GROUP, n, &epoch_key(n)),
             })).collect::<Vec<_>>(),
             "snapshot": {
-                "signed": Signed { sig: ms.sign(&snap), body: snap.clone() },
+                "signed": Signed { sig: account(&MEMBER_SEED).signing_key().sign(&snap), body: snap.clone() },
                 "signing_bytes_hex": hex::encode(snap.signing_bytes()),
             },
             "safety_code": group_safety_code(&inst, GROUP, &snap.head()),
         },
-    })
+    });
+    let Value::Object(more) = account_vectors() else {
+        unreachable!()
+    };
+    v.as_object_mut().unwrap().extend(more);
+    v
 }
 
 /// Cheap enough for a debug-build test, still a real Argon2id run.
@@ -1195,8 +1400,19 @@ fn web_vectors() {
         .ok()
         .map(|t| serde_json::from_str(&t).expect("web-vectors.json parses"));
 
-    if std::env::var_os("FARO_BLESS").is_some() {
+    // `generate()`, with the randomized values `from` already holds.
+    let with_randomized_of = |from: Option<&Value>| {
         let mut v = generate();
+        for ptr in RANDOMIZED {
+            if let (Some(old), Some(slot)) = (from.and_then(|e| e.pointer(ptr)), v.pointer_mut(ptr))
+            {
+                *slot = old.clone();
+            }
+        }
+        v
+    };
+    if std::env::var_os("FARO_BLESS").is_some() {
+        let mut v = with_randomized_of(existing.as_ref());
         v["from_web"] = existing
             .as_ref()
             .and_then(|e| e.get("from_web").cloned())
@@ -1207,43 +1423,16 @@ fn web_vectors() {
     let v = std::fs::read_to_string(&file)
         .map(|t| serde_json::from_str::<Value>(&t).unwrap())
         .expect("tests/data/web-vectors.json exists (FARO_BLESS=1 writes it)");
-    let fresh = generate();
 
-    // Deterministic values match exactly.
-    for ptr in [
-        "/canonical",
-        "/passphrase_nfc",
-        "/keys",
-        "/key_id",
-        "/safety_code",
-        "/ed25519",
-        "/ed25519_strict",
-        "/manifest",
-        "/manifest_v2",
-        "/manifest_v3",
-        "/ally_names",
-        "/device_endorsement",
-        "/event_chain",
-        "/report_header",
-        "/ally_endorsement",
-        "/member_binding",
-        "/key_rewrap",
-        "/ally_key_rewrap",
-        "/group_message",
-        "/group_message_epoch/content_free",
-        "/group_message_epoch/wrap_aad_hex",
-        "/group_message_epoch/epoch_key_hex",
-        "/group_message_epoch/plaintext",
-        "/group_message_reply",
-        "/roster",
-        "/device_inbox_key",
-        "/block_list",
-        "/block_list_v2",
-        "/thumbnails",
-        "/limits",
-        "/block_names",
-    ] {
-        assert_eq!(v.pointer(ptr), fresh.pointer(ptr), "{ptr} is stale");
+    // Everything but the randomized values matches exactly, and nothing
+    // else is in the file: a retired vector left behind is stale too.
+    let fresh = with_randomized_of(Some(&v));
+    let fresh = fresh.as_object().unwrap();
+    let file_part = v.as_object().unwrap();
+    for k in fresh.keys().chain(file_part.keys()) {
+        if k != "from_web" {
+            assert_eq!(file_part.get(k), fresh.get(k), "/{k} is stale");
+        }
     }
 
     // Strict Ed25519: each case verifies exactly when it should.
@@ -1381,177 +1570,383 @@ fn web_vectors() {
         assert_eq!(got, want);
     }
 
-    // What the web app produced opens and verifies here.
+    check_account_vectors(&v);
+    check_from_web(&v);
+}
+
+/// The protocol version 2 vectors: the randomized ones open, and the
+/// deterministic ones mean what they say.
+fn check_account_vectors(v: &Value) {
+    let inst = InstanceId::new(INSTANCE);
+    let member = UserId::new(MEMBER);
+
+    // Each account's keys come from its seed, and its binding verifies.
+    for a in v["account_keys"].as_array().unwrap() {
+        let seed: [u8; 32] = h(a, "/seed_hex").try_into().unwrap();
+        let k = account(&seed);
+        assert_eq!(s(a, "/sign_pubkey"), k.sign_pubkey().to_b64());
+        assert_eq!(
+            h(a, "/sign_seed_hex"),
+            blake3::derive_key("faro account signing key v1", &seed)
+        );
+        assert_eq!(
+            h(a, "/enc_secret_hex"),
+            blake3::derive_key("faro account encryption key v1", &seed)
+        );
+        let public: AccountPublicKeys = serde_json::from_value(a["public"].clone()).unwrap();
+        let id = UserId::new(s(a, "/account_id"));
+        AccountKeys::open(AccountSeed::from_bytes(&seed), &inst, &id, &public).unwrap();
+    }
+
+    // Format 4 manifests verify under the member's account key, and the
+    // second is linked to the first.
+    let mk = account(&MEMBER_SEED).sign_pubkey();
+    let first: Signed<RecipientManifest> =
+        serde_json::from_value(v["manifest_v4"]["first"]["signed"].clone()).unwrap();
+    let next: Signed<RecipientManifest> =
+        serde_json::from_value(v["manifest_v4"]["next"]["signed"].clone()).unwrap();
+    for m in [&first, &next] {
+        m.body.validate().unwrap();
+        validate_manifest_keys(&m.body).unwrap();
+        verify_signed(&mk, m).unwrap();
+    }
+    assert_eq!(next.body.prev_hash, Some(first.body.hash()));
+    // Each ally's keys are their account keys, and the device shows the
+    // code the two people compared.
+    for a in &first.body.allies {
+        let seed = accounts()
+            .into_iter()
+            .find(|(id, _)| *id == a.ally_id.as_str())
+            .unwrap()
+            .1;
+        assert!(account(&seed).matches(&a.sign_pubkey, &a.enc_pubkey));
+    }
+    assert_eq!(
+        safety_code(&mk, &first.body.allies[0].sign_pubkey),
+        s(v, "/account_safety_code/code")
+    );
+
+    // Both endorsements of a comparison verify under their signer's key.
+    for (who, signer_seed) in [("by_member", MEMBER_SEED), ("by_ally", ALLY_A_SEED)] {
+        let e: Signed<PersonEndorsement> =
+            serde_json::from_value(v["person_endorsement"][who]["signed"].clone()).unwrap();
+        e.body.validate().unwrap();
+        verify_signed(&account(&signer_seed).sign_pubkey(), &e).unwrap();
+    }
+    for c in v["person_status"].as_array().unwrap() {
+        let served: AccountPublicKeys = serde_json::from_value(c["served"].clone()).unwrap();
+        let e: Option<Signed<PersonEndorsement>> =
+            serde_json::from_value(c["endorsement"].clone()).unwrap();
+        let got = person_status(
+            &inst,
+            &UserId::new(s(c, "/me")),
+            &faro_proto::SignPublicKey::from_b64(s(c, "/my_sign_pubkey")).unwrap(),
+            &UserId::new(s(c, "/person")),
+            &served,
+            e.as_ref(),
+        );
+        let want = match s(c, "/status") {
+            "verified" => PersonStatus::Verified,
+            "unverified" => PersonStatus::Unverified,
+            "keys_replaced" => PersonStatus::KeysReplaced,
+            "bad_keys" => PersonStatus::BadKeys,
+            other => panic!("unknown status {other}"),
+        };
+        assert_eq!(got, want, "{}", s(c, "/name"));
+    }
+
+    let kr: Signed<KeyRewrap> =
+        serde_json::from_value(v["key_rewrap_v2"]["signed"].clone()).unwrap();
+    verify_signed(&mk, &kr).unwrap();
+    assert_eq!(kr.body.wrapped_keys, REWRAP_WRAPPED_KEYS);
+
+    // The wrapped seed opens with the recovery code (as typed, too) and the
+    // passphrase (in either Unicode form), to the member's stored keys.
+    let w = &v["wrapped_keys"];
+    let stored = public_keys(MEMBER, &MEMBER_SEED);
+    let wk = WrappedKeys::parse(&w["wrapped"].to_string()).unwrap();
+    let code = s(w, "/recovery_code");
+    for typed in [code.to_owned(), code.to_lowercase().replace('-', " ")] {
+        let k = wk
+            .open_with_recovery_code(&typed, &inst, &member, &stored)
+            .unwrap();
+        assert_eq!(k.seed().as_bytes().as_slice(), h(w, "/seed_hex").as_slice());
+    }
+    let passphrase = String::from_utf8(h(w, "/passphrase_hex")).unwrap();
+    for typed in [passphrase.clone(), passphrase_bytes_string(&passphrase)] {
+        wk.open_with_passphrase(&typed, &inst, &member, &stored)
+            .unwrap();
+    }
+
+    // The key transfer: its id, its exact payload, and an example box that
+    // opens with the one-use key and waits for the digits.
+    let t = &v["key_transfer"];
+    let t_secret: [u8; 32] = h(t, "/t_secret_hex").try_into().unwrap();
+    let tk = EncryptionKeypair::from_secret_bytes(&t_secret);
+    assert_eq!(s(t, "/t_pk"), tk.public().to_b64());
+    assert_eq!(s(t, "/id"), key_transfer_id(&tk.public()));
+    assert_eq!(
+        h(t, "/id"),
+        blake3::derive_key("faro key transfer id v1", tk.public().as_bytes())[..16]
+    );
+    let payload = tk.unseal(&b(t, "/sealed")).unwrap();
+    assert_eq!(&**payload, h(t, "/payload_hex").as_slice());
+    let opened = open_key_transfer(&tk, &b(t, "/sealed"), &inst, &member).unwrap();
+    let opened = opened.confirm("000000").unwrap_err();
+    let seed = opened.confirm(s(t, "/check")).unwrap();
+    assert_eq!(seed.as_bytes().as_slice(), h(t, "/seed_hex").as_slice());
+    AccountKeys::open(seed, &inst, &member, &stored).unwrap();
+
+    // The passkey copy opens with its PRF output, and by hand with the key
+    // and associated data the vector gives.
+    let p = &v["passkey_copy"];
+    let copy: PasskeyCopy = serde_json::from_value(p["copy"].clone()).unwrap();
+    let out: [u8; 32] = h(p, "/prf_output_hex").try_into().unwrap();
+    copy.open_checked(&out, &inst, &member, &stored).unwrap();
+    assert_eq!(
+        h(p, "/aad_hex"),
+        passkey_copy_aad(&inst, &member, &copy.credential_id)
+    );
+    let by_hand = xchacha_open(
+        &h(p, "/key_hex"),
+        copy.nonce.as_bytes(),
+        &copy.ciphertext,
+        &h(p, "/aad_hex"),
+    );
+    assert_eq!(by_hand, h(p, "/seed_hex"));
+}
+
+/// `s` in NFC, as a `String`.
+fn passphrase_bytes_string(s: &str) -> String {
+    String::from_utf8(passphrase_bytes(s).to_vec()).unwrap()
+}
+
+fn xchacha_open(key: &[u8], nonce: &[u8], ct: &[u8], aad: &[u8]) -> Vec<u8> {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    chacha20poly1305::XChaCha20Poly1305::new_from_slice(key)
+        .unwrap()
+        .decrypt(nonce.into(), Payload { msg: ct, aad })
+        .unwrap()
+}
+
+/// What the web app produced opens and verifies here. Each entry is checked
+/// only when it is there: one that the web app must make again after a
+/// change, or hasn't made yet, is skipped.
+fn check_from_web(v: &Value) {
     let Some(web) = v.get("from_web").filter(|w| !w.is_null()) else {
         panic!("from_web is missing: run `npm run vectors` in web/");
     };
-    for w in web["wrapped"].as_array().unwrap() {
-        // The web app adds fields to a WrappedSecret (an ally key's
-        // `recovery` copy); serde must ignore them.
-        let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
-        let pt = unwrap_secret(&ws, s(w, "/passphrase").as_bytes()).unwrap();
-        assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+    let inst = InstanceId::new(INSTANCE);
+    if let Some(wrapped) = web.get("wrapped") {
+        for w in wrapped.as_array().unwrap() {
+            // The web app may add fields to a WrappedSecret; serde must
+            // ignore them.
+            let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
+            let pt = unwrap_secret(&ws, s(w, "/passphrase").as_bytes()).unwrap();
+            assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+        }
     }
     // The web app wrapped a decomposed passphrase under its NFC form, not
     // the bytes as typed.
-    let w = &web["passphrase_nfc_wrapped"];
-    let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
-    let typed = String::from_utf8(h(w, "/typed_hex")).unwrap();
-    assert_ne!(&*passphrase_bytes(&typed), typed.as_bytes());
-    let pt = unwrap_secret(&ws, &passphrase_bytes(&typed)).unwrap();
-    assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
-    assert!(unwrap_secret(&ws, typed.as_bytes()).is_err());
-    let pk = faro_proto::SignPublicKey::from_b64(s(web, "/sign_pubkey")).unwrap();
-    let sig = Signature::from_b64(s(web, "/sig")).unwrap();
-    verify(&pk, &h(web, "/msg_hex"), &sig).unwrap();
-    let m: Signed<RecipientManifest> =
-        serde_json::from_value(web["manifest"].clone()).expect("web manifest parses");
-    m.body.validate().unwrap();
-    verify_signed(&pk, &m).unwrap();
-    // A format 2 manifest the web app signed, with names its sanitizer
-    // made: Rust verifies it and would show exactly those names.
-    let m2: Signed<RecipientManifest> =
-        serde_json::from_value(web["manifest_v2"].clone()).expect("web v2 manifest parses");
-    assert_eq!(m2.body.format, MANIFEST_FORMAT_V2);
-    m2.body.validate().unwrap();
-    verify_signed(&pk, &m2).unwrap();
-    for a in &m2.body.allies {
-        let name = a.name.as_deref().unwrap();
-        assert_eq!(sanitize_ally_name(name), name, "{name:?}");
+    if let Some(w) = web.get("passphrase_nfc_wrapped") {
+        let ws: WrappedSecret = serde_json::from_value(w["wrapped"].clone()).unwrap();
+        let typed = String::from_utf8(h(w, "/typed_hex")).unwrap();
+        assert_ne!(&*passphrase_bytes(&typed), typed.as_bytes());
+        let pt = unwrap_secret(&ws, &passphrase_bytes(&typed)).unwrap();
+        assert_eq!(&**pt, h(w, "/plaintext_hex").as_slice());
+        assert!(unwrap_secret(&ws, typed.as_bytes()).is_err());
     }
-    // The display names the web app was given, as UTF-8 hex (they hold
-    // bidi controls, which have no place in a file people review).
-    let signed: Vec<String> = web["manifest_v2_raw_names_hex"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| {
-            let raw = String::from_utf8(hex::decode(v.as_str().unwrap()).unwrap()).unwrap();
-            sanitize_ally_name(&raw)
-        })
-        .collect();
-    let got: Vec<String> = m2
-        .body
-        .allies
-        .iter()
-        .map(|a| a.name.clone().unwrap())
-        .collect();
-    assert_eq!(
-        got, signed,
-        "the web app signed what Rust's sanitizer makes"
-    );
-    // The web app's next version after that one, in format 3: linked to
-    // it, and verified here.
-    let m3: Signed<RecipientManifest> =
-        serde_json::from_value(web["manifest_v3"].clone()).expect("web v3 manifest parses");
-    assert_eq!(m3.body.format, MANIFEST_FORMAT_V3);
-    m3.body.validate().unwrap();
-    verify_signed(&pk, &m3).unwrap();
-    assert_eq!(m3.body.version, m2.body.version + 1);
-    assert_eq!(m3.body.prev_hash, Some(m2.body.hash()));
-    let de: Signed<DeviceEndorsement> =
-        serde_json::from_value(web["device_endorsement"].clone()).unwrap();
-    verify_signed(&pk, &de).unwrap();
-    assert_eq!(
-        de.body.min_manifest,
-        ManifestRef {
-            version: m.body.version,
-            hash: m.body.hash()
+    // Everything the web app signed is under one key.
+    let Some(pk) = web
+        .get("sign_pubkey")
+        .map(|k| faro_proto::SignPublicKey::from_b64(k.as_str().unwrap()).unwrap())
+    else {
+        return;
+    };
+    if let (Some(_), Some(_)) = (web.get("msg_hex"), web.get("sig")) {
+        let sig = Signature::from_b64(s(web, "/sig")).unwrap();
+        verify(&pk, &h(web, "/msg_hex"), &sig).unwrap();
+    }
+    // A format 4 manifest the web app signed, with names its sanitizer
+    // made: Rust verifies it and would show exactly those names.
+    if let Some(m) = web.get("manifest_v4") {
+        let m: Signed<RecipientManifest> =
+            serde_json::from_value(m.clone()).expect("web v4 manifest parses");
+        assert_eq!(m.body.format, MANIFEST_FORMAT);
+        m.body.validate().unwrap();
+        validate_manifest_keys(&m.body).unwrap();
+        verify_signed(&pk, &m).unwrap();
+        for a in &m.body.allies {
+            assert_eq!(sanitize_ally_name(&a.name), a.name, "{:?}", a.name);
         }
-    );
-    let ae: Signed<AllyEndorsement> =
-        serde_json::from_value(web["ally_endorsement"].clone()).unwrap();
-    verify_signed(&pk, &ae).unwrap();
-    let mb: Signed<MemberEncKeyBinding> =
-        serde_json::from_value(web["member_binding"].clone()).unwrap();
-    verify_signed(&pk, &mb).unwrap();
-    let kr: Signed<KeyRewrap> = serde_json::from_value(web["key_rewrap"].clone()).unwrap();
-    verify_signed(&pk, &kr).unwrap();
-    let akr: ProvenAllyKeyRewrap =
-        serde_json::from_value(web["ally_key_rewrap"]["proven"].clone()).unwrap();
-    let challenge: [u8; 32] = h(web, "/ally_key_rewrap/challenge_hex").try_into().unwrap();
-    assert_eq!(akr.proof, akr.body.proof(&challenge));
+        // The display names the web app was given, as UTF-8 hex (they hold
+        // bidi controls, which have no place in a file people review).
+        if let Some(raw) = web.get("manifest_v4_raw_names_hex") {
+            let signed: Vec<String> = raw
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    let raw = String::from_utf8(hex::decode(v.as_str().unwrap()).unwrap());
+                    sanitize_ally_name(&raw.unwrap())
+                })
+                .collect();
+            let got: Vec<&str> = m.body.allies.iter().map(|a| a.name.as_str()).collect();
+            assert_eq!(
+                got, signed,
+                "the web app signed what Rust's sanitizer makes"
+            );
+        }
+        // The web app's next version after that one, linked to it.
+        if let Some(n) = web.get("manifest_v4_next") {
+            let n: Signed<RecipientManifest> = serde_json::from_value(n.clone()).unwrap();
+            n.body.validate().unwrap();
+            verify_signed(&pk, &n).unwrap();
+            assert_eq!(n.body.version, m.body.version + 1);
+            assert_eq!(n.body.prev_hash, Some(m.body.hash()));
+        }
+    }
+    if let Some(de) = web.get("device_endorsement") {
+        let de: Signed<DeviceEndorsement> = serde_json::from_value(de.clone()).unwrap();
+        verify_signed(&pk, &de).unwrap();
+    }
+    if let Some(mb) = web.get("member_binding") {
+        let mb: Signed<MemberEncKeyBinding> = serde_json::from_value(mb.clone()).unwrap();
+        verify_signed(&pk, &mb).unwrap();
+    }
+    if let Some(e) = web.get("person_endorsement") {
+        let e: Signed<PersonEndorsement> = serde_json::from_value(e.clone()).unwrap();
+        e.body.validate().unwrap();
+        verify_signed(&pk, &e).unwrap();
+    }
+    if let Some(kr) = web.get("key_rewrap_v2") {
+        let kr: Signed<KeyRewrap> = serde_json::from_value(kr.clone()).unwrap();
+        verify_signed(&pk, &kr).unwrap();
+        assert_eq!(kr.body.sign_pubkey, pk);
+    }
+    // Account keys the web app derived and wrapped from a seed: both copies
+    // open here to the keys it served.
+    if let Some(w) = web.get("wrapped_keys") {
+        let account_id = UserId::new(s(w, "/account_id"));
+        let stored: AccountPublicKeys = serde_json::from_value(w["public"].clone()).unwrap();
+        let wk = WrappedKeys::parse(&w["wrapped"].to_string()).unwrap();
+        let k = wk
+            .open_with_recovery_code(s(w, "/recovery_code"), &inst, &account_id, &stored)
+            .unwrap();
+        assert_eq!(k.seed().as_bytes().as_slice(), h(w, "/seed_hex").as_slice());
+        if let Some(p) = w.get("passphrase_hex") {
+            let p = String::from_utf8(hex::decode(p.as_str().unwrap()).unwrap()).unwrap();
+            wk.open_with_passphrase(&p, &inst, &account_id, &stored)
+                .unwrap();
+        }
+    }
+    // A key transfer the web app sealed: it opens with the one-use key
+    // and confirms with the digits.
+    if let Some(t) = web.get("key_transfer") {
+        let account_id = UserId::new(s(t, "/account_id"));
+        let t_secret: [u8; 32] = h(t, "/t_secret_hex").try_into().unwrap();
+        let tk = EncryptionKeypair::from_secret_bytes(&t_secret);
+        let opened = open_key_transfer(&tk, &b(t, "/sealed"), &inst, &account_id).unwrap();
+        let seed = opened.confirm(s(t, "/check")).unwrap();
+        assert_eq!(seed.as_bytes().as_slice(), h(t, "/seed_hex").as_slice());
+    }
+    // A passkey copy the web app made from a PRF output.
+    if let Some(p) = web.get("passkey_copy") {
+        let account_id = UserId::new(s(p, "/account_id"));
+        let copy: PasskeyCopy = serde_json::from_value(p["copy"].clone()).unwrap();
+        let out: [u8; 32] = h(p, "/prf_output_hex").try_into().unwrap();
+        let seed = copy.open(&out, &inst, &account_id).unwrap();
+        assert_eq!(seed.as_bytes().as_slice(), h(p, "/seed_hex").as_slice());
+    }
 
     // A reach out the web app sealed and signed: it verifies with the web
     // key only, and opens for each recipient.
-    let gm: SealedGroupMessage =
-        serde_json::from_value(web["group_message"]["sealed"].clone()).expect("web message parses");
-    verify_group_message(&pk, &gm).unwrap();
-    assert!(verify_group_message(&member_sign().public(), &gm).is_err());
-    for (id, k) in [(ALLY_A, ally_a()), (ALLY_B, ally_b())] {
-        let pt = open_group_message(&gm, &UserId::new(id), &k)
-            .unwrap()
-            .unwrap();
-        assert_eq!(&**pt, s(web, "/group_message/plaintext").as_bytes());
+    if let Some(g) = web.get("group_message") {
+        let gm: SealedGroupMessage =
+            serde_json::from_value(g["sealed"].clone()).expect("web message parses");
+        verify_group_message(&pk, &gm).unwrap();
+        assert!(verify_group_message(&member_sign().public(), &gm).is_err());
+        for (id, k) in [(ALLY_A, ally_a()), (ALLY_B, ally_b())] {
+            let pt = open_group_message(&gm, &UserId::new(id), &k)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&**pt, s(g, "/plaintext").as_bytes());
+        }
+        let mut forged = gm.clone();
+        forged.message.body.recipients.pop();
+        assert!(verify_group_message(&pk, &forged).is_err());
     }
-    let mut forged = gm.clone();
-    forged.message.body.recipients.pop();
-    assert!(verify_group_message(&pk, &forged).is_err());
 
     // A check-in the web app sealed with an epoch key, and a reply it signed.
-    let wg: SealedGroupMessage =
-        serde_json::from_value(web["group_message_epoch"]["sealed"].clone()).unwrap();
-    verify_group_message(&pk, &wg).unwrap();
-    let epoch_key_bytes: [u8; 32] = h(web, "/group_message_epoch/epoch_key_hex")
-        .try_into()
-        .unwrap();
-    let pt = open_group_message_with_epoch(&wg, &epoch_key_bytes)
-        .unwrap()
-        .unwrap();
-    assert_eq!(&**pt, s(web, "/group_message_epoch/plaintext").as_bytes());
-    let rp: SealedGroupMessage =
-        serde_json::from_value(web["group_message_reply"]["sealed"].clone()).unwrap();
-    verify_group_message(&pk, &rp).unwrap();
-    let pt = open_group_message(&rp, &UserId::new(ALLY_A), &ally_a())
-        .unwrap()
-        .unwrap();
-    assert_eq!(&**pt, s(web, "/group_message_reply/plaintext").as_bytes());
-    assert_eq!(rp.message.body.parent_id.as_deref(), Some(PARENT));
+    if let Some(g) = web.get("group_message_epoch") {
+        let wg: SealedGroupMessage = serde_json::from_value(g["sealed"].clone()).unwrap();
+        verify_group_message(&pk, &wg).unwrap();
+        let epoch_key_bytes: [u8; 32] = h(g, "/epoch_key_hex").try_into().unwrap();
+        let pt = open_group_message_with_epoch(&wg, &epoch_key_bytes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&**pt, s(g, "/plaintext").as_bytes());
+    }
+    if let Some(g) = web.get("group_message_reply") {
+        let rp: SealedGroupMessage = serde_json::from_value(g["sealed"].clone()).unwrap();
+        verify_group_message(&pk, &rp).unwrap();
+        let pt = open_group_message(&rp, &UserId::new(ALLY_A), &ally_a())
+            .unwrap()
+            .unwrap();
+        assert_eq!(&**pt, s(g, "/plaintext").as_bytes());
+        assert_eq!(rp.message.body.parent_id.as_deref(), Some(PARENT));
+    }
 
     // The web app's roster log: entries it signed, its snapshot, and an
     // epoch key it sealed to ally A.
-    let web_group = s(web, "/roster/group_id");
-    let mut state = RosterState::new(inst.clone(), web_group.into());
-    for e in web["roster"]["entries"].as_array().unwrap() {
-        let signed: SignedRosterEntry = serde_json::from_value(e.clone()).unwrap();
-        apply_entry(&mut state, &signed).unwrap();
+    if let Some(r) = web.get("roster") {
+        let web_group = s(r, "/group_id");
+        let mut state = RosterState::new(inst.clone(), web_group.into());
+        for e in r["entries"].as_array().unwrap() {
+            let signed: SignedRosterEntry = serde_json::from_value(e.clone()).unwrap();
+            apply_entry(&mut state, &signed).unwrap();
+        }
+        let snap: Signed<RosterSnapshot> = serde_json::from_value(r["snapshot"].clone()).unwrap();
+        assert_eq!(verify_snapshot(&snap).unwrap(), state);
+        let k = open_epoch_key(
+            &ally_a(),
+            &b(r, "/sealed_epoch_key"),
+            &inst,
+            web_group,
+            state.epoch,
+            &state.epoch_key_check,
+        )
+        .unwrap();
+        assert_eq!(hex::encode(*k), s(r, "/epoch_key_hex"));
+        assert_eq!(
+            group_safety_code(&inst, web_group, &state.checkpoint().unwrap()),
+            s(r, "/safety_code")
+        );
     }
-    let snap: Signed<RosterSnapshot> =
-        serde_json::from_value(web["roster"]["snapshot"].clone()).unwrap();
-    assert_eq!(verify_snapshot(&snap).unwrap(), state);
-    let k = open_epoch_key(
-        &ally_a(),
-        &b(web, "/roster/sealed_epoch_key"),
-        &inst,
-        web_group,
-        state.epoch,
-        &state.epoch_key_check,
-    )
-    .unwrap();
-    assert_eq!(hex::encode(*k), s(web, "/roster/epoch_key_hex"));
-    assert_eq!(
-        group_safety_code(&inst, web_group, &state.checkpoint().unwrap()),
-        s(web, "/roster/safety_code")
-    );
 
     // Block lists the web app signed: a first version and the next one,
     // linked to it, then sealed to the device's inbox key and the member.
-    let b1: Signed<BlockList> = serde_json::from_value(web["block_list"].clone()).unwrap();
-    let b2: Signed<BlockList> = serde_json::from_value(web["block_list_v2"].clone()).unwrap();
-    for b in [&b1, &b2] {
-        b.body.validate().unwrap();
-        verify_signed(&pk, b).unwrap();
-    }
-    assert_eq!(b1.body.version, 1);
-    assert_eq!(b1.body.prev_hash, Hash32::ZERO);
-    assert_eq!(b2.body.version, 2);
-    assert_eq!(b2.body.prev_hash, b1.body.hash());
-    let sealed: SealedBlockList = serde_json::from_value(web["block_list_sealed"].clone()).unwrap();
-    for (me, k) in [
-        (device_recipient(&DeviceId::new(DEVICE)), device_inbox()),
-        (member, member_enc()),
-    ] {
-        let got = open_block_list(&sealed, &inst, &UserId::new(MEMBER), &pk, &me, &k).unwrap();
-        assert_eq!(got, b2);
+    if let (Some(b1), Some(b2)) = (web.get("block_list"), web.get("block_list_v2")) {
+        let b1: Signed<BlockList> = serde_json::from_value(b1.clone()).unwrap();
+        let b2: Signed<BlockList> = serde_json::from_value(b2.clone()).unwrap();
+        for b in [&b1, &b2] {
+            b.body.validate().unwrap();
+            verify_signed(&pk, b).unwrap();
+        }
+        assert_eq!(b1.body.version, 1);
+        assert_eq!(b1.body.prev_hash, Hash32::ZERO);
+        assert_eq!(b2.body.version, 2);
+        assert_eq!(b2.body.prev_hash, b1.body.hash());
+        if let Some(sealed) = web.get("block_list_sealed") {
+            let sealed: SealedBlockList = serde_json::from_value(sealed.clone()).unwrap();
+            for (me, k) in [
+                (device_recipient(&DeviceId::new(DEVICE)), device_inbox()),
+                (UserId::new(MEMBER), member_enc()),
+            ] {
+                let got =
+                    open_block_list(&sealed, &inst, &UserId::new(MEMBER), &pk, &me, &k).unwrap();
+                assert_eq!(got, b2);
+            }
+        }
     }
 }
