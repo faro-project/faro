@@ -426,10 +426,8 @@ pub fn device_client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use faro_crypto::{EncryptionKeypair, SigningKey};
-    use faro_proto::keys::{
-        ManifestRef, RecipientManifest, MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2,
-    };
+    use faro_crypto::{AccountKeys, SigningKey};
+    use faro_proto::keys::{ManifestRef, RecipientManifest, MANIFEST_FORMAT};
 
     struct Fixture {
         member: SigningKey,
@@ -476,35 +474,32 @@ mod tests {
         }
     }
 
-    /// A format 2 manifest, each ally named "Ally <id>".
+    /// A manifest, each ally named "Ally <id>". Above version 1 it names a
+    /// stand-in predecessor (these tests bootstrap, which does not check
+    /// the link).
     fn manifest(f: &Fixture, version: u64, allies: &[&str]) -> SignedRecipientManifest {
+        let member = AccountKeys::generate();
         f.member.endorse(RecipientManifest {
-            format: MANIFEST_FORMAT_V2,
+            format: MANIFEST_FORMAT,
             instance_id: f.enrollment.instance_id.clone(),
             member_id: f.enrollment.member_id.clone(),
             version,
-            prev_hash: None,
+            prev_hash: (version > 1).then(|| faro_proto::Hash32([9; 32])),
             issued_at_ms: 1000 + version as i64,
-            member_enc_pubkey: EncryptionKeypair::generate().public(),
+            member_enc_pubkey: member.enc_pubkey(),
             allies: allies
                 .iter()
-                .map(|a| faro_proto::keys::ManifestAlly {
-                    ally_id: UserId::new(*a),
-                    enc_pubkey: EncryptionKeypair::generate().public(),
-                    name: Some(format!("Ally {a}")),
+                .map(|a| {
+                    let keys = AccountKeys::generate();
+                    faro_proto::keys::ManifestAlly {
+                        ally_id: UserId::new(*a),
+                        sign_pubkey: keys.sign_pubkey(),
+                        enc_pubkey: keys.enc_pubkey(),
+                        name: format!("Ally {a}"),
+                    }
                 })
                 .collect(),
         })
-    }
-
-    /// `manifest` in format 1: no names.
-    fn unnamed(f: &Fixture, version: u64, allies: &[&str]) -> SignedRecipientManifest {
-        let mut body = manifest(f, version, allies).body;
-        body.format = MANIFEST_FORMAT_V1;
-        for a in &mut body.allies {
-            a.name = None;
-        }
-        f.member.endorse(body)
     }
 
     fn endorsement(f: &Fixture, anchor: ManifestRef) -> DeviceEndorsement {
@@ -661,7 +656,7 @@ mod tests {
         let (_d, mut o) = outbox(&f);
         // The instance swaps a name: the signature no longer covers it.
         let mut renamed = v1.clone();
-        renamed.body.allies[1].name = Some("Ally usr_a".into());
+        renamed.body.allies[1].name = "Ally usr_a".into();
         assert!(matches!(
             bootstrap_from_endorsement(&mut o, &renamed, &f.enrollment, &e),
             Err(OutboxError::Manifest(
@@ -669,28 +664,24 @@ mod tests {
             ))
         ));
         let set = bootstrap_from_endorsement(&mut o, &v1, &f.enrollment, &e).unwrap();
-        let names: Vec<_> = set.allies().iter().map(|a| a.display_name()).collect();
-        assert_eq!(
-            names,
-            [Some("Ally usr_a".to_owned()), Some("Ally usr_b".to_owned())]
-        );
+        let names: Vec<_> = set.allies().iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Ally usr_a", "Ally usr_b"]);
     }
 
     #[test]
-    fn bootstrap_accepts_format_1_without_names() {
+    fn bootstrap_refuses_the_retired_formats() {
         let f = fixture();
-        let v1 = unnamed(&f, 1, &["usr_a"]);
-        let e = endorsement(&f, v1.body.reference());
-        let (_d, mut o) = outbox(&f);
-        // A name added to a format 1 document isn't signed: refused.
-        let mut named = v1.clone();
-        named.body.allies[0].name = Some("Mallory".into());
-        assert!(matches!(
-            bootstrap_from_endorsement(&mut o, &named, &f.enrollment, &e),
-            Err(OutboxError::Manifest(faro_core::RecipientError::Invalid(_)))
-        ));
-        let set = bootstrap_from_endorsement(&mut o, &v1, &f.enrollment, &e).unwrap();
-        assert_eq!(set.allies().len(), 1);
-        assert_eq!(set.allies()[0].display_name(), None);
+        for format in [1u16, 2, 3] {
+            let mut body = manifest(&f, 1, &["usr_a"]).body;
+            body.format = format;
+            let m = f.member.endorse(body);
+            let e = endorsement(&f, m.body.reference());
+            let (_d, mut o) = outbox(&f);
+            assert!(matches!(
+                bootstrap_from_endorsement(&mut o, &m, &f.enrollment, &e),
+                Err(OutboxError::Manifest(faro_core::RecipientError::Invalid(_)))
+            ));
+            assert_eq!(o.manifest_checkpoint().unwrap(), None);
+        }
     }
 }

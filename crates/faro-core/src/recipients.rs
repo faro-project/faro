@@ -94,7 +94,7 @@ pub enum RecipientError {
         got: Hash32,
     },
     /// The next version after the checkpoint, but built on another
-    /// predecessor: its format 3 `prev_hash` isn't the checkpoint's hash. The
+    /// predecessor: its `prev_hash` isn't the checkpoint's hash. The
     /// member's key signed a second branch, typically because the instance
     /// served their web app an older list to build on, so this document may
     /// list an ally the member removed.
