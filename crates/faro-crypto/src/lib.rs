@@ -4,7 +4,7 @@
 //!
 //! | Purpose | Primitive |
 //! |---|---|
-//! | Account keys from one seed (PROTOCOL.md §15.2) | `BLAKE3-derive-key` |
+//! | Account keys from one seed (PROTOCOL.md §4.3) | `BLAKE3-derive-key` |
 //! | Device / account / instance signing | Ed25519 (`ed25519-dalek`, strict verification) |
 //! | Account encryption keys | X25519 |
 //! | Per-item content encryption | XChaCha20-Poly1305 with a random content key (CK) |
@@ -79,7 +79,7 @@ pub enum CryptoError {
     #[error("invalid structure: {0}")]
     Invalid(String),
     /// An opened seed derives other keys than the ones stored for the
-    /// account (PROTOCOL.md §15.3).
+    /// account (PROTOCOL.md §4.3).
     #[error("the keys don't match the stored public keys")]
     KeyMismatch,
 }

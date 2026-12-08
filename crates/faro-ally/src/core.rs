@@ -159,7 +159,7 @@ fn bio_key(account: &str) -> String {
 /// (before protocol version 2): one per kind.
 const OLD_BIO_KINDS: [&str; 2] = ["member", "ally"];
 
-/// The seed an account's keys come from (PROTOCOL.md §15.2), in bytes: the
+/// The seed an account's keys come from (PROTOCOL.md §4.3), in bytes: the
 /// only secret the pages have sealed.
 const BIO_SECRET_LEN: usize = 32;
 /// What the system's question says the app is doing.

@@ -1,4 +1,4 @@
-//! Account keys (PROTOCOL.md §15.2): one key set for each account, derived
+//! Account keys (PROTOCOL.md §4.3): one key set for each account, derived
 //! from one 32-byte seed, and the checks every client runs on the keys it
 //! is served.
 //!
@@ -104,7 +104,7 @@ impl std::fmt::Debug for AccountKeys {
 
 impl AccountKeys {
     /// A new key set from a fresh seed (`PUT /v1/me/keys`, or a
-    /// replacement, §15.7).
+    /// replacement, §4.3).
     pub fn generate() -> Self {
         Self::from_seed(AccountSeed::generate())
     }
@@ -117,7 +117,7 @@ impl AccountKeys {
     }
 
     /// Derive the keys of an opened seed and check them against the keys
-    /// the instance stores for this account (PROTOCOL.md §15.3): both public
+    /// the instance stores for this account (PROTOCOL.md §4.3): both public
     /// keys must be the derived ones, and the stored binding must verify
     /// ([`verify_account_keys`]). A changed copy can't put other keys in
     /// their place. Call this after opening any copy, and after a key
@@ -194,7 +194,7 @@ impl AccountKeys {
 }
 
 /// Check one person's served keys before using their encryption key
-/// (PROTOCOL.md §15.2): both keys are usable (§4.2), the binding names this
+/// (PROTOCOL.md §4.3): both keys are usable (§4.2), the binding names this
 /// instance, that person and exactly `enc_pubkey`, and it verifies under
 /// `sign_pubkey`. Structure first, the signature last. This says nothing
 /// about whether the signing key is really theirs: that is
@@ -219,7 +219,7 @@ pub fn verify_account_keys(
 }
 
 /// What the signed-in account may take another person's keys for
-/// (PROTOCOL.md §15.4), from [`person_status`].
+/// (PROTOCOL.md §5.2), from [`person_status`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonStatus {
     /// Rules 1 to 4 hold: treat the person's keys as checked wherever they
@@ -229,11 +229,11 @@ pub enum PersonStatus {
     /// 1 and 2): show them as not yet verified.
     Unverified,
     /// This account endorsed this person, but another signing key than the
-    /// one served now (rule 3): they replaced their keys (§15.7). Say so,
+    /// one served now (rule 3): they replaced their keys (§4.3). Say so,
     /// show the new code, and treat them as unverified until it is compared.
     KeysReplaced,
     /// The served encryption key's binding doesn't verify under the served
-    /// signing key (rule 4, §15.2), or a key is unusable: use neither.
+    /// signing key (rule 4, §4.3), or a key is unusable: use neither.
     BadKeys,
 }
 
@@ -244,7 +244,7 @@ impl PersonStatus {
 }
 
 /// Whether `person` is **verified** for the signed-in account `me`
-/// (PROTOCOL.md §15.4), the one definition every client shares:
+/// (PROTOCOL.md §5.2), the one definition every client shares:
 ///
 /// 1. `endorsement` verifies under `my_sign_pubkey`, the account's own
 ///    signing key, which the client holds unlocked;
@@ -287,7 +287,7 @@ pub fn person_status(
 }
 
 /// The key checks on a recipient manifest (PROTOCOL.md §5.1 rule 4,
-/// §15.5): no encryption key is a small-order X25519 point, and every
+/// §5.1): no encryption key is a small-order X25519 point, and every
 /// ally's signing key is usable (§4.2). Run after
 /// [`RecipientManifest::validate`] and the member's signature.
 pub fn validate_manifest_keys(m: &RecipientManifest) -> Result<(), CryptoError> {

@@ -98,7 +98,7 @@ pub enum RosterChange {
     Remove { user_id: UserId },
     /// Their role changed.
     Role { user_id: UserId, role: GroupRole },
-    /// Their account keys were replaced (PROTOCOL.md §15.7). Always both
+    /// Their account keys were replaced (PROTOCOL.md §4.3). Always both
     /// keys: `sign_pubkey` is required, as in a join.
     Keys {
         user_id: UserId,
@@ -248,7 +248,7 @@ fn check_ids(instance: &InstanceId, group: &str, signer: &UserId) -> Result<(), 
 impl RosterEntry {
     /// The structural rules that need no keys and no roster: ids, bounds,
     /// sort order, that every `join` and `keys` change carries a signing key
-    /// (`NoSigningKey`, PROTOCOL.md §15.6), and that every change that needs
+    /// (`NoSigningKey`, PROTOCOL.md §10.1), and that every change that needs
     /// a rotation has one.
     pub fn validate(&self) -> Result<(), RosterError> {
         check_ids(&self.instance_id, &self.group_id, &self.signer)?;
@@ -409,7 +409,7 @@ pub struct RosterSnapshot {
 
 impl RosterSnapshot {
     /// Ids, bounds, sort order, and a signing key for every member
-    /// (`NoSigningKey`, PROTOCOL.md §15.6).
+    /// (`NoSigningKey`, PROTOCOL.md §10.1).
     pub fn validate(&self) -> Result<(), RosterError> {
         check_ids(&self.instance_id, &self.group_id, &self.signer)?;
         check_seq(self.seq)?;
@@ -1006,7 +1006,7 @@ mod tests {
 
     #[test]
     fn everyone_has_a_signing_key() {
-        // Protocol version 2 (PROTOCOL.md §15.6): a join or a key change
+        // Protocol version 2 (PROTOCOL.md §10.1): a join or a key change
         // without a signing key is refused, and so is a snapshot member.
         let mut e = genesis();
         e.changes[0] = join("usr_a", GroupRole::Participant, None);

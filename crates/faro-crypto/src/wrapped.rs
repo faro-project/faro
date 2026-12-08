@@ -1,4 +1,4 @@
-//! Wrapped copies of an account seed (PROTOCOL.md §15.3, §15.9): what the
+//! Wrapped copies of an account seed (PROTOCOL.md §4.3): what the
 //! instance stores as `wrapped_keys`, opaque to it.
 //!
 //! ```json
@@ -179,7 +179,7 @@ impl WrappedKeys {
     }
 }
 
-/// A copy of the seed under a passkey's PRF output (PROTOCOL.md §15.9).
+/// A copy of the seed under a passkey's PRF output (PROTOCOL.md §4.3).
 ///
 /// The browser makes the WebAuthn requests; this is the reference for what
 /// it does with the 32-byte `prf.results.first` (`out`):

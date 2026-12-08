@@ -557,12 +557,12 @@ pub struct ApiError {
 }
 
 /// Largest `wrapped_keys` the instance stores, as JSON text (PROTOCOL.md
-/// §15.3). To the instance it is a JSON object of at most this size and
+/// §4.3). To the instance it is a JSON object of at most this size and
 /// nothing more.
 pub const MAX_WRAPPED_KEYS_BYTES: usize = 16 * 1024;
 
 /// An account's keys as its own sessions upload and read them (PROTOCOL.md
-/// §15.2):
+/// §4.3):
 ///
 /// * `PUT /v1/me/keys`: once. `409 keys_exist` afterwards. The instance
 ///   checks both keys (§4.2, §5.1 rule 4), that the binding names this
@@ -570,7 +570,7 @@ pub const MAX_WRAPPED_KEYS_BYTES: usize = 16 * 1024;
 ///   `sign_pubkey`.
 /// * `GET /v1/me/keys`: the same four fields.
 /// * `POST /v1/me/keys/replace`: the same body, for a new seed
-///   ([`ReplaceKeysResponse`], §15.7).
+///   ([`ReplaceKeysResponse`], §4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MyKeys {
     pub sign_pubkey: SignPublicKey,
@@ -593,11 +593,11 @@ impl MyKeys {
 }
 
 /// `PUT /v1/me/keys/wrapped` body: a signed [`KeyRewrap`] (format 2),
-/// flattened with `sig` (PROTOCOL.md §15.3).
+/// flattened with `sig` (PROTOCOL.md §4.3).
 pub type KeyRewrapRequest = Signed<KeyRewrap>;
 
 /// `POST /v1/me/keys/replace` body: what `PUT /v1/me/keys` takes, for a new
-/// seed (PROTOCOL.md §15.7). It needs a sign-in within the last 10 minutes
+/// seed (PROTOCOL.md §4.3). It needs a sign-in within the last 10 minutes
 /// (`403 reauth_required`).
 pub type ReplaceKeysRequest = MyKeys;
 
@@ -612,10 +612,10 @@ pub struct ReplaceKeysResponse {
 }
 
 /// How long after a key replacement another one is refused with
-/// [`key_errors::KEYS_REPLACED_RECENTLY`] (PROTOCOL.md §15.7).
+/// [`key_errors::KEYS_REPLACED_RECENTLY`] (PROTOCOL.md §4.3).
 pub const KEYS_REPLACE_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// The `error` codes of the account key routes (PROTOCOL.md §15.2, §15.7).
+/// The `error` codes of the account key routes (PROTOCOL.md §4.3).
 pub mod key_errors {
     /// `409`: `PUT /v1/me/keys` when the account already has keys.
     pub const KEYS_EXIST: &str = "keys_exist";
@@ -630,7 +630,7 @@ pub mod key_errors {
 }
 
 /// `PUT /v1/me/endorsements/{user_id}` body: the caller's signed
-/// [`PersonEndorsement`] of that person (PROTOCOL.md §15.4). One is kept for
+/// [`PersonEndorsement`] of that person (PROTOCOL.md §5.2). One is kept for
 /// each subject; a newer one replaces it. `DELETE` on the same path takes
 /// no body.
 pub type PersonEndorsementUpload = Signed<PersonEndorsement>;
@@ -642,7 +642,7 @@ pub struct MyEndorsements {
     pub endorsements: Vec<Signed<PersonEndorsement>>,
 }
 
-/// `POST /v1/me/allies/{ally_id}/approve` body (PROTOCOL.md §15.5): the
+/// `POST /v1/me/allies/{ally_id}/approve` body (PROTOCOL.md §5.1): the
 /// member's [`PersonEndorsement`] of the ally and the next version of their
 /// recipient manifest with the ally added, with exactly the signing key
 /// endorsed and the encryption key bound to it.
@@ -653,7 +653,7 @@ pub struct ApproveAllyRequest {
 }
 
 /// Longest sealed key transfer the instance accepts: the decoded `sealed`
-/// bytes of a [`KeyTransfer`] (PROTOCOL.md §15.8). A real one is under 300.
+/// bytes of a [`KeyTransfer`] (PROTOCOL.md §4.4). A real one is under 300.
 pub const MAX_KEY_TRANSFER_BYTES: usize = 512;
 /// How long the instance keeps a key transfer.
 pub const KEY_TRANSFER_TTL_MS: i64 = 5 * 60 * 1000;
@@ -668,7 +668,7 @@ pub fn is_well_formed_key_transfer_id(id: &str) -> bool {
     id.len() == KEY_TRANSFER_ID_LEN && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A key transfer (PROTOCOL.md §15.8): the body of
+/// A key transfer (PROTOCOL.md §4.4): the body of
 /// `PUT /v1/me/key-transfers/{id}` and the answer of
 /// `GET /v1/me/key-transfers/{id}`. `sealed` is a `crypto_box_seal` to the
 /// receiving device's one-use key (`faro_crypto::seal_key_transfer`), at

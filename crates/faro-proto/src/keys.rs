@@ -2,7 +2,7 @@
 //! key directory trustworthy even if the instance is not (PROTOCOL.md §5,
 //! §15).
 //!
-//! In protocol version 2 every account has one key set (§15.2): an Ed25519
+//! In protocol version 2 every account has one key set (§4.3): an Ed25519
 //! signing key, which is the account's identity, and an X25519 encryption
 //! key bound to it by a [`MemberEncKeyBinding`]. Both are derived from one
 //! seed (`faro_crypto::AccountSeed`). Member, ally, participant and
@@ -13,9 +13,9 @@
 //!   the device pinned at enrollment. The authority for "who may a device
 //!   encrypt to right now" is the [`RecipientManifest`]: a single
 //!   member-signed, **versioned** list that devices only ever move forward
-//!   through (PROTOCOL.md §5.1, §15.5).
+//!   through (PROTOCOL.md §5.1).
 //! * A [`PersonEndorsement`] records that one person compared safety codes
-//!   with another and confirmed that they match (§15.4). It is a statement
+//!   with another and confirmed that they match (§5.2). It is a statement
 //!   about one signing key, kept for its signer only.
 //!
 //! The instance stores and serves these documents but cannot forge them.
@@ -45,7 +45,7 @@ pub fn key_id(pubkey: &[u8]) -> String {
 pub const MAX_MANIFEST_ALLIES: usize = 32;
 
 /// The only recipient manifest format in protocol version 2 (PROTOCOL.md
-/// §15.5): format 3 with each ally's signing key. Formats 1 to 3 are
+/// §5.1): format 3 with each ally's signing key. Formats 1 to 3 are
 /// refused as unknown ([`RecipientManifest::validate`]).
 pub const MANIFEST_FORMAT: u16 = 4;
 
@@ -62,7 +62,7 @@ pub const MAX_ALLY_NAME_BYTES: usize = 4 * MAX_ALLY_NAME_CHARS;
 ///
 /// `sign_pubkey` is required: a document without it doesn't parse. A
 /// device shows `safety_code(pinned member signing key, sign_pubkey)` next
-/// to the name, the same digits the two people compared (§15.5). It
+/// to the name, the same digits the two people compared (§5.1). It
 /// doesn't check the ally's binding: the member's signature says the two
 /// keys belong together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,7 +161,7 @@ pub fn sanitize_ally_name(input: &str) -> String {
 /// * Allies are sorted strictly ascending by `ally_id`, so one logical set has
 ///   exactly one encoding, and duplicates are impossible.
 ///
-/// Format 4 (PROTOCOL.md §15.5) is the only format: each ally carries their
+/// Format 4 (PROTOCOL.md §5.1) is the only format: each ally carries their
 /// signing key, their encryption key and their display name, all inside the
 /// signed bytes. `format` is always present in the JSON and is always
 /// [`MANIFEST_FORMAT`]; [`validate`] refuses any other.
@@ -319,7 +319,7 @@ pub struct ManifestRef {
 }
 
 /// "On instance I, account S compared the safety code with account P, whose
-/// signing key is K, and it matched" (PROTOCOL.md §15.4).
+/// signing key is K, and it matched" (PROTOCOL.md §5.2).
 ///
 /// Signed with the signer's account signing key when the person confirms
 /// the codes match; both people sign one at the same comparison. The
@@ -409,7 +409,7 @@ impl DeviceEndorsement {
 }
 
 /// An account binding its encryption key to its signing key (PROTOCOL.md
-/// §5, §15.2). Every account has one, whatever it does on the instance:
+/// §5, §4.3). Every account has one, whatever it does on the instance:
 /// `member_id` is the account's id, and the name is kept from version 1,
 /// together with the tag and the bytes. A client uses someone's encryption
 /// key only after this verifies under the signing key served with it.
@@ -435,11 +435,11 @@ impl MemberEncKeyBinding {
 }
 
 /// One person's public account keys, as the instance serves them to anyone
-/// else, always together (PROTOCOL.md §15.2): `{sign_pubkey, enc_pubkey,
+/// else, always together (PROTOCOL.md §4.3): `{sign_pubkey, enc_pubkey,
 /// enc_binding}`. `enc_pubkey` must be the key `enc_binding` names, and the
 /// binding must verify under `sign_pubkey` (`faro_crypto::verify_account_keys`)
 /// before the encryption key is used. What the signing key itself is worth
-/// is §15.4 (`faro_crypto::person_status`).
+/// is §5.2 (`faro_crypto::person_status`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPublicKeys {
     pub sign_pubkey: SignPublicKey,
@@ -448,7 +448,7 @@ pub struct AccountPublicKeys {
 }
 
 /// "Account A on instance I, holding signing key K, replaces the stored
-/// wrapped copies of its seed with these" (PROTOCOL.md §15.3): setting,
+/// wrapped copies of its seed with these" (PROTOCOL.md §4.3): setting,
 /// changing or removing a passphrase, a new recovery code, and adding or
 /// removing a passkey copy.
 ///
@@ -497,7 +497,7 @@ pub struct Signed<T> {
 }
 
 /// Human-comparable **safety code** for two people: over their two account
-/// **signing** keys (PROTOCOL.md §4.2, §15.4).
+/// **signing** keys (PROTOCOL.md §4.2, §5.2).
 ///
 /// Order-independent: both people compute the same code, so there is one
 /// code for a pair of people, the same on both screens and in every group

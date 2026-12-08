@@ -185,7 +185,7 @@ fn block_list_readers(member_enc: EncPublicKey) -> Vec<Recipient> {
     ]
 }
 
-/// The account seeds of the protocol version 2 vectors (PROTOCOL.md §15.2).
+/// The account seeds of the protocol version 2 vectors (PROTOCOL.md §4.3).
 const MEMBER_SEED: [u8; 32] = [0xa1; 32];
 const ALLY_A_SEED: [u8; 32] = [0xa2; 32];
 const ALLY_B_SEED: [u8; 32] = [0xa3; 32];
@@ -290,7 +290,7 @@ const PRF_OUTPUT: [u8; 32] = [0x6b; 32];
 const PRF_SALT: [u8; 32] = [0x7c; 32];
 const CREDENTIAL_ID: &[u8] = b"credential-0001\xff";
 
-/// The canonical bytes a key transfer seals (PROTOCOL.md §15.8), rebuilt
+/// The canonical bytes a key transfer seals (PROTOCOL.md §4.4), rebuilt
 /// here so the vector pins them independently of `seal_key_transfer`.
 fn key_transfer_payload(t_pk: &EncPublicKey, check: &str, seed: &[u8; 32]) -> Vec<u8> {
     faro_proto::encoding::Canonical::new("faro/key-transfer/v1")
@@ -302,7 +302,7 @@ fn key_transfer_payload(t_pk: &EncPublicKey, check: &str, seed: &[u8; 32]) -> Ve
         .finish()
 }
 
-/// Cases for `person_status` (PROTOCOL.md §15.4): what the member sees for
+/// Cases for `person_status` (PROTOCOL.md §5.2): what the member sees for
 /// ally A, given what the instance serves and the endorsement it holds.
 fn person_status_cases() -> Value {
     let me = UserId::new(MEMBER);
@@ -546,7 +546,7 @@ fn rotation(n: u64) -> Option<EpochRotation> {
 }
 
 /// A three-entry roster log signed by the member (the group's creator),
-/// everyone with their account keys (PROTOCOL.md §15.6): the member and
+/// everyone with their account keys (PROTOCOL.md §10.1): the member and
 /// ally A join; ally A becomes a facilitator and ally B joins; ally B is
 /// removed. Every entry rotates the epoch.
 fn roster_log() -> Vec<SignedRosterEntry> {

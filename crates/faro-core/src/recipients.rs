@@ -977,7 +977,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// §15.5: an ally whose signing key cannot verify anything (the identity
+    /// §5.1: an ally whose signing key cannot verify anything (the identity
     /// point, a small-order point, or bytes that are no point at all) would
     /// get a safety code that means nothing, so the list is refused.
     #[test]

@@ -1,5 +1,5 @@
 //! Giving a new device the account seed from one that is unlocked
-//! (PROTOCOL.md §15.8).
+//! (PROTOCOL.md §4.4).
 //!
 //! The new device N makes a one-use X25519 key pair (`t_sk`, `t_pk`,
 //! [`EncryptionKeypair::generate`]) and shows `t_pk`. The unlocked device U

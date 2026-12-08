@@ -2,7 +2,7 @@
 //!
 //! An account's seed is wrapped in the client under the recovery code and,
 //! optionally, a passphrase, and uploaded as `wrapped_keys`
-//! ([`crate::WrappedKeys`], §15.3), so the person can unlock it on several
+//! ([`crate::WrappedKeys`], §4.3), so the person can unlock it on several
 //! devices. Each copy is a [`WrappedSecret`], which the server stores
 //! opaquely.
 //!
