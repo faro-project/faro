@@ -474,7 +474,7 @@ Every event carries a **plaintext, device-signed `urgency`** so the instance can
   | `alerts_coalesced` | server | urgent | A device or member exceeded the alert rate limit; the alerts beyond it are counted on this one (`folded=N`) instead of each paging allies. The events themselves are stored and visible. |
   | `storage_quota` | server | urgent | A device is over its storage quota: new event bodies are not stored (headers are) and new reports are refused. |
   | `device_removed` | server | urgent | The member removed an active computer, which stops its monitoring, or replaced their keys, which removes every computer (detail `keys_replaced`). |
-  | `ally_removed` | server | normal | The member removed an ally, an ally left, or one of the two replaced their keys (detail `rekeyed:`, and the link starts again as waiting). That is the most direct way to stop being watched. A removed ally is told too. |
+  | `ally_removed` | server | normal | The member removed an ally, an ally left, or one of the two replaced their keys (detail `rekeyed:`, and the link starts again as waiting). That is the most direct way to stop being watched. A removed ally is told too. A member who replaces their keys gets one entry in their feed for all of their allies, and each ally is told on their own. |
   | `account_disabled` | server | urgent | An admin disabled the account (§4.3). The person is told even though their account is disabled. |
   | `ally_disabled` | server | urgent | An admin disabled the account of one of the member's allies (§4.3). |
   | `account_deleted` | server | urgent | The member, or an admin, asked for the member's account to be deleted (§12). Sent to the member and their allies, and to a disabled member too. |

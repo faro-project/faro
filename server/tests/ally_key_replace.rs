@@ -340,6 +340,67 @@ async fn every_member_is_asked_again_and_pending_links_stay_as_they_were() {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
 }
 
+/// A member's replacement ends the link with every ally at once. Their feed
+/// gets one entry for it, not one for each ally, and each ally is told once,
+/// by a notice nobody else receives.
+#[tokio::test]
+async fn a_member_with_several_allies_gets_one_feed_entry_for_a_replacement() {
+    let t = TestApp::new().await;
+    let (sam, ss) = t.sign_in("sam@example.org").await;
+    let sam_keys = t.create_member_keys(&sam, &ss).await;
+    let pat = t.link_ally(&sam, &sam_keys, &ss, "pat@elsewhere.net").await;
+    let jo = t.link_ally(&sam, &sam_keys, &ss, "jo@elsewhere.net").await;
+    let kit = t.link_ally(&sam, &sam_keys, &ss, "kit@elsewhere.net").await;
+    t.digest_now().await;
+    t.mailer.clear();
+
+    let (_, ss) = t.sign_in("sam@example.org").await;
+    let new = new_keys(&t, &sam);
+    let r = replace(&t, &ss, &new).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["to_reapprove"].as_array().unwrap().len(), 3);
+
+    // One entry in sam's feed for all three.
+    let rekeyed = vec![format!("rekeyed:{sam}")];
+    assert_eq!(alerts_with(&t.alerts(&sam).await, "ally_removed"), rekeyed);
+    let feed = t.feed(&sam, &ss).await;
+    assert_eq!(feed.status, StatusCode::OK, "{:?}", feed.body);
+    let entries: Vec<&Value> = feed.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "ally_removed" && i["detail"] == json!(rekeyed[0]))
+        .collect();
+    assert_eq!(entries.len(), 1, "{:?}", feed.body);
+
+    // Each ally is told once through the alert pipeline, and only about
+    // their own link: nobody is told about the other two.
+    t.digest_now().await;
+    for ally in [&pat, &jo, &kit] {
+        let d = t.digests_to(&ally.email);
+        assert_eq!(d.len(), 1, "{}: {d:?}", ally.email);
+        assert_eq!(
+            d[0].text.matches("sam replaced their keys").count(),
+            1,
+            "{}",
+            d[0].text
+        );
+        assert!(!d[0].text.contains("no longer an ally"), "{}", d[0].text);
+    }
+    assert_eq!(
+        count_with(
+            &t.state,
+            "SELECT COUNT(*) FROM notifications n JOIN alerts a ON a.id = n.alert_id
+             WHERE a.member_id = $1 AND a.kind = 'ally_removed' AND a.detail LIKE 'rekeyed:%'
+               AND n.recipient_id = a.member_id",
+            sam.as_str()
+        )
+        .await,
+        1,
+        "sam is notified of one alert, not one for each ally"
+    );
+}
+
 #[tokio::test]
 async fn a_member_who_replaces_their_keys_starts_again() {
     let t = TestApp::new().await;

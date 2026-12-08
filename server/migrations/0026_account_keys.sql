@@ -82,3 +82,10 @@ CREATE TABLE key_transfers (
 CREATE INDEX key_transfers_created ON key_transfers(user_id, created_at);
 CREATE UNIQUE INDEX key_transfers_waiting ON key_transfers(user_id) WHERE sealed IS NOT NULL;
 CREATE INDEX key_transfers_expires ON key_transfers(expires_at);
+
+-- An alert that exists only to tell its extra recipient. A member who
+-- replaces their keys ends every ally link at once (§4.3): each ally is told
+-- through one of these, and the member's feed gets a single ordinary
+-- `ally_removed` alert for all of them. These rows are in no feed, and
+-- nobody but `extra_recipient_id` is notified of them.
+ALTER TABLE alerts ADD COLUMN extra_only BIGINT NOT NULL DEFAULT 0;

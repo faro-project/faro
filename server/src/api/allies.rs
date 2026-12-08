@@ -287,8 +287,10 @@ pub(crate) enum EndReason {
     /// link the member approved was for the old ones. A pending link takes
     /// its place in the same transaction.
     KeysReplacedByAlly,
-    /// The member replaced their keys: as for the ally, and the ally is
-    /// told as the alert's extra recipient, since they didn't do it.
+    /// The member replaced their keys, which ends the link with every ally
+    /// at once. The member's feed gets one alert for all of them, and each
+    /// ally is told by an alert of their own that nobody else sees, since
+    /// they didn't do it.
     KeysReplacedByMember,
     /// The purge of one side's account (§12). Nobody is alerted again: the
     /// deletion notices told everyone, with the date, when it was asked.
@@ -296,12 +298,17 @@ pub(crate) enum EndReason {
 }
 
 /// Inside `tx`: end the live link and, if it was active and the reason
-/// calls for it, raise the `ally_removed` alert. Removed by the member, or
-/// the member replaced their keys: the ally is the extra recipient, because
-/// they are no longer an ally but must be told. Left, or the ally replaced
-/// their keys: the member is told anyway, and the ally did it themself. The
-/// detail is `removed:`, `left:` or `rekeyed:` and the ally's id, except
-/// that `rekeyed:` names whichever of the two replaced their keys.
+/// calls for it, raise the `ally_removed` alert. Removed by the member: the
+/// ally is the extra recipient, because they are no longer an ally but must
+/// be told. Left, or the ally replaced their keys: the member is told
+/// anyway, and the ally did it themself. The detail is `removed:`, `left:`
+/// or `rekeyed:` and the ally's id, except that `rekeyed:` names whichever
+/// of the two replaced their keys.
+///
+/// The member replaced their keys: every one of their links ends in the
+/// same transaction, so the member's feed gets **one** alert for the
+/// replacement (the same dedupe key from each link), and each ally is told
+/// by an alert only they receive ([`alerts::insert_for_recipient_only`]).
 pub(crate) async fn end_link(
     tx: &mut sqlx::AnyConnection,
     member: &UserId,
@@ -312,10 +319,6 @@ pub(crate) async fn end_link(
     let prev = allies::remove(&mut *tx, member, ally, now)
         .await?
         .ok_or(AppError::NotFound)?;
-    let by_member = matches!(
-        reason,
-        EndReason::RemovedByMember | EndReason::KeysReplacedByMember
-    );
     if prev == LinkState::Active && reason != EndReason::AccountDeleted {
         let kind = ServerAlertKind::AllyRemoved;
         let (verb, who) = match reason {
@@ -324,22 +327,29 @@ pub(crate) async fn end_link(
             EndReason::KeysReplacedByMember => ("rekeyed", member),
             EndReason::Left | EndReason::AccountDeleted => ("left", ally),
         };
-        alerts::insert_with_extra_recipient(
-            &mut *tx,
-            &NewAlert {
-                member_id: member,
-                device_id: None,
-                source: AlertSource::Server,
-                kind: kind.as_str(),
-                urgency: kind.urgency(),
-                event_seq: None,
-                detail: Some(format!("{verb}:{who}")),
-                dedupe_key: Some(format!("ally_removed:{member}:{ally}:{now}")),
-                now_ms: now,
-            },
-            by_member.then_some(ally),
-        )
-        .await?;
+        let alert = |dedupe_key: String| NewAlert {
+            member_id: member,
+            device_id: None,
+            source: AlertSource::Server,
+            kind: kind.as_str(),
+            urgency: kind.urgency(),
+            event_seq: None,
+            detail: Some(format!("{verb}:{who}")),
+            dedupe_key: Some(dedupe_key),
+            now_ms: now,
+        };
+        let for_pair = format!("ally_removed:{member}:{ally}:{now}");
+        if reason == EndReason::KeysReplacedByMember {
+            alerts::insert(&mut *tx, &alert(format!("keys_replaced:{member}:{now}"))).await?;
+            alerts::insert_for_recipient_only(&mut *tx, &alert(for_pair), ally).await?;
+        } else {
+            alerts::insert_with_extra_recipient(
+                &mut *tx,
+                &alert(for_pair),
+                (reason == EndReason::RemovedByMember).then_some(ally),
+            )
+            .await?;
+        }
     }
     crate::notify::link_ended(&mut *tx, ally, member).await?;
     Ok(prev)

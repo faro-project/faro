@@ -38,11 +38,12 @@
 //! 1. marks the old keys revoked, drops their wrapped copies, and stores the
 //!    new ones;
 //! 2. ends each **active** ally link the account has, **in either
-//!    direction**, raising the `ally_removed` alert with detail
-//!    `rekeyed:<account id>` (to the member and their other allies; when the
-//!    account replacing its keys is the member, the ally is told as the
-//!    alert's extra recipient), and starts a **pending** link in its place,
-//!    marked `rekeyed_at`. Pending links stay as they were;
+//!    direction**, and starts a **pending** link in its place, marked
+//!    `rekeyed_at`. Where the account is the ally, the member's feed gets an
+//!    `ally_removed` alert with detail `rekeyed:<account id>`. Where it is
+//!    the member, its feed gets one such alert for all of its allies, and
+//!    each ally is told by an alert only they receive
+//!    (`allies::end_link`). Pending links stay as they were;
 //! 3. removes each of the account's devices, raising the tamper-class
 //!    `device_removed` alert (detail `keys_replaced`) for each one that was
 //!    active: a device pinned the old signing key and accepts nothing

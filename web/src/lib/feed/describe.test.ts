@@ -227,4 +227,18 @@ test('an ally who left, was removed, or replaced their key reads differently', (
 	assert.equal(rekeyed.title, 'Pat replaced their keys');
 	assert.match(rekeyed.text ?? '', /approves them again/);
 	assert.equal(removed('rekeyed:usr_gone').title, 'An ally replaced their keys');
+	// The member's own replacement is one entry for all of their allies.
+	const own = describeEntry(
+		{
+			...missed('rekeyed:usr_sam'),
+			kind: 'ally_removed',
+			urgency: 'normal',
+			device_id: null,
+			member_id: 'usr_sam'
+		} as FeedEntry,
+		(id) => (id === 'usr_sam' ? 'Sam' : undefined),
+		''
+	);
+	assert.equal(own.title, 'Sam replaced their keys');
+	assert.match(own.text ?? '', /All of their allies/);
 });

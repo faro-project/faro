@@ -149,8 +149,11 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             &a.member_id,
             a.urgency,
             tamper.then_some(a.created_at_ms),
-            a.extra_recipient.as_ref(),
-            a.skip_recipient.as_ref(),
+            Routing {
+                extra: a.extra_recipient.as_ref(),
+                skip: a.skip_recipient.as_ref(),
+                extra_only: a.extra_only,
+            },
         )
         .await
         {
@@ -170,8 +173,7 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             &r.member_id,
             Urgency::None,
             None,
-            None,
-            None,
+            Routing::default(),
         )
         .await
         {
@@ -223,6 +225,18 @@ fn unreadable_error(n: usize) -> Result<(), AppError> {
     }
 }
 
+/// Who an alert goes to beyond, or instead of, the member and their allies
+/// (`alerts::insert_routed`, `alerts::insert_for_recipient_only`).
+#[derive(Debug, Clone, Copy, Default)]
+struct Routing<'a> {
+    /// Told as well: the ally who was just removed.
+    extra: Option<&'a UserId>,
+    /// An ally who is not told through this alert.
+    skip: Option<&'a UserId>,
+    /// Nobody but `extra` is told.
+    extra_only: bool,
+}
+
 /// Fan one alert or report out. `tamper_raised_at` is when a tamper-class
 /// alert was raised (`None` for anything else): it also goes to the allies
 /// whose link ended since.
@@ -232,21 +246,31 @@ async fn fan_out(
     member: &UserId,
     urgency: Urgency,
     tamper_raised_at: Option<i64>,
-    extra: Option<&UserId>,
-    skip: Option<&UserId>,
+    routing: Routing<'_>,
 ) -> Result<usize, AppError> {
+    let Routing {
+        extra,
+        skip,
+        extra_only,
+    } = routing;
     let now = state.now_ms();
     let tamper = tamper_raised_at.is_some();
     let mut tx = state.db().begin_write().await?;
-    // The member is always told; `skip` only ever removes an ally.
-    let mut recipients = vec![member.clone()];
-    let allies = match tamper_raised_at {
-        Some(at) => allies::ally_ids_at(&mut *tx, member, at).await?,
-        None => allies::active_ally_ids(&mut *tx, member).await?,
-    };
-    for a in allies {
-        if Some(&a) != skip && !recipients.contains(&a) {
-            recipients.push(a);
+    let mut recipients = Vec::new();
+    // An alert that only tells its extra recipient
+    // (`alerts::insert_for_recipient_only`) goes to nobody else: the member
+    // and their allies have one alert of their own for the same thing.
+    if !extra_only {
+        // The member is always told; `skip` only ever removes an ally.
+        recipients.push(member.clone());
+        let allies = match tamper_raised_at {
+            Some(at) => allies::ally_ids_at(&mut *tx, member, at).await?,
+            None => allies::active_ally_ids(&mut *tx, member).await?,
+        };
+        for a in allies {
+            if Some(&a) != skip && !recipients.contains(&a) {
+                recipients.push(a);
+            }
         }
     }
     if let Some(x) = extra {
