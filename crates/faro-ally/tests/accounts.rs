@@ -639,3 +639,49 @@ async fn an_invitation_link_waits_for_the_pages() {
     assert!(all.contains("invalid_link"), "{all}");
     assert!(!all.contains("SECRET"), "{all}");
 }
+
+/// An address that serves `inst`'s discovery document with another
+/// `protocol` number.
+async fn claiming_protocol(inst: &Instance, protocol: u64) -> String {
+    let mut doc = inst.t.get("/.well-known/faro", None).await.body;
+    doc["protocol"] = protocol.into();
+    let app = axum::Router::new().route(
+        "/.well-known/faro",
+        axum::routing::get(move || {
+            let doc = doc.clone();
+            async move { axum::Json(doc) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn an_instance_that_does_not_speak_protocol_2_is_not_added() {
+    let inst = instance(None).await;
+    let app = App::desktop();
+    let core = app.core();
+
+    let probe = core.instance_probe(&inst.url).await.unwrap();
+    assert_eq!(probe.protocol, 2);
+
+    // The probe reports what the instance says, for the pages to refuse.
+    let old = claiming_protocol(&inst, 1).await;
+    let probe = core.instance_probe(&old).await.unwrap();
+    assert_eq!(probe.protocol, 1);
+    // The core refuses it too, whatever the pages did.
+    let e = core
+        .account_add(&old, &probe.instance_id)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "instance_too_old");
+    let newer = claiming_protocol(&inst, 3).await;
+    let e = core
+        .account_add(&newer, &probe.instance_id)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "app_too_old");
+    assert_eq!(core.accounts_list().accounts.len(), 0);
+}

@@ -294,6 +294,7 @@ impl World {
         assert_eq!(v2.body.version, 2);
         assert_eq!(v2.body.allies.len(), 1);
         assert_eq!(v2.body.allies[0].ally_id, ally.id);
+        assert_eq!(v2.body.allies[0].sign_pubkey, ally.keys.sign.public());
         assert_eq!(v2.body.allies[0].enc_pubkey, ally.keys.enc.public());
 
         World {

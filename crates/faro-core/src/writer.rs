@@ -343,7 +343,7 @@ mod tests {
         for (ev, b) in events.iter().zip(&bodies) {
             assert_eq!(&open_event_body(ev, &f.member, &f.member_enc).unwrap(), b);
             for (id, k) in &f.allies {
-                assert_eq!(&open_event_body(ev, id, k).unwrap(), b);
+                assert_eq!(&open_event_body(ev, id, k.encryption_keypair()).unwrap(), b);
             }
             let stranger = EncryptionKeypair::generate();
             assert!(open_event_body(ev, &UserId::new("usr_eve"), &stranger).is_err());

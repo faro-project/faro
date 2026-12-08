@@ -19,10 +19,10 @@
 //!
 //! ## Why not endorsements
 //!
-//! Earlier versions picked recipients from the individual
-//! `Signed<AllyEndorsement>`s and the `MemberEncKeyBinding` in
-//! `MemberKeysResponse`. Those documents can only *add* trust: once the
-//! member has signed "ally A has key K", that signature verifies forever. A
+//! Earlier versions picked recipients from the individual endorsements
+//! and key bindings the instance serves. Those documents can only *add*
+//! trust: once the member has signed "ally A has key K", that signature
+//! verifies forever. A
 //! malicious instance could therefore
 //!
 //! * keep serving a **removed** ally's old endorsement, so devices keep
@@ -35,7 +35,7 @@
 //! *checkpoint*, persisted by [`crate::outbox::Outbox`]) and refuses
 //! anything older ([`RecipientError::Rollback`]), a different document
 //! claiming the same version ([`RecipientError::Equivocation`]), or a
-//! format 3 successor that names another predecessor
+//! successor that names another predecessor
 //! ([`RecipientError::Fork`]). There is
 //! deliberately no endorsement-based constructor any more: leaving one
 //! around would invite a "fallback" that reintroduces the bug.
@@ -66,7 +66,7 @@ pub enum RecipientError {
     WrongMember { expected: UserId, got: UserId },
     /// Structurally invalid (version 0, too many allies, unsorted or
     /// duplicate ids, member listed as their own ally, malformed id, unknown
-    /// format, a name in format 1 (not signed), a missing or oversized name).
+    /// format, a missing or misplaced `prev_hash`, an oversized name).
     #[error("recipient manifest is malformed: {0}")]
     Invalid(#[from] ManifestError),
     /// The member's own key is a small-order X25519 point.
@@ -75,6 +75,10 @@ pub enum RecipientError {
     /// An ally key is a small-order X25519 point.
     #[error("encryption key for ally {ally_id} is a low-order X25519 point")]
     AllyKeyWeak { ally_id: UserId },
+    /// An ally's signing key is not a usable Ed25519 key (identity or
+    /// small-order point), so the safety code over it would mean nothing.
+    #[error("signing key for ally {ally_id} is not a usable Ed25519 key")]
+    AllySignKeyUnusable { ally_id: UserId },
     /// Older than the checkpoint: the instance is re-serving a superseded
     /// list (e.g. one that still contains a removed ally, or a pre-rotation
     /// key).
@@ -90,7 +94,7 @@ pub enum RecipientError {
         got: Hash32,
     },
     /// The next version after the checkpoint, but built on another
-    /// predecessor: its format 3 `prev_hash` isn't the checkpoint's hash. The
+    /// predecessor: its `prev_hash` isn't the checkpoint's hash. The
     /// member's key signed a second branch, typically because the instance
     /// served their web app an older list to build on, so this document may
     /// list an ally the member removed.
@@ -138,11 +142,10 @@ pub fn compare_to_checkpoint(
     }
 }
 
-/// Check a format 3 manifest's link to the checkpoint (§5.1 rule 5): the
-/// version right after the checkpoint must name the checkpoint as its
-/// predecessor, or it is [`RecipientError::Fork`]. A manifest further ahead
-/// can't be checked (the versions in between were never seen), nor can one
-/// in format 1 or 2, which carry no link.
+/// Check a manifest's link to the checkpoint (§5.1 rule 5): the version
+/// right after the checkpoint must name the checkpoint as its predecessor,
+/// or it is [`RecipientError::Fork`]. A manifest further ahead can't be
+/// checked (the versions in between were never seen).
 pub fn check_link(
     checkpoint: Option<ManifestRef>,
     version: u64,
@@ -210,7 +213,9 @@ impl RecipientSet {
     /// 2. The signature verifies under `pinned_member_sign_pubkey`, the key
     ///    pinned at enrollment, never a key supplied by the instance.
     /// 3. `instance_id` and `member_id` match the enrollment.
-    /// 4. Neither the member key nor any ally key is a small-order point.
+    /// 4. Neither the member key nor any ally encryption key is a small-order
+    ///    point, and every ally's signing key is usable
+    ///    ([`faro_crypto::validate_sign_pubkey`]).
     /// 5. The manifest's [`ManifestRef`] does not move backwards from, or
     ///    fork at, `checkpoint` ([`compare_to_checkpoint`]), and the version
     ///    right after it names it as its predecessor ([`check_link`]).
@@ -247,6 +252,15 @@ impl RecipientSet {
         }
         if let Some(a) = m.allies.iter().find(|a| is_weak_x25519(&a.enc_pubkey)) {
             return Err(RecipientError::AllyKeyWeak {
+                ally_id: a.ally_id.clone(),
+            });
+        }
+        if let Some(a) = m
+            .allies
+            .iter()
+            .find(|a| faro_crypto::validate_sign_pubkey(&a.sign_pubkey).is_err())
+        {
+            return Err(RecipientError::AllySignKeyUnusable {
                 ally_id: a.ally_id.clone(),
             });
         }
@@ -316,21 +330,22 @@ pub(crate) mod tests {
     use super::*;
     use crate::clock::ManualClock;
     use crate::writer::{open_event_body, EventWriter};
-    use faro_crypto::{ChainHead, EncryptionKeypair, SigningKey};
+    use faro_crypto::{AccountKeys, ChainHead, EncryptionKeypair, SigningKey};
     use faro_proto::body::EventBody;
-    use faro_proto::keys::{
-        RecipientManifest, Signed, MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2, MANIFEST_FORMAT_V3,
-        MAX_MANIFEST_ALLIES,
-    };
+    use faro_proto::keys::{RecipientManifest, Signed, MANIFEST_FORMAT, MAX_MANIFEST_ALLIES};
     use faro_proto::{DeviceId, Signature, SignedEvent, Urgency};
 
     pub(crate) struct Fixture {
         pub member_sign: SigningKey,
         pub member_enc: EncryptionKeypair,
         /// Sorted by id, so they can go into a manifest as-is.
-        pub allies: Vec<(UserId, EncryptionKeypair)>,
+        pub allies: Vec<(UserId, AccountKeys)>,
         pub inst: InstanceId,
         pub member: UserId,
+        /// The hash of the last document signed at each version, which the
+        /// next version's `body` names as its predecessor (a stand-in
+        /// where none was signed).
+        signed: std::cell::RefCell<std::collections::HashMap<u64, Hash32>>,
     }
 
     impl Fixture {
@@ -342,49 +357,53 @@ pub(crate) mod tests {
                     .map(|i| {
                         (
                             UserId::new(format!("usr_ally{i:02}")),
-                            EncryptionKeypair::generate(),
+                            AccountKeys::generate(),
                         )
                     })
                     .collect(),
                 inst: InstanceId::new("inst_test"),
                 member: UserId::new("usr_member"),
+                signed: Default::default(),
             }
         }
 
         /// An unsigned manifest listing the fixture's member key and allies.
+        /// Above version 1 it names the document last signed at the version
+        /// before (or a stand-in if there is none); [`Fixture::successor`]
+        /// names a given one.
         pub fn body(&self, version: u64) -> RecipientManifest {
             RecipientManifest {
-                format: MANIFEST_FORMAT_V1,
+                format: MANIFEST_FORMAT,
                 instance_id: self.inst.clone(),
                 member_id: self.member.clone(),
                 version,
-                prev_hash: None,
+                prev_hash: (version > 1).then(|| {
+                    self.signed
+                        .borrow()
+                        .get(&(version - 1))
+                        .copied()
+                        .unwrap_or_else(|| Hash32::of(&version.to_be_bytes()))
+                }),
                 issued_at_ms: 1_000 + version as i64,
                 member_enc_pubkey: self.member_enc.public(),
                 allies: self
                     .allies
                     .iter()
-                    .map(|(id, k)| ManifestAlly {
-                        ally_id: id.clone(),
-                        enc_pubkey: k.public(),
-                        name: None,
-                    })
+                    .map(|(id, k)| ally(id.as_str(), k))
                     .collect(),
             }
         }
 
-        /// `body` in format 2, each ally named "Ally <n>".
-        pub fn named_body(&self, version: u64) -> RecipientManifest {
+        /// `body` at `version`, built on `prev` (the document it follows).
+        pub fn successor(&self, version: u64, prev: &SignedRecipientManifest) -> RecipientManifest {
             let mut b = self.body(version);
-            b.format = MANIFEST_FORMAT_V2;
-            for (i, a) in b.allies.iter_mut().enumerate() {
-                a.name = Some(format!("Ally {i}"));
-            }
+            b.prev_hash = Some(prev.body.hash());
             b
         }
 
         /// Sign with the genuine member key.
         pub fn sign(&self, body: RecipientManifest) -> SignedRecipientManifest {
+            self.signed.borrow_mut().insert(body.version, body.hash());
             self.member_sign.endorse(body)
         }
 
@@ -412,11 +431,12 @@ pub(crate) mod tests {
         }
     }
 
-    fn ally(id: &str, k: &EncryptionKeypair) -> ManifestAlly {
+    pub(crate) fn ally(id: &str, k: &AccountKeys) -> ManifestAlly {
         ManifestAlly {
             ally_id: UserId::new(id),
-            enc_pubkey: k.public(),
-            name: None,
+            sign_pubkey: k.sign_pubkey(),
+            enc_pubkey: k.enc_pubkey(),
+            name: format!("Ally {id}"),
         }
     }
 
@@ -459,7 +479,7 @@ pub(crate) mod tests {
         assert_eq!(r[0].pubkey, f.member_enc.public());
         for (got, (id, k)) in r[1..].iter().zip(&f.allies) {
             assert_eq!(&got.user_id, id);
-            assert_eq!(got.pubkey, k.public());
+            assert_eq!(got.pubkey, k.enc_pubkey());
         }
         // Re-serving the checkpointed manifest is a no-op.
         assert_eq!(
@@ -469,100 +489,63 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn format_2_names_are_signed() {
+    fn names_are_signed() {
         let f = Fixture::new(2);
-        let m = f.sign(f.named_body(1));
+        let m = f.manifest(1);
         let (set, _) = f.accept(&m, None).unwrap();
-        let names: Vec<_> = set.allies().iter().map(|a| a.display_name()).collect();
-        assert_eq!(
-            names,
-            [Some("Ally 0".to_owned()), Some("Ally 1".to_owned())]
-        );
-        // Same keys, same recipients: names change nothing about who reads.
-        assert_eq!(set.recipients(), f.set().recipients());
+        let names: Vec<_> = set.allies().iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Ally usr_ally00", "Ally usr_ally01"]);
 
         // The instance puts a false name next to a real key, swaps two
         // names, or drops one: none of it verifies.
         let mut forged = m.clone();
-        forged.body.allies[0].name = Some("Someone trusted".into());
+        forged.body.allies[0].name = "Someone trusted".into();
         assert_eq!(f.accept(&forged, None), Err(RecipientError::BadSignature));
         let mut swapped = m.clone();
         swapped.body.allies[0].name = m.body.allies[1].name.clone();
         swapped.body.allies[1].name = m.body.allies[0].name.clone();
         assert_eq!(f.accept(&swapped, None), Err(RecipientError::BadSignature));
-        // Relabelled as format 1 with the names dropped: the v1 bytes were
-        // never signed.
-        let mut downgraded = m.clone();
-        downgraded.body.format = MANIFEST_FORMAT_V1;
-        for a in &mut downgraded.body.allies {
-            a.name = None;
-        }
-        assert_eq!(
-            f.accept(&downgraded, None),
-            Err(RecipientError::BadSignature)
-        );
-        // Names added to a genuine format 1 manifest aren't signed.
-        let mut added = f.manifest(1);
-        added.body.allies[0].name = Some("Ally 0".into());
-        assert!(matches!(
-            f.accept(&added, None),
-            Err(RecipientError::Invalid(ManifestError::UnsignedName(_)))
-        ));
+        let mut dropped = m.clone();
+        dropped.body.allies[0].name = String::new();
+        assert_eq!(f.accept(&dropped, None), Err(RecipientError::BadSignature));
+        // A signing key swapped in next to a genuine name does not verify
+        // either: the safety code over it would be the instance's to choose.
+        let mut rekeyed = m.clone();
+        rekeyed.body.allies[0].sign_pubkey = SigningKey::generate().public();
+        assert_eq!(f.accept(&rekeyed, None), Err(RecipientError::BadSignature));
     }
 
     #[test]
-    fn formats_follow_the_checkpoint_rules() {
+    fn only_format_4_is_accepted() {
         let f = Fixture::new(1);
-        let v1 = f.manifest(1);
-        let (set, _) = f.accept(&v1, None).unwrap();
-        assert_eq!(set.allies()[0].display_name(), None);
-        // The member's next re-sign moves the device to format 2.
-        let v2 = f.sign(f.named_body(2));
-        assert_eq!(
-            f.accept(&v2, Some(v1.body.reference())).unwrap().1,
-            ManifestDecision::Advanced(v2.body.reference())
-        );
-        // The other format at the same version is a different document.
-        let other = f.sign(f.named_body(1));
-        assert!(matches!(
-            f.accept(&other, Some(v1.body.reference())),
-            Err(RecipientError::Equivocation { version: 1, .. })
-        ));
-        // Back to format 1 at a later version is allowed (it only loses the
-        // names).
-        let v3 = f.manifest(3);
-        assert!(f.accept(&v3, Some(v2.body.reference())).is_ok());
-    }
-
-    /// `named_body` in format 3 at `version`, following `prev`.
-    fn linked_body(f: &Fixture, version: u64, prev: Option<Hash32>) -> RecipientManifest {
-        let mut b = f.named_body(version);
-        b.format = MANIFEST_FORMAT_V3;
-        b.prev_hash = prev;
-        b
+        for format in [0u16, 1, 2, 3, 5] {
+            let mut b = f.body(1);
+            b.format = format;
+            assert_eq!(
+                f.accept(&f.sign(b), None),
+                Err(RecipientError::Invalid(ManifestError::UnknownFormat(
+                    format
+                )))
+            );
+        }
     }
 
     /// #180: ally Eve was removed at version 3. The instance served the
     /// member's page version 2 (which lists her), the page signed a second
     /// version 3 on it, then version 4 on that. A device holding the real
-    /// version 3 refuses the first as equivocation (as before) and the
-    /// second as a fork, which formats 1 and 2 could not show.
+    /// version 3 refuses the first as equivocation and the second as a fork.
     #[test]
     fn a_successor_built_on_another_branch_is_a_fork() {
         let f = Fixture::new(1);
-        let eve = EncryptionKeypair::generate();
-        let with_eve = |version: u64, prev: Option<Hash32>| {
-            let mut b = linked_body(&f, version, prev);
-            b.allies.push(ManifestAlly {
-                ally_id: UserId::new("usr_zz_eve"),
-                enc_pubkey: eve.public(),
-                name: Some("Eve".into()),
-            });
+        let eve = AccountKeys::generate();
+        let with_eve = |version: u64, prev: &SignedRecipientManifest| {
+            let mut b = f.successor(version, prev);
+            b.allies.push(ally("usr_zz_eve", &eve));
             f.sign(b)
         };
-        let v1 = f.sign(linked_body(&f, 1, None));
-        let v2 = with_eve(2, Some(v1.body.hash()));
-        let v3 = f.sign(linked_body(&f, 3, Some(v2.body.hash())));
+        let v1 = f.manifest(1);
+        let v2 = with_eve(2, &v1);
+        let v3 = f.sign(f.successor(3, &v2));
         let cp3 = v3.body.reference();
         // The genuine chain advances.
         let (_, d) = f.accept(&v2, Some(v1.body.reference())).unwrap();
@@ -572,8 +555,8 @@ pub(crate) mod tests {
             ManifestDecision::Advanced(cp3)
         );
         // The branch built on version 2.
-        let fork3 = with_eve(3, Some(v2.body.hash()));
-        let fork4 = with_eve(4, Some(fork3.body.hash()));
+        let fork3 = with_eve(3, &v2);
+        let fork4 = with_eve(4, &fork3);
         assert!(matches!(
             f.accept(&fork3, Some(cp3)),
             Err(RecipientError::Equivocation { version: 3, .. })
@@ -587,24 +570,22 @@ pub(crate) mod tests {
             })
         );
         // The genuine successor is accepted.
-        let v4 = f.sign(linked_body(&f, 4, Some(cp3.hash)));
+        let v4 = f.sign(f.successor(4, &v3));
         assert!(f.accept(&v4, Some(cp3)).is_ok());
     }
 
     #[test]
     fn links_are_checked_only_where_they_can_be() {
         let f = Fixture::new(1);
-        let v2 = f.sign(f.named_body(2));
+        let v2 = f.manifest(2);
         let cp2 = v2.body.reference();
-        // Format 2 after format 2: no link to check.
-        assert!(f.accept(&f.sign(f.named_body(3)), Some(cp2)).is_ok());
-        // The first format 3 version after a format 2 one names it.
-        let v3 = f.sign(linked_body(&f, 3, Some(cp2.hash)));
+        let v3 = f.sign(f.successor(3, &v2));
         assert!(f.accept(&v3, Some(cp2)).is_ok());
         // A gap: the versions in between were never seen, so any link is
         // accepted, as any newer version is.
-        let v9 = f.sign(linked_body(&f, 9, Some(Hash32([7; 32]))));
-        assert!(f.accept(&v9, Some(cp2)).is_ok());
+        let mut b9 = f.body(9);
+        b9.prev_hash = Some(Hash32([7; 32]));
+        assert!(f.accept(&f.sign(b9), Some(cp2)).is_ok());
         // No checkpoint (trust on first use): nothing to compare with.
         assert!(f.accept(&v3, None).is_ok());
         // The stored checkpoint re-verified against itself is unchanged.
@@ -623,6 +604,23 @@ pub(crate) mod tests {
                 Some(Hash32([1; 32]))
             ),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn a_missing_or_misplaced_prev_hash_is_refused() {
+        let f = Fixture::new(1);
+        let mut v2 = f.body(2);
+        v2.prev_hash = None;
+        assert_eq!(
+            f.accept(&f.sign(v2), None),
+            Err(RecipientError::Invalid(ManifestError::MissingPrevHash))
+        );
+        let mut v1 = f.body(1);
+        v1.prev_hash = Some(Hash32([1; 32]));
+        assert_eq!(
+            f.accept(&f.sign(v1), None),
+            Err(RecipientError::Invalid(ManifestError::UnexpectedPrevHash))
         );
     }
 
@@ -648,8 +646,8 @@ pub(crate) mod tests {
     #[test]
     fn removed_ally_cannot_be_reinstated_by_rollback() {
         let f = Fixture::new(0);
-        let a = EncryptionKeypair::generate();
-        let b = EncryptionKeypair::generate();
+        let a = AccountKeys::generate();
+        let b = AccountKeys::generate();
         let mut v1 = f.body(1);
         v1.allies = vec![ally("usr_a", &a), ally("usr_b", &b)];
         let v1 = f.sign(v1);
@@ -682,10 +680,10 @@ pub(crate) mod tests {
         let ev = seal_event(&f, &set2);
         let who = envelope_recipients(&ev);
         assert_eq!(who, vec![f.member.clone(), UserId::new("usr_b")]);
-        assert!(open_event_body(&ev, &UserId::new("usr_a"), &a).is_err());
-        assert!(open_event_body(&ev, &UserId::new("usr_b"), &b).is_ok());
+        assert!(open_event_body(&ev, &UserId::new("usr_a"), a.encryption_keypair()).is_err());
+        assert!(open_event_body(&ev, &UserId::new("usr_b"), b.encryption_keypair()).is_ok());
         assert!(open_event_body(&ev, &f.member, &f.member_enc).is_ok());
-        let a_kid = faro_proto::keys::key_id(a.public().as_bytes());
+        let a_kid = faro_proto::keys::key_id(a.enc_pubkey().as_bytes());
         assert!(ev
             .body
             .as_ref()
@@ -698,8 +696,8 @@ pub(crate) mod tests {
     #[test]
     fn ally_key_rotation_cannot_be_rolled_back() {
         let f = Fixture::new(0);
-        let old = EncryptionKeypair::generate();
-        let new = EncryptionKeypair::generate();
+        let old = AccountKeys::generate();
+        let new = AccountKeys::generate();
         let mut v1 = f.body(1);
         v1.allies = vec![ally("usr_a", &old)];
         let v1 = f.sign(v1);
@@ -714,9 +712,9 @@ pub(crate) mod tests {
             Err(RecipientError::Rollback { .. })
         ));
         let ev = seal_event(&f, &set2);
-        assert!(open_event_body(&ev, &UserId::new("usr_a"), &new).is_ok());
+        assert!(open_event_body(&ev, &UserId::new("usr_a"), new.encryption_keypair()).is_ok());
         assert!(
-            open_event_body(&ev, &UserId::new("usr_a"), &old).is_err(),
+            open_event_body(&ev, &UserId::new("usr_a"), old.encryption_keypair()).is_err(),
             "the leaked pre-rotation key must not open new items"
         );
     }
@@ -748,7 +746,7 @@ pub(crate) mod tests {
     #[test]
     fn equivocation_at_same_version_is_rejected() {
         let f = Fixture::new(1);
-        let eve = EncryptionKeypair::generate();
+        let eve = AccountKeys::generate();
         let v2 = f.manifest(2);
         let cp2 = v2.body.reference();
         // A second, genuinely signed document at version 2 adding Eve.
@@ -775,11 +773,11 @@ pub(crate) mod tests {
     #[test]
     fn forged_signature_is_rejected() {
         let f = Fixture::new(1);
-        let eve = EncryptionKeypair::generate();
+        let eve = AccountKeys::generate();
         let genuine = f.manifest(3);
         // A genuine signature over a modified body (Eve's key swapped in).
         let mut body = genuine.body.clone();
-        body.allies[0].enc_pubkey = eve.public();
+        body.allies[0].enc_pubkey = eve.enc_pubkey();
         let swapped = Signed {
             body,
             sig: genuine.sig,
@@ -807,7 +805,7 @@ pub(crate) mod tests {
         // version that adds Eve. Only the pinned key counts.
         let f = Fixture::new(1);
         let attacker = SigningKey::generate();
-        let eve = EncryptionKeypair::generate();
+        let eve = AccountKeys::generate();
         let mut body = f.body(99);
         body.allies.push(ally("usr_zz_eve", &eve));
         let m = attacker.endorse(body);
@@ -845,7 +843,7 @@ pub(crate) mod tests {
     #[test]
     fn structurally_invalid_manifests_are_rejected() {
         let f = Fixture::new(0);
-        let k = EncryptionKeypair::generate();
+        let k = AccountKeys::generate();
         let signed_with = |allies: Vec<ManifestAlly>| {
             let mut b = f.body(1);
             b.allies = allies;
@@ -859,7 +857,7 @@ pub(crate) mod tests {
             Err(RecipientError::Invalid(ManifestError::NotSorted(_)))
         ));
         // A duplicate entry could otherwise smuggle in a second key for one ally.
-        let k2 = EncryptionKeypair::generate();
+        let k2 = AccountKeys::generate();
         assert!(matches!(
             f.accept(
                 &signed_with(vec![ally("usr_a", &k), ally("usr_a", &k2)]),
@@ -916,7 +914,7 @@ pub(crate) mod tests {
     #[test]
     fn oversized_ids_are_refused_before_hashing() {
         let f = Fixture::new(0);
-        let k = EncryptionKeypair::generate();
+        let k = AccountKeys::generate();
         let huge = format!("usr_{}", "a".repeat(1 << 20));
         let unsigned = |body: RecipientManifest| Signed {
             body,
@@ -966,22 +964,41 @@ pub(crate) mod tests {
         let mut one_high_bit = [0u8; 32];
         one_high_bit[0] = 1;
         one_high_bit[31] = 0x80;
-        let good = EncryptionKeypair::generate();
+        let good = AccountKeys::generate();
+        let mut weak = ally("usr_b", &good);
+        weak.enc_pubkey = EncPublicKey(one_high_bit);
         let mut b = f.body(1);
-        b.allies = vec![
-            ally("usr_a", &good),
-            ManifestAlly {
-                ally_id: UserId::new("usr_b"),
-                enc_pubkey: EncPublicKey(one_high_bit),
-                name: None,
-            },
-        ];
+        b.allies = vec![ally("usr_a", &good), weak];
         assert_eq!(
             f.accept(&f.sign(b), None),
             Err(RecipientError::AllyKeyWeak {
                 ally_id: UserId::new("usr_b")
             })
         );
+    }
+
+    /// §15.5: an ally whose signing key cannot verify anything (the identity
+    /// point, a small-order point, or bytes that are no point at all) would
+    /// get a safety code that means nothing, so the list is refused.
+    #[test]
+    fn unusable_ally_signing_keys_are_rejected() {
+        let f = Fixture::new(0);
+        let good = AccountKeys::generate();
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        for bad in [identity, [0; 32], [0xff; 32]] {
+            let mut broken = ally("usr_b", &good);
+            broken.sign_pubkey = SignPublicKey(bad);
+            let mut b = f.body(1);
+            b.allies = vec![ally("usr_a", &good), broken];
+            assert_eq!(
+                f.accept(&f.sign(b), None),
+                Err(RecipientError::AllySignKeyUnusable {
+                    ally_id: UserId::new("usr_b")
+                }),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
