@@ -9,7 +9,7 @@
 //!   [`body_aad`], wrapped with `crypto_box_seal` to each recipient **and
 //!   the author**, so the author can read what they sent.
 //! * **Authenticity:** the author signs [`GroupMessage::signing_bytes`] with
-//!   their member signing key. The signature covers the instance, the group,
+//!   their account signing key. The signature covers the instance, the group,
 //!   the item, the kind, the author, the time, every recipient with the key
 //!   it was sealed to, and the ciphertext (through `body_hash`). Without it,
 //!   an operator who knows everyone's public keys could write a message
@@ -22,9 +22,9 @@
 //! sealing it to each person. Whoever holds the epoch key can read it.
 //!
 //! A message may have no body (`body_hash` all zero): a signed, content-free
-//! reach out. People without a member signing key send reach outs that are
-//! not group messages at all (no signature, no body), which clients mark
-//! "Sent through the server. Can't be verified."
+//! reach out. People whose keys are locked, and devices, send reach outs
+//! that are not group messages at all (no signature, no body), which
+//! clients mark "Sent through the server. Can't be verified."
 
 use crate::encoding::{Canonical, EncPublicKey, Hash32};
 use crate::event::EncryptedItem;

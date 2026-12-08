@@ -1,31 +1,36 @@
-//! Key identifiers and the member-signed **endorsements** that make the key
-//! directory trustworthy even if the instance is not (§5.2, §5.3).
+//! Account keys, key identifiers, and the signed documents that make the
+//! key directory trustworthy even if the instance is not (PROTOCOL.md §5,
+//! §15).
 //!
-//! A device encrypts only to keys the member signed with the signing key the
-//! device pinned at enrollment. The instance stores and serves these
-//! documents but cannot forge them.
+//! In protocol version 2 every account has one key set (§15.2): an Ed25519
+//! signing key, which is the account's identity, and an X25519 encryption
+//! key bound to it by a [`MemberEncKeyBinding`]. Both are derived from one
+//! seed (`faro_crypto::AccountSeed`). Member, ally, participant and
+//! facilitator are relationships between accounts, recorded in signed lists
+//! that name those keys.
 //!
-//! Individual [`AllyEndorsement`]s record that a member approved an ally, but
-//! they cannot express **removal**: a removed ally's old endorsement still
-//! verifies, so an instance that kept serving it could keep that ally reading.
-//! The authority for "who may a device encrypt to right now" is therefore the
-//! [`RecipientManifest`]: a single member-signed, **versioned** list that
-//! devices only ever move forward through (see `docs/PROTOCOL.md` §5.1).
+//! * A device encrypts only to keys its member signed with the signing key
+//!   the device pinned at enrollment. The authority for "who may a device
+//!   encrypt to right now" is the [`RecipientManifest`]: a single
+//!   member-signed, **versioned** list that devices only ever move forward
+//!   through (PROTOCOL.md §5.1, §15.5).
+//! * A [`PersonEndorsement`] records that one person compared safety codes
+//!   with another and confirmed that they match (§15.4). It is a statement
+//!   about one signing key, kept for its signer only.
+//!
+//! The instance stores and serves these documents but cannot forge them.
 
 use crate::encoding::{Canonical, EncPublicKey, Hash32, SignPublicKey, Signature};
 use crate::ids::{DeviceId, InstanceId, UserId};
 use serde::{Deserialize, Serialize};
 
-const TAG_RECIPIENT_MANIFEST_V1: &str = "faro/recipient-manifest/v1";
-const TAG_RECIPIENT_MANIFEST_V2: &str = "faro/recipient-manifest/v2";
-const TAG_RECIPIENT_MANIFEST_V3: &str = "faro/recipient-manifest/v3";
-const TAG_ALLY_ENDORSEMENT: &str = "faro/ally-endorsement/v1";
+const TAG_RECIPIENT_MANIFEST: &str = "faro/recipient-manifest/v4";
+const TAG_PERSON_ENDORSEMENT: &str = "faro/person-endorsement/v1";
 const TAG_DEVICE_ENDORSEMENT: &str = "faro/device-endorsement/v2";
 const TAG_MEMBER_SELF: &str = "faro/member-enc-key/v1";
 const TAG_KEY_ID: &str = "faro/key-id/v1";
 const TAG_SAFETY: &str = "faro/safety-code/v1";
-const TAG_KEY_REWRAP: &str = "faro/key-rewrap/v1";
-const TAG_ALLY_KEY_REWRAP: &str = "faro/ally-key-rewrap/v1";
+const TAG_KEY_REWRAP: &str = "faro/key-rewrap/v2";
 
 /// Short, stable identifier for a public key: first 8 bytes of a tagged
 /// BLAKE3 hash, lowercase hex (16 chars).
@@ -39,14 +44,10 @@ pub fn key_id(pubkey: &[u8]) -> String {
 /// instance serves a hostile document.
 pub const MAX_MANIFEST_ALLIES: usize = 32;
 
-/// The original manifest format: ally ids and keys, no names.
-pub const MANIFEST_FORMAT_V1: u16 = 1;
-/// Format 2 adds each ally's display name, inside the signed bytes.
-pub const MANIFEST_FORMAT_V2: u16 = 2;
-/// Format 3 is format 2 plus `prev_hash`, the hash of the version it
-/// follows, so a device can tell a fork from a successor
-/// ([`RecipientManifest::prev_hash`]).
-pub const MANIFEST_FORMAT_V3: u16 = 3;
+/// The only recipient manifest format in protocol version 2 (PROTOCOL.md
+/// §15.5): format 3 with each ally's signing key. Formats 1 to 3 are
+/// refused as unknown ([`RecipientManifest::validate`]).
+pub const MANIFEST_FORMAT: u16 = 4;
 
 /// Most characters (Unicode scalar values) [`sanitize_ally_name`] keeps:
 /// the instance's own display-name limit.
@@ -56,33 +57,35 @@ pub const MAX_ALLY_NAME_CHARS: usize = 64;
 /// bytes each, so every sanitized name fits.
 pub const MAX_ALLY_NAME_BYTES: usize = 4 * MAX_ALLY_NAME_CHARS;
 
-/// One ally entry in a [`RecipientManifest`].
+/// One ally entry in a [`RecipientManifest`]: the ally's account keys and
+/// their name, all inside the member's signature.
+///
+/// `sign_pubkey` is required: a document without it doesn't parse. A
+/// device shows `safety_code(pinned member signing key, sign_pubkey)` next
+/// to the name, the same digits the two people compared (§15.5). It
+/// doesn't check the ally's binding: the member's signature says the two
+/// keys belong together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestAlly {
     pub ally_id: UserId,
+    /// The ally's account signing key, as the member endorsed it.
+    pub sign_pubkey: SignPublicKey,
+    /// The ally's account encryption key, bound to `sign_pubkey`.
     pub enc_pubkey: EncPublicKey,
-    /// The ally's display name when the member signed (format 2 only, where
-    /// every ally has one; empty if the ally had none). It is untrusted text
-    /// that a person typed, so show it only through
-    /// [`ManifestAlly::display_name`]. A format 1 manifest has no names, and
-    /// one that carries any fails [`RecipientManifest::validate`]: a name
-    /// there would not be covered by the member's signature.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    /// The ally's display name when the member signed (empty if the ally
+    /// had none). It is untrusted text that a person typed, so show it only
+    /// through [`ManifestAlly::display_name`].
+    pub name: String,
 }
 
 impl ManifestAlly {
     /// The signed name, sanitized again for display ([`sanitize_ally_name`]),
-    /// or `None` if the manifest has none for this ally (format 1, or an
-    /// ally without a usable name).
+    /// or `None` if nothing is left of it.
     ///
     /// Call it only on a manifest that passed `validate` and its signature
-    /// check: in a format 1 document, a name is not signed.
+    /// check.
     pub fn display_name(&self) -> Option<String> {
-        self.name
-            .as_deref()
-            .map(sanitize_ally_name)
-            .filter(|n| !n.is_empty())
+        Some(sanitize_ally_name(&self.name)).filter(|n| !n.is_empty())
     }
 }
 
@@ -106,7 +109,7 @@ fn spaced_in_names(c: char) -> bool {
 }
 
 /// Make an ally display name safe to sign and to show (PROTOCOL.md §5.1).
-/// The member's web app applies it before signing a format 2 manifest, and
+/// The member's web app applies it before signing a manifest, and
 /// devices apply it again before showing a name. The web app's port
 /// (`sanitizeAllyName`) must agree byte for byte, which the shared test
 /// vectors check. In order:
@@ -149,38 +152,36 @@ pub fn sanitize_ally_name(input: &str) -> String {
 /// exactly: their own key K_m, and these allies with these keys."
 ///
 /// * Versions start at 1 and strictly increase per member. Every change
-///   (approve, remove, ally key rotation, member key rotation) is a new
-///   version signed by the member.
+///   (approve, remove, an ally's keys replaced, the member's keys replaced)
+///   is a new version signed by the member's account signing key.
 /// * Devices persist the highest `(version, hash)` they accepted and refuse
-///   anything older (**rollback**: re-serving a pre-removal manifest) or a
-///   different document at the same version (**equivocation**).
+///   anything older (**rollback**: re-serving a pre-removal manifest), a
+///   different document at the same version (**equivocation**), and a next
+///   version built on another one (**fork**, through [`prev_hash`]).
 /// * Allies are sorted strictly ascending by `ally_id`, so one logical set has
 ///   exactly one encoding, and duplicates are impossible.
 ///
-/// There are three formats (PROTOCOL.md §5.1). Format 1 lists ids and
-/// keys. Format 2 also carries each ally's display name inside the signed
-/// bytes, under its own domain-separation tag, so devices can name allies
-/// without trusting the instance. Format 3 adds [`prev_hash`], which links
-/// each version to the one it was built on. Format 1 documents keep their
-/// exact JSON and bytes: `format` is left out of their JSON, and a missing
-/// `format` reads as 1.
+/// Format 4 (PROTOCOL.md §15.5) is the only format: each ally carries their
+/// signing key, their encryption key and their display name, all inside the
+/// signed bytes. `format` is always present in the JSON and is always
+/// [`MANIFEST_FORMAT`]; [`validate`] refuses any other.
 ///
 /// [`prev_hash`]: Self::prev_hash
+/// [`validate`]: Self::validate
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipientManifest {
-    /// [`MANIFEST_FORMAT_V1`], [`MANIFEST_FORMAT_V2`] or [`MANIFEST_FORMAT_V3`].
-    #[serde(default = "manifest_format_v1", skip_serializing_if = "is_format_v1")]
+    /// [`MANIFEST_FORMAT`].
     pub format: u16,
     pub instance_id: InstanceId,
     pub member_id: UserId,
     pub version: u64,
-    /// Format 3 only: the hash of version `version - 1`, the manifest the
-    /// member built this one from. Present in every format 3 document above
-    /// version 1, absent at version 1 and in formats 1 and 2
-    /// ([`RecipientManifest::validate`]). A device whose checkpoint is the
-    /// previous version refuses a successor that names another predecessor
-    /// as a **fork** (PROTOCOL.md §5.1): an instance that served the
-    /// member's page an older list got a second branch signed.
+    /// The hash of version `version - 1`, the manifest the member built
+    /// this one from. Present in every document above version 1, absent at
+    /// version 1 ([`RecipientManifest::validate`]). A device whose
+    /// checkpoint is the previous version refuses a successor that names
+    /// another predecessor as a **fork** (PROTOCOL.md §5.1): an instance
+    /// that served the member's page an older list got a second branch
+    /// signed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prev_hash: Option<Hash32>,
     pub issued_at_ms: i64,
@@ -188,30 +189,18 @@ pub struct RecipientManifest {
     pub allies: Vec<ManifestAlly>,
 }
 
-fn manifest_format_v1() -> u16 {
-    MANIFEST_FORMAT_V1
-}
-
-fn is_format_v1(f: &u16) -> bool {
-    *f == MANIFEST_FORMAT_V1
-}
-
 /// Structural problems with a manifest that need no keys to detect.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
     #[error("unknown recipient manifest format {0}")]
     UnknownFormat(u16),
-    #[error("a format 1 manifest carries no ally names, but it names {0}")]
-    UnsignedName(UserId),
-    #[error("a format 2 manifest names every ally, but {0} has no name")]
-    MissingName(UserId),
     #[error("the name of {0} is longer than {MAX_ALLY_NAME_BYTES} bytes")]
     NameTooLong(UserId),
     #[error("manifest version must be at least 1")]
     ZeroVersion,
-    #[error("a format 3 manifest above version 1 must name the version it follows (prev_hash)")]
+    #[error("a manifest above version 1 must name the version it follows (prev_hash)")]
     MissingPrevHash,
-    #[error("only a format 3 manifest above version 1 carries a prev_hash")]
+    #[error("only a manifest above version 1 carries a prev_hash")]
     UnexpectedPrevHash,
     #[error("manifest lists {0} allies, more than the maximum of {MAX_MANIFEST_ALLIES}")]
     TooManyAllies(usize),
@@ -225,24 +214,21 @@ pub enum ManifestError {
 
 impl RecipientManifest {
     /// Check the structural rules from the type docs. Signature checks are
-    /// the caller's job (`faro_crypto::verify_signed`).
+    /// the caller's job (`faro_crypto::verify_signed`), and so are the keys
+    /// themselves (`faro_crypto::validate_manifest_keys`).
     ///
     /// Names are checked for their length only, never for their content:
     /// devices sanitize them again before showing them, and refusing a
     /// manifest over a name would make every recipient change, removals
     /// included, depend on two Unicode implementations agreeing.
     pub fn validate(&self) -> Result<(), ManifestError> {
-        if !matches!(
-            self.format,
-            MANIFEST_FORMAT_V1 | MANIFEST_FORMAT_V2 | MANIFEST_FORMAT_V3
-        ) {
+        if self.format != MANIFEST_FORMAT {
             return Err(ManifestError::UnknownFormat(self.format));
         }
         if self.version == 0 {
             return Err(ManifestError::ZeroVersion);
         }
-        let links = self.format == MANIFEST_FORMAT_V3 && self.version > 1;
-        match (links, self.prev_hash.is_some()) {
+        match (self.version > 1, self.prev_hash.is_some()) {
             (true, false) => return Err(ManifestError::MissingPrevHash),
             (false, true) => return Err(ManifestError::UnexpectedPrevHash),
             _ => {}
@@ -266,17 +252,8 @@ impl RecipientManifest {
             if i > 0 && self.allies[i - 1].ally_id >= a.ally_id {
                 return Err(ManifestError::NotSorted(a.ally_id.clone()));
             }
-            match (self.format, &a.name) {
-                (MANIFEST_FORMAT_V1, Some(_)) => {
-                    return Err(ManifestError::UnsignedName(a.ally_id.clone()))
-                }
-                (MANIFEST_FORMAT_V2 | MANIFEST_FORMAT_V3, None) => {
-                    return Err(ManifestError::MissingName(a.ally_id.clone()))
-                }
-                (_, Some(n)) if n.len() > MAX_ALLY_NAME_BYTES => {
-                    return Err(ManifestError::NameTooLong(a.ally_id.clone()))
-                }
-                _ => {}
+            if a.name.len() > MAX_ALLY_NAME_BYTES {
+                return Err(ManifestError::NameTooLong(a.ally_id.clone()));
             }
         }
         Ok(())
@@ -285,40 +262,37 @@ impl RecipientManifest {
     /// Canonical bytes the member signs. Callers must [`validate`] first;
     /// the encoding itself is total so it never panics on a bounded manifest.
     ///
-    /// [`validate`]: Self::validate
+    /// `Canonical("faro/recipient-manifest/v4").str(instance_id)
+    /// .str(member_id).u64(version).fixed(prev_hash).i64(issued_at_ms)
+    /// .fixed(member_enc_pubkey).u64(len(allies))`, then
+    /// `.str(ally_id).fixed(sign_pubkey).fixed(enc_pubkey).str(name)` for
+    /// each ally. `prev_hash` is 32 zero bytes at version 1, where
+    /// `validate` requires it absent. `format` itself isn't encoded: the
+    /// tag carries it, so a document that claims another format still
+    /// never shares bytes with a format 4 one, nor with any document of the
+    /// retired formats.
     ///
-    /// Format 1 is tagged `faro/recipient-manifest/v1`, and each ally is its
-    /// id and key. Every other format is encoded like format 2, tagged
-    /// `faro/recipient-manifest/v<format>`, with each ally's id, key and name
-    /// (an absent name, which `validate` refuses in formats 2 and 3, as
-    /// empty). Format 3 also has `prev_hash` right after `version`, as 32
-    /// zero bytes when absent (at version 1, where `validate` requires it
-    /// absent). So the formats can never share bytes, and neither can a
-    /// format 1 document and a format 2 one whose allies all have empty
-    /// names.
+    /// [`validate`]: Self::validate
     pub fn signing_bytes(&self) -> Vec<u8> {
-        let tag = match self.format {
-            MANIFEST_FORMAT_V1 => TAG_RECIPIENT_MANIFEST_V1.to_owned(),
-            MANIFEST_FORMAT_V2 => TAG_RECIPIENT_MANIFEST_V2.to_owned(),
-            MANIFEST_FORMAT_V3 => TAG_RECIPIENT_MANIFEST_V3.to_owned(),
-            other => format!("faro/recipient-manifest/v{other}"),
+        let tag = if self.format == MANIFEST_FORMAT {
+            TAG_RECIPIENT_MANIFEST.to_owned()
+        } else {
+            format!("faro/recipient-manifest/v{}", self.format)
         };
         let mut c = Canonical::new(&tag)
             .str(self.instance_id.as_str())
             .str(self.member_id.as_str())
-            .u64(self.version);
-        if self.format == MANIFEST_FORMAT_V3 {
-            c = c.fixed(self.prev_hash.unwrap_or(Hash32::ZERO).as_bytes());
-        }
-        let mut c = c
+            .u64(self.version)
+            .fixed(self.prev_hash.unwrap_or(Hash32::ZERO).as_bytes())
             .i64(self.issued_at_ms)
             .fixed(self.member_enc_pubkey.as_bytes())
             .u64(self.allies.len() as u64);
         for a in &self.allies {
-            c = c.str(a.ally_id.as_str()).fixed(a.enc_pubkey.as_bytes());
-            if self.format != MANIFEST_FORMAT_V1 {
-                c = c.str(a.name.as_deref().unwrap_or(""));
-            }
+            c = c
+                .str(a.ally_id.as_str())
+                .fixed(a.sign_pubkey.as_bytes())
+                .fixed(a.enc_pubkey.as_bytes())
+                .str(&a.name);
         }
         c.finish()
     }
@@ -344,28 +318,61 @@ pub struct ManifestRef {
     pub hash: Hash32,
 }
 
-/// "Member M, on instance I, approves ally A whose encryption key is K."
+/// "On instance I, account S compared the safety code with account P, whose
+/// signing key is K, and it matched" (PROTOCOL.md §15.4).
 ///
-/// Kept as the record of an individual approval (and for the safety-code
-/// flow). Devices do **not** use endorsements to pick recipients; they use
-/// the [`RecipientManifest`], which can express removal.
+/// Signed with the signer's account signing key when the person confirms
+/// the codes match; both people sign one at the same comparison. The
+/// instance keeps one for each signer and subject and serves it to the
+/// signer only. Whether a person counts as **verified** is
+/// `faro_crypto::person_status`, which every client shares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllyEndorsement {
+pub struct PersonEndorsement {
     pub instance_id: InstanceId,
-    pub member_id: UserId,
-    pub ally_id: UserId,
-    pub ally_enc_pubkey: EncPublicKey,
-    /// Unix ms when the member approved this key.
+    /// The account that compared the code.
+    pub signer_id: UserId,
+    /// The person it compared with, never the signer.
+    pub subject_id: UserId,
+    /// The subject's signing key, as the code covered it.
+    pub subject_sign_pubkey: SignPublicKey,
     pub endorsed_at_ms: i64,
 }
 
-impl AllyEndorsement {
+/// Why a [`PersonEndorsement`] is refused before any key work.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EndorsementError {
+    #[error("malformed id in endorsement: {0}")]
+    MalformedId(String),
+    #[error("an endorsement's subject is never its signer")]
+    SelfEndorsement,
+}
+
+impl PersonEndorsement {
+    /// Well-formed ids, and a subject who isn't the signer.
+    pub fn validate(&self) -> Result<(), EndorsementError> {
+        if !self.instance_id.is_well_formed() {
+            return Err(EndorsementError::MalformedId(self.instance_id.to_string()));
+        }
+        for id in [&self.signer_id, &self.subject_id] {
+            if !id.is_well_formed() {
+                return Err(EndorsementError::MalformedId(id.to_string()));
+            }
+        }
+        if self.signer_id == self.subject_id {
+            return Err(EndorsementError::SelfEndorsement);
+        }
+        Ok(())
+    }
+
+    /// `Canonical("faro/person-endorsement/v1").str(instance_id)
+    /// .str(signer_id).str(subject_id).fixed(subject_sign_pubkey)
+    /// .i64(endorsed_at_ms)`.
     pub fn signing_bytes(&self) -> Vec<u8> {
-        Canonical::new(TAG_ALLY_ENDORSEMENT)
+        Canonical::new(TAG_PERSON_ENDORSEMENT)
             .str(self.instance_id.as_str())
-            .str(self.member_id.as_str())
-            .str(self.ally_id.as_str())
-            .fixed(self.ally_enc_pubkey.as_bytes())
+            .str(self.signer_id.as_str())
+            .str(self.subject_id.as_str())
+            .fixed(self.subject_sign_pubkey.as_bytes())
             .i64(self.endorsed_at_ms)
             .finish()
     }
@@ -401,12 +408,17 @@ impl DeviceEndorsement {
     }
 }
 
-/// The member binding their own encryption key to their signing key, so
-/// devices can encrypt a copy of every item to the member (transparency, §5.1).
+/// An account binding its encryption key to its signing key (PROTOCOL.md
+/// §5, §15.2). Every account has one, whatever it does on the instance:
+/// `member_id` is the account's id, and the name is kept from version 1,
+/// together with the tag and the bytes. A client uses someone's encryption
+/// key only after this verifies under the signing key served with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberEncKeyBinding {
     pub instance_id: InstanceId,
+    /// The account's id.
     pub member_id: UserId,
+    /// The account's encryption key.
     pub member_enc_pubkey: EncPublicKey,
     pub endorsed_at_ms: i64,
 }
@@ -422,16 +434,30 @@ impl MemberEncKeyBinding {
     }
 }
 
-/// "Member M on instance I, holding signing key K, replaces the stored
-/// wrapped copies of their private keys with these", for example after a
-/// passphrase change (PROTOCOL.md §4.3).
+/// One person's public account keys, as the instance serves them to anyone
+/// else, always together (PROTOCOL.md §15.2): `{sign_pubkey, enc_pubkey,
+/// enc_binding}`. `enc_pubkey` must be the key `enc_binding` names, and the
+/// binding must verify under `sign_pubkey` (`faro_crypto::verify_account_keys`)
+/// before the encryption key is used. What the signing key itself is worth
+/// is §15.4 (`faro_crypto::person_status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPublicKeys {
+    pub sign_pubkey: SignPublicKey,
+    pub enc_pubkey: EncPublicKey,
+    pub enc_binding: Signed<MemberEncKeyBinding>,
+}
+
+/// "Account A on instance I, holding signing key K, replaces the stored
+/// wrapped copies of its seed with these" (PROTOCOL.md §15.3): setting,
+/// changing or removing a passphrase, a new recovery code, and adding or
+/// removing a passkey copy.
 ///
 /// The wrapped copies are opaque to the instance, so it can't tell a good
-/// replacement from garbage. Requiring the member's signature means that a
-/// stolen session alone can't overwrite them and lock the member out of
-/// their own keys. The three wrapped values are carried as the exact JSON
-/// text that was signed, so no JSON canonicalization is needed: the
-/// instance verifies the bytes it received, then parses them.
+/// replacement from garbage. Requiring the account's signature means that a
+/// stolen session alone can't overwrite them and lock the person out of
+/// their own keys. `wrapped_keys` is carried as the exact JSON text that
+/// was signed, so no JSON canonicalization is needed: the instance verifies
+/// the bytes it received, then parses them.
 ///
 /// `issued_at_ms` must be within the request clock skew of the instance's
 /// time and later than the previous change, so an old request can't be
@@ -439,74 +465,30 @@ impl MemberEncKeyBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyRewrap {
     pub instance_id: InstanceId,
-    pub member_id: UserId,
+    pub account_id: UserId,
+    /// The account's signing key, which must be the stored one.
     pub sign_pubkey: SignPublicKey,
     pub issued_at_ms: i64,
-    pub wrapped_sign_key: String,
-    pub wrapped_enc_key: String,
-    pub recovery_wrapped: String,
+    /// The JSON text of the new `wrapped_keys`, exactly as signed.
+    pub wrapped_keys: String,
 }
 
 impl KeyRewrap {
+    /// `Canonical("faro/key-rewrap/v2").str(instance_id).str(account_id)
+    /// .fixed(sign_pubkey).i64(issued_at_ms).str(wrapped_keys)`.
     pub fn signing_bytes(&self) -> Vec<u8> {
         Canonical::new(TAG_KEY_REWRAP)
             .str(self.instance_id.as_str())
-            .str(self.member_id.as_str())
+            .str(self.account_id.as_str())
             .fixed(self.sign_pubkey.as_bytes())
             .i64(self.issued_at_ms)
-            .str(&self.wrapped_sign_key)
-            .str(&self.wrapped_enc_key)
-            .str(&self.recovery_wrapped)
+            .str(&self.wrapped_keys)
             .finish()
     }
 }
 
-/// "Ally A on instance I replaces the wrapped copy of their key with this",
-/// after a passphrase change or for a new recovery code (PROTOCOL.md §4.3).
-///
-/// The ally's key is X25519 and can't sign, so possession is proven another
-/// way: the instance seals a 32-byte challenge to `enc_pubkey`, and the
-/// ally's browser opens it and sends [`AllyKeyRewrap::proof`], a BLAKE3 MAC
-/// over this request keyed with the challenge. The browser never returns
-/// the challenge itself, so the instance can't use it to open other sealed
-/// boxes (such as item keys) addressed to the ally. `wrapped_privkey` is
-/// the exact JSON text that was MACed, as in [`KeyRewrap`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllyKeyRewrap {
-    pub instance_id: InstanceId,
-    pub ally_id: UserId,
-    pub enc_pubkey: EncPublicKey,
-    /// The challenge's time, as the instance issued it.
-    pub issued_at_ms: i64,
-    pub wrapped_privkey: String,
-}
-
-impl AllyKeyRewrap {
-    pub fn proof_bytes(&self) -> Vec<u8> {
-        Canonical::new(TAG_ALLY_KEY_REWRAP)
-            .str(self.instance_id.as_str())
-            .str(self.ally_id.as_str())
-            .fixed(self.enc_pubkey.as_bytes())
-            .i64(self.issued_at_ms)
-            .str(&self.wrapped_privkey)
-            .finish()
-    }
-
-    /// `BLAKE3-keyed(challenge, proof_bytes)`.
-    pub fn proof(&self, challenge: &[u8; 32]) -> Hash32 {
-        Hash32(*blake3::keyed_hash(challenge, &self.proof_bytes()).as_bytes())
-    }
-}
-
-/// An [`AllyKeyRewrap`] with its proof, flattened like [`Signed`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProvenAllyKeyRewrap {
-    #[serde(flatten)]
-    pub body: AllyKeyRewrap,
-    pub proof: Hash32,
-}
-
-/// Any endorsement plus the member's signature over its `signing_bytes`.
+/// Any signed document plus its signer's signature over its
+/// `signing_bytes`, flattened together on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signed<T> {
     #[serde(flatten)]
@@ -514,11 +496,14 @@ pub struct Signed<T> {
     pub sig: Signature,
 }
 
-/// Human-comparable **safety code** for a pair of keys (§5.2 item 4).
+/// Human-comparable **safety code** for two people: over their two account
+/// **signing** keys (PROTOCOL.md §4.2, §15.4).
 ///
-/// Order-independent: both parties compute the same code. Twelve groups of
-/// five digits, like Signal's safety numbers.
-pub fn safety_code(a: &[u8], b: &[u8]) -> String {
+/// Order-independent: both people compute the same code, so there is one
+/// code for a pair of people, the same on both screens and in every group
+/// they meet in. Twelve groups of five digits, like Signal's safety numbers.
+pub fn safety_code(a_sign_pubkey: &SignPublicKey, b_sign_pubkey: &SignPublicKey) -> String {
+    let (a, b) = (a_sign_pubkey.as_bytes(), b_sign_pubkey.as_bytes());
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
     let h = Hash32::of(&Canonical::new(TAG_SAFETY).bytes(lo).bytes(hi).finish());
     digits_from_hash(&h)
@@ -546,7 +531,7 @@ mod tests {
 
     fn manifest(allies: &[&str]) -> RecipientManifest {
         RecipientManifest {
-            format: MANIFEST_FORMAT_V1,
+            format: MANIFEST_FORMAT,
             instance_id: InstanceId::new("inst_a"),
             member_id: UserId::new("usr_m"),
             version: 1,
@@ -557,107 +542,27 @@ mod tests {
                 .iter()
                 .map(|a| ManifestAlly {
                     ally_id: UserId::new(*a),
+                    sign_pubkey: SignPublicKey([3; 32]),
                     enc_pubkey: EncPublicKey([2; 32]),
-                    name: None,
+                    name: format!("Name of {a}"),
                 })
                 .collect(),
         }
     }
 
-    /// `manifest` in format 2, each ally named after their id.
-    fn named(allies: &[&str]) -> RecipientManifest {
-        let mut m = manifest(allies);
-        m.format = MANIFEST_FORMAT_V2;
-        for a in &mut m.allies {
-            a.name = Some(format!("Name of {}", a.ally_id));
-        }
-        m
-    }
-
-    #[test]
-    fn format_1_keeps_its_bytes_and_json() {
-        // The exact encoding signed before format 2 existed.
-        let m = manifest(&["usr_a"]);
-        let want = Canonical::new("faro/recipient-manifest/v1")
-            .str("inst_a")
-            .str("usr_m")
-            .u64(1)
-            .i64(1)
-            .fixed(&[1; 32])
-            .u64(1)
-            .str("usr_a")
-            .fixed(&[2; 32])
-            .finish();
-        assert_eq!(m.signing_bytes(), want);
-        let v = serde_json::to_value(&m).unwrap();
-        assert!(v.get("format").is_none(), "{v}");
-        assert!(v["allies"][0].get("name").is_none(), "{v}");
-        // A document from before format 2 reads as format 1.
-        let mut old = v.clone();
-        old.as_object_mut().unwrap().remove("format");
-        let back: RecipientManifest = serde_json::from_value(old).unwrap();
-        assert_eq!(back, m);
-        // Only a missing `format` does: `null` is refused (as the web app's
-        // `validateManifest` refuses it).
-        let mut null = v.clone();
-        null["format"] = serde_json::Value::Null;
-        assert!(serde_json::from_value::<RecipientManifest>(null).is_err());
-    }
-
-    #[test]
-    fn format_2_encodes_names_under_its_own_tag() {
-        let m = named(&["usr_a"]);
-        let want = Canonical::new("faro/recipient-manifest/v2")
-            .str("inst_a")
-            .str("usr_m")
-            .u64(1)
-            .i64(1)
-            .fixed(&[1; 32])
-            .u64(1)
-            .str("usr_a")
-            .fixed(&[2; 32])
-            .str("Name of usr_a")
-            .finish();
-        assert_eq!(m.signing_bytes(), want);
-        assert_eq!(m.validate(), Ok(()));
-        let v = serde_json::to_value(&m).unwrap();
-        assert_eq!(v["format"], 2);
-        assert_eq!(v["allies"][0]["name"], "Name of usr_a");
-        let back: RecipientManifest = serde_json::from_value(v).unwrap();
-        assert_eq!(back, m);
-        assert_eq!(back.reference(), m.reference());
-
-        // Every name is bound, and the formats never share bytes, not even
-        // with empty names.
-        let mut renamed = m.clone();
-        renamed.allies[0].name = Some("Someone else".into());
-        assert_ne!(renamed.hash(), m.hash());
-        let mut empty = m.clone();
-        empty.allies[0].name = Some(String::new());
-        assert_eq!(empty.validate(), Ok(()));
-        assert_ne!(empty.signing_bytes(), manifest(&["usr_a"]).signing_bytes());
-        assert_ne!(named(&[]).signing_bytes(), manifest(&[]).signing_bytes());
-        // A name can't absorb the next ally's bytes.
-        let two = named(&["usr_a", "usr_b"]);
-        let mut one = named(&["usr_a"]);
-        one.allies[0].name = Some(format!("Name of usr_a{}", "x".repeat(40)));
-        assert_ne!(two.signing_bytes(), one.signing_bytes());
-    }
-
-    /// `named` in format 3 at `version`, following `prev` (none at 1).
+    /// `manifest` at `version`, following `prev` (none at 1).
     fn linked(allies: &[&str], version: u64, prev: Option<Hash32>) -> RecipientManifest {
-        let mut m = named(allies);
-        m.format = MANIFEST_FORMAT_V3;
+        let mut m = manifest(allies);
         m.version = version;
         m.prev_hash = prev;
         m
     }
 
     #[test]
-    fn format_3_links_to_the_previous_version() {
-        let first = linked(&["usr_a"], 1, None);
+    fn format_4_encodes_each_allys_keys_and_name() {
+        let first = manifest(&["usr_a"]);
         assert_eq!(first.validate(), Ok(()));
-        let want = Canonical::new("faro/recipient-manifest/v3")
+        let want = Canonical::new("faro/recipient-manifest/v4")
             .str("inst_a")
             .str("usr_m")
             .u64(1)
@@ -666,17 +571,30 @@ mod tests {
             .fixed(&[1; 32])
             .u64(1)
             .str("usr_a")
+            .fixed(&[3; 32])
             .fixed(&[2; 32])
             .str("Name of usr_a")
             .finish();
         assert_eq!(first.signing_bytes(), want);
         let v = serde_json::to_value(&first).unwrap();
-        assert_eq!(v["format"], 3);
+        assert_eq!(v["format"], 4);
         assert!(v.get("prev_hash").is_none(), "{v}");
+        assert_eq!(
+            v["allies"][0],
+            serde_json::json!({
+                "ally_id": "usr_a",
+                "sign_pubkey": SignPublicKey([3; 32]).to_b64(),
+                "enc_pubkey": EncPublicKey([2; 32]).to_b64(),
+                "name": "Name of usr_a",
+            })
+        );
+        let back: RecipientManifest = serde_json::from_value(v).unwrap();
+        assert_eq!(back, first);
+        assert_eq!(back.reference(), first.reference());
 
         let second = linked(&["usr_a"], 2, Some(first.hash()));
         assert_eq!(second.validate(), Ok(()));
-        let want = Canonical::new("faro/recipient-manifest/v3")
+        let want = Canonical::new("faro/recipient-manifest/v4")
             .str("inst_a")
             .str("usr_m")
             .u64(2)
@@ -685,6 +603,7 @@ mod tests {
             .fixed(&[1; 32])
             .u64(1)
             .str("usr_a")
+            .fixed(&[3; 32])
             .fixed(&[2; 32])
             .str("Name of usr_a")
             .finish();
@@ -693,19 +612,63 @@ mod tests {
         assert_eq!(v["prev_hash"], first.hash().to_prefixed_hex());
         let back: RecipientManifest = serde_json::from_value(v).unwrap();
         assert_eq!(back, second);
-
         // The link is signed: another predecessor is another document.
         let fork = linked(&["usr_a"], 2, Some(Hash32([7; 32])));
         assert_ne!(fork.hash(), second.hash());
-        // And format 3 never shares bytes with format 2.
-        let mut v2 = second.clone();
-        v2.format = MANIFEST_FORMAT_V2;
-        v2.prev_hash = None;
-        assert_ne!(v2.signing_bytes(), second.signing_bytes());
     }
 
     #[test]
-    fn prev_hash_must_match_the_format_and_version() {
+    fn a_document_without_a_signing_key_or_a_format_does_not_parse() {
+        let v = serde_json::to_value(manifest(&["usr_a"])).unwrap();
+        for (path, field) in [
+            ("allies", "sign_pubkey"),
+            ("allies", "name"),
+            ("", "format"),
+        ] {
+            let mut v = v.clone();
+            let o = if path.is_empty() {
+                v.as_object_mut().unwrap()
+            } else {
+                v[path][0].as_object_mut().unwrap()
+            };
+            o.remove(field);
+            assert!(
+                serde_json::from_value::<RecipientManifest>(v.clone()).is_err(),
+                "{field}"
+            );
+            let o = if path.is_empty() {
+                v.as_object_mut().unwrap()
+            } else {
+                v[path][0].as_object_mut().unwrap()
+            };
+            o.insert(field.into(), serde_json::Value::Null);
+            assert!(
+                serde_json::from_value::<RecipientManifest>(v).is_err(),
+                "{field}: null"
+            );
+        }
+        // A `prev_hash` of null reads as none, like a missing one.
+        let mut null = v.clone();
+        null["prev_hash"] = serde_json::Value::Null;
+        assert_eq!(
+            serde_json::from_value::<RecipientManifest>(null).unwrap(),
+            manifest(&["usr_a"])
+        );
+    }
+
+    #[test]
+    fn only_format_4_is_known() {
+        for f in [0, 1, 2, 3, 5, u16::MAX] {
+            let mut m = manifest(&["usr_a"]);
+            m.format = f;
+            assert_eq!(m.validate(), Err(ManifestError::UnknownFormat(f)));
+            // Its bytes are never a format 4 document's.
+            assert_ne!(m.signing_bytes(), manifest(&["usr_a"]).signing_bytes());
+        }
+    }
+
+    #[test]
+    fn prev_hash_must_match_the_version() {
         assert_eq!(
             linked(&[], 2, None).validate(),
             Err(ManifestError::MissingPrevHash)
@@ -714,64 +677,50 @@ mod tests {
             linked(&[], 1, Some(Hash32([1; 32]))).validate(),
             Err(ManifestError::UnexpectedPrevHash)
         );
-        for format in [MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2] {
-            let mut m = if format == MANIFEST_FORMAT_V1 {
-                manifest(&[])
-            } else {
-                named(&[])
-            };
-            m.version = 2;
-            m.prev_hash = Some(Hash32([1; 32]));
-            assert_eq!(m.validate(), Err(ManifestError::UnexpectedPrevHash));
-        }
-        // Format 3 names every ally, as format 2 does.
-        let mut m = linked(&["usr_a"], 1, None);
-        m.allies[0].name = None;
-        assert_eq!(
-            m.validate(),
-            Err(ManifestError::MissingName(UserId::new("usr_a")))
-        );
+        assert_eq!(linked(&[], 9, Some(Hash32([1; 32]))).validate(), Ok(()));
     }
 
     #[test]
-    fn names_must_match_the_format() {
-        // A name in format 1 isn't signed, so the document is refused.
-        let mut m = manifest(&["usr_a", "usr_b"]);
-        m.allies[1].name = Some("Mallory".into());
-        assert_eq!(
-            m.validate(),
-            Err(ManifestError::UnsignedName(UserId::new("usr_b")))
-        );
-        let mut m = named(&["usr_a", "usr_b"]);
-        m.allies[0].name = None;
-        assert_eq!(
-            m.validate(),
-            Err(ManifestError::MissingName(UserId::new("usr_a")))
-        );
-        let mut m = named(&["usr_a"]);
-        m.allies[0].name = Some("é".repeat(MAX_ALLY_NAME_BYTES / 2));
+    fn names_are_checked_for_length_only() {
+        let mut m = manifest(&["usr_a"]);
+        m.allies[0].name = "é".repeat(MAX_ALLY_NAME_BYTES / 2);
         assert_eq!(m.validate(), Ok(()));
-        m.allies[0].name = Some("x".repeat(MAX_ALLY_NAME_BYTES + 1));
+        m.allies[0].name = "\u{202e}\u{0}".into();
+        assert_eq!(m.validate(), Ok(()), "content is the device's to sanitize");
+        m.allies[0].name = String::new();
+        assert_eq!(m.validate(), Ok(()));
+        m.allies[0].name = "x".repeat(MAX_ALLY_NAME_BYTES + 1);
         assert_eq!(
             m.validate(),
             Err(ManifestError::NameTooLong(UserId::new("usr_a")))
         );
-        for f in [0, 4, u16::MAX] {
-            let mut m = named(&["usr_a"]);
-            m.format = f;
-            assert_eq!(m.validate(), Err(ManifestError::UnknownFormat(f)));
-            assert_ne!(m.signing_bytes(), named(&["usr_a"]).signing_bytes());
-        }
+    }
+
+    #[test]
+    fn names_and_keys_are_bound() {
+        let m = manifest(&["usr_a"]);
+        let mut renamed = m.clone();
+        renamed.allies[0].name = "Someone else".into();
+        assert_ne!(renamed.hash(), m.hash());
+        // A name can't absorb the next ally's bytes.
+        let two = manifest(&["usr_a", "usr_b"]);
+        let mut one = manifest(&["usr_a"]);
+        one.allies[0].name = format!("Name of usr_a{}", "x".repeat(80));
+        assert_ne!(two.signing_bytes(), one.signing_bytes());
+        // Swapping an ally's two keys is another document.
+        let mut swapped = m.clone();
+        swapped.allies[0].sign_pubkey = SignPublicKey([2; 32]);
+        swapped.allies[0].enc_pubkey = EncPublicKey([3; 32]);
+        assert_ne!(swapped.signing_bytes(), m.signing_bytes());
     }
 
     #[test]
     fn display_names_are_sanitized() {
-        let mut m = named(&["usr_a", "usr_b"]);
-        m.allies[0].name = Some("  Sam\u{202e}evil\u{202c}\n Smith ".into());
-        m.allies[1].name = Some("\u{200f}\u{0}".into());
+        let mut m = manifest(&["usr_a", "usr_b"]);
+        m.allies[0].name = "  Sam\u{202e}evil\u{202c}\n Smith ".into();
+        m.allies[1].name = "\u{200f}\u{0}".into();
         assert_eq!(m.allies[0].display_name().as_deref(), Some("Samevil Smith"));
         assert_eq!(m.allies[1].display_name(), None);
-        assert_eq!(manifest(&["usr_a"]).allies[0].display_name(), None);
     }
 
     #[test]
@@ -848,6 +797,12 @@ mod tests {
             Err(ManifestError::MalformedId(_))
         ));
         let mut m = manifest(&[]);
+        m.instance_id = InstanceId::new("usr_x");
+        assert!(matches!(m.validate(), Err(ManifestError::MalformedId(_))));
+        let mut m = manifest(&[]);
+        m.member_id = UserId::new("usr_");
+        assert!(matches!(m.validate(), Err(ManifestError::MalformedId(_))));
+        let mut m = manifest(&[]);
         m.version = 0;
         assert_eq!(m.validate(), Err(ManifestError::ZeroVersion));
         let ids: Vec<String> = (0..=MAX_MANIFEST_ALLIES)
@@ -858,15 +813,19 @@ mod tests {
             manifest(&refs).validate(),
             Err(ManifestError::TooManyAllies(MAX_MANIFEST_ALLIES + 1))
         );
+        assert_eq!(manifest(&refs[1..]).validate(), Ok(()));
     }
 
     #[test]
     fn manifest_bytes_bind_every_field() {
-        let base = manifest(&["usr_a"]);
+        let base = linked(&["usr_a"], 2, Some(Hash32([5; 32])));
         let b = base.signing_bytes();
         let mut v = Vec::new();
         let mut m = base.clone();
-        m.version = 2;
+        m.version = 3;
+        v.push(m);
+        let mut m = base.clone();
+        m.prev_hash = Some(Hash32([6; 32]));
         v.push(m);
         let mut m = base.clone();
         m.issued_at_ms = 2;
@@ -878,7 +837,13 @@ mod tests {
         m.allies[0].enc_pubkey = EncPublicKey([9; 32]);
         v.push(m);
         let mut m = base.clone();
+        m.allies[0].sign_pubkey = SignPublicKey([9; 32]);
+        v.push(m);
+        let mut m = base.clone();
         m.allies[0].ally_id = UserId::new("usr_b");
+        v.push(m);
+        let mut m = base.clone();
+        m.allies[0].name = "Other".into();
         v.push(m);
         let mut m = base.clone();
         m.allies.clear();
@@ -896,24 +861,6 @@ mod tests {
     }
 
     #[test]
-    fn manifest_length_prefix_prevents_ambiguity() {
-        // Two allies vs one ally whose id would absorb the next entry's bytes
-        // must not collide (the u64 count + per-field lengths prevent it).
-        let two = manifest(&["usr_a", "usr_b"]);
-        let one = manifest(&["usr_a"]);
-        assert_ne!(two.signing_bytes(), one.signing_bytes());
-    }
-
-    #[test]
-    fn manifest_json_roundtrip() {
-        let m = manifest(&["usr_a"]);
-        let back: RecipientManifest =
-            serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
-        assert_eq!(back, m);
-        assert_eq!(back.reference(), m.reference());
-    }
-
-    #[test]
     fn key_id_shape() {
         let id = key_id(&[1u8; 32]);
         assert_eq!(id.len(), 16);
@@ -921,24 +868,122 @@ mod tests {
     }
 
     #[test]
-    fn safety_code_symmetric() {
-        let a = [1u8; 32];
-        let b = [2u8; 32];
+    fn safety_code_is_over_two_signing_keys_and_symmetric() {
+        let a = SignPublicKey([1; 32]);
+        let b = SignPublicKey([2; 32]);
         let c = safety_code(&a, &b);
         assert_eq!(c, safety_code(&b, &a));
         assert_eq!(c.split(' ').count(), 12);
-        assert_ne!(c, safety_code(&a, &[3u8; 32]));
+        assert_ne!(c, safety_code(&a, &SignPublicKey([3; 32])));
+        // The function is version 1's, unchanged.
+        let h = Hash32::of(
+            &Canonical::new("faro/safety-code/v1")
+                .bytes(&[1; 32])
+                .bytes(&[2; 32])
+                .finish(),
+        );
+        assert_eq!(c, digits_from_hash(&h));
+    }
+
+    fn person_endorsement() -> PersonEndorsement {
+        PersonEndorsement {
+            instance_id: InstanceId::new("inst_a"),
+            signer_id: UserId::new("usr_m"),
+            subject_id: UserId::new("usr_a"),
+            subject_sign_pubkey: SignPublicKey([9; 32]),
+            endorsed_at_ms: 1,
+        }
     }
 
     #[test]
-    fn endorsements_are_domain_separated() {
-        let ally = AllyEndorsement {
-            instance_id: InstanceId::new("inst_a"),
-            member_id: UserId::new("usr_m"),
-            ally_id: UserId::new("usr_a"),
-            ally_enc_pubkey: EncPublicKey([9; 32]),
-            endorsed_at_ms: 1,
+    fn person_endorsement_bytes_and_rules() {
+        let e = person_endorsement();
+        assert_eq!(e.validate(), Ok(()));
+        let want = Canonical::new("faro/person-endorsement/v1")
+            .str("inst_a")
+            .str("usr_m")
+            .str("usr_a")
+            .fixed(&[9; 32])
+            .i64(1)
+            .finish();
+        assert_eq!(e.signing_bytes(), want);
+        let changed = [
+            PersonEndorsement {
+                instance_id: InstanceId::new("inst_b"),
+                ..e.clone()
+            },
+            PersonEndorsement {
+                signer_id: UserId::new("usr_n"),
+                ..e.clone()
+            },
+            PersonEndorsement {
+                subject_id: UserId::new("usr_b"),
+                ..e.clone()
+            },
+            PersonEndorsement {
+                subject_sign_pubkey: SignPublicKey([8; 32]),
+                ..e.clone()
+            },
+            PersonEndorsement {
+                endorsed_at_ms: 2,
+                ..e.clone()
+            },
+        ];
+        for c in changed {
+            assert_ne!(c.signing_bytes(), want, "{c:?}");
+        }
+        // Signer and subject can't trade places unnoticed.
+        let swapped = PersonEndorsement {
+            signer_id: e.subject_id.clone(),
+            subject_id: e.signer_id.clone(),
+            ..e.clone()
         };
+        assert_ne!(swapped.signing_bytes(), want);
+
+        let selfie = PersonEndorsement {
+            subject_id: e.signer_id.clone(),
+            ..e.clone()
+        };
+        assert_eq!(selfie.validate(), Err(EndorsementError::SelfEndorsement));
+        for bad in [
+            PersonEndorsement {
+                instance_id: InstanceId::new("inst_"),
+                ..e.clone()
+            },
+            PersonEndorsement {
+                signer_id: UserId::new("dev_m"),
+                ..e.clone()
+            },
+            PersonEndorsement {
+                subject_id: UserId::new("usr_a/b"),
+                ..e.clone()
+            },
+        ] {
+            assert!(matches!(
+                bad.validate(),
+                Err(EndorsementError::MalformedId(_))
+            ));
+        }
+        let v = serde_json::to_value(Signed {
+            body: e.clone(),
+            sig: Signature([0; 64]),
+        })
+        .unwrap();
+        for f in [
+            "instance_id",
+            "signer_id",
+            "subject_id",
+            "subject_sign_pubkey",
+            "endorsed_at_ms",
+            "sig",
+        ] {
+            assert!(v.get(f).is_some(), "{f}");
+        }
+    }
+
+    #[test]
+    fn signed_documents_are_domain_separated() {
+        let person = person_endorsement();
         let dev = DeviceEndorsement {
             instance_id: InstanceId::new("inst_a"),
             member_id: UserId::new("usr_m"),
@@ -950,7 +995,42 @@ mod tests {
                 hash: Hash32::ZERO,
             },
         };
-        assert_ne!(ally.signing_bytes()[..20], dev.signing_bytes()[..20]);
+        let binding = MemberEncKeyBinding {
+            instance_id: InstanceId::new("inst_a"),
+            member_id: UserId::new("usr_m"),
+            member_enc_pubkey: EncPublicKey([9; 32]),
+            endorsed_at_ms: 1,
+        };
+        let rewrap = key_rewrap();
+        let all = [
+            person.signing_bytes(),
+            dev.signing_bytes(),
+            binding.signing_bytes(),
+            rewrap.signing_bytes(),
+            manifest(&[]).signing_bytes(),
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a[..16], b[..16]);
+            }
+        }
+    }
+
+    #[test]
+    fn binding_keeps_its_version_1_bytes() {
+        let b = MemberEncKeyBinding {
+            instance_id: InstanceId::new("inst_a"),
+            member_id: UserId::new("usr_m"),
+            member_enc_pubkey: EncPublicKey([1; 32]),
+            endorsed_at_ms: 5,
+        };
+        let want = Canonical::new("faro/member-enc-key/v1")
+            .str("inst_a")
+            .str("usr_m")
+            .fixed(&[1; 32])
+            .i64(5)
+            .finish();
+        assert_eq!(b.signing_bytes(), want);
     }
 
     #[test]
@@ -971,43 +1051,79 @@ mod tests {
     }
 
     #[test]
-    fn ally_rewrap_proof_covers_the_challenge_and_every_field() {
-        let r = AllyKeyRewrap {
-            instance_id: InstanceId::new("inst_a"),
-            ally_id: UserId::new("usr_a"),
-            enc_pubkey: EncPublicKey([1; 32]),
-            issued_at_ms: 5,
-            wrapped_privkey: "{}".into(),
+    fn account_public_keys_json() {
+        let k = AccountPublicKeys {
+            sign_pubkey: SignPublicKey([1; 32]),
+            enc_pubkey: EncPublicKey([2; 32]),
+            enc_binding: Signed {
+                body: MemberEncKeyBinding {
+                    instance_id: InstanceId::new("inst_a"),
+                    member_id: UserId::new("usr_m"),
+                    member_enc_pubkey: EncPublicKey([2; 32]),
+                    endorsed_at_ms: 5,
+                },
+                sig: Signature([0; 64]),
+            },
         };
-        let p = r.proof(&[7; 32]);
-        assert_eq!(p, r.proof(&[7; 32]));
-        assert_ne!(p, r.proof(&[8; 32]));
+        let v = serde_json::to_value(&k).unwrap();
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["enc_binding", "enc_pubkey", "sign_pubkey"]);
+        assert_eq!(v["enc_binding"]["member_id"], "usr_m");
+        assert_eq!(serde_json::from_value::<AccountPublicKeys>(v).unwrap(), k);
+    }
+
+    fn key_rewrap() -> KeyRewrap {
+        KeyRewrap {
+            instance_id: InstanceId::new("inst_a"),
+            account_id: UserId::new("usr_a"),
+            sign_pubkey: SignPublicKey([1; 32]),
+            issued_at_ms: 5,
+            wrapped_keys: r#"{"v":2}"#.into(),
+        }
+    }
+
+    #[test]
+    fn key_rewrap_format_2_binds_every_field() {
+        let r = key_rewrap();
+        let want = Canonical::new("faro/key-rewrap/v2")
+            .str("inst_a")
+            .str("usr_a")
+            .fixed(&[1; 32])
+            .i64(5)
+            .str(r#"{"v":2}"#)
+            .finish();
+        assert_eq!(r.signing_bytes(), want);
         let changed = [
-            AllyKeyRewrap {
+            KeyRewrap {
                 instance_id: InstanceId::new("inst_b"),
                 ..r.clone()
             },
-            AllyKeyRewrap {
-                ally_id: UserId::new("usr_b"),
+            KeyRewrap {
+                account_id: UserId::new("usr_b"),
                 ..r.clone()
             },
-            AllyKeyRewrap {
-                enc_pubkey: EncPublicKey([2; 32]),
+            KeyRewrap {
+                sign_pubkey: SignPublicKey([2; 32]),
                 ..r.clone()
             },
-            AllyKeyRewrap {
+            KeyRewrap {
                 issued_at_ms: 6,
                 ..r.clone()
             },
-            AllyKeyRewrap {
-                wrapped_privkey: "{ }".into(),
+            KeyRewrap {
+                wrapped_keys: r#"{"v": 2}"#.into(),
                 ..r.clone()
             },
         ];
         for c in changed {
-            assert_ne!(c.proof(&[7; 32]), p, "{c:?}");
+            assert_ne!(c.signing_bytes(), want, "{c:?}");
         }
-        let v = serde_json::to_value(ProvenAllyKeyRewrap { body: r, proof: p }).unwrap();
-        assert!(v.get("ally_id").is_some() && v.get("proof").is_some());
+        let v = serde_json::to_value(Signed {
+            body: r,
+            sig: Signature([0; 64]),
+        })
+        .unwrap();
+        assert!(v.get("account_id").is_some() && v.get("wrapped_keys").is_some());
+        assert!(v.get("member_id").is_none());
     }
 }

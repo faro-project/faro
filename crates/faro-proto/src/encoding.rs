@@ -108,7 +108,7 @@ macro_rules! fixed_bytes {
 }
 
 fixed_bytes!(
-    /// An Ed25519 public key (device signing key, member signing key, instance identity key).
+    /// An Ed25519 public key (device signing key, account signing key, instance identity key).
     SignPublicKey,
     32
 );
@@ -118,7 +118,7 @@ fixed_bytes!(
     64
 );
 fixed_bytes!(
-    /// An X25519 public key (ally / member encryption key).
+    /// An X25519 public key (account encryption key, device inbox key).
     EncPublicKey,
     32
 );
