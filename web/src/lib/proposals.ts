@@ -18,13 +18,9 @@ const MESSAGES: Record<string, string> = {
 	too_many_invites:
 		'You have a lot of invitations and proposals waiting. Wait for some to be answered or to expire.',
 	too_many_allies: 'You already have the most allies one person can have (32).',
-	member_keys_required:
-		'To have an ally, you first set up your keys. You can do that under "Your keys".',
+	keys_required:
+		'To send or accept a proposal, you first set up your keys. You can do that under "Your keys".',
 	cannot_propose: "That isn't available for this person right now.",
-	ally_key_required:
-		'Faro needs you to make your ally key first. Try again and choose a passphrase.',
-	ally_key_mismatch: 'You already have an ally key. Reload the page and try again.',
-	ally_key_not_needed: 'That kind of proposal does not need an ally key.',
 	proposal_closed: 'This proposal is no longer open. It may have been withdrawn or have run out.',
 	cannot_propose_to_self: "You can't be your own ally.",
 	cannot_block_self: "You can't stop yourself from sending proposals."
@@ -150,7 +146,8 @@ export interface RowInput {
 	readOnly: boolean;
 	/** Your own account is being deleted. */
 	deleting: boolean;
-	hasMemberKeys: boolean;
+	/** Your account has its keys: every proposal needs them (PROTOCOL.md §15.2). */
+	hasKeys: boolean;
 	links: Links;
 	incoming: IncomingProposal[];
 	outgoing: OutgoingProposal[];
@@ -207,13 +204,14 @@ export function rowActions(i: RowInput): RowActions {
 		null
 	);
 
+	// Blocking needs no keys; every kind of proposal does.
 	const free = (kind: ProposalKind) =>
-		!overlaps(sentCovers(kind), taken) && !coolingKinds.has(kind);
+		i.hasKeys && !overlaps(sentCovers(kind), taken) && !coolingKinds.has(kind);
 
 	return {
-		request: i.hasMemberKeys && free('request'),
+		request: free('request'),
 		offer: free('offer'),
-		partner: i.hasMemberKeys && free('partnership'),
+		partner: free('partnership'),
 		block: !i.blocked.includes(i.personId),
 		theirProposalWaiting: theirs.length > 0,
 		askAgainAt

@@ -6,7 +6,7 @@
 // A check-in is written by one person for their allies in the group, the
 // facilitators, up to 32 named people or the whole group (sealed with the
 // group's epoch key: one envelope, whatever the size). It is signed with the
-// author's member key and never notifies anyone. Reading is strict, as for
+// author's account key and never notifies anyone. Reading is strict, as for
 // reach outs: a post is shown only if its structure, body and signature all
 // check out and it is the post, group and kind the server says it is.
 
@@ -20,8 +20,8 @@ import {
 	type SealedGroupMessage
 } from './crypto/group.ts';
 import { utf8 } from './crypto/bytes.ts';
-import type { MemberKeys } from './keys/keyring.svelte.ts';
-import type { Verification } from './keys/verified.ts';
+import type { AccountKeys } from './keys/keyring.svelte.ts';
+import type { Verification } from './keys/person.ts';
 import {
 	MAX_NAMED,
 	MAX_NOTE_CHARS,
@@ -60,7 +60,7 @@ export interface CreatePost {
 	message: SealedGroupMessage;
 }
 
-type Author = Pick<MemberKeys, 'userId' | 'signSeed' | 'encPk'>;
+type Author = Pick<AccountKeys, 'userId' | 'signSeed' | 'encPk'>;
 
 // ---- Composing ---------------------------------------------------------------
 
@@ -92,7 +92,7 @@ export function composeCheckIn(
 			kind: 'check_in',
 			author_id: keys.userId,
 			issued_at_ms: now,
-			recipients: to.map((p) => ({ user_id: p.user_id, enc_pubkey: p.enc_pubkey! }))
+			recipients: to.map((p) => ({ user_id: p.user_id, enc_pubkey: p.keys!.enc_pubkey }))
 		},
 		checkInBytes(checkIn)
 	);
@@ -100,7 +100,7 @@ export function composeCheckIn(
 
 /** Seal and sign a check-in for the whole group with the key of `epoch`. */
 export function composeGroupCheckIn(
-	keys: Pick<MemberKeys, 'userId' | 'signSeed'>,
+	keys: Pick<AccountKeys, 'userId' | 'signSeed'>,
 	instanceId: string,
 	groupId: string,
 	epoch: number,
@@ -152,7 +152,7 @@ export function composeReply(
 			kind: 'check_in_reply',
 			author_id: keys.userId,
 			issued_at_ms: now,
-			recipients: [{ user_id: to[0].user_id, enc_pubkey: to[0].enc_pubkey! }],
+			recipients: [{ user_id: to[0].user_id, enc_pubkey: to[0].keys!.enc_pubkey }],
 			parent_id: parentId
 		},
 		utf8(JSON.stringify({ text }))
@@ -238,8 +238,7 @@ const MESSAGES: Record<string, string> = {
 		'There is nobody to send this to yet. Choose other people, or a different audience.',
 	too_many_recipients: `A check-in can go to at most ${MAX_NAMED} named people.`,
 	invalid_recipients: `Choose 1 to ${MAX_NAMED} people.`,
-	member_keys_required:
-		'Signing a check-in needs your keys. You can set them up under "Your keys".',
+	keys_required: 'Signing a check-in needs your keys. You can set them up under "Your keys".',
 	bad_signature: "The check-in couldn't be signed with your key. Unlock your keys and try again.",
 	stale_recipient_key: "Someone's key changed. Try again.",
 	clock_skew: "Your computer's clock seems to be off. Check it and try again.",

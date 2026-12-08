@@ -24,7 +24,7 @@ import {
 	type SealTargets,
 	type SettingEvent
 } from './blocking.ts';
-import type { MemberKeys } from './keys/keyring.svelte.ts';
+import type { AccountKeys } from './keys/keyring.svelte.ts';
 import type { DeviceSummary } from './types.ts';
 
 /** Another tab or window saved a list first: reload, show it, ask again. */
@@ -53,7 +53,7 @@ export interface Latest {
  * lower one served here is an instance showing an old list.
  */
 export async function fetchLatest(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	latestKnown?: number
 ): Promise<Latest | null> {
@@ -89,7 +89,7 @@ export interface Snapshot {
 export const ENDORSEMENT_WINDOW_MS = 30 * 86400_000;
 
 export async function loadSnapshot(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	extra: Record<string, Signed<DeviceEndorsement>> = {}
 ): Promise<Snapshot> {
@@ -114,7 +114,7 @@ export interface Saved {
  * `ListConflict` if another save got there first.
  */
 export async function saveChoice(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	snap: Snapshot,
 	choice: BlockChoice
@@ -156,7 +156,7 @@ export type Reissued =
  * browser has just signed, which the feed may not carry yet.
  */
 export async function reissueIfNeeded(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	extra: Record<string, Signed<DeviceEndorsement>> = {},
 	snapshot?: Snapshot
@@ -181,7 +181,7 @@ const WAITING_WINDOW_MS = 5 * 86400_000;
  * unblocks are rebuilt from these, never from the list the member saved.
  */
 export async function loadSettingEvents(
-	keys: MemberKeys,
+	keys: AccountKeys,
 	instanceId: string,
 	feed: Loaded,
 	devices: DeviceSummary[],

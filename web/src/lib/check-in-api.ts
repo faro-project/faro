@@ -39,7 +39,7 @@ export async function epochKeyFor(
 	roster: RosterState,
 	epoch?: number
 ): Promise<{ epoch: number; key: Uint8Array } | null> {
-	const secret = (keyring.memberFor(userId) ?? keyring.allyFor(userId))?.encSecret;
+	const secret = keyring.for(userId)?.encSecret;
 	if (!secret) return null;
 	return currentEpochKey(groupId, roster, secret, epoch);
 }
