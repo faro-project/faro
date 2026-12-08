@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use common::roster::{entry, pending, roster, sealed_for};
 use common::*;
 use faro_crypto::roster::{apply_entry, verify_snapshot};
-use faro_crypto::{seal_group_message_to_epoch, EncryptionKeypair, SigningKey};
+use faro_crypto::seal_group_message_to_epoch;
 use faro_proto::group::{GroupMessage, GroupMessageKind};
 use faro_proto::keys::Signed;
 use faro_proto::roster::{RosterChange, MAX_ROSTER_SNAPSHOT_BYTES};
@@ -32,8 +32,8 @@ struct Fac {
     keys: MemberKeys,
 }
 
-/// `n` active participants with real public keys, as the instance holds
-/// them for members (their private halves are never needed here).
+/// `n` active participants with real account keys, as the instance holds
+/// them (their private halves are never needed here).
 async fn seed(t: &TestApp, gid: &str, n: usize) -> Vec<UserId> {
     let now = t.clock_ms();
     let pool = t.state.db().pool();
@@ -41,8 +41,7 @@ async fn seed(t: &TestApp, gid: &str, n: usize) -> Vec<UserId> {
     let mut ids = Vec::new();
     for i in 0..n {
         let id = format!("usr_scale{i:05}");
-        let sign = SigningKey::generate().public();
-        let enc = EncryptionKeypair::generate().public();
+        let keys = MemberKeys::generate(&t.instance_id(), &UserId::new(id.clone()), now);
         sqlx::query(
             "INSERT INTO users (id, email, display_name, created_at) VALUES ($1, $2, $3, $4)",
         )
@@ -54,14 +53,15 @@ async fn seed(t: &TestApp, gid: &str, n: usize) -> Vec<UserId> {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO member_keys (user_id, sign_pubkey, enc_pubkey, enc_binding_json,
-                                      wrapped_sign_key, wrapped_enc_key, recovery_wrapped,
-                                      created_at, updated_at)
-             VALUES ($1, $2, $3, '{}', '{}', '{}', '{}', $4, $4)",
+            "INSERT INTO account_keys (id, user_id, sign_pubkey, enc_pubkey, enc_binding_json,
+                                       wrapped_keys, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, '{}', $6, $6)",
         )
+        .bind(format!("k{i:05}"))
         .bind(&id)
-        .bind(sign.to_b64())
-        .bind(enc.to_b64())
+        .bind(keys.sign.public().to_b64())
+        .bind(keys.enc.public().to_b64())
+        .bind(serde_json::to_string(&keys.binding).unwrap())
         .bind(now)
         .execute(&mut *tx)
         .await

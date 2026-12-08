@@ -2,10 +2,16 @@
 //! ally"), an **offer** ("let me be your ally") or a **partnership** ("let's
 //! be each other's allies") between two active participants of one group.
 //!
-//! * `POST /v1/groups/{id}/proposals` `{to, kind, ally_key?}` sends one.
+//! * `POST /v1/groups/{id}/proposals` `{to, kind, note?}` sends one.
 //! * `GET /v1/me/proposals` lists the caller's incoming and outgoing ones.
-//! * `POST /v1/proposals/{id}/accept` `{ally_key?}` and
+//! * `POST /v1/proposals/{id}/accept` `{}` and
 //!   `POST /v1/proposals/{id}/decline` answer one (the recipient only).
+//!
+//! Sending or accepting a proposal needs account keys (`409 keys_required`,
+//! PROTOCOL.md §15.2): an ally's keys are their account keys, and the member
+//! approves with theirs. The member's side of a link also needs the member
+//! role (`403 not_a_member` for the caller; `409 cannot_propose` when the
+//! other person would be the member and can't be).
 //! * `DELETE /v1/proposals/{id}` withdraws one (the sender only).
 //! * `GET /v1/me/proposal-blocks`, `PUT|DELETE /v1/me/proposal-blocks/{user_id}`:
 //!   "Don't let them send me proposals".
@@ -41,22 +47,23 @@
 //! hold void open proposals ([`proposals::void`]).
 
 use super::groups::{load_in_tx, require_writable};
-use super::invites::{self, accept_ally_link, ensure_ally_key, MAX_ALLIES, MAX_LIVE_INVITES};
+use super::invites::{self, accept_ally_link, MAX_ALLIES, MAX_LIVE_INVITES};
+use super::keys::keys_required;
 use super::ApiJson;
 use crate::auth::session::SessionUser;
 use crate::db::repo::group_notices::NoticeKind;
 use crate::db::repo::proposals::{
     self, Block, Kind, Listed, NewProposal, Proposal, RecipientState, SenderState, State, VoidScope,
 };
-use crate::db::repo::{allies, groups, is_unique_violation, member_keys, users};
+use crate::db::repo::{account_keys, allies, groups, is_unique_violation, users};
 use crate::error::{AppError, AppResult};
 use crate::messages::{self, Expect};
 use crate::state::AppState;
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::Json;
-use faro_proto::api::AllyKeyUpload;
 use faro_proto::group::{GroupMessageKind, SealedGroupMessage};
+use faro_proto::keys::{key_id, AccountPublicKeys};
 use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
 
@@ -199,12 +206,8 @@ pub async fn list_mine(
 pub struct CreateProposal {
     pub to: UserId,
     pub kind: Kind,
-    /// Offers and partnerships, when the sender has no ally key yet: the
-    /// one their browser just made (as when accepting an invitation).
-    #[serde(default)]
-    pub ally_key: Option<AllyKeyUpload>,
     /// A note to the recipient, at most 500 characters, signed with the
-    /// sender's member key and sealed to the recipient in the browser
+    /// sender's account key and sealed to the recipient in the browser
     /// (GROUPS.md §10.2).
     #[serde(default)]
     pub note: Option<SealedGroupMessage>,
@@ -253,19 +256,13 @@ pub async fn create(
     // sender can't already see.
     let i_am_member = matches!(kind, Kind::Request | Kind::Partnership);
     let i_am_ally = matches!(kind, Kind::Offer | Kind::Partnership);
-    if i_am_member && member_keys::sign_pubkey(&mut *tx, me).await?.is_none() {
-        return Err(AppError::conflict(
-            "member_keys_required",
-            "set up your member keys first: someone can only be your ally once you have them",
-        ));
+    if i_am_member {
+        s.require_member()?;
     }
-    if !i_am_ally && req.ally_key.is_some() {
-        return Err(AppError::bad_request(
-            "ally_key_not_needed",
-            "a request doesn't need your ally key",
-        ));
-    }
-    if i_am_ally && member_keys::sign_pubkey(&mut *tx, &to).await?.is_none() {
+    let my_keys = account_keys::public_keys(&mut *tx, me)
+        .await?
+        .ok_or_else(keys_required)?;
+    if i_am_ally && (!recipient.roles.member || !account_keys::has_keys(&mut *tx, &to).await?) {
         return Err(AppError::conflict(
             "cannot_propose",
             "this person can't take part in this kind of proposal",
@@ -355,11 +352,7 @@ pub async fn create(
             Some(note.message.body.item_id.clone())
         }
     };
-    let offer_key = if i_am_ally {
-        Some(ensure_ally_key(&mut tx, me, req.ally_key.as_ref(), now).await?)
-    } else {
-        None
-    };
+    let offer_key = i_am_ally.then(|| key_id(my_keys.sign_pubkey.as_bytes()));
 
     // Silently hidden from the recipient (module docs): the sender's view
     // and this response are the same either way.
@@ -377,7 +370,7 @@ pub async fn create(
             from: me,
             to: &to,
             kind,
-            offer_ally_key_id: offer_key.as_deref(),
+            offer_key_id: offer_key.as_deref(),
             hidden,
             note_id: note_id.as_deref(),
             now_ms: now,
@@ -414,16 +407,11 @@ pub async fn create(
 
 // ---- Answer ----------------------------------------------------------------------
 
-/// `POST /v1/proposals/{id}/accept` body (JSON required; `{}` is fine).
+/// `POST /v1/proposals/{id}/accept` body: `{}`. It carries no key
+/// (PROTOCOL.md §15.2); a JSON body is still required.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AcceptProposal {
-    /// Requests and partnerships, when the caller has no ally key yet: the
-    /// one their browser just made. With an existing key, leave it out (or
-    /// send that same key).
-    #[serde(default)]
-    pub ally_key: Option<AllyKeyUpload>,
-}
+pub struct AcceptProposal {}
 
 /// A link accepting started. It is **pending**: the member (`member_id`)
 /// compares safety codes and approves it with
@@ -433,8 +421,8 @@ pub struct StartedLink {
     pub member_id: UserId,
     pub ally_id: UserId,
     pub state: allies::LinkState,
-    /// The fingerprint of the ally key the member will endorse.
-    pub ally_key_id: String,
+    /// The ally's account keys, whose signing key the member will endorse.
+    pub ally_keys: AccountPublicKeys,
 }
 
 /// `POST /v1/proposals/{id}/accept` response.
@@ -468,7 +456,7 @@ pub async fn accept(
     AxState(state): AxState<AppState>,
     s: SessionUser,
     Path(id): Path<String>,
-    ApiJson(req): ApiJson<AcceptProposal>,
+    ApiJson(_): ApiJson<AcceptProposal>,
 ) -> AppResult<(StatusCode, Json<ProposalAccepted>)> {
     s.require_not_being_deleted()?;
     let me = &s.user.id;
@@ -497,34 +485,25 @@ pub async fn accept(
         return Err(closed());
     }
     let i_am_member = matches!(p.kind, Kind::Offer | Kind::Partnership);
-    if i_am_member && member_keys::sign_pubkey(&mut *tx, me).await?.is_none() {
-        return Err(AppError::conflict(
-            "member_keys_required",
-            "set up your member keys first, then accept",
-        ));
+    if i_am_member {
+        s.require_member()?;
     }
-    if p.kind == Kind::Offer && req.ally_key.is_some() {
-        return Err(AppError::bad_request(
-            "ally_key_not_needed",
-            "accepting an offer doesn't need your ally key",
-        ));
+    if !account_keys::has_keys(&mut *tx, me).await? {
+        return Err(keys_required());
     }
     let mut started = Vec::new();
     for (member, ally) in p.kind.links(&p.from_id, &p.to_id) {
-        // The caller's own key comes from the request; the sender's is
-        // their current one.
-        let up = if ally == me {
-            req.ally_key.as_ref()
-        } else {
-            None
-        };
-        let ally_key_id =
-            accept_ally_link(&mut tx, member, ally, up, Some(&p.group_id), now).await?;
+        // Both sides need keys; the sender may have none any more only if
+        // something went badly wrong, and that is `keys_required` too.
+        accept_ally_link(&mut tx, member, ally, Some(&p.group_id), now).await?;
+        let ally_keys = account_keys::public_keys(&mut *tx, ally)
+            .await?
+            .ok_or_else(keys_required)?;
         started.push(StartedLink {
             member_id: member.clone(),
             ally_id: ally.clone(),
             state: allies::LinkState::Pending,
-            ally_key_id,
+            ally_keys,
         });
     }
     if !proposals::answer(&mut *tx, &p.id, true, now).await? {

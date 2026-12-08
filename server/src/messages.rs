@@ -10,83 +10,53 @@
 //!   ([`resolve_check_in_audience`]) use the same audiences, with "my allies"
 //!   meaning the sender's allies in that group, and the whole group at any
 //!   size.
-//! * **Which key to seal to** ([`recipient_keys`]): an ally's key from the
-//!   sender's own manifest, otherwise the person's member encryption key,
-//!   otherwise their ally key. The browser trusts none of this: it checks
-//!   every recipient and key against the sender's own signed manifest and,
-//!   in a group, the roster it verified, and refuses the rest (GROUPS.md
-//!   §10.2). `sender_ally` is a hint it recomputes.
+//! * **Which keys to seal to** ([`recipient_keys`]): each person's account
+//!   keys, `{sign_pubkey, enc_pubkey, enc_binding}` together (PROTOCOL.md
+//!   §15.2). The browser trusts none of this: it checks every recipient's
+//!   keys against the sender's own signed manifest (their allies), their
+//!   endorsements (anyone they verified) or, in a group, the roster it
+//!   verified, in that order, and refuses the rest (PROTOCOL.md §15.6).
+//!   `sender_ally` is a hint it recomputes.
 //! * **Checking an upload** ([`check_message`]): the instance verifies the
 //!   author's signature and that the message is for this place and these
 //!   people. It would gain nothing by skipping this (every reader verifies
 //!   again in the browser), but refusing bad uploads keeps junk out.
 //! * **Sending a reach out** ([`send_reach_out`]): at most
 //!   [`MAX_REACH_OUTS_PER_HOUR`] per sender, an urgent, content-free notice
-//!   to each recipient ([`crate::groups::tell_reach_out`]). A reach out
-//!   without a signed message is the unverifiable kind ally-only senders
-//!   use; the app marks it "Sent through the server. Can't be verified."
+//!   to each recipient ([`crate::groups::tell_reach_out`]). Anyone with
+//!   account keys can sign a message (PROTOCOL.md §15.6). A reach out
+//!   without one is the unverifiable kind a person whose keys are locked
+//!   sends; the app marks it "Sent through the server. Can't be verified."
 
 use crate::api::groups::{load_in_tx, require_writable};
 use crate::db::repo::group_messages::{self, Audience, NewReachOut, MAX_REACH_OUTS_PER_HOUR};
 use crate::db::repo::groups::LARGE_GROUP;
-use crate::db::repo::{allies, groups, is_unique_violation, member_keys, users};
+use crate::db::repo::{account_keys, allies, groups, is_unique_violation, users};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use faro_proto::api::REQUEST_MAX_SKEW_MS;
 use faro_proto::group::{GroupMessageKind, SealedGroupMessage, MAX_MESSAGE_RECIPIENTS};
-use faro_proto::keys::key_id;
-use faro_proto::{EncPublicKey, UserId};
+use faro_proto::keys::{key_id, AccountPublicKeys};
+use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
 
 const HOUR_MS: i64 = 3600 * 1000;
-
-/// Where a recipient's key came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeySource {
-    /// Their ally key (in the sender's manifest, if they are the sender's ally).
-    AllyKey,
-    /// Their member encryption key.
-    MemberKey,
-}
 
 /// One person to seal to, as the composer needs them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipientKey {
     pub user_id: UserId,
     pub display_name: String,
-    /// `None`: they have no keys yet. They are still told about a reach
-    /// out, but can't read its message.
-    pub enc_pubkey: Option<EncPublicKey>,
-    pub key_id: Option<String>,
-    pub source: Option<KeySource>,
-    /// They are the sender's active ally, so this key is in the sender's
+    /// Their account keys. `None`: they have no keys yet. They are still
+    /// told about a reach out, but can't read its message.
+    pub keys: Option<AccountPublicKeys>,
+    /// They are the sender's active ally, so these keys are in the sender's
     /// own signed manifest.
     pub sender_ally: bool,
 }
 
-/// The key `sender` should seal to for `recipient` (module docs).
-pub async fn recipient_key(
-    conn: &mut sqlx::AnyConnection,
-    sender: &UserId,
-    recipient: &UserId,
-) -> Result<(Option<(EncPublicKey, KeySource)>, bool), sqlx::Error> {
-    let ally = allies::is_active(&mut *conn, sender, recipient).await?;
-    if ally {
-        if let Some(k) = allies::live_key(&mut *conn, recipient).await? {
-            return Ok((Some((k.enc_pubkey, KeySource::AllyKey)), true));
-        }
-    }
-    if let Some(k) = member_keys::get(&mut *conn, recipient).await? {
-        return Ok((Some((k.enc_pubkey, KeySource::MemberKey)), ally));
-    }
-    if let Some(k) = allies::live_key(&mut *conn, recipient).await? {
-        return Ok((Some((k.enc_pubkey, KeySource::AllyKey)), ally));
-    }
-    Ok((None, ally))
-}
-
-/// [`recipient_key`] and the display name for each of `people`.
+/// The account keys and the display name of each of `people`, as `sender`
+/// should seal to them (module docs).
 pub async fn recipient_keys(
     conn: &mut sqlx::AnyConnection,
     sender: &UserId,
@@ -97,30 +67,16 @@ pub async fn recipient_keys(
         let Some(u) = users::by_id(&mut *conn, p).await? else {
             continue;
         };
-        let (key, sender_ally) = recipient_key(conn, sender, p).await?;
+        let sender_ally = allies::is_active(&mut *conn, sender, p).await?;
+        let keys = account_keys::public_keys(&mut *conn, p).await?;
         out.push(RecipientKey {
             user_id: p.clone(),
             display_name: u.display_name,
-            key_id: key.map(|(k, _)| key_id(k.as_bytes())),
-            enc_pubkey: key.map(|(k, _)| k),
-            source: key.map(|(_, s)| s),
+            keys,
             sender_ally,
         });
     }
     Ok(out)
-}
-
-/// Every key the instance knows for `user`: their member encryption key
-/// and their live ally keys.
-async fn known_keys(
-    conn: &mut sqlx::AnyConnection,
-    user: &UserId,
-) -> Result<Vec<EncPublicKey>, sqlx::Error> {
-    let mut keys = allies::live_enc_keys(&mut *conn, user).await?;
-    if let Some(k) = member_keys::get(&mut *conn, user).await? {
-        keys.push(k.enc_pubkey);
-    }
-    Ok(keys)
 }
 
 /// People who can be sent anything: not disabled, not being deleted.
@@ -369,7 +325,8 @@ fn invalid(message: impl Into<String>) -> AppError {
 
 /// Check a message `author` uploads (module docs): its structure and body,
 /// that it is for this instance, place and people, recent, sealed to the
-/// keys the instance knows for each, and signed by the author's member key.
+/// account keys the instance holds for each, and signed by the author's
+/// account signing key (`409 keys_required` without keys).
 pub async fn check_message(
     conn: &mut sqlx::AnyConnection,
     state: &AppState,
@@ -414,16 +371,13 @@ pub async fn check_message(
             "the message's time is too far from the server's: check your clock",
         ));
     }
-    let keys = member_keys::get(&mut *conn, author).await?.ok_or_else(|| {
-        AppError::conflict(
-            "member_keys_required",
-            "signing a message needs your member keys",
-        )
-    })?;
+    let keys = account_keys::public_keys(&mut *conn, author)
+        .await?
+        .ok_or_else(crate::api::keys::keys_required)?;
     faro_crypto::verify_group_message(&keys.sign_pubkey, sealed).map_err(|_| {
         AppError::bad_request(
             "bad_signature",
-            "the message isn't signed with your member key",
+            "the message isn't signed with your account key",
         )
     })?;
     if let (Some(body), None) = (&sealed.body, m.epoch) {
@@ -433,14 +387,15 @@ pub async fn check_message(
             .iter()
             .any(|e| &e.recipient == author && e.key_id == mine)
         {
-            return Err(invalid("your own copy isn't sealed to your member key"));
+            return Err(invalid("your own copy isn't sealed to your account key"));
         }
     }
     for r in &m.recipients {
         if !expect.allowed.contains(&r.user_id) {
             return Err(invalid("the message is sealed to someone it can't go to"));
         }
-        if !known_keys(conn, &r.user_id).await?.contains(&r.enc_pubkey) {
+        let current = account_keys::public_keys(&mut *conn, &r.user_id).await?;
+        if current.map(|k| k.enc_pubkey) != Some(r.enc_pubkey) {
             return Err(AppError::conflict(
                 "stale_recipient_key",
                 "someone's key changed: load the recipients again",

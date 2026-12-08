@@ -25,9 +25,12 @@ struct Person {
     email: String,
 }
 
+/// Someone signed in with account keys, which opening or joining a
+/// group needs (PROTOCOL.md §15.2).
 async fn person(t: &TestApp, name: &str) -> Person {
     let email = format!("{name}@example.org");
     let (id, s) = t.sign_in(&email).await;
+    t.create_keys(&id, &s).await;
     Person { id, s, email }
 }
 

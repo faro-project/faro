@@ -188,8 +188,9 @@ async fn members_may_only_shorten_retention() {
 
     // An ally-only account has no retention to set.
     let token = t.invite(&alex_s, "pat@elsewhere.net").await;
-    let (_p, pat_s) = t.sign_in("pat@elsewhere.net").await;
-    t.accept(&token, &pat_s, &AllyKeys::generate()).await;
+    let (p, pat_s) = t.sign_in("pat@elsewhere.net").await;
+    t.create_keys(&p, &pat_s).await;
+    t.accept(&token, &pat_s).await;
     let r = t.get("/v1/me/retention", Some(&pat_s)).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 }

@@ -1,6 +1,7 @@
 //! The group roster log, snapshots and epoch keys (docs/GROUPS.md §10.3,
 //! §10.5, §19 "Phase C"): what the instance accepts and serves, and that it
-//! stops serving a departed participant at once.
+//! stops serving a departed participant at once. Everyone's keys in a group
+//! are their account keys (PROTOCOL.md §15.6).
 
 mod common;
 
@@ -9,8 +10,8 @@ use common::roster::{entry, sealed_for};
 use common::*;
 use faro_crypto::roster::{new_epoch, open_epoch_key};
 use faro_crypto::{EncryptionKeypair, SigningKey};
-use faro_proto::encoding::{b64_decode, b64_encode};
-use faro_proto::keys::Signed;
+use faro_proto::encoding::b64_decode;
+use faro_proto::keys::{AccountPublicKeys, Signed};
 use faro_proto::roster::{RosterChange, RosterEntry, RosterState};
 use faro_proto::{Hash32, UserId};
 use serde_json::{json, Value};
@@ -56,19 +57,25 @@ async fn join(t: &TestApp, by: &Person, gid: &str, p: &Person) {
     assert_eq!(a.status, StatusCode::CREATED, "{:?}", a.body);
 }
 
-/// An encryption key for someone with none (`PUT /v1/me/ally-key`).
-async fn enc_key(t: &TestApp, p: &Person) -> EncryptionKeypair {
-    let k = AllyKeys::generate();
+/// `by` invites `p`, who tries to accept: the token and the answer.
+async fn try_join(t: &TestApp, by: &Person, gid: &str, p: &Person) -> (String, Resp) {
     let r = t
-        .call(
-            Method::PUT,
-            "/v1/me/ally-key",
-            Some(k.upload_body()),
-            Some(&p.s),
+        .post(
+            &format!("/v1/groups/{gid}/invites"),
+            json!({ "emails": [p.email] }),
+            Some(&by.s),
         )
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
-    k.enc
+    let token = token_from_email(r.body["invites"][0]["invite_url"].as_str().unwrap()).unwrap();
+    let a = t
+        .post(
+            &format!("/v1/group-invites/{token}/accept"),
+            json!({}),
+            Some(&p.s),
+        )
+        .await;
+    (token, a)
 }
 
 /// The roster as `as_`'s client sees it (`common::roster::roster`).
@@ -144,16 +151,37 @@ async fn genesis_join_leave_and_epoch_keys() {
     .unwrap();
     assert_eq!(*k, keys[0].1);
 
-    // Someone with no keys joins: they can't be added until they make an
-    // encryption key; then their join is pending, and signing it rotates.
+    // Someone with no keys can't join (PROTOCOL.md §15.2): everyone in a
+    // roster has a signing key. Once they make their account keys, their
+    // join is pending with those keys, served together for the
+    // facilitator's browser to check, and signing it rotates.
     let a = person(&t, "ally").await;
-    join(&t, &f, &gid, &a).await;
+    let (token, r) = try_join(&t, &f, &gid, &a).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+    assert_eq!(r.error_code(), "keys_required");
+    // The invitation isn't used up by the refusal.
+    let a_keys = t.create_keys(&a.id, &a.s).await;
+    let r = t
+        .post(
+            &format!("/v1/group-invites/{token}/accept"),
+            json!({}),
+            Some(&a.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let p = pending(&t, &gid, &f).await;
-    assert_eq!(p["waiting_for_keys"][0], a.id.as_str());
-    assert!(p["changes"].as_array().unwrap().is_empty());
-    let ak = enc_key(&t, &a).await;
-    let p = pending(&t, &gid, &f).await;
+    assert!(p["waiting_for_keys"].as_array().unwrap().is_empty());
     assert_eq!(p["changes"][0]["kind"], "join");
+    assert_eq!(p["changes"][0]["sign_pubkey"], json!(a_keys.sign.public()));
+    assert_eq!(p["changes"][0]["enc_pubkey"], json!(a_keys.enc.public()));
+    assert_eq!(p["bindings"].as_object().unwrap().len(), 1);
+    let served = AccountPublicKeys {
+        sign_pubkey: serde_json::from_value(p["changes"][0]["sign_pubkey"].clone()).unwrap(),
+        enc_pubkey: serde_json::from_value(p["changes"][0]["enc_pubkey"].clone()).unwrap(),
+        enc_binding: serde_json::from_value(p["bindings"][a.id.as_str()].clone()).unwrap(),
+    };
+    assert_eq!(served, a_keys.public());
+    faro_crypto::verify_account_keys(&t.instance_id(), &a.id, &served).unwrap();
     assert_eq!(
         p["posting_paused"], false,
         "a pending join doesn't pause posting"
@@ -168,7 +196,7 @@ async fn genesis_join_leave_and_epoch_keys() {
     assert_eq!(r.body["epoch"], 2);
     let sealed = b64_decode(r.body["sealed_key"].as_str().unwrap()).unwrap();
     open_epoch_key(
-        &ak,
+        &a_keys.enc,
         &sealed,
         &t.instance_id(),
         &gid,
@@ -253,6 +281,40 @@ async fn the_instance_refuses_bad_entries() {
     let r = post_entry(&t, &gid, &m, &mk.sign.endorse(e), vec![]).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 
+    // A join or key change without a signing key: refused before anything
+    // else (PROTOCOL.md §15.6).
+    let (e, _) = entry(
+        &t,
+        &state,
+        &f.id,
+        vec![RosterChange::Keys {
+            user_id: m.id.clone(),
+            enc_pubkey: mk.enc.public(),
+            sign_pubkey: None,
+        }],
+    );
+    let r = post_entry(&t, &gid, &f, &fk.sign.endorse(e), vec![]).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    assert_eq!(r.error_code(), "invalid_roster_entry");
+
+    // Keys other than the account's: refused.
+    let (e, key) = entry(
+        &t,
+        &state,
+        &f.id,
+        vec![RosterChange::Keys {
+            user_id: m.id.clone(),
+            enc_pubkey: EncryptionKeypair::generate().public(),
+            sign_pubkey: Some(mk.sign.public()),
+        }],
+    );
+    let signed = fk.sign.endorse(e);
+    let sealed = key
+        .map(|k| sealed_for(&state, &signed, &k))
+        .unwrap_or_default();
+    let r = post_entry(&t, &gid, &f, &signed, sealed).await;
+    assert_eq!(r.error_code(), "roster_keys_mismatch", "{:?}", r.body);
+
     // Adding a reader the group doesn't have (as a compromised client or
     // instance would): refused.
     let evil = EncryptionKeypair::generate();
@@ -260,7 +322,7 @@ async fn the_instance_refuses_bad_entries() {
         user_id: UserId::new("usr_evil"),
         role: faro_proto::roster::GroupRole::Participant,
         enc_pubkey: evil.public(),
-        sign_pubkey: None,
+        sign_pubkey: Some(SigningKey::generate().public()),
     }];
     let (e, key) = entry(&t, &state, &f.id, add);
     let signed = fk.sign.endorse(e);
@@ -318,14 +380,15 @@ async fn the_instance_refuses_bad_entries() {
 }
 
 #[tokio::test]
-async fn snapshots_and_ally_only_facilitators() {
+async fn snapshots_and_facilitators_sign_with_their_account_keys() {
     let t = TestApp::new().await;
     let f = person(&t, "fac").await;
     let fk = t.create_member_keys(&f.id, &f.s).await;
     let gid = group_by(&t, &f).await;
+    // Someone who is not a member: their account keys sign as well.
     let a = person(&t, "ally").await;
+    let a_keys = t.create_keys(&a.id, &a.s).await;
     join(&t, &f, &gid, &a).await;
-    let ak = enc_key(&t, &a).await;
     sign_pending(&t, &gid, &f, &fk.sign).await;
 
     // A snapshot at the head.
@@ -361,9 +424,9 @@ async fn snapshots_and_ally_only_facilitators() {
         .await;
     assert_eq!(r.error_code(), "roster_conflict");
 
-    // The ally becomes a facilitator (offered, then accepted) and makes a
-    // group signing key, sealed to their encryption key; the role and the
-    // key go into the roster.
+    // They become a facilitator (offered, then accepted). Nothing is made
+    // for it: their signing key is in the roster since they joined, so the
+    // only change is the role.
     let r = t
         .call(
             Method::PUT,
@@ -381,52 +444,17 @@ async fn snapshots_and_ally_only_facilitators() {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    let sk = SigningKey::generate();
-    let body = json!({
-        "sign_pubkey": sk.public(),
-        "enc_pubkey": ak.public(),
-        "sealed_seed": b64_encode(&faro_crypto::seal_to(&ak.public(), sk.to_bytes().as_slice()).unwrap()),
-    });
-    // Sealed to some other key: refused.
-    let mut other = body.clone();
-    other["enc_pubkey"] = json!(EncryptionKeypair::generate().public());
-    let r = t
-        .call(
-            Method::PUT,
-            "/v1/me/group-sign-key",
-            Some(other),
-            Some(&a.s),
-        )
-        .await;
-    assert_eq!(r.error_code(), "enc_key_mismatch");
-    let r = t
-        .call(
-            Method::PUT,
-            "/v1/me/group-sign-key",
-            Some(body.clone()),
-            Some(&a.s),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
-    let r = t.get("/v1/me/group-sign-key", Some(&a.s)).await;
-    let sealed = b64_decode(r.body["sealed_seed"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        ak.unseal(&sealed).unwrap().as_slice(),
-        sk.to_bytes().as_slice()
-    );
-    // Members use their member key.
-    let r = t
-        .call(Method::PUT, "/v1/me/group-sign-key", Some(body), Some(&f.s))
-        .await;
-    assert_eq!(r.error_code(), "has_member_keys");
-
-    // Keys first (a key change rotates), then the role, in two rounds.
     let p = pending(&t, &gid, &f).await;
-    assert_eq!(p["changes"][0]["kind"], "keys");
+    assert_eq!(p["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(p["changes"][0]["kind"], "role");
+    assert!(p["bindings"].as_object().unwrap().is_empty());
     sign_pending(&t, &gid, &f, &fk.sign).await;
     let state = roster(&t, &gid, &a).await;
     assert!(state.is_facilitator(&a.id));
-    assert_eq!(state.member(&a.id).unwrap().sign_pubkey, Some(sk.public()));
+    assert_eq!(
+        state.member(&a.id).unwrap().sign_pubkey,
+        Some(a_keys.sign.public())
+    );
 
     // Now the ally-only facilitator can sign: the original one leaves
     // (after stepping down is impossible as the last one, they are not).
@@ -444,21 +472,24 @@ async fn snapshots_and_ally_only_facilitators() {
         s: a.s.clone(),
         email: a.email.clone(),
     };
-    let keys = sign_pending(&t, &gid, &a_as_f, &sk).await;
+    let keys = sign_pending(&t, &gid, &a_as_f, &a_keys.sign).await;
     assert_eq!(keys.len(), 1);
     let state = roster(&t, &gid, &a).await;
     assert_eq!(state.members.len(), 1);
 
-    // An encryption key can be created once.
-    let r = t
-        .call(
-            Method::PUT,
-            "/v1/me/ally-key",
-            Some(AllyKeys::generate().upload_body()),
-            Some(&a.s),
-        )
-        .await;
-    assert_eq!(r.error_code(), "ally_key_exists");
+    // Version 1's routes for keys of people without member keys are gone
+    // (PROTOCOL.md §15.2, "Retired").
+    for (method, path) in [
+        (Method::PUT, "/v1/me/ally-key"),
+        (Method::GET, "/v1/me/ally-key"),
+        (Method::GET, "/v1/me/group-sign-key"),
+        (Method::PUT, "/v1/me/group-sign-key"),
+    ] {
+        let r = t
+            .call(method.clone(), path, Some(json!({})), Some(&a.s))
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
 }
 
 async fn roster_page(t: &TestApp, gid: &str, p: &Person) -> Value {

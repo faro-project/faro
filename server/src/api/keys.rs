@@ -1,197 +1,237 @@
-//! Member keys and the key directory devices encrypt to (§5.2).
+//! Account keys (PROTOCOL.md §15.2, §15.3, §15.7) and the key directory a
+//! member's devices read.
 //!
-//! The member's signing key is the root of trust for their accountability
-//! setup: it endorses their devices and their allies' encryption keys, and
-//! signs the recipient manifest ([`crate::api::manifests`]) that devices
-//! actually pick recipients from. The directory below is kept for the
-//! safety-code flow and older clients; devices must not choose recipients
-//! from it (endorsements cannot express removal).
-//! The server stores the public halves and the passphrase/recovery-wrapped
-//! private halves, which it cannot open.
+//! **Every account has one key set**, made once in the client, whatever the
+//! person does on the instance: an Ed25519 signing key, which is the
+//! account's identity, and an X25519 encryption key bound to it by a signed
+//! `MemberEncKeyBinding`. Both come from one seed, which the instance holds
+//! only wrapped (`wrapped_keys`, opaque: a JSON object of at most
+//! [`MAX_WRAPPED_KEYS_BYTES`]).
 //!
-//! The server verifies every signature it stores, even though devices and
-//! browsers re-verify everything themselves: catching a bad binding at upload
-//! gives the member a clear error instead of a silently broken setup.
+//! | Route | |
+//! |---|---|
+//! | `PUT /v1/me/keys` | [`MyKeys`], once: `409 keys_exist` afterwards |
+//! | `GET /v1/me/keys` | the same four fields; `404` before the account has keys |
+//! | `PUT /v1/me/keys/wrapped` | a signed `KeyRewrap` (format 2): new wrapped copies of the same keys |
+//! | `POST /v1/me/keys/replace` | new keys in place of lost ones (below) |
+//! | `GET /v1/members/{id}/keys` | the member's public keys, for the member and their own devices |
+//!
+//! An account without keys can still sign in, and an admin can still
+//! administer. Whatever needs the caller's keys answers `409 keys_required`
+//! ([`keys_required`]): enrolling a device, inviting or accepting an ally,
+//! proposals, opening or joining a group, signing a message, an endorsement
+//! or a key transfer.
+//!
+//! The instance verifies every signature it stores, even though devices and
+//! browsers verify everything themselves: catching a bad binding at upload
+//! gives a clear error instead of a silently broken setup. Checks run
+//! cheapest first: sizes and shapes, then the keys themselves, then what the
+//! binding names, then the signature.
+//!
+//! ## Replacing lost keys (§15.7)
+//!
+//! Someone who can open no copy of their seed can't be helped by anyone:
+//! the instance holds only wrapped copies. They may start a new key set.
+//! Nothing carries over, because everything other people trusted was a
+//! statement about the old signing key. In one transaction the instance:
+//!
+//! 1. marks the old keys revoked, drops their wrapped copies, and stores the
+//!    new ones;
+//! 2. ends each **active** ally link the account has, **in either
+//!    direction**, raising the `ally_removed` alert with detail
+//!    `rekeyed:<account id>` (to the member and their other allies; when the
+//!    account replacing its keys is the member, the ally is told as the
+//!    alert's extra recipient), and starts a **pending** link in its place,
+//!    marked `rekeyed_at`. Pending links stay as they were;
+//! 3. removes each of the account's devices, raising the tamper-class
+//!    `device_removed` alert (detail `keys_replaced`) for each one that was
+//!    active: a device pinned the old signing key and accepts nothing
+//!    signed by another;
+//! 4. deletes the account's recipient manifests and block lists, the
+//!    endorsements it made and those made of it;
+//! 5. leaves the account in its groups: its roster entry changes by a
+//!    `keys` change a facilitator signs, and whole-group posting pauses
+//!    until then (`GET /v1/groups/{id}/roster/pending`).
+//!
+//! The old key can't prove anything (it is lost), so this takes only a
+//! session. What a stolen one gains is bounded:
+//!
+//! * it needs a sign-in within the last [`REAUTH_WINDOW_MS`]
+//!   (`403 reauth_required`);
+//! * the person is emailed at once, and so is everyone whose link ended;
+//! * it is refused for [`KEYS_REPLACE_COOLDOWN_MS`] after the last
+//!   replacement (`409 keys_replaced_recently`);
+//! * it shares nothing: the new keys read nothing until a person compares
+//!   the new safety code and approves;
+//! * what it takes away (the account's access as an ally, its devices'
+//!   reporting) a session could already take away by leaving and by
+//!   removing devices, and it is announced the same way, by alerts nobody
+//!   can switch off.
+//!
+//! Other refusals: `409 keys_required` (nothing to replace),
+//! `400 keys_unchanged`, and `409 account_deleting`.
 
+use super::account::REAUTH_WINDOW_MS;
+use super::allies::{end_link, EndReason};
 use super::ApiJson;
 use crate::auth::session::SessionUser;
-use crate::db::repo::{allies, is_unique_violation, member_keys};
+use crate::db::repo::alerts::{self, AlertSource, NewAlert};
+use crate::db::repo::allies::{self, LinkState};
+use crate::db::repo::devices::{self, DeviceStatus};
+use crate::db::repo::{
+    account_keys, block_lists, device_inbox_keys, endorsements, is_unique_violation,
+    liveness as liveness_repo, manifests,
+};
 use crate::device_auth::DeviceOrSession;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use faro_proto::api::MemberKeysResponse;
-use faro_proto::api::REQUEST_MAX_SKEW_MS;
-use faro_proto::keys::{key_id, KeyRewrap, MemberEncKeyBinding, Signed};
-use faro_proto::{EncPublicKey, SignPublicKey, UserId};
+use faro_proto::api::key_errors::{KEYS_EXIST, KEYS_REPLACED_RECENTLY, KEYS_UNCHANGED};
+use faro_proto::api::{
+    KeyRewrapRequest, MemberKeysResponse, MyKeys, ReplaceKeysRequest, ReplaceKeysResponse,
+    ServerAlertKind, KEYS_REPLACE_COOLDOWN_MS, MAX_WRAPPED_KEYS_BYTES, REQUEST_MAX_SKEW_MS,
+};
+use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
 
-/// Maximum serialized size of each opaque wrapped-key blob. A `WrappedSecret`
-/// is a few hundred bytes; this leaves room for future formats.
-pub(crate) const MAX_WRAPPED_BYTES: usize = 8 * 1024;
-
-/// `PUT /v1/me/keys` body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PutMemberKeys {
-    pub sign_pubkey: SignPublicKey,
-    /// The member's encryption key, signed by `sign_pubkey`.
-    pub enc_binding: Signed<MemberEncKeyBinding>,
-    /// Passphrase-wrapped Ed25519 seed (opaque to the server).
-    pub wrapped_sign_key: serde_json::Value,
-    /// Passphrase-wrapped X25519 secret (opaque to the server).
-    pub wrapped_enc_key: serde_json::Value,
-    /// Both secrets wrapped under the recovery code (opaque to the server).
-    pub recovery_wrapped: serde_json::Value,
+/// `409 keys_required`: the caller (or the person an action needs) has no
+/// account keys yet.
+pub fn keys_required() -> AppError {
+    AppError::conflict(
+        faro_proto::api::key_errors::KEYS_REQUIRED,
+        "make your keys first: this needs them",
+    )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PutMemberKeysResponse {
-    pub sign_pubkey: SignPublicKey,
-    pub sign_key_id: String,
-    pub enc_pubkey: EncPublicKey,
-    pub enc_key_id: String,
-}
-
-/// `GET /v1/me/keys` response: everything the member's browser needs to
-/// unlock their keys on a new device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemberKeysBlob {
-    pub sign_pubkey: SignPublicKey,
-    pub enc_binding: Signed<MemberEncKeyBinding>,
-    pub wrapped_sign_key: serde_json::Value,
-    pub wrapped_enc_key: serde_json::Value,
-    pub recovery_wrapped: serde_json::Value,
-    pub created_at_ms: i64,
-}
-
-fn check_wrapped(name: &'static str, v: &serde_json::Value) -> Result<(), AppError> {
-    if !v.is_object() {
-        return Err(AppError::bad_request(
-            "invalid_wrapped_key",
-            format!("{name} must be a JSON object"),
-        ));
+/// Inside a request: refuse with [`keys_required`] unless `user` has keys.
+pub(crate) async fn require_keys<'e>(
+    e: impl sqlx::Executor<'e, Database = sqlx::Any>,
+    user: &UserId,
+) -> AppResult<()> {
+    if account_keys::has_keys(e, user).await? {
+        Ok(())
+    } else {
+        Err(keys_required())
     }
-    if v.to_string().len() > MAX_WRAPPED_BYTES {
-        return Err(AppError::bad_request(
-            "invalid_wrapped_key",
-            format!("{name} is too large"),
-        ));
+}
+
+fn invalid_wrapped(msg: &str) -> AppError {
+    AppError::bad_request("invalid_wrapped_keys", msg)
+}
+
+/// `wrapped_keys` is a JSON object of at most [`MAX_WRAPPED_KEYS_BYTES`],
+/// and nothing more to the instance (§15.3).
+fn check_wrapped(v: &serde_json::Value) -> AppResult<()> {
+    if !v.is_object() {
+        return Err(invalid_wrapped("wrapped_keys must be a JSON object"));
+    }
+    if v.to_string().len() > MAX_WRAPPED_KEYS_BYTES {
+        return Err(invalid_wrapped("wrapped_keys is larger than 16 KiB"));
     }
     Ok(())
 }
 
-/// `PUT /v1/me/keys`: set the member's keys, once.
-///
-/// Rotation is deliberately not supported yet: replacing the root key would
-/// silently invalidate every device and ally endorsement, so it needs its own
-/// flow (re-endorsement, ally notification) rather than an overwrite.
-pub async fn put_my_keys(
-    State(state): State<AppState>,
-    s: SessionUser,
-    ApiJson(req): ApiJson<PutMemberKeys>,
-) -> AppResult<(StatusCode, Json<PutMemberKeysResponse>)> {
-    s.require_member()?;
-    check_wrapped("wrapped_sign_key", &req.wrapped_sign_key)?;
-    check_wrapped("wrapped_enc_key", &req.wrapped_enc_key)?;
-    check_wrapped("recovery_wrapped", &req.recovery_wrapped)?;
-
-    let b = &req.enc_binding.body;
-    if faro_crypto::validate_sign_pubkey(&req.sign_pubkey).is_err() {
+/// Every check on a key set an account uploads (`PUT /v1/me/keys` and a
+/// replacement), cheapest first: the wrapped copies' size and shape, both
+/// keys usable (§4.2, §5.1 rule 4), a binding that names this instance, the
+/// account and exactly `enc_pubkey`, and the binding's signature under
+/// `sign_pubkey`.
+fn check_new_keys(state: &AppState, account: &UserId, k: &MyKeys) -> AppResult<()> {
+    check_wrapped(&k.wrapped_keys)?;
+    if faro_crypto::validate_sign_pubkey(&k.sign_pubkey).is_err() {
         return Err(AppError::bad_request(
             "invalid_sign_pubkey",
             "sign_pubkey is not a usable Ed25519 key",
         ));
     }
-    if faro_crypto::validate_enc_pubkey(&b.member_enc_pubkey).is_err() {
+    if faro_crypto::validate_enc_pubkey(&k.enc_pubkey).is_err() {
         return Err(AppError::bad_request(
             "invalid_enc_pubkey",
-            "member_enc_pubkey is not a usable X25519 key",
+            "enc_pubkey is not a usable X25519 key",
         ));
     }
-    if &b.instance_id != state.instance_id() || b.member_id != s.user.id {
+    let b = &k.enc_binding.body;
+    if &b.instance_id != state.instance_id()
+        || &b.member_id != account
+        || b.member_enc_pubkey != k.enc_pubkey
+    {
         return Err(AppError::bad_request(
             "binding_mismatch",
-            "the binding must name this instance and your account",
+            "the binding must name this instance, your account and enc_pubkey",
         ));
     }
-    faro_crypto::verify_signed(&req.sign_pubkey, &req.enc_binding).map_err(|_| {
+    faro_crypto::verify_signed(&k.sign_pubkey, &k.enc_binding).map_err(|_| {
         AppError::bad_request(
             "bad_binding_signature",
             "enc_binding is not signed by sign_pubkey",
         )
-    })?;
-
-    let now = state.now_ms();
-    let row = member_keys::MemberKeysRow {
-        user_id: s.user.id.clone(),
-        sign_pubkey: req.sign_pubkey,
-        enc_pubkey: b.member_enc_pubkey,
-        enc_binding: req.enc_binding.clone(),
-        wrapped_sign_key: req.wrapped_sign_key,
-        wrapped_enc_key: req.wrapped_enc_key,
-        recovery_wrapped: req.recovery_wrapped,
-        created_at_ms: now,
-    };
-    match member_keys::insert_new(state.db().pool(), &row).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(AppError::conflict(
-                "keys_already_set",
-                "member keys are already set; rotation is not supported yet",
-            ))
-        }
-        Err(e) if is_unique_violation(&e) => {
-            return Err(AppError::conflict(
-                "key_in_use",
-                "this signing key is already registered",
-            ))
-        }
-        Err(e) => return Err(e.into()),
-    }
-    Ok((
-        StatusCode::CREATED,
-        Json(PutMemberKeysResponse {
-            sign_pubkey: row.sign_pubkey,
-            sign_key_id: key_id(row.sign_pubkey.as_bytes()),
-            enc_pubkey: row.enc_pubkey,
-            enc_key_id: key_id(row.enc_pubkey.as_bytes()),
-        }),
-    ))
+    })
 }
 
-/// Parse one signed wrapped-key text into the object that is stored.
-pub(crate) fn parse_wrapped(name: &'static str, text: &str) -> Result<serde_json::Value, AppError> {
-    if text.len() > MAX_WRAPPED_BYTES {
-        return Err(AppError::bad_request(
-            "invalid_wrapped_key",
-            format!("{name} is too large"),
+fn key_in_use() -> AppError {
+    AppError::conflict("key_in_use", "these keys are already registered")
+}
+
+/// `PUT /v1/me/keys`: the account's keys, once. `201` with the four fields.
+pub async fn put_my_keys(
+    State(state): State<AppState>,
+    s: SessionUser,
+    ApiJson(req): ApiJson<MyKeys>,
+) -> AppResult<(StatusCode, Json<MyKeys>)> {
+    check_new_keys(&state, &s.user.id, &req)?;
+    let mut tx = state.db().begin_write().await?;
+    if account_keys::has_keys(&mut *tx, &s.user.id).await? {
+        return Err(AppError::conflict(
+            KEYS_EXIST,
+            "your account already has keys: replace them only if you have lost them",
         ));
     }
-    let v: serde_json::Value = serde_json::from_str(text)
-        .map_err(|_| AppError::bad_request("invalid_wrapped_key", format!("{name} is not JSON")))?;
-    check_wrapped(name, &v)?;
-    Ok(v)
+    match account_keys::insert(&mut *tx, &s.user.id, &req, state.now_ms()).await {
+        Ok(()) => {}
+        Err(e) if is_unique_violation(&e) => return Err(key_in_use()),
+        Err(e) => return Err(e.into()),
+    }
+    tx.commit().await?;
+    tracing::info!(user = %s.user.id, "account keys made");
+    Ok((StatusCode::CREATED, Json(req)))
 }
 
+/// `GET /v1/me/keys`: the caller's keys with their wrapped copies, to
+/// unlock them on another device. `404` before the account has keys.
+pub async fn get_my_keys(State(state): State<AppState>, s: SessionUser) -> AppResult<Json<MyKeys>> {
+    let row = account_keys::get(state.db().pool(), &s.user.id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(row.mine()))
+}
+
+/// `PUT /v1/me/keys/wrapped` response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RewrapResponse {
     pub updated_at_ms: i64,
 }
 
-/// `PUT /v1/me/keys/wrapped`: replace the wrapped copies of the member's
-/// private keys (a new passphrase, or a new recovery code), signed by the
-/// member key itself ([`KeyRewrap`]). The keys themselves never change, so
-/// no device or ally is affected.
+/// `PUT /v1/me/keys/wrapped`: new wrapped copies of the caller's keys
+/// (§15.3): setting, changing or removing a passphrase, a new recovery
+/// code, adding or removing a passkey copy. The keys never change, so
+/// nobody else is affected or told.
+///
+/// The instance can't tell a good copy from garbage, so the request is
+/// signed by the account's own signing key: a stolen session alone can't
+/// overwrite the copies and lock the person out. `issued_at_ms` must be
+/// within [`REQUEST_MAX_SKEW_MS`] of the instance's clock and later than
+/// the last change, so an old request can't be replayed to restore an old
+/// passphrase. `wrapped_keys` is the exact JSON text that was signed; the
+/// instance verifies, then parses and stores it.
 pub async fn put_my_wrapped_keys(
     State(state): State<AppState>,
     s: SessionUser,
-    ApiJson(req): ApiJson<Signed<KeyRewrap>>,
+    ApiJson(req): ApiJson<KeyRewrapRequest>,
 ) -> AppResult<Json<RewrapResponse>> {
-    s.require_member()?;
     let r = &req.body;
-    if &r.instance_id != state.instance_id() || r.member_id != s.user.id {
+    if &r.instance_id != state.instance_id() || r.account_id != s.user.id {
         return Err(AppError::bad_request(
             "rewrap_mismatch",
             "the request must name this instance and your account",
@@ -204,27 +244,26 @@ pub async fn put_my_wrapped_keys(
             "issued_at_ms is too far from the server's clock",
         ));
     }
-    let wrapped_sign_key = parse_wrapped("wrapped_sign_key", &r.wrapped_sign_key)?;
-    let wrapped_enc_key = parse_wrapped("wrapped_enc_key", &r.wrapped_enc_key)?;
-    let recovery_wrapped = parse_wrapped("recovery_wrapped", &r.recovery_wrapped)?;
-    let stored = member_keys::sign_pubkey(state.db().pool(), &s.user.id)
+    if r.wrapped_keys.len() > MAX_WRAPPED_KEYS_BYTES {
+        return Err(invalid_wrapped("wrapped_keys is larger than 16 KiB"));
+    }
+    let wrapped: serde_json::Value = serde_json::from_str(&r.wrapped_keys)
+        .map_err(|_| invalid_wrapped("wrapped_keys is not JSON"))?;
+    check_wrapped(&wrapped)?;
+    let stored = account_keys::sign_pubkey(state.db().pool(), &s.user.id)
         .await?
-        .ok_or_else(|| {
-            AppError::conflict("member_keys_required", "set up your member keys first")
-        })?;
+        .ok_or_else(keys_required)?;
     if stored != r.sign_pubkey || faro_crypto::verify_signed(&stored, &req).is_err() {
         return Err(AppError::bad_request(
             "bad_rewrap_signature",
-            "the request is not signed by your member key",
+            "the request is not signed by your account key",
         ));
     }
-    let updated = member_keys::update_wrapped(
+    let updated = account_keys::update_wrapped(
         state.db().pool(),
         &s.user.id,
         &stored,
-        &wrapped_sign_key,
-        &wrapped_enc_key,
-        &recovery_wrapped,
+        &wrapped,
         r.issued_at_ms,
     )
     .await?;
@@ -234,36 +273,243 @@ pub async fn put_my_wrapped_keys(
             "your keys were changed more recently than this request",
         ));
     }
-    tracing::info!(member = %s.user.id, "member re-wrapped their keys");
+    tracing::info!(user = %s.user.id, "account keys re-wrapped");
     Ok(Json(RewrapResponse {
         updated_at_ms: r.issued_at_ms,
     }))
 }
 
-/// `GET /v1/me/keys`
-pub async fn get_my_keys(
+/// How the account replacing its keys was linked with someone whose link
+/// ended, for the email they get.
+#[derive(Debug, Default, Clone, Copy)]
+struct Ended {
+    /// The account was their ally.
+    was_their_ally: bool,
+    /// They were the account's ally.
+    was_my_ally: bool,
+}
+
+/// `POST /v1/me/keys/replace`: new keys in place of lost ones (module
+/// docs, §15.7).
+pub async fn replace_my_keys(
     State(state): State<AppState>,
     s: SessionUser,
-) -> AppResult<Json<MemberKeysBlob>> {
-    let row = member_keys::get(state.db().pool(), &s.user.id)
+    ApiJson(req): ApiJson<ReplaceKeysRequest>,
+) -> AppResult<Json<ReplaceKeysResponse>> {
+    s.require_not_being_deleted()?;
+    let now = state.now_ms();
+    if now.saturating_sub(s.session_started_at_ms) > REAUTH_WINDOW_MS {
+        return Err(AppError::Forbidden("reauth_required"));
+    }
+    check_new_keys(&state, &s.user.id, &req)?;
+    let me = &s.user.id;
+
+    let mut tx = state.db().begin_write().await?;
+    super::account::refuse_if_being_deleted(&mut *tx, me).await?;
+    let old = account_keys::get(&mut *tx, me)
         .await?
-        .ok_or(AppError::NotFound)?;
-    Ok(Json(MemberKeysBlob {
-        sign_pubkey: row.sign_pubkey,
-        enc_binding: row.enc_binding,
-        wrapped_sign_key: row.wrapped_sign_key,
-        wrapped_enc_key: row.wrapped_enc_key,
-        recovery_wrapped: row.recovery_wrapped,
-        created_at_ms: row.created_at_ms,
+        .ok_or_else(keys_required)?;
+    if old.sign_pubkey == req.sign_pubkey || old.enc_pubkey == req.enc_pubkey {
+        return Err(AppError::bad_request(
+            KEYS_UNCHANGED,
+            "those are the keys you already have: make new ones",
+        ));
+    }
+    if let Some(at) = account_keys::last_replacement(&mut *tx, me).await? {
+        if now.saturating_sub(at) < KEYS_REPLACE_COOLDOWN_MS {
+            return Err(AppError::conflict(
+                KEYS_REPLACED_RECENTLY,
+                "you replaced your keys less than a day ago; try again later",
+            ));
+        }
+    }
+
+    // 1. The old keys are revoked, their wrapped copies dropped.
+    if !account_keys::revoke_live(&mut *tx, me, now).await? {
+        return Err(AppError::conflict(
+            "stale_request",
+            "your keys were changed while this request was being made",
+        ));
+    }
+    match account_keys::insert(&mut *tx, me, &req, now).await {
+        Ok(()) => {}
+        Err(e) if is_unique_violation(&e) => return Err(key_in_use()),
+        Err(e) => return Err(e.into()),
+    }
+
+    // 2. Every active link, either way, ends and starts again as pending.
+    let mut ended: Vec<(UserId, Ended)> = Vec::new();
+    let mut note = |who: &UserId, f: &dyn Fn(&mut Ended)| {
+        match ended.iter_mut().find(|(u, _)| u == who) {
+            Some((_, e)) => f(e),
+            None => {
+                let mut e = Ended::default();
+                f(&mut e);
+                ended.push((who.clone(), e));
+            }
+        };
+    };
+    for l in allies::list_for_ally(&mut *tx, me).await? {
+        if l.state != LinkState::Active {
+            continue;
+        }
+        end_link(
+            &mut tx,
+            &l.member_id,
+            me,
+            EndReason::KeysReplacedByAlly,
+            now,
+        )
+        .await?;
+        allies::insert_pending_rekeyed(
+            &mut *tx,
+            &l.member_id,
+            me,
+            l.origin_group_id.as_deref(),
+            now,
+        )
+        .await?;
+        note(&l.member_id, &|e| e.was_their_ally = true);
+    }
+    for l in allies::list_for_member(&mut *tx, me).await? {
+        if l.state != LinkState::Active {
+            continue;
+        }
+        end_link(
+            &mut tx,
+            me,
+            &l.ally_id,
+            EndReason::KeysReplacedByMember,
+            now,
+        )
+        .await?;
+        allies::insert_pending_rekeyed(&mut *tx, me, &l.ally_id, l.origin_group_id.as_deref(), now)
+            .await?;
+        note(&l.ally_id, &|e| e.was_my_ally = true);
+    }
+
+    // 3. Every device goes: each pinned the old signing key.
+    let mut removed_devices = 0usize;
+    for d in devices::list_for_owner(&mut *tx, me).await? {
+        if !devices::remove(&mut *tx, &d.id, me, now).await? {
+            continue;
+        }
+        removed_devices += 1;
+        liveness_repo::close_open_episode(&mut tx, &d.id, now).await?;
+        device_inbox_keys::delete(&mut *tx, &d.id).await?;
+        if d.status == DeviceStatus::Active {
+            let kind = ServerAlertKind::DeviceRemoved;
+            alerts::insert(
+                &mut *tx,
+                &NewAlert {
+                    member_id: me,
+                    device_id: Some(&d.id),
+                    source: AlertSource::Server,
+                    kind: kind.as_str(),
+                    urgency: kind.urgency(),
+                    event_seq: None,
+                    detail: Some("keys_replaced".to_owned()),
+                    dedupe_key: Some(format!("devremoved:{}", d.id)),
+                    now_ms: now,
+                },
+            )
+            .await?;
+        }
+    }
+
+    // 4. What the old key signed, and every endorsement of it.
+    manifests::delete_all(&mut *tx, me).await?;
+    block_lists::delete_all(&mut *tx, me).await?;
+    endorsements::delete_all_of(&mut *tx, me).await?;
+
+    // 5. Groups: nothing here. The roster's pending work shows a `keys`
+    // change for a facilitator to sign.
+    tx.commit().await?;
+    tracing::info!(
+        user = %me,
+        links = ended.len(),
+        devices = removed_devices,
+        "account replaced its keys"
+    );
+    tell_replaced(&state, &s.user.display_name, me, &ended, removed_devices);
+    Ok(Json(ReplaceKeysResponse {
+        sign_pubkey: req.sign_pubkey,
+        enc_pubkey: req.enc_pubkey,
+        to_reapprove: ended.into_iter().map(|(u, _)| u).collect(),
     }))
 }
 
-/// `GET /v1/members/{id}/keys`: the public key directory for one member.
+/// The emails a replacement sends at once: to the person, and to everyone
+/// whose link with them ended.
+fn tell_replaced(
+    state: &AppState,
+    name: &str,
+    me: &UserId,
+    ended: &[(UserId, Ended)],
+    removed_devices: usize,
+) {
+    let instance = &state.config().instance.name;
+    let mut text = format!(
+        "The keys of your account on {instance} were replaced with new ones just now, which \
+         people do when they have lost the old ones."
+    );
+    if !ended.is_empty() {
+        text.push_str(
+            " Everyone you were linked with as an ally has been asked to approve again, after \
+             comparing the new safety code with you. Until then, neither of you can see \
+             anything of the other's.",
+        );
+    }
+    if removed_devices > 0 {
+        text.push_str(&format!(
+            " Your {removed_devices} device(s) were removed and stopped reporting: enroll each \
+             one again."
+        ));
+    }
+    text.push_str(
+        " If this wasn't you, sign in, change how you sign in, and tell the people you are \
+         linked with not to approve the new keys.",
+    );
+    crate::notify::send_notice(
+        state,
+        me,
+        format!("Your keys on {instance} were replaced"),
+        text,
+    );
+    for (other, how) in ended {
+        let mut text = format!(
+            "{name} replaced their keys on {instance}, which people do when they have lost the \
+             old ones."
+        );
+        if how.was_their_ally {
+            text.push_str(&format!(
+                " They can't see anything of yours until you approve them again: open Faro, \
+                 compare the new safety code with them in person or on a call, and approve. \
+                 Until you open Faro, your devices keep encrypting new items to the keys \
+                 {name} lost."
+            ));
+        }
+        if how.was_my_ally {
+            text.push_str(&format!(
+                " You can't see anything of theirs until {name} approves you again, after the \
+                 two of you compare the new safety code in person or on a call."
+            ));
+        }
+        text.push_str(&format!(
+            " If {name} didn't tell you about this, ask them before you compare codes: \
+             someone who got into their account could have done it."
+        ));
+        crate::notify::send_notice(state, other, format!("{name} replaced their keys"), text);
+    }
+}
+
+/// `GET /v1/members/{id}/keys`: a member's public account keys.
 ///
 /// Callable by the member themself or by one of the member's own devices
 /// (including a pending one, which needs the keys to finish setting up).
-/// Anyone else, **including instance admins**, gets 404: admins must not be
-/// able to map out whom a member trusts beyond the metadata they already see.
+/// Anyone else, **including instance admins**, gets 404. Devices pick their
+/// recipients from the signed recipient manifest only (§5.1), so nothing
+/// about allies is listed here.
 pub async fn member_keys_directory(
     State(state): State<AppState>,
     Path(member): Path<String>,
@@ -277,35 +523,12 @@ pub async fn member_keys_directory(
     if !allowed || !member.is_well_formed() {
         return Err(AppError::NotFound);
     }
-    let keys = member_keys::get(state.db().pool(), &member)
+    let keys = account_keys::get(state.db().pool(), &member)
         .await?
         .ok_or(AppError::NotFound)?;
-
-    // Only hand out ally keys that (a) carry a valid endorsement by this
-    // member for this instance and (b) are still live in `ally_keys`. Devices
-    // re-check (a) against their pinned member key; (b) lets a revocation
-    // take effect even before the member re-endorses.
-    let mut out = Vec::new();
-    for a in allies::active_endorsed(state.db().pool(), &member).await? {
-        let e = &a.endorsement;
-        let consistent = &e.body.instance_id == state.instance_id()
-            && e.body.member_id == member
-            && e.body.ally_id == a.ally_id
-            && faro_crypto::verify_signed(&keys.sign_pubkey, e).is_ok();
-        if !consistent {
-            tracing::warn!(ally = %a.ally_id, "skipping ally endorsement that does not verify");
-            continue;
-        }
-        let live = allies::live_enc_keys(state.db().pool(), &a.ally_id).await?;
-        if live.contains(&e.body.ally_enc_pubkey) {
-            out.push(a.endorsement);
-        }
-    }
-
     Ok(Json(MemberKeysResponse {
         member_id: member,
         member_sign_pubkey: keys.sign_pubkey,
         member_enc_key: keys.enc_binding,
-        allies: out,
     }))
 }

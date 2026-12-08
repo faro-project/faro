@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use faro_proto::api::SignedRecipientManifest;
 use faro_proto::keys::{ManifestAlly, ManifestRef, RecipientManifest};
-use faro_proto::{EncPublicKey, Hash32, InstanceId, UserId};
+use faro_proto::{EncPublicKey, Hash32, InstanceId, SignPublicKey, UserId};
 use serde_json::json;
 
 /// A member with keys and the first (empty) manifest.
@@ -19,12 +19,18 @@ async fn member(t: &TestApp, email: &str) -> (UserId, String, MemberKeys) {
     (id, s, keys)
 }
 
-/// Invite → sign in → accept: a pending ally of the session's member.
+/// Keys nobody registered: what an instance would swap in.
+fn other_keys() -> MemberKeys {
+    MemberKeys::generate(&InstanceId::new("inst_x"), &UserId::new("usr_x"), 0)
+}
+
+/// Invite → sign in → make keys → accept: a pending ally of the session's
+/// member.
 async fn pending_ally(t: &TestApp, member_session: &str, email: &str) -> Ally {
     let token = t.invite(member_session, email).await;
     let (id, session) = t.sign_in(email).await;
-    let keys = AllyKeys::generate();
-    let r = t.accept(&token, &session, &keys).await;
+    let keys = t.keys_of(&id, &session).await;
+    let r = t.accept(&token, &session).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     Ally {
         id,
@@ -73,13 +79,28 @@ async fn versions_must_advance_by_exactly_one() {
     let l = t.get("/v1/me/allies", Some(&s)).await;
     assert_eq!(l.body["manifest"], json!(null));
 
-    // The first version is 1: not 0 (structurally invalid), not 2.
+    // The first version is 1: not 0 (structurally invalid), not 2. Above
+    // version 1 a manifest must name the one it follows, and at 1 it can't.
     let r = t
         .put_manifest(&s, &keys.manifest(&inst, &m, 0, &[], now))
         .await;
     assert_eq!(r.error_code(), "invalid_manifest");
     let r = t
         .put_manifest(&s, &keys.manifest(&inst, &m, 2, &[], now))
+        .await;
+    assert_eq!(r.error_code(), "invalid_manifest");
+    let r = t
+        .put_manifest(
+            &s,
+            &keys.manifest_with(&inst, &m, 1, Some(Hash32([7; 32])), &[], now),
+        )
+        .await;
+    assert_eq!(r.error_code(), "invalid_manifest");
+    let r = t
+        .put_manifest(
+            &s,
+            &keys.manifest_with(&inst, &m, 2, Some(Hash32([7; 32])), &[], now),
+        )
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error_code(), "manifest_version_mismatch");
@@ -96,8 +117,8 @@ async fn versions_must_advance_by_exactly_one() {
     for bad in [
         v1.clone(),
         keys.manifest(&inst, &m, 1, &[], now + 1),
-        keys.manifest(&inst, &m, 3, &[], now),
-        keys.manifest(&inst, &m, u64::MAX, &[], now),
+        keys.manifest_with(&inst, &m, 3, Some(v1.body.hash()), &[], now),
+        keys.manifest_with(&inst, &m, u64::MAX, Some(v1.body.hash()), &[], now),
     ] {
         let r = t.put_manifest(&s, &bad).await;
         assert_eq!(r.error_code(), "manifest_version_mismatch", "{bad:?}");
@@ -153,36 +174,48 @@ async fn signatures_identity_and_keys_are_checked() {
 
     // The member key must be the registered one, and no key may be weak.
     let mut wrong_key = next.body.clone();
-    wrong_key.member_enc_pubkey = AllyKeys::generate().enc.public();
+    wrong_key.member_enc_pubkey = other_keys().enc.public();
     let r = t.put_manifest(&s, &keys.sign.endorse(wrong_key)).await;
     assert_eq!(r.error_code(), "manifest_member_key_mismatch");
     let mut weak = next.body.clone();
     weak.member_enc_pubkey = EncPublicKey([0; 32]);
     let r = t.put_manifest(&s, &keys.sign.endorse(weak)).await;
     assert_eq!(r.error_code(), "weak_manifest_key");
-    let mut weak_ally = next.body.clone();
-    weak_ally.allies = vec![ManifestAlly {
-        ally_id: UserId::new("usr_x"),
-        enc_pubkey: EncPublicKey([0; 32]),
-        name: Some("X".into()),
-    }];
-    let r = t.put_manifest(&s, &keys.sign.endorse(weak_ally)).await;
-    assert_eq!(r.error_code(), "weak_manifest_key");
+    let fine = other_keys();
+    for (sign_pubkey, enc_pubkey) in [
+        (fine.sign.public(), EncPublicKey([0; 32])),
+        (SignPublicKey([0; 32]), fine.enc.public()),
+    ] {
+        let mut weak_ally = next.body.clone();
+        weak_ally.allies = vec![ManifestAlly {
+            ally_id: UserId::new("usr_x"),
+            sign_pubkey,
+            enc_pubkey,
+            name: "X".into(),
+        }];
+        let r = t.put_manifest(&s, &keys.sign.endorse(weak_ally)).await;
+        assert_eq!(r.error_code(), "weak_manifest_key");
+    }
 
     // Structure is checked before anything else: unsorted / self-listing /
     // oversized documents are refused even when correctly signed.
-    let ally = |id: &str| ManifestAlly {
-        ally_id: UserId::new(id),
-        enc_pubkey: AllyKeys::generate().enc.public(),
-        name: Some(id.into()),
+    let ally = |id: &str| {
+        let k = other_keys();
+        ManifestAlly {
+            ally_id: UserId::new(id),
+            sign_pubkey: k.sign.public(),
+            enc_pubkey: k.enc.public(),
+            name: id.into(),
+        }
     };
     for allies in [
         vec![ally("usr_b"), ally("usr_a")],
         vec![ally("usr_a"), ally("usr_a")],
         vec![ManifestAlly {
             ally_id: m.clone(),
+            sign_pubkey: keys.sign.public(),
             enc_pubkey: keys.enc.public(),
-            name: Some("Me".into()),
+            name: "Me".into(),
         }],
         (0..33).map(|i| ally(&format!("usr_{i:03}"))).collect(),
         vec![ally("dev_notauser")],
@@ -208,15 +241,12 @@ async fn put_cannot_add_an_ally_or_silently_drop_one() {
 
     // A pending ally cannot be added by an ordinary upload.
     let v1 = latest(&t, &m, &s).await;
-    let add = keys.next_manifest(&v1, |a| a.push((pat.id.clone(), pat.keys.enc.public())));
+    let add = keys.next_manifest(&v1, |a| a.push(pat.keys.entry(&pat.id)));
     let r = t.put_manifest(&s, &add).await;
     assert_eq!(r.error_code(), "manifest_adds_ally");
     // Nor an arbitrary user who is not linked at all.
     let stranger = keys.next_manifest(&v1, |a| {
-        a.push((
-            UserId::new("usr_stranger"),
-            AllyKeys::generate().enc.public(),
-        ))
+        a.push(other_keys().entry(&UserId::new("usr_stranger")))
     });
     assert_eq!(
         t.put_manifest(&s, &stranger).await.error_code(),
@@ -227,18 +257,20 @@ async fn put_cannot_add_an_ally_or_silently_drop_one() {
         Some("pending")
     );
 
-    // Once approved, an ordinary upload must keep the ally, with the stored
-    // key: dropping them needs DELETE (which tells everyone).
-    let r = t
-        .approve(&m, &keys, &s, &pat.id, pat.keys.enc.public())
-        .await;
+    // Once approved, an ordinary upload must keep the ally, with both stored
+    // keys: dropping them needs DELETE (which tells everyone).
+    let r = t.approve(&m, &keys, &s, &pat.id, &pat.keys.public()).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let v2 = latest(&t, &m, &s).await;
     let drop = keys.next_manifest(&v2, |a| a.clear());
     let r = t.put_manifest(&s, &drop).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error_code(), "use_ally_removal");
-    let swapped = keys.next_manifest(&v2, |a| a[0].1 = AllyKeys::generate().enc.public());
+    let other = other_keys();
+    let swapped = keys.next_manifest(&v2, |a| a[0].2 = other.enc.public());
+    let r = t.put_manifest(&s, &swapped).await;
+    assert_eq!(r.error_code(), "manifest_key_mismatch");
+    let swapped = keys.next_manifest(&v2, |a| a[0].1 = other.sign.public());
     let r = t.put_manifest(&s, &swapped).await;
     assert_eq!(r.error_code(), "manifest_key_mismatch");
     // Re-signing the same set is fine.
@@ -247,26 +279,23 @@ async fn put_cannot_add_an_ally_or_silently_drop_one() {
     assert_eq!(latest(&t, &m, &s).await.body.version, 3);
 }
 
-/// Format 2 manifests carry the allies' names. The instance stores and
-/// serves them exactly as signed, never compares them with its own display
-/// names, and keeps accepting format 1.
+/// Manifests carry the allies' names. The instance stores and serves them
+/// exactly as signed, never compares them with its own display names, and
+/// accepts format 4 only.
 #[tokio::test]
-async fn both_formats_are_stored_and_served_as_signed() {
+async fn names_are_stored_and_served_as_signed_and_only_format_4_is_accepted() {
     let t = TestApp::new().await;
     let (m, s, keys) = member(&t, "sam@example.org").await;
     let pat = t.link_ally(&m, &keys, &s, "pat@elsewhere.net").await;
     let v2 = latest(&t, &m, &s).await;
-    assert_eq!(v2.body.format, 2);
-    assert_eq!(
-        v2.body.allies[0].name.as_deref(),
-        Some(ally_name(&pat.id).as_str())
-    );
-    let entries = [(pat.id.clone(), pat.keys.enc.public())];
+    assert_eq!(v2.body.format, 4);
+    assert_eq!(v2.body.allies[0].name, ally_name(&pat.id));
+    let entries = [pat.keys.entry(&pat.id)];
 
     // A name the instance has never seen (the member's own choice) is
     // stored and served byte for byte, to the member and to devices.
     let mut body = keys.next_manifest(&v2, |_| {}).body;
-    body.allies[0].name = Some("Pat \u{1f64f} (Zoë)".into());
+    body.allies[0].name = "Pat \u{1f64f} (Zoë)".into();
     let v3 = keys.sign.endorse(body);
     assert_eq!(t.put_manifest(&s, &v3).await.status, StatusCode::CREATED);
     assert_eq!(latest(&t, &m, &s).await, v3);
@@ -276,55 +305,68 @@ async fn both_formats_are_stored_and_served_as_signed() {
             Some(s.as_str()),
         )
         .await;
-    assert_eq!(r.body["format"], 2);
+    assert_eq!(r.body["format"], 4);
     assert_eq!(r.body["allies"][0]["name"], "Pat \u{1f64f} (Zoë)");
-
-    // Format 1 is still accepted, and back again.
-    let v4 = keys.manifest_in(1, &v3.body.instance_id, &m, 4, &entries, 10);
+    assert_eq!(
+        r.body["allies"][0]["sign_pubkey"],
+        json!(pat.keys.sign.public())
+    );
+    // An empty name is the member's to sign too.
+    let mut body = keys.next_manifest(&v3, |_| {}).body;
+    body.allies[0].name = String::new();
+    let v4 = keys.sign.endorse(body);
     assert_eq!(t.put_manifest(&s, &v4).await.status, StatusCode::CREATED);
-    let served = latest(&t, &m, &s).await;
-    assert_eq!(served, v4);
-    assert!(served.body.allies[0].name.is_none());
-    let v5 = keys.manifest(&v3.body.instance_id, &m, 5, &entries, 11);
-    assert_eq!(t.put_manifest(&s, &v5).await.status, StatusCode::CREATED);
 
-    // A name the member didn't sign, a name in format 1, a missing or
-    // oversized name, or an unknown format: all refused.
-    let mut forged = keys.next_manifest(&v5, |_| {});
-    forged.body.allies[0].name = Some("Someone else".into());
+    // A name the member didn't sign, an oversized name, or any other
+    // format (version 1's formats 1 to 3 included): all refused.
+    let mut forged = keys.next_manifest(&v4, |_| {});
+    forged.body.allies[0].name = "Someone else".into();
     assert_eq!(
         t.put_manifest(&s, &forged).await.error_code(),
         "bad_manifest_signature"
     );
-    let next = keys.next_manifest(&v5, |_| {}).body;
-    let mut unsigned_name = next.clone();
-    unsigned_name.format = 1;
-    let mut missing = next.clone();
-    missing.allies[0].name = None;
+    let next = keys.next_manifest(&v4, |_| {}).body;
     let mut long = next.clone();
-    long.allies[0].name = Some("x".repeat(257));
-    let mut unknown = next.clone();
-    unknown.format = 4;
-    for body in [unsigned_name, missing, long, unknown] {
+    long.allies[0].name = "x".repeat(257);
+    let mut bodies = vec![long];
+    for format in [1, 2, 3, 5] {
+        let mut b = next.clone();
+        b.format = format;
+        bodies.push(b);
+    }
+    for body in bodies {
         let r = t.put_manifest(&s, &keys.sign.endorse(body)).await;
         assert_eq!(r.error_code(), "invalid_manifest", "{:?}", r.body);
     }
-    assert_eq!(latest(&t, &m, &s).await, v5);
+    // An ally without a name, or without a signing key (format 3's shape),
+    // is not a manifest at all.
+    for field in ["name", "sign_pubkey"] {
+        let mut v = serde_json::to_value(keys.next_manifest(&v4, |_| {})).unwrap();
+        v["allies"][0].as_object_mut().unwrap().remove(field);
+        let r = t
+            .call(Method::PUT, "/v1/me/recipient-manifest", Some(v), Some(&s))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{field}");
+        assert_eq!(r.error_code(), "invalid_json", "{field}");
+    }
+    assert_eq!(latest(&t, &m, &s).await, v4);
+    let v5 = keys.manifest_after(&v4, &entries, t.clock_ms());
+    assert_eq!(t.put_manifest(&s, &v5).await.status, StatusCode::CREATED);
 
     // Approving compares ids and keys, not names: the same upload may
     // rename an ally who is already listed.
     let kim = pending_ally(&t, &s, "kim@elsewhere.net").await;
     let mut body = keys
-        .next_manifest(&v5, |a| a.push((kim.id.clone(), kim.keys.enc.public())))
+        .next_manifest(&v5, |a| a.push(kim.keys.entry(&kim.id)))
         .body;
     let pat_entry = body
         .allies
         .iter_mut()
         .find(|a| a.ally_id == pat.id)
         .unwrap();
-    pat_entry.name = Some("Patricia".into());
+    pat_entry.name = "Patricia".into();
     let approval = keys.sign.endorse(body);
-    let e = t.ally_endorsement(&m, &keys, &kim.id, kim.keys.enc.public());
+    let e = t.ally_endorsement(&m, &keys, &kim.id, kim.keys.sign.public());
     let r = t.approve_with(&s, &kim.id, &e, &approval).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(latest(&t, &m, &s).await, approval);
@@ -333,23 +375,20 @@ async fn both_formats_are_stored_and_served_as_signed() {
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
 }
 
-/// Format 3 (#180) links each version to the one it follows: the instance
-/// stores one only if it follows the latest stored version, so a page that
-/// was given an older list to build on gets a clear error.
+/// Each version names the one it follows (#180): the instance stores one
+/// only if it follows the latest stored version, so a page that was given
+/// an older list to build on gets a clear error.
 #[tokio::test]
-async fn format_3_must_follow_the_latest_version() {
-    use faro_proto::keys::MANIFEST_FORMAT_V3;
+async fn each_version_must_follow_the_latest_one() {
     let t = TestApp::new().await;
     let (m, s, keys) = member(&t, "sam@example.org").await;
     let v1 = latest(&t, &m, &s).await;
     let linked = |prev: &SignedRecipientManifest, link: Option<Hash32>| {
         let mut body = keys.next_manifest(prev, |_| {}).body;
-        body.format = MANIFEST_FORMAT_V3;
         body.prev_hash = link;
         keys.sign.endorse(body)
     };
 
-    // Format 2 to format 3: the link names the format 2 version.
     for (bad, code) in [
         (linked(&v1, Some(Hash32([7; 32]))), "manifest_prev_mismatch"),
         (linked(&v1, None), "invalid_manifest"),
@@ -368,7 +407,7 @@ async fn format_3_must_follow_the_latest_version() {
             Some(s.as_str()),
         )
         .await;
-    assert_eq!(r.body["format"], 3);
+    assert_eq!(r.body["format"], 4);
     assert_eq!(r.body["prev_hash"], v1.body.hash().to_prefixed_hex());
 
     // Version 3 built on version 1 again (what a page served the older
@@ -382,11 +421,10 @@ async fn format_3_must_follow_the_latest_version() {
     // Approving and removing go through the same check.
     let kim = pending_ally(&t, &s, "kim@elsewhere.net").await;
     let mut body = keys
-        .next_manifest(&v3, |a| a.push((kim.id.clone(), kim.keys.enc.public())))
+        .next_manifest(&v3, |a| a.push(kim.keys.entry(&kim.id)))
         .body;
-    body.format = MANIFEST_FORMAT_V3;
     body.prev_hash = Some(v1.body.hash());
-    let e = t.ally_endorsement(&m, &keys, &kim.id, kim.keys.enc.public());
+    let e = t.ally_endorsement(&m, &keys, &kim.id, kim.keys.sign.public());
     let r = t
         .approve_with(&s, &kim.id, &e, &keys.sign.endorse(body.clone()))
         .await;
@@ -406,8 +444,9 @@ async fn approve_needs_exactly_the_previous_set_plus_this_ally() {
     let pat = pending_ally(&t, &s, "pat@elsewhere.net").await;
     let kim = pending_ally(&t, &s, "kim@elsewhere.net").await;
     let v2 = latest(&t, &m, &s).await;
-    let e = t.ally_endorsement(&m, &keys, &pat.id, pat.keys.enc.public());
-    let pat_entry = (pat.id.clone(), pat.keys.enc.public());
+    let e = t.ally_endorsement(&m, &keys, &pat.id, pat.keys.sign.public());
+    let pat_entry = pat.keys.entry(&pat.id);
+    let other = other_keys();
 
     let cases = [
         // The ally is missing.
@@ -416,14 +455,21 @@ async fn approve_needs_exactly_the_previous_set_plus_this_ally() {
         (
             keys.next_manifest(&v2, |a| {
                 a.push(pat_entry.clone());
-                a.push((kim.id.clone(), kim.keys.enc.public()));
+                a.push(kim.keys.entry(&kim.id));
             }),
             "manifest_set_mismatch",
         ),
-        // The ally with a key other than their stored one.
+        // The ally with an encryption or signing key other than their
+        // stored one.
         (
             keys.next_manifest(&v2, |a| {
-                a.push((pat.id.clone(), AllyKeys::generate().enc.public()))
+                a.push((pat.id.clone(), pat.keys.sign.public(), other.enc.public()))
+            }),
+            "manifest_set_mismatch",
+        ),
+        (
+            keys.next_manifest(&v2, |a| {
+                a.push((pat.id.clone(), other.sign.public(), pat.keys.enc.public()))
             }),
             "manifest_set_mismatch",
         ),
@@ -434,11 +480,12 @@ async fn approve_needs_exactly_the_previous_set_plus_this_ally() {
         ),
         // Right set, stale version (a replay of the current one).
         (
-            keys.manifest(
+            keys.manifest_with(
                 &t.instance_id(),
                 &m,
                 v2.body.version,
-                &[(lee.id.clone(), lee.keys.enc.public()), pat_entry.clone()],
+                v2.body.prev_hash,
+                &[lee.keys.entry(&lee.id), pat_entry.clone()],
                 t.clock_ms(),
             ),
             "manifest_version_mismatch",
@@ -463,7 +510,7 @@ async fn approve_needs_exactly_the_previous_set_plus_this_ally() {
 
     // The right manifest works, and the endorsement still has to match.
     let good = keys.next_manifest(&v2, |a| a.push(pat_entry.clone()));
-    let wrong_e = t.ally_endorsement(&m, &keys, &kim.id, kim.keys.enc.public());
+    let wrong_e = t.ally_endorsement(&m, &keys, &kim.id, kim.keys.sign.public());
     let r = t.approve_with(&s, &pat.id, &wrong_e, &good).await;
     assert_eq!(r.error_code(), "endorsement_mismatch");
     let r = t.approve_with(&s, &pat.id, &e, &good).await;
@@ -553,16 +600,17 @@ async fn remove_needs_exactly_the_previous_set_minus_this_ally() {
         ),
         // Drops lee instead of pat.
         (
-            keys.next_manifest(&v3, |a| a.retain(|(id, _)| id != &lee.id)),
+            keys.next_manifest(&v3, |a| a.retain(|(id, _, _)| id != &lee.id)),
             "manifest_set_mismatch",
         ),
         // Right set, stale version.
         (
-            keys.manifest(
+            keys.manifest_with(
                 &t.instance_id(),
                 &m,
                 v3.body.version,
-                &[(lee.id.clone(), lee.keys.enc.public())],
+                v3.body.prev_hash,
+                &[lee.keys.entry(&lee.id)],
                 1,
             ),
             "manifest_version_mismatch",
@@ -574,7 +622,7 @@ async fn remove_needs_exactly_the_previous_set_minus_this_ally() {
         assert_eq!(latest(&t, &m, &s).await, v3);
     }
     // Right: link and manifest change together.
-    let good = keys.next_manifest(&v3, |a| a.retain(|(id, _)| id != &pat.id));
+    let good = keys.next_manifest(&v3, |a| a.retain(|(id, _, _)| id != &pat.id));
     assert_eq!(
         delete(Some(good.clone())).await.status,
         StatusCode::NO_CONTENT
@@ -632,9 +680,7 @@ async fn a_departed_ally_blocks_further_changes_until_the_member_resigns() {
 
     // Approving or removing someone else would sign a manifest that still
     // lists pat: refused until the member drops pat.
-    let r = t
-        .approve(&m, &keys, &s, &kim.id, kim.keys.enc.public())
-        .await;
+    let r = t.approve(&m, &keys, &s, &kim.id, &kim.keys.public()).await;
     assert_eq!(r.error_code(), "ally_not_active");
     let r = t.remove_ally(&m, &keys, &s, &lee.id).await;
     assert_eq!(r.error_code(), "ally_not_active");
@@ -644,11 +690,9 @@ async fn a_departed_ally_blocks_further_changes_until_the_member_resigns() {
     assert_eq!(r.error_code(), "ally_not_active");
 
     // Dropping pat is an allowed ordinary upload; then everything works.
-    let fixed = keys.next_manifest(&v, |a| a.retain(|(id, _)| id != &pat.id));
+    let fixed = keys.next_manifest(&v, |a| a.retain(|(id, _, _)| id != &pat.id));
     assert_eq!(t.put_manifest(&s, &fixed).await.status, StatusCode::CREATED);
-    let r = t
-        .approve(&m, &keys, &s, &kim.id, kim.keys.enc.public())
-        .await;
+    let r = t.approve(&m, &keys, &s, &kim.id, &kim.keys.public()).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let r = t.remove_ally(&m, &keys, &s, &lee.id).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
@@ -678,13 +722,7 @@ async fn members_without_a_manifest_start_from_their_active_links() {
         .put_manifest(&s, &keys.manifest(&inst, &m, 1, &[], t.clock_ms()))
         .await;
     assert_eq!(r.error_code(), "use_ally_removal");
-    let v1 = keys.manifest(
-        &inst,
-        &m,
-        1,
-        &[(pat.id.clone(), pat.keys.enc.public())],
-        t.clock_ms(),
-    );
+    let v1 = keys.manifest(&inst, &m, 1, &[pat.keys.entry(&pat.id)], t.clock_ms());
     assert_eq!(t.put_manifest(&s, &v1).await.status, StatusCode::CREATED);
 }
 

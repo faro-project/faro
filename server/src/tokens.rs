@@ -23,10 +23,6 @@ pub enum TokenPurpose {
     Device,
     EnrollCode,
     Invite,
-    /// The challenge sealed to an ally's key before they re-wrap it
-    /// ([`crate::api::invites::ally_key_challenge`]). Never stored: the
-    /// instance recomputes it to check the answer.
-    AllyKeyChallenge,
     /// Not a secret: used to key rate-limit buckets by email without keeping
     /// plaintext addresses in memory.
     RateLimitEmail,
@@ -41,7 +37,6 @@ impl TokenPurpose {
             TokenPurpose::Device => b"device",
             TokenPurpose::EnrollCode => b"enroll-code",
             TokenPurpose::Invite => b"invite",
-            TokenPurpose::AllyKeyChallenge => b"ally-key-challenge",
             TokenPurpose::RateLimitEmail => b"rate-limit-email",
         }
     }

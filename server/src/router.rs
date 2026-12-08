@@ -33,9 +33,10 @@
 //!
 
 use crate::api::{
-    account, admin, allies, auth, block_lists, branding, devices, events, feed, group_listing,
-    group_posts, group_roster, group_sharing, groups, heartbeat, invites, keys, manifests, prefs,
-    privacy, proposals, push, reach_outs, reports, sessions, setup, summary, well_known,
+    account, admin, allies, auth, block_lists, branding, devices, endorsements, events, feed,
+    group_listing, group_posts, group_roster, group_sharing, groups, heartbeat, invites,
+    key_transfers, keys, manifests, prefs, privacy, proposals, push, reach_outs, reports, sessions,
+    setup, summary, well_known,
 };
 use crate::error::AppError;
 use crate::ratelimit;
@@ -112,10 +113,21 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
                 .delete(account::delete_me),
         )
         .route("/v1/me/deletion/cancel", post(account::cancel_deletion))
-        // Member keys and the key directory.
+        // Account keys, endorsements, key transfers and the key directory
+        // (PROTOCOL §15).
         .route("/v1/me/keys", get(keys::get_my_keys).put(keys::put_my_keys))
         .route("/v1/me/keys/wrapped", put(keys::put_my_wrapped_keys))
+        .route("/v1/me/keys/replace", post(keys::replace_my_keys))
         .route("/v1/members/{id}/keys", get(keys::member_keys_directory))
+        .route("/v1/me/endorsements", get(endorsements::list_mine))
+        .route(
+            "/v1/me/endorsements/{user_id}",
+            put(endorsements::put).delete(endorsements::delete),
+        )
+        .route(
+            "/v1/me/key-transfers/{id}",
+            get(key_transfers::get).put(key_transfers::put),
+        )
         // The member-signed recipient list devices encrypt to (PROTOCOL §5.1).
         .route("/v1/me/recipient-manifest", put(manifests::put_my_manifest))
         .route(
@@ -162,22 +174,6 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/invites/{token}/accept",
             post(invites::accept.layer(limited.clone())),
-        )
-        .route(
-            "/v1/me/ally-key",
-            get(invites::get_my_ally_key).put(group_roster::put_my_enc_key),
-        )
-        .route(
-            "/v1/me/ally-key/challenge",
-            post(invites::ally_key_challenge),
-        )
-        .route(
-            "/v1/me/ally-key/wrapped",
-            put(invites::put_my_wrapped_ally_key),
-        )
-        .route(
-            "/v1/me/ally-key/replace",
-            post(invites::replace_my_ally_key),
         )
         .route("/v1/me/allies", get(allies::list_my_allies))
         .route("/v1/me/allies/{ally_id}", delete(allies::remove))
@@ -330,10 +326,6 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/groups/{id}/epoch-key",
             get(group_roster::get_epoch_key),
-        )
-        .route(
-            "/v1/me/group-sign-key",
-            get(group_roster::get_my_sign_key).put(group_roster::put_my_sign_key),
         )
         // Preferences.
         .route(

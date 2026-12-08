@@ -11,16 +11,20 @@
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use faro_crypto::{seal_item, ChainHead, EncryptionKeypair, KdfParams, Recipient, SigningKey};
+use faro_crypto::{
+    seal_item, AccountSeed, ChainHead, EncryptionKeypair, KdfParams, Recipient, SigningKey,
+    WrappedKeys,
+};
 use faro_proto::api::{
     auth_headers, request_signing_bytes, EnrollResponse, SignedRecipientManifest,
 };
 use faro_proto::keys::{
-    DeviceEndorsement, ManifestAlly, ManifestRef, MemberEncKeyBinding, RecipientManifest,
+    AccountPublicKeys, DeviceEndorsement, KeyRewrap, ManifestAlly, ManifestRef,
+    MemberEncKeyBinding, PersonEndorsement, RecipientManifest, Signed, MANIFEST_FORMAT,
 };
 use faro_proto::{
-    DeviceId, EventHeader, EventKind, Hash32, InstanceId, SignedEvent, Urgency, UserId,
-    EVENT_HEADER_VERSION,
+    DeviceId, EncPublicKey, EventHeader, EventKind, Hash32, InstanceId, SignPublicKey, SignedEvent,
+    Urgency, UserId, EVENT_HEADER_VERSION,
 };
 use faro_server::clock::ManualClock;
 use faro_server::config::{Config, RegistrationMode};
@@ -42,6 +46,10 @@ pub struct TestApp {
     pub mailer: TestMailer,
     pub clock: ManualClock,
     pub dir: tempfile::TempDir,
+    /// The account keys [`TestApp::create_keys`] made, by account, so a
+    /// helper that needs someone's keys (an ally being linked who is also
+    /// a member) uses the ones they have.
+    pub made_keys: std::sync::Mutex<std::collections::HashMap<UserId, MemberKeys>>,
 }
 
 /// A config suitable for tests: dev mode, open registration for
@@ -98,6 +106,7 @@ impl TestApp {
             mailer,
             clock,
             dir,
+            made_keys: Default::default(),
         }
     }
 
@@ -292,19 +301,21 @@ impl TestApp {
         )
     }
 
-    /// Generate member keys, upload them, and store the first (empty)
-    /// recipient manifest, as the member's browser does at setup.
+    /// Make account keys, upload them, and store the first (empty)
+    /// recipient manifest, as a member's browser does at setup.
     pub async fn create_member_keys(&self, member: &UserId, session: &str) -> MemberKeys {
-        let keys = self.create_member_keys_only(member, session).await;
+        let keys = self.create_keys(member, session).await;
         let m = keys.manifest(&self.instance_id(), member, 1, &[], self.clock_ms());
         let r = self.put_manifest(session, &m).await;
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
         keys
     }
 
-    /// Generate member keys and upload them, without a recipient manifest.
-    pub async fn create_member_keys_only(&self, member: &UserId, session: &str) -> MemberKeys {
-        let keys = MemberKeys::generate(&self.instance_id(), member, self.clock_ms());
+    /// Make account keys and upload them (`PUT /v1/me/keys`), without a
+    /// recipient manifest: what every account does before anything that
+    /// needs keys.
+    pub async fn create_keys(&self, account: &UserId, session: &str) -> MemberKeys {
+        let keys = MemberKeys::generate(&self.instance_id(), account, self.clock_ms());
         let r = self
             .call(
                 Method::PUT,
@@ -314,7 +325,67 @@ impl TestApp {
             )
             .await;
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+        self.made_keys
+            .lock()
+            .unwrap()
+            .insert(account.clone(), keys.clone());
         keys
+    }
+
+    /// The keys [`TestApp::create_keys`] made for `account`, or new ones.
+    pub async fn keys_of(&self, account: &UserId, session: &str) -> MemberKeys {
+        let made = self.made_keys.lock().unwrap().get(account).cloned();
+        match made {
+            Some(k) => k,
+            None => self.create_keys(account, session).await,
+        }
+    }
+
+    /// Record `keys` as `account`'s (after it replaced its keys).
+    pub fn remember_keys(&self, account: &UserId, keys: &MemberKeys) {
+        self.made_keys
+            .lock()
+            .unwrap()
+            .insert(account.clone(), keys.clone());
+    }
+
+    /// [`TestApp::create_keys`], under the name version 1's tests used.
+    pub async fn create_member_keys_only(&self, member: &UserId, session: &str) -> MemberKeys {
+        self.create_keys(member, session).await
+    }
+
+    /// `signer` (holding `keys`) endorses `subject`'s signing key, as their
+    /// client does when the safety codes match (PROTOCOL.md §15.4).
+    pub fn person_endorsement(
+        &self,
+        signer: &UserId,
+        keys: &MemberKeys,
+        subject: &UserId,
+        subject_sign: SignPublicKey,
+    ) -> Signed<PersonEndorsement> {
+        keys.sign.endorse(PersonEndorsement {
+            instance_id: self.instance_id(),
+            signer_id: signer.clone(),
+            subject_id: subject.clone(),
+            subject_sign_pubkey: subject_sign,
+            endorsed_at_ms: self.clock_ms(),
+        })
+    }
+
+    /// `PUT /v1/me/endorsements/{subject}`.
+    pub async fn put_endorsement(
+        &self,
+        session: &str,
+        subject: &UserId,
+        e: &Signed<PersonEndorsement>,
+    ) -> Resp {
+        self.call(
+            Method::PUT,
+            &format!("/v1/me/endorsements/{subject}"),
+            Some(serde_json::to_value(e).expect("json")),
+            Some(session),
+        )
+        .await
     }
 
     pub fn clock_ms(&self) -> i64 {
@@ -465,76 +536,137 @@ pub fn token_from_email(text: &str) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
-/// A member's root keys, generated as the browser would.
+/// A person's account keys (PROTOCOL.md §15.2), made from a seed as the
+/// browser does. Every account has one set, whatever it does; the name is
+/// version 1's.
 pub struct MemberKeys {
+    pub seed: AccountSeed,
     pub sign: SigningKey,
     pub enc: EncryptionKeypair,
-    pub binding: faro_proto::keys::Signed<MemberEncKeyBinding>,
+    pub binding: Signed<MemberEncKeyBinding>,
 }
+
+/// One ally of a recipient manifest: id, signing key, encryption key.
+pub type ManifestEntry = (UserId, SignPublicKey, EncPublicKey);
 
 /// The name [`MemberKeys::manifest`] signs for an ally.
 pub fn ally_name(id: &UserId) -> String {
     format!("Ally {id}")
 }
 
+/// The passphrase [`MemberKeys::put_body`] wraps the seed under.
+pub const TEST_PASSPHRASE: &str = "pass phrase";
+
+impl Clone for MemberKeys {
+    fn clone(&self) -> Self {
+        let seed = AccountSeed::from_bytes(self.seed.as_bytes());
+        MemberKeys {
+            sign: seed.signing_key(),
+            enc: seed.encryption_keypair(),
+            seed,
+            binding: self.binding.clone(),
+        }
+    }
+}
+
 impl MemberKeys {
-    pub fn generate(instance: &InstanceId, member: &UserId, now_ms: i64) -> Self {
-        let sign = SigningKey::generate();
-        let enc = EncryptionKeypair::generate();
+    pub fn generate(instance: &InstanceId, account: &UserId, now_ms: i64) -> Self {
+        Self::from_seed(AccountSeed::generate(), instance, account, now_ms)
+    }
+
+    pub fn from_seed(
+        seed: AccountSeed,
+        instance: &InstanceId,
+        account: &UserId,
+        now_ms: i64,
+    ) -> Self {
+        let sign = seed.signing_key();
+        let enc = seed.encryption_keypair();
         let binding = sign.endorse(MemberEncKeyBinding {
             instance_id: instance.clone(),
-            member_id: member.clone(),
+            member_id: account.clone(),
             member_enc_pubkey: enc.public(),
             endorsed_at_ms: now_ms,
         });
-        MemberKeys { sign, enc, binding }
+        MemberKeys {
+            seed,
+            sign,
+            enc,
+            binding,
+        }
     }
 
-    /// Sign a recipient manifest (allies are sorted here, as a browser must)
-    /// in format 2, as the web app does, each ally named [`ally_name`].
+    /// The three public fields, as the instance serves them to others.
+    pub fn public(&self) -> AccountPublicKeys {
+        AccountPublicKeys {
+            sign_pubkey: self.sign.public(),
+            enc_pubkey: self.enc.public(),
+            enc_binding: self.binding.clone(),
+        }
+    }
+
+    /// This person as an ally of a manifest.
+    pub fn entry(&self, id: &UserId) -> ManifestEntry {
+        (id.clone(), self.sign.public(), self.enc.public())
+    }
+
+    /// Sign a format 4 recipient manifest (allies are sorted here, as a
+    /// browser must), each ally named [`ally_name`]. `version` above 1
+    /// needs [`MemberKeys::manifest_after`] instead, for its `prev_hash`.
     pub fn manifest(
         &self,
         instance: &InstanceId,
         member: &UserId,
         version: u64,
-        allies: &[(UserId, faro_proto::EncPublicKey)],
+        allies: &[ManifestEntry],
         issued_at_ms: i64,
     ) -> SignedRecipientManifest {
-        self.manifest_in(
-            faro_proto::keys::MANIFEST_FORMAT_V2,
-            instance,
-            member,
-            version,
+        self.manifest_with(instance, member, version, None, allies, issued_at_ms)
+    }
+
+    /// The version after `prev`, naming it, with these allies.
+    pub fn manifest_after(
+        &self,
+        prev: &SignedRecipientManifest,
+        allies: &[ManifestEntry],
+        issued_at_ms: i64,
+    ) -> SignedRecipientManifest {
+        self.manifest_with(
+            &prev.body.instance_id,
+            &prev.body.member_id,
+            prev.body.version + 1,
+            Some(prev.body.hash()),
             allies,
             issued_at_ms,
         )
     }
 
-    /// [`MemberKeys::manifest`] in a given format (format 1: no names).
-    pub fn manifest_in(
+    /// A format 4 manifest with every field given.
+    pub fn manifest_with(
         &self,
-        format: u16,
         instance: &InstanceId,
         member: &UserId,
         version: u64,
-        allies: &[(UserId, faro_proto::EncPublicKey)],
+        prev_hash: Option<Hash32>,
+        allies: &[ManifestEntry],
         issued_at_ms: i64,
     ) -> SignedRecipientManifest {
         let mut allies: Vec<ManifestAlly> = allies
             .iter()
-            .map(|(id, k)| ManifestAlly {
+            .map(|(id, s, e)| ManifestAlly {
                 ally_id: id.clone(),
-                enc_pubkey: *k,
-                name: (format != faro_proto::keys::MANIFEST_FORMAT_V1).then(|| ally_name(id)),
+                sign_pubkey: *s,
+                enc_pubkey: *e,
+                name: ally_name(id),
             })
             .collect();
         allies.sort_by(|a, b| a.ally_id.cmp(&b.ally_id));
         self.sign.endorse(RecipientManifest {
-            format,
+            format: MANIFEST_FORMAT,
             instance_id: instance.clone(),
             member_id: member.clone(),
             version,
-            prev_hash: None,
+            prev_hash,
             issued_at_ms,
             member_enc_pubkey: self.enc.public(),
             allies,
@@ -545,38 +677,55 @@ impl MemberKeys {
     pub fn next_manifest(
         &self,
         latest: &SignedRecipientManifest,
-        f: impl FnOnce(&mut Vec<(UserId, faro_proto::EncPublicKey)>),
+        f: impl FnOnce(&mut Vec<ManifestEntry>),
     ) -> SignedRecipientManifest {
-        let mut allies: Vec<(UserId, faro_proto::EncPublicKey)> = latest
+        let mut allies: Vec<ManifestEntry> = latest
             .body
             .allies
             .iter()
-            .map(|a| (a.ally_id.clone(), a.enc_pubkey))
+            .map(|a| (a.ally_id.clone(), a.sign_pubkey, a.enc_pubkey))
             .collect();
         f(&mut allies);
-        self.manifest(
-            &latest.body.instance_id,
-            &latest.body.member_id,
-            latest.body.version + 1,
-            &allies,
-            latest.body.issued_at_ms + 1,
-        )
+        self.manifest_after(latest, &allies, latest.body.issued_at_ms + 1)
     }
 
+    /// The seed's wrapped copies: a recovery code and [`TEST_PASSPHRASE`].
+    pub fn wrapped_keys(&self) -> WrappedKeys {
+        let code = faro_crypto::generate_recovery_code();
+        WrappedKeys::wrap(
+            &self.seed,
+            &code,
+            Some(TEST_PASSPHRASE),
+            KdfParams::insecure_for_tests(),
+        )
+        .expect("wrap")
+    }
+
+    /// `PUT /v1/me/keys` (and `POST /v1/me/keys/replace`) body.
     pub fn put_body(&self) -> Value {
-        let p = KdfParams::insecure_for_tests();
-        let ws =
-            faro_crypto::wrap_secret(self.sign.to_bytes().as_slice(), b"pass", p).expect("wrap");
-        let we =
-            faro_crypto::wrap_secret(self.enc.secret_bytes().as_slice(), b"pass", p).expect("wrap");
-        let wr = faro_crypto::wrap_secret(self.sign.to_bytes().as_slice(), b"RECOVERY", p)
-            .expect("wrap");
         json!({
             "sign_pubkey": self.sign.public(),
+            "enc_pubkey": self.enc.public(),
             "enc_binding": self.binding,
-            "wrapped_sign_key": ws,
-            "wrapped_enc_key": we,
-            "recovery_wrapped": { "sign": wr },
+            "wrapped_keys": serde_json::to_value(self.wrapped_keys()).expect("json"),
+        })
+    }
+
+    /// A signed `KeyRewrap` (PROTOCOL.md §15.3) of `wrapped_keys` (JSON
+    /// text), for `PUT /v1/me/keys/wrapped`.
+    pub fn rewrap(
+        &self,
+        instance: &InstanceId,
+        account: &UserId,
+        wrapped_keys: &str,
+        issued_at_ms: i64,
+    ) -> Signed<KeyRewrap> {
+        self.sign.endorse(KeyRewrap {
+            instance_id: instance.clone(),
+            account_id: account.clone(),
+            sign_pubkey: self.sign.public(),
+            issued_at_ms,
+            wrapped_keys: wrapped_keys.to_owned(),
         })
     }
 }
@@ -745,34 +894,11 @@ pub async fn count_with(state: &AppState, sql: &'static str, arg: &str) -> i64 {
 
 // ----- Stage B helpers: allies, heartbeats, workers -------------------------
 
-/// An ally's encryption key, generated as their browser would.
-pub struct AllyKeys {
-    pub enc: EncryptionKeypair,
-}
-
-impl AllyKeys {
-    pub fn generate() -> Self {
-        AllyKeys {
-            enc: EncryptionKeypair::generate(),
-        }
-    }
-
-    pub fn upload_body(&self) -> Value {
-        let wrapped = faro_crypto::wrap_secret(
-            self.enc.secret_bytes().as_slice(),
-            b"ally-pass",
-            KdfParams::insecure_for_tests(),
-        )
-        .expect("wrap");
-        json!({ "enc_pubkey": self.enc.public(), "wrapped_privkey": wrapped })
-    }
-}
-
-/// A linked ally as seen by tests.
+/// A linked ally as seen by tests, with their account keys.
 pub struct Ally {
     pub id: UserId,
     pub session: String,
-    pub keys: AllyKeys,
+    pub keys: MemberKeys,
     pub email: String,
 }
 
@@ -816,56 +942,46 @@ impl TestApp {
         token
     }
 
-    /// Accept an invite as the signed-in `session`.
-    pub async fn accept(&self, token: &str, session: &str, keys: &AllyKeys) -> Resp {
+    /// Accept an invite as the signed-in `session` (`{}`: the ally's keys
+    /// are their account keys).
+    pub async fn accept(&self, token: &str, session: &str) -> Resp {
         self.post(
             &format!("/v1/invites/{token}/accept"),
-            keys.upload_body(),
+            json!({}),
             Some(session),
         )
         .await
     }
 
-    /// The member signs an endorsement of the ally's key and the next
-    /// manifest (current allies plus this one), and approves.
+    /// The member endorses the ally's signing key, signs the next manifest
+    /// (current allies plus this one, with both of the ally's keys), and
+    /// approves.
     pub async fn approve(
         &self,
         member: &UserId,
         member_keys: &MemberKeys,
         member_session: &str,
         ally: &UserId,
-        ally_pub: faro_proto::EncPublicKey,
+        ally_keys: &AccountPublicKeys,
     ) -> Resp {
-        let e = self.ally_endorsement(member, member_keys, ally, ally_pub);
+        let e = self.person_endorsement(member, member_keys, ally, ally_keys.sign_pubkey);
+        let entry = (ally.clone(), ally_keys.sign_pubkey, ally_keys.enc_pubkey);
         let manifest = match self.latest_manifest(member, member_session).await {
-            Some(latest) => {
-                member_keys.next_manifest(&latest, |a| a.push((ally.clone(), ally_pub)))
-            }
-            None => member_keys.manifest(
-                &self.instance_id(),
-                member,
-                1,
-                &[(ally.clone(), ally_pub)],
-                self.clock_ms(),
-            ),
+            Some(latest) => member_keys.next_manifest(&latest, |a| a.push(entry)),
+            None => member_keys.manifest(&self.instance_id(), member, 1, &[entry], self.clock_ms()),
         };
         self.approve_with(member_session, ally, &e, &manifest).await
     }
 
+    /// The member's endorsement of the ally, as approving signs it.
     pub fn ally_endorsement(
         &self,
         member: &UserId,
         member_keys: &MemberKeys,
         ally: &UserId,
-        ally_pub: faro_proto::EncPublicKey,
-    ) -> faro_proto::keys::Signed<faro_proto::keys::AllyEndorsement> {
-        member_keys.sign.endorse(faro_proto::keys::AllyEndorsement {
-            instance_id: self.instance_id(),
-            member_id: member.clone(),
-            ally_id: ally.clone(),
-            ally_enc_pubkey: ally_pub,
-            endorsed_at_ms: self.clock_ms(),
-        })
+        ally_sign: SignPublicKey,
+    ) -> Signed<PersonEndorsement> {
+        self.person_endorsement(member, member_keys, ally, ally_sign)
     }
 
     /// `POST …/approve` with an explicit endorsement and manifest.
@@ -896,7 +1012,7 @@ impl TestApp {
             .latest_manifest(member, member_session)
             .await
             .expect("member has a manifest");
-        let m = member_keys.next_manifest(&latest, |a| a.retain(|(id, _)| id != ally));
+        let m = member_keys.next_manifest(&latest, |a| a.retain(|(id, _, _)| id != ally));
         self.call(
             Method::DELETE,
             &format!("/v1/me/allies/{ally}"),
@@ -936,7 +1052,8 @@ impl TestApp {
         }
     }
 
-    /// Invite → sign in → accept → approve. The ally ends up active.
+    /// Invite → sign in → make keys (unless the account has them) →
+    /// accept → approve. The ally ends up active.
     pub async fn link_ally(
         &self,
         member: &UserId,
@@ -946,11 +1063,11 @@ impl TestApp {
     ) -> Ally {
         let token = self.invite(member_session, email).await;
         let (id, session) = self.sign_in(email).await;
-        let keys = AllyKeys::generate();
-        let r = self.accept(&token, &session, &keys).await;
+        let keys = self.keys_of(&id, &session).await;
+        let r = self.accept(&token, &session).await;
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
         let r = self
-            .approve(member, member_keys, member_session, &id, keys.enc.public())
+            .approve(member, member_keys, member_session, &id, &keys.public())
             .await;
         assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
         Ally {
