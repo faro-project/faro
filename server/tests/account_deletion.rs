@@ -433,9 +433,7 @@ async fn requesting_tells_everyone_and_otherwise_changes_nothing() {
         StatusCode::NOT_FOUND
     );
     let (_, new_s) = t.sign_in("new@elsewhere.net").await;
-    let r = t
-        .accept(&w.invite_token, &new_s, &AllyKeys::generate())
-        .await;
+    let r = t.accept(&w.invite_token, &new_s).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
     // Nor can an admin change who can sign in meanwhile.
     for action in ["disable", "enable"] {
@@ -821,7 +819,7 @@ async fn an_ally_deleting_their_account() {
     let (_max, max_s) = t.sign_in("max@example.org").await;
     let max_keys = t.create_member_keys(&_max, &max_s).await;
     let token = t.invite(&max_s, &w.pat.email).await;
-    let r = t.accept(&token, &w.pat.session, &w.pat.keys).await;
+    let r = t.accept(&token, &w.pat.session).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let (_, pat_s) = t.sign_in(&w.pat.email).await;
     t.mailer.clear();
@@ -854,7 +852,7 @@ async fn an_ally_deleting_their_account() {
 
     // max can't approve someone on the way out.
     let r = t
-        .approve(&_max, &max_keys, &max_s, &w.pat.id, w.pat.keys.enc.public())
+        .approve(&_max, &max_keys, &max_s, &w.pat.id, &w.pat.keys.public())
         .await;
     assert_eq!(r.error_code(), "ally_deleting", "{:?}", r.body);
     // pat is still sam's ally during the hold.
@@ -874,7 +872,7 @@ async fn an_ally_deleting_their_account() {
     let latest = t.latest_manifest(&w.sam, &w.sam_s).await.unwrap();
     let next = w
         .keys
-        .next_manifest(&latest, |a| a.retain(|(id, _)| *id != w.pat.id));
+        .next_manifest(&latest, |a| a.retain(|(id, _, _)| *id != w.pat.id));
     assert_eq!(
         t.put_manifest(&w.sam_s, &next).await.status,
         StatusCode::CREATED

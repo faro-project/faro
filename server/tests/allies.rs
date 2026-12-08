@@ -7,9 +7,8 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::*;
 use faro_proto::api::{FeedItem, MemberKeysResponse, SignedRecipientManifest, REQUEST_MAX_SKEW_MS};
-use faro_proto::encoding::b64_decode;
-use faro_proto::keys::{AllyKeyRewrap, ProvenAllyKeyRewrap};
-use faro_proto::{EncryptedItem, EventKind, Urgency, UserId};
+use faro_proto::keys::{AccountPublicKeys, PersonEndorsement};
+use faro_proto::{EncryptedItem, EventKind, InstanceId, Urgency, UserId};
 use faro_server::api::feed::FeedResponse;
 use faro_server::config::RegistrationMode;
 use serde_json::json;
@@ -68,11 +67,16 @@ async fn full_flow_invite_accept_approve_encrypt_read_decrypt() {
     assert_eq!(me.body["user"]["roles"]["ally"], true);
     assert_eq!(me.body["user"]["roles"]["member"], false);
 
-    // 3. Accept with a fresh key: the link is pending and not yet in the
-    //    directory devices encrypt to.
-    let akeys = AllyKeys::generate();
-    let r = t.accept(&token, &ally_s, &akeys).await;
+    // 3. Accepting needs account keys, and refusing does not use up the
+    //    invite. With keys made, the link is pending and not yet in the
+    //    manifest devices encrypt to.
+    let r = t.accept(&token, &ally_s).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.error_code(), "keys_required");
+    let akeys = t.create_keys(&ally, &ally_s).await;
+    let r = t.accept(&token, &ally_s).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["member_id"], member.as_str());
     assert_eq!(r.body["state"], "pending");
     wait_for_mail(&t, "sam@example.org", "accepted your invitation").await;
     let allies = t.get("/v1/me/allies", Some(&ms)).await;
@@ -80,30 +84,31 @@ async fn full_flow_invite_accept_approve_encrypt_read_decrypt() {
     let a = &allies.body["allies"][0];
     assert_eq!(a["state"], "pending");
     assert_eq!(a["ally_id"], ally.as_str());
-    assert_eq!(a["ally_enc_pubkey"], json!(akeys.enc.public()));
-    assert_eq!(a["member_sign_pubkey"], json!(mkeys.sign.public()));
-    // Both sides can compute the same safety code from these inputs.
-    let from_member = faro_proto::keys::safety_code(
-        mkeys.sign.public().as_bytes(),
-        akeys.enc.public().as_bytes(),
-    );
+    // Each side is served the other's three public keys together, and
+    // checks the binding before using them.
+    assert_eq!(a["ally_keys"], json!(akeys.public()));
+    let theirs: AccountPublicKeys = serde_json::from_value(a["ally_keys"].clone()).unwrap();
+    faro_crypto::verify_account_keys(&t.instance_id(), &ally, &theirs).unwrap();
     let mine = t.get("/v1/ally/members", Some(&ally_s)).await;
     assert_eq!(mine.body[0]["state"], "pending");
-    let spk: faro_proto::SignPublicKey =
-        serde_json::from_value(mine.body[0]["member_sign_pubkey"].clone()).unwrap();
+    assert_eq!(mine.body[0]["member_keys"], json!(mkeys.public()));
+    let members: AccountPublicKeys =
+        serde_json::from_value(mine.body[0]["member_keys"].clone()).unwrap();
+    faro_crypto::verify_account_keys(&t.instance_id(), &member, &members).unwrap();
+    // Both compute the same safety code, over the two signing keys.
     assert_eq!(
-        faro_proto::keys::safety_code(akeys.enc.public().as_bytes(), spk.as_bytes()),
-        from_member
+        faro_proto::keys::safety_code(&mkeys.sign.public(), &theirs.sign_pubkey),
+        faro_proto::keys::safety_code(&akeys.sign.public(), &members.sign_pubkey),
     );
-    assert!(directory(&t, &dev).await.allies.is_empty());
+    assert!(manifest_for(&t, &dev).await.body.allies.is_empty());
     // A pending ally has no feed access yet.
     assert_eq!(t.feed(&member, &ally_s).await.status, StatusCode::NOT_FOUND);
 
     // 4. Approve: the next recipient manifest (stored atomically with the
-    //    activation) lists the ally with their key, and the directory carries
-    //    the member-signed endorsement.
+    //    activation) lists the ally with both their keys, and the member's
+    //    endorsement of the ally is kept for the member alone.
     let r = t
-        .approve(&member, &mkeys, &ms, &ally, akeys.enc.public())
+        .approve(&member, &mkeys, &ms, &ally, &akeys.public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["manifest"]["version"], 2);
@@ -113,11 +118,23 @@ async fn full_flow_invite_accept_approve_encrypt_read_decrypt() {
     assert_eq!(m.body.allies.len(), 1);
     assert_eq!(m.body.allies[0].ally_id, ally);
     assert_eq!(m.body.allies[0].enc_pubkey, akeys.enc.public());
+    assert_eq!(m.body.allies[0].sign_pubkey, akeys.sign.public());
     assert_eq!(m.body.member_enc_pubkey, mkeys.enc.public());
     let dir = directory(&t, &dev).await;
-    assert_eq!(dir.allies.len(), 1);
-    assert_eq!(dir.allies[0].body.ally_enc_pubkey, akeys.enc.public());
-    faro_crypto::verify_signed(&dir.member_sign_pubkey, &dir.allies[0]).unwrap();
+    assert_eq!(dir.member_sign_pubkey, mkeys.sign.public());
+    let e = t.get("/v1/me/endorsements", Some(&ms)).await;
+    assert_eq!(e.body["endorsements"].as_array().unwrap().len(), 1);
+    assert_eq!(e.body["endorsements"][0]["subject_id"], ally.as_str());
+    assert_eq!(
+        e.body["endorsements"][0]["subject_sign_pubkey"],
+        json!(akeys.sign.public())
+    );
+    let e = t.get("/v1/me/endorsements", Some(&ally_s)).await;
+    assert_eq!(
+        e.body["endorsements"],
+        json!([]),
+        "served to the signer only"
+    );
 
     // 5. The device encrypts an urgent flag to member + the manifest allies.
     let ev = dev.next_event_to(
@@ -253,9 +270,6 @@ async fn removing_an_ally_revokes_access_and_tells_them() {
         m.body.allies.iter().map(|a| &a.ally_id).collect::<Vec<_>>(),
         vec![&lee.id]
     );
-    let dir = directory(&t, &dev).await;
-    assert_eq!(dir.allies.len(), 1);
-    assert_eq!(dir.allies[0].body.ally_id, lee.id);
 
     // The removal is a normal alert in the feed of everyone still entitled.
     let f = feed_of(&t.feed(&member, &lee.session).await);
@@ -354,7 +368,7 @@ async fn an_ally_can_leave_and_the_member_is_told() {
     assert_eq!(l.body["manifest"]["departed"], json!([]));
     // Re-inviting works.
     let token = t.invite(&ms, &pat.email).await;
-    let r = t.accept(&token, &pat.session, &pat.keys).await;
+    let r = t.accept(&token, &pat.session).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
 }
 
@@ -425,10 +439,10 @@ async fn re_approved_ally_cannot_read_items_sealed_while_they_were_not_an_ally()
     let next = mkeys.next_manifest(&latest, |a| a.clear());
     assert_eq!(t.put_manifest(&ms, &next).await.status, StatusCode::CREATED);
     let token = t.invite(&ms, &pat.email).await;
-    let r = t.accept(&token, &pat.session, &pat.keys).await;
+    let r = t.accept(&token, &pat.session).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let r = t
-        .approve(&member, &mkeys, &ms, &pat.id, pat.keys.enc.public())
+        .approve(&member, &mkeys, &ms, &pat.id, &pat.keys.public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
 
@@ -467,90 +481,148 @@ async fn approval_must_be_signed_by_the_member_over_the_stored_key() {
     let (member, ms, mkeys, dev) = t.active_device().await;
     let token = t.invite(&ms, "pat@elsewhere.net").await;
     let (ally, ally_s) = t.sign_in("pat@elsewhere.net").await;
-    let akeys = AllyKeys::generate();
-    assert_eq!(
-        t.accept(&token, &ally_s, &akeys).await.status,
-        StatusCode::CREATED
-    );
+    let akeys = t.create_keys(&ally, &ally_s).await;
+    assert_eq!(t.accept(&token, &ally_s).await.status, StatusCode::CREATED);
+    let first = manifest_for(&t, &dev).await;
+    let good_manifest = mkeys.manifest_after(&first, &[akeys.entry(&ally)], t.clock_ms());
+    let endorse = |signer: &UserId, keys: &MemberKeys, subject: &UserId, key| {
+        keys.sign.endorse(PersonEndorsement {
+            instance_id: t.instance_id(),
+            signer_id: signer.clone(),
+            subject_id: subject.clone(),
+            subject_sign_pubkey: key,
+            endorsed_at_ms: t.clock_ms(),
+        })
+    };
 
-    // A key the instance (or anyone) swapped in: not the stored key.
-    let other = AllyKeys::generate();
+    // Keys the instance (or anyone) swapped in: not the stored keys.
+    let other = MemberKeys::generate(&t.instance_id(), &ally, t.clock_ms());
     let r = t
-        .approve(&member, &mkeys, &ms, &ally, other.enc.public())
+        .approve(&member, &mkeys, &ms, &ally, &other.public())
         .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.error_code(), "endorsement_mismatch");
 
     // Signed by a key that is not the member's.
     let forger = MemberKeys::generate(&t.instance_id(), &member, t.clock_ms());
-    let r = t
-        .approve(&member, &forger, &ms, &ally, akeys.enc.public())
-        .await;
+    let e = endorse(&member, &forger, &ally, akeys.sign.public());
+    let r = t.approve_with(&ms, &ally, &e, &good_manifest).await;
     assert_eq!(r.error_code(), "bad_endorsement_signature");
 
     // A correctly signed endorsement with a tampered body.
-    let good_manifest = mkeys.manifest(
-        &t.instance_id(),
-        &member,
-        2,
-        &[(ally.clone(), akeys.enc.public())],
-        t.clock_ms(),
-    );
-    let mut e = mkeys.sign.endorse(faro_proto::keys::AllyEndorsement {
-        instance_id: t.instance_id(),
-        member_id: member.clone(),
-        ally_id: ally.clone(),
-        ally_enc_pubkey: akeys.enc.public(),
-        endorsed_at_ms: 1,
-    });
-    e.body.endorsed_at_ms = 2;
+    let mut e = endorse(&member, &mkeys, &ally, akeys.sign.public());
+    e.body.endorsed_at_ms += 1;
     let r = t.approve_with(&ms, &ally, &e, &good_manifest).await;
     assert_eq!(r.error_code(), "bad_endorsement_signature");
-    // The old body shape (a bare endorsement, no manifest) is refused.
+    // A bare endorsement (no manifest) is refused, and so is version 1's
+    // endorsement of the ally's encryption key.
+    let e = endorse(&member, &mkeys, &ally, akeys.sign.public());
+    let path = format!("/v1/me/allies/{ally}/approve");
     let r = t
-        .post(
-            &format!("/v1/me/allies/{ally}/approve"),
-            serde_json::to_value(t.ally_endorsement(&member, &mkeys, &ally, akeys.enc.public()))
-                .unwrap(),
-            Some(&ms),
-        )
+        .post(&path, serde_json::to_value(&e).unwrap(), Some(&ms))
         .await;
     assert_eq!(r.error_code(), "invalid_json");
+    let v1 = json!({
+        "endorsement": {
+            "instance_id": t.instance_id(),
+            "member_id": member,
+            "ally_id": ally,
+            "ally_enc_pubkey": akeys.enc.public(),
+            "endorsed_at_ms": 1,
+            "sig": e.sig,
+        },
+        "manifest": good_manifest,
+    });
+    let r = t.post(&path, v1, Some(&ms)).await;
+    assert_eq!(r.error_code(), "invalid_json");
 
-    // Naming another member or instance.
-    for (m, i) in [
-        (UserId::new("usr_someoneelse"), t.instance_id()),
-        (member.clone(), faro_proto::InstanceId::new("inst_other")),
+    // Naming another instance, signer, subject or signing key.
+    for (i, signer, subject, key) in [
+        (
+            InstanceId::new("inst_other"),
+            member.clone(),
+            ally.clone(),
+            akeys.sign.public(),
+        ),
+        (
+            t.instance_id(),
+            UserId::new("usr_someoneelse"),
+            ally.clone(),
+            akeys.sign.public(),
+        ),
+        (
+            t.instance_id(),
+            member.clone(),
+            UserId::new("usr_someoneelse"),
+            akeys.sign.public(),
+        ),
+        (
+            t.instance_id(),
+            member.clone(),
+            ally.clone(),
+            other.sign.public(),
+        ),
     ] {
-        let e = mkeys.sign.endorse(faro_proto::keys::AllyEndorsement {
+        let e = mkeys.sign.endorse(PersonEndorsement {
             instance_id: i,
-            member_id: m,
-            ally_id: ally.clone(),
-            ally_enc_pubkey: akeys.enc.public(),
-            endorsed_at_ms: 1,
+            signer_id: signer,
+            subject_id: subject,
+            subject_sign_pubkey: key,
+            endorsed_at_ms: t.clock_ms(),
         });
         let r = t.approve_with(&ms, &ally, &e, &good_manifest).await;
         assert_eq!(r.error_code(), "endorsement_mismatch");
     }
-    // Nothing above activated the link or stored a manifest.
-    assert!(directory(&t, &dev).await.allies.is_empty());
+
+    // The manifest must list the ally with both of their stored keys.
+    let e = endorse(&member, &mkeys, &ally, akeys.sign.public());
+    for entry in [
+        (ally.clone(), akeys.sign.public(), other.enc.public()),
+        (ally.clone(), other.sign.public(), akeys.enc.public()),
+    ] {
+        let wrong = mkeys.manifest_after(&first, &[entry], t.clock_ms());
+        let r = t.approve_with(&ms, &ally, &e, &wrong).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+        assert_eq!(r.error_code(), "manifest_set_mismatch");
+    }
+    // Nothing above activated the link, stored a manifest or stored an
+    // endorsement.
+    assert!(manifest_for(&t, &dev).await.body.allies.is_empty());
     assert_eq!(manifest_for(&t, &dev).await.body.version, 1);
+    let mine = t.get("/v1/me/endorsements", Some(&ms)).await;
+    assert_eq!(mine.body["endorsements"], json!([]));
 
     // Another member cannot approve this link (it is not theirs).
     let (other_m, other_s) = t.sign_in("alex@example.org").await;
     let other_keys = t.create_member_keys(&other_m, &other_s).await;
     let r = t
-        .approve(&other_m, &other_keys, &other_s, &ally, akeys.enc.public())
+        .approve(&other_m, &other_keys, &other_s, &ally, &akeys.public())
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 
+    // An ally whose keys are gone cannot be approved.
+    let token = t.invite(&ms, "lee@elsewhere.net").await;
+    let (lee, lee_s) = t.sign_in("lee@elsewhere.net").await;
+    let lee_keys = t.create_keys(&lee, &lee_s).await;
+    assert_eq!(t.accept(&token, &lee_s).await.status, StatusCode::CREATED);
+    sqlx::query("UPDATE account_keys SET revoked_at = 1 WHERE user_id = $1")
+        .bind(lee.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    let r = t
+        .approve(&member, &mkeys, &ms, &lee, &lee_keys.public())
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.error_code(), "ally_has_no_keys");
+
     // The real approval works exactly once.
     let r = t
-        .approve(&member, &mkeys, &ms, &ally, akeys.enc.public())
+        .approve(&member, &mkeys, &ms, &ally, &akeys.public())
         .await;
     assert_eq!(r.status, StatusCode::OK);
     let r = t
-        .approve(&member, &mkeys, &ms, &ally, akeys.enc.public())
+        .approve(&member, &mkeys, &ms, &ally, &akeys.public())
         .await;
     assert_eq!(r.error_code(), "already_active");
 }
@@ -562,13 +634,13 @@ async fn admins_cannot_create_links_or_approve_for_anyone() {
     let (member, ms, mkeys, dev) = t.active_device().await;
     let token = t.invite(&ms, "pat@elsewhere.net").await;
     let (ally, ally_s) = t.sign_in("pat@elsewhere.net").await;
-    let akeys = AllyKeys::generate();
-    t.accept(&token, &ally_s, &akeys).await;
+    let akeys = t.create_keys(&ally, &ally_s).await;
+    t.accept(&token, &ally_s).await;
 
     // The admin's own approve call only ever concerns the admin's own links.
     let admin_keys = t.create_member_keys(&_admin, &admin_s).await;
     let r = t
-        .approve(&member, &admin_keys, &admin_s, &ally, akeys.enc.public())
+        .approve(&member, &admin_keys, &admin_s, &ally, &akeys.public())
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     // An admin can't read the member's ally list, feed or blobs.
@@ -582,10 +654,10 @@ async fn admins_cannot_create_links_or_approve_for_anyone() {
     );
     // An admin can't accept an invite addressed to someone else.
     let token2 = t.invite(&ms, "lee@elsewhere.net").await;
-    let r = t.accept(&token2, &admin_s, &AllyKeys::generate()).await;
+    let r = t.accept(&token2, &admin_s).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(r.error_code(), "invite_email_mismatch");
-    assert!(directory(&t, &dev).await.allies.is_empty());
+    assert!(manifest_for(&t, &dev).await.body.allies.is_empty());
 
     // An admin without the member role cannot invite at all.
     let t2 = TestApp::new().await;
@@ -645,43 +717,33 @@ async fn invite_rules_and_adversarial_accepts() {
         .await,
         0
     );
-    let (_ally, ally_s) = t.sign_in("pat@elsewhere.net").await;
+    let (ally, ally_s) = t.sign_in("pat@elsewhere.net").await;
+    let accept_path = format!("/v1/invites/{token}/accept");
 
-    // Weak keys and junk wrapped keys are refused without burning the invite.
+    // Version 1's body (a key in the accept) is refused, and so is
+    // accepting without account keys; neither uses up the invite.
+    let v1_keys = MemberKeys::generate(&t.instance_id(), &ally, t.clock_ms());
     let r = t
         .post(
-            &format!("/v1/invites/{token}/accept"),
-            json!({"enc_pubkey": faro_proto::EncPublicKey([0; 32]), "wrapped_privkey": {}}),
+            &accept_path,
+            json!({"enc_pubkey": v1_keys.enc.public(), "wrapped_privkey": {}}),
             Some(&ally_s),
         )
         .await;
-    assert_eq!(r.error_code(), "invalid_enc_pubkey");
-    let r = t
-        .post(
-            &format!("/v1/invites/{token}/accept"),
-            json!({"enc_pubkey": AllyKeys::generate().enc.public(), "wrapped_privkey": "x"}),
-            Some(&ally_s),
-        )
-        .await;
-    assert_eq!(r.error_code(), "invalid_wrapped_key");
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.error_code(), "invalid_json");
+    let r = t.accept(&token, &ally_s).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.error_code(), "keys_required");
     // Accept needs a session.
-    let r = t
-        .post(
-            &format!("/v1/invites/{token}/accept"),
-            AllyKeys::generate().upload_body(),
-            None,
-        )
-        .await;
+    let r = t.post(&accept_path, json!({}), None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 
-    let keys = AllyKeys::generate();
-    assert_eq!(
-        t.accept(&token, &ally_s, &keys).await.status,
-        StatusCode::CREATED
-    );
+    let keys = t.create_keys(&ally, &ally_s).await;
+    assert_eq!(t.accept(&token, &ally_s).await.status, StatusCode::CREATED);
     // Single use.
     assert_eq!(
-        t.accept(&token, &ally_s, &keys).await.status,
+        t.accept(&token, &ally_s).await.status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -698,19 +760,18 @@ async fn invite_rules_and_adversarial_accepts() {
         .await;
     assert_eq!(r.error_code(), "already_linked");
 
-    // One key per ally: a second member's invite must reuse it.
+    // One set of keys for each account: a second member's link uses the
+    // same keys.
     let (m2, s2) = t.sign_in("alex@example.org").await;
     t.create_member_keys(&m2, &s2).await;
     let token2 = t.invite(&s2, "pat@elsewhere.net").await;
-    let r = t.accept(&token2, &ally_s, &AllyKeys::generate()).await;
-    assert_eq!(r.error_code(), "ally_key_mismatch");
-    let k = t.get("/v1/me/ally-key", Some(&ally_s)).await;
-    assert_eq!(k.body["enc_pubkey"], json!(keys.enc.public()));
-    assert!(k.body["wrapped_privkey"].is_object());
-    assert_eq!(
-        t.accept(&token2, &ally_s, &keys).await.status,
-        StatusCode::CREATED
-    );
+    assert_eq!(t.accept(&token2, &ally_s).await.status, StatusCode::CREATED);
+    let k = t.get("/v1/me/keys", Some(&ally_s)).await;
+    assert_eq!(k.body["sign_pubkey"], json!(keys.sign.public()));
+    for session in [&ms, &s2] {
+        let l = t.get("/v1/me/allies", Some(session)).await;
+        assert_eq!(l.body["allies"][0]["ally_keys"], json!(keys.public()));
+    }
     let members = t.get("/v1/ally/members", Some(&ally_s)).await;
     assert_eq!(members.body.as_array().unwrap().len(), 2);
     let _ = member;
@@ -801,13 +862,19 @@ async fn an_invitation_from_a_disabled_inviter_does_not_open_registration() {
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     wait_for_mail(&t, "sam@example.org", "/invite#token=").await;
     let (sam, sam_s) = t.sign_in("sam@example.org").await;
-    let r = t
-        .post(
+    let invite = || {
+        t.post(
             "/v1/me/invites",
             json!({"email": "pat@elsewhere.net"}),
             Some(&sam_s),
         )
-        .await;
+    };
+    // Inviting needs account keys.
+    let r = invite().await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.error_code(), "keys_required");
+    t.create_keys(&sam, &sam_s).await;
+    let r = invite().await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let token = r.body["invite_url"]
         .as_str()
@@ -1032,50 +1099,8 @@ async fn the_feed_says_which_devices_are_iphones_to_those_who_can_read_it() {
     assert!(r.body.get("device_platforms").is_none());
 }
 
-/// Ask for a re-wrap challenge as `session` and open it with `keys`.
-async fn open_challenge(t: &TestApp, session: &str, keys: &AllyKeys) -> (i64, [u8; 32]) {
-    let r = t
-        .post("/v1/me/ally-key/challenge", json!({}), Some(session))
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    assert_eq!(r.body["enc_pubkey"], json!(keys.enc.public()));
-    let sealed = b64_decode(r.body["sealed_challenge"].as_str().unwrap()).unwrap();
-    let opened = keys.enc.unseal(&sealed).expect("sealed to the ally key");
-    let challenge = <[u8; 32]>::try_from(opened.as_slice()).expect("32 bytes");
-    (r.body["issued_at_ms"].as_i64().unwrap(), challenge)
-}
-
-/// An ally's wrapped key as the web app stores it: the secret under `pass`,
-/// plus a `recovery` copy under `recovery`.
-fn ally_wrapped(keys: &AllyKeys, pass: &[u8], recovery: &[u8]) -> serde_json::Value {
-    let p = faro_crypto::KdfParams::insecure_for_tests();
-    let secret = keys.enc.secret_bytes();
-    let mut w = json!(faro_crypto::wrap_secret(secret.as_slice(), pass, p).unwrap());
-    w["recovery"] = json!(faro_crypto::wrap_secret(secret.as_slice(), recovery, p).unwrap());
-    w
-}
-
-/// A `PUT /v1/me/ally-key/wrapped` body, proven with `challenge`.
-fn ally_rewrap_body(
-    t: &TestApp,
-    ally: &Ally,
-    issued_at_ms: i64,
-    challenge: &[u8; 32],
-    wrapped: &serde_json::Value,
-) -> serde_json::Value {
-    let body = AllyKeyRewrap {
-        instance_id: t.instance_id(),
-        ally_id: ally.id.clone(),
-        enc_pubkey: ally.keys.enc.public(),
-        issued_at_ms,
-        wrapped_privkey: wrapped.to_string(),
-    };
-    let proof = body.proof(challenge);
-    serde_json::to_value(ProvenAllyKeyRewrap { body, proof }).unwrap()
-}
-
 #[tokio::test]
-async fn allies_can_rewrap_their_key_by_answering_a_sealed_challenge() {
+async fn an_allys_rewrap_changes_nothing_the_member_sees() {
     let t = TestApp::new().await;
     let (member, ms, mkeys, mut dev) = t.active_device().await;
     let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
@@ -1083,92 +1108,79 @@ async fn allies_can_rewrap_their_key_by_answering_a_sealed_challenge() {
     let ev = dev.next_event_to(EventKind::Flag, Urgency::Urgent, SECRET, &to_pat);
     t.post_events(&dev, std::slice::from_ref(&ev)).await;
     let before_blob = newest_event_blob(&t, &member, &ms).await;
-    let before_key = t.get("/v1/me/ally-key", Some(&pat.session)).await;
+    let before_key = t.get("/v1/me/keys", Some(&pat.session)).await;
     let before_allies = t.get("/v1/me/allies", Some(&ms)).await;
+    let before_manifest = manifest_for(&t, &dev).await;
     t.notify_now().await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let mails = t.mailer.sent().len();
     let alerts = t.alerts(&member).await.len();
 
-    let put = |body| {
+    let put = |body: &faro_proto::keys::Signed<faro_proto::keys::KeyRewrap>| {
         t.call(
             Method::PUT,
-            "/v1/me/ally-key/wrapped",
-            Some(body),
+            "/v1/me/keys/wrapped",
+            Some(serde_json::to_value(body).unwrap()),
             Some(&pat.session),
         )
     };
-    let junk = ally_wrapped(&pat.keys, b"x", b"y");
+    let new = pat.keys.wrapped_keys().to_json();
 
-    // A session alone can't do it: the proof needs the opened challenge.
-    let (at, challenge) = open_challenge(&t, &pat.session, &pat.keys).await;
-    let r = put(ally_rewrap_body(&t, &pat, at, &[7; 32], &junk)).await;
+    // A session alone can't do it: the request is signed by the account key.
+    let forger = MemberKeys::generate(&t.instance_id(), &pat.id, t.clock_ms());
+    let mut forged = forger.rewrap(&t.instance_id(), &pat.id, &new, t.clock_ms());
+    forged.body.sign_pubkey = pat.keys.sign.public();
+    let r = put(&forged).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.error_code(), "bad_rewrap_proof");
-    // Sending the challenge itself instead of a proof doesn't work either.
-    let mut b = ally_rewrap_body(&t, &pat, at, &challenge, &junk);
-    b["proof"] = json!(faro_proto::Hash32(challenge));
-    assert_eq!(put(b).await.error_code(), "bad_rewrap_proof");
-    // The proof covers the wrapped key and the time.
-    let mut b = ally_rewrap_body(&t, &pat, at, &challenge, &junk);
-    b["wrapped_privkey"] = json!(ally_wrapped(&pat.keys, b"z", b"y").to_string());
-    assert_eq!(put(b).await.error_code(), "bad_rewrap_proof");
-    let r = put(ally_rewrap_body(&t, &pat, at - 1, &challenge, &junk)).await;
-    assert_eq!(r.error_code(), "bad_rewrap_proof");
+    assert_eq!(r.error_code(), "bad_rewrap_signature");
+    // Too far from the server's clock.
+    let old = pat.keys.rewrap(
+        &t.instance_id(),
+        &pat.id,
+        &new,
+        t.clock_ms() - REQUEST_MAX_SKEW_MS - 1,
+    );
+    assert_eq!(put(&old).await.error_code(), "stale_request");
 
-    // The public key can never change, even with a good proof.
-    let mut b = ally_rewrap_body(&t, &pat, at, &challenge, &junk);
-    b["enc_pubkey"] = json!(AllyKeys::generate().enc.public());
-    let r = put(b).await;
-    assert_eq!(r.status, StatusCode::CONFLICT);
-    assert_eq!(r.error_code(), "ally_key_mismatch");
-
-    // Only for this instance and this account.
-    let mut b = ally_rewrap_body(&t, &pat, at, &challenge, &junk);
-    b["ally_id"] = json!("usr_someoneelse");
-    assert_eq!(put(b).await.error_code(), "rewrap_mismatch");
-
-    // The wrapped key must be a JSON object of at most 8 KiB.
-    let r = put(ally_rewrap_body(&t, &pat, at, &challenge, &json!("text"))).await;
-    assert_eq!(r.error_code(), "invalid_wrapped_key");
-    let big = json!({ "pad": "x".repeat(9000) });
-    let r = put(ally_rewrap_body(&t, &pat, at, &challenge, &big)).await;
-    assert_eq!(r.error_code(), "invalid_wrapped_key");
-
-    // The real thing: stored as given, the key itself untouched.
+    // The real thing: stored as given, the keys themselves untouched.
     t.clock.advance_ms(1_000);
-    let new = ally_wrapped(&pat.keys, b"new ally pass", b"NEW-RECOVERY");
-    let r = put(ally_rewrap_body(&t, &pat, at, &challenge, &new)).await;
+    let r = put(&pat
+        .keys
+        .rewrap(&t.instance_id(), &pat.id, &new, t.clock_ms()))
+    .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    let k = t.get("/v1/me/ally-key", Some(&pat.session)).await;
-    assert_eq!(k.body["wrapped_privkey"], new);
-    for f in ["enc_pubkey", "key_id", "created_at_ms"] {
+    let k = t.get("/v1/me/keys", Some(&pat.session)).await;
+    assert_eq!(
+        k.body["wrapped_keys"],
+        serde_json::from_str::<serde_json::Value>(&new).unwrap()
+    );
+    assert_ne!(k.body["wrapped_keys"], before_key.body["wrapped_keys"]);
+    for f in ["sign_pubkey", "enc_pubkey", "enc_binding"] {
         assert_eq!(k.body[f], before_key.body[f], "{f}");
     }
-    let w: faro_crypto::WrappedSecret =
-        serde_json::from_value(k.body["wrapped_privkey"].clone()).unwrap();
-    assert_eq!(
-        &**faro_crypto::unwrap_secret(&w, b"new ally pass").unwrap(),
-        pat.keys.enc.secret_bytes().as_slice()
+    let w: faro_crypto::WrappedKeys =
+        serde_json::from_value(k.body["wrapped_keys"].clone()).unwrap();
+    w.open_with_passphrase(
+        TEST_PASSPHRASE,
+        &t.instance_id(),
+        &pat.id,
+        &pat.keys.public(),
+    )
+    .expect("the new copy opens to the same keys");
+
+    // An older signed request can't be replayed to restore the old copy.
+    let replay = pat.keys.rewrap(
+        &t.instance_id(),
+        &pat.id,
+        &pat.keys.wrapped_keys().to_json(),
+        t.clock_ms() - 1,
     );
-
-    // The challenge was good for one change: replaying it can't restore
-    // the old passphrase.
-    let old = before_key.body["wrapped_privkey"].clone();
-    let r = put(ally_rewrap_body(&t, &pat, at, &challenge, &old)).await;
-    assert_eq!(r.error_code(), "bad_rewrap_proof");
-    let k = t.get("/v1/me/ally-key", Some(&pat.session)).await;
-    assert_eq!(k.body["wrapped_privkey"], new);
-
-    // Challenges expire.
-    let (at, challenge) = open_challenge(&t, &pat.session, &pat.keys).await;
-    t.clock.advance_ms(REQUEST_MAX_SKEW_MS + 1);
-    let r = put(ally_rewrap_body(&t, &pat, at, &challenge, &junk)).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = put(&replay).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error_code(), "stale_request");
 
-    // Nobody is told, and nothing the member sees changed: the same key and
-    // so the same safety code, and the same endorsement for devices.
+    // Nobody is told, and nothing the member sees changed: the same keys,
+    // so the same safety code, and the same manifest for devices.
     t.notify_now().await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(t.mailer.sent().len(), mails, "{:?}", t.mailer.sent());
@@ -1177,9 +1189,7 @@ async fn allies_can_rewrap_their_key_by_answering_a_sealed_challenge() {
         t.get("/v1/me/allies", Some(&ms)).await.body,
         before_allies.body
     );
-    let dir = directory(&t, &dev).await;
-    assert_eq!(dir.allies.len(), 1);
-    assert_eq!(dir.allies[0].body.ally_enc_pubkey, pat.keys.enc.public());
+    assert_eq!(manifest_for(&t, &dev).await, before_manifest);
 
     // pat still reads what was sealed before, and what is sealed after.
     t.clock.advance_ms(1);
@@ -1196,32 +1206,34 @@ async fn allies_can_rewrap_their_key_by_answering_a_sealed_challenge() {
     }
 }
 
+/// Version 1's ally-key routes are gone: an ally's keys are account keys.
 #[tokio::test]
-async fn rewrapping_needs_an_ally_key() {
+async fn the_ally_key_routes_are_retired() {
     let t = TestApp::new().await;
-    let (member, ms, _mkeys, _dev) = t.active_device().await;
-    let r = t
-        .post("/v1/me/ally-key/challenge", json!({}), Some(&ms))
-        .await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
-    let not_an_ally = Ally {
-        id: member,
-        session: ms.clone(),
-        keys: AllyKeys::generate(),
-        email: "sam@example.org".into(),
-    };
-    let wrapped = ally_wrapped(&not_an_ally.keys, b"x", b"y");
-    let body = ally_rewrap_body(&t, &not_an_ally, t.clock_ms(), &[0; 32], &wrapped);
+    let (member, ms, mkeys, _dev) = t.active_device().await;
+    let pat = t.link_ally(&member, &mkeys, &ms, "pat@elsewhere.net").await;
+    for (method, path) in [
+        (Method::GET, "/v1/me/ally-key"),
+        (Method::PUT, "/v1/me/ally-key"),
+        (Method::POST, "/v1/me/ally-key/challenge"),
+        (Method::PUT, "/v1/me/ally-key/wrapped"),
+    ] {
+        let r = t
+            .call(method.clone(), path, Some(json!({})), Some(&pat.session))
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    // Re-wrapping needs a session.
+    let body = pat
+        .keys
+        .rewrap(&t.instance_id(), &pat.id, "{}", t.clock_ms());
     let r = t
         .call(
             Method::PUT,
-            "/v1/me/ally-key/wrapped",
-            Some(body),
-            Some(&ms),
+            "/v1/me/keys/wrapped",
+            Some(serde_json::to_value(&body).unwrap()),
+            None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::CONFLICT);
-    assert_eq!(r.error_code(), "ally_key_required");
-    let r = t.post("/v1/me/ally-key/challenge", json!({}), None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }

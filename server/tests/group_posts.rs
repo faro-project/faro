@@ -18,7 +18,7 @@ use faro_proto::encoding::b64_decode;
 use faro_proto::group::{
     CheckInText, GroupMessage, GroupMessageKind, MessageRecipient, SealedGroupMessage,
 };
-use faro_proto::{EncPublicKey, Hash32, SignPublicKey, UserId};
+use faro_proto::{Hash32, SignPublicKey, UserId};
 use serde_json::{json, Value};
 
 const DAY: i64 = 24 * 3600 * 1000;
@@ -112,10 +112,19 @@ fn offered(v: &Value) -> Vec<MessageRecipient> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| !r["enc_pubkey"].is_null())
-        .map(|r| MessageRecipient {
-            user_id: UserId::new(r["user_id"].as_str().unwrap()),
-            enc_pubkey: EncPublicKey::from_b64(r["enc_pubkey"].as_str().unwrap()).unwrap(),
+        .filter(|r| !r["keys"].is_null())
+        .map(|r| {
+            // What a browser does first with served keys (PROTOCOL.md
+            // §15.2): check the binding under the signing key.
+            let user_id = UserId::new(r["user_id"].as_str().unwrap());
+            let keys: faro_proto::keys::AccountPublicKeys =
+                serde_json::from_value(r["keys"].clone()).unwrap();
+            faro_crypto::verify_account_keys(&keys.enc_binding.body.instance_id, &user_id, &keys)
+                .expect("served keys verify");
+            MessageRecipient {
+                user_id,
+                enc_pubkey: keys.enc_pubkey,
+            }
         })
         .collect();
     rs.sort_by(|a, b| a.user_id.cmp(&b.user_id));
@@ -186,7 +195,8 @@ async fn feed(t: &TestApp, s: &str, gid: &str) -> Vec<Value> {
 /// What a browser does with a served post: verify against the author's
 /// signing key as the instance gave it.
 fn verified(item: &Value) -> SealedGroupMessage {
-    let pk = SignPublicKey::from_b64(item["author"]["sign_pubkey"].as_str().unwrap()).unwrap();
+    let pk =
+        SignPublicKey::from_b64(item["author"]["keys"]["sign_pubkey"].as_str().unwrap()).unwrap();
     let sealed: SealedGroupMessage = serde_json::from_value(json!({
         "message": item["message"],
         "body": item["body"],

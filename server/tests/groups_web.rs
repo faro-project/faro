@@ -21,20 +21,13 @@ struct Person {
     s: String,
     email: String,
     keys: MemberKeys,
-    ally_keys: AllyKeys,
 }
 
 async fn person(t: &TestApp, name: &str) -> Person {
     let email = format!("{name}@example.org");
     let (id, s) = t.sign_in(&email).await;
     let keys = t.create_member_keys(&id, &s).await;
-    Person {
-        id,
-        s,
-        email,
-        keys,
-        ally_keys: AllyKeys::generate(),
-    }
+    Person { id, s, email, keys }
 }
 
 async fn group_by(t: &TestApp, f: &Person) -> String {
@@ -87,8 +80,7 @@ async fn fake_user(t: &TestApp, n: usize) -> UserId {
 /// approve (otherwise the link waits).
 async fn link(t: &TestApp, member: &Person, ally: &Person, approve: bool) {
     let token = t.invite(&member.s, &ally.email).await;
-    let keys = &ally.ally_keys;
-    let r = t.accept(&token, &ally.s, keys).await;
+    let r = t.accept(&token, &ally.s).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     if approve {
         let r = t
@@ -97,7 +89,7 @@ async fn link(t: &TestApp, member: &Person, ally: &Person, approve: bool) {
                 &member.keys,
                 &member.s,
                 &ally.id,
-                keys.enc.public(),
+                &ally.keys.public(),
             )
             .await;
         assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);

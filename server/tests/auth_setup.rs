@@ -118,7 +118,7 @@ async fn setup_token_is_single_use_and_only_before_an_admin_exists() {
     let me = t.get("/v1/me", Some(&cookie)).await;
     assert_eq!(me.status, StatusCode::OK);
     assert_eq!(me.body["user"]["email"], "admin@example.org");
-    assert_eq!(me.body["has_member_keys"], false);
+    assert_eq!(me.body["has_keys"], false);
 }
 
 #[tokio::test]

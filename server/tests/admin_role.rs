@@ -511,7 +511,7 @@ async fn the_command_line_can_create_the_admin_account() {
     assert_eq!(id, new);
     let me = t.get("/v1/me", Some(&s)).await;
     assert_eq!(me.body["user"]["roles"]["admin"], true);
-    assert_eq!(me.body["has_member_keys"], false);
+    assert_eq!(me.body["has_keys"], false);
     assert_eq!(
         t.get("/admin/api/overview", Some(&s)).await.status,
         StatusCode::OK
