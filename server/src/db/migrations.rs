@@ -354,7 +354,7 @@ mod tests {
     #[tokio::test]
     async fn fresh_database_is_protocol_2() {
         let dir = tempfile::tempdir().unwrap();
-        let url = format!("sqlite://{}?mode=rwc", dir.path().join("f.db").display());
+        let url = crate::config::sqlite_url_for(&dir.path().join("f.db"));
         let db = crate::db::Db::connect(&url).await.unwrap();
         assert_eq!(db.protocol_v1_accounts().await.unwrap(), None);
         db.migrate().await.unwrap();
@@ -387,7 +387,7 @@ mod tests {
     async fn protocol_1_database_with_accounts_is_refused_untouched() {
         use sqlx::Row;
         let dir = tempfile::tempdir().unwrap();
-        let url = format!("sqlite://{}?mode=rwc", dir.path().join("v1.db").display());
+        let url = crate::config::sqlite_url_for(&dir.path().join("v1.db"));
         let db = crate::db::Db::connect(&url).await.unwrap();
         migrator_upto(Backend::Sqlite, PROTOCOL_V2_FIRST - 1)
             .await

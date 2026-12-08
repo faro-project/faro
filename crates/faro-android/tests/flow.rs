@@ -571,13 +571,17 @@ async fn a_removed_or_refused_phone_can_be_enrolled_again() {
     .await;
     assert!(!s.active, "{s:?}");
     let dir = core.state_dir().to_owned();
+    // The mark is written last: the enrollment record goes first, then the
+    // other files, so waiting for the record alone races with the rest.
     eventually("the enrollment cleared", async || {
-        (!dir.join("enrollment.json").exists()).then_some(())
+        dir.join(faro_android::android::RETIRED_FILE)
+            .exists()
+            .then_some(())
     })
     .await;
     assert!(!core.status().enrolled);
+    assert!(!dir.join("enrollment.json").exists());
     assert!(!dir.join("device.key").exists());
-    assert!(dir.join(faro_android::android::RETIRED_FILE).exists());
     assert!(matches!(core.start(), Err(FaroAndroidError::State(_))));
     // Still shown as removed after the app restarts.
     drop(core);
