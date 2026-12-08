@@ -2134,9 +2134,9 @@ mod tests {
     }
 
     #[test]
-    fn format_2_names_persist_across_reopen() {
+    fn names_and_signing_keys_persist_across_reopen() {
         let mut e = env();
-        let v2 = e.f.sign(e.f.named_body(2));
+        let v2 = e.f.manifest(2);
         let (set, _) = e.accept(&v2).unwrap();
         e.reopen();
         let back =
@@ -2144,7 +2144,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(back, set);
-        assert_eq!(back.allies()[0].display_name().as_deref(), Some("Ally 0"));
+        assert_eq!(back.allies()[0].name, "Ally usr_ally00");
+        assert_eq!(back.allies()[0].sign_pubkey, e.f.allies[0].1.sign_pubkey());
     }
 
     #[test]
@@ -2493,7 +2494,7 @@ mod tests {
             Err(OutboxError::Manifest(RecipientError::Rollback { .. }))
         ));
         assert_eq!(ob2.manifest_checkpoint().unwrap(), None);
-        let v3 = f.manifest(3);
+        let v3 = f.sign(f.successor(3, &v2));
         ob2.bootstrap_manifest(&v3, &pinned, &f.member, anchor)
             .unwrap();
         assert_eq!(
@@ -2504,24 +2505,20 @@ mod tests {
 
     /// #180: a new computer is anchored to version 2 (the ally was removed
     /// there), but the instance had the member's page build a version 3 on
-    /// the pre-removal version 1. Its format 3 link gives it away.
+    /// the pre-removal version 1. Its link gives it away.
     #[test]
     fn bootstrap_refuses_a_successor_from_another_branch() {
-        use faro_proto::keys::MANIFEST_FORMAT_V3;
         let f = Fixture::new(1);
         let pinned = f.member_sign.public();
         let linked = |version: u64, prev: Hash32, allies: bool| {
-            let mut b = f.named_body(version);
-            b.format = MANIFEST_FORMAT_V3;
+            let mut b = f.body(version);
             b.prev_hash = Some(prev);
             if !allies {
                 b.allies.clear();
             }
             f.sign(b)
         };
-        let mut v1 = f.named_body(1);
-        v1.format = MANIFEST_FORMAT_V3;
-        let v1 = f.sign(v1);
+        let v1 = f.manifest(1);
         let v2 = linked(2, v1.body.hash(), false);
         let fork3 = linked(3, v1.body.hash(), true);
         let anchor = ManifestAnchor::AtLeast(v2.body.reference());
@@ -2616,7 +2613,7 @@ mod tests {
         let ev =
             e.w.write(&mut e.ob, &EventBody::Resumed, Urgency::None, &current)
                 .unwrap();
-        assert!(open_event_body(&ev, &removed, &e.f.allies[0].1).is_err());
+        assert!(open_event_body(&ev, &removed, e.f.allies[0].1.encryption_keypair()).is_err());
         assert!(open_event_body(&ev, &e.f.member, &e.f.member_enc).is_ok());
         let r = crate::report::seal_report(
             &crate::report::ReportBuilder::new(
@@ -2664,7 +2661,7 @@ mod tests {
                 &set,
             )
             .unwrap();
-        assert!(open_event_body(&ev, &removed, &e.f.allies[0].1).is_err());
+        assert!(open_event_body(&ev, &removed, e.f.allies[0].1.encryption_keypair()).is_err());
 
         // A hostile instance re-serves v1: rejected, and the stored v2 is
         // still what the device seals to.
@@ -3069,7 +3066,7 @@ mod tests {
             )
             .unwrap();
         let (ally, ally_key) = &e.f.allies[0];
-        assert!(open_event_body(&ev, ally, ally_key).is_err());
+        assert!(open_event_body(&ev, ally, ally_key.encryption_keypair()).is_err());
         assert_eq!(
             open_event_body(&ev, &member, &e.f.member_enc).unwrap(),
             EventBody::Resumed
