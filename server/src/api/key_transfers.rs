@@ -21,7 +21,8 @@
 //! account that stored it.
 //!
 //! A transfer is kept [`KEY_TRANSFER_TTL_MS`] (5 minutes). Its sealed
-//! contents are cleared when it is served or expires; the row (id and times,
+//! contents are cleared when it is served, and once expired at the next
+//! `PUT` or `GET` of any transfer or retention run; the row (id and times,
 //! nothing secret) stays an hour, for the hourly limit, and then the
 //! retention worker deletes it ([`crate::retention`]).
 //!
@@ -145,13 +146,16 @@ pub async fn get(
     let me = &s.user.id;
     let now = state.now_ms();
     let mut tx = state.db().begin_write().await?;
-    let Some(sealed) = key_transfers::waiting(&mut *tx, me, &id, now).await? else {
+    // Expired contents go now, not only at the next upload or sweep.
+    key_transfers::clear_expired(&mut *tx, now).await?;
+    let sealed = match key_transfers::waiting(&mut *tx, me, &id, now).await? {
+        Some(sealed) if key_transfers::take(&mut *tx, me, &id, now).await? => Some(sealed),
+        _ => None,
+    };
+    tx.commit().await?;
+    let Some(sealed) = sealed else {
         return Err(AppError::NotFound);
     };
-    if !key_transfers::take(&mut *tx, me, &id, now).await? {
-        return Err(AppError::NotFound);
-    }
-    tx.commit().await?;
     let sealed = b64_decode(&sealed).map_err(|_| AppError::internal("stored key transfer"))?;
     Ok(Json(KeyTransfer { sealed }))
 }

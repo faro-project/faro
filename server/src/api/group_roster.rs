@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `GET /v1/groups/{id}/roster?after_seq=` | participants: log entries after `after_seq`, 100 per page, with the head and the latest snapshot's seq |
 //! | `GET /v1/groups/{id}/roster/snapshot?max_seq=` | participants: the latest signed snapshot (at or below `max_seq`) |
-//! | `GET /v1/groups/{id}/roster/pending` | participants: the changes a facilitator's client should sign next, with the keys (`{user_id, sign_pubkey, enc_pubkey, enc_binding}`) of everyone a `join` or `keys` change names |
+//! | `GET /v1/groups/{id}/roster/pending` | participants: the changes a facilitator's client should sign next, with `bindings`: the signed `MemberEncKeyBinding` of everyone a `join` or `keys` change names, by user id |
 //! | `POST /v1/groups/{id}/roster` | facilitators: one signed entry, with the new epoch key sealed to everyone in the roster after it |
 //! | `POST /v1/groups/{id}/roster/snapshot` | facilitators: a signed snapshot of the roster at the head |
 //! | `GET /v1/groups/{id}/epoch-key?epoch=` | participants: their sealed copy of the current (or a given) epoch key |
@@ -52,14 +52,14 @@ use axum::response::IntoResponse;
 use axum::Json;
 use faro_crypto::roster::{SignedRosterEntry, SignedRosterSnapshot};
 use faro_proto::encoding::b64_decode;
-use faro_proto::keys::AccountPublicKeys;
+use faro_proto::keys::{MemberEncKeyBinding, Signed};
 use faro_proto::roster::{
     GroupRole, RosterChange, RosterError, RosterHead, ROSTER_PAGE, ROSTER_SNAPSHOT_INTERVAL,
     SEALED_EPOCH_KEY_LEN,
 };
 use faro_proto::{EncPublicKey, Hash32, SignPublicKey, UserId};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn group_role(r: Role) -> GroupRole {
     match r {
@@ -166,10 +166,11 @@ pub struct RosterPending {
     /// Sorted by user, at most one per person (a second change for the same
     /// person shows up once the first is signed).
     pub changes: Vec<RosterChange>,
-    /// The keys of everyone a `join` or `keys` change names, sorted by user,
-    /// so the facilitator's browser can verify the binding (PROTOCOL.md
-    /// §15.6) and say whether they have verified that person.
-    pub keys: Vec<ParticipantKeys>,
+    /// The signed encryption key binding of everyone a `join` or `keys`
+    /// change names, by user id. The change itself carries both keys; the
+    /// facilitator's browser signs it only if this binding verifies under
+    /// its `sign_pubkey` and names its `enc_pubkey` (PROTOCOL.md §15.6).
+    pub bindings: BTreeMap<UserId, Signed<MemberEncKeyBinding>>,
     /// Participants who have no account keys yet, so can't be added.
     pub waiting_for_keys: Vec<UserId>,
     /// Someone who left is still in the signed roster, or someone's keys
@@ -179,14 +180,6 @@ pub struct RosterPending {
     /// last snapshot.
     pub snapshot_due: bool,
     pub latest_snapshot_seq: Option<u64>,
-}
-
-/// A participant's account keys, as [`RosterPending`] serves them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ParticipantKeys {
-    pub user_id: UserId,
-    #[serde(flatten)]
-    pub keys: AccountPublicKeys,
 }
 
 /// The diff behind [`RosterPending`]: the instance's roster mirror against
@@ -203,7 +196,7 @@ pub(crate) async fn pending_changes(
         .map(|p| (p.user_id.clone(), p))
         .collect();
     let mut changes = Vec::new();
-    let mut keys = Vec::new();
+    let mut bindings = BTreeMap::new();
     let mut waiting = Vec::new();
     for p in people.values() {
         let Some(k) = &p.keys else {
@@ -213,10 +206,6 @@ pub(crate) async fn pending_changes(
             continue;
         };
         let role = group_role(p.role);
-        let named = ParticipantKeys {
-            user_id: p.user_id.clone(),
-            keys: k.clone(),
-        };
         match roster.member(&p.user_id) {
             None => {
                 changes.push(RosterChange::Join {
@@ -225,7 +214,7 @@ pub(crate) async fn pending_changes(
                     enc_pubkey: k.enc_pubkey,
                     sign_pubkey: Some(k.sign_pubkey),
                 });
-                keys.push(named);
+                bindings.insert(p.user_id.clone(), k.enc_binding.clone());
             }
             Some(m) if m.enc_pubkey != k.enc_pubkey || m.sign_pubkey != Some(k.sign_pubkey) => {
                 changes.push(RosterChange::Keys {
@@ -233,7 +222,7 @@ pub(crate) async fn pending_changes(
                     enc_pubkey: k.enc_pubkey,
                     sign_pubkey: Some(k.sign_pubkey),
                 });
-                keys.push(named);
+                bindings.insert(p.user_id.clone(), k.enc_binding.clone());
             }
             Some(m) if m.role != role => changes.push(RosterChange::Role {
                 user_id: p.user_id.clone(),
@@ -254,7 +243,6 @@ pub(crate) async fn pending_changes(
         }
     }
     changes.sort_by(|a, b| a.user_id().cmp(b.user_id()));
-    keys.sort_by(|a, b| a.user_id.cmp(&b.user_id));
     waiting.sort();
     let head = roster.checkpoint();
     let latest = repo::latest_snapshot_seq(&mut *conn, group).await?;
@@ -272,7 +260,7 @@ pub(crate) async fn pending_changes(
             head,
             epoch: roster.epoch,
             changes,
-            keys,
+            bindings,
             waiting_for_keys: waiting,
             posting_paused,
             snapshot_due: since >= ROSTER_SNAPSHOT_INTERVAL,
