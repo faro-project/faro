@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import { b64, hex, unb64, unhex } from './bytes.ts';
-import { encPublicKey, newEncryptionSecret, signPublicKey } from './keys.ts';
+import { accountKeysFromSeed } from './account.ts';
+import { encPublicKey, newEncryptionSecret, newSigningSeed, signPublicKey } from './keys.ts';
 import type { Signed } from './proto.ts';
 import {
 	applyEntry,
@@ -53,6 +54,15 @@ function replay(entries: Signed<RosterEntry>[], from?: RosterState): RosterState
 	return s;
 }
 
+/** The member's account keys, which sign the Rust roster log. */
+const memberAccount = () =>
+	accountKeysFromSeed(
+		V.ids.member,
+		unhex(
+			V.account_keys.find((a: { account_id: string }) => a.account_id === V.ids.member).seed_hex
+		)
+	);
+
 const rustEntries = (): Signed<RosterEntry>[] =>
 	R.entries.map((e: { signed: Signed<RosterEntry> }) => structuredClone(e.signed));
 
@@ -85,7 +95,7 @@ test('roster encodings, hashes and signatures match Rust', () => {
 	assert.deepEqual(stateFromSnapshot(snap).members, s.members);
 	assert.equal(stateFromSnapshot(snap).head, s.head);
 	// Ed25519 is deterministic: signing again gives Rust's signature.
-	const again = signSnapshot(s, V.ids.member, unb64(K.member_sign_seed), snap.at_ms);
+	const again = signSnapshot(s, V.ids.member, memberAccount().signSeed, snap.at_ms);
 	assert.equal(again.sig, snap.sig);
 	assert.equal(groupSafetyCode(V.ids.instance, R.group_id, checkpointOf(s)!), R.safety_code);
 
@@ -148,10 +158,36 @@ test('a forged signature and a signer who was not a facilitator are refused', ()
 	// is refused before any signature check.
 	const byAlly = { ...structuredClone(entries[1]), signer: V.ids.ally_a };
 	throwsKind(() => applyEntry(s, byAlly), 'not_facilitator');
-	// Ally A became a facilitator in entry 1 but has no signing key.
+	// Everyone has a signing key (PROTOCOL.md §15.6): a join without one is
+	// refused before any signature check.
 	const s2 = replay(entries.slice(0, 2));
-	const byKeyless = { ...structuredClone(entries[2]), signer: V.ids.ally_a };
-	throwsKind(() => applyEntry(s2, byKeyless), 'no_signing_key');
+	const keyless = structuredClone(entries[2]);
+	keyless.changes = [
+		{
+			kind: 'join',
+			user_id: 'usr_keyless',
+			role: 'participant',
+			enc_pubkey: K.ally_b_pubkey,
+			sign_pubkey: null
+		},
+		...keyless.changes
+	];
+	throwsKind(() => applyEntry(s2, keyless), 'no_signing_key');
+	const keylessKeys = structuredClone(entries[2]);
+	keylessKeys.changes = [
+		{ kind: 'keys', user_id: V.ids.ally_a, enc_pubkey: K.ally_b_pubkey, sign_pubkey: null }
+	];
+	throwsKind(() => applyEntry(s2, keylessKeys), 'no_signing_key');
+	// A snapshot naming someone without a signing key is refused too.
+	const snap = R.snapshot.signed as Signed<RosterSnapshot>;
+	throwsKind(
+		() =>
+			stateFromSnapshot({
+				...snap,
+				members: snap.members.map((m, i) => (i ? m : { ...m, sign_pubkey: null }))
+			}),
+		'no_signing_key'
+	);
 	// The instance adding a reader with a key of its own: someone who isn't
 	// in the roster can't sign, and signing as the facilitator with another
 	// key fails the signature check.
@@ -161,7 +197,7 @@ test('a forged signature and a signer who was not a facilitator are refused', ()
 		user_id: 'usr_evil',
 		role: 'participant',
 		enc_pubkey: K.ally_b_pubkey,
-		sign_pubkey: null
+		sign_pubkey: b64(signPublicKey(evilSeed))
 	};
 	throwsKind(() => prepareEntries(s, [addEvil], 'usr_evil', evilSeed), 'not_facilitator');
 	throwsKind(() => prepareEntries(s, [addEvil], V.ids.member, evilSeed), 'bad_signature');
@@ -187,12 +223,12 @@ function person(id: string, n: number): Person {
 	};
 }
 
-const join = (p: Person, role: 'facilitator' | 'participant', withSign = false): RosterChange => ({
+const join = (p: Person, role: 'facilitator' | 'participant'): RosterChange => ({
 	kind: 'join',
 	user_id: p.id,
 	role,
 	enc_pubkey: p.encPk,
-	sign_pubkey: withSign ? p.signPk : null
+	sign_pubkey: p.signPk
 });
 
 test('the epoch rotates on join and leave; joiners only get the new epoch', () => {
@@ -203,7 +239,7 @@ test('the epoch rotates on join and leave; joiners only get the new epoch', () =
 	const g = 'grp1';
 	let s = emptyRoster(inst, g);
 
-	let r = prepareEntries(s, [join(f, 'facilitator', true), join(a, 'participant')], f.id, f.seed);
+	let r = prepareEntries(s, [join(f, 'facilitator'), join(a, 'participant')], f.id, f.seed);
 	s = r.state;
 	assert.equal(s.epoch, 1);
 	const e1 = r.entries[0];
@@ -238,7 +274,8 @@ test('the epoch rotates on join and leave; joiners only get the new epoch', () =
 		[b.id, f.id]
 	);
 	assert.ok(!listsKeys(s, a.id, encPublicKey(a.encSecret)));
-	assert.ok(listsKeys(s, b.id, encPublicKey(b.encSecret), null));
+	assert.ok(listsKeys(s, b.id, encPublicKey(b.encSecret), signPublicKey(b.seed)));
+	assert.ok(!listsKeys(s, b.id, encPublicKey(b.encSecret), null));
 	assert.ok(listsKeys(s, f.id, encPublicKey(f.encSecret), signPublicKey(f.seed)));
 
 	// A role change alone doesn't rotate.
@@ -267,16 +304,20 @@ test('large batches split into entries of at most 256 changes, each rotating', (
 	const f = person('usr_zzz', 1);
 	const people = Array.from({ length: 300 }, (_, i) => {
 		const encSecret = newEncryptionSecret();
-		return { id: `usr_p${String(i).padStart(4, '0')}`, encPk: b64(encPublicKey(encSecret)) };
+		return {
+			id: `usr_p${String(i).padStart(4, '0')}`,
+			encPk: b64(encPublicKey(encSecret)),
+			signPk: b64(signPublicKey(newSigningSeed()))
+		};
 	});
 	const changes: RosterChange[] = [
-		join(f, 'facilitator', true),
+		join(f, 'facilitator'),
 		...people.map((p): RosterChange => ({
 			kind: 'join',
 			user_id: p.id,
 			role: 'participant',
 			enc_pubkey: p.encPk,
-			sign_pubkey: null
+			sign_pubkey: p.signPk
 		}))
 	];
 	const r = prepareEntries(emptyRoster(V.ids.instance, 'big'), changes, f.id, f.seed);
@@ -298,7 +339,7 @@ test('epoch rotation for 1,000 participants (timing)', () => {
 		user_id: `usr_m${String(i).padStart(4, '0')}`,
 		role: 'participant' as const,
 		enc_pubkey: b64(encPublicKey(newEncryptionSecret())),
-		sign_pubkey: null
+		sign_pubkey: f.signPk
 	}));
 	const state: RosterState = {
 		...emptyRoster(V.ids.instance, 'scale'),

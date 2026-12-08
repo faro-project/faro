@@ -25,32 +25,64 @@ import {
 	normalizeRecoveryCode,
 	passphraseBytes,
 	unwrapSecret,
+	UnwrapError,
 	wrapSecret
 } from './passphrase.ts';
 import {
-	allyEndorsementSigningBytes,
-	allyKeyRewrapProofBytes,
 	checkManifest,
+	checkManifestKeys,
 	deviceEndorsementSigningBytes,
 	eventBodyAad,
 	keyRewrapSigningBytes,
-	MANIFEST_FORMAT_V1,
-	MANIFEST_FORMAT_V2,
-	MANIFEST_FORMAT_V3,
+	MANIFEST_FORMAT,
 	manifestRef,
 	manifestSigningBytes,
 	memberBindingSigningBytes,
 	nextManifest,
-	proveAllyKeyRewrap,
 	MAX_ALLY_NAME_BYTES,
+	personEndorsementSigningBytes,
 	reportBodyAad,
 	sanitizeAllyName,
 	signWith,
 	validateManifest,
+	validatePersonEndorsement,
 	verifySigned,
+	type PersonEndorsement,
 	type RecipientManifest,
 	type Signed
 } from './proto.ts';
+import {
+	ACCOUNT_ENC_KEY_CONTEXT,
+	ACCOUNT_SIGN_KEY_CONTEXT,
+	AccountKeyError,
+	accountKeysFromSeed,
+	bindAccountKeys,
+	deriveKey,
+	endorsePerson,
+	openAccountKeys,
+	personStatus,
+	verifyAccountKeys,
+	wipeAccountKeys,
+	type AccountPublicKeys
+} from './account.ts';
+import {
+	hasPassphrase,
+	openPasskeyCopy,
+	openPassphraseCopy,
+	openRecoveryCopy,
+	parseWrappedKeys,
+	PASSKEY_COPY_KEY_CONTEXT,
+	passkeyCopyAad,
+	validatePasskeyCopy,
+	validateWrappedKeys
+} from './wrapped.ts';
+import {
+	isKeyTransferId,
+	KeyTransferError,
+	keyTransferId,
+	openKeyTransfer,
+	sealKeyTransfer
+} from './transfer.ts';
 import { DecryptError, openItem, sealItem, sealOpen, sealTo, type EncryptedItem } from './seal.ts';
 import {
 	checkInBytes,
@@ -275,25 +307,11 @@ test('wrap and unwrap round trip', async () => {
 	await assert.rejects(unwrapSecret(w, 'PW'));
 });
 
-test('manifests, endorsements and bindings match Rust', () => {
+test('device endorsements and bindings match Rust', () => {
 	const pk = unb64(K.member_sign_pubkey);
-	const seed = unb64(K.member_sign_seed);
-	const m = V.manifest.signed as Signed<RecipientManifest>;
-	assert.equal(validateManifest(m), null);
-	assert.equal(hex(manifestSigningBytes(m)), V.manifest.signing_bytes_hex);
-	assert.deepEqual(manifestRef(m), { version: m.version, hash: V.manifest.hash });
-	assert.ok(verifySigned(pk, m, manifestSigningBytes));
-	assert.equal(checkManifest(m, pk, V.ids.instance, V.ids.member), null);
-	assert.match(checkManifest(m, pk, V.ids.instance, 'usr_other') ?? '', /different/);
-	// Ed25519 is deterministic, so signing again gives Rust's signature.
-	const { sig, ...body } = m;
-	assert.equal(signWith(seed, body, manifestSigningBytes).sig, sig);
-
 	for (const [name, bytes] of [
 		['device_endorsement', deviceEndorsementSigningBytes],
-		['ally_endorsement', allyEndorsementSigningBytes],
-		['member_binding', memberBindingSigningBytes],
-		['key_rewrap', keyRewrapSigningBytes]
+		['member_binding', memberBindingSigningBytes]
 	] as const) {
 		const s = V[name].signed;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -301,140 +319,349 @@ test('manifests, endorsements and bindings match Rust', () => {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		assert.ok(verifySigned(pk, s, bytes as (b: any) => Uint8Array), name);
 	}
-	assert.equal(V.device_endorsement.signed.min_manifest.hash, V.manifest.hash);
 });
 
-test('ally key re-wrap proofs match Rust', () => {
-	const { proof, ...body } = V.ally_key_rewrap.proven;
-	const challenge = unhex(V.ally_key_rewrap.challenge_hex);
-	assert.equal(hex(allyKeyRewrapProofBytes(body)), V.ally_key_rewrap.proof_bytes_hex);
-	assert.equal(proveAllyKeyRewrap(body, challenge).proof, proof);
-	// Every field, and the challenge, is covered.
-	const other = new Uint8Array(challenge).fill(0x56);
-	assert.notEqual(proveAllyKeyRewrap(body, other).proof, proof);
-	for (const change of [
-		{ instance_id: 'inst_other' },
-		{ ally_id: 'usr_other' },
-		{ enc_pubkey: K.ally_b_pubkey },
-		{ issued_at_ms: body.issued_at_ms + 1 },
-		{ wrapped_privkey: body.wrapped_privkey + ' ' }
-	]) {
-		assert.notEqual(proveAllyKeyRewrap({ ...body, ...change }, challenge).proof, proof);
+/** The account keys of the vectors' member, ally A and ally B, from their seeds. */
+function account(id: string) {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const a = V.account_keys.find((k: any) => k.account_id === id);
+	return accountKeysFromSeed(id, unhex(a.seed_hex));
+}
+
+test('format 4 manifests match Rust', () => {
+	const member = account(V.ids.member);
+	const pk = member.signPk;
+	const M = V.manifest_v4;
+	const first = M.first.signed as Signed<RecipientManifest>;
+	const next = M.next.signed as Signed<RecipientManifest>;
+	for (const [m, v] of [
+		[first, M.first],
+		[next, M.next]
+	] as const) {
+		assert.equal(m.format, MANIFEST_FORMAT);
+		assert.equal(validateManifest(m), null);
+		assert.equal(hex(manifestSigningBytes(m)), v.signing_bytes_hex);
+		assert.deepEqual(manifestRef(m), { version: m.version, hash: v.hash });
+		assert.equal(checkManifest(m, pk, V.ids.instance, V.ids.member), null);
+		assert.match(checkManifest(m, pk, V.ids.instance, 'usr_other') ?? '', /different/);
+		// Ed25519 is deterministic, so signing again gives Rust's signature.
+		const { sig, ...body } = m;
+		assert.equal(signWith(member.signSeed, body, manifestSigningBytes).sig, sig);
 	}
-	assert.throws(() => proveAllyKeyRewrap(body, challenge.subarray(1)), /32 bytes/);
-	// The 32-byte challenge comes as a sealed box to the ally key, like the
-	// Rust-sealed box here.
-	const opened = sealOpen(unb64(V.sealed_box.sealed), unb64(V.sealed_box.recipient_secret));
-	assert.equal(opened.length, 32);
+	// Each ally's keys are their account keys.
+	for (const a of first.allies) {
+		const k = account(a.ally_id);
+		assert.equal(a.sign_pubkey, b64(k.signPk));
+		assert.equal(a.enc_pubkey, b64(k.encPk));
+	}
+	// The next version is linked to the first, and nextManifest builds it.
+	assert.equal(next.prev_hash, M.first.hash);
+	const { sig: _s, ...nextBody } = next;
+	assert.deepEqual(nextManifest(first, first.allies.slice(0, 1), next.issued_at_ms), nextBody);
+	assert.ok(hex(manifestSigningBytes(first)).includes('0000000000000001' + '00'.repeat(32)));
+
+	// Every key and name is signed: a false name, a swapped signing key, a
+	// relinked list all fail.
+	const ally = (i: number, edit: object) => ({
+		...first,
+		allies: first.allies.map((a, j) => (j === i ? { ...a, ...edit } : a))
+	});
+	const forged = [
+		ally(0, { name: 'Mallory' }),
+		ally(1, { sign_pubkey: b64(account(V.ids.member).signPk) }),
+		ally(0, { enc_pubkey: first.allies[1].enc_pubkey }),
+		{ ...next, prev_hash: M.next.hash }
+	];
+	for (const f of forged) {
+		assert.match(checkManifest(f, pk, V.ids.instance, V.ids.member) ?? '', /signature/);
+	}
 });
 
-test('manifest validation and the next version', () => {
-	const m = V.manifest.signed as Signed<RecipientManifest>;
-	const unsorted = { ...m, allies: [...m.allies].reverse() };
-	assert.match(validateManifest(unsorted) ?? '', /sorted/);
-	assert.match(validateManifest({ ...m, version: 0 }) ?? '', /version/);
-	// A missing format is format 1; `null` is refused, as Rust refuses it.
-	assert.equal(validateManifest(m), null);
-	assert.match(validateManifest({ ...m, format: null as unknown as number }) ?? '', /format/);
-	assert.match(
-		validateManifest({ ...m, allies: [{ ally_id: m.member_id, enc_pubkey: K.ally_a_pubkey }] }) ??
-			'',
-		/own ally/
-	);
-	const next = nextManifest(m, [...m.allies].reverse(), 0);
-	assert.equal(next.version, m.version + 1);
-	assert.equal(next.issued_at_ms, m.issued_at_ms + 1);
-	assert.equal(validateManifest(next), null);
-	assert.ok(!('sig' in next));
-	// Every re-sign is format 3, linked to the version it follows, unnamed
-	// allies signed with an empty name.
-	assert.equal(next.format, MANIFEST_FORMAT_V3);
-	assert.equal(next.prev_hash, V.manifest.hash);
-	assert.deepEqual(
-		next.allies.map((a) => a.name),
-		['', '']
-	);
-});
-
-test('format 2 manifests match Rust', () => {
-	const pk = unb64(K.member_sign_pubkey);
-	const seed = unb64(K.member_sign_seed);
-	const m = V.manifest_v2.signed as Signed<RecipientManifest>;
-	assert.equal(m.format, MANIFEST_FORMAT_V2);
-	assert.equal(validateManifest(m), null);
-	assert.equal(hex(manifestSigningBytes(m)), V.manifest_v2.signing_bytes_hex);
-	assert.deepEqual(manifestRef(m), { version: m.version, hash: V.manifest_v2.hash });
-	assert.equal(checkManifest(m, pk, V.ids.instance, V.ids.member), null);
-	const { sig, ...body } = m;
-	assert.equal(signWith(seed, body, manifestSigningBytes).sig, sig);
-
-	// The name is signed: a false name next to a real key fails, and so
-	// does relabelling the document as format 1 without its names.
-	const forged = { ...m, allies: m.allies.map((a, i) => (i ? a : { ...a, name: 'Mallory' })) };
-	assert.match(checkManifest(forged, pk, V.ids.instance, V.ids.member) ?? '', /signature/);
-	const downgraded = {
+test('formats 1 to 3 and malformed format 4 manifests are refused', () => {
+	const m = V.manifest_v4.first.signed as Signed<RecipientManifest>;
+	const next = V.manifest_v4.next.signed as Signed<RecipientManifest>;
+	for (const format of [1, 2, 3, 5, null, undefined]) {
+		const old = { ...m, format: format as unknown as number };
+		assert.match(validateManifest(old) ?? '', /unknown format/, String(format));
+	}
+	const { format: _f, ...unformatted } = m;
+	assert.match(validateManifest(unformatted as RecipientManifest) ?? '', /unknown format/);
+	// An ally without a signing key, or without a name (format 1 and 2 shapes).
+	const noSign = {
 		...m,
-		format: MANIFEST_FORMAT_V1,
-		allies: m.allies.map(({ ally_id, enc_pubkey }) => ({ ally_id, enc_pubkey }))
+		allies: m.allies.map(({ ally_id, enc_pubkey, name }) => ({ ally_id, enc_pubkey, name }))
 	};
-	assert.match(checkManifest(downgraded, pk, V.ids.instance, V.ids.member) ?? '', /signature/);
-
-	// Names must fit the format.
-	const v1 = V.manifest.signed as Signed<RecipientManifest>;
-	const named = { ...v1, allies: v1.allies.map((a) => ({ ...a, name: 'x' })) };
-	assert.match(validateManifest(named) ?? '', /unsigned names/);
-	const unnamed = {
+	assert.match(validateManifest(noSign as RecipientManifest) ?? '', /no signing key/);
+	const noName = {
 		...m,
-		allies: m.allies.map(({ ally_id, enc_pubkey }) => ({ ally_id, enc_pubkey }))
+		allies: m.allies.map(({ ally_id, sign_pubkey, enc_pubkey }) => ({
+			ally_id,
+			sign_pubkey,
+			enc_pubkey
+		}))
 	};
-	assert.match(validateManifest(unnamed) ?? '', /no name/);
+	assert.match(validateManifest(noName as RecipientManifest) ?? '', /no name/);
 	const long = { ...m, allies: m.allies.map((a) => ({ ...a, name: 'é'.repeat(129) })) };
 	assert.match(validateManifest(long) ?? '', /too long/);
-	assert.match(validateManifest({ ...m, format: 4 }) ?? '', /unknown format/);
-	// The next version is format 3 and signs the names it is given,
-	// sanitized.
-	const next = nextManifest(
-		m,
-		m.allies.map((a, i) => ({ ...a, name: i ? ' Pat\u202e\n Lee ' : a.name })),
-		0
+	assert.match(validateManifest({ ...m, allies: [...m.allies].reverse() }) ?? '', /sorted/);
+	assert.match(validateManifest({ ...m, version: 0 }) ?? '', /version/);
+	assert.match(
+		validateManifest({ ...m, allies: [{ ...m.allies[0], ally_id: m.member_id }] }) ?? '',
+		/own ally/
 	);
-	assert.deepEqual(
-		next.allies.map((a) => a.name),
-		[m.allies[0].name, 'Pat Lee']
-	);
-	assert.equal(validateManifest(next), null);
+	// prev_hash: required above version 1, refused at 1, and well formed.
+	const { prev_hash: _p, ...unlinked } = next;
+	assert.match(validateManifest(unlinked) ?? '', /follows/);
+	assert.match(validateManifest({ ...m, prev_hash: V.manifest_v4.first.hash }) ?? '', /unexpected/);
+	assert.match(validateManifest({ ...next, prev_hash: 'b3:zz' }) ?? '', /malformed prev_hash/);
+	// Unusable keys, after the signature (as a device checks them).
+	const identity = new Uint8Array(32);
+	identity[0] = 1;
+	const weak = {
+		...m,
+		allies: m.allies.map((a, i) => (i ? a : { ...a, sign_pubkey: b64(identity) }))
+	};
+	assert.match(checkManifestKeys(weak) ?? '', /unusable/);
+	const weakEnc = { ...m, member_enc_pubkey: b64(new Uint8Array(32)) };
+	assert.match(checkManifestKeys(weakEnc) ?? '', /unusable/);
+	assert.equal(checkManifestKeys(m), null);
+	// A format 3 document's bytes are never a format 4 one's.
+	assert.notEqual(hex(manifestSigningBytes({ ...m, format: 3 })), hex(manifestSigningBytes(m)));
 });
 
-test('format 3 manifests match Rust and link to the previous version', () => {
-	const pk = unb64(K.member_sign_pubkey);
-	const seed = unb64(K.member_sign_seed);
-	const m = V.manifest_v3.signed as Signed<RecipientManifest>;
-	const prev = V.manifest_v2.signed as Signed<RecipientManifest>;
-	assert.equal(m.format, MANIFEST_FORMAT_V3);
-	assert.equal(m.prev_hash, V.manifest_v2.hash);
-	assert.equal(validateManifest(m), null);
-	assert.equal(hex(manifestSigningBytes(m)), V.manifest_v3.signing_bytes_hex);
-	assert.deepEqual(manifestRef(m), { version: m.version, hash: V.manifest_v3.hash });
-	assert.equal(checkManifest(m, pk, V.ids.instance, V.ids.member), null);
-	const { sig, ...body } = m;
-	assert.equal(signWith(seed, body, manifestSigningBytes).sig, sig);
-	// nextManifest builds exactly this from its predecessor.
-	assert.deepEqual(nextManifest(prev, prev.allies, m.issued_at_ms), body);
-	// The link is signed.
-	const relinked = { ...m, prev_hash: V.manifest.hash };
-	assert.match(checkManifest(relinked, pk, V.ids.instance, V.ids.member) ?? '', /signature/);
-	// It is required above version 1 and refused at version 1 and in the
-	// older formats.
-	const { prev_hash: _, ...unlinked } = m;
-	assert.match(validateManifest(unlinked) ?? '', /follows/);
-	assert.match(validateManifest({ ...m, version: 1 }) ?? '', /unexpected prev_hash/);
-	assert.match(validateManifest({ ...prev, prev_hash: V.manifest.hash }) ?? '', /unexpected/);
-	assert.match(validateManifest({ ...m, prev_hash: 'b3:zz' }) ?? '', /malformed prev_hash/);
-	// Version 1 signs 32 zero bytes in its place.
-	const first: RecipientManifest = { ...unlinked, version: 1 };
-	assert.equal(validateManifest(first), null);
-	const bytes = hex(manifestSigningBytes(first));
-	assert.ok(bytes.includes('0000000000000001' + '00'.repeat(32)), bytes);
+test('the next version signs sanitized names, sorted', () => {
+	const m = V.manifest_v4.first.signed as Signed<RecipientManifest>;
+	const next = nextManifest(
+		m,
+		[...m.allies].reverse().map((a, i) => ({ ...a, name: i ? a.name : ' Pat\u202e\n Lee ' })),
+		0
+	);
+	assert.equal(next.version, m.version + 1);
+	assert.equal(next.issued_at_ms, m.issued_at_ms + 1);
+	assert.equal(next.format, MANIFEST_FORMAT);
+	assert.equal(next.prev_hash, V.manifest_v4.first.hash);
+	assert.equal(validateManifest(next), null);
+	assert.ok(!('sig' in next));
+	assert.deepEqual(
+		next.allies.map((a) => [a.ally_id, a.name]),
+		[
+			[m.allies[0].ally_id, m.allies[0].name],
+			[m.allies[1].ally_id, 'Pat Lee']
+		]
+	);
+});
+
+test('account keys derive from their seed as in Rust', () => {
+	for (const a of V.account_keys) {
+		const k = accountKeysFromSeed(a.account_id, unhex(a.seed_hex));
+		assert.equal(hex(k.signSeed), a.sign_seed_hex);
+		assert.equal(hex(k.encSecret), a.enc_secret_hex);
+		assert.equal(b64(k.signPk), a.sign_pubkey);
+		assert.equal(b64(k.encPk), a.enc_pubkey);
+		assert.equal(hex(deriveKey(ACCOUNT_SIGN_KEY_CONTEXT, k.seed)), a.sign_seed_hex);
+		assert.equal(hex(deriveKey(ACCOUNT_ENC_KEY_CONTEXT, k.seed)), a.enc_secret_hex);
+		// The public keys Rust made verify, and the binding signs again to the same bytes.
+		assert.equal(verifyAccountKeys(V.ids.instance, a.account_id, a.public), null);
+		const binding = bindAccountKeys(k, V.ids.instance, a.public.enc_binding.endorsed_at_ms);
+		assert.deepEqual(binding, a.public.enc_binding);
+		const opened = openAccountKeys(unhex(a.seed_hex), V.ids.instance, a.account_id, a.public);
+		assert.equal(b64(opened.signPk), a.sign_pubkey);
+		wipeAccountKeys(opened);
+		assert.ok(opened.signSeed.every((x) => x === 0) && opened.seed.every((x) => x === 0));
+	}
+	// The safety code two accounts compare is over their signing keys.
+	const c = V.account_safety_code;
+	assert.equal(safetyCode(unb64(c.a), unb64(c.b)), c.code);
+	assert.equal(safetyCode(unb64(c.b), unb64(c.a)), c.code);
+});
+
+test('person endorsements match Rust', () => {
+	for (const [who, signer] of [
+		['by_member', V.ids.member],
+		['by_ally', V.ids.ally_a]
+	] as const) {
+		const e = V.person_endorsement[who];
+		const k = account(signer);
+		assert.equal(validatePersonEndorsement(e.signed), null);
+		assert.equal(hex(personEndorsementSigningBytes(e.signed)), e.signing_bytes_hex);
+		assert.ok(verifySigned(k.signPk, e.signed, personEndorsementSigningBytes));
+		const again = endorsePerson(
+			k,
+			V.ids.instance,
+			e.signed.subject_id,
+			e.signed.subject_sign_pubkey,
+			e.signed.endorsed_at_ms
+		);
+		assert.deepEqual(again, e.signed);
+		// Another subject key, time or signer: the signature no longer holds.
+		for (const edit of [
+			{ subject_sign_pubkey: b64(account(V.ids.ally_b).signPk) },
+			{ endorsed_at_ms: e.signed.endorsed_at_ms + 1 },
+			{ subject_id: V.ids.ally_b }
+		]) {
+			assert.ok(!verifySigned(k.signPk, { ...e.signed, ...edit }, personEndorsementSigningBytes));
+		}
+	}
+	const e = V.person_endorsement.by_member.signed;
+	assert.match(validatePersonEndorsement({ ...e, subject_id: e.signer_id }) ?? '', /signer/);
+	assert.match(validatePersonEndorsement({ ...e, signer_id: 'not an id' }) ?? '', /malformed/);
+	assert.match(validatePersonEndorsement({ ...e, instance_id: '' }) ?? '', /malformed/);
+	assert.throws(() =>
+		endorsePerson(account(V.ids.member), V.ids.instance, V.ids.member, e.subject_sign_pubkey)
+	);
+});
+
+test('person status matches Rust in every case', () => {
+	for (const c of V.person_status) {
+		const got = personStatus(
+			V.ids.instance,
+			c.me,
+			unb64(c.my_sign_pubkey),
+			c.person,
+			c.served,
+			c.endorsement
+		);
+		assert.equal(got, c.status, c.name);
+	}
+	const ok = V.person_status.find((c: { name: string }) => c.name === 'verified');
+	const status = (served: unknown, endorsement: unknown = ok.endorsement) =>
+		personStatus(
+			V.ids.instance,
+			ok.me,
+			unb64(ok.my_sign_pubkey),
+			ok.person,
+			served as AccountPublicKeys,
+			endorsement as Signed<PersonEndorsement>
+		);
+	// No keys, or unusable ones, are bad whatever the endorsement says.
+	assert.equal(status(null), 'bad_keys');
+	assert.equal(status({ ...ok.served, enc_pubkey: b64(new Uint8Array(32)) }), 'bad_keys');
+	assert.equal(status({ ...ok.served, sign_pubkey: 'short' }), 'bad_keys');
+	// An endorsement from another instance, or not signed by me.
+	assert.equal(status(ok.served, { ...ok.endorsement, instance_id: 'inst_other' }), 'unverified');
+	assert.equal(
+		status(ok.served, { ...ok.endorsement, sig: V.person_endorsement.by_ally.signed.sig }),
+		'unverified'
+	);
+	assert.equal(status(ok.served, {}), 'unverified');
+});
+
+test('key re-wraps match Rust', () => {
+	const r = V.key_rewrap_v2;
+	assert.equal(hex(keyRewrapSigningBytes(r.signed)), r.signing_bytes_hex);
+	const member = account(V.ids.member);
+	assert.ok(verifySigned(member.signPk, r.signed, keyRewrapSigningBytes));
+	const { sig, ...body } = r.signed;
+	assert.equal(signWith(member.signSeed, body, keyRewrapSigningBytes).sig, sig);
+	// The wrapped keys are signed as exact text: reformatting breaks it.
+	const respaced = { ...r.signed, wrapped_keys: r.signed.wrapped_keys.replace(':', ': ') };
+	assert.ok(!verifySigned(member.signPk, respaced, keyRewrapSigningBytes));
+	assert.ok(!verifySigned(member.signPk, { ...r.signed, issued_at_ms: 0 }, keyRewrapSigningBytes));
+	assert.ok(!verifySigned(account(V.ids.ally_a).signPk, r.signed, keyRewrapSigningBytes));
+});
+
+test('wrapped keys from Rust open with the recovery code and the passphrase', async () => {
+	const w = V.wrapped_keys;
+	const stored = V.account_keys.find(
+		(a: { account_id: string }) => a.account_id === w.account_id
+	).public;
+	const wk = parseWrappedKeys(JSON.stringify(w.wrapped));
+	assert.equal(validateWrappedKeys(wk), null);
+	assert.ok(hasPassphrase(wk));
+	const code: string = w.recovery_code;
+	for (const typed of [code, code.toLowerCase().replaceAll('-', ' ')]) {
+		const seed = await openRecoveryCopy(wk, typed);
+		assert.equal(hex(seed), w.seed_hex);
+		wipeAccountKeys(openAccountKeys(seed, V.ids.instance, w.account_id, stored));
+	}
+	const passphrase = fromUtf8(unhex(w.passphrase_hex));
+	assert.notEqual(passphrase, passphrase.normalize('NFC'));
+	for (const typed of [passphrase, passphrase.normalize('NFC')]) {
+		assert.equal(hex(await openPassphraseCopy(wk, typed)), w.seed_hex);
+	}
+	await assert.rejects(
+		openPassphraseCopy(wk, 'wrong'),
+		(e: UnwrapError) => e.reason === 'wrong_passphrase'
+	);
+	await assert.rejects(openRecoveryCopy(wk, 'not a code'), UnwrapError);
+	await assert.rejects(
+		openRecoveryCopy(wk, 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6788'),
+		(e: UnwrapError) => e.reason === 'wrong_passphrase'
+	);
+	// Opened under another account's stored keys, the seed is refused.
+	const other = V.account_keys[1];
+	assert.throws(
+		() => openAccountKeys(unhex(w.seed_hex), V.ids.instance, other.account_id, other.public),
+		(e: AccountKeyError) => e.reason === 'mismatch'
+	);
+});
+
+test('key transfers from Rust open, and wait for the digits', () => {
+	const t = V.key_transfer;
+	const tSecret = unhex(t.t_secret_hex);
+	const tPk = encPublicKey(tSecret);
+	assert.equal(b64(tPk), t.t_pk);
+	assert.equal(keyTransferId(tPk), t.id);
+	assert.ok(isKeyTransferId(t.id));
+	assert.equal(t.link_fragment, `k=${t.t_pk}`);
+	const sealed = unb64(t.sealed);
+	assert.equal(hex(sealOpen(sealed, tSecret)), t.payload_hex);
+	const opened = openKeyTransfer(tSecret, sealed, V.ids.instance, t.account_id);
+	assert.equal(opened.confirm('000000'), null);
+	assert.equal(opened.confirm(''), null);
+	const seed = opened.confirm(` ${t.check.slice(0, 3)} ${t.check.slice(3)}\n`);
+	assert.ok(seed);
+	assert.equal(hex(seed), t.seed_hex);
+	const stored = V.account_keys.find(
+		(a: { account_id: string }) => a.account_id === t.account_id
+	).public;
+	wipeAccountKeys(openAccountKeys(seed, V.ids.instance, t.account_id, stored));
+	opened.forget();
+	assert.ok(opened.forgotten);
+	assert.equal(opened.confirm(t.check), null);
+	// For another instance or account, it opens but is refused.
+	assert.throws(
+		() => openKeyTransfer(tSecret, sealed, 'inst_other', t.account_id),
+		KeyTransferError
+	);
+	assert.throws(
+		() => openKeyTransfer(tSecret, sealed, V.ids.instance, V.ids.ally_a),
+		KeyTransferError
+	);
+	// With another key, it doesn't open.
+	assert.throws(
+		() => openKeyTransfer(unhex('77'.repeat(32)), sealed, V.ids.instance, t.account_id),
+		DecryptError
+	);
+	// The payload sealKeyTransfer makes is the one Rust pins.
+	const mine = sealKeyTransfer(V.ids.instance, t.account_id, tPk, t.check, unhex(t.seed_hex));
+	assert.equal(hex(sealOpen(mine, tSecret)), t.payload_hex);
+});
+
+test('passkey copies from Rust open with their PRF output', () => {
+	const p = V.passkey_copy;
+	const credId = unb64(p.copy.credential_id);
+	assert.equal(hex(passkeyCopyAad(V.ids.instance, p.account_id, credId)), p.aad_hex);
+	assert.equal(hex(deriveKey(PASSKEY_COPY_KEY_CONTEXT, unhex(p.prf_output_hex))), p.key_hex);
+	assert.equal(validatePasskeyCopy(p.copy), null);
+	const seed = openPasskeyCopy(p.copy, unhex(p.prf_output_hex), V.ids.instance, p.account_id);
+	assert.equal(hex(seed), p.seed_hex);
+	// Another PRF output, instance or account doesn't open it.
+	for (const [out, inst, acct] of [
+		[unhex('6c'.repeat(32)), V.ids.instance, p.account_id],
+		[unhex(p.prf_output_hex), 'inst_other', p.account_id],
+		[unhex(p.prf_output_hex), V.ids.instance, V.ids.ally_a]
+	] as const) {
+		assert.throws(
+			() => openPasskeyCopy(p.copy, out, inst, acct),
+			(e: UnwrapError) => e.reason === 'wrong_passphrase'
+		);
+	}
+	// Moved to another credential, the copy doesn't open either.
+	const moved = { ...p.copy, credential_id: b64(utf8('credential-0002')) };
+	assert.throws(() =>
+		openPasskeyCopy(moved, unhex(p.prf_output_hex), V.ids.instance, p.account_id)
+	);
 });
 
 test('ally names are sanitized exactly as in Rust', () => {
