@@ -222,7 +222,7 @@ sudo docker image inspect ghcr.io/faro-project/faro-server:main --format '{{ ind
 sudo docker compose exec faro faro-server version
 ```
 
-If the commit is old, `pull` again, or build from source (Path A). A server that was built from source and then switched to an image that is older than its database refuses to start, because the database has changes the image doesn't know about. Use an image from the same commit or newer, or restore a backup.
+If the commit is old, `pull` again, or build from source (Path A). A server that was built from source and then switched to an image that is older than its database refuses to start, because the database has changes the image doesn't know about. Use an image from the same commit or newer, or restore a backup. Version `0.4.0-beta.1` also can't use a database from an earlier version: read [Upgrading](#10-upgrading) before you move to it.
 
 **If `pull` says `unauthorized`, `denied` or `401`, that is the package's visibility, not a mistake on your side.** The Faro repository is public, but the container package `ghcr.io/faro-project/faro-server` is private for now, and anonymous pulls are refused. The maintainer can change that setting; there is no date for it. Until then you have two ways forward:
 
@@ -685,7 +685,7 @@ Open root's scheduled tasks with `sudo crontab -e` and add this line, replacing 
 
 ### Restore a backup
 
-This replaces the instance's current data with the backup. Use the name of your backup file.
+This replaces the instance's current data with the backup. Use the name of your backup file. A backup made before `0.4.0-beta.1` holds an earlier database, which `0.4.0-beta.1` refuses to start on ([Upgrading](#10-upgrading)).
 
 1. Put the backup file in the `deploy/backups` folder, and stop Faro:
 
@@ -717,13 +717,21 @@ This replaces the instance's current data with the backup. Use the name of your 
 
 After a restore the log says "previous run did not shut down cleanly". That's expected: the backup was taken while Faro was running. Attachments uploaded after the backup was made, which the restored database doesn't know about, are cleaned up automatically after a day.
 
-**Moving to a new server:** set up the new server with your `faro.env` (Path A steps 1 to 8), build the image with `sudo docker compose build`, then do restore steps 2 and 3 there and point your DNS at the new server. Faro refuses to start if the identity key and the database don't belong together, so a mixed-up restore can't go unnoticed.
+**Moving to a new server:** set up the new server with your `faro.env` (Path A steps 1 to 8), build the image with `sudo docker compose build`, then do restore steps 2 and 3 there and point your DNS at the new server. (For a backup from before `0.4.0-beta.1`, see the note under "Restore a backup" above: it can't be restored into `0.4.0-beta.1`.) Faro refuses to start if the identity key and the database don't belong together, so a mixed-up restore can't go unnoticed.
 
 **Postgres** (experimental, not supported in this release): the backup file then contains the identity key and attachments but not the database. `faro-server backup` prints how to back up the database with `pg_dump`; keep both files together.
 
 ---
 
 ## 10. Upgrading
+
+> **Version `0.4.0-beta.1` starts with a new, empty database. There is no upgrade from an earlier version.** Accounts, keys, enrolled computers and ally approvals from the old database can't be carried over. Everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. If the new version starts on an old database that still has accounts in it, it refuses to start, says why, and changes nothing. So, before you move to `0.4.0-beta.1`:
+>
+> 1. Make a backup ([section 9](#9-backups-and-restore)) and copy it off the server.
+> 2. Stop Faro and move the old database files out of the way: `faro.db`, `faro.db-wal` and `faro.db-shm` in the data folder (`/data` inside the container). Move them; don't delete them. **Keep them until you are sure you don't need them.** [TO CONFIRM: what happens to `identity.key` when the database is new.]
+> 3. Start `0.4.0-beta.1` and tell your members and their allies that everyone sets up their keys and enrolls their computers again.
+>
+> Older backups still hold the older database. `0.4.0-beta.1` won't start on them, so restore such a backup only into the version it came from.
 
 1. **Make a backup first** ([section 9](#9-backups-and-restore)) and copy it off the server.
 2. Download the new version and rebuild:
@@ -746,7 +754,7 @@ After a restore the log says "previous run did not shut down cleanly". That's ex
 
 3. Check: `sudo docker compose exec faro faro-server version` and `sudo docker compose exec faro faro-server doctor`.
 
-Database changes are applied automatically when the new version starts, and they only go forward: to go back to an older version, restore the backup you made in step 1.
+Database changes are applied automatically when the new version starts, and they only go forward: to go back to an older version, restore the backup you made in step 1. **Exception: `0.4.0-beta.1`** doesn't change an older database. It needs a new, empty one, as the note at the top of this section says.
 
 Until the first release is published, `git pull` gets the latest development code, which can be broken. Only do this on a test or pilot instance. Once releases exist, this guide will tell you to upgrade to a release instead.
 
