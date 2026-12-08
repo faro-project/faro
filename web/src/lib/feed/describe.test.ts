@@ -226,5 +226,5 @@ test('an ally who left, was removed, or replaced their key reads differently', (
 	const rekeyed = removed('rekeyed:usr_pat');
 	assert.equal(rekeyed.title, 'Pat replaced their keys');
 	assert.match(rekeyed.text ?? '', /approves them again/);
-	assert.equal(removed('rekeyed:usr_gone').title, 'An ally replaced their key');
+	assert.equal(removed('rekeyed:usr_gone').title, 'An ally replaced their keys');
 });

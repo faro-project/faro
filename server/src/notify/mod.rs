@@ -1040,6 +1040,17 @@ async fn record_failure(
     Ok(())
 }
 
+/// Whether this tells an ally that the member replaced their keys
+/// (`ally_removed`, detail `rekeyed:`, PROTOCOL.md §15.7). The link ended as
+/// it does for a removed ally, but the member did not remove them and a
+/// pending link waits in its place, so it has its own wording.
+fn rekeyed_by_member(n: &DueNotification) -> bool {
+    n.to_extra_recipient
+        && n.alert_detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("rekeyed:"))
+}
+
 /// Whether an immediate notification may be combined with others for the same
 /// recipient and member: routine alerts and reports, not notices that carry
 /// their own wording (account status, removal, admin log, groups).
@@ -1501,7 +1512,20 @@ pub fn compose_immediate(state: &AppState, n: &DueNotification) -> Email {
             text: format!("{line}\n\n{url}\n"),
         };
     }
-    let (subject, line) = if n.to_extra_recipient {
+    let (subject, line) = if rekeyed_by_member(n) {
+        (
+            format!("{member} replaced their keys on {instance}"),
+            format!(
+                "{member} replaced their keys on {instance}, which people do when they have \
+                 lost the old ones. You are not their ally again until the two of you compare \
+                 the new safety code, in person or on a call, and {member} approves you. Until \
+                 then you receive no alerts about them. Any device {member} had enrolled was \
+                 removed and stopped reporting until they enroll it again. If {member} didn't \
+                 tell you about this, ask them before you compare codes: someone who got into \
+                 their account could have done it."
+            ),
+        )
+    } else if n.to_extra_recipient {
         (
             format!("You are no longer {member}'s ally on {instance}"),
             format!(
@@ -1567,6 +1591,9 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
         alerts: usize,
         reports: usize,
         removed: bool,
+        /// The member replaced their keys, which ended the link until they
+        /// approve again.
+        rekeyed: bool,
         /// Tamper-class alerts raised while the recipient was an ally,
         /// whose link has ended since.
         former: usize,
@@ -1599,6 +1626,8 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
             } else {
                 format!("{subject}.")
             });
+        } else if rekeyed_by_member(n) {
+            c.rekeyed = true;
         } else if n.to_extra_recipient {
             c.removed = true;
         } else if to_former_ally(n) {
@@ -1620,6 +1649,13 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
     };
     let mut lines = group_lines;
     for c in per.values() {
+        if c.rekeyed {
+            lines.push(format!(
+                "- {0} replaced their keys. You are not their ally again until {0} approves \
+                 you, and their devices stopped reporting until they are enrolled again.",
+                c.name
+            ));
+        }
         if c.removed {
             lines.push(format!("- You are no longer an ally for {}.", c.name));
         }
@@ -1733,6 +1769,18 @@ mod tests {
     fn text(n: &DueNotification) -> (String, String) {
         let k = account_status(n).expect("an account-status kind");
         account_status_text("Faro Test", n, k)
+    }
+
+    #[test]
+    fn a_member_who_replaced_their_keys_did_not_remove_the_ally() {
+        let mut n = due(ServerAlertKind::AllyRemoved, false, None, "rekeyed:usr_m");
+        // The member and their remaining allies read it as any alert.
+        assert!(!rekeyed_by_member(&n));
+        n.to_extra_recipient = true;
+        assert!(rekeyed_by_member(&n));
+        assert!(!coalescible(&n));
+        n.alert_detail = Some("removed:usr_r".into());
+        assert!(!rekeyed_by_member(&n));
     }
 
     #[test]

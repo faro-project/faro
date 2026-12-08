@@ -494,6 +494,12 @@ fn tell_replaced(
                 " You can't see anything of theirs until {name} approves you again, after the \
                  two of you compare the new safety code in person or on a call."
             ));
+            if removed_devices > 0 {
+                text.push_str(&format!(
+                    " {name}'s devices were removed and stopped reporting until {name} \
+                     enrolls them again."
+                ));
+            }
         }
         text.push_str(&format!(
             " If {name} didn't tell you about this, ask them before you compare codes: \

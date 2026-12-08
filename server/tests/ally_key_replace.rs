@@ -500,6 +500,18 @@ async fn a_member_who_replaces_their_keys_starts_again() {
         .mail_to("ash@elsewhere.net")
         .iter()
         .all(|m| !m.text.contains("replaced")));
+    // The alert reaches pat too, and says what happened: sam didn't remove
+    // them, and a pending link waits.
+    t.mailer.clear();
+    t.digest_now().await;
+    let to_pat = t.digests_to(&pat.email);
+    assert_eq!(to_pat.len(), 1, "{to_pat:?}");
+    assert!(
+        to_pat[0].text.contains("sam replaced their keys"),
+        "{}",
+        to_pat[0].text
+    );
+    assert!(!to_pat[0].text.contains("no longer an ally"));
 
     // From here it is the ordinary path: a new list at version 1, each
     // device enrolled again, each approval again.
