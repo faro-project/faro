@@ -53,6 +53,23 @@ pub enum DbError {
     Sqlx(#[from] sqlx::Error),
     #[error("migration failed: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("{}", protocol_v1_message(*accounts))]
+    ProtocolV1 {
+        /// Accounts in the database.
+        accounts: i64,
+    },
+}
+
+/// What the server says when it refuses a protocol version 1 database
+/// with accounts ([`Db::migrate`]).
+pub fn protocol_v1_message(accounts: i64) -> String {
+    format!(
+        "this database belongs to Faro protocol version 1 and has {accounts} account(s). This \
+         release speaks protocol version 2, which can't use it: there is no upgrade from \
+         version 1 (docs/PROTOCOL.md §15.11). Nothing was changed. Start this release with a \
+         new, empty database (and have everyone make their accounts and keys again), or keep \
+         running a version 1 release on this one"
+    )
 }
 
 /// A connection pool plus the backend it talks to.
@@ -114,10 +131,62 @@ impl Db {
     }
 
     /// Apply embedded migrations for this backend.
+    ///
+    /// **A protocol version 1 database with accounts is refused** before
+    /// anything is migrated ([`DbError::ProtocolV1`]): version 2 has no
+    /// upgrade from it (PROTOCOL.md §15.11), and its migration drops version
+    /// 1's key tables. A fresh database, or a version 1 one nobody has
+    /// signed in to yet (its key tables are empty), runs every migration.
     pub async fn migrate(&self) -> Result<(), DbError> {
+        if let Some(accounts) = self.protocol_v1_accounts().await? {
+            return Err(DbError::ProtocolV1 { accounts });
+        }
         let migrator = migrations::migrator(self.backend).await?;
         migrator.run(&self.pool).await?;
         Ok(())
+    }
+
+    /// The newest migration applied to this database, or `None` before the
+    /// first (no migrations table, or an empty one).
+    pub async fn applied_version(&self) -> Result<Option<i64>, sqlx::Error> {
+        use sqlx::Row;
+        let exists = match self.backend {
+            Backend::Sqlite => {
+                "SELECT COUNT(*) AS n FROM sqlite_master
+                 WHERE type = 'table' AND name = '_sqlx_migrations'"
+            }
+            Backend::Postgres => {
+                "SELECT COUNT(*) AS n FROM information_schema.tables
+                 WHERE table_name = '_sqlx_migrations' AND table_schema = current_schema()"
+            }
+        };
+        let n: i64 = sqlx::query(exists)
+            .fetch_one(&self.pool)
+            .await?
+            .try_get("n")?;
+        if n == 0 {
+            return Ok(None);
+        }
+        sqlx::query("SELECT MAX(version) AS v FROM _sqlx_migrations")
+            .fetch_one(&self.pool)
+            .await?
+            .try_get("v")
+    }
+
+    /// If this is a protocol version 1 database (its newest migration is
+    /// below [`migrations::PROTOCOL_V2_FIRST`]) that has accounts, how many.
+    /// Reads only.
+    pub async fn protocol_v1_accounts(&self) -> Result<Option<i64>, sqlx::Error> {
+        use sqlx::Row;
+        match self.applied_version().await? {
+            Some(v) if v < migrations::PROTOCOL_V2_FIRST => {}
+            _ => return Ok(None),
+        }
+        let n: i64 = sqlx::query("SELECT COUNT(*) AS n FROM users")
+            .fetch_one(&self.pool)
+            .await?
+            .try_get("n")?;
+        Ok((n > 0).then_some(n))
     }
 
     /// Begin a transaction that will write.

@@ -19,12 +19,14 @@ pub const USER_COLUMNS: &[(&str, &str, Clears)] = &[
     ("sessions", "user_id", Clears::Rows),
     ("push_registrations", "user_id", Clears::Rows),
     ("magic_links", "user_id", Clears::Rows),
-    ("member_keys", "user_id", Clears::Rows),
+    ("account_keys", "user_id", Clears::Rows),
+    ("person_endorsements", "signer_id", Clears::Rows),
+    ("person_endorsements", "subject_id", Clears::Rows),
+    ("key_transfers", "user_id", Clears::Rows),
     ("devices", "owner_user_id", Clears::Rows),
     ("enroll_codes", "member_id", Clears::Rows),
     ("ally_links", "member_id", Clears::Rows),
     ("ally_links", "ally_id", Clears::Rows),
-    ("ally_keys", "user_id", Clears::Rows),
     ("invites", "inviter_id", Clears::Rows),
     ("invites", "used_by", Clears::SetNull),
     ("blobs", "owner_member_id", Clears::Content),
@@ -72,7 +74,6 @@ pub const USER_COLUMNS: &[(&str, &str, Clears)] = &[
     ("pairing_suggestions", "facilitator_id", Clears::SetNull),
     ("pairing_suggestions", "user_a", Clears::Rows),
     ("pairing_suggestions", "user_b", Clears::Rows),
-    ("participant_sign_keys", "user_id", Clears::Rows),
     ("group_epoch_keys", "user_id", Clears::Rows),
     ("group_messages", "author_id", Clears::Rows),
     ("group_message_recipients", "recipient_id", Clears::Rows),
@@ -133,9 +134,12 @@ pub const PURGE_BY_ID: &[&str] = &[
     "DELETE FROM devices WHERE owner_user_id = $1",
     "DELETE FROM member_manifests WHERE member_id = $1",
     "DELETE FROM block_lists WHERE member_id = $1",
-    "DELETE FROM member_keys WHERE user_id = $1",
+    // Their keys, replaced ones included, the endorsements they made and
+    // those made of them (PROTOCOL.md §15.4), and any key transfer.
+    "DELETE FROM account_keys WHERE user_id = $1",
+    "DELETE FROM person_endorsements WHERE signer_id = $1 OR subject_id = $1",
+    "DELETE FROM key_transfers WHERE user_id = $1",
     "DELETE FROM ally_links WHERE member_id = $1 OR ally_id = $1",
-    "DELETE FROM ally_keys WHERE user_id = $1",
     "DELETE FROM notification_prefs WHERE user_id = $1 OR member_id = $1",
     "DELETE FROM retention_overrides WHERE member_id = $1",
     "UPDATE invites SET used_by = NULL WHERE used_by = $1",
@@ -170,11 +174,10 @@ pub const PURGE_BY_ID: &[&str] = &[
     "UPDATE pairing_suggestions SET facilitator_id = NULL WHERE facilitator_id = $1",
     "DELETE FROM pairing_suggestions WHERE user_a = $1",
     "DELETE FROM pairing_suggestions WHERE user_b = $1",
-    // Phase C: their sealed copies of group epoch keys and their group
-    // signing key. Signed roster entries keep their opaque id and public
-    // keys until a facilitator signs their removal.
+    // Phase C: their sealed copies of group epoch keys. Signed roster
+    // entries keep their opaque id and public keys until a facilitator
+    // signs their removal.
     "DELETE FROM group_epoch_keys WHERE user_id = $1",
-    "DELETE FROM participant_sign_keys WHERE user_id = $1",
     // Reach outs and signed notes (GROUPS.md §18): the person's own reach
     // outs and messages, their copies of others', their answers and their
     // reach-out settings either way. Notes on other people's proposals and

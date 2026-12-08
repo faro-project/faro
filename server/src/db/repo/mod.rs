@@ -3,6 +3,7 @@
 //! Handlers never build SQL themselves; they call these functions inside a
 //! transaction (`&mut *tx`) or directly on the pool.
 
+pub mod account_keys;
 pub mod admin_log;
 pub mod alerts;
 pub mod allies;
@@ -12,6 +13,7 @@ pub mod branding;
 pub mod deletion;
 pub mod device_inbox_keys;
 pub mod devices;
+pub mod endorsements;
 pub mod enroll_codes;
 pub mod events;
 pub mod feed;
@@ -24,9 +26,9 @@ pub mod group_sharing;
 pub mod groups;
 pub mod instance;
 pub mod invites;
+pub mod key_transfers;
 pub mod liveness;
 pub mod manifests;
-pub mod member_keys;
 pub mod notifications;
 pub mod proposals;
 pub mod push;

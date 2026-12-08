@@ -1,14 +1,15 @@
 //! Device enrollment and endorsement (§3.8, §5.2 step 3, §7 "Member").
 //!
-//! 1. The member (signed in, member keys **and** a first recipient manifest
-//!    stored) creates a one-time code: `POST /v1/me/enroll-codes` →
+//! 1. The member (signed in, account keys **and** a first recipient
+//!    manifest stored; `409 keys_required` without keys) creates a one-time code: `POST /v1/me/enroll-codes` →
 //!    `XXXX-XXXX`, valid 10 minutes.
 //! 2. The device generates its Ed25519 key and calls `POST /v1/devices/enroll`
 //!    with the code. It receives a device token and the member's signing key
 //!    (which it pins). The device is `pending_endorsement`.
 //! 3. The member's browser lists the pending device (`GET /v1/me/devices`),
 //!    the member compares the key fingerprint with the one the device shows,
-//!    and the browser signs a [`DeviceEndorsement`] with the member key:
+//!    and the browser signs a [`DeviceEndorsement`] with the member's
+//!    account signing key:
 //!    `POST /v1/devices/{id}/endorse`. The device becomes `active`.
 //!    The endorsement's `min_manifest` must be the member's latest recipient
 //!    manifest ([`ManifestRef`]) at that moment: it is the bootstrap anchor
@@ -27,7 +28,7 @@ use crate::db::repo::alerts::{self, AlertSource, NewAlert};
 use crate::db::repo::devices::{self, DeviceRow, DeviceStatus};
 use crate::db::repo::liveness as liveness_repo;
 use crate::db::repo::{
-    block_lists, device_inbox_keys, enroll_codes, is_unique_violation, manifests, member_keys,
+    account_keys, block_lists, device_inbox_keys, enroll_codes, is_unique_violation, manifests,
 };
 use crate::device_auth::DeviceRequest;
 use crate::error::{AppError, AppResult};
@@ -65,13 +66,8 @@ pub async fn create_enroll_code(
     s.require_member()?;
     s.require_not_being_deleted()?;
     let pool = state.db().pool();
-    if member_keys::sign_pubkey(pool, &s.user.id).await?.is_none() {
-        // Without a member key nothing could endorse the device.
-        return Err(AppError::conflict(
-            "member_keys_required",
-            "set up your member keys before enrolling a device",
-        ));
-    }
+    // Without account keys nothing could endorse the device.
+    super::keys::require_keys(pool, &s.user.id).await?;
     if manifests::latest(pool, &s.user.id).await?.is_none() {
         // A device needs a manifest to bootstrap from, and its endorsement
         // must anchor to one (PROTOCOL.md §5.1).
@@ -170,9 +166,9 @@ pub async fn enroll(
             "the member's account is being deleted",
         ));
     }
-    let member_sign_pubkey = member_keys::sign_pubkey(&mut *tx, &member)
+    let member_sign_pubkey = account_keys::sign_pubkey(&mut *tx, &member)
         .await?
-        .ok_or_else(|| AppError::conflict("member_keys_required", "the member has no keys"))?;
+        .ok_or_else(super::keys::keys_required)?;
     if devices::sign_pubkey_in_use(&mut *tx, &req.sign_pubkey).await? {
         return Err(AppError::conflict(
             "device_key_in_use",
@@ -393,13 +389,13 @@ pub async fn endorse(
             "the endorsement must name this instance, your account, this device and its key",
         ));
     }
-    let member_key = member_keys::sign_pubkey(&mut *tx, &s.user.id)
+    let member_key = account_keys::sign_pubkey(&mut *tx, &s.user.id)
         .await?
-        .ok_or_else(|| AppError::conflict("member_keys_required", "no member keys"))?;
+        .ok_or_else(super::keys::keys_required)?;
     faro_crypto::verify_signed(&member_key, &req).map_err(|_| {
         AppError::bad_request(
             "bad_endorsement_signature",
-            "endorsement is not signed by your member key",
+            "endorsement is not signed by your account key",
         )
     })?;
     // The anchor must be the manifest that is current *now*, read in the
@@ -447,7 +443,7 @@ pub struct DeviceSelf {
     pub member_id: UserId,
     pub status: String,
     /// The member's endorsement once active. The device verifies it against
-    /// the member key it pinned at enrollment.
+    /// the member's signing key it pinned at enrollment.
     pub endorsement: Option<Signed<DeviceEndorsement>>,
     /// The endorsement's bootstrap anchor, for convenience: a device must
     /// take it from the *verified* `endorsement`, never from this field.

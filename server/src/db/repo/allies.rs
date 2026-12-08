@@ -1,25 +1,22 @@
-//! `ally_links` and `ally_keys` (§4.3, §5.2).
+//! `ally_links` (§4.3, §5.2; PROTOCOL.md §15).
 //!
-//! Link lifecycle: `pending` (the ally accepted an invite and uploaded a
-//! key) → `active` (the member signed an [`AllyEndorsement`] of that key) →
-//! `removed` (by the member, or the ally left). At most one live (pending or
-//! active) link exists per (member, ally) pair, enforced by a partial unique
-//! index. Removed links are kept as a record until retention removes them.
+//! Link lifecycle: `pending` (the ally accepted an invitation or a
+//! proposal) → `active` (the member signed a `PersonEndorsement` of the
+//! ally's account signing key, PROTOCOL.md §15.5) → `removed` (by the
+//! member, or the ally left). At most one live (pending or active) link
+//! exists per (member, ally) pair, enforced by a partial unique index.
+//! Removed links are kept as a record until retention removes them.
 //!
-//! An ally has **one** live encryption key, shared by all the members they
-//! support: replacing it would silently drop them from every other member's
-//! key directory, so a second, different key is refused wherever a key is
-//! uploaded along with something else (see [`crate::api::invites`]). The one
-//! way to replace it is the ally's own, announced request
-//! ([`crate::api::invites::replace_my_ally_key`]): the old key is marked
-//! revoked ([`revoke_key`]), every active link ends, and each starts again
-//! as `pending` with `rekeyed_at` set ([`insert_pending_rekeyed`]) for the
-//! member to approve.
+//! Each side's keys are their account keys (`account_keys`, §15.2): one key
+//! set per account, whatever it does. When either side replaces lost keys
+//! (§15.7, [`crate::api::keys::replace_my_keys`]), every active link it has,
+//! in either direction, ends and starts again as `pending` with
+//! `rekeyed_at` set ([`insert_pending_rekeyed`]) for the member to approve.
 
 use super::parse_col;
 use crate::tokens::new_hex_id;
-use faro_proto::keys::{AllyEndorsement, Signed};
-use faro_proto::{EncPublicKey, SignPublicKey, UserId};
+use faro_proto::keys::AccountPublicKeys;
+use faro_proto::UserId;
 use sqlx::{Any, Executor, Row};
 
 /// Link state.
@@ -66,15 +63,15 @@ pub struct LinkView {
     /// The end of the hold, if the other party asked for their account to
     /// be deleted (§12).
     pub other_deletion_purge_after_ms: Option<i64>,
-    /// The ally's live encryption key, if any.
-    pub ally_enc_pubkey: Option<EncPublicKey>,
-    /// The member's signing key, if set.
-    pub member_sign_pubkey: Option<SignPublicKey>,
+    /// The ally's account keys, if they have made them.
+    pub ally_keys: Option<AccountPublicKeys>,
+    /// The member's account keys, if they have made them.
+    pub member_keys: Option<AccountPublicKeys>,
     /// The group the link was proposed in, if any: a label only, never used
     /// to authorize anything (GROUPS.md §5).
     pub origin_group_id: Option<String>,
-    /// When the ally replaced their key, if this link began that way: it
-    /// took the place of one the member had approved for the old key.
+    /// When one of the two replaced their keys, if this link began that
+    /// way: it took the place of an active one, approved for the old keys.
     pub rekeyed_at_ms: Option<i64>,
 }
 
@@ -84,13 +81,14 @@ macro_rules! view_select {
     () => {
         "SELECT l.id, l.member_id, l.ally_id, l.state, l.created_at,
             l.activated_at, o.display_name, o.email, o.deletion_purge_after,
-            (SELECT k.enc_pubkey FROM ally_keys k
-              WHERE k.user_id = l.ally_id AND k.revoked_at IS NULL
-              ORDER BY k.created_at DESC LIMIT 1) AS ally_enc_pubkey,
-            (SELECT m.sign_pubkey FROM member_keys m WHERE m.user_id = l.member_id)
-              AS member_sign_pubkey,
+            ak.sign_pubkey AS ally_sign, ak.enc_pubkey AS ally_enc,
+            ak.enc_binding_json AS ally_binding,
+            mk.sign_pubkey AS member_sign, mk.enc_pubkey AS member_enc,
+            mk.enc_binding_json AS member_binding,
             l.origin_group_id, l.rekeyed_at
-         FROM ally_links l"
+         FROM ally_links l
+         LEFT JOIN account_keys ak ON ak.user_id = l.ally_id AND ak.revoked_at IS NULL
+         LEFT JOIN account_keys mk ON mk.user_id = l.member_id AND mk.revoked_at IS NULL"
     };
 }
 
@@ -105,8 +103,18 @@ fn view_from_row(r: &sqlx::any::AnyRow) -> Result<LinkView, sqlx::Error> {
         other_display_name: r.try_get("display_name")?,
         other_email: r.try_get("email")?,
         other_deletion_purge_after_ms: r.try_get("deletion_purge_after")?,
-        ally_enc_pubkey: super::parse_opt_col(r, "ally_enc_pubkey", EncPublicKey::from_b64)?,
-        member_sign_pubkey: super::parse_opt_col(r, "member_sign_pubkey", SignPublicKey::from_b64)?,
+        ally_keys: super::account_keys::public_from_row(
+            r,
+            "ally_sign",
+            "ally_enc",
+            "ally_binding",
+        )?,
+        member_keys: super::account_keys::public_from_row(
+            r,
+            "member_sign",
+            "member_enc",
+            "member_binding",
+        )?,
         origin_group_id: r.try_get("origin_group_id")?,
         rekeyed_at_ms: r.try_get("rekeyed_at")?,
     })
@@ -217,8 +225,8 @@ pub async fn insert_pending<'e>(
     Ok(id)
 }
 
-/// A pending link in place of one that ended because the ally replaced
-/// their key. Like [`insert_pending`], with `rekeyed_at` set.
+/// A pending link in place of an active one that ended because one of the
+/// two replaced their keys. Like [`insert_pending`], with `rekeyed_at` set.
 pub async fn insert_pending_rekeyed<'e>(
     e: impl Executor<'e, Database = Any>,
     member: &UserId,
@@ -242,7 +250,8 @@ pub async fn insert_pending_rekeyed<'e>(
     Ok(id)
 }
 
-/// pending → active with the member's endorsement. False if not pending.
+/// pending → active with the member's endorsement (a
+/// `Signed<PersonEndorsement>` of the ally, as JSON). False if not pending.
 pub async fn activate<'e>(
     e: impl Executor<'e, Database = Any>,
     member: &UserId,
@@ -284,115 +293,6 @@ pub async fn remove(
     .execute(&mut *conn)
     .await?;
     Ok(Some(prev))
-}
-
-/// An ally's live encryption key with its wrapped private half.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AllyKeyRow {
-    pub id: String,
-    pub enc_pubkey: EncPublicKey,
-    pub key_id: String,
-    pub wrapped_privkey: serde_json::Value,
-    pub created_at_ms: i64,
-}
-
-pub async fn live_key<'e>(
-    e: impl Executor<'e, Database = Any>,
-    ally: &UserId,
-) -> Result<Option<AllyKeyRow>, sqlx::Error> {
-    let Some(r) = sqlx::query(
-        "SELECT id, enc_pubkey, key_id, wrapped_privkey, created_at FROM ally_keys
-         WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(ally.as_str())
-    .fetch_optional(e)
-    .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(AllyKeyRow {
-        id: r.try_get("id")?,
-        enc_pubkey: parse_col(&r, "enc_pubkey", EncPublicKey::from_b64)?,
-        key_id: r.try_get("key_id")?,
-        wrapped_privkey: parse_col(&r, "wrapped_privkey", |s| serde_json::from_str(s).ok())?,
-        created_at_ms: r.try_get("created_at")?,
-    }))
-}
-
-pub async fn insert_key<'e>(
-    e: impl Executor<'e, Database = Any>,
-    ally: &UserId,
-    enc_pubkey: &EncPublicKey,
-    wrapped_privkey: &serde_json::Value,
-    now_ms: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO ally_keys (id, user_id, enc_pubkey, key_id, wrapped_privkey, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(new_hex_id())
-    .bind(ally.as_str())
-    .bind(enc_pubkey.to_b64())
-    .bind(faro_proto::keys::key_id(enc_pubkey.as_bytes()))
-    .bind(wrapped_privkey.to_string())
-    .bind(now_ms)
-    .execute(e)
-    .await?;
-    Ok(())
-}
-
-/// Mark the live key `key_row_id` revoked: it is no longer anyone's key
-/// here, and its wrapped private half is dropped, since nobody is to unlock
-/// it from this instance again. Returns whether a row changed (false if it
-/// was already revoked).
-pub async fn revoke_key<'e>(
-    e: impl Executor<'e, Database = Any>,
-    key_row_id: &str,
-    now_ms: i64,
-) -> Result<bool, sqlx::Error> {
-    let r = sqlx::query(
-        "UPDATE ally_keys SET revoked_at = $1, wrapped_privkey = '{}'
-         WHERE id = $2 AND revoked_at IS NULL",
-    )
-    .bind(now_ms)
-    .bind(key_row_id)
-    .execute(e)
-    .await?;
-    Ok(r.rows_affected() == 1)
-}
-
-/// When `ally` last replaced their key, if they ever did.
-pub async fn last_key_replacement<'e>(
-    e: impl Executor<'e, Database = Any>,
-    ally: &UserId,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query("SELECT MAX(revoked_at) AS at FROM ally_keys WHERE user_id = $1")
-        .bind(ally.as_str())
-        .fetch_one(e)
-        .await?
-        .try_get("at")
-}
-
-/// Replace the wrapped private half of the live ally key `key_row_id`, if
-/// it still holds exactly `old` (so of two changes made from the same
-/// challenge, only one lands). The public key is never touched. Returns
-/// whether a row changed.
-pub async fn replace_wrapped<'e>(
-    e: impl Executor<'e, Database = Any>,
-    key_row_id: &str,
-    old: &serde_json::Value,
-    new: &serde_json::Value,
-) -> Result<bool, sqlx::Error> {
-    let r = sqlx::query(
-        "UPDATE ally_keys SET wrapped_privkey = $1
-         WHERE id = $2 AND wrapped_privkey = $3 AND revoked_at IS NULL",
-    )
-    .bind(new.to_string())
-    .bind(key_row_id)
-    .bind(old.to_string())
-    .execute(e)
-    .await?;
-    Ok(r.rows_affected() == 1)
 }
 
 /// Ids of the member's active allies (notification recipients).
@@ -477,56 +377,5 @@ pub async fn live_links_of<'e>(
                 UserId::new(r.try_get::<String, _>("ally_id")?),
             ))
         })
-        .collect()
-}
-
-/// One active, member-endorsed ally of `member`, as stored.
-#[derive(Debug, Clone)]
-pub struct ActiveAlly {
-    pub ally_id: UserId,
-    pub endorsement: Signed<AllyEndorsement>,
-}
-
-/// Active links that carry a member endorsement. Rows whose stored JSON does
-/// not parse are skipped (and logged) rather than failing the whole directory:
-/// a device must still be able to encrypt to the remaining allies.
-pub async fn active_endorsed<'e>(
-    e: impl Executor<'e, Database = Any>,
-    member: &UserId,
-) -> Result<Vec<ActiveAlly>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT ally_id, endorsement_json FROM ally_links
-         WHERE member_id = $1 AND state = 'active' AND endorsement_json IS NOT NULL
-         ORDER BY activated_at, id",
-    )
-    .bind(member.as_str())
-    .fetch_all(e)
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        let ally_id = UserId::new(r.try_get::<String, _>("ally_id")?);
-        match parse_col(r, "endorsement_json", |s| serde_json::from_str(s).ok()) {
-            Ok(endorsement) => out.push(ActiveAlly {
-                ally_id,
-                endorsement,
-            }),
-            Err(_) => tracing::warn!(ally = %ally_id, "skipping unparseable ally endorsement"),
-        }
-    }
-    Ok(out)
-}
-
-/// The ally's current (non-revoked) encryption public keys.
-pub async fn live_enc_keys<'e>(
-    e: impl Executor<'e, Database = Any>,
-    ally: &UserId,
-) -> Result<Vec<EncPublicKey>, sqlx::Error> {
-    let rows =
-        sqlx::query("SELECT enc_pubkey FROM ally_keys WHERE user_id = $1 AND revoked_at IS NULL")
-            .bind(ally.as_str())
-            .fetch_all(e)
-            .await?;
-    rows.iter()
-        .map(|r| parse_col(r, "enc_pubkey", EncPublicKey::from_b64))
         .collect()
 }

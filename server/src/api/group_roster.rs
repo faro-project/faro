@@ -1,16 +1,19 @@
 //! Group roster log, snapshots and epoch keys (docs/GROUPS.md §10.3, §10.5,
-//! §16 "Phase C"; docs/PROTOCOL.md §10), and the keys people need for them.
+//! §16 "Phase C"; docs/PROTOCOL.md §10, §15.6).
+//!
+//! A person's keys in a group are their account keys (`PUT /v1/me/keys`):
+//! nothing is made on first opening a group, and everyone in a roster has a
+//! signing key. A participant without account keys is listed in
+//! `waiting_for_keys` until they make them.
 //!
 //! | Route | Who |
 //! |---|---|
 //! | `GET /v1/groups/{id}/roster?after_seq=` | participants: log entries after `after_seq`, 100 per page, with the head and the latest snapshot's seq |
 //! | `GET /v1/groups/{id}/roster/snapshot?max_seq=` | participants: the latest signed snapshot (at or below `max_seq`) |
-//! | `GET /v1/groups/{id}/roster/pending` | participants: the changes a facilitator's client should sign next |
+//! | `GET /v1/groups/{id}/roster/pending` | participants: the changes a facilitator's client should sign next, with the keys (`{user_id, sign_pubkey, enc_pubkey, enc_binding}`) of everyone a `join` or `keys` change names |
 //! | `POST /v1/groups/{id}/roster` | facilitators: one signed entry, with the new epoch key sealed to everyone in the roster after it |
 //! | `POST /v1/groups/{id}/roster/snapshot` | facilitators: a signed snapshot of the roster at the head |
 //! | `GET /v1/groups/{id}/epoch-key?epoch=` | participants: their sealed copy of the current (or a given) epoch key |
-//! | `PUT /v1/me/ally-key` | anyone without one: create their encryption key (it is also their ally key) |
-//! | `GET`, `PUT /v1/me/group-sign-key` | people without member keys: their group signing key, sealed to their encryption key |
 //!
 //! ## The instance is not the trust anchor
 //!
@@ -24,7 +27,8 @@
 //!    ([`faro_crypto::roster::apply_entry`]) against the instance's mirror of
 //!    the roster, and is signed by the caller, an active facilitator;
 //! 2. every change matches the group: a join or key change carries the
-//!    keys the instance holds for that person and their current role; a
+//!    account keys the instance holds for that person, signing key included,
+//!    and their current role; a
 //!    leave or removal names someone who is no longer an active
 //!    participant;
 //! 3. an entry that rotates the epoch comes with exactly one sealed key for
@@ -35,11 +39,11 @@
 //! are no longer active), before any facilitator has signed their removal.
 
 use super::groups::{load, load_in_tx, require_facilitator, require_writable};
-use super::{ApiJson, RosterJson};
+use super::RosterJson;
 use crate::auth::session::SessionUser;
-use crate::db::repo::group_roster::{self as repo, KeyedParticipant, ParticipantSignKey};
+use crate::db::repo::group_roster::{self as repo, KeyedParticipant};
 use crate::db::repo::groups::Role;
-use crate::db::repo::{allies, is_unique_violation, member_keys};
+use crate::db::repo::is_unique_violation;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -47,9 +51,8 @@ use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use faro_crypto::roster::{SignedRosterEntry, SignedRosterSnapshot};
-use faro_proto::api::AllyKeyUpload;
 use faro_proto::encoding::b64_decode;
-use faro_proto::keys::key_id;
+use faro_proto::keys::AccountPublicKeys;
 use faro_proto::roster::{
     GroupRole, RosterChange, RosterError, RosterHead, ROSTER_PAGE, ROSTER_SNAPSHOT_INTERVAL,
     SEALED_EPOCH_KEY_LEN,
@@ -163,7 +166,11 @@ pub struct RosterPending {
     /// Sorted by user, at most one per person (a second change for the same
     /// person shows up once the first is signed).
     pub changes: Vec<RosterChange>,
-    /// Participants who have no encryption key yet, so can't be added.
+    /// The keys of everyone a `join` or `keys` change names, sorted by user,
+    /// so the facilitator's browser can verify the binding (PROTOCOL.md
+    /// §15.6) and say whether they have verified that person.
+    pub keys: Vec<ParticipantKeys>,
+    /// Participants who have no account keys yet, so can't be added.
     pub waiting_for_keys: Vec<UserId>,
     /// Someone who left is still in the signed roster, or someone's keys
     /// changed: whole-group posting waits for a facilitator.
@@ -172,6 +179,14 @@ pub struct RosterPending {
     /// last snapshot.
     pub snapshot_due: bool,
     pub latest_snapshot_seq: Option<u64>,
+}
+
+/// A participant's account keys, as [`RosterPending`] serves them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParticipantKeys {
+    pub user_id: UserId,
+    #[serde(flatten)]
+    pub keys: AccountPublicKeys,
 }
 
 /// The diff behind [`RosterPending`]: the instance's roster mirror against
@@ -188,28 +203,37 @@ pub(crate) async fn pending_changes(
         .map(|p| (p.user_id.clone(), p))
         .collect();
     let mut changes = Vec::new();
+    let mut keys = Vec::new();
     let mut waiting = Vec::new();
     for p in people.values() {
-        let Some(enc) = p.enc_pubkey else {
+        let Some(k) = &p.keys else {
             if !roster.members.contains_key(&p.user_id) {
                 waiting.push(p.user_id.clone());
             }
             continue;
         };
         let role = group_role(p.role);
+        let named = ParticipantKeys {
+            user_id: p.user_id.clone(),
+            keys: k.clone(),
+        };
         match roster.member(&p.user_id) {
-            None => changes.push(RosterChange::Join {
-                user_id: p.user_id.clone(),
-                role,
-                enc_pubkey: enc,
-                sign_pubkey: p.sign_pubkey,
-            }),
-            Some(m) if m.enc_pubkey != enc || m.sign_pubkey != p.sign_pubkey => {
+            None => {
+                changes.push(RosterChange::Join {
+                    user_id: p.user_id.clone(),
+                    role,
+                    enc_pubkey: k.enc_pubkey,
+                    sign_pubkey: Some(k.sign_pubkey),
+                });
+                keys.push(named);
+            }
+            Some(m) if m.enc_pubkey != k.enc_pubkey || m.sign_pubkey != Some(k.sign_pubkey) => {
                 changes.push(RosterChange::Keys {
                     user_id: p.user_id.clone(),
-                    enc_pubkey: enc,
-                    sign_pubkey: p.sign_pubkey,
-                })
+                    enc_pubkey: k.enc_pubkey,
+                    sign_pubkey: Some(k.sign_pubkey),
+                });
+                keys.push(named);
             }
             Some(m) if m.role != role => changes.push(RosterChange::Role {
                 user_id: p.user_id.clone(),
@@ -230,6 +254,7 @@ pub(crate) async fn pending_changes(
         }
     }
     changes.sort_by(|a, b| a.user_id().cmp(b.user_id()));
+    keys.sort_by(|a, b| a.user_id.cmp(&b.user_id));
     waiting.sort();
     let head = roster.checkpoint();
     let latest = repo::latest_snapshot_seq(&mut *conn, group).await?;
@@ -247,6 +272,7 @@ pub(crate) async fn pending_changes(
             head,
             epoch: roster.epoch,
             changes,
+            keys,
             waiting_for_keys: waiting,
             posting_paused,
             snapshot_due: since >= ROSTER_SNAPSHOT_INTERVAL,
@@ -293,8 +319,11 @@ fn check_against_group(
     changes: &[RosterChange],
     people: &HashMap<UserId, KeyedParticipant>,
 ) -> AppResult<()> {
+    // A signing key is required: everyone has account keys (§15.6).
     let keys_match = |p: &KeyedParticipant, enc: &EncPublicKey, sign: &Option<SignPublicKey>| {
-        p.enc_pubkey.as_ref() == Some(enc) && p.sign_pubkey == *sign
+        p.keys
+            .as_ref()
+            .is_some_and(|k| k.enc_pubkey == *enc && Some(k.sign_pubkey) == *sign)
     };
     for c in changes {
         let p = people.get(c.user_id());
@@ -534,155 +563,6 @@ pub async fn get_epoch_key(
         key_check: k.key_check,
         sealed_key: k.sealed_key,
     }))
-}
-
-// ---- Keys for people who have none ------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EncKeyCreated {
-    pub enc_pubkey: EncPublicKey,
-    pub key_id: String,
-}
-
-/// `PUT /v1/me/ally-key`: someone with no encryption key creates one, to
-/// receive group content (GROUPS.md §10.3 item 1). It is stored as their
-/// ally key, in the same format, so the same passphrase, recovery code and
-/// passphrase change apply, and it is reused if they later become someone's
-/// ally. `409 ally_key_exists` if they have one.
-pub async fn put_my_enc_key(
-    State(state): State<AppState>,
-    s: SessionUser,
-    ApiJson(up): ApiJson<AllyKeyUpload>,
-) -> AppResult<(StatusCode, Json<EncKeyCreated>)> {
-    s.require_not_being_deleted()?;
-    if faro_crypto::validate_enc_pubkey(&up.enc_pubkey).is_err() {
-        return Err(AppError::bad_request(
-            "invalid_enc_pubkey",
-            "enc_pubkey is not a usable X25519 key",
-        ));
-    }
-    if !up.wrapped_privkey.is_object()
-        || up.wrapped_privkey.to_string().len() > super::keys::MAX_WRAPPED_BYTES
-    {
-        return Err(AppError::bad_request(
-            "invalid_wrapped_key",
-            "wrapped_privkey must be a JSON object of at most 8 KiB",
-        ));
-    }
-    let mut tx = state.db().begin_write().await?;
-    if allies::live_key(&mut *tx, &s.user.id).await?.is_some() {
-        return Err(AppError::conflict(
-            "ally_key_exists",
-            "you already have an encryption key; unlock it and use it",
-        ));
-    }
-    allies::insert_key(
-        &mut *tx,
-        &s.user.id,
-        &up.enc_pubkey,
-        &up.wrapped_privkey,
-        state.now_ms(),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(EncKeyCreated {
-            enc_pubkey: up.enc_pubkey,
-            key_id: key_id(up.enc_pubkey.as_bytes()),
-        }),
-    ))
-}
-
-/// A group signing key, as stored and served.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GroupSignKey {
-    pub sign_pubkey: SignPublicKey,
-    /// The encryption key (their ally key) the seed is sealed to.
-    pub enc_pubkey: EncPublicKey,
-    /// base64url `crypto_box_seal` of the 32-byte Ed25519 seed.
-    pub sealed_seed: String,
-}
-
-/// `GET /v1/me/group-sign-key`
-pub async fn get_my_sign_key(
-    State(state): State<AppState>,
-    s: SessionUser,
-) -> AppResult<Json<GroupSignKey>> {
-    let k = repo::sign_key_of(state.db().pool(), &s.user.id)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    Ok(Json(GroupSignKey {
-        sign_pubkey: k.sign_pubkey,
-        enc_pubkey: k.enc_pubkey,
-        sealed_seed: k.sealed_seed,
-    }))
-}
-
-/// `PUT /v1/me/group-sign-key`: an ally-only person creates a signing key
-/// when they become a facilitator (GROUPS.md decision 6). The seed is sealed
-/// to their own encryption key, so their passphrase (or recovery code)
-/// unlocks it with that key, and a passphrase change keeps it working.
-/// Members use their member signing key instead (`409 has_member_keys`).
-pub async fn put_my_sign_key(
-    State(state): State<AppState>,
-    s: SessionUser,
-    ApiJson(req): ApiJson<GroupSignKey>,
-) -> AppResult<(StatusCode, Json<GroupSignKey>)> {
-    s.require_not_being_deleted()?;
-    if faro_crypto::validate_sign_pubkey(&req.sign_pubkey).is_err() {
-        return Err(AppError::bad_request(
-            "invalid_sign_pubkey",
-            "sign_pubkey is not a usable Ed25519 key",
-        ));
-    }
-    if b64_decode(&req.sealed_seed).map(|b| b.len()) != Ok(32 + 48) {
-        return Err(AppError::bad_request(
-            "invalid_sealed_seed",
-            "sealed_seed is a 32-byte seed sealed to your encryption key (80 bytes, base64url)",
-        ));
-    }
-    let mut tx = state.db().begin_write().await?;
-    if member_keys::get(&mut *tx, &s.user.id).await?.is_some() {
-        return Err(AppError::conflict(
-            "has_member_keys",
-            "you sign with your member key",
-        ));
-    }
-    match allies::live_key(&mut *tx, &s.user.id).await? {
-        Some(k) if k.enc_pubkey == req.enc_pubkey => {}
-        _ => {
-            return Err(AppError::conflict(
-                "enc_key_mismatch",
-                "seal the seed to your current encryption key",
-            ))
-        }
-    }
-    let row = ParticipantSignKey {
-        sign_pubkey: req.sign_pubkey,
-        enc_pubkey: req.enc_pubkey,
-        sealed_seed: req.sealed_seed.clone(),
-        created_at_ms: state.now_ms(),
-    };
-    match repo::insert_sign_key(&mut *tx, &s.user.id, &row).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(AppError::conflict(
-                "sign_key_exists",
-                "you already have a group signing key",
-            ))
-        }
-        Err(e) if is_unique_violation(&e) => {
-            return Err(AppError::bad_request(
-                "invalid_sign_pubkey",
-                "that key is already in use",
-            ))
-        }
-        Err(e) => return Err(e.into()),
-    }
-    tx.commit().await?;
-    tracing::info!("group signing key created");
-    Ok((StatusCode::CREATED, Json(req)))
 }
 
 #[cfg(test)]

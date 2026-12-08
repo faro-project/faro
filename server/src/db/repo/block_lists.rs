@@ -89,6 +89,19 @@ pub async fn insert<'e>(
     Ok(())
 }
 
+/// Delete every version of `member`'s list: what replacing their keys does
+/// (PROTOCOL.md §15.7 step 4). The old signing key signed them.
+pub async fn delete_all<'e>(
+    e: impl Executor<'e, Database = Any>,
+    member: &UserId,
+) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query("DELETE FROM block_lists WHERE member_id = $1")
+        .bind(member.as_str())
+        .execute(e)
+        .await?;
+    Ok(r.rows_affected())
+}
+
 /// Delete all but the newest [`KEPT_VERSIONS`] versions of `member`'s list.
 pub async fn prune<'e>(
     e: impl Executor<'e, Database = Any>,

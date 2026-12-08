@@ -5,11 +5,12 @@
 //!   who a message would go to, with the key to seal to for each.
 //! * `POST /v1/me/reach-outs` `{audience, group_id?, user_ids?, message?}`:
 //!   reach out. `message` is a [`SealedGroupMessage`] signed with the
-//!   sender's member key; without it the reach out is content-free and
-//!   can't be verified (the only kind an ally-only sender can send).
+//!   sender's account signing key (anyone with keys can send one,
+//!   PROTOCOL.md §15.6); without it the reach out is content-free and
+//!   can't be verified (what a person whose keys are locked sends).
 //! * `POST /v1/devices/self/reach-out` `{}` (device-signed): reach out to
 //!   the device's member's allies from the native app, with one tap. It is
-//!   always content-free: a device holds no member keys.
+//!   always content-free: a device holds no account keys.
 //! * `GET /v1/me/reach-outs`: reach outs to and from the caller, with
 //!   answers. A recipient sees how many others answered, not who; the
 //!   sender sees who answered.
@@ -17,8 +18,9 @@
 //! * `GET /v1/group-messages/{id}`: a message, for its author and its
 //!   recipients only (a join-request note: while they facilitate the
 //!   group; a whole-group reach out: anyone in the group now who was in it
-//!   when it was sent), with the author's signing key for the browser to
-//!   check it against.
+//!   when it was sent), with the author's keys
+//!   (`{sign_pubkey, enc_pubkey, enc_binding}`, as they were when the message
+//!   arrived) for the browser to check it against.
 //! * `GET /v1/me/reach-out-settings`, `PUT|DELETE
 //!   /v1/me/quiet-hours-bypass/{user_id}` ("let *Sam*'s reach outs through
 //!   quiet hours") and `PUT /v1/me/reach-out-prefs/{user_id}` `{mode}`
@@ -31,7 +33,7 @@ use crate::auth::session::SessionUser;
 use crate::db::repo::group_messages::{self, Answer, Audience, ReachOut, SenderSetting};
 use crate::db::repo::group_roster;
 use crate::db::repo::groups::{self, Role};
-use crate::db::repo::{member_keys, users};
+use crate::db::repo::{account_keys, users};
 use crate::device_auth::SignedJson;
 use crate::error::{AppError, AppResult};
 use crate::messages::{self, RecipientKey};
@@ -42,7 +44,8 @@ use axum::http::StatusCode;
 use axum::Json;
 use faro_proto::api::{DeviceReachOut, DeviceReachOutResponse};
 use faro_proto::group::{GroupMessageKind, SealedGroupMessage};
-use faro_proto::{InstanceId, SignPublicKey, UserId};
+use faro_proto::keys::AccountPublicKeys;
+use faro_proto::{InstanceId, UserId};
 use serde::{Deserialize, Serialize};
 
 // ---- Recipients ------------------------------------------------------------------
@@ -66,7 +69,7 @@ pub struct RecipientsQuery {
 pub struct Recipients {
     pub instance_id: InstanceId,
     pub recipients: Vec<RecipientKey>,
-    /// The caller has member keys, so can sign a message.
+    /// The caller has account keys, so can sign a message.
     pub can_sign: bool,
 }
 
@@ -145,7 +148,7 @@ pub async fn recipients(
         }
     };
     let recipients = messages::recipient_keys(&mut tx, me, &people).await?;
-    let can_sign = member_keys::sign_pubkey(&mut *tx, me).await?.is_some();
+    let can_sign = account_keys::has_keys(&mut *tx, me).await?;
     tx.commit().await?;
     Ok(Json(Recipients {
         instance_id: state.instance_id().clone(),
@@ -166,8 +169,8 @@ pub struct CreateReachOut {
     pub group_id: Option<String>,
     #[serde(default)]
     pub user_ids: Vec<UserId>,
-    /// Signed with the sender's member key. Left out: content-free and
-    /// unverifiable.
+    /// Signed with the sender's account signing key. Left out:
+    /// content-free and unverifiable.
     #[serde(default)]
     pub message: Option<SealedGroupMessage>,
 }
@@ -418,15 +421,17 @@ pub async fn answer(
 
 // ---- Messages ----------------------------------------------------------------------
 
-/// The author of a message, with the key to check it against.
+/// The author of a message, with the keys to check it against.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageAuthor {
     pub user_id: UserId,
     pub display_name: String,
-    /// Their member signing key, as the instance holds it. The browser
-    /// trusts it only as far as it can check it (an ally compared it in
-    /// person through the safety code); otherwise it is "not yet verified".
-    pub sign_pubkey: Option<SignPublicKey>,
+    /// Their account keys when the message arrived (they may have replaced
+    /// them since), as the instance holds them. The browser trusts them
+    /// only as far as it can check them (the reader endorsed that signing
+    /// key, PROTOCOL.md §15.4); otherwise it is "not yet verified". `null`
+    /// for someone who never had keys.
+    pub keys: Option<AccountPublicKeys>,
 }
 
 /// `GET /v1/group-messages/{id}` response.
@@ -487,14 +492,14 @@ pub async fn get_message(
     let author = users::by_id(&mut *conn, &m.author_id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let sign_pubkey = member_keys::sign_pubkey(&mut *conn, &m.author_id).await?;
+    let keys = account_keys::keys_at(&mut *conn, &m.author_id, m.created_at_ms).await?;
     Ok(Json(MessageView {
         id: m.id,
         kind: m.kind,
         author: MessageAuthor {
             user_id: m.author_id,
             display_name: author.display_name,
-            sign_pubkey,
+            keys,
         },
         created_at_ms: m.created_at_ms,
         sealed: m.sealed,
