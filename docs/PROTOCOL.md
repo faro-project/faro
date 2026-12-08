@@ -1,6 +1,6 @@
 # Faro wire protocol, v1
 
-**Status:** Draft, matches `crates/faro-proto` and `crates/faro-crypto` at protocol version 1, as of 2026-11-29 (`0.1.1-beta.1`).
+**Status:** Draft, matches `crates/faro-proto` and `crates/faro-crypto` at protocol version 1, as of 2026-11-29 (`0.1.1-beta.1`). §15 specifies protocol version 2 (one key set for each account). It was agreed on 2026-12-07 and is **not built**: until it is, §1 to §14 are the protocol.
 **Audience:** anyone re-implementing Faro's signing, hashing or encryption (the web app's TypeScript port in `web/src/lib/crypto`, alternative clients) and security reviewers.
 
 The Rust crates are the reference implementation. If this document and the code disagree, the code is right and this document has a bug.
@@ -266,7 +266,9 @@ The plaintext is UTF-8 JSON of `EventBody` (tagged by `"type"`) or `DailyReport`
 
 ### 4.3 Passphrase wrapping
 
-The member and ally private keys are wrapped in the browser and stored on the instance as an opaque `WrappedSecret`:
+The member and ally private keys are wrapped in the browser and stored on the instance as an opaque `WrappedSecret`. (Protocol version 2, specified in §15 and not built, replaces the two with one key set for each account.)
+
+The format:
 
 ```json
 { "v": 1, "kdf": "argon2id13", "params": { "m_cost_kib": 65536, "t_cost": 3, "p_cost": 1 },
@@ -569,7 +571,7 @@ Sending to "the whole group" means sealing to keys the instance hands out, and a
 
 ### 10.1 Keys
 
-Every participant needs an X25519 encryption key, and every facilitator an Ed25519 signing key:
+Every participant needs an X25519 encryption key, and every facilitator an Ed25519 signing key. (In protocol version 2, specified in §15.6 and not built, both are the person's account keys.)
 
 | Who | Encryption key | Signing key |
 |---|---|---|
@@ -953,3 +955,236 @@ The checks run in that order, and the limits that belong to a phone (6 sends a m
 **The instance** sends one wake per person per notifier pass, before the emails and whatever happens to them, and marks each notification so it is pushed once. A relay that fails or is slow delays nothing: the email is the notification, and the push is a faster way to learn there is one.
 
 **What the relay and the push service learn:** that a phone has Faro Ally, which instance (by identity key and network address) woke it and when, and whether it was urgent. Not who the person is on the instance, whom they support, which member or device the item is about, or anything from the item.
+
+## 15. Account keys: protocol version 2
+
+**Status: specified and agreed by the maintainer on 2026-12-07, not built.** Nothing in the tree implements this section, and §1 to §14 still describe the code. Version 2 can't be reached from version 1 by an upgrade: an instance moves to it by starting again (§15.11). The choices it rests on are listed in §15.12.
+
+Version 1 has three kinds of key for a person. A member has a signing key and an encryption key (§4.3). An ally has an encryption key of their own, which can't sign (§4.3). Someone who is neither gets an ally key when they first open a group, and a facilitator without member keys gets a signing key sealed to it (§10.1). Each kind has its own passphrase, its own recovery code, its own way of changing them and its own limits on what its holder can do. A person who is both a member and an ally holds two key sets and four secrets.
+
+Version 2 has one kind: **every account has one key set, made once, whatever the person does on the instance.** Member, ally, participant and facilitator are relationships between accounts, recorded in signed lists that name those keys.
+
+### 15.1 What it replaces
+
+| Version 1 | Version 2 |
+|---|---|
+| Member keys and an ally key, each wrapped on its own (§4.3) | One account seed, wrapped once (§15.2, §15.3) |
+| Every member key has a passphrase. Only an ally key made in Faro Ally may have none | A passphrase is optional for every account. The recovery code is the one copy every account has |
+| A signed `KeyRewrap` for members, a sealed challenge for allies (§4.3) | A signed `KeyRewrap`, format 2, for everyone |
+| A safety code over the member's signing key and the ally's encryption key: one for each direction of a pair | A safety code over the two signing keys: one for each pair of people (§15.4) |
+| `AllyEndorsement` (§5) | `PersonEndorsement` (§15.4) |
+| Recipient manifest formats 1 to 3 (§5.1) | Format 4, which adds each ally's signing key (§15.5) |
+| Group keys that depend on what kind of person someone is (§10.1), and ally-only participants who can't write a message (§11.4) | Everyone's account keys. Everyone can sign (§15.6) |
+| An ally can replace a lost key (§4.3). A member who has lost every way in deletes their account | One replacement, for any account (§15.7) |
+| Another device needs the passphrase or the recovery code typed in | It can be given the keys by a device that is already unlocked (§15.8), and a browser can keep a copy under a passkey (§15.9) |
+
+**What doesn't change:** canonical encoding (§2); events, reports, the hash chain and what readers check (§3); items and their AAD (§4.1); `key_id`, `safety_code` and strict verification (§4.2); `WrappedSecret`, passphrase bytes and recovery codes (§4.3); `DeviceEndorsement` and the encryption key binding (§5); every device rule for manifests (§5.1) but the format; device requests, heartbeats and updates (§6 to §8); the roster log's entries, epochs, snapshots and client rules (§10.2 to §10.5, §10.8); a group message's header and body (§11.1, §11.2); block lists (§12); app sign-in and push (§14). A device still holds a device key and nothing else: it never holds account keys.
+
+### 15.2 The key set
+
+An account's keys come from one secret:
+
+- **The seed** is 32 random bytes, made in the client. It leaves the client only wrapped (§15.3), or sealed to another of the same person's devices (§15.8).
+- **The signing key** is the Ed25519 key whose seed is `BLAKE3-derive-key("faro account signing key v1", seed)`.
+- **The encryption key** is the X25519 key whose secret is `BLAKE3-derive-key("faro account encryption key v1", seed)`.
+- **The binding** is a `MemberEncKeyBinding` (§5), with the same bytes and the same tag as in version 1. Its `member_id` is the account's id, whatever the account does.
+
+The signing key is the account's identity. A safety code covers it, a device pins it at enrollment, and it signs the account's manifests, block lists, roster entries, messages and endorsements. The two keys are made together and replaced together (§15.7). Version 2 has no way to change one and keep the other.
+
+| Route | |
+|---|---|
+| `PUT /v1/me/keys` | `{sign_pubkey, enc_pubkey, enc_binding, wrapped_keys}`. Once: `409 keys_exist` afterwards. The instance verifies the binding and checks both keys as in §4.2 and §5.1 rule 4 |
+| `GET /v1/me/keys` | The same four fields |
+
+**When.** An account makes its keys before the first thing that needs them: enrolling a device, sending or accepting an invitation or a proposal, or opening a group. Clients offer it at the first sign-in. `POST /v1/invites/{token}/accept` carries no key, and answers `409 keys_required` to an account that has none. An account without keys can still sign in, and an admin can still administer.
+
+**Other people's keys.** Wherever the instance serves one person's key to another, it serves `{sign_pubkey, enc_pubkey, enc_binding}` together. A client uses an encryption key only after it has verified the binding under the signing key served with it. What that signing key is worth is §15.4.
+
+**Retired:** `wrapped_sign_key`, `wrapped_enc_key` and `recovery_wrapped`; `PUT /v1/me/ally-key`, `POST /v1/me/ally-key/challenge`, `PUT /v1/me/ally-key/wrapped` and `POST /v1/me/ally-key/replace`; `GET` and `PUT /v1/me/group-sign-key`; the tag `faro/ally-key-rewrap/v1`.
+
+### 15.3 Wrapped copies
+
+`wrapped_keys` is the seed, locked once for each way of opening it:
+
+```json
+{ "v": 2,
+  "recovery":   WrappedSecret,
+  "passphrase": WrappedSecret,
+  "passkeys":   [ PasskeyCopy ] }
+```
+
+- Each `WrappedSecret` is §4.3's, unchanged: the same key derivation, cipher, associated data and passphrase bytes. What it holds is the 32-byte seed.
+- **`recovery` is always there.** The recovery code is made and normalized as in §4.3. A client never writes `wrapped_keys` without it, and refuses to use one it is served without it.
+- **`passphrase` is optional.** A client offers to leave it out only where it keeps another copy the person can open on that device: Faro Ally's device copy (ALLY-APP.md §9.3) or a passkey copy (§15.9). Without either, the recovery code would be typed at every unlock.
+- **`passkeys`** is optional (§15.9), at most 8.
+- Readers ignore fields they don't know. To the instance this is a JSON object of at most 16 KiB and nothing more.
+
+After opening any copy, the client derives both keys from the seed, compares them with the stored public keys, and verifies the binding. A changed copy can't put other keys in their place.
+
+**Changing the copies.** The keys never change, only their copies. `PUT /v1/me/keys/wrapped` takes a signed `KeyRewrap`, flattened with `sig`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `instance_id` | string | |
+| `account_id` | string | |
+| `sign_pubkey` | 32 bytes | The account's signing key, which must be the stored one |
+| `issued_at_ms` | i64 | Within 5 minutes of the instance's clock, and later than the last change |
+| `wrapped_keys` | string | The **JSON text** of the new value, exactly as signed. The instance verifies, then parses and stores it |
+
+`signing_bytes = Canonical("faro/key-rewrap/v2").str(instance_id).str(account_id).fixed(sign_pubkey).i64(issued_at_ms).str(wrapped_keys)`.
+
+This is §4.3's member procedure, now the only one. Setting, changing or removing a passphrase, making a new recovery code, and adding or removing a passkey copy are all this request. Before uploading, the client opens the `recovery` and `passphrase` copies from the exact text it will send and checks the seed inside. A passkey copy can't be opened again without asking the person, so it is checked once, when it is made. A client removes the passphrase only together with a new recovery code, as today.
+
+### 15.4 Verifying a person
+
+**The safety code** of two people is `safety_code(a.sign_pubkey, b.sign_pubkey)`: §4.2's function, unchanged, over the two **signing** keys. There is one code for a pair of people. It is the same on both screens, and the same whichever of them is the member, in whichever group they meet.
+
+**The record.** When a person confirms that the codes match, their client signs a `PersonEndorsement`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `instance_id` | string | |
+| `signer_id` | string | The account that compared the code |
+| `subject_id` | string | The person it compared with, never the signer |
+| `subject_sign_pubkey` | 32 bytes | The subject's signing key, as the code covered it |
+| `endorsed_at_ms` | i64 | |
+
+`signing_bytes = Canonical("faro/person-endorsement/v1").str(instance_id).str(signer_id).str(subject_id).fixed(subject_sign_pubkey).i64(endorsed_at_ms)`. On the wire it is flattened with `sig`, like the endorsements of §5. It replaces `AllyEndorsement`, whose tag is retired.
+
+| Route | |
+|---|---|
+| `PUT /v1/me/endorsements/{user_id}` | A signed endorsement. One is kept for each subject, and a newer one replaces it |
+| `GET /v1/me/endorsements` | The caller's own. Nobody else is served them, the subject included |
+| `DELETE /v1/me/endorsements/{user_id}` | |
+
+The instance checks the signature against the signer's stored key, that the subject's key is the one it holds, and that the two people share an ally link in any state or a group. That only keeps junk out. No client relies on it.
+
+**What a client does with one.** A person is **verified** for the signed-in account when all of these hold:
+
+1. the endorsement verifies under the account's own signing key, which the client holds unlocked;
+2. it names this instance, this account as the signer and that person as the subject;
+3. `subject_sign_pubkey` is the signing key the instance serves for that person now;
+4. the encryption key served with it has a binding that verifies under that signing key (§15.2).
+
+Then the client treats that person's keys as checked wherever it meets them: as an ally to approve, as the member they support, as a participant to add to a group, as the author of a message. It asks for no second comparison. When rule 3 fails, the person has replaced their keys (§15.7): the client says so, shows the new code, and treats them as unverified until it is compared.
+
+Both people sign one at the same comparison. So a pair who partner up, each the other's ally, compare once.
+
+Version 1 has no such record for anyone but the member. An ally's note of which member key they compared is kept in one browser's `localStorage` (`web/src/lib/keys/verified.ts`), so it is lost with that browser and unknown to every other device they use.
+
+### 15.5 Recipient manifest, format 4
+
+Format 4 is format 3 (§5.1) with each ally's signing key:
+
+- `allies` entries are `{ally_id, sign_pubkey, enc_pubkey, name}`.
+- **Encoding:** as format 3 under the tag `faro/recipient-manifest/v4`, with `.str(ally_id).fixed(sign_pubkey).fixed(enc_pubkey).str(name)` for each ally. `prev_hash` is as in format 3.
+- `validate()` also refuses an ally without a `sign_pubkey`, and a device refuses a list in which one is unusable (§4.2), next to rule 4's check of the encryption keys.
+
+Every other rule of §5.1 stands: versions, the anchor, rollback, equivocation, forks, names, limits, and what the member's web app checks before it signs. **Format 4 is the only format in version 2.** Nobody signs formats 1 to 3, and devices and browsers refuse them as unknown.
+
+**Why the signing key is in the list.** A device shows the member who their allies are, by name and safety code (§5.1). The code is now over signing keys, so the device computes `safety_code(pinned member signing key, ally.sign_pubkey)` and shows the same digits the two people compared. The list is also the member's signed statement of which identity each reader is. A device doesn't check an ally's binding: it trusts the member's signature that the two keys belong together.
+
+**Approving an ally.** `POST /v1/me/allies/{ally_id}/approve` takes `{endorsement, manifest}` as today, where the endorsement is the member's `PersonEndorsement` of the ally and the manifest is the next version with the ally added. Before signing, the member's client requires the ally to be verified (§15.4), and it puts into the list exactly the signing key it endorsed and the encryption key bound to it. The instance requires both keys in the list to be the ones it holds for the ally. The link becomes active and the list is stored in one transaction, as today.
+
+**The ally's side.** The ally's client signs its own endorsement of the member when the ally confirms the code. Before it shows anything as coming from that member, or seals anything to them, it requires the member to be verified.
+
+### 15.6 Groups and messages
+
+§10.1's table becomes one row: a person's encryption key and signing key in a group are their account keys. Nothing is made on first opening a group, and nothing is sealed to an ally key.
+
+- **Roster.** `join` and `keys` changes always carry a `sign_pubkey`. The encoding (§10.2) keeps its optional form, so the bytes are unchanged, but `validate()` refuses an entry or a snapshot with a person who has none. The instance requires the keys in a `join` or `keys` change to be the account keys it holds, as today.
+- **Facilitators.** Anyone with unlocked keys can sign roster entries once the roster lists them as a facilitator. When a facilitator's browser asks before a join or someone else's key change (§10.7), it verifies the binding, and says whether the facilitator has verified that person (§15.4).
+- **Messages.** §11.1 reads "the author's account signing key", and the author's own copy (§11.2) is sealed to their account encryption key. Anyone with unlocked keys can write every kind of message. The content-free reach out of §11.4 remains for a person whose keys are locked, and for a device (§11.5).
+- **Marks.** A reader sees a message as **verified** when its author is verified for the reader (§15.4), and as *not yet verified* otherwise. The roster check of §11.3 is unchanged.
+- **Senders** check a recipient's keys against their own manifest (their allies), their endorsements (the member they support, or anyone they have verified) or the roster their browser verified (anyone else in a group), in that order.
+
+### 15.7 Replacing lost keys
+
+A person who can open no copy of their seed can't be helped by anyone: the instance holds only wrapped copies. They may start a new key set. `POST /v1/me/keys/replace` takes what `PUT /v1/me/keys` takes, for a new seed, and answers `{sign_pubkey, enc_pubkey, to_reapprove: [user ids]}`.
+
+Nothing carries over, because everything other people trusted was a statement about the old signing key. In one transaction the instance:
+
+1. marks the old keys revoked, drops their wrapped copies, and stores the new ones;
+2. for each **active** ally link the account has, **in either direction**: ends it, raising the `ally_removed` alert of an ally who leaves, with detail `rekeyed:<account id>`, and starts a **pending** link in its place, marked `rekeyed_at`. Links that were pending stay as they were;
+3. **removes each of the account's devices**, raising `device_removed` for each one that was active. A device pinned the old signing key at enrollment and accepts nothing signed by another, so it has to be enrolled again;
+4. deletes what the old key signed for the account: its recipient manifests, its block lists, and the endorsements it made. Endorsements that others made of the old key stop matching (§15.4, rule 3) and are deleted too;
+5. leaves the account in its groups. Its roster entry changes by a `keys` change that a facilitator signs (§10.7), and whole-group posting pauses until then.
+
+From then on it is the ordinary path. Each pair compares the new code, and each member signs a list. A member whose ally replaced their keys first signs the next version without the old key, as for an ally who left, and then approves (§15.5). A member who replaced their own keys starts a new list at version 1 and enrolls each device again. Items sealed to the old encryption key stay sealed to it.
+
+**Checkpoints follow the key.** A browser keeps its manifest checkpoint (§5.1) for each member **and signing key**, so the first list under a new key isn't refused as a rollback of the old one. A device needs no such rule: it is enrolled again, takes a new anchor, and starts its block list checkpoint (§12) again with it.
+
+**What a stolen session gains.** The old key can't prove anything, since it is lost, so this takes only a session. It is bounded as an ally's replacement is in version 1:
+
+- it needs a sign-in within the last 10 minutes (`403 reauth_required`);
+- the person is emailed at once, and so is everyone whose link ended;
+- it is refused for 24 hours after the last replacement (`409 keys_replaced_recently`);
+- it shares nothing: the new keys read nothing until a person compares the new code;
+- what it takes away (the account's access as an ally, and its devices' reporting) a session could already take away by leaving and by removing devices. Both are announced the same way and can't be switched off.
+
+Other refusals: `409 keys_required` (nothing to replace), `400 keys_unchanged`, and an account that is being deleted.
+
+### 15.8 Adding a device from one that is unlocked
+
+A person signed in on a second device (a browser or Faro Ally) can be given their seed by a device that holds it. The recovery code is then needed only when no device holds it.
+
+Both devices need a session for the same account. Call the new one N and the unlocked one U.
+
+1. N makes an X25519 key pair `(t_sk, t_pk)` for this one use, and shows `t_pk` as a QR code and as text: `https://<instance>/keys/send#k=<t_pk, base64url>`. The key is in the fragment, so the instance isn't sent it.
+2. U reads it by scanning or pasting. U asks the person to confirm, saying which account and that the other device must be their own and in front of them. U then opens its keys afresh, by fingerprint, passkey, passphrase or recovery code. Keys that are merely still unlocked aren't enough.
+3. U chooses `check`: six decimal digits, uniformly from `000000` to `999999`. It computes `sealed = crypto_box_seal(Canonical("faro/key-transfer/v1").str(instance_id).str(account_id).fixed(t_pk).str(check).fixed(seed), t_pk)` and sends `PUT /v1/me/key-transfers/{id}` with `{sealed}`, where `id` is the first 16 bytes of `BLAKE3-derive-key("faro key transfer id v1", t_pk)` as lowercase hex. Then U shows the digits, and nothing else about the transfer, until the person dismisses them.
+4. N asks `GET /v1/me/key-transfers/{id}` until it answers. N opens the box and checks the tag, the instance, the account and its own `t_pk` inside, then checks the seed against the stored public keys as after any unlock (§15.3). N forgets `t_sk`.
+5. N asks the person to type the digits U is showing, and compares them with `check` in constant time. N never shows `check` itself. It uses the seed only once they match. After three wrong entries it forgets the seed, and the transfer starts again from step 1.
+
+The instance keeps a transfer for 5 minutes, serves it once and deletes it. It accepts at most 512 bytes, one waiting transfer for an account, and 10 an hour. It serves a transfer only to a session of the account that stored it, and emails the person when one is stored.
+
+**What protects it.** Only N can open the box, so only N learns the seed and the digits. That proves the receiver. The digits prove the sender: anyone who knows `t_pk` can seal a box to it, and someone who photographed N's screen and has the instance's help could deliver a false seed together with public keys that match it. They can't read U's box, though, so theirs carries digits of their own, and N refuses it unless they guessed right: three chances in a million for each code N shows. The instance alone can't do even that, because `t_pk` is never sent to it. A transferred seed is then as sure as one opened with a recovery code.
+
+The digits do nothing for a person who is led to scan a code that isn't their own device's: the box is sealed before anything is typed. U's confirmation in step 2 stands against that, and so does serving a transfer only to the account's own sessions. They are typed, not compared by eye, so the step can't be passed without reading them.
+
+N keeps the seed as any client does after an unlock: in memory, and in a device copy or under a passkey if the person chooses.
+
+### 15.9 Passkey copies
+
+A browser has nowhere the instance can't reach to keep a key, which is why the web app asks for a secret at every unlock. A passkey gives it one: an authenticator computes a secret that only it can compute (the WebAuthn `prf` extension), and that secret opens a copy of the seed.
+
+```json
+{ "credential_id": "<base64url>", "prf_salt": "<32 bytes, base64url>",
+  "nonce": "<24 bytes, base64url>", "ciphertext": "<base64url>",
+  "label": "…", "added_at_ms": 0 }
+```
+
+- **Making one.** The browser creates a credential with the instance's host as relying-party id, user verification required and the `prf` extension asked for, and goes on only if the answer says `prf.enabled`. It then asks for an assertion from that credential alone (`allowCredentials`), again with user verification required, and with `prf.evalByCredential` mapping its id to `{first: prf_salt}`, a fresh random salt. With the 32-byte result `prf.results.first` as `out`: `key = BLAKE3-derive-key("faro passkey copy v1", out)` and `ciphertext = XChaCha20-Poly1305(key, nonce, seed, aad = Canonical("faro/passkey-copy/v1").str(instance_id).str(account_id).bytes(credential_id))`. The copy is added to `wrapped_keys` by a `KeyRewrap` (§15.3), so only someone holding the keys can add one.
+- **Opening one.** The browser asks for one assertion with every copy's credential in `allowCredentials` and each one's own salt in `prf.evalByCredential`, user verification required. It opens the copy of whichever credential answered. The checks of §15.3 follow.
+- **No sign-in.** The instance never sees or verifies the assertion. The browser makes the challenge itself, and nothing checks it. A passkey copy unlocks keys for someone who is already signed in. It is not a way to sign in, and signing in with a passkey (the note in `server/src/auth/passkey.rs`) is a separate thing that may later use the same credential.
+- `label` is what the person called it, at most 64 characters, shown in Settings next to `added_at_ms`. Removing a copy is a `KeyRewrap` without it.
+
+A passkey that a provider syncs between a person's devices opens the copy on each of them. That is the convenience, and it means the provider's account protects the keys as well. An authenticator without `prf` can't be used, and the client says so. The result is asked for in a second step, not at creation, because fewer authenticators give one then. The extension always uses the secret an authenticator keeps for requests with user verification, so a copy can't be opened without the device's own check. Faro Ally keeps its device copy (ALLY-APP.md §9.3) and doesn't use this.
+
+### 15.10 Limits
+
+- **One secret opens everything a person has.** In version 1 a stolen ally key reads what that person's members share with them and can sign nothing. In version 2 a stolen seed also signs as that person: their recipient list, their devices' approvals, their block lists, their messages. Devices still report what they see, and every list change is still shown on the member's devices.
+- **Endorsements can be withheld or replayed.** They are single signed statements, not a versioned list, so the instance can leave one out (the person shows as unverified, and the code is compared again) or serve an old one. An old one matters only together with the old key it names: an instance that also holds a signing key the subject has since replaced could present that key as verified. A recipient list has rollback protection (§5.1) and an endorsement doesn't.
+- **The instance learns who compared codes with whom.** Endorsements aren't sealed. It already knows every ally link and every group's participants.
+- **A group's only facilitator who replaces their keys** can't have the new ones signed into the roster by anyone, as in version 1 (§10.1).
+- **A new browser trusts what it is served,** as in §5.1 and §10.4. The web app itself is served by the instance, and that is as true of the page that receives a transferred seed as of the page that asks for a recovery code.
+- **One encryption key for each person, not for each device.** A person's devices share the seed, so a lost device that was unlocked can't be cut off alone: the person replaces their keys (§15.7). Per-device keys were not chosen, because every item would be sealed to every device of every reader and a new device couldn't read what came before it.
+
+### 15.11 Moving to version 2
+
+- `/.well-known/faro` answers `protocol: 2`. A device already refuses to enroll with an instance whose number isn't its own (`faro_client::enroll`), and the web app and Faro Ally do the same in version 2.
+- **There is no upgrade.** A version 1 ally key can't sign and wasn't derived from a seed, every safety code changes, and every manifest changes format. An instance moves by starting from an empty database: accounts are made again, keys are made again, devices are enrolled again and codes are compared again.
+- **New tags:** `faro/key-rewrap/v2`, `faro/person-endorsement/v1`, `faro/recipient-manifest/v4`, `faro/key-transfer/v1`, `faro/passkey-copy/v1`. **Retired:** `faro/ally-endorsement/v1`, `faro/key-rewrap/v1`, `faro/ally-key-rewrap/v1`, `faro/recipient-manifest/v1` to `v3`.
+- **Order of building.** §15.2 to §15.7 are one change and are the break. §15.8 and §15.9 add to it without another: `wrapped_keys` already has room for passkey copies, and a transfer changes nothing that is stored.
+- When it is built, this section is folded into §4.3, §5, §5.1, §10.1 and §11, and the shared vectors gain the seed derivation, format 4, `PersonEndorsement`, `KeyRewrap` format 2, a key transfer and a passkey copy.
+
+### 15.12 Choices this rests on
+
+The maintainer agreed to each of these on 2026-12-07. They are kept here because each has another answer that was not taken.
+
+1. **One secret for both roles** (§15.10, first limit). This is the point of the change, and also its cost.
+2. **Replacing keys removes the account's devices** (§15.7, step 3). The other choice was to leave them reporting under the old list until each is enrolled again. That keeps reports arriving that no approved ally can be served, and needs a link that is active without an approval, which version 1 chose not to have.
+3. **Endorsements are single statements** (§15.10, second limit). The other choice was one signed, versioned list for each account, with the rules of §5.1. It closes the replay for a browser that holds a checkpoint, and costs a second list for every member to keep in step with their recipient list.
+4. **Formats 1 to 3 are refused outright** (§15.5), not kept as readable.
+5. **A member may leave out the passphrase** where a device copy or a passkey copy exists (§15.3). Version 1 allows this only for an ally key in Faro Ally.
+6. **A key transfer proves both ends** (§15.8): the receiver by the key it showed, the sender by six typed digits. Without the digits, a false seed needed only sight of N's screen and the instance. They cost the person one more step.
