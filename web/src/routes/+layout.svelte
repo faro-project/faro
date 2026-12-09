@@ -56,7 +56,7 @@
 
 	// Pages that are a single form or message read better narrow.
 	let narrow = $derived(
-		/\/(signin|auth\/verify|invite|group-invite|setup|keys|privacy|licenses|app\/add)$/.test(
+		/\/(signin|auth\/verify|invite|group-invite|setup|keys|keys\/send|privacy|licenses|app\/add)$/.test(
 			page.url.pathname
 		)
 	);
@@ -254,11 +254,12 @@
 			</p>
 		</div>
 	{/if}
-	{#if (keyring.memberRecovered || keyring.allyRecovered) && !page.url.pathname.endsWith('/settings')}
+	{#if keyring.recovered && !page.url.pathname.endsWith('/settings') && !page.url.pathname.endsWith('/keys')}
 		<div class="notice warn" role="status">
 			<p>
-				You unlocked your {keyring.memberRecovered ? 'keys' : 'ally key'} with your recovery code.
-				<a href={resolve('/settings')}>Choose a new passphrase</a> so you don't need it next time.
+				You unlocked your keys with your recovery code.
+				<a href={resolve('/keys')}>Choose a passphrase or add a passkey</a> so you don't need it next
+				time.
 			</p>
 		</div>
 	{/if}

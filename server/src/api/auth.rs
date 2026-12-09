@@ -23,7 +23,7 @@ use crate::auth::{normalize_display_name, normalize_email, session};
 use crate::config::RegistrationMode;
 use crate::db::repo::auth_tokens::AppLink;
 use crate::db::repo::invites::{self, InviteKind};
-use crate::db::repo::{auth_tokens, member_keys, sessions, users};
+use crate::db::repo::{account_keys, auth_tokens, sessions, users};
 use crate::error::{AppError, AppResult};
 use crate::mailer::Email;
 use crate::ratelimit::Limit;
@@ -480,7 +480,8 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppRes
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MeResponse {
     pub user: users::User,
-    pub has_member_keys: bool,
+    /// The account has made its keys (`PUT /v1/me/keys`).
+    pub has_keys: bool,
     /// When this session signed in: deleting the account needs a sign-in
     /// within the last [`super::account::REAUTH_WINDOW_MS`].
     pub session_started_at_ms: i64,
@@ -518,14 +519,12 @@ pub async fn update_me(
     let user = users::by_id(state.db().pool(), &s.user.id)
         .await?
         .ok_or(AppError::Unauthorized)?;
-    let has_member_keys = member_keys::sign_pubkey(state.db().pool(), &user.id)
-        .await?
-        .is_some();
+    let has_keys = account_keys::has_keys(state.db().pool(), &user.id).await?;
     Ok(Json(MeResponse {
         name_is_default: name_is_default(&user.display_name, &user.email),
         deletion: user.deletion,
         user,
-        has_member_keys,
+        has_keys,
         session_started_at_ms: s.session_started_at_ms,
     }))
 }
@@ -535,14 +534,12 @@ pub async fn me(
     State(state): State<AppState>,
     s: session::SessionUser,
 ) -> AppResult<Json<MeResponse>> {
-    let has_member_keys = member_keys::sign_pubkey(state.db().pool(), &s.user.id)
-        .await?
-        .is_some();
+    let has_keys = account_keys::has_keys(state.db().pool(), &s.user.id).await?;
     Ok(Json(MeResponse {
         name_is_default: name_is_default(&s.user.display_name, &s.user.email),
         deletion: s.user.deletion,
         user: s.user,
-        has_member_keys,
+        has_keys,
         session_started_at_ms: s.session_started_at_ms,
     }))
 }

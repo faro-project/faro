@@ -12,11 +12,12 @@
 	import { place } from '#place';
 	import { onDestroy, untrack } from 'svelte';
 	import { describeError } from '../api.ts';
+	import type { AccountPublicKeys } from '../crypto/account.ts';
 	import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
 	import { count, dateTime } from '../format.ts';
 	import { instance } from '../instance.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
-	import { verifiedKey } from '../keys/verified.ts';
+	import { endorsements as personEndorsements } from '../keys/endorsements.svelte.ts';
 	import type { BlockListStatus, ChainLink, FeedEntry, Platform, User } from '../types.ts';
 	import Icon from '../ui/Icon.svelte';
 	import UnlockKeys from '../ui/UnlockKeys.svelte';
@@ -58,20 +59,21 @@
 	let {
 		memberId,
 		viewer,
-		keyKind,
-		memberSignPk = null,
+		viewing,
+		memberKeys = null,
 		nameOf = () => undefined,
 		deviceNames = {},
 		devicePlatforms = {}
 	}: {
 		memberId: string;
 		viewer: User;
-		keyKind: 'member' | 'ally';
+		/** Whose feed this is: the viewer's own (`member`), or a member they support (`ally`). */
+		viewing: 'member' | 'ally';
 		/**
-		 * For an ally: the member's signing key as the server reports it.
-		 * Trusted only once the ally compared it by safety code.
+		 * For an ally: the member's keys as the server reports them. Trusted
+		 * only once the ally compared the safety code (docs/PROTOCOL.md §5.2).
 		 */
-		memberSignPk?: string | null;
+		memberKeys?: AccountPublicKeys | null;
 		nameOf?: NameOf;
 		deviceNames?: Record<string, string>;
 		/** What each device is, where the page knows (the member's own device list). */
@@ -140,15 +142,15 @@
 	}, 120_000);
 	onDestroy(() => clearInterval(refresh));
 
-	let secret = $derived(
-		keyKind === 'member'
-			? keyring.member?.userId === viewer.id
-				? keyring.member.encSecret
-				: null
-			: keyring.ally?.userId === viewer.id
-				? keyring.ally.encSecret
-				: null
-	);
+	let secret = $derived(keyring.keys?.userId === viewer.id ? keyring.keys.encSecret : null);
+
+	// The viewer's own comparisons (an ally's checks start from them).
+	let loadError = $state('');
+	$effect(() => {
+		if (viewing === 'ally')
+			personEndorsements.load(viewer.id).catch((e) => (loadError = describeError(e)));
+	});
+	let comparisonsLoaded = $derived(viewing === 'member' || personEndorsements.list !== null);
 
 	// Lock clears what was decrypted.
 	$effect(() => {
@@ -210,11 +212,20 @@
 
 	/** The member key to check against, and where it came from. */
 	let memberKey = $derived.by((): MemberKey | null => {
-		if (keyKind === 'member') {
-			const k = keyring.member;
+		const k = keyring.keys;
+		if (viewing === 'member') {
 			return k && k.userId === viewer.id ? { pk: k.signPk, trust: 'own' } : null;
 		}
-		return allyMemberKey(memberSignPk, verifiedKey(viewer.id, memberId));
+		// An ally checks against the key they compared, even when the
+		// instance now serves another (docs/PROTOCOL.md §5.2). Until their
+		// comparisons are known (and the keys that read them are open) nothing
+		// is checked against a key the instance merely reports.
+		const inst = instance.info?.instance_id;
+		if (!k || k.userId !== viewer.id || !inst || !comparisonsLoaded) return null;
+		return allyMemberKey(
+			memberKeys?.sign_pubkey ?? null,
+			personEndorsements.endorsedKey(inst, k, memberId)
+		);
 	});
 
 	let keys = $derived(
@@ -376,15 +387,12 @@
 
 {#if !secret}
 	<div class="unlock-wrap">
-		<UnlockKeys kind={keyKind} user={viewer}>
-			{#snippet intro()}
-				<h2>Unlock to see the details</h2>
-				<p class="muted">
-					Below is what the server knows: what kind of thing happened, and when. The details are
-					encrypted; your {keyKind === 'member' ? 'keys open' : 'ally key opens'} them in {place.here}.
-				</p>
-			{/snippet}
-		</UnlockKeys>
+		<h2>Unlock to see the details</h2>
+		<p class="muted">
+			Below is what the server knows: what kind of thing happened, and when. The details are
+			encrypted; your keys open them in {place.here}.
+		</p>
+		<UnlockKeys user={viewer} />
 	</div>
 {/if}
 
@@ -427,11 +435,17 @@
 </div>
 
 {#if items && !error}
-	{#if keyKind === 'ally' && !memberKey}
+	{#if viewing === 'ally' && !memberKey}
 		<div class="notice warn">
 			<p>
-				Nothing here can be checked yet: this person hasn't set up their keys, so their computers'
-				signatures can't be confirmed.
+				{#if !secret}
+					Nothing here can be checked until you unlock your keys.
+				{:else if !comparisonsLoaded}
+					{loadError || 'Loading what you compared…'}
+				{:else}
+					Nothing here can be checked yet: this person hasn't set up their keys, so their computers'
+					signatures can't be confirmed.
+				{/if}
 			</p>
 		</div>
 	{:else if memberKey?.trust === 'unchecked'}
@@ -445,8 +459,8 @@
 	{:else if memberKey?.trust === 'changed'}
 		<div class="notice error" role="alert">
 			<p>
-				<strong>This person's key has changed</strong> since you compared safety codes. Items are checked
-				against the key you compared, so anything signed with the new one shows as not verified until
+				<strong>This person replaced their keys</strong> since you compared safety codes. Items are checked
+				against the keys you compared, so anything signed with the new one shows as not verified until
 				you compare the new code.
 			</p>
 		</div>
@@ -485,7 +499,7 @@
 				</ul>
 				<p class="small">
 					A computer can lose events it couldn't send (the server then also raises a “chain gap”
-					alert), or the server may be holding something back. Talk with {keyKind === 'member'
+					alert), or the server may be holding something back. Talk with {viewing === 'member'
 						? 'your allies'
 						: 'this person'} about it.
 				</p>
@@ -501,7 +515,7 @@
 		<p class="muted small" role="status">Checking each computer's history…</p>
 	{:else if memberKey && (memberKey.trust === 'own' || memberKey.trust === 'checked') && items.length}
 		<p class="muted small checked">
-			<Icon name="check" /> Every event and report below is signed by one of {keyKind === 'member'
+			<Icon name="check" /> Every event and report below is signed by one of {viewing === 'member'
 				? 'your'
 				: 'their'} computers, and their history has no gaps.
 		</p>

@@ -29,8 +29,8 @@ settings:
     # build-rust.sh builds arm64 only (devices and Apple Silicon Simulators).
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "4"
     # No Apple Developer team is configured in the repository. Set it
     # locally (or pass DEVELOPMENT_TEAM=... to xcodebuild) to run on a
     # device; CI builds unsigned with CODE_SIGNING_ALLOWED=NO.

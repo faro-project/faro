@@ -1,5 +1,6 @@
-// Passphrase and recovery-code wrapping of private keys (docs/PROTOCOL.md
-// §4.3), a port of `faro_crypto::passphrase`.
+// Passphrase and recovery-code wrapping of secrets (docs/PROTOCOL.md §4.3), a
+// port of `faro_crypto::passphrase`. What is wrapped is an account seed
+// (§4.3, `wrapped.ts`).
 //
 // Argon2id v1.3 (p = 1) derives a key from the passphrase; the secret is
 // sealed with XChaCha20-Poly1305 under it, with AAD `faro/wrapped-secret/v1`.
@@ -231,6 +232,28 @@ export async function deriveFor(
 		wipe(...forms);
 	}
 	throw new UnwrapError('wrong_passphrase');
+}
+
+/**
+ * Open `w` with `passphrase` in its NFC form only: `faro_crypto::unwrap_secret`
+ * of `passphrase_bytes`. Copies of an account seed (PROTOCOL.md §4.3) were
+ * never wrapped any other way, so there is no as-typed fallback. Wrong
+ * passphrase and damage look the same.
+ */
+export async function unwrapNfc(
+	w: unknown,
+	passphrase: string,
+	onProgress?: Progress
+): Promise<Bytes> {
+	const p = parseWrapped(w);
+	const k = await deriveFromBytes(passphraseBytes(passphrase), p.params, p.salt, onProgress);
+	try {
+		return xchacha20poly1305(k.key, p.nonce, AAD).decrypt(p.ct) as Bytes;
+	} catch {
+		throw new UnwrapError('wrong_passphrase');
+	} finally {
+		wipe(k.key);
+	}
 }
 
 /** `faro_crypto::unwrap_secret`. Wrong passphrase and damage look the same. */

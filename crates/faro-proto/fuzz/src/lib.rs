@@ -8,10 +8,11 @@
 //! decoded value promises (shape checks, canonical signing bytes).
 
 use faro_proto::api::{
-    request_signing_bytes, AllyKeyUpload, ApiError, DeviceEndorseRequest, DeviceState,
-    EnrollRequest, EnrollResponse, EventResult, EventsBatchRequest, EventsBatchResponse, FeedItem,
-    Heartbeat, HeartbeatResponse, MemberKeysResponse, Platform, ServerAlertKind, SignedHeartbeat,
-    SignedRecipientManifest, UpdatesInfo, WellKnown,
+    is_well_formed_key_transfer_id, request_signing_bytes, ApiError, ApproveAllyRequest,
+    DeviceEndorseRequest, DeviceState, EnrollRequest, EnrollResponse, EventResult,
+    EventsBatchRequest, EventsBatchResponse, FeedItem, Heartbeat, HeartbeatResponse, KeyTransfer,
+    MemberKeysResponse, MyEndorsements, MyKeys, Platform, ReplaceKeysResponse, ServerAlertKind,
+    SignedHeartbeat, SignedRecipientManifest, UpdatesInfo, WellKnown, KEY_TRANSFER_ID_LEN,
 };
 use faro_proto::block::{BlockList, DeviceInboxKey, SealedBlockList};
 use faro_proto::body::{
@@ -25,18 +26,17 @@ use faro_proto::group::{
     GroupMessage, GroupMessageKind, MessageRecipient, SealedGroupMessage, MAX_MESSAGE_RECIPIENTS,
 };
 use faro_proto::keys::{
-    key_id, safety_code, AllyEndorsement, AllyKeyRewrap, DeviceEndorsement, KeyRewrap,
-    ManifestAlly, ManifestRef, MemberEncKeyBinding, ProvenAllyKeyRewrap, RecipientManifest, Signed,
-    MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2, MANIFEST_FORMAT_V3, MAX_ALLY_NAME_BYTES,
-    MAX_MANIFEST_ALLIES,
+    key_id, safety_code, DeviceEndorsement, KeyRewrap, ManifestAlly, ManifestRef,
+    MemberEncKeyBinding, PersonEndorsement, RecipientManifest, Signed, MANIFEST_FORMAT,
+    MAX_ALLY_NAME_BYTES, MAX_MANIFEST_ALLIES,
+};
+use faro_proto::report::{
+    ActivityState, BlockScreenDay, CountedItem, DailyReport, FlaggedMoment, HealthSummary,
+    RatingCounts, ReportHeader, ReportUpload, TamperRecord, TimelineSpan,
 };
 use faro_proto::roster::{
     genesis_prev_hash, EpochRotation, GroupRole, RosterChange, RosterEntry, RosterSnapshot,
     RosterState,
-};
-use faro_proto::report::{
-    ActivityState, BlockScreenDay, CountedItem, DailyReport, FlaggedMoment, HealthSummary, RatingCounts,
-    ReportHeader, ReportUpload, TamperRecord, TimelineSpan,
 };
 use faro_proto::{
     genesis_hash, DeviceId, EncPublicKey, EncryptedItem, Envelope, EventKind, Hash32, InstanceId,
@@ -131,13 +131,18 @@ pub fn encoding(data: &[u8]) {
         };
         assert_eq!(enc(i) == enc(j), i == j, "canonical encoding is ambiguous");
 
-        let (x, y) = rest.split_at(i);
-        assert_eq!(safety_code(x, y), safety_code(y, x));
-        let code = safety_code(x, y);
-        assert_eq!(code.len(), 12 * 5 + 11);
-        assert!(code
-            .split(' ')
-            .all(|g| g.len() == 5 && g.bytes().all(|c| c.is_ascii_digit())));
+        // A safety code is over two account signing keys, in either order.
+        if let (Some(x), Some(y)) = (
+            rest.get(..32).and_then(SignPublicKey::from_slice),
+            rest.get(32..64).and_then(SignPublicKey::from_slice),
+        ) {
+            assert_eq!(safety_code(&x, &y), safety_code(&y, &x));
+            let code = safety_code(&x, &y);
+            assert_eq!(code.len(), 12 * 5 + 11);
+            assert!(code
+                .split(' ')
+                .all(|g| g.len() == 5 && g.bytes().all(|c| c.is_ascii_digit())));
+        }
     }
     let id = key_id(data);
     assert!(id.len() == 16 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
@@ -152,6 +157,10 @@ pub fn encoding(data: &[u8]) {
         assert_eq!(Hash32::from_prefixed_hex(&h.to_prefixed_hex()), Some(h));
     }
     ids!(data, s, InstanceId, DeviceId, UserId);
+    if is_well_formed_key_transfer_id(s) {
+        assert_eq!(s.len(), KEY_TRANSFER_ID_LEN);
+        assert!(s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+    }
     if let Some(k) = EventKind::parse(s) {
         assert_eq!(k.as_str(), s);
     }
@@ -295,19 +304,13 @@ fn check_manifest(m: &RecipientManifest) {
         assert!(m.version >= 1 && m.allies.len() <= MAX_MANIFEST_ALLIES);
         assert!(m.allies.windows(2).all(|w| w[0].ally_id < w[1].ally_id));
         assert!(m.allies.iter().all(|a| a.ally_id != m.member_id));
-        // A name only where it is signed, and bounded; a link to the
-        // previous version exactly in format 3 above version 1.
-        assert!([MANIFEST_FORMAT_V1, MANIFEST_FORMAT_V2, MANIFEST_FORMAT_V3].contains(&m.format));
-        assert_eq!(
-            m.prev_hash.is_some(),
-            m.format == MANIFEST_FORMAT_V3 && m.version > 1
-        );
+        // Only format 4; a link to the previous version exactly above
+        // version 1; names bounded.
+        assert_eq!(m.format, MANIFEST_FORMAT);
+        assert!(sb.starts_with(b"faro/recipient-manifest/v4\0"));
+        assert_eq!(m.prev_hash.is_some(), m.version > 1);
         for a in &m.allies {
-            assert_eq!(a.name.is_some(), m.format != MANIFEST_FORMAT_V1);
-            assert!(a
-                .name
-                .as_ref()
-                .is_none_or(|n| n.len() <= MAX_ALLY_NAME_BYTES));
+            assert!(a.name.len() <= MAX_ALLY_NAME_BYTES);
             if let Some(shown) = a.display_name() {
                 assert!(shown.len() <= MAX_ALLY_NAME_BYTES);
                 assert_eq!(faro_proto::keys::sanitize_ally_name(&shown), shown);
@@ -325,19 +328,31 @@ pub const API_TYPES: &[&str] = &[
     "MemberKeysResponse",
     "SignedRecipientManifest",
     "DeviceEndorseRequest",
-    "Signed<AllyEndorsement>",
+    "Signed<PersonEndorsement>",
     "Signed<KeyRewrap>",
     "EventsBatchResponse",
     "SignedHeartbeat",
     "HeartbeatResponse",
     "FeedItem",
     "ApiError",
-    "AllyKeyUpload",
-    "ProvenAllyKeyRewrap",
+    "MyKeys",
+    "ReplaceKeysResponse",
     "Signed<DeviceInboxKey>",
     "SealedBlockList",
     "Signed<BlockList>",
+    "MyEndorsements",
+    "ApproveAllyRequest",
+    "KeyTransfer",
 ];
+
+fn check_person_endorsement(e: &PersonEndorsement) {
+    let sb = e.signing_bytes();
+    assert!(sb.starts_with(b"faro/person-endorsement/v1\0"));
+    if e.validate().is_ok() {
+        assert_ne!(e.signer_id, e.subject_id);
+        assert!(e.signer_id.is_well_formed() && e.subject_id.is_well_formed());
+    }
+}
 
 /// `api`: the first byte picks one of [`API_TYPES`], the rest is its JSON.
 /// Returns whether it decoded.
@@ -353,9 +368,6 @@ pub fn api(data: &[u8]) -> bool {
         4 => roundtrip::<MemberKeysResponse>(json)
             .inspect(|r| {
                 let _ = r.member_enc_key.body.signing_bytes();
-                for a in &r.allies {
-                    let _ = a.body.signing_bytes();
-                }
             })
             .is_some(),
         5 => roundtrip::<SignedRecipientManifest>(json)
@@ -366,14 +378,12 @@ pub fn api(data: &[u8]) -> bool {
                 let _ = d.body.signing_bytes();
             })
             .is_some(),
-        7 => roundtrip::<Signed<AllyEndorsement>>(json)
-            .inspect(|a| {
-                let _ = a.body.signing_bytes();
-            })
+        7 => roundtrip::<Signed<PersonEndorsement>>(json)
+            .inspect(|e| check_person_endorsement(&e.body))
             .is_some(),
         8 => roundtrip::<Signed<KeyRewrap>>(json)
             .inspect(|k| {
-                let _ = k.body.signing_bytes();
+                assert!(k.body.signing_bytes().starts_with(b"faro/key-rewrap/v2\0"));
             })
             .is_some(),
         9 => roundtrip::<EventsBatchResponse>(json).is_some(),
@@ -386,16 +396,18 @@ pub fn api(data: &[u8]) -> bool {
         11 => roundtrip::<HeartbeatResponse>(json).is_some(),
         12 => roundtrip::<FeedItem>(json).is_some(),
         13 => roundtrip::<ApiError>(json).is_some(),
-        14 => roundtrip::<AllyKeyUpload>(json).is_some(),
-        15 => roundtrip::<ProvenAllyKeyRewrap>(json)
-            .inspect(|r| {
-                assert!(r
+        14 => roundtrip::<MyKeys>(json)
+            .inspect(|k| {
+                let p = k.public();
+                assert_eq!((p.sign_pubkey, p.enc_pubkey), (k.sign_pubkey, k.enc_pubkey));
+                assert!(p
+                    .enc_binding
                     .body
-                    .proof_bytes()
-                    .starts_with(b"faro/ally-key-rewrap/v1\0"));
-                let _ = r.body.proof(&[0; 32]);
+                    .signing_bytes()
+                    .starts_with(b"faro/member-enc-key/v1\0"));
             })
             .is_some(),
+        15 => roundtrip::<ReplaceKeysResponse>(json).is_some(),
         16 => roundtrip::<Signed<DeviceInboxKey>>(json)
             .inspect(|k| {
                 let _ = k.body.validate();
@@ -410,7 +422,7 @@ pub fn api(data: &[u8]) -> bool {
                 let _ = s.validate();
             })
             .is_some(),
-        _ => roundtrip::<Signed<BlockList>>(json)
+        18 => roundtrip::<Signed<BlockList>>(json)
             .inspect(|l| {
                 // Only a list that validates is hashed, as readers do.
                 if l.body.validate().is_ok() {
@@ -420,6 +432,20 @@ pub fn api(data: &[u8]) -> bool {
                 }
             })
             .is_some(),
+        19 => roundtrip::<MyEndorsements>(json)
+            .inspect(|m| {
+                for e in &m.endorsements {
+                    check_person_endorsement(&e.body);
+                }
+            })
+            .is_some(),
+        20 => roundtrip::<ApproveAllyRequest>(json)
+            .inspect(|r| {
+                check_person_endorsement(&r.endorsement.body);
+                check_manifest(&r.manifest.body);
+            })
+            .is_some(),
+        _ => roundtrip::<KeyTransfer>(json).is_some(),
     }
 }
 
@@ -473,7 +499,10 @@ pub fn group(data: &[u8]) -> bool {
                 assert!(sb.starts_with(b"faro/group-roster/v1\0"));
                 assert_eq!(e.hash(), Hash32::of(&sb));
                 assert_eq!((e.head().seq, e.head().hash), (e.seq, e.hash()));
-                assert!(e.changes.windows(2).all(|w| w[0].user_id() < w[1].user_id()));
+                assert!(e
+                    .changes
+                    .windows(2)
+                    .all(|w| w[0].user_id() < w[1].user_id()));
                 // As the first entry of a new roster: if it passes the
                 // checks, applying it makes it the checkpoint.
                 let mut state = RosterState::new(e.instance_id.clone(), e.group_id.clone());
@@ -792,43 +821,57 @@ fn report_upload() -> ReportUpload {
 
 fn manifest() -> RecipientManifest {
     RecipientManifest {
-        format: MANIFEST_FORMAT_V1,
+        format: MANIFEST_FORMAT,
         instance_id: inst(),
         member_id: member(),
         version: 3,
-        prev_hash: None,
+        prev_hash: Some(Hash32([4; 32])),
         issued_at_ms: T0,
         member_enc_pubkey: EncPublicKey([1; 32]),
         allies: vec![
             ManifestAlly {
                 ally_id: UserId::new("usr_a"),
+                sign_pubkey: SignPublicKey([5; 32]),
                 enc_pubkey: EncPublicKey([2; 32]),
-                name: None,
+                name: "Zoë 🙏".into(),
             },
             ManifestAlly {
                 ally_id: UserId::new("usr_b"),
+                sign_pubkey: SignPublicKey([6; 32]),
                 enc_pubkey: EncPublicKey([3; 32]),
-                name: None,
+                name: String::new(),
             },
         ],
     }
 }
 
-/// `manifest()` in format 2, with ally names.
-fn manifest_v2() -> RecipientManifest {
-    let mut m = manifest();
-    m.format = MANIFEST_FORMAT_V2;
-    m.allies[0].name = Some("Zoë 🙏".into());
-    m.allies[1].name = Some(String::new());
-    m
+/// A first manifest: version 1, no link back, no allies.
+fn manifest_first() -> RecipientManifest {
+    RecipientManifest {
+        version: 1,
+        prev_hash: None,
+        allies: vec![],
+        ..manifest()
+    }
 }
 
-/// `manifest_v2()` in format 3, linked to a previous version.
-fn manifest_v3() -> RecipientManifest {
-    let mut m = manifest_v2();
-    m.format = MANIFEST_FORMAT_V3;
-    m.prev_hash = Some(Hash32([4; 32]));
-    m
+fn person_endorsement() -> PersonEndorsement {
+    PersonEndorsement {
+        instance_id: inst(),
+        signer_id: member(),
+        subject_id: UserId::new("usr_a"),
+        subject_sign_pubkey: SignPublicKey([5; 32]),
+        endorsed_at_ms: T0,
+    }
+}
+
+fn enc_binding() -> Signed<MemberEncKeyBinding> {
+    signed(MemberEncKeyBinding {
+        instance_id: inst(),
+        member_id: member(),
+        member_enc_pubkey: EncPublicKey([1; 32]),
+        endorsed_at_ms: T0,
+    })
 }
 
 fn signed<T>(body: T) -> Signed<T> {
@@ -893,7 +936,7 @@ fn genesis_entry() -> RosterEntry {
                 user_id: ally(),
                 role: GroupRole::Participant,
                 enc_pubkey: EncPublicKey([2; 32]),
-                sign_pubkey: None,
+                sign_pubkey: Some(SignPublicKey([2; 32])),
             },
             RosterChange::Join {
                 user_id: member(),
@@ -950,6 +993,17 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
     add("encoding", "key-json", json(&key));
     add("encoding", "key-raw", key.0.to_vec());
     add("encoding", "nonce-raw", vec![3; 24]);
+    // Two length bytes, then two signing keys for the safety code.
+    add(
+        "encoding",
+        "two-keys-raw",
+        [&[7, 9][..], &[0x5a; 32], &[0xa5; 32]].concat(),
+    );
+    add(
+        "encoding",
+        "key-transfer-id",
+        b"0123456789abcdef0123456789abcdef".to_vec(),
+    );
     add("encoding", "sig-json", json(&Signature([1; 64])));
     add(
         "encoding",
@@ -1056,19 +1110,7 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
             &MemberKeysResponse {
                 member_id: member(),
                 member_sign_pubkey: key,
-                member_enc_key: signed(MemberEncKeyBinding {
-                    instance_id: inst(),
-                    member_id: member(),
-                    member_enc_pubkey: EncPublicKey([1; 32]),
-                    endorsed_at_ms: T0,
-                }),
-                allies: vec![signed(AllyEndorsement {
-                    instance_id: inst(),
-                    member_id: member(),
-                    ally_id: ally(),
-                    ally_enc_pubkey: EncPublicKey([2; 32]),
-                    endorsed_at_ms: T0,
-                })],
+                member_enc_key: enc_binding(),
             },
         ),
         api("SignedRecipientManifest", &signed(manifest())),
@@ -1086,26 +1128,15 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
                 },
             }),
         ),
-        api(
-            "Signed<AllyEndorsement>",
-            &signed(AllyEndorsement {
-                instance_id: inst(),
-                member_id: member(),
-                ally_id: ally(),
-                ally_enc_pubkey: EncPublicKey([2; 32]),
-                endorsed_at_ms: T0,
-            }),
-        ),
+        api("Signed<PersonEndorsement>", &signed(person_endorsement())),
         api(
             "Signed<KeyRewrap>",
             &signed(KeyRewrap {
                 instance_id: inst(),
-                member_id: member(),
+                account_id: member(),
                 sign_pubkey: key,
                 issued_at_ms: T0,
-                wrapped_sign_key: r#"{"v":1}"#.into(),
-                wrapped_enc_key: r#"{"v":1}"#.into(),
-                recovery_wrapped: r#"{"v":1}"#.into(),
+                wrapped_keys: r#"{"v":2}"#.into(),
             }),
         ),
         api(
@@ -1168,25 +1199,45 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
             },
         ),
         api(
-            "AllyKeyUpload",
-            &AllyKeyUpload {
-                enc_pubkey: EncPublicKey([2; 32]),
-                wrapped_privkey: serde_json::json!({"v": 1, "kdf": {"m": 65536, "t": 3}}),
+            "MyKeys",
+            &MyKeys {
+                sign_pubkey: key,
+                enc_pubkey: EncPublicKey([1; 32]),
+                enc_binding: enc_binding(),
+                wrapped_keys: serde_json::json!({
+                    "v": 2,
+                    "recovery": {"v": 1, "kdf": {"m": 65536, "t": 3}},
+                    "passkeys": [{"credential_id": "AAEC", "label": "Phone"}],
+                }),
             },
         ),
-        api("ProvenAllyKeyRewrap", &{
-            let body = AllyKeyRewrap {
-                instance_id: inst(),
-                ally_id: ally(),
-                enc_pubkey: EncPublicKey([2; 32]),
-                issued_at_ms: T0,
-                wrapped_privkey: r#"{"v":1}"#.into(),
-            };
-            ProvenAllyKeyRewrap {
-                proof: body.proof(&[7; 32]),
-                body,
-            }
-        }),
+        api(
+            "ReplaceKeysResponse",
+            &ReplaceKeysResponse {
+                sign_pubkey: key,
+                enc_pubkey: EncPublicKey([1; 32]),
+                to_reapprove: vec![ally(), UserId::new("usr_b")],
+            },
+        ),
+        api(
+            "MyEndorsements",
+            &MyEndorsements {
+                endorsements: vec![signed(person_endorsement())],
+            },
+        ),
+        api(
+            "ApproveAllyRequest",
+            &ApproveAllyRequest {
+                endorsement: signed(person_endorsement()),
+                manifest: signed(manifest()),
+            },
+        ),
+        api(
+            "KeyTransfer",
+            &KeyTransfer {
+                sealed: vec![0xa5; 200],
+            },
+        ),
     ];
     for (name, bytes) in samples {
         add("api", &name.replace(['<', '>'], "-"), bytes);
@@ -1205,13 +1256,8 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
     add("api", "FeedItem-event", with_selector("FeedItem", &feed));
     add(
         "api",
-        "SignedRecipientManifest-v2",
-        with_selector("SignedRecipientManifest", &signed(manifest_v2())),
-    );
-    add(
-        "api",
-        "SignedRecipientManifest-v3",
-        with_selector("SignedRecipientManifest", &signed(manifest_v3())),
+        "SignedRecipientManifest-first",
+        with_selector("SignedRecipientManifest", &signed(manifest_first())),
     );
     add(
         "api",
@@ -1366,5 +1412,9 @@ mod tests {
                 .iter()
                 .any(|(t, _, b)| *t == "api" && usize::from(b[0]) == i));
         }
+        // The samples pass the checks, so the target reaches its asserts.
+        assert!(manifest().validate().is_ok());
+        assert!(manifest_first().validate().is_ok());
+        assert!(person_endorsement().validate().is_ok());
     }
 }

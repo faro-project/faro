@@ -3,6 +3,7 @@
 **Status:** Phases A to C (§20) are built and in the tree, as of 2026-11-29 (`release-0.1.1`). This document is still the design: where it and the code differ, §15 and §16 are regenerated from the code and the code is right. Working name during design: "Circles".
 **Changes in v0.2 (2026-11-26):** decisions on every open question (§22), and every limit explained in Appendix A. The feature is now **groups**, led by **facilitators**. Groups can be **listed** in a directory on the instance and joined by request (§8.8). Groups have **no size limit**, and §10.5 covers what that changes.
 **Replaced:** the "Optional groups (Phase 2)" plan that ARCHITECTURE.md §4.3 once had; that section now points here.
+**Changed in 0.4.0-beta.1:** everyone has one set of keys, not a member key and an ally key, and anyone with keys can write in a group (§7.1, §10.2, §10.3, decision 6). Names of endpoints and fields below are as they were in v0.2 unless noted.
 **Depends on:** ally links, recipient manifests and safety codes ([ARCHITECTURE.md §5.2](ARCHITECTURE.md#52-key-lifecycle), [PROTOCOL.md §5.1](PROTOCOL.md)), the notifier (§5.4), and account deletion (§12).
 
 ---
@@ -114,11 +115,11 @@ These are the core of the feature. Each proposal is between two people who are b
 
 | Kind | Sent by | Meaning | Sender needs | Recipient needs |
 |---|---|---|---|---|
-| **Request** ("Ask *Jo* to be my ally") | A | B becomes A's ally | A member key | An ally key (B creates one on accepting if needed) |
-| **Offer** ("Offer to be *Jo*'s ally") | B | B becomes A's ally | An ally key (B creates one on sending if needed) | A member key |
-| **Partnership** ("Partner up with *Jo*") | A | Each becomes the other's ally | Member and ally keys | Member and ally keys (created on accepting if needed) |
+| **Request** ("Ask *Jo* to be my ally") | A | B becomes A's ally | Keys | Keys (B creates them on accepting if needed) |
+| **Offer** ("Offer to be *Jo*'s ally") | B | B becomes A's ally | Keys (B creates them on sending if needed) | Keys |
+| **Partnership** ("Partner up with *Jo*") | A | Each becomes the other's ally | Keys | Keys (created on accepting if needed) |
 
-When a person can't take part in a kind (for example, they have no member key, so nobody can be their ally yet), the roster simply doesn't show that action for them. It never says why.
+"Keys" is the one set of keys each person has since 0.4.0-beta.1, whether they are a member, an ally or both ([member guide](MEMBER-GUIDE.md#ways-to-open-your-keys)). When a person can't take part in a kind (for example, they have no keys yet, so nobody can be their ally yet), the roster simply doesn't show that action for them. It never says why.
 
 A proposal can carry an optional **note** of up to 500 characters ("Would you be my Thursday call?"). The note is encrypted to the recipient and signed by the sender (§10.2).
 
@@ -128,7 +129,7 @@ A proposal can carry an optional **note** of up to 500 characters ("Would you be
 A: "Ask B to be my ally"  ──▶  proposal(request, open)
                                    │  B is notified (normal)
                                    ▼
-B: Accept ── creates or unlocks B's ally key ──▶ ally_link(A←B, pending)   [same as an email invite accepted]
+B: Accept ── creates or unlocks B's keys ──▶ ally_link(A←B, pending)   [same as an email invite accepted]
 B: Decline ─────────────────────────────────────▶ proposal(not_accepted)    [A sees "Not accepted"]
                                    │  A is notified: "B accepted"
                                    ▼
@@ -141,15 +142,15 @@ Accepting a request is the same server operation as accepting an email invite to
 ### 7.3 Offer: B offers to be A's ally
 
 ```
-B: "Offer to be A's ally" ── B's ally key must exist ──▶ proposal(offer, open, ally_key_id)
+B: "Offer to be A's ally" ── B's keys must exist ──▶ proposal(offer, open, ally_key_id)
                                    │  A is notified (normal)
                                    ▼
-A: Accept ──▶ ally_link(A←B, pending) using B's *current* ally key
+A: Accept ──▶ ally_link(A←B, pending) using B's *current* keys
           ──▶ A's client goes straight to "Compare safety codes" and approve
 A: Decline ─▶ proposal(not_accepted)
 ```
 
-An offer is the mirror image of a request: B has done their half up front, so A's acceptance and approval can happen in one sitting. A can also accept now and compare codes later; the link waits in `pending` as any other does. If B's ally key has changed since the offer, the link uses B's current key, and the safety code reflects it.
+An offer is the mirror image of a request: B has done their half up front, so A's acceptance and approval can happen in one sitting. A can also accept now and compare codes later; the link waits in `pending` as any other does. If B's keys have changed since the offer, the link uses B's current keys, and the safety code reflects it.
 
 ### 7.4 Partnership: A and B become each other's allies
 
@@ -333,7 +334,7 @@ Proposal notes, join-request notes and reach-out messages are written by one per
 
 - **Encryption:** a random content key with XChaCha20-Poly1305, wrapped with `crypto_box_seal` for each recipient's encryption key and for the sender's own key, so they can see what they sent. This is the same construction as reports (ARCHITECTURE.md §5.1). At most 32 recipients per item, plus the sender (Appendix A).
 - **Authenticity:** the author signs `{instance_id, group_id, item_id, kind, recipients, ciphertext hash}` with their member signing key. Without the signature, an operator who knows everyone's public keys could forge a message "from" anyone.
-- **Phases A and B:** only senders with a member signing key can attach a note or message. Ally-only participants can still send proposals, join requests and content-free reach-outs, which the UI marks *"Sent through the server. Can't be verified."*
+- **Who can send:** since 0.4.0-beta.1, anyone with keys can attach a note or message, whether or not they are an ally. Before that, only senders with a member signing key could, and ally-only participants could still send proposals, join requests and content-free reach-outs, which the UI marked *"Sent through the server. Can't be verified."*
 - **Recipients' keys:** in Phase B, messages go only to the sender's own allies (keys the sender already signed in their manifest), people the sender has a link with, or the facilitators (keys shown with a "not yet verified" note until Phase C). Sealing to arbitrary participants needs the roster rules in §10.3.
 - **As built (Phase C):** the instance says who a message goes to and serves their keys, and the browser checks every one before sealing. Your allies' keys must be the ones in your own signed manifest (whether someone is your ally is worked out from it, never taken from the instance). In a group, everyone else's key must be theirs in the roster your browser verified, and a facilitator must be one in it. Anyone you didn't choose, or a key that doesn't match, is refused and nothing is sealed. Two kinds of key can't be checked and are sealed to with a "not yet verified" note: people outside any group you have a link with but who aren't your allies, and the facilitators of a group you ask to join (you can't read its roster yet). Readers check the author's signing key against the verified roster too, except on a join request's note, whose author isn't in the group yet.
 
@@ -341,7 +342,7 @@ Proposal notes, join-request notes and reach-out messages are written by one per
 
 Sending check-ins to "the whole group" means sealing to keys the server hands out, and the server could slip in a key of its own. Phase C closes that, in the same spirit as the recipient manifest:
 
-1. **Keys.** Everyone in the group needs an X25519 encryption key to receive group content. Members use their member key and allies their ally key. Anyone with neither creates one when they join. Signing keys (Ed25519): members reuse their member signing key. An ally-only person creates one, wrapped with their existing passphrase, **when they become a facilitator** (at group creation or when given the role, with a one-screen explanation; decision 6) or the first time they write group content.
+1. **Keys.** Everyone in the group needs an X25519 encryption key to receive group content. Since 0.4.0-beta.1 everyone uses their one set of keys, so anyone with keys can write group content, and anyone without keys makes them when they join. Signing keys (Ed25519) are part of that same set, so no separate key is made when someone becomes a facilitator (decision 6). Before 0.4.0-beta.1, members used a member key and allies an ally key, and an ally-only person created a signing key, wrapped with their existing passphrase, **when they became a facilitator** (at group creation or when given the role, with a one-screen explanation) or the first time they wrote group content.
 2. **Roster log.** Every change (join, leave, removal, role change, key rotation, epoch rotation) is an entry `{group_id, seq, prev_hash, at, change}`, signed by a facilitator. It is domain-separated as `faro/group-roster/v1` and encoded like PROTOCOL.md §5.1. An entry is valid only if its signer was a facilitator in the roster as of the previous entry. The first entry is signed by the creator. Because it is a hash-chained log of changes, not a re-signed full list, its cost per change doesn't grow with the group (§10.5).
 3. **Checkpoints.** Every 256 entries, and whenever a facilitator's client chooses, a facilitator signs a snapshot of the full roster at that `seq`. A new joiner fetches the latest snapshot and the entries after it, not the whole history.
 4. **Client rules.** Each client keeps its accepted `(seq, hash)` and applies only entries that extend it. A fork, a rollback or a bad signature is refused, and the client keeps its last accepted roster and shows a warning. These are the same rules as devices apply to recipient manifests (PROTOCOL.md §5.1).
@@ -691,7 +692,7 @@ Authorization is checked on every route against `group_participants` (state `act
 |---|---|---|
 | **A: Groups core** | Groups, invites, roster and history (paged), roles, request/offer/partnership, decline privacy, "Compare at your next meeting", meeting schedule and reminders, bulk invites, **listed groups, the directory and join requests (without notes)**, optional participant limits, admin settings and metadata view, notifications, deletion handling. | None |
 | **B: Support** | Reach out (to allies, facilitators and named people) with quiet-hours bypass, signed and encrypted notes on proposals and join requests, opt-in status and ally sharing, pairing suggestions, proposal blocks. | Signatures and sealing with existing keys |
-| **C: Shared** | Participant keys (and signing keys for ally-only facilitators), the signed roster log with snapshots, epoch keys, the group safety code, check-ins and replies, whole-group reach out in groups of 32 or fewer. | Roster log (`faro/group-roster/v1`), epoch keys |
+| **C: Shared** | Participant keys (one set per person), the signed roster log with snapshots, epoch keys, the group safety code, check-ins and replies, whole-group reach out in groups of 32 or fewer. | Roster log (`faro/group-roster/v1`), epoch keys |
 
 All three phases are built (the tests in §19 are the evidence). They were planned to follow independently, and shipped in order. Phase A took the place ARCHITECTURE.md's old roadmap gave groups.
 
@@ -720,7 +721,7 @@ All three phases are built (the tests in §19 are the evidence). They were plann
 3. **Naming: "group" and "facilitator".** "Participant" stays, to avoid confusion with "member".
 4. **Reach outs respect quiet hours,** with a per-person "let *Sam*'s reach outs through quiet hours" setting (§8.3).
 5. **Turning status sharing off tells nobody.** The dot reads *Not shared*, the same as never having shared (§8.2).
-6. **Ally-only facilitators create a signing key when they become a facilitator,** in Phase C (§10.3).
+6. **Ally-only facilitators create a signing key when they become a facilitator,** in Phase C (§10.3). *Superseded in 0.4.0-beta.1: everyone has one set of keys, so no separate signing key is made.*
 7. **Groups have no size limit.** Facilitators may set an optional limit. The consequences are dealt with in §10.5: epoch keys for whole-group content, a signed roster log with snapshots, 32-recipient limits on named audiences and facilitators, and scale-aware defaults for notifications.
 
 8. **The directory is never visible signed out.** There is no public page, no unauthenticated route, and nothing in emails (§8.8).

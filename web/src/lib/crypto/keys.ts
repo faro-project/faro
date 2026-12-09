@@ -11,7 +11,11 @@ import { Canonical, hash } from './canonical.ts';
 
 // ---- Ed25519 -------------------------------------------------------------
 
-/** A fresh Ed25519 seed (the 32 bytes `SigningKey::to_bytes` returns). */
+/**
+ * A fresh Ed25519 seed (the 32 bytes `SigningKey::to_bytes` returns). An
+ * account's signing key is derived from its seed instead (`account.ts`);
+ * this is for keys that aren't an account's.
+ */
 export function newSigningSeed(): Bytes {
 	return randomBytes(32);
 }
@@ -102,8 +106,9 @@ export function keyId(pubkey: Uint8Array): string {
 }
 
 /**
- * The safety code a member and an ally compare: 12 groups of 5 digits from
- * the member's signing key and the ally's encryption key. Order-independent.
+ * The safety code two people compare (PROTOCOL.md §4.2, §5.2): 12 groups of
+ * 5 digits from their two account signing keys. Order-independent, so there
+ * is one code for a pair of people, the same on both screens.
  */
 export function safetyCode(a: Uint8Array, b: Uint8Array): string {
 	const [lo, hi] = compare(a, b) <= 0 ? [a, b] : [b, a];

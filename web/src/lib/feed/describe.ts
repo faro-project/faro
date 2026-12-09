@@ -267,8 +267,17 @@ function describeAlert(
 			const rekeyed = after('rekeyed:');
 			if (rekeyed) {
 				const n = who(rekeyed);
+				// The member replaced their own keys: one entry for all of
+				// their allies, whose links ended together (PROTOCOL.md §4.3).
+				if (rekeyed === e.member_id) {
+					return {
+						title: n ? `${n} replaced their keys` : 'The member replaced their keys',
+						text: 'All of their allies stay off the ally list until the member compares the new safety code with each of them and approves them again. Their computers and phones were removed and have to be enrolled again.',
+						tone: 'info'
+					};
+				}
 				return {
-					title: n ? `${n} replaced their ally key` : 'An ally replaced their key',
+					title: n ? `${n} replaced their keys` : 'An ally replaced their keys',
 					text: 'They stay off the ally list until the member compares the new safety code with them and approves them again.',
 					tone: 'info'
 				};

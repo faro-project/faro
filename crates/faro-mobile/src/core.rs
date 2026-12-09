@@ -319,11 +319,10 @@ impl FaroCore {
 
     /// Who this phone reports to: the recipient manifest the member signed,
     /// as the device verified and stored it (no network). Each ally comes
-    /// with the safety code of the member's key and theirs, which the
-    /// member's web app shows next to each ally's name, and, from a format 2
-    /// manifest, the name the member signed (sanitized again here), so the
-    /// instance can't put a false name next to a real key. A format 1
-    /// manifest names no one. Call [`FaroCore::upload_pending`] first to
+    /// with the safety code of the member's signing key and theirs, which
+    /// the member's web app shows next to each ally's name, and the name the
+    /// member signed (sanitized again here), so the instance can't put a
+    /// false name next to a real key. Call [`FaroCore::upload_pending`] first to
     /// pick up a newer manifest.
     pub fn allies(&self) -> Result<RecipientsInfo, FaroError> {
         let e = self.enrollment_record()?;
@@ -332,7 +331,7 @@ impl FaroCore {
                 Ok(o.current_recipients(&e.member_sign_pubkey, &e.member_id)?)
             })?
             .ok_or(FaroError::NotApproved)?;
-        let member = e.member_sign_pubkey.as_bytes();
+        let member = &e.member_sign_pubkey;
         let refusal = lock(&self.store).get::<ManifestRefusal>(MANIFEST_REFUSED)?;
         Ok(RecipientsInfo {
             instance_name: e.instance_name.clone(),
@@ -346,7 +345,7 @@ impl FaroCore {
                 .map(|a| AllyRecord {
                     ally_id: a.ally_id.to_string(),
                     name: a.display_name(),
-                    safety_code: safety_code(member, a.enc_pubkey.as_bytes()),
+                    safety_code: safety_code(member, &a.sign_pubkey),
                 })
                 .collect(),
             manifest_warning: refusal.as_ref().map(|r| r.reason.clone()),

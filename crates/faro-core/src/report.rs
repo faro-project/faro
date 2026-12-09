@@ -1088,7 +1088,10 @@ mod tests {
         let got = open_report(&up, &dev_key.public(), &f.member, &f.member_enc).unwrap();
         assert_eq!(got, report);
         for (id, k) in &f.allies {
-            assert_eq!(open_report(&up, &dev_key.public(), id, k).unwrap(), report);
+            assert_eq!(
+                open_report(&up, &dev_key.public(), id, k.encryption_keypair()).unwrap(),
+                report
+            );
         }
         let eve = EncryptionKeypair::generate();
         assert!(open_report(&up, &dev_key.public(), &UserId::new("usr_eve"), &eve).is_err());

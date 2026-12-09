@@ -82,8 +82,9 @@ pub fn is_well_formed_group_id(id: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RosterChange {
-    /// Someone joins, with their keys. `sign_pubkey` is set for people who
-    /// have a signing key (members, and facilitators who made one).
+    /// Someone joins, with their account keys. `sign_pubkey` is required
+    /// ([`RosterEntry::validate`]); the encoding keeps the optional form of
+    /// protocol version 1, so the bytes are unchanged.
     Join {
         user_id: UserId,
         role: GroupRole,
@@ -97,8 +98,8 @@ pub enum RosterChange {
     Remove { user_id: UserId },
     /// Their role changed.
     Role { user_id: UserId, role: GroupRole },
-    /// Their keys changed (a new encryption key, or a signing key made when
-    /// they became a facilitator).
+    /// Their account keys were replaced (PROTOCOL.md §4.3). Always both
+    /// keys: `sign_pubkey` is required, as in a join.
     Keys {
         user_id: UserId,
         enc_pubkey: EncPublicKey,
@@ -246,7 +247,9 @@ fn check_ids(instance: &InstanceId, group: &str, signer: &UserId) -> Result<(), 
 
 impl RosterEntry {
     /// The structural rules that need no keys and no roster: ids, bounds,
-    /// sort order, and that every change that needs a rotation has one.
+    /// sort order, that every `join` and `keys` change carries a signing key
+    /// (`NoSigningKey`, PROTOCOL.md §10.1), and that every change that needs
+    /// a rotation has one.
     pub fn validate(&self) -> Result<(), RosterError> {
         check_ids(&self.instance_id, &self.group_id, &self.signer)?;
         check_seq(self.seq)?;
@@ -266,6 +269,19 @@ impl RosterEntry {
                 return Err(malformed(
                     "changes are not sorted by user, or name someone twice",
                 ));
+            }
+            if let RosterChange::Join {
+                user_id,
+                sign_pubkey: None,
+                ..
+            }
+            | RosterChange::Keys {
+                user_id,
+                sign_pubkey: None,
+                ..
+            } = c
+            {
+                return Err(RosterError::NoSigningKey(user_id.clone()));
             }
         }
         match self.epoch {
@@ -360,12 +376,16 @@ pub struct RosterHead {
     pub hash: Hash32,
 }
 
-/// One participant in a [`RosterState`] or [`RosterSnapshot`].
+/// One participant in a [`RosterState`] or [`RosterSnapshot`], with their
+/// account keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterMember {
     pub user_id: UserId,
     pub role: GroupRole,
     pub enc_pubkey: EncPublicKey,
+    /// The account signing key. Always present in protocol version 2
+    /// ([`RosterSnapshot::validate`], and every entry that adds or changes
+    /// it); optional only in the encoding, which is version 1's.
     #[serde(default)]
     pub sign_pubkey: Option<SignPublicKey>,
 }
@@ -388,6 +408,8 @@ pub struct RosterSnapshot {
 }
 
 impl RosterSnapshot {
+    /// Ids, bounds, sort order, and a signing key for every member
+    /// (`NoSigningKey`, PROTOCOL.md §10.1).
     pub fn validate(&self) -> Result<(), RosterError> {
         check_ids(&self.instance_id, &self.group_id, &self.signer)?;
         check_seq(self.seq)?;
@@ -403,6 +425,9 @@ impl RosterSnapshot {
             }
             if i > 0 && self.members[i - 1].user_id >= m.user_id {
                 return Err(malformed("members are not sorted by user, or listed twice"));
+            }
+            if m.sign_pubkey.is_none() {
+                return Err(RosterError::NoSigningKey(m.user_id.clone()));
             }
         }
         Ok(())
@@ -761,7 +786,7 @@ mod tests {
             at_ms: 1,
             signer: UserId::new("usr_f"),
             changes: vec![
-                join("usr_a", GroupRole::Participant, None),
+                join("usr_a", GroupRole::Participant, Some(2)),
                 join("usr_f", GroupRole::Facilitator, Some(1)),
             ],
             epoch: rot(1),
@@ -840,7 +865,7 @@ mod tests {
         assert!(e.validate().is_err());
         let mut e = g.clone();
         e.changes = (0..=MAX_ROSTER_CHANGES)
-            .map(|i| join(&format!("usr_{i:04}"), GroupRole::Participant, None))
+            .map(|i| join(&format!("usr_{i:04}"), GroupRole::Participant, Some(2)))
             .collect();
         assert!(e.validate().is_err());
     }
@@ -902,7 +927,7 @@ mod tests {
         e.changes[0] = join("usr_a", GroupRole::Participant, Some(3));
         v.push(e);
         let mut e = g.clone();
-        e.changes[0] = join("usr_a", GroupRole::Facilitator, None);
+        e.changes[0] = join("usr_a", GroupRole::Facilitator, Some(2));
         v.push(e);
         let mut e = g.clone();
         e.instance_id = InstanceId::new("inst_b");
@@ -971,8 +996,90 @@ mod tests {
         let g = genesis();
         let v = serde_json::to_value(&g).unwrap();
         assert_eq!(v["changes"][0]["kind"], "join");
-        assert!(v["changes"][0]["sign_pubkey"].is_null());
+        assert_eq!(
+            v["changes"][0]["sign_pubkey"],
+            SignPublicKey([2; 32]).to_b64()
+        );
         let back: RosterEntry = serde_json::from_value(v).unwrap();
         assert_eq!(back, g);
+    }
+
+    #[test]
+    fn everyone_has_a_signing_key() {
+        // Protocol version 2 (PROTOCOL.md §10.1): a join or a key change
+        // without a signing key is refused, and so is a snapshot member.
+        let mut e = genesis();
+        e.changes[0] = join("usr_a", GroupRole::Participant, None);
+        assert_eq!(
+            e.validate(),
+            Err(RosterError::NoSigningKey(UserId::new("usr_a")))
+        );
+        let mut e = genesis();
+        e.seq = 1;
+        e.changes = vec![RosterChange::Keys {
+            user_id: UserId::new("usr_a"),
+            enc_pubkey: EncPublicKey([8; 32]),
+            sign_pubkey: None,
+        }];
+        assert_eq!(
+            e.validate(),
+            Err(RosterError::NoSigningKey(UserId::new("usr_a")))
+        );
+        if let RosterChange::Keys { sign_pubkey, .. } = &mut e.changes[0] {
+            *sign_pubkey = Some(SignPublicKey([8; 32]));
+        }
+        assert_eq!(e.validate(), Ok(()));
+
+        let mut s = RosterState::new(inst(), "g1".into());
+        s.apply_checked(&genesis());
+        let mut snap = s.snapshot(2, UserId::new("usr_f")).unwrap();
+        assert_eq!(snap.validate(), Ok(()));
+        snap.members[0].sign_pubkey = None;
+        assert_eq!(
+            snap.validate(),
+            Err(RosterError::NoSigningKey(UserId::new("usr_a")))
+        );
+    }
+
+    #[test]
+    fn the_encoding_keeps_its_optional_form() {
+        // The bytes are version 1's: an optional key is a length-prefixed
+        // string of 0 or 32 bytes, so an entry signed then encodes the same.
+        let e = RosterEntry {
+            changes: vec![
+                join("usr_a", GroupRole::Participant, None),
+                join("usr_f", GroupRole::Facilitator, Some(1)),
+            ],
+            ..genesis()
+        };
+        let want = Canonical::new("faro/group-roster/v1")
+            .str("inst_a")
+            .str("g1")
+            .u64(0)
+            .fixed(genesis_prev_hash(&inst(), "g1").as_bytes())
+            .i64(1)
+            .str("usr_f")
+            .u64(2)
+            .str("join")
+            .str("usr_a")
+            .str("participant")
+            .fixed(&[9; 32])
+            .bytes(&[])
+            .str("join")
+            .str("usr_f")
+            .str("facilitator")
+            .fixed(&[9; 32])
+            .bytes(&[1; 32])
+            .opt_u64(Some(1))
+            .fixed(&[1; 32])
+            .finish();
+        assert_eq!(e.signing_bytes(), want);
+        // A missing or null key still parses (and `validate` refuses it).
+        let mut v = serde_json::to_value(&e).unwrap();
+        v["changes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("sign_pubkey");
+        assert_eq!(serde_json::from_value::<RosterEntry>(v).unwrap(), e);
     }
 }

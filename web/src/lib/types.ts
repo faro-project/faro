@@ -1,17 +1,17 @@
-import type { WrappedSecret } from './crypto/passphrase.ts';
+import type { AccountPublicKeys } from './crypto/account.ts';
 import type {
-	AllyEndorsement,
 	DeviceEndorsement,
 	DeviceInboxKey,
 	ManifestRef,
 	MemberEncKeyBinding,
+	PersonEndorsement,
 	RecipientManifest,
 	Signed
 } from './crypto/proto.ts';
 import type { EncryptedItem } from './crypto/seal.ts';
 import type { EventHeader, ReportHeader } from './crypto/event.ts';
 
-export type { EncryptedItem, ManifestRef, RecipientManifest, Signed };
+export type { AccountPublicKeys, EncryptedItem, ManifestRef, RecipientManifest, Signed };
 
 // Wire types for the JSON API the web app uses. Hand-written for now; they
 // mirror the serde types in server/src/api and crates/faro-proto (the plan in
@@ -51,7 +51,8 @@ export interface SetupResponse {
 /** `GET /v1/me` */
 export interface Me {
 	user: User;
-	has_member_keys: boolean;
+	/** The account has made its keys (`PUT /v1/me/keys`, PROTOCOL.md §4.3). */
+	has_keys: boolean;
 	/** When this session signed in: deleting the account needs a recent sign-in. */
 	session_started_at_ms: number;
 	/** The pending deletion of this account, if the person asked for one. */
@@ -423,65 +424,40 @@ export interface AdminBranding {
 	logo: BrandingLogo | null;
 }
 
-// ---- Member keys (`/v1/me/keys`) ----------------------------------------
+// ---- Account keys (`/v1/me/keys`, PROTOCOL.md §15) ---------------------------
 
 /**
- * How the web app stores the recovery copy of member keys: each secret
- * wrapped under the recovery code. Opaque to the server.
+ * `PUT /v1/me/keys` body, `GET /v1/me/keys`, and `POST /v1/me/keys/replace`
+ * body (`faro_proto::api::MyKeys`, §4.3): the account's public keys, the
+ * binding, and its wrapped copies of the seed.
  */
-export interface RecoveryWrapped {
-	sign: WrappedSecret;
-	enc: WrappedSecret;
-}
-
-/** `PUT /v1/me/keys` body. */
-export interface PutMemberKeys {
+export interface MyKeys {
 	sign_pubkey: string;
+	enc_pubkey: string;
 	enc_binding: Signed<MemberEncKeyBinding>;
-	wrapped_sign_key: WrappedSecret;
-	wrapped_enc_key: WrappedSecret;
-	recovery_wrapped: RecoveryWrapped;
+	/**
+	 * `WrappedKeys` (crypto/wrapped.ts), opaque to the instance. Read it with
+	 * `readWrappedKeys`, which refuses one without a recovery copy.
+	 */
+	wrapped_keys: unknown;
 }
 
-/** `GET /v1/me/keys` */
-export interface MemberKeysBlob {
+/** `POST /v1/me/keys/replace` answer (§4.3). */
+export interface ReplaceKeysResponse {
 	sign_pubkey: string;
-	enc_binding: Signed<MemberEncKeyBinding>;
-	wrapped_sign_key: unknown;
-	wrapped_enc_key: unknown;
-	recovery_wrapped: unknown;
-	created_at_ms: number;
+	enc_pubkey: string;
+	/** Everyone whose active ally link with the account ended and is pending again. */
+	to_reapprove: string[];
 }
 
-/**
- * An ally's wrapped private key as the web app uploads it: a
- * `WrappedSecret` under the passphrase, with the same secret wrapped under
- * the recovery code alongside (Rust readers ignore the extra field).
- *
- * A key with no passphrase (PROTOCOL.md §4.3: made in Faro Ally to be
- * unlocked with a fingerprint or face) has only the `recovery` field. The
- * outer object then holds no wrapped secret at all, so a reader that
- * expects one reports that it can't read it and never a wrong passphrase.
- */
-export type AllyWrappedKey =
-	(WrappedSecret & { recovery?: WrappedSecret }) | { recovery: WrappedSecret };
-
-/** `GET /v1/me/ally-key` */
-export interface AllyKeyBlob {
-	enc_pubkey: string;
-	key_id: string;
-	wrapped_privkey: unknown;
-	created_at_ms: number;
+/** `GET /v1/me/endorsements`: the caller's own (§5.2). */
+export interface MyEndorsements {
+	endorsements: Signed<PersonEndorsement>[];
 }
 
-/**
- * `POST /v1/me/ally-key/challenge`: 32 bytes sealed to the ally key, for
- * proving `PUT /v1/me/ally-key/wrapped` (an `AllyKeyRewrap` with `proof`).
- */
-export interface AllyKeyChallenge {
-	enc_pubkey: string;
-	issued_at_ms: number;
-	sealed_challenge: string;
+/** `PUT` and `GET /v1/me/key-transfers/{id}` (§4.4): `sealed` is base64url. */
+export interface KeyTransferBody {
+	sealed: string;
 }
 
 // ---- Devices -------------------------------------------------------------
@@ -530,16 +506,20 @@ export interface AllyLink {
 	state: LinkState;
 	created_at_ms: number;
 	activated_at_ms: number | null;
-	ally_enc_pubkey: string | null;
-	ally_key_id: string | null;
-	member_sign_pubkey: string | null;
+	/**
+	 * The ally's account keys (PROTOCOL.md §4.3), null until they have made
+	 * them. Check them (`verifyAccountKeys`) and whether they are verified
+	 * (keys/person.ts) before using them.
+	 */
+	ally_keys: AccountPublicKeys | null;
 	/** When the ally's account will be deleted, if they asked for that. */
 	deletion_purge_after_ms: number | null;
 	/** The group this alliance was proposed in, if it came from a proposal. */
 	origin_group_id: string | null;
 	/**
-	 * When the ally replaced their key, if this link took the place of one
-	 * approved for the old key: it waits for the member to approve again.
+	 * When either of you replaced your keys, if this link took the place of
+	 * an active one (PROTOCOL.md §4.3): it waits for the member to approve
+	 * again, after a new comparison.
 	 */
 	rekeyed_at_ms?: number | null;
 }
@@ -555,8 +535,9 @@ export interface MyAllies {
 	manifest: ManifestStatus | null;
 }
 
+/** `POST /v1/me/allies/{ally_id}/approve` body (PROTOCOL.md §5.1). */
 export interface ApproveAlly {
-	endorsement: Signed<AllyEndorsement>;
+	endorsement: Signed<PersonEndorsement>;
 	manifest: Signed<RecipientManifest>;
 }
 
@@ -573,29 +554,24 @@ export interface SupportedMember {
 	state: LinkState;
 	created_at_ms: number;
 	activated_at_ms: number | null;
-	member_sign_pubkey: string | null;
-	ally_enc_pubkey: string | null;
+	/**
+	 * The member's account keys (PROTOCOL.md §4.3), null until they have
+	 * made them. Nothing is shown as coming from the member, or sealed to
+	 * them, until they are verified (keys/person.ts).
+	 */
+	member_keys: AccountPublicKeys | null;
 	/** When the member's account will be deleted, if they asked for that. */
 	deletion_purge_after_ms: number | null;
 	/** The group this alliance was proposed in, if it came from a proposal. */
 	origin_group_id: string | null;
-	/** When the viewer replaced their key, if this link waits (or waited) on that. */
+	/** When either of you replaced your keys, if this link waits (or waited) on that. */
 	rekeyed_at_ms?: number | null;
 }
 
-/** `POST /v1/me/ally-key/replace` */
-export interface AllyKeyReplaced {
-	enc_pubkey: string;
-	key_id: string;
-	/** The members who must approve the new key. */
-	to_reapprove: string[];
-}
-
-/** `POST /v1/invites/{token}/accept` */
+/** `POST /v1/invites/{token}/accept`: no key in the request (PROTOCOL.md §4.3). */
 export interface InviteAccepted {
 	member_id: string;
 	state: LinkState;
-	ally_key_id: string;
 }
 
 // ---- Feed ----------------------------------------------------------------
@@ -1257,7 +1233,7 @@ export interface MyProposals {
 /** `POST /v1/proposals/{id}/accept`: the links it started, all pending. */
 export interface ProposalAccepted {
 	proposal: IncomingProposal;
-	links: { member_id: string; ally_id: string; state: 'pending'; ally_key_id: string }[];
+	links: { member_id: string; ally_id: string; state: 'pending' }[];
 }
 
 /** `GET /v1/me/proposal-blocks` */
@@ -1265,12 +1241,6 @@ export interface ProposalBlock {
 	user_id: string;
 	display_name: string;
 	created_at_ms: number;
-}
-
-/** What `POST …/proposals` and `…/accept` take for a first ally key. */
-export interface AllyKeyUpload {
-	enc_pubkey: string;
-	wrapped_privkey: unknown;
 }
 
 // ---- The directory and join requests (GROUPS.md §8.8) ----------------------

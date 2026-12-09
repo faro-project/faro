@@ -4,14 +4,15 @@
 //! * `POST /v1/groups/{id}/posts` `{audience?, user_ids?, message}`: a
 //!   check-in, or (when `message.kind` is `check_in_reply`) a private reply
 //!   to one. `message` is a [`SealedGroupMessage`] signed with the author's
-//!   member key. The audience is `allies` (the author's allies who are in
+//!   account signing key. The audience is `allies` (the author's allies who are in
 //!   this group, the default), `facilitators`, `people` (up to 32 named
 //!   participants) or `group` (sealed with the group's current epoch key:
 //!   one envelope, whatever the size). A whole-group post waits while a
 //!   facilitator has roster work to do (`posting_paused`).
 //! * `GET /v1/groups/{id}/posts?before=`: the feed the caller may read,
-//!   newest first, 50 a page. Each post comes with its author's signing key
-//!   for the browser to check it against.
+//!   newest first, 50 a page. Each post comes with its author's keys
+//!   (`{sign_pubkey, enc_pubkey, enc_binding}`, as they were when it was
+//!   posted) for the browser to check it against.
 //!
 //! **A check-in never notifies anyone.** Nothing here touches the alert
 //! pipeline: people see check-ins by opening the group (GROUPS.md §14).
@@ -27,7 +28,7 @@ use crate::db::repo::group_messages::Audience;
 use crate::db::repo::group_posts::{
     self, NewPost, Post, PostKind, FEED_PAGE, MAX_CHECK_INS_PER_DAY, MAX_REPLIES_PER_DAY,
 };
-use crate::db::repo::{groups, is_unique_violation, member_keys};
+use crate::db::repo::{account_keys, groups, is_unique_violation};
 use crate::error::{AppError, AppResult};
 use crate::messages::{self, Expect};
 use crate::state::AppState;
@@ -77,14 +78,14 @@ pub struct PostPage {
 }
 
 async fn view(conn: &mut sqlx::AnyConnection, p: Post) -> AppResult<PostView> {
-    let sign_pubkey = member_keys::sign_pubkey(&mut *conn, &p.author_id).await?;
+    let keys = account_keys::keys_at(&mut *conn, &p.author_id, p.created_at_ms).await?;
     Ok(PostView {
         id: p.id,
         kind: p.sealed.message.body.kind,
         author: MessageAuthor {
             user_id: p.author_id,
             display_name: p.author_name,
-            sign_pubkey,
+            keys,
         },
         parent_id: p.parent_id,
         epoch: p.epoch,

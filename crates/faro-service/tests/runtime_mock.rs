@@ -18,7 +18,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use faro_core::clock::Clock;
 use faro_core::{open_event_body, open_report, ManualClock};
-use faro_crypto::{ChainHead, EncryptionKeypair, SigningKey};
+use faro_crypto::{AccountKeys, ChainHead, EncryptionKeypair, SigningKey};
 use faro_detect::{ImageScores, ScriptedClassifier};
 use faro_ipc::status::{ArtifactSource, CaptureState, ServicePhase};
 use faro_ipc::WirePermissionState;
@@ -115,7 +115,7 @@ async fn well_known(State(s): State<Shared>) -> Json<WellKnown> {
         identity_pubkey: m.identity,
         server_version: "0.0.0".into(),
         min_client_version: "0.1.0".into(),
-        protocol: 1,
+        protocol: faro_proto::api::PROTOCOL_VERSION,
         ally_app: None,
     })
 }
@@ -308,22 +308,24 @@ fn manifest_doc(
     mid: &UserId,
     version: u64,
     member_enc: &EncryptionKeypair,
-    allies: &[(&UserId, &EncryptionKeypair)],
+    allies: &[(&UserId, &AccountKeys)],
+    prev: Option<&SignedRecipientManifest>,
 ) -> SignedRecipientManifest {
     member.endorse(RecipientManifest {
-        format: faro_proto::keys::MANIFEST_FORMAT_V2,
+        format: faro_proto::keys::MANIFEST_FORMAT,
         instance_id: inst.clone(),
         member_id: mid.clone(),
         version,
-        prev_hash: None,
+        prev_hash: prev.map(|p| p.body.hash()),
         issued_at_ms: 1_000 + version as i64,
         member_enc_pubkey: member_enc.public(),
         allies: allies
             .iter()
             .map(|(id, k)| ManifestAlly {
                 ally_id: (*id).clone(),
-                enc_pubkey: k.public(),
-                name: Some(format!("Ally {id}")),
+                sign_pubkey: k.sign_pubkey(),
+                enc_pubkey: k.enc_pubkey(),
+                name: format!("Ally {id}"),
             })
             .collect(),
     })
@@ -342,14 +344,16 @@ async fn full_lifecycle_against_mock_instance() {
     let ally_id = UserId::new("usr_ally");
     let member = SigningKey::generate();
     let member_enc = EncryptionKeypair::generate();
-    let ally_enc = EncryptionKeypair::generate();
+    let ally_keys = AccountKeys::generate();
+    let ally_enc = ally_keys.encryption_keypair();
     let v1 = manifest_doc(
         &member,
         &instance_id,
         &member_id,
         1,
         &member_enc,
-        &[(&ally_id, &ally_enc)],
+        &[(&ally_id, &ally_keys)],
+        None,
     );
 
     let shared: Shared = Arc::new(Mutex::new(Mock {
@@ -493,7 +497,7 @@ async fn full_lifecycle_against_mock_instance() {
             "high flags are urgent"
         );
         // Sealed to the member and exactly the manifest's ally.
-        for (who, key) in [(&ally_id, &ally_enc), (&member_id, &member_enc)] {
+        for (who, key) in [(&ally_id, ally_enc), (&member_id, &member_enc)] {
             match open_event_body(flag, who, key).unwrap() {
                 EventBody::Flag(f) => {
                     assert_eq!(f.rating, faro_proto::body::Rating::High);
@@ -562,7 +566,15 @@ async fn full_lifecycle_against_mock_instance() {
     .await;
 
     // ---- manifest: removal accepted, rollback refused ---------------------
-    let v2 = manifest_doc(&member, &instance_id, &member_id, 2, &member_enc, &[]);
+    let v2 = manifest_doc(
+        &member,
+        &instance_id,
+        &member_id,
+        2,
+        &member_enc,
+        &[],
+        Some(&v1),
+    );
     shared.lock().unwrap().manifest = v2.clone();
     handle.refresh_manifest_now();
     wait_for(&handle, "manifest v2", |s| {
@@ -598,7 +610,7 @@ async fn full_lifecycle_against_mock_instance() {
         assert!(!after.is_empty());
         for ev in after {
             assert!(
-                open_event_body(ev, &ally_id, &ally_enc).is_err(),
+                open_event_body(ev, &ally_id, ally_enc).is_err(),
                 "removed ally can't read"
             );
             assert!(open_event_body(ev, &member_id, &member_enc).is_ok());
@@ -665,7 +677,7 @@ async fn events_survive_a_failing_outbox() {
     let member_id = UserId::new("usr_member");
     let member = SigningKey::generate();
     let member_enc = EncryptionKeypair::generate();
-    let v1 = manifest_doc(&member, &instance_id, &member_id, 1, &member_enc, &[]);
+    let v1 = manifest_doc(&member, &instance_id, &member_id, 1, &member_enc, &[], None);
     let shared: Shared = Arc::new(Mutex::new(Mock {
         instance_id: instance_id.clone(),
         identity: SigningKey::generate().public(),
@@ -853,7 +865,7 @@ async fn a_crashed_runs_timeline_reaches_the_report() {
     let member_id = UserId::new("usr_member");
     let member = SigningKey::generate();
     let member_enc = EncryptionKeypair::generate();
-    let v1 = manifest_doc(&member, &instance_id, &member_id, 1, &member_enc, &[]);
+    let v1 = manifest_doc(&member, &instance_id, &member_id, 1, &member_enc, &[], None);
     let shared: Shared = Arc::new(Mutex::new(Mock {
         instance_id: instance_id.clone(),
         identity: SigningKey::generate().public(),

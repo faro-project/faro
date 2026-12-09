@@ -17,11 +17,11 @@
 //! against this instance). The body is read with a hard size limit *before*
 //! any verification, so oversized bodies cost nothing.
 //!
-//! **Pending devices** (enrolled but not yet endorsed by the member key) may
-//! only send heartbeats and fetch keys/status: they are not yet trusted to put
-//! events into anyone's accountability record. Each request type declares
-//! this through [`DeviceBody::ALLOW_PENDING`], so the policy is enforced here
-//! once rather than in every handler.
+//! **Pending devices** (enrolled but not yet endorsed by the member's
+//! signing key) may only send heartbeats and fetch keys/status: they are not
+//! yet trusted to put events into anyone's accountability record. Each
+//! request type declares this through [`DeviceBody::ALLOW_PENDING`], so the
+//! policy is enforced here once rather than in every handler.
 //!
 //! **Retired devices** get a refusal they can act on. A device its member
 //! removed gets `403 device_removed` (only after its signature checks out).
@@ -271,7 +271,7 @@ impl FromRequest<AppState> for DeviceRequest {
 }
 
 /// Either a device (token + signature) or a person's session. Used by endpoints
-/// both can call, such as the member key directory.
+/// both can call, such as the key directory.
 #[derive(Debug)]
 pub enum DeviceOrSession {
     Device(AuthedDevice),

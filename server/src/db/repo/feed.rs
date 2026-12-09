@@ -267,7 +267,7 @@ macro_rules! alerts_sql {
     (@ $pred:literal, $order:literal, $limit:literal) => {
         concat!(
             "SELECT id, device_id, kind, urgency, detail, created_at FROM alerts
-             WHERE member_id = $1 AND source = 'server' AND ",
+             WHERE member_id = $1 AND source = 'server' AND extra_only = 0 AND ",
             $pred,
             " ORDER BY ",
             $order,

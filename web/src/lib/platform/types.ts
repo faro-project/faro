@@ -45,9 +45,6 @@ export interface PageUrl {
 /** Where a sign-in started from a page goes back to (return-to.ts). */
 export type ReturnTo = 'delete-account' | 'admin-people' | 'replace-key';
 
-/** A key the pages unlock: the member keys or the ally key. */
-export type BioKind = 'member' | 'ally';
-
 /** The device's fingerprint or face check. */
 export type BioMethod = 'touch_id' | 'face_id' | 'optic_id';
 
@@ -58,27 +55,29 @@ export interface BioStatus {
 	 */
 	available: 'unavailable' | 'not_set_up' | 'ready';
 	method: BioMethod | null;
-	/** A sealed copy of this key is kept on the device. */
+	/** A sealed copy of the account's keys is kept on the device. */
 	enabled: boolean;
 }
 
 /**
  * Unlocking keys with the device's fingerprint or face check, in Faro Ally
- * (docs/ALLY-APP.md §9.3). The app's core seals a copy of an unlocked key
+ * (docs/ALLY-APP.md §9.3). The app's core seals a copy of the unlocked keys
  * to the device's secure hardware and keeps it in the system's keychain;
- * the copy opens only on this device, after that check. Each fails with an
- * `ApiError` whose `code` is the core's (`bio_cancelled`, `bio_invalidated`,
- * `bio_unavailable`, `bio_not_enabled`, `bio_failed`).
+ * the copy opens only on this device, after that check. An account has one
+ * key set (PROTOCOL.md §4.3), so there is one copy for each account: the
+ * 32-byte seed (device-copy.ts). Each fails with an `ApiError` whose `code`
+ * is the core's (`bio_cancelled`, `bio_invalidated`, `bio_unavailable`,
+ * `bio_not_enabled`, `bio_failed`).
  */
 export interface Biometric {
 	/** Asks the person nothing. */
-	status(kind: BioKind): Promise<BioStatus>;
-	/** Keep a copy of this key (`copy`: device-copy.ts). Asks the person nothing. */
-	enable(kind: BioKind, copy: Uint8Array): Promise<BioStatus>;
+	status(): Promise<BioStatus>;
+	/** Keep a copy of the keys (`copy`: device-copy.ts). Asks the person nothing. */
+	enable(copy: Uint8Array): Promise<BioStatus>;
 	/** Ask for the fingerprint or face; answers with the copy. */
-	unlock(kind: BioKind): Promise<Uint8Array<ArrayBuffer>>;
+	unlock(): Promise<Uint8Array<ArrayBuffer>>;
 	/** Delete the copy. */
-	disable(kind: BioKind): Promise<BioStatus>;
+	disable(): Promise<BioStatus>;
 }
 
 /** Pages that only the instance's own website has, never the app. */
@@ -169,6 +168,11 @@ export interface InstanceProbe {
 	instance_id: string;
 	identity_key_id: string;
 	server_version: string;
+	/**
+	 * `protocol` in `/.well-known/faro`, if the core passes it on. The pages
+	 * refuse an instance whose number isn't `PROTOCOL_VERSION` (protocol.ts).
+	 */
+	protocol?: number;
 	/** The instance offers app sign-in (`ally_app` in `/.well-known/faro`). */
 	supported: boolean;
 	/** The instance uses this app's relay, so push can be turned on. */

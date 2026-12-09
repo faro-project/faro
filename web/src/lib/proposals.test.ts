@@ -49,7 +49,7 @@ const row = (over: Partial<RowInput> = {}): RowInput => ({
 	unavailable: false,
 	readOnly: false,
 	deleting: false,
-	hasMemberKeys: true,
+	hasKeys: true,
 	links: { myAllies: [], supporting: [] },
 	incoming: [],
 	outgoing: [],
@@ -63,9 +63,11 @@ test('a stranger in the group offers all three proposals and blocking', () => {
 	assert.deepEqual([a.request, a.offer, a.partner, a.block], [true, true, true, true]);
 });
 
-test('without member keys, nobody can be your ally yet, so those actions are hidden', () => {
-	const a = rowActions(row({ hasMemberKeys: false }));
-	assert.deepEqual([a.request, a.offer, a.partner], [false, true, false]);
+test('without keys, every proposal is hidden, but blocking and their waiting one show', () => {
+	const a = rowActions(row({ hasKeys: false }));
+	assert.deepEqual([a.request, a.offer, a.partner, a.block], [false, false, false, true]);
+	const theirs = rowActions(row({ hasKeys: false, incoming: [inc({ kind: 'request' })] }));
+	assert.equal(theirs.theirProposalWaiting, true);
 });
 
 test('a live link in one direction hides what would repeat it, and partnering', () => {
@@ -162,11 +164,8 @@ test('every proposal error code has kind wording', () => {
 		'too_many_proposals',
 		'too_many_invites',
 		'too_many_allies',
-		'member_keys_required',
+		'keys_required',
 		'cannot_propose',
-		'ally_key_required',
-		'ally_key_mismatch',
-		'ally_key_not_needed',
 		'proposal_closed',
 		'cannot_propose_to_self',
 		'cannot_block_self'

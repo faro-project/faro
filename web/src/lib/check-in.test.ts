@@ -1,12 +1,15 @@
 // Composing and reading check-ins and replies. Run with `npm test`.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { b64, unb64 } from './crypto/bytes.ts';
+import {
+	accountKeysFromSeed,
+	accountPublicKeys,
+	type AccountKeys,
+	type AccountPublicKeys
+} from './crypto/account.ts';
+import { b64 } from './crypto/bytes.ts';
 import { groupMessageSigningBytes } from './crypto/group.ts';
-import { encPublicKey, signPublicKey } from './crypto/keys.ts';
 import { signWith } from './crypto/proto.ts';
 import {
 	NOT_IN_ROSTER,
@@ -30,50 +33,39 @@ import {
 	type Recipients
 } from './reach-out.ts';
 
-const V = JSON.parse(
-	readFileSync(
-		join(import.meta.dirname, '../../../crates/faro-crypto/tests/data/web-vectors.json'),
-		'utf8'
-	)
-);
-const K = V.keys;
-const ids = V.ids;
+const ids = {
+	instance: 'inst_0123456789abcdef',
+	member: 'usr_member01',
+	ally_a: 'usr_ally_a',
+	ally_b: 'usr_ally_b'
+};
 const GROUP = 'fedcba9876543210fedcba9876543210';
 
-const member = {
-	userId: ids.member,
-	signSeed: unb64(K.member_sign_seed),
-	signPk: unb64(K.member_sign_pubkey),
-	encSecret: unb64(K.member_enc_secret),
-	encPk: unb64(K.member_enc_pubkey)
-};
-const allyA = {
-	userId: ids.ally_a,
-	encSecret: unb64(K.ally_a_secret),
-	encPk: unb64(K.ally_a_pubkey)
-};
-const allyB = {
-	userId: ids.ally_b,
-	encSecret: unb64(K.ally_b_secret),
-	encPk: unb64(K.ally_b_pubkey)
-};
+const keysOf = (id: string, n: number) => accountKeysFromSeed(id, new Uint8Array(32).fill(n));
+const pub = (k: AccountKeys): AccountPublicKeys => accountPublicKeys(k, ids.instance, 1000);
+const member = keysOf(ids.member, 0xa1);
+const allyA = keysOf(ids.ally_a, 0xa2);
+const allyB = keysOf(ids.ally_b, 0xa3);
+/** Keys whose secrets the instance holds, bound properly for whoever it names. */
+const serverKeys = (id: string) => pub(keysOf(id, 7));
 
-const person = (id: string, name: string, pk: string | null) => ({
+const person = (id: string, name: string, keys: AccountPublicKeys | null) => ({
 	user_id: id,
 	display_name: name,
-	enc_pubkey: pk,
-	key_id: null,
-	source: pk ? ('ally_key' as const) : null,
+	keys,
 	sender_ally: true
 });
 const served: Recipients = {
 	instance_id: ids.instance,
 	can_sign: true,
-	recipients: [
-		person(ids.ally_b, 'Bea', K.ally_b_pubkey),
-		person(ids.ally_a, 'Al', K.ally_a_pubkey)
-	]
+	recipients: [person(ids.ally_b, 'Bea', pub(allyB)), person(ids.ally_a, 'Al', pub(allyA))]
 };
+const rosterMember = (k: AccountKeys, role: 'participant' | 'facilitator') => ({
+	user_id: k.userId,
+	role,
+	enc_pubkey: b64(k.encPk),
+	sign_pubkey: b64(k.signPk)
+});
 /** The group's roster as the readers' browsers verified it. */
 const ROSTER: RosterState = {
 	instance_id: ids.instance,
@@ -83,40 +75,26 @@ const ROSTER: RosterState = {
 	epoch: 3,
 	epoch_key_check: 'b3:' + '0'.repeat(64),
 	members: {
-		[ids.member]: {
-			user_id: ids.member,
-			role: 'facilitator',
-			enc_pubkey: K.member_enc_pubkey,
-			sign_pubkey: K.member_sign_pubkey
-		},
-		[ids.ally_a]: {
-			user_id: ids.ally_a,
-			role: 'participant',
-			enc_pubkey: K.ally_a_pubkey,
-			sign_pubkey: null
-		},
-		[ids.ally_b]: {
-			user_id: ids.ally_b,
-			role: 'participant',
-			enc_pubkey: K.ally_b_pubkey,
-			sign_pubkey: null
-		}
+		[ids.member]: rosterMember(member, 'facilitator'),
+		[ids.ally_a]: rosterMember(allyA, 'participant'),
+		[ids.ally_b]: rosterMember(allyB, 'participant')
 	},
 	epoch_checks: {}
 };
 /** The author's own allies, from their signed manifest. */
-const MY_ALLIES = [
-	{ ally_id: ids.ally_a, enc_pubkey: K.ally_a_pubkey },
-	{ ally_id: ids.ally_b, enc_pubkey: K.ally_b_pubkey }
-];
+const MY_ALLIES = [allyA, allyB].map((k) => ({
+	ally_id: k.userId,
+	sign_pubkey: b64(k.signPk),
+	enc_pubkey: b64(k.encPk)
+}));
 const recipients = checkRecipients(
 	served,
-	ids.member,
+	member,
 	GROUP,
 	{ audience: 'allies' },
-	{ allies: MY_ALLIES, roster: ROSTER }
+	{ allies: MY_ALLIES, endorsements: [], roster: ROSTER }
 );
-const author = { user_id: ids.member, display_name: 'Sam', sign_pubkey: K.member_sign_pubkey };
+const author = { user_id: ids.member, display_name: 'Sam', keys: pub(member) };
 const epochKey = new Uint8Array(32).fill(0x42);
 const CHECK_IN = { scale: 4 as const, went_well: 'Three good days ✓', ask: 'A call' };
 
@@ -135,9 +113,9 @@ function asView(s: ReturnType<typeof composeCheckIn>): PostView {
 test('a check-in to named people reads for each recipient and the author', () => {
 	const v = asView(composeCheckIn(member, recipients, GROUP, CHECK_IN));
 	for (const [me, keys] of [
-		[ids.ally_a, { ally: allyA }],
-		[ids.ally_b, { ally: allyB }],
-		[ids.member, { member }]
+		[ids.ally_a, { keys: allyA }],
+		[ids.ally_b, { keys: allyB }],
+		[ids.member, { keys: member }]
 	] as const) {
 		const r = readPost(v, me, keys, ids.instance, GROUP, ROSTER);
 		assert.equal(r.status, 'ok', me);
@@ -146,20 +124,20 @@ test('a check-in to named people reads for each recipient and the author', () =>
 	assert.equal(readPost(v, ids.ally_a, {}, ids.instance, GROUP, ROSTER).status, 'locked');
 	// Someone it isn't addressed to, another group, another instance, a bad body.
 	assert.equal(
-		readPost(v, 'usr_stranger', { ally: allyA }, ids.instance, GROUP, ROSTER).status,
+		readPost(v, 'usr_stranger', { keys: allyA }, ids.instance, GROUP, ROSTER).status,
 		'invalid'
 	);
 	assert.equal(
-		readPost(v, ids.ally_a, { ally: allyA }, ids.instance, '0'.repeat(32), ROSTER).status,
+		readPost(v, ids.ally_a, { keys: allyA }, ids.instance, '0'.repeat(32), ROSTER).status,
 		'invalid'
 	);
 	assert.equal(
-		readPost(v, ids.ally_a, { ally: allyA }, 'inst_other', GROUP, ROSTER).status,
+		readPost(v, ids.ally_a, { keys: allyA }, 'inst_other', GROUP, ROSTER).status,
 		'invalid'
 	);
 	const other = asView(composeCheckIn(member, recipients, GROUP, { scale: 1 }));
 	assert.equal(
-		readPost({ ...v, body: other.body }, ids.ally_a, { ally: allyA }, ids.instance, GROUP, ROSTER)
+		readPost({ ...v, body: other.body }, ids.ally_a, { keys: allyA }, ids.instance, GROUP, ROSTER)
 			.status,
 		'invalid'
 	);
@@ -170,12 +148,12 @@ test('a check-in to named people reads for each recipient and the author', () =>
 		message: signWith(new Uint8Array(32).fill(9), header, groupMessageSigningBytes)
 	};
 	assert.equal(
-		readPost(forged, ids.ally_a, { ally: allyA }, ids.instance, GROUP, ROSTER).status,
+		readPost(forged, ids.ally_a, { keys: allyA }, ids.instance, GROUP, ROSTER).status,
 		'invalid'
 	);
 	// A check-in can't be passed off as a reach out, or the reverse.
 	assert.equal(
-		readMessage(v, ids.ally_a, { ally: allyA }, ids.instance, null, GROUP).status,
+		readMessage(v, ids.ally_a, { keys: allyA }, ids.instance, null, GROUP).status,
 		'unreadable'
 	);
 });
@@ -237,11 +215,11 @@ test('a reply is bound to its check-in, and private to its author', () => {
 	const parent = 'aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb';
 	const to: CheckedRecipients = { ...recipients, recipients: [recipients.recipients[1]] };
 	const v = asView(composeReply(member, to, GROUP, parent, 'Proud of you'));
-	const r = readPost(v, ids.ally_a, { ally: allyA }, ids.instance, GROUP, ROSTER);
+	const r = readPost(v, ids.ally_a, { keys: allyA }, ids.instance, GROUP, ROSTER);
 	assert.equal(r.status, 'ok');
 	assert.equal(r.text, 'Proud of you');
 	assert.equal(
-		readPost(v, ids.ally_b, { ally: allyB }, ids.instance, GROUP, ROSTER).status,
+		readPost(v, ids.ally_b, { keys: allyB }, ids.instance, GROUP, ROSTER).status,
 		'invalid'
 	);
 	// The server files it under another check-in.
@@ -249,7 +227,7 @@ test('a reply is bound to its check-in, and private to its author', () => {
 		readPost(
 			{ ...v, parent_id: 'cccccccccccccccccccccccccccccccc' },
 			ids.ally_a,
-			{ ally: allyA },
+			{ keys: allyA },
 			ids.instance,
 			GROUP,
 			ROSTER
@@ -257,7 +235,7 @@ test('a reply is bound to its check-in, and private to its author', () => {
 		'invalid'
 	);
 	assert.equal(
-		readPost({ ...v, parent_id: null }, ids.ally_a, { ally: allyA }, ids.instance, GROUP, ROSTER)
+		readPost({ ...v, parent_id: null }, ids.ally_a, { keys: allyA }, ids.instance, GROUP, ROSTER)
 			.status,
 		'invalid'
 	);
@@ -267,7 +245,7 @@ test('a reply is bound to its check-in, and private to its author', () => {
 		readPost(
 			{ ...moved, parent_id: 'cccccccccccccccccccccccccccccccc' },
 			ids.ally_a,
-			{ ally: allyA },
+			{ keys: allyA },
 			ids.instance,
 			GROUP,
 			ROSTER
@@ -297,26 +275,28 @@ test('composing checks the answers and the people', () => {
 });
 
 test('a hostile recipient list for a check-in or a reply is refused', () => {
-	const serverKey = b64(encPublicKey(new Uint8Array(32).fill(7)));
-	const t = { allies: MY_ALLIES, roster: ROSTER };
-	// "My allies in this group", plus the instance's own key.
+	const t = { allies: MY_ALLIES, endorsements: [], roster: ROSTER };
+	// "My allies in this group", plus the instance's own keys.
 	assert.throws(
 		() =>
 			checkRecipients(
-				{ ...served, recipients: [...served.recipients, person('usr_spy', 'Spy', serverKey)] },
-				ids.member,
+				{
+					...served,
+					recipients: [...served.recipients, person('usr_spy', 'Spy', serverKeys('usr_spy'))]
+				},
+				member,
 				GROUP,
 				{ audience: 'allies' },
 				t
 			),
 		/Spy, who isn't someone you chose/
 	);
-	// An ally's key swapped, with sender_ally set.
+	// An ally's keys swapped, with sender_ally set.
 	assert.throws(
 		() =>
 			checkRecipients(
-				{ ...served, recipients: [person(ids.ally_a, 'Al', serverKey)] },
-				ids.member,
+				{ ...served, recipients: [person(ids.ally_a, 'Al', serverKeys(ids.ally_a))] },
+				member,
 				GROUP,
 				{ audience: 'allies' },
 				t
@@ -327,33 +307,33 @@ test('a hostile recipient list for a check-in or a reply is refused', () => {
 	assert.throws(
 		() =>
 			checkRecipients(
-				{ ...served, recipients: [person(ids.ally_a, 'Al', K.ally_a_pubkey)] },
-				ids.member,
+				{ ...served, recipients: [person(ids.ally_a, 'Al', pub(allyA))] },
+				member,
 				GROUP,
 				{ audience: 'facilitators' },
 				t
 			),
 		/isn't someone you chose/
 	);
-	// A reply: the check-in's author alone, with their roster key.
-	const author = { ...person(ids.ally_a, 'Al', serverKey), sender_ally: false };
+	// A reply: the check-in's author alone, with their roster keys.
+	const author = { ...person(ids.ally_a, 'Al', serverKeys(ids.ally_a)), sender_ally: false };
 	const reply = (r: typeof author) =>
 		checkRecipients(
 			{ ...served, recipients: [r] },
-			ids.member,
+			member,
 			GROUP,
 			{ audience: 'people', userIds: [ids.ally_a] },
-			{ allies: [], roster: ROSTER }
+			{ allies: [], endorsements: [], roster: ROSTER }
 		);
 	assert.throws(() => reply(author), /member list/);
-	assert.equal(reply({ ...author, enc_pubkey: K.ally_a_pubkey }).recipients[0].trust, 'roster');
+	assert.equal(reply({ ...author, keys: pub(allyA) }).recipients[0].trust, 'roster');
 	// And a list checked for another group can't be used here.
 	const elsewhere = checkRecipients(
 		served,
-		ids.member,
+		member,
 		null,
 		{ audience: 'allies' },
-		{ allies: MY_ALLIES, roster: null }
+		{ allies: MY_ALLIES, endorsements: [], roster: null }
 	);
 	assert.throws(() => composeCheckIn(member, elsewhere, GROUP, CHECK_IN), /not checked/);
 	assert.throws(() => composeReply(member, elsewhere, GROUP, 'a'.repeat(32), 'hi'), /not checked/);
@@ -361,24 +341,24 @@ test('a hostile recipient list for a check-in or a reply is refused', () => {
 
 test("a post signed with a key that isn't its author's in the roster is refused", () => {
 	const v = asView(composeCheckIn(member, recipients, GROUP, CHECK_IN));
-	const evilSeed = new Uint8Array(32).fill(9);
+	const evil = keysOf(ids.member, 9);
 	const { sig: _sig, ...header } = v.message;
 	const forged: PostView = {
 		...v,
-		message: signWith(evilSeed, header, groupMessageSigningBytes),
-		author: { ...author, sign_pubkey: b64(signPublicKey(evilSeed)) }
+		message: signWith(evil.signSeed, header, groupMessageSigningBytes),
+		author: { ...author, keys: pub(evil) }
 	};
 	assert.equal(
-		readPost(forged, ids.ally_a, { ally: allyA }, ids.instance, GROUP, null).status,
+		readPost(forged, ids.ally_a, { keys: allyA }, ids.instance, GROUP, null).status,
 		'ok'
 	);
 	assert.equal(
-		readPost(forged, ids.ally_a, { ally: allyA }, ids.instance, GROUP, ROSTER).status,
+		readPost(forged, ids.ally_a, { keys: allyA }, ids.instance, GROUP, ROSTER).status,
 		'invalid'
 	);
 	const without = { ...ROSTER, members: { [ids.ally_a]: ROSTER.members[ids.ally_a] } };
 	assert.equal(
-		readPost(v, ids.ally_a, { ally: allyA }, ids.instance, GROUP, without).reason,
+		readPost(v, ids.ally_a, { keys: allyA }, ids.instance, GROUP, without).reason,
 		NOT_IN_ROSTER
 	);
 });

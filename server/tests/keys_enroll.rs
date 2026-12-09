@@ -1,18 +1,19 @@
-//! Member keys, the key directory, enrollment codes and device endorsement,
-//! including the boundaries an instance admin must not be able to cross (§12).
+//! Account keys (PROTOCOL.md §4.3), the key directory, enrollment
+//! codes and device endorsement, including the boundaries an instance admin
+//! must not be able to cross (§12).
 
 mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
 use faro_crypto::SigningKey;
-use faro_proto::api::{DeviceState, Heartbeat, MemberKeysResponse};
+use faro_proto::api::{DeviceState, Heartbeat, MemberKeysResponse, MyKeys};
 use faro_proto::keys::{DeviceEndorsement, KeyRewrap, MemberEncKeyBinding};
 use faro_proto::{EventKind, Urgency, UserId};
 use serde_json::json;
 
 #[tokio::test]
-async fn member_keys_reject_a_bad_binding_signature() {
+async fn account_keys_reject_a_bad_binding_signature() {
     let t = TestApp::new().await;
     let (member, s) = t.sign_in("sam@example.org").await;
     let keys = MemberKeys::generate(&t.instance_id(), &member, t.clock_ms());
@@ -56,6 +57,14 @@ async fn member_keys_reject_a_bad_binding_signature() {
         assert_eq!(r.error_code(), "binding_mismatch");
     }
 
+    // A binding of another encryption key than the one uploaded.
+    let mut body = keys.put_body();
+    body["enc_pubkey"] = json!(faro_crypto::EncryptionKeypair::generate().public());
+    let r = t
+        .call(Method::PUT, "/v1/me/keys", Some(body), Some(&s))
+        .await;
+    assert_eq!(r.error_code(), "binding_mismatch");
+
     // Unusable keys are refused before anything is stored.
     let mut weak = [0u8; 32];
     weak[0] = 1; // the Ed25519 identity point (small order)
@@ -72,19 +81,36 @@ async fn member_keys_reject_a_bad_binding_signature() {
         endorsed_at_ms: 1,
     });
     let mut body = keys.put_body();
+    body["enc_pubkey"] = json!(faro_proto::EncPublicKey([0; 32]));
     body["enc_binding"] = serde_json::to_value(&weak_enc).unwrap();
     let r = t
         .call(Method::PUT, "/v1/me/keys", Some(body), Some(&s))
         .await;
     assert_eq!(r.error_code(), "invalid_enc_pubkey");
 
-    // Opaque blobs must at least be bounded JSON objects.
+    // The wrapped copies are opaque, but must be a JSON object of at most
+    // 16 KiB (PROTOCOL.md §4.3).
+    for bad in [
+        json!("plaintext-seed?"),
+        json!([1, 2, 3]),
+        json!({ "v": 2, "padding": "x".repeat(16 * 1024) }),
+    ] {
+        let mut body = keys.put_body();
+        body["wrapped_keys"] = bad;
+        let r = t
+            .call(Method::PUT, "/v1/me/keys", Some(body), Some(&s))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+        assert_eq!(r.error_code(), "invalid_wrapped_keys");
+    }
+    // Version 1's fields are not version 2's.
     let mut body = keys.put_body();
-    body["wrapped_sign_key"] = json!("plaintext-seed?");
+    body.as_object_mut().unwrap().remove("wrapped_keys");
+    body["wrapped_sign_key"] = json!({});
     let r = t
         .call(Method::PUT, "/v1/me/keys", Some(body), Some(&s))
         .await;
-    assert_eq!(r.error_code(), "invalid_wrapped_key");
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
     // Nothing was stored by any of the failures.
     assert_eq!(
@@ -94,38 +120,74 @@ async fn member_keys_reject_a_bad_binding_signature() {
 }
 
 #[tokio::test]
-async fn member_keys_roundtrip_and_cannot_be_overwritten() {
+async fn account_keys_roundtrip_and_cannot_be_overwritten() {
     let t = TestApp::new().await;
     let (member, s) = t.sign_in("sam@example.org").await;
-    let keys = t.create_member_keys(&member, &s).await;
+    assert_eq!(t.get("/v1/me", Some(&s)).await.body["has_keys"], false);
+    let body = MemberKeys::generate(&t.instance_id(), &member, t.clock_ms());
+    let r = t
+        .call(Method::PUT, "/v1/me/keys", Some(body.put_body()), Some(&s))
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let keys = body;
 
     let r = t.get("/v1/me/keys", Some(&s)).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["sign_pubkey"], json!(keys.sign.public()));
-    // The wrapped blob comes back intact and still unwraps client-side.
-    let ws: faro_crypto::WrappedSecret =
-        serde_json::from_value(r.body["wrapped_sign_key"].clone()).unwrap();
-    let seed = faro_crypto::unwrap_secret(&ws, b"pass").unwrap();
-    assert_eq!(seed.as_slice(), keys.sign.to_bytes().as_slice());
-    assert_eq!(
-        t.get("/v1/me", Some(&s)).await.body["has_member_keys"],
-        true
-    );
+    let mine: MyKeys = serde_json::from_value(r.body.clone()).unwrap();
+    assert_eq!(mine.sign_pubkey, keys.sign.public());
+    assert_eq!(mine.enc_pubkey, keys.enc.public());
+    assert_eq!(mine.enc_binding, keys.binding);
+    // The wrapped copies come back intact and still open client-side, to
+    // exactly the stored keys.
+    let wrapped: faro_crypto::WrappedKeys = serde_json::from_value(mine.wrapped_keys).unwrap();
+    let opened = wrapped
+        .open_with_passphrase(TEST_PASSPHRASE, &t.instance_id(), &member, &keys.public())
+        .unwrap();
+    assert_eq!(opened.sign_pubkey(), keys.sign.public());
+    assert_eq!(t.get("/v1/me", Some(&s)).await.body["has_keys"], true);
 
     let other = MemberKeys::generate(&t.instance_id(), &member, t.clock_ms());
     let r = t
         .call(Method::PUT, "/v1/me/keys", Some(other.put_body()), Some(&s))
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
-    assert_eq!(r.error_code(), "keys_already_set");
+    assert_eq!(r.error_code(), "keys_exist");
     assert_eq!(
         t.get("/v1/me/keys", Some(&s)).await.body["sign_pubkey"],
         json!(keys.sign.public())
     );
+
+    // Someone else's keys can't be registered again under another account
+    // (which would need their seed to bind them anyway).
+    let (pat, pat_s) = t.sign_in("pat@example.org").await;
+    let copy = MemberKeys::from_seed(
+        faro_crypto::AccountSeed::from_bytes(keys.seed.as_bytes()),
+        &t.instance_id(),
+        &pat,
+        t.clock_ms(),
+    );
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/keys",
+            Some(copy.put_body()),
+            Some(&pat_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+    assert_eq!(r.error_code(), "key_in_use");
+
+    // An account that isn't a member makes keys the same way.
+    sqlx::query("UPDATE users SET is_member = 0 WHERE id = $1")
+        .bind(pat.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    t.create_keys(&pat, &pat_s).await;
 }
 
 #[tokio::test]
-async fn member_keys_require_a_session() {
+async fn account_keys_require_a_session() {
     let t = TestApp::new().await;
     let keys = MemberKeys::generate(&t.instance_id(), &UserId::new("usr_x"), 0);
     let r = t
@@ -140,7 +202,7 @@ async fn enroll_codes_need_member_keys_and_are_single_use() {
     let (member, s) = t.sign_in("sam@example.org").await;
     let r = t.post("/v1/me/enroll-codes", json!({}), Some(&s)).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
-    assert_eq!(r.error_code(), "member_keys_required");
+    assert_eq!(r.error_code(), "keys_required");
 
     // Keys alone are not enough: a device bootstraps from (and its
     // endorsement anchors to) the member's recipient manifest.
@@ -427,7 +489,7 @@ async fn key_directory_serves_the_member_binding() {
     let mk: MemberKeysResponse = serde_json::from_value(r.body).unwrap();
     assert_eq!(mk.member_sign_pubkey, keys.sign.public());
     faro_crypto::verify_signed(&mk.member_sign_pubkey, &mk.member_enc_key).unwrap();
-    assert!(mk.allies.is_empty(), "no allies until stage B links them");
+    assert_eq!(mk.member_enc_key.body.member_enc_pubkey, keys.enc.public());
     // The member can read their own directory too.
     let r = t.get(&format!("/v1/members/{member}/keys"), Some(&s)).await;
     assert_eq!(r.status, StatusCode::OK);
@@ -520,123 +582,126 @@ async fn too_many_outstanding_codes_are_refused() {
     t.enroll_code(&s).await;
 }
 
-/// A signed `PUT /v1/me/keys/wrapped` body re-wrapping `keys` under `pass`.
+/// A signed `PUT /v1/me/keys/wrapped` body: new copies of `keys`' seed,
+/// with `pass` as the passphrase, signed by `signer`.
 fn rewrap_body(
     t: &TestApp,
     member: &UserId,
     keys: &MemberKeys,
     signer: &SigningKey,
-    pass: &[u8],
+    pass: &str,
     issued_at_ms: i64,
 ) -> serde_json::Value {
-    let p = faro_crypto::KdfParams::insecure_for_tests();
-    let ws = faro_crypto::wrap_secret(keys.sign.to_bytes().as_slice(), pass, p).unwrap();
-    let we = faro_crypto::wrap_secret(keys.enc.secret_bytes().as_slice(), pass, p).unwrap();
+    let code = faro_crypto::generate_recovery_code();
+    let w = faro_crypto::WrappedKeys::wrap(
+        &keys.seed,
+        &code,
+        Some(pass),
+        faro_crypto::KdfParams::insecure_for_tests(),
+    )
+    .unwrap();
     let rewrap = KeyRewrap {
         instance_id: t.instance_id(),
-        member_id: member.clone(),
+        account_id: member.clone(),
         sign_pubkey: keys.sign.public(),
         issued_at_ms,
-        wrapped_sign_key: serde_json::to_string(&ws).unwrap(),
-        wrapped_enc_key: serde_json::to_string(&we).unwrap(),
-        recovery_wrapped: json!({ "sign": ws, "enc": we }).to_string(),
+        wrapped_keys: w.to_json(),
     };
     serde_json::to_value(signer.endorse(rewrap)).unwrap()
 }
 
 #[tokio::test]
-async fn members_can_rewrap_their_keys_with_a_signed_request() {
+async fn accounts_can_rewrap_their_keys_with_a_signed_request() {
     let t = TestApp::new().await;
     let (member, s) = t.sign_in("sam@example.org").await;
-    let keys = t.create_member_keys(&member, &s).await;
+    let keys = t.create_keys(&member, &s).await;
     t.clock.advance_ms(1_000);
     let now = t.clock_ms();
 
     let put = |body| t.call(Method::PUT, "/v1/me/keys/wrapped", Some(body), Some(&s));
 
-    let r = put(rewrap_body(
-        &t,
-        &member,
-        &keys,
-        &keys.sign,
-        b"new pass",
-        now,
-    ))
-    .await;
+    let r = put(rewrap_body(&t, &member, &keys, &keys.sign, "new pass", now)).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    let stored = t.get("/v1/me/keys", Some(&s)).await;
-    let w: faro_crypto::WrappedSecret =
-        serde_json::from_value(stored.body["wrapped_sign_key"].clone()).unwrap();
-    assert_eq!(
-        &**faro_crypto::unwrap_secret(&w, b"new pass").unwrap(),
-        keys.sign.to_bytes().as_slice()
-    );
+    assert_eq!(r.body["updated_at_ms"], now);
+    let stored: MyKeys = serde_json::from_value(t.get("/v1/me/keys", Some(&s)).await.body).unwrap();
+    let w: faro_crypto::WrappedKeys = serde_json::from_value(stored.wrapped_keys).unwrap();
+    w.open_with_passphrase("new pass", &t.instance_id(), &member, &keys.public())
+        .unwrap();
+    assert!(w
+        .open_with_passphrase(TEST_PASSPHRASE, &t.instance_id(), &member, &keys.public())
+        .is_err());
     // The public keys and their binding are untouched.
-    assert_eq!(stored.body["sign_pubkey"], json!(keys.sign.public()));
+    assert_eq!(stored.sign_pubkey, keys.sign.public());
+    assert_eq!(stored.enc_binding, keys.binding);
 
     // Replaying it, or an older request, can't restore an old passphrase.
-    let r = put(rewrap_body(
-        &t,
-        &member,
-        &keys,
-        &keys.sign,
-        b"new pass",
-        now,
-    ))
-    .await;
+    let r = put(rewrap_body(&t, &member, &keys, &keys.sign, "new pass", now)).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.error_code(), "stale_request");
-    let r = put(rewrap_body(
-        &t,
-        &member,
-        &keys,
-        &keys.sign,
-        b"old",
-        now - 10,
-    ))
-    .await;
+    let r = put(rewrap_body(&t, &member, &keys, &keys.sign, "old", now - 10)).await;
     assert_eq!(r.error_code(), "stale_request");
 
-    // Too far from the server's clock.
-    let r = put(rewrap_body(
-        &t,
-        &member,
-        &keys,
-        &keys.sign,
-        b"x",
-        now + 10 * 60_000,
-    ))
-    .await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.error_code(), "stale_request");
+    // Too far from the server's clock, either way.
+    for at in [now + 10 * 60_000, now - 10 * 60_000] {
+        let r = put(rewrap_body(&t, &member, &keys, &keys.sign, "x", at)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+        assert_eq!(r.error_code(), "stale_request");
+    }
 
     // A session alone (any other key) can't do it.
     let other = SigningKey::generate();
-    let r = put(rewrap_body(&t, &member, &keys, &other, b"x", now + 1)).await;
+    let r = put(rewrap_body(&t, &member, &keys, &other, "x", now + 1)).await;
+    assert_eq!(r.error_code(), "bad_rewrap_signature");
+    // Nor can another key that names itself.
+    let mut body = rewrap_body(&t, &member, &keys, &other, "x", now + 1);
+    body["sign_pubkey"] = json!(other.public());
+    let r = put(body).await;
     assert_eq!(r.error_code(), "bad_rewrap_signature");
 
     // Changing a signed field breaks the signature.
-    let mut body = rewrap_body(&t, &member, &keys, &keys.sign, b"x", now + 2);
-    body["wrapped_enc_key"] = json!(body["wrapped_sign_key"].clone());
+    let mut body = rewrap_body(&t, &member, &keys, &keys.sign, "x", now + 2);
+    body["wrapped_keys"] = json!("{}");
     let r = put(body).await;
     assert_eq!(r.error_code(), "bad_rewrap_signature");
 
-    // Naming another member is refused before anything else.
-    let mut body = rewrap_body(&t, &member, &keys, &keys.sign, b"x", now + 3);
-    body["member_id"] = json!("usr_someoneelse");
+    // Naming another account or instance is refused before anything else.
+    let mut body = rewrap_body(&t, &member, &keys, &keys.sign, "x", now + 3);
+    body["account_id"] = json!("usr_someoneelse");
+    let r = put(body).await;
+    assert_eq!(r.error_code(), "rewrap_mismatch");
+    let mut body = rewrap_body(&t, &member, &keys, &keys.sign, "x", now + 3);
+    body["instance_id"] = json!("inst_other");
     let r = put(body).await;
     assert_eq!(r.error_code(), "rewrap_mismatch");
 
-    // The wrapped values must be JSON objects, even when properly signed.
-    let rewrap = KeyRewrap {
-        instance_id: t.instance_id(),
-        member_id: member.clone(),
-        sign_pubkey: keys.sign.public(),
-        issued_at_ms: now + 4,
-        wrapped_sign_key: "\"just a string\"".into(),
-        wrapped_enc_key: "{}".into(),
-        recovery_wrapped: "{}".into(),
-    };
-    let r = put(serde_json::to_value(keys.sign.endorse(rewrap)).unwrap()).await;
-    assert_eq!(r.error_code(), "invalid_wrapped_key");
+    // The wrapped copies must be a JSON object of at most 16 KiB, even
+    // when properly signed.
+    for text in [
+        "\"just a string\"".to_owned(),
+        "not json".to_owned(),
+        serde_json::to_string(&json!({ "v": 2, "pad": "x".repeat(16 * 1024) })).unwrap(),
+    ] {
+        let rewrap = KeyRewrap {
+            instance_id: t.instance_id(),
+            account_id: member.clone(),
+            sign_pubkey: keys.sign.public(),
+            issued_at_ms: now + 4,
+            wrapped_keys: text,
+        };
+        let r = put(serde_json::to_value(keys.sign.endorse(rewrap)).unwrap()).await;
+        assert_eq!(r.error_code(), "invalid_wrapped_keys");
+    }
+
+    // An account without keys has nothing to rewrap.
+    let (pat, pat_s) = t.sign_in("pat@example.org").await;
+    let pat_keys = MemberKeys::generate(&t.instance_id(), &pat, now);
+    let r = t
+        .call(
+            Method::PUT,
+            "/v1/me/keys/wrapped",
+            Some(rewrap_body(&t, &pat, &pat_keys, &pat_keys.sign, "x", now)),
+            Some(&pat_s),
+        )
+        .await;
+    assert_eq!(r.error_code(), "keys_required");
 }

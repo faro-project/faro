@@ -210,33 +210,28 @@ pub fn take_pending_link(core: State<'_, Core>) -> Option<PendingLink> {
     core.take_pending_link()
 }
 
-// Unlocking keys with a fingerprint or face (ALLY-APP.md §9.3). `kind` is
-// `member` or `ally`.
+// Unlocking keys with a fingerprint or face (ALLY-APP.md §9.3). An account
+// has one key set (PROTOCOL.md §15), so one copy per account and no kind.
 
 #[tauri::command]
-pub fn bio_status(core: State<'_, Core>, account: String, kind: String) -> Answer<BioStatus> {
-    core.bio_status(&account, &kind)
+pub fn bio_status(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
+    core.bio_status(&account)
 }
 
 /// Keep a sealed copy of an unlocked key. Asks the person nothing.
 #[tauri::command]
-pub fn bio_enable(
-    core: State<'_, Core>,
-    account: String,
-    kind: String,
-    secret: String,
-) -> Answer<BioStatus> {
+pub fn bio_enable(core: State<'_, Core>, account: String, secret: String) -> Answer<BioStatus> {
     let secret = zeroize::Zeroizing::new(secret);
-    core.bio_enable(&account, &kind, &secret)
+    core.bio_enable(&account, &secret)
 }
 
-/// Ask for the fingerprint or face and answer with the key. The question
+/// Ask for the fingerprint or face and answer with the key seed. The question
 /// waits for the person, so it is asked off the window's thread, which
 /// keeps drawing and taking clicks meanwhile.
 #[tauri::command]
-pub async fn bio_unlock(core: State<'_, Core>, account: String, kind: String) -> Answer<BioSecret> {
+pub async fn bio_unlock(core: State<'_, Core>, account: String) -> Answer<BioSecret> {
     let core = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || core.bio_unlock(&account, &kind))
+    tauri::async_runtime::spawn_blocking(move || core.bio_unlock(&account))
         .await
         .map_err(|e| {
             CoreError::new(
@@ -247,6 +242,6 @@ pub async fn bio_unlock(core: State<'_, Core>, account: String, kind: String) ->
 }
 
 #[tauri::command]
-pub fn bio_disable(core: State<'_, Core>, account: String, kind: String) -> Answer<BioStatus> {
-    core.bio_disable(&account, &kind)
+pub fn bio_disable(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
+    core.bio_disable(&account)
 }

@@ -2,7 +2,7 @@
 //! PROTOCOL.md §11): reach outs and notes on proposals and join requests.
 //!
 //! A receiving client must call [`verify_group_message`] with the author's
-//! member signing key before it shows anything: structure first (cheap, and
+//! account signing key before it shows anything: structure first (cheap, and
 //! bounds the work a hostile document causes), then the body against the
 //! signed header, then the signature. Only then does it [`open_group_message`].
 
@@ -25,8 +25,9 @@ impl SignedBytes for GroupMessage {
 }
 
 /// Seal `plaintext` (if any) to every recipient in `message` and to the
-/// author's own `author_enc` key, set `body_hash`, and sign with the
-/// author's member key. `message.body_hash` is overwritten.
+/// author's own `author_enc` key (their account encryption key), set
+/// `body_hash`, and sign with the author's account signing key.
+/// `message.body_hash` is overwritten.
 pub fn seal_group_message(
     author_sign: &SigningKey,
     author_enc: &EncPublicKey,
@@ -192,7 +193,7 @@ pub fn open_group_message_with_epoch(
 }
 
 /// Check a message before showing it: its structure, its body against the
-/// signed header, and the author's signature with `author_pk` (their member
+/// signed header, and the author's signature with `author_pk` (their account
 /// signing key). A forged or altered message fails here.
 pub fn verify_group_message(
     author_pk: &SignPublicKey,

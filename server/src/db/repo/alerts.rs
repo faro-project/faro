@@ -60,6 +60,19 @@ pub async fn insert_with_extra_recipient<'e>(
     insert_routed(e, a, extra_recipient, None, None).await
 }
 
+/// An alert that only tells `recipient`: it is in no feed, and neither the
+/// member nor their other allies are notified of it. Used when one act ends
+/// several links at once (a member replacing their keys, PROTOCOL.md §4.3):
+/// each ally is told through one of these, and the member's feed gets one
+/// ordinary alert for all of them.
+pub async fn insert_for_recipient_only<'e>(
+    e: impl Executor<'e, Database = Any>,
+    a: &NewAlert<'_>,
+    recipient: &UserId,
+) -> Result<bool, sqlx::Error> {
+    insert_row(e, a, Some(recipient), None, None, true).await
+}
+
 /// The most general insert: `extra_recipient` is told in addition to the
 /// member and their active allies; `skip_recipient` is an ally who is *not*
 /// told through this alert (the ally just added, who gets their own notice).
@@ -73,11 +86,22 @@ pub async fn insert_routed<'e>(
     skip_recipient: Option<&UserId>,
     about: Option<&UserId>,
 ) -> Result<bool, sqlx::Error> {
+    insert_row(e, a, extra_recipient, skip_recipient, about, false).await
+}
+
+async fn insert_row<'e>(
+    e: impl Executor<'e, Database = Any>,
+    a: &NewAlert<'_>,
+    extra_recipient: Option<&UserId>,
+    skip_recipient: Option<&UserId>,
+    about: Option<&UserId>,
+    extra_only: bool,
+) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
         "INSERT INTO alerts (id, member_id, device_id, source, kind, urgency, event_seq, detail,
                              dedupe_key, created_at, extra_recipient_id, skip_recipient_id,
-                             about_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                             about_user_id, extra_only)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (dedupe_key) DO NOTHING",
     )
     .bind(new_hex_id())
@@ -93,6 +117,7 @@ pub async fn insert_routed<'e>(
     .bind(extra_recipient.map(|u| u.as_str().to_owned()))
     .bind(skip_recipient.map(|u| u.as_str().to_owned()))
     .bind(about.map(|u| u.as_str().to_owned()))
+    .bind(i64::from(extra_only))
     .execute(e)
     .await?;
     Ok(r.rows_affected() == 1)
@@ -129,6 +154,8 @@ pub async fn bump_repeat<'e>(
 }
 
 /// A compact view of an alert row (used by tests and, later, the feed).
+/// [`list_for_member`] lists the alerts a feed can show: not the ones that
+/// only tell one recipient ([`insert_for_recipient_only`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertRow {
     pub member_id: String,
@@ -148,7 +175,7 @@ pub async fn list_for_member<'e>(
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT member_id, device_id, source, kind, urgency, event_seq, detail, created_at
-         FROM alerts WHERE member_id = $1 ORDER BY created_at, id",
+         FROM alerts WHERE member_id = $1 AND extra_only = 0 ORDER BY created_at, id",
     )
     .bind(member.as_str())
     .fetch_all(e)
@@ -180,6 +207,8 @@ pub struct UndispatchedAlert {
     pub urgency: Urgency,
     pub extra_recipient: Option<UserId>,
     pub skip_recipient: Option<UserId>,
+    /// Only `extra_recipient` is told ([`insert_for_recipient_only`]).
+    pub extra_only: bool,
     pub created_at_ms: i64,
 }
 
@@ -190,7 +219,7 @@ pub async fn undispatched<'e>(
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT id, member_id, device_id, source, kind, urgency, extra_recipient_id,
-                skip_recipient_id, created_at FROM alerts
+                skip_recipient_id, extra_only, created_at FROM alerts
          WHERE dispatched_at IS NULL
          ORDER BY ROW_NUMBER() OVER (PARTITION BY member_id ORDER BY created_at, id),
                   created_at, id
@@ -216,6 +245,7 @@ pub async fn undispatched<'e>(
                 skip_recipient: r
                     .try_get::<Option<String>, _>("skip_recipient_id")?
                     .map(UserId::new),
+                extra_only: r.try_get::<i64, _>("extra_only")? != 0,
                 created_at_ms: r.try_get("created_at")?,
             })
         })

@@ -5,8 +5,12 @@
 // everything else; what protects members is that devices check what they
 // receive against the instance identity they pinned, and that a signature
 // naming the wrong instance is useless to anyone.
+//
+// An instance that speaks another protocol version is refused here
+// (`ProtocolMismatchError`, protocol.ts), before anything is signed for it.
 
 import { api } from './api.ts';
+import { checkProtocol } from './protocol.ts';
 import type { WellKnown } from './types.ts';
 
 class Instance {
@@ -17,7 +21,7 @@ class Instance {
 		if (this.info) return Promise.resolve(this.info);
 		this.pending ??= api
 			.get<WellKnown>('/.well-known/faro')
-			.then((w) => (this.info = w))
+			.then((w) => (this.info = checkProtocol(w)))
 			.finally(() => (this.pending = null));
 		return this.pending;
 	}

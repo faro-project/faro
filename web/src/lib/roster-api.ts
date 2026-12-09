@@ -14,8 +14,9 @@
 // * `groupSafetyCode` in `crypto/roster.ts`, from `checkpointOf(state)`.
 
 import { api, nullOn404, seg } from './api.ts';
-import { b64, equal, unb64, unb64Fixed, wipe, type Bytes } from './crypto/bytes.ts';
-import { newSigningSeed, signPublicKey } from './crypto/keys.ts';
+import type { AccountKeys } from './crypto/account.ts';
+import { b64, wipe, type Bytes } from './crypto/bytes.ts';
+import { signPublicKey } from './crypto/keys.ts';
 import {
 	checkpointOf,
 	listsKeys,
@@ -29,11 +30,10 @@ import {
 	type RosterState
 } from './crypto/roster.ts';
 import type { Signed } from './crypto/proto.ts';
-import { sealOpen, sealTo } from './crypto/seal.ts';
 import { instance } from './instance.svelte.ts';
-import type { AllyKey } from './keys/keyring.svelte.ts';
 import {
 	changeKey,
+	refuseUnbound,
 	splitPending,
 	storageStore,
 	syncRoster,
@@ -114,52 +114,21 @@ export async function currentEpochKey(
 	return { epoch: v.epoch, key };
 }
 
-// ---- Keys ---------------------------------------------------------------------
-
-export interface GroupSignKeyBlob {
-	sign_pubkey: string;
-	enc_pubkey: string;
-	sealed_seed: string;
-}
-
-export function getGroupSignKey(): Promise<GroupSignKeyBlob | null> {
-	return nullOn404(api.get<GroupSignKeyBlob>('/v1/me/group-sign-key'));
-}
-
-/** Open an ally-only facilitator's group signing key with their unlocked ally key. */
-export function openGroupSignKey(blob: GroupSignKeyBlob, ally: AllyKey): Bytes {
-	if (!equal(unb64Fixed(blob.enc_pubkey, 32), ally.encPk)) {
-		throw new Error('Your group signing key is sealed to another key.');
-	}
-	const seed = sealOpen(unb64(blob.sealed_seed), ally.encSecret);
-	if (seed.length !== 32 || !equal(signPublicKey(seed), unb64Fixed(blob.sign_pubkey, 32))) {
-		wipe(seed);
-		throw new Error("The group signing key on the server doesn't match its public half.");
-	}
-	return seed;
-}
-
-/**
- * Make a group signing key for an ally-only facilitator (GROUPS.md decision
- * 6): a new Ed25519 seed, sealed to their own encryption key so their
- * passphrase or recovery code opens it with that key. Returns the seed.
- */
-export async function createGroupSignKey(ally: AllyKey): Promise<Bytes> {
-	const seed = newSigningSeed();
-	await api.put('/v1/me/group-sign-key', {
-		sign_pubkey: b64(signPublicKey(seed)),
-		enc_pubkey: b64(ally.encPk),
-		sealed_seed: b64(sealTo(ally.encPk, seed))
-	});
-	return seed;
-}
-
 // ---- Facilitators: signing pending work ---------------------------------------
+//
+// Everyone signs with their account keys (PROTOCOL.md §10.1): there is no
+// group signing key, and anyone with unlocked keys can sign roster entries
+// once the roster lists them as a facilitator.
 
 export interface Signer {
 	userId: string;
 	seed: Uint8Array;
 	encPk: Uint8Array;
+}
+
+/** The unlocked account keys as a roster signer. */
+export function signerOf(keys: AccountKeys): Signer {
+	return { userId: keys.userId, seed: keys.signSeed, encPk: keys.encPk };
 }
 
 export interface WorkResult {
@@ -169,7 +138,10 @@ export interface WorkResult {
 	signed: number;
 	/** Waiting for the facilitator's approval (joins, others' key changes, role changes). */
 	needsApproval: RosterChange[];
-	/** Changes about this facilitator with keys that aren't theirs. */
+	/**
+	 * Changes never signed: about this facilitator with keys that aren't
+	 * theirs, or naming keys whose binding doesn't verify (§10.1).
+	 */
 	refused: RosterChange[];
 }
 
@@ -186,14 +158,17 @@ export async function signPendingWork(
 	signer: Signer,
 	approved: Set<string> = new Set()
 ): Promise<WorkResult> {
-	const me: OwnKeys = {
-		userId: signer.userId,
-		encPk: b64(signer.encPk),
-		signPk: b64(signPublicKey(signer.seed))
-	};
+	const signPk = signPublicKey(signer.seed);
+	const me: OwnKeys = { userId: signer.userId, encPk: b64(signer.encPk), signPk: b64(signPk) };
+	// Joins and key changes whose binding doesn't verify are never signed.
+	const splitOf = (p: RosterPending) =>
+		refuseUnbound(splitPending(p.changes, me), state.instance_id, p.bindings, {
+			userId: signer.userId,
+			signPk
+		});
 	let signed = 0;
 	let pending = await rosterPending(groupId);
-	let split = splitPending(pending.changes, me);
+	let split = splitOf(pending);
 	for (let round = 0; round < 6; round++) {
 		const head = checkpointOf(state);
 		if ((pending.head?.seq ?? -1) !== (head?.seq ?? -1) || pending.head?.hash !== head?.hash) {
@@ -215,7 +190,7 @@ export async function signPendingWork(
 		state = r.state;
 		storageStore(localStore(), signer.userId, groupId).save(state);
 		pending = await rosterPending(groupId);
-		split = splitPending(pending.changes, me);
+		split = splitOf(pending);
 	}
 	if (pending.snapshot_due && checkpointOf(state)) {
 		await api.post(

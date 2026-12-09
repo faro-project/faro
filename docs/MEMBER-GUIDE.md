@@ -14,10 +14,10 @@ These guides use the same words everywhere:
 | **Operator** | The person or people who run your instance. (The admin console is where they work.) |
 | **Computer** | A Mac or a Windows PC. The web app's **Computers** page also lists iPhones, under **Monitored computers**. |
 | **Ally** | Someone you chose to see your reports and alerts. |
-| **Member key** | The key Faro makes for you in the web app. It approves your allies and your computers, and nobody else can use it. |
-| **Fingerprint** | The 16 letters and numbers that identify one key. You compare a **device key fingerprint** (a computer's or phone's key) or a **member key fingerprint** to check that the key you approve is the one you mean. |
-| **Safety code** | Only the 60 digits (12 groups of 5) that you and an ally compare out loud before you approve them. |
-| **Recipient list** | The list of allies your computers send reports to, signed with your member key. |
+| **Your keys** | The keys Faro makes for you in the web app, once, the first time something needs them. They approve your allies and your computers, and nobody else can use them. |
+| **Fingerprint** | The 16 letters and numbers that identify one key. You compare a **device key fingerprint** (a computer's or phone's key) or the fingerprint of your keys to check that the key you approve is the one you mean. |
+| **Safety code** | Only the 60 digits (12 groups of 5) that you and an ally compare out loud before you approve them. You compare it once for each pair of people, and it is the same on both screens. Once you have both compared it, each of you is shown as verified to the other everywhere. |
+| **Recipient list** | The list of allies your computers send reports to, signed with your keys. |
 | **Blurred picture** | The small, heavily blurred image that goes with a flagged moment. |
 | **Web filter** | The part of Faro that blocks the websites you chose. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals. |
 
@@ -25,14 +25,14 @@ If someone made you install Faro, read [If this wasn't your choice](#if-this-was
 
 ## What your allies see
 
-Once an ally is approved, they can read what your computer reports, in their web browser, after they type their own passphrase. They see:
+Once an ally is approved, they can read what your computer reports, in their web browser, after they unlock their keys. They see:
 
 - **Flagged moments.** When Faro rates what is on your screen as worth a look, your allies see how it was rated and why, the app you were in, the window's title, the website (only the site's name, such as `https://example.com/`, never the page or anything you typed), and the name of the computer account you were using. 
 - **A blurred picture** for each flagged moment. It is blurred heavily on your computer before anything is saved or sent, and the clear picture is thrown away, so Faro never shows anyone a clear image. A blurred picture can still be recognisable and upsetting.
 - **A daily report.** A bar for the day showing when the computer was in use, idle (the screen was on but you weren't typing or clicking; Faro keeps checking, less often), locked, asleep, paused or off, with the account used, and any time it wasn't monitored. It also counts the screen checks that were clean, low, medium or high, and says if anything went wrong. **Most used apps** and **Most visited sites** are left out. They are shared only if you switch them on, and the beta has no control for that (see [what the beta can't do yet](#what-the-beta-cant-do-yet)).
 - **Alerts** when Faro is switched off, interfered with, stops checking in or stops sending its reports, is uninstalled, a computer is removed, your settings change, or you delete your account.
 
-They don't see everyday screen checks that found nothing, one by one, only the counts. They see nothing from before you approved them. You see exactly what they see, on your own **Activity** page. The operator of your instance sees only that something happened and when, not what it was, with one limit: you and your allies read reports in a web page that your instance sends you ([the ally guide](ALLY-GUIDE.md#8-what-the-operator-can-and-cant-see) says more; [The web app and your passphrase](#the-web-app-and-your-passphrase) gives the limit).
+They don't see everyday screen checks that found nothing, one by one, only the counts. They see nothing from before you approved them. You see exactly what they see, on your own **Activity** page. The operator of your instance sees only that something happened and when, not what it was, with one limit: you and your allies read reports in a web page that your instance sends you ([the ally guide](ALLY-GUIDE.md#8-what-the-operator-can-and-cant-see) says more; [The web app and your keys](#the-web-app-and-your-keys) gives the limit).
 
 ## What other people who use this computer see
 
@@ -43,15 +43,15 @@ Faro monitors **every account** on the computer, including ones added later and 
 
 If other people use the computer, tell them before you install Faro. Only install it on a computer that is yours, not on a shared one such as a lab or office computer.
 
-## The web app and your passphrase
+## The web app and your keys
 
-This is the limit on "the operator can't read your reports". The web page you use to unlock your keys comes from your instance. If the person running it changed that page on purpose, they could in principle capture your passphrase. For you that matters more than for an ally, because your member key approves your allies and your computers, so someone with it could add themselves as an ally or approve a computer you didn't enroll. So use an instance run by someone you trust. **What this instance can see**, at the bottom of every Faro page, says what its operator can and can't see. A separate app for members and allies, which wouldn't depend on the server for this, is planned.
+This is the limit on "the operator can't read your reports". The web page you use to unlock your keys comes from your instance. If the person running it changed that page on purpose, they could in principle capture what you type to unlock your keys: your passphrase or your recovery code. For you that matters more than for an ally, because your keys approve your allies and your computers, so someone with them could add themselves as an ally or approve a computer you didn't enroll. So use an instance run by someone you trust. **What this instance can see**, at the bottom of every Faro page, says what its operator can and can't see. A separate app for members and allies, which wouldn't depend on the server for this, is planned.
 
 ## If this wasn't your choice
 
 Faro is for people who choose it for themselves. If someone pressured you to install it, you are using it because you were made to, or you no longer want it and are afraid to say so, this is for you.
 
-- **What Faro is.** It looks at your screen on this computer, checks what it finds there, and sends the allies you chose a report with blurred pictures. It tells them if it is switched off or tampered with. The operator of your instance can't read your reports (but see [the limit](#the-web-app-and-your-passphrase)).
+- **What Faro is.** It looks at your screen on this computer, checks what it finds there, and sends the allies you chose a report with blurred pictures. It tells them if it is switched off or tampered with. The operator of your instance can't read your reports (but see [the limit](#the-web-app-and-your-keys)).
 - **Everyone who uses the computer is told.** See [what other people who use this computer see](#what-other-people-who-use-this-computer-see).
 - **There is no quiet way out.** Faro is built so that every way out either tells your allies or leaves them seeing your computer stop checking in. It can't hide that, and that is by design. If your computer can't reach your instance when Faro is removed, your allies are not told straight away: they see a missed check-in, which they can't tell from a closed laptop, so they will probably ask. If leaving openly isn't safe for you, your safety comes first: talk to someone you trust, or, in an emergency, the emergency services. [The four ways to stop using Faro](#the-four-ways-to-stop-using-faro) are set out side by side below.
 - **Two ways out need no administrator password:**
@@ -79,14 +79,14 @@ Uninstalling and removing a computer are separate: do both when you are done wit
 
 - **In the closed beta,** read [BETA.md](BETA.md) first: where to download Faro, the permissions to grant, and the alerts your allies may see while you set up.
 - **Faro is installed** on the computer, from the official installer. After installing, the Faro icon is in the menu bar on a Mac (a lighthouse) or in the notification area on Windows (the tray icon). Faro monitors nothing until you finish the steps below.
-- **Your member key is set up** in the web app: on Home, choose **Set up keys**. Read [If you lose your passphrase and recovery code](#if-you-lose-your-passphrase-and-recovery-code) first, because Faro can't create your member key a second time.
+- **Your keys are set up** in the web app. On Home, choose **Set up keys**, or open **Your keys** under **Settings**. Keep your recovery code safe, and read [If you lose your keys](#if-you-lose-your-keys) first.
 
 **The beta can't do some things yet:** see [what the beta can't do yet](#what-the-beta-cant-do-yet).
 
 ## 1. Get an enrollment link
 
 1. In your Faro web app, open **Computers** and click **Add a computer**.
-2. Unlock your key if the page asks.
+2. Unlock your keys if the page asks.
 3. Click **Create an enrollment code**. The page shows a code, and an enrollment link that starts with `faro://enroll`. They work once, for 10 minutes.
 
 ## 2. Open the link on your computer
@@ -123,9 +123,9 @@ Cancelling either one cancels enrolling. Nothing is changed, and Faro shows **"E
 
 Faro shows **"This computer is enrolled"** with a **device key fingerprint** of 16 letters and numbers.
 
-1. In the web app, open **Computers**. The new computer is listed as waiting. Click **Review and approve**, and unlock your key if the page asks.
+1. In the web app, open **Computers**. The new computer is listed as waiting. Click **Review and approve**, and unlock your keys if the page asks.
 2. The page shows a **device key fingerprint**. Check that it is exactly the one on the computer. Then tick **The fingerprint on the computer is the same, and so is the list above**, and click **Approve** *name*. If it differs, or you didn't just set up this computer, click **Not mine** and don't approve.
-3. If Faro also shows a **member key fingerprint** to check, compare it with the **Fingerprint** under **Your keys** on your **Settings** page. If they differ, don't approve, and remove the computer.
+3. If Faro also shows the fingerprint of your keys to check, compare it with the **Fingerprint** under **Your keys** on your **Settings** page. If they differ, don't approve, and remove the computer.
 4. If the page says the key it lists for the computer changed while you were looking, the tick clears. Check the new fingerprint against the computer again.
 Monitoring starts once you approve. The first time, macOS asks every account on the Mac to let **Faro Agent** record the screen. Windows asks for no such permission ([BETA.md](BETA.md#35-screen-recording-and-accessibility)).
 
@@ -196,33 +196,74 @@ It shows what Faro is doing, never what was on the screen. The lines to look at:
 
 On Windows, run `& "C:\Program Files\Faro\faro-service.exe" status` in a terminal opened as administrator. It shows the same details.
 
-## If you lose your passphrase and recovery code
+## Ways to open your keys
 
-Your passphrase and your recovery code are the only two things that unlock your member key. Faro can't reset either, and neither can the people who run your instance.
+Your keys are made once, the first time something needs them. The screen appears by itself, or you can open **Your keys** (also under **Settings**). It makes no difference whether you are a member, an ally or both: you have one set of keys.
 
-- **Lost only one?** You're fine. Unlock with the other, then open **Settings**, under **Your keys**. **Change my passphrase…** sets a new passphrase, and **Get a new recovery code…** replaces the recovery code (the old one stops working, and the new one is shown once, so save it). On an unlock screen, **Forgot it? Use the recovery code** unlocks with the recovery code.
-- **Lost both?** Faro can't get your key back, and it can't create your member keys again: the web app refuses, saying your keys are already set up. The only way forward is to delete your account and start again:
-  1. Tell your allies, so it isn't a surprise.
-  2. Open **Settings**, choose **Delete your account** at the bottom, and follow the steps. It waits 7 days. Your allies are emailed straight away, or in their next digest.
-  3. After 7 days your account is deleted, including your reports, keys and allies. From then on the instance refuses your computers, so uninstall Faro on each ([a new, replaced, wiped or lost computer](#a-new-replaced-wiped-or-lost-computer)).
-  4. Sign up again with the same address, if your instance allows it, set up new keys, and invite your allies again. They see only what happens after they approve you again. What was sent before can't be read by anyone any more.
-- **In those 7 days** your computers keep reporting to the allies you had approved, and your allies keep seeing alerts. You can't approve new allies or computers, and you can't add a computer, without your key.
+Your keys always have a **recovery code**: 32 letters and numbers, shown once when they are made. Save it somewhere safe, because it always opens your keys. Everything else is optional:
 
-## If an ally replaces their key
+- **Passphrase.** Like a password, longer, and chosen by you. You can leave it out.
+- **Fingerprint or face** (Touch ID or Face ID) in the Faro Ally app, on that device.
+- **Passkey** in a browser. Your device's own check, such as a fingerprint, face or PIN, opens your keys in that browser instead of typing. A passkey doesn't sign you in. Each has a name, such as "Work laptop". Under **Your keys**, **Passkeys** lists them, with **Add a passkey** and **Remove**.
+- **Keys from another device.** See [Getting your keys on another device](#getting-your-keys-on-another-device).
 
-An ally who loses their passphrase and their recovery code can't read what you share with them, and nobody can unlock their key for them. They can make a new key instead. When they do:
+Leaving out the passphrase is fine when the device has a fingerprint, face or passkey way in. On a device with none of these and no passphrase, you type the recovery code each time you unlock there.
 
-- You get an email, **"*Name* replaced their ally key"**, and your feed and your other allies' feeds say the same. From that moment they see nothing of yours.
+## Getting your keys on another device
+
+Use this to open your keys on a new phone or computer without typing your passphrase or recovery code there. Only do it with a device that is yours and in front of you.
+
+1. On the new device, choose **Get my keys from another device**, on the unlock screen or under **Your keys**. It shows a QR code and a link.
+2. On a device where your keys are already unlocked, open **Settings**, go to **Your keys**, and choose **Send my keys to another device**. Paste the link there, or scan the QR code with the phone's camera, which opens the same page. Click **Continue**, then **Send my keys**. Faro asks you to unlock again.
+3. The device you sent from now shows six digits, and keeps showing them until the new device has them. Type them into the new device and click **Unlock my keys**. The new device gives you three tries.
+
+The link works once, for a few minutes.
+
+## If you lose your keys
+
+Faro can't reset your keys, and neither can the people who run your instance. Under **Your keys** (in **Settings**), the section **Passphrase and recovery code** lets you change them while you are unlocked:
+
+- **Change my passphrase…** sets a new passphrase. **Add a passphrase…** does the same when you have none. **Remove my passphrase…** takes it away, if a fingerprint, face or passkey can still open your keys.
+- **Get a new recovery code…** replaces your recovery code. The old one stops working, and the new one is shown once, so save it.
+
+If you still have another way in, use it: on an unlock screen, **Forgot it? Use the recovery code** unlocks with the recovery code, and the unlock screen also offers a passkey, a fingerprint or face, or keys from another device.
+
+### If you lose every way to open your keys
+
+If you can't unlock your keys in any way, not your passphrase, your recovery code, a passkey, a fingerprint or face, nor another device where they are unlocked, nobody can open them for you. Use **Replace lost keys** in **Settings**. Deleting your account does not get you new keys: it deletes the account.
+
+1. **Tell your allies first,** so it isn't a surprise, and so they know it was really you.
+2. Open **Settings**, find **Replace lost keys**, and click **Replace my keys…**. The unlock screen links to it too, under **Lost your recovery code too?**
+3. Click **Confirm it's you**. Faro emails a sign-in link to your address, and the page brings you back. This needs a sign-in from the last 10 minutes.
+4. Choose how the new keys are locked: a passphrase, or none. Tick **I can't unlock my keys**, and understand what it costs (below). Click **Replace my keys**. Faro shows a new recovery code once. Save it.
+5. Enroll each of your computers and phones again, and compare codes again with each person you are linked with (below).
+
+**What it costs:**
+
+- **Every ally link, in both directions, goes back to waiting.** Each person you support, and each of your allies, compares the new code with you again and approves you again. Until then you see nothing of theirs, and they see nothing of yours.
+- **Your computers and phones stop reporting** until you enroll each one again ([a new, replaced, wiped or lost computer](#a-new-replaced-wiped-or-lost-computer)).
+- **Your allies and the people you support are told** straight away, by an alert they can't switch off, and by email.
+- **What was sent to your old keys stays unreadable**, for good. That includes what you shared before. Faro can't open it again with the new keys.
+- **In groups**, you receive what people share with the whole group again once a facilitator confirms your new keys.
+- You can do this **once a day**.
+
+If you still have any way to open your keys, use it instead. Nothing changes then.
+
+## If an ally replaces their keys
+
+An ally who loses every way to open their keys can't read what you share with them, and nobody can unlock their keys for them. They can replace their keys instead (**Replace lost keys**). When they do:
+
+- You get an email, **"*Name* replaced their keys"**, and your feed and your other allies' feeds say the same. From that moment they see nothing of yours.
 - Your **Allies** page shows **Confirm your updated ally list**. Unlock your keys and click **Sign the updated list**. Until you do, your computers keep locking new items for the key they lost, which nobody can open.
-- They then appear under **Waiting for your approval**, marked **Replaced their key**. Compare the safety code with them again, in person or on a call, and approve. The code is new, because their key is.
+- They then appear under **Waiting for your approval**, marked **Replaced their keys**. Compare the safety code with them again, in person or on a call, and approve. The code is new, because their keys are.
 - **If they didn't tell you they were doing this, ask them before you approve.** Someone who got into their account could have made the new key. The safety code is how you tell: read it with the person you know, not with whoever emailed you.
-- They read what you share from the approval on. What you shared before stays locked for their old key.
+- They read what you share from the approval on. What you shared before stays locked for their old keys.
 
 ## A new, replaced, wiped or lost computer
 
 Every computer has its own enrollment. Your allies are told about each change.
 
-- **A new computer.** Install Faro on it and enroll it ([step 1](#1-get-an-enrollment-link)). You need your key unlocked to make the enrollment code. Approve it in the web app after comparing the fingerprint.
+- **A new computer.** Install Faro on it and enroll it ([step 1](#1-get-an-enrollment-link)). You need your keys unlocked to make the enrollment code. Approve it in the web app after comparing the fingerprint.
 - **A replaced computer you still have.** Uninstall Faro on the old one first ([BETA.md](BETA.md#38-uninstalling) has the command). Your allies are told **"Faro stopped on a computer"**, which is expected. Then enroll the new one. If the old one can't be reached, remove it in the web app instead (below).
 - **A wiped or reinstalled computer.** Faro is gone from it, and it can't tell your allies. They will see **"*Computer* stopped checking in"** after a few hours. Remove the old entry on the **Computers** page (**Remove…**; your allies get **"*Computer* was removed"**), then install Faro and enroll again with a new code. A computer where Faro is still installed says it is already enrolled, and won't enroll again until Faro is uninstalled.
 - **A lost or stolen computer.** Open **Computers** and choose **Remove…** for it. Its key stops working on the instance, so it can't report. Tell your allies why, so the alerts don't alarm them.
@@ -231,7 +272,7 @@ Every computer has its own enrollment. Your allies are told about each change.
 
 **Reaching out.** When you're struggling, you can tell people, right away and without details.
 
-- **In the web app,** every signed-in person's **Home** page has a **Struggling?** card with a **Reach out** button. It tells your allies. They get an urgent note, "*Your name* is reaching out", and can answer **I'll call** or **I'm here**. You can add a message. It is encrypted to your allies and signed with your member key; if your keys aren't unlocked, it is sent with no message and marked as one that can't be verified. To reach a group's facilitators, people you choose or the whole group, use the **Struggling?** card on that group's page, which needs the group's verified member list.
+- **In the web app,** every signed-in person's **Home** page has a **Struggling?** card with a **Reach out** button. It tells your allies. They get an urgent note, "*Your name* is reaching out", and can answer **I'll call** or **I'm here**. You can add a message. It is encrypted to your allies and signed with your keys; if your keys aren't unlocked, it is sent with no message and marked as one that can't be verified. To reach a group's facilitators, people you choose or the whole group, use the **Struggling?** card on that group's page, which needs the group's verified member list.
 - **From the Faro icon's menu,** **Reach out to my allies…** asks you to confirm, and then your allies get an urgent alert that you're reaching out, with no message. To choose who or write a message, pick **Choose who, or write a message…** in the same window, which opens the web app. On an iPhone it is the **Reach out** button ([The status screen](#7-the-status-screen)).
 - It works once this computer or phone is enrolled and approved, and you can send at most 3 an hour, counting the web app's. Your answers show on your Home page.
 - **When someone reaches out to you,** you see "*Name* is reaching out" on Home and can answer **I'll call** or **I'm here**. Under **Settings → Reach outs** you choose, for each person, whether theirs come right away, in your hourly digest, or are switched off, and whether a reach out may come through your quiet hours. They still show in Faro.
@@ -244,14 +285,14 @@ On a Mac or a Windows PC you can block websites for yourself. Blocking is new an
 
 ### Choosing what is blocked
 
-Open **Blocking** in the web app, from the **Computers** page. Unlock your key if the page asks. You can choose:
+Open **Blocking** in the web app, from the **Computers** page. Unlock your keys if the page asks. You can choose:
 
 - **Websites to block.** Type a name such as `example.com`, or paste a link. It blocks that site and everything under it.
 - **Kinds of website.** Adult and gambling sites, from a list Faro keeps. Nothing is blocked until you turn a kind on. The page recommends adult sites, but doesn't turn them on for you.
 - **Websites to allow.** A site that a kind blocks but that you need, such as a work site. A site you block yourself stays blocked.
 - **Wait before unblocking.** From 0 to 72 hours. It starts at 24.
 
-Tap **Save**. Each save makes a new version of your list, signed with your member key, and sends it to each of your computers. Blocking more takes effect within a few minutes. The page warns you when a computer is behind the latest version. Nothing is blocked on a computer until you save a list.
+Tap **Save**. Each save makes a new version of your list, signed with your keys, and sends it to each of your computers. Blocking more takes effect within a few minutes. The page warns you when a computer is behind the latest version. Nothing is blocked on a computer until you save a list.
 
 ### Unblocking waits
 
@@ -291,6 +332,7 @@ Nobody is told when you change them, and they change only what other people in t
 - **Answering proposals.** Proposals to you, and safety codes to compare, are under **Waiting for you** on the group's page. If you say no, the other person is never told that you did.
 - **Meetings.** A facilitator can set a meeting day, time and place. Under **Meeting**, tick **Remind me before each meeting**, and **Also email me** if you want the reminder by email. In a large group, email reminders start switched off. A reminder email says only that your group meets. It never names the group.
 - **Finding a group.** Choose **Find a group** on the **Groups** page and search by name. You can ask to join a listed group, and its facilitators decide. A group doesn't say why it said no.
+- **Writing in a group.** Anyone with their keys can write check-ins, replies and notes, and can be a facilitator, whether or not they are someone's ally.
 - **Facilitating.** A group has at least one facilitator. Facilitators can edit the group, invite people, remove people and close it, on the **Manage** tab. They can't see anyone's reports or alerts. A facilitator can only *ask* someone to facilitate (**Ask to facilitate**). The person becomes a facilitator only by accepting, within 14 days, and a group has one open request at a time.
 - **Limits on invitations.** One person can have at most 200 invitations open and send 200 new ones a day, and one address gets at most 3 invitation emails a day from anyone. If you decline an invitation, it can't be sent to you again until it would have run out (7 days). Asking to join listed groups is limited to 10 a day, and 2 a day for one group, counting the ones you withdraw.
 
@@ -352,7 +394,7 @@ Faro on an iPhone **blocks**. It doesn't watch your screen and never takes scree
 
 - **In the closed beta,** read [BETA.md](BETA.md#39-on-an-iphone) first: how to get the app through TestFlight, and the limits.
 - **The app needs iOS 17 or later.**
-- **Your member key is set up** in the web app (the **Keys** page).
+- **Your keys are set up** in the web app (the **Your keys** page).
 
 ### What setup asks, and what it costs
 
@@ -369,7 +411,7 @@ Setup can't be finished without the Screen Time step and the VPN step. There is 
 
 ### 1. Get an enrollment link
 
-In the Faro web app, open **Computers**, click **Add an iPhone**, unlock your key if the page asks, and click **Create an enrollment code**. The page shows the enrollment link as a **QR code** and as text. The link starts with `faro://enroll`. It works once, for 10 minutes.
+In the Faro web app, open **Computers**, click **Add an iPhone**, unlock your keys if the page asks, and click **Create an enrollment code**. The page shows the enrollment link as a **QR code** and as text. The link starts with `faro://enroll`. It works once, for 10 minutes.
 
 The page makes the QR code in your browser. The link is never sent to another service to draw it.
 
@@ -385,13 +427,13 @@ If Faro says **That isn't a Faro enrollment link**, check that the link starts w
 
 Faro shows **Is this your instance?**, with the **Name**, **Address** and **Instance key** of your Faro instance. If you don't recognize them, tap **Use a different link**. Otherwise tap **Yes, this is it**. Faro remembers the key. If the instance ever shows a different one, Faro stops talking to it.
 
-If the link doesn't name your member key, Faro says so. Then compare the member key fingerprint with the one in your web app's **Settings**, as in step 4.
+If the link doesn't name your keys, Faro says so. Then compare the fingerprint of your keys with the one under **Your keys** in your web app's **Settings**, as in step 4.
 
 Next, **Name this phone**. The name appears in the web app and in your allies' reports. Tap **Add this phone**.
 
 ### 4. Wait for approval
 
-The phone shows **Waiting for you to approve**. The phone is added, but it doesn't count yet. Open the Faro web app on a computer and click **Review and approve** next to the phone on the **Computers** page. Check that it shows the same **device key fingerprint** as the phone, and, if the phone shows a **member key fingerprint**, that it matches the **Fingerprint** under **Your keys** on your **Settings** page. Approve the phone only if they match. The phone checks every few seconds. Tap **Check now** to check at once.
+The phone shows **Waiting for you to approve**. The phone is added, but it doesn't count yet. Open the Faro web app on a computer and click **Review and approve** next to the phone on the **Computers** page. Check that it shows the same **device key fingerprint** as the phone, and, if the phone shows the fingerprint of your keys, that it matches the **Fingerprint** under **Your keys** on your **Settings** page. Approve the phone only if they match. The phone checks every few seconds. Tap **Check now** to check at once.
 
 ### 5. Turn on Screen Time
 

@@ -36,7 +36,7 @@ class ProposalsState {
 		this.version++;
 	}
 
-	/** Roles can change when an ally key is made; re-read them with the lists. */
+	/** Roles can change when keys are made; re-read them with the lists. */
 	async refreshWith(roles: { member: boolean; ally: boolean }) {
 		await this.refresh({
 			member: roles.member || this.roles.member,

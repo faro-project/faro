@@ -149,8 +149,11 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             &a.member_id,
             a.urgency,
             tamper.then_some(a.created_at_ms),
-            a.extra_recipient.as_ref(),
-            a.skip_recipient.as_ref(),
+            Routing {
+                extra: a.extra_recipient.as_ref(),
+                skip: a.skip_recipient.as_ref(),
+                extra_only: a.extra_only,
+            },
         )
         .await
         {
@@ -170,8 +173,7 @@ pub async fn dispatch(state: &AppState) -> Result<usize, AppError> {
             &r.member_id,
             Urgency::None,
             None,
-            None,
-            None,
+            Routing::default(),
         )
         .await
         {
@@ -223,6 +225,18 @@ fn unreadable_error(n: usize) -> Result<(), AppError> {
     }
 }
 
+/// Who an alert goes to beyond, or instead of, the member and their allies
+/// (`alerts::insert_routed`, `alerts::insert_for_recipient_only`).
+#[derive(Debug, Clone, Copy, Default)]
+struct Routing<'a> {
+    /// Told as well: the ally who was just removed.
+    extra: Option<&'a UserId>,
+    /// An ally who is not told through this alert.
+    skip: Option<&'a UserId>,
+    /// Nobody but `extra` is told.
+    extra_only: bool,
+}
+
 /// Fan one alert or report out. `tamper_raised_at` is when a tamper-class
 /// alert was raised (`None` for anything else): it also goes to the allies
 /// whose link ended since.
@@ -232,21 +246,31 @@ async fn fan_out(
     member: &UserId,
     urgency: Urgency,
     tamper_raised_at: Option<i64>,
-    extra: Option<&UserId>,
-    skip: Option<&UserId>,
+    routing: Routing<'_>,
 ) -> Result<usize, AppError> {
+    let Routing {
+        extra,
+        skip,
+        extra_only,
+    } = routing;
     let now = state.now_ms();
     let tamper = tamper_raised_at.is_some();
     let mut tx = state.db().begin_write().await?;
-    // The member is always told; `skip` only ever removes an ally.
-    let mut recipients = vec![member.clone()];
-    let allies = match tamper_raised_at {
-        Some(at) => allies::ally_ids_at(&mut *tx, member, at).await?,
-        None => allies::active_ally_ids(&mut *tx, member).await?,
-    };
-    for a in allies {
-        if Some(&a) != skip && !recipients.contains(&a) {
-            recipients.push(a);
+    let mut recipients = Vec::new();
+    // An alert that only tells its extra recipient
+    // (`alerts::insert_for_recipient_only`) goes to nobody else: the member
+    // and their allies have one alert of their own for the same thing.
+    if !extra_only {
+        // The member is always told; `skip` only ever removes an ally.
+        recipients.push(member.clone());
+        let allies = match tamper_raised_at {
+            Some(at) => allies::ally_ids_at(&mut *tx, member, at).await?,
+            None => allies::active_ally_ids(&mut *tx, member).await?,
+        };
+        for a in allies {
+            if Some(&a) != skip && !recipients.contains(&a) {
+                recipients.push(a);
+            }
         }
     }
     if let Some(x) = extra {
@@ -1040,6 +1064,17 @@ async fn record_failure(
     Ok(())
 }
 
+/// Whether this tells an ally that the member replaced their keys
+/// (`ally_removed`, detail `rekeyed:`, PROTOCOL.md §4.3). The link ended as
+/// it does for a removed ally, but the member did not remove them and a
+/// pending link waits in its place, so it has its own wording.
+fn rekeyed_by_member(n: &DueNotification) -> bool {
+    n.to_extra_recipient
+        && n.alert_detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("rekeyed:"))
+}
+
 /// Whether an immediate notification may be combined with others for the same
 /// recipient and member: routine alerts and reports, not notices that carry
 /// their own wording (account status, removal, admin log, groups).
@@ -1501,7 +1536,20 @@ pub fn compose_immediate(state: &AppState, n: &DueNotification) -> Email {
             text: format!("{line}\n\n{url}\n"),
         };
     }
-    let (subject, line) = if n.to_extra_recipient {
+    let (subject, line) = if rekeyed_by_member(n) {
+        (
+            format!("{member} replaced their keys on {instance}"),
+            format!(
+                "{member} replaced their keys on {instance}, which people do when they have \
+                 lost the old ones. You are not their ally again until the two of you compare \
+                 the new safety code, in person or on a call, and {member} approves you. Until \
+                 then you receive no alerts about them. Any device {member} had enrolled was \
+                 removed and stopped reporting until they enroll it again. If {member} didn't \
+                 tell you about this, ask them before you compare codes: someone who got into \
+                 their account could have done it."
+            ),
+        )
+    } else if n.to_extra_recipient {
         (
             format!("You are no longer {member}'s ally on {instance}"),
             format!(
@@ -1567,6 +1615,9 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
         alerts: usize,
         reports: usize,
         removed: bool,
+        /// The member replaced their keys, which ended the link until they
+        /// approve again.
+        rekeyed: bool,
         /// Tamper-class alerts raised while the recipient was an ally,
         /// whose link has ended since.
         former: usize,
@@ -1599,6 +1650,8 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
             } else {
                 format!("{subject}.")
             });
+        } else if rekeyed_by_member(n) {
+            c.rekeyed = true;
         } else if n.to_extra_recipient {
             c.removed = true;
         } else if to_former_ally(n) {
@@ -1620,6 +1673,13 @@ pub fn compose_digest(state: &AppState, to: &str, items: &[DueNotification]) -> 
     };
     let mut lines = group_lines;
     for c in per.values() {
+        if c.rekeyed {
+            lines.push(format!(
+                "- {0} replaced their keys. You are not their ally again until {0} approves \
+                 you, and their devices stopped reporting until they are enrolled again.",
+                c.name
+            ));
+        }
         if c.removed {
             lines.push(format!("- You are no longer an ally for {}.", c.name));
         }
@@ -1733,6 +1793,18 @@ mod tests {
     fn text(n: &DueNotification) -> (String, String) {
         let k = account_status(n).expect("an account-status kind");
         account_status_text("Faro Test", n, k)
+    }
+
+    #[test]
+    fn a_member_who_replaced_their_keys_did_not_remove_the_ally() {
+        let mut n = due(ServerAlertKind::AllyRemoved, false, None, "rekeyed:usr_m");
+        // The member and their remaining allies read it as any alert.
+        assert!(!rekeyed_by_member(&n));
+        n.to_extra_recipient = true;
+        assert!(rekeyed_by_member(&n));
+        assert!(!coalescible(&n));
+        n.alert_detail = Some("removed:usr_r".into());
+        assert!(!rekeyed_by_member(&n));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! `group_roster_log`, `group_roster_members`, `group_roster_snapshots`,
-//! `group_epochs`, `group_epoch_keys` and `participant_sign_keys`
-//! (docs/GROUPS.md §10.3, §15 "Phase C"; docs/PROTOCOL.md §10).
+//! `group_epochs` and `group_epoch_keys` (docs/GROUPS.md §10.3, §15
+//! "Phase C"; docs/PROTOCOL.md §10). A person's keys in a group are their
+//! account keys (PROTOCOL.md §10.1), read from `account_keys`.
 //!
 //! Only SQL lives here; the rules are in [`crate::api::group_roster`].
 //! `group_roster_members` mirrors the roster as of the log's head, so the
@@ -10,6 +11,7 @@ use super::parse_col;
 use crate::db::repo::groups::Role;
 use crate::db::{to_i64, to_u64};
 use faro_crypto::roster::SignedRosterEntry;
+use faro_proto::keys::AccountPublicKeys;
 use faro_proto::roster::{GroupRole, RosterChange, RosterHead, RosterMember, RosterState};
 use faro_proto::{EncPublicKey, Hash32, InstanceId, SignPublicKey, UserId};
 use sqlx::any::AnyRow;
@@ -384,37 +386,20 @@ pub async fn epoch_key_of<'e>(
 pub struct KeyedParticipant {
     pub user_id: UserId,
     pub role: Role,
-    /// Their member encryption key, else their ally key. None: they have
-    /// neither yet, so they can't be added to the roster.
-    pub enc_pubkey: Option<EncPublicKey>,
-    /// Their member signing key, else a group signing key sealed to the
-    /// encryption key above.
-    pub sign_pubkey: Option<SignPublicKey>,
+    /// Their account keys (PROTOCOL.md §10.1). None: they have none yet,
+    /// so they can't be added to the roster.
+    pub keys: Option<AccountPublicKeys>,
 }
 
-fn opt_key<T>(
-    r: &AnyRow,
-    col: &str,
-    parse: fn(&str) -> Option<T>,
-) -> Result<Option<T>, sqlx::Error> {
-    let s: Option<String> = r.try_get(col)?;
-    Ok(s.as_deref().and_then(parse))
-}
-
-/// Every active participant of `group` with their current keys.
+/// Every active participant of `group` with their current account keys.
 pub async fn keyed_participants<'e>(
     e: impl Executor<'e, Database = Any>,
     group: &str,
 ) -> Result<Vec<KeyedParticipant>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT p.user_id, p.role, mk.enc_pubkey AS member_enc, mk.sign_pubkey AS member_sign,
-                (SELECT k.enc_pubkey FROM ally_keys k
-                  WHERE k.user_id = p.user_id AND k.revoked_at IS NULL
-                  ORDER BY k.created_at DESC LIMIT 1) AS ally_enc,
-                s.sign_pubkey AS part_sign, s.enc_pubkey AS part_sign_enc
+        "SELECT p.user_id, p.role, k.sign_pubkey, k.enc_pubkey, k.enc_binding_json
          FROM group_participants p
-         LEFT JOIN member_keys mk ON mk.user_id = p.user_id
-         LEFT JOIN participant_sign_keys s ON s.user_id = p.user_id
+         LEFT JOIN account_keys k ON k.user_id = p.user_id AND k.revoked_at IS NULL
          WHERE p.group_id = $1 AND p.state = 'active'
          ORDER BY p.user_id",
     )
@@ -423,22 +408,15 @@ pub async fn keyed_participants<'e>(
     .await?;
     rows.iter()
         .map(|r| {
-            let member_enc = opt_key(r, "member_enc", EncPublicKey::from_b64)?;
-            let member_sign = opt_key(r, "member_sign", SignPublicKey::from_b64)?;
-            let ally_enc = opt_key(r, "ally_enc", EncPublicKey::from_b64)?;
-            let part_sign = opt_key(r, "part_sign", SignPublicKey::from_b64)?;
-            let part_sign_enc = opt_key(r, "part_sign_enc", EncPublicKey::from_b64)?;
-            let enc_pubkey = member_enc.or(ally_enc);
-            let sign_pubkey = match member_enc {
-                Some(_) => member_sign,
-                // A group signing key is only good with the key it is sealed to.
-                None => part_sign.filter(|_| part_sign_enc.is_some() && part_sign_enc == ally_enc),
-            };
             Ok(KeyedParticipant {
                 user_id: UserId::new(r.try_get::<String, _>("user_id")?),
                 role: parse_col(r, "role", Role::parse)?,
-                enc_pubkey,
-                sign_pubkey,
+                keys: super::account_keys::public_from_row(
+                    r,
+                    "sign_pubkey",
+                    "enc_pubkey",
+                    "enc_binding_json",
+                )?,
             })
         })
         .collect()
@@ -486,75 +464,4 @@ pub async fn may_read_item<'e>(
     .fetch_optional(e)
     .await?
     .is_some())
-}
-
-// ---- Group signing keys -----------------------------------------------------
-
-/// A group signing key for someone without member keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParticipantSignKey {
-    pub sign_pubkey: SignPublicKey,
-    /// The encryption key the seed is sealed to.
-    pub enc_pubkey: EncPublicKey,
-    /// base64url `crypto_box_seal(seed, enc_pubkey)`.
-    pub sealed_seed: String,
-    pub created_at_ms: i64,
-}
-
-pub async fn sign_key_of<'e>(
-    e: impl Executor<'e, Database = Any>,
-    user: &UserId,
-) -> Result<Option<ParticipantSignKey>, sqlx::Error> {
-    let Some(r) = sqlx::query(
-        "SELECT sign_pubkey, enc_pubkey, sealed_seed, created_at FROM participant_sign_keys
-         WHERE user_id = $1",
-    )
-    .bind(user.as_str())
-    .fetch_optional(e)
-    .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(ParticipantSignKey {
-        sign_pubkey: parse_col(&r, "sign_pubkey", SignPublicKey::from_b64)?,
-        enc_pubkey: parse_col(&r, "enc_pubkey", EncPublicKey::from_b64)?,
-        sealed_seed: r.try_get("sealed_seed")?,
-        created_at_ms: r.try_get("created_at")?,
-    }))
-}
-
-/// Forget `user`'s group signing key. Its seed is sealed to their
-/// encryption key, so it goes when that key is replaced: they make a new
-/// one, and a facilitator signs it into each roster.
-pub async fn delete_sign_key<'e>(
-    e: impl Executor<'e, Database = Any>,
-    user: &UserId,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM participant_sign_keys WHERE user_id = $1")
-        .bind(user.as_str())
-        .execute(e)
-        .await?;
-    Ok(())
-}
-
-/// Store a group signing key; false if the user already has one. A key used
-/// by someone else surfaces as a unique violation.
-pub async fn insert_sign_key<'e>(
-    e: impl Executor<'e, Database = Any>,
-    user: &UserId,
-    key: &ParticipantSignKey,
-) -> Result<bool, sqlx::Error> {
-    let r = sqlx::query(
-        "INSERT INTO participant_sign_keys (user_id, sign_pubkey, enc_pubkey, sealed_seed, created_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (user_id) DO NOTHING",
-    )
-    .bind(user.as_str())
-    .bind(key.sign_pubkey.to_b64())
-    .bind(key.enc_pubkey.to_b64())
-    .bind(&key.sealed_seed)
-    .bind(key.created_at_ms)
-    .execute(e)
-    .await?;
-    Ok(r.rows_affected() == 1)
 }

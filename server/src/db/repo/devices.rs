@@ -12,7 +12,7 @@ use sqlx::{Any, Executor, Row};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceStatus {
-    /// Enrolled with a code; waiting for the member key to sign the device key.
+    /// Enrolled with a code; waiting for the member's signing key to sign the device key.
     PendingEndorsement,
     /// Endorsed by the member; may upload events and reports.
     Active,

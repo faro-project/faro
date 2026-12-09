@@ -1,35 +1,21 @@
 <script lang="ts">
-	// Account settings: who you are here, your keys and their passphrases,
+	// Account settings: who you are here, your keys (one set, whatever you do),
 	// (for members) how long your history is kept and how you hear about
 	// your own alerts, and deleting your account.
-	import { place } from '#place';
-	import { platform } from '#platform';
-	import { resolve } from '$app/paths';
-	import { onMount } from 'svelte';
 	import { api, describeError } from '#lib/api.ts';
-	import { unb64 } from '#lib/crypto/bytes.ts';
-	import { keyId } from '#lib/crypto/keys.ts';
 	import { date } from '#lib/format.ts';
-	import { getAllyKey } from '#lib/keys/ally.ts';
-	import { idleLockChoices, idleLockLabel, parseIdleLock } from '#lib/keys/idle-lock.ts';
-	import { keyring } from '#lib/keys/keyring.svelte.ts';
-	import { getMemberKeys } from '#lib/keys/member.ts';
 	import { session } from '#lib/session.svelte.ts';
-	import type { AllyKeyBlob, MemberKeysBlob, RetentionView, RetentionWindows } from '#lib/types.ts';
-	import BiometricUnlock from '#lib/ui/BiometricUnlock.svelte';
-	import ChangePassphrase from '#lib/ui/ChangePassphrase.svelte';
+	import type { RetentionView, RetentionWindows } from '#lib/types.ts';
 	import DeleteAccount from '#lib/ui/DeleteAccount.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import KeysSettings from '#lib/ui/KeysSettings.svelte';
 	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 	import ProposalBlocks from '#lib/ui/groups/ProposalBlocks.svelte';
 	import ReachOutSettings from '#lib/ui/ReachOutSettings.svelte';
-	import ReplaceAllyKey from '#lib/ui/ReplaceAllyKey.svelte';
 	import Sessions from '#lib/ui/Sessions.svelte';
 
-	let memberKeys = $state<MemberKeysBlob | null | undefined>(undefined);
-	let allyKey = $state<AllyKeyBlob | null | undefined>(undefined);
 	let retention = $state<RetentionView | null>(null);
 	let days = $state<RetentionWindows>({ event_header_days: 0, blob_days: 0, alert_days: 0 });
 	let retentionError = $state('');
@@ -37,18 +23,11 @@
 	let retentionBusy = $state(false);
 	let loadedFor = '';
 
-	// The idle-lock choice is read where the pages keep things, which in the
-	// app is known only once the account's store is loaded: read it again.
-	onMount(() => keyring.touch());
-
 	$effect(() => {
 		const u = session.user;
 		if (!u || u.id === loadedFor) return;
 		loadedFor = u.id;
 		if (u.roles.member) {
-			getMemberKeys()
-				.then((k) => (memberKeys = k))
-				.catch(() => (memberKeys = null));
 			api
 				.get<RetentionView>('/v1/me/retention')
 				.then((r) => {
@@ -57,11 +36,6 @@
 				})
 				.catch((e) => (retentionError = describeError(e)));
 		}
-		// Asked for everyone: someone in a group who is nobody's ally has this
-		// key too (it opens what the group shares), and can lose it.
-		getAllyKey()
-			.then((k) => (allyKey = k))
-			.catch(() => (allyKey = null));
 	});
 
 	const WINDOWS: { key: keyof RetentionWindows; label: string; hint: string }[] = [
@@ -131,86 +105,7 @@
 			</dl>
 		</section>
 
-		<section class="card">
-			<h2>Your keys</h2>
-			{#if user.roles.member}
-				<h3>Member key</h3>
-				{#if memberKeys === undefined}
-					<p class="muted">Loading…</p>
-				{:else if memberKeys}
-					<p>
-						Fingerprint <code>{keyId(unb64(memberKeys.sign_pubkey))}</code>, created {date(
-							memberKeys.created_at_ms
-						)}.
-						{keyring.memberFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
-					</p>
-					<BiometricUnlock kind="member" {user} />
-				{:else}
-					<p>Not set up yet. <a href={resolve('/keys')}>Set up your keys</a></p>
-				{/if}
-			{/if}
-			{#if user.roles.ally}
-				<h3>Ally key</h3>
-				{#if allyKey === undefined}
-					<p class="muted">Loading…</p>
-				{:else if allyKey}
-					<p>
-						Fingerprint <code>{allyKey.key_id}</code>, created {date(allyKey.created_at_ms)}.
-						{keyring.allyFor(user.id) ? `Unlocked in ${place.tab}.` : 'Locked.'}
-					</p>
-					{#key allyKey.key_id}<BiometricUnlock kind="ally" {user} />{/key}
-				{:else}
-					<p class="muted">No ally key yet.</p>
-				{/if}
-			{/if}
-			{#if keyring.unlocked}
-				<button class="secondary small" type="button" onclick={() => keyring.lock()}>
-					<Icon name="lock" /> Lock my keys now
-				</button>
-			{/if}
-			{#if user.roles.member && memberKeys}
-				<h3>{user.roles.ally && allyKey ? 'Member key passphrase' : 'Passphrase'}</h3>
-				<ChangePassphrase {user} kind="member" />
-			{/if}
-			{#if user.roles.ally && allyKey}
-				<h3>{user.roles.member && memberKeys ? 'Ally key passphrase' : 'Passphrase'}</h3>
-				{#key allyKey.key_id}<ChangePassphrase {user} kind="ally" />{/key}
-			{/if}
-			{#if (user.roles.member && memberKeys) || allyKey}
-				<div class="field idle-lock">
-					<label for="idle-lock">
-						Lock my keys again
-						<span class="hint">
-							{platform.isApp
-								? 'Unlocked keys stay in this app only, however they were unlocked. Quitting the app, signing out and Lock always lock them.'
-								: 'Unlocked keys stay in one browser tab. Closing or reloading it, signing out and Lock always lock them.'}
-							This choice is for {place.here} only.
-						</span>
-					</label>
-					<select
-						id="idle-lock"
-						value={String(keyring.idleLock)}
-						onchange={(e) =>
-							keyring.setIdleLock(parseIdleLock(e.currentTarget.value, platform.isApp))}
-					>
-						{#each idleLockChoices(platform.isApp) as c (c)}
-							<option value={String(c)}>{idleLockLabel(c)}</option>
-						{/each}
-					</select>
-				</div>
-			{/if}
-			<p class="muted small">Forgot your passphrase? Unlock with your recovery code instead.</p>
-		</section>
-
-		{#if allyKey}
-			<ReplaceAllyKey
-				{user}
-				onreplaced={() =>
-					getAllyKey()
-						.then((k) => (allyKey = k))
-						.catch(() => {})}
-			/>
-		{/if}
+		<KeysSettings {user} />
 
 		{#if user.roles.member}
 			<form class="card" onsubmit={saveRetention} novalidate>
@@ -292,23 +187,7 @@
 </Gate>
 
 <style>
-	h3 {
-		margin-top: 1.1rem;
-	}
-
-	h2 + h3 {
-		margin-top: 0;
-	}
-
 	.days input {
 		max-width: 8rem;
-	}
-
-	.idle-lock {
-		margin-top: 1.1rem;
-	}
-
-	.idle-lock select {
-		max-width: 24rem;
 	}
 </style>

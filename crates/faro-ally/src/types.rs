@@ -69,6 +69,9 @@ pub struct InstanceProbe {
     pub instance_id: String,
     pub identity_key_id: String,
     pub server_version: String,
+    /// `protocol` of `/.well-known/faro`. The core refuses to add or use an
+    /// instance that doesn't speak [`faro_proto::api::PROTOCOL_VERSION`].
+    pub protocol: u16,
     pub supported: bool,
     pub push_relay: bool,
 }
@@ -191,29 +194,6 @@ pub trait PushTokens: Send + Sync {
 
 // ---------------------------------------------------------------------------
 // Unlocking keys with a fingerprint or a face (docs/ALLY-APP.md §9.3).
-
-/// Which of a person's keys: the member keys, or the ally key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BioKind {
-    Member,
-    Ally,
-}
-
-impl BioKind {
-    pub const ALL: [BioKind; 2] = [BioKind::Member, BioKind::Ally];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BioKind::Member => "member",
-            BioKind::Ally => "ally",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.as_str() == s)
-    }
-}
 
 /// What the device has for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -353,10 +333,16 @@ pub(crate) struct Record {
     /// Per member, the newest urgent item already notified about.
     #[serde(default)]
     pub notified: BTreeMap<String, i64>,
-    /// The keys a sealed copy is kept of, for the fingerprint or face to
-    /// open. Only that there is one: the copy is in the secret store.
-    #[serde(default)]
-    pub bio: std::collections::BTreeSet<BioKind>,
+    /// Whether a sealed copy of the account's keys is kept, for the
+    /// fingerprint or face to open. Only that there is one: the copy is in
+    /// the secret store.
+    #[serde(default, rename = "bio_copy")]
+    pub bio: bool,
+    /// What an older version wrote as `bio`: the kinds of key it kept a
+    /// copy of, under a name for each. Read only to find them, so
+    /// `Core::open` can delete those copies; never written.
+    #[serde(default, rename = "bio", skip_serializing)]
+    pub bio_by_kind: Option<serde_json::Value>,
 }
 
 fn yes() -> bool {

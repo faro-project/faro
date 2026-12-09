@@ -156,7 +156,7 @@
 			{#if user.roles.ally}
 				<li>
 					<strong>Tells {supported} now</strong>, and their other allies. After 7 days you stop
-					being their ally, and your ally key, notification settings and account are deleted.
+					being their ally, and your keys, notification settings and account are deleted.
 				</li>
 			{/if}
 			{#if !user.roles.member && !user.roles.ally}

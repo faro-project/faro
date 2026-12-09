@@ -2,13 +2,15 @@
 	// The member's allies (ARCHITECTURE.md §5.2 steps 1, 2 and 4; §7 step 4).
 	//
 	// * Invite by email. The invitee signs in with that address, creates
-	//   their ally key in their own browser and accepts.
-	// * They then wait here. The member and the ally compare a safety code
-	//   computed from the member's signing key (taken from the unlocked key,
-	//   not from the server) and the ally's encryption key; if it matches,
-	//   approving signs an endorsement of the ally's key and the next
-	//   recipient list with the ally added, and the server stores both in one
-	//   transaction.
+	//   their keys (if they have none) in their own browser and accepts.
+	// * They then wait here. The member and the ally compare one safety code
+	//   over their two signing keys (the member's from the unlocked keys, not
+	//   from the server); if it matches, approving signs a record that the
+	//   member compared the ally and the next recipient list with the ally
+	//   added, and the server stores both in one transaction. Someone the
+	//   member already compared (a partner who compared the other way, a
+	//   person met in a group) is approved with no second comparison, but the
+	//   list change is shown first all the same (docs/PROTOCOL.md §5.2, §5.1).
 	// * Removing an approved ally signs the next list without them; the
 	//   server tells them and the other allies. When an ally leaves on their
 	//   own, the list still names them until the member signs a new one.
@@ -31,21 +33,18 @@
 		approveErrorMessage,
 		codeForAlly
 	} from '#lib/keys/approve.ts';
-	import {
-		beginReview,
-		isTicked,
-		keyChanged,
-		keyToApprove,
-		setTick,
-		type KeyReview
-	} from '#lib/keys/compared.ts';
-	import { keyring, type MemberKeys } from '#lib/keys/keyring.svelte.ts';
+	import { beginReview, isTicked, keyToApprove, type KeyReview } from '#lib/keys/compared.ts';
+	import { endorsements } from '#lib/keys/endorsements.svelte.ts';
+	import { keyring, type AccountKeys } from '#lib/keys/keyring.svelte.ts';
 	import { nameChanges, namesToSign, planNext, type NameChange } from '#lib/keys/manifest-trust.ts';
-	import { ensureManifest, signAndSend } from '#lib/keys/member.ts';
+	import { ensureManifest, signAndSend } from '#lib/keys/manifests.ts';
+	import type { PersonStatus } from '#lib/keys/person.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { AllyLink, InviteCreated, MyAllies } from '#lib/types.ts';
+	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import PersonMark from '#lib/ui/PersonMark.svelte';
 	import RecipientList from '#lib/ui/RecipientList.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
 
@@ -165,8 +164,21 @@
 		}
 	}
 
-	function keysOrNull(): MemberKeys | null {
-		return keyring.memberFor(session.user?.id);
+	function keysOrNull(): AccountKeys | null {
+		return keyring.for(session.user?.id);
+	}
+
+	// What the member's own comparisons say about a person, once loaded.
+	$effect(() => {
+		const id = session.user?.id;
+		if (id) endorsements.load(id).catch(() => {});
+	});
+
+	function statusOf(a: AllyLink): PersonStatus | null {
+		const k = keyring.keys;
+		const inst = instance.info?.instance_id;
+		if (!k || k.userId !== session.user?.id || !inst) return null;
+		return endorsements.status(inst, k, a.ally_id, a.ally_keys);
 	}
 
 	async function loadBase() {
@@ -187,7 +199,7 @@
 
 	// Once the keys are unlocked, fetch and check the list to build on.
 	$effect(() => {
-		if (keyring.memberFor(session.user?.id) && mine && !base && !baseLoading && !baseError) {
+		if (keyring.for(session.user?.id) && mine && !base && !baseLoading && !baseError) {
 			void loadBase();
 		}
 	});
@@ -227,13 +239,14 @@
 	async function approve(a: AllyLink) {
 		const keys = keysOrNull();
 		const inst = instance.info;
-		// The key whose code is on screen, and only if the member ticked for it.
-		const allyPk = review?.id === a.ally_id ? keyToApprove(review, a.ally_enc_pubkey) : null;
-		if (!keys || !inst || !allyPk || !base) return;
+		// The key whose code is on screen, and only if the member ticked for
+		// it; none needed for someone the member already compared.
+		const shown = review?.id === a.ally_id ? keyToApprove(review, a.ally_keys?.sign_pubkey) : null;
+		if (!keys || !inst || !base || (!shown && statusOf(a) !== 'verified')) return;
 		busy = true;
 		actionError = '';
 		try {
-			await approveAlly(keys, inst.instance_id, { ...a, ally_enc_pubkey: allyPk }, base, names);
+			await approveAlly(keys, inst.instance_id, a, base, shown, names);
 			done = `${a.display_name} is now your ally. Your computers start encrypting to them within a few minutes.`;
 			review = null;
 			resetBase();
@@ -313,9 +326,10 @@
 		removing?.state === 'active' ? removalList([removing.ally_id]) : null
 	);
 
-	/** The safety code from the unlocked member key and the ally's key. */
+	/** The safety code from the unlocked keys and the ally's served keys. */
 	function codeFor(a: AllyLink): string | null {
-		return codeForAlly(keyring.member, a);
+		const inst = instance.info?.instance_id;
+		return inst ? codeForAlly(keyring.for(session.user?.id), inst, a) : null;
 	}
 </script>
 
@@ -348,7 +362,7 @@
 					getting your alerts until the deletion.
 				</p>
 			</div>
-		{:else if !session.hasMemberKeys}
+		{:else if !session.hasKeys}
 			<div class="notice info">
 				<p>
 					You can invite allies now; to approve them, first <a href={resolve('/keys')}>
@@ -364,9 +378,8 @@
 				{#if rekeyedListed.length && rekeyedListed.length === mine.manifest.departed.length}
 					<p>
 						{joinNames(rekeyedListed.map((a) => a.display_name))}
-						replaced {rekeyedListed.length === 1 ? 'their ally key' : 'their ally keys'}, which
-						people do when they have lost the old one. They can't see anything here until you
-						approve them again, but your computers keep encrypting new items to the lost
+						replaced their keys, which people do when they have lost the old ones. They can't see anything
+						here until you approve them again, but your computers keep encrypting new items to the lost
 						{rekeyedListed.length === 1 ? 'key' : 'keys'} until you sign your updated list. Sign it, then
 						compare the new safety code with them below.
 					</p>
@@ -375,12 +388,12 @@
 						{mine.manifest.departed.length === 1
 							? 'An ally'
 							: `${mine.manifest.departed.length} allies`} stopped being your ally{rekeyedListed.length
-							? ', or replaced their key'
+							? ', or replaced their keys'
 							: ''}. They can no longer see anything here, but your computers keep encrypting new
 						items to them until you sign your updated list.
 					</p>
 				{/if}
-				{#if keyring.memberFor(user.id)}
+				<UnlockKeys {user}>
 					{#if refreshed && base}
 						<RecipientList
 							title="The updated list"
@@ -397,11 +410,7 @@
 					<button class="primary" type="button" onclick={refreshList} disabled={busy || !refreshed}>
 						{busy ? 'Signing…' : 'Sign the updated list'}
 					</button>
-				{:else}
-					<UnlockKeys kind="member" {user}>
-						{#snippet intro()}<h3>Unlock your keys to sign it</h3>{/snippet}
-					</UnlockKeys>
-				{/if}
+				</UnlockKeys>
 			</section>
 		{/if}
 
@@ -417,7 +426,7 @@
 										<strong>{a.display_name}</strong>
 										<span class="chip pending">
 											{a.rekeyed_at_ms
-												? 'Replaced their key'
+												? 'Replaced their keys'
 												: a.origin_group_id
 													? 'Accepted your proposal'
 													: 'Accepted your invitation'}
@@ -442,7 +451,7 @@
 											class="primary small"
 											type="button"
 											onclick={() => {
-												review = beginReview(a.ally_id, a.ally_enc_pubkey);
+												review = beginReview(a.ally_id, a.ally_keys?.sign_pubkey);
 												actionError = '';
 												done = '';
 											}}
@@ -457,97 +466,77 @@
 							</div>
 							{#if reviewing === a.ally_id && !deleting}
 								<div class="review">
-									{#if !keyring.memberFor(user.id)}
-										<UnlockKeys kind="member" {user}>
-											{#snippet intro()}
-												<h3>Unlock your keys</h3>
-												<p class="muted">
-													The safety code is computed from your own key, so it needs unlocking.
-												</p>
-											{/snippet}
-										</UnlockKeys>
-									{:else}
+									<UnlockKeys {user}>
 										{@const code = codeFor(a)}
-										{#if keyChanged(review, a.ally_enc_pubkey)}
-											<div class="notice warn" role="alert">
-												<p>
-													The key this server lists for {a.display_name} changed while you were looking
-													at it, so the code below is new. Compare it with them again before you approve.
-												</p>
-											</div>
-										{/if}
+										{@const verified = statusOf(a) === 'verified'}
 										{#if a.rekeyed_at_ms}
 											<div class="notice info">
 												<p>
-													{a.display_name} was your ally and replaced their key on
+													{a.display_name} was your ally and replaced their keys on
 													{date(a.rekeyed_at_ms)}. Their safety code is new. If they didn't tell you
 													they were doing this, ask them before you approve: someone who got into
-													their account could have made the new key.
+													their account could have made the new keys.
 												</p>
 											</div>
 										{/if}
-										<p>
-											Ask <strong>{a.display_name}</strong> to open Faro and read you their safety code
-											for you, in person or on a call (not by email or text). It must be exactly:
-										</p>
+										<ComparePerson
+											person={{ id: a.ally_id, name: a.display_name }}
+											served={a.ally_keys}
+											viewer={user}
+											confirm="tick"
+											bind:review
+											lead="Ask {a.display_name} to open Faro and read you their safety code, in person or on a call (not by email or text). It must be exactly this one, the same on both screens:"
+										/>
 										{#if code}
-											<p class="code-display digits" aria-label="Safety code">
-												{#each code.split(' ') as g, i (i)}<span>{g}</span>{/each}
+											<p class="muted small">
+												Matching codes prove that the keys you approve are really theirs, and not
+												ones the server swapped in.
 											</p>
+											{#if base}
+												{@const list = approvalManifest(
+													base,
+													instance.info?.instance_id ?? '',
+													a,
+													names
+												)}
+												<RecipientList
+													title="Your recipient list with {a.display_name}"
+													{list}
+													{base}
+													changes={changesFor(list)}
+													bind:accepted
+												/>
+											{:else if baseError}
+												{@render listError()}
+											{:else}
+												<p class="muted" role="status">Checking your recipient list…</p>
+											{/if}
+											{#if actionError}<div class="notice error" role="alert">
+													<p>{actionError}</p>
+												</div>{/if}
+											<div class="actions">
+												<button
+													class="primary"
+													type="button"
+													disabled={!(verified || isTicked(review, a.ally_keys?.sign_pubkey)) ||
+														busy ||
+														!base}
+													onclick={() => approve(a)}
+												>
+													{busy ? 'Approving…' : `Approve ${a.display_name}`}
+												</button>
+												<button class="secondary" type="button" onclick={() => (review = null)}>
+													Cancel
+												</button>
+											</div>
 										{:else}
-											<div class="notice error">
-												<p>
-													{a.display_name} has no key yet. Ask them to accept the invitation again.
-												</p>
+											<div class="actions">
+												<button class="secondary" type="button" onclick={() => (review = null)}>
+													Cancel
+												</button>
 											</div>
 										{/if}
-										<p class="muted small">
-											Matching codes prove that the key you approve is really theirs, and not one
-											the server swapped in.
-										</p>
-										{#if base && code}
-											{@const list = approvalManifest(base, a, names)}
-											<RecipientList
-												title="Your recipient list with {a.display_name}"
-												{list}
-												{base}
-												changes={changesFor(list)}
-												bind:accepted
-											/>
-										{:else if baseError}
-											{@render listError()}
-										{:else if code}
-											<p class="muted" role="status">Checking your recipient list…</p>
-										{/if}
-										<label class="check">
-											<input
-												type="checkbox"
-												disabled={!code}
-												checked={isTicked(review, a.ally_enc_pubkey)}
-												onchange={(e) => {
-													if (review)
-														review = setTick(review, e.currentTarget.checked, a.ally_enc_pubkey);
-												}}
-											/>
-											{a.display_name}'s code is the same
-										</label>
-										{#if actionError}<div class="notice error" role="alert">
-												<p>{actionError}</p>
-											</div>{/if}
-										<div class="actions">
-											<button
-												class="primary"
-												type="button"
-												disabled={!isTicked(review, a.ally_enc_pubkey) || busy || !code || !base}
-												onclick={() => approve(a)}
-											>
-												{busy ? 'Approving…' : `Approve ${a.display_name}`}
-											</button>
-											<button class="secondary" type="button" onclick={() => (review = null)}>
-												Cancel
-											</button>
-										</div>
-									{/if}
+									</UnlockKeys>
 								</div>
 							{/if}
 						</li>
@@ -573,6 +562,7 @@
 								<div>
 									<div class="row-title">
 										<strong>{a.display_name}</strong><span class="chip good">Ally</span>
+										<PersonMark viewer={user.id} person={a.ally_id} served={a.ally_keys} />
 										{#if a.origin_group_id && groupNames[a.origin_group_id]}
 											<span class="chip normal">From {groupNames[a.origin_group_id]}</span>
 										{/if}
@@ -662,22 +652,22 @@
 				giving them anything. Faro tells them and your other allies. You sign a new recipient list
 				without them, so your computers stop encrypting to them.
 			</p>
-			{#if session.user && !keyring.memberFor(session.user.id)}
-				<UnlockKeys kind="member" user={session.user}>
-					{#snippet intro()}<h3>Unlock your keys to sign the new list</h3>{/snippet}
+			{#if session.user}
+				<UnlockKeys user={session.user}>
+					{#if afterRemoval && base}
+						<RecipientList
+							title="Your new recipient list"
+							list={afterRemoval}
+							{base}
+							changes={changesFor(afterRemoval)}
+							bind:accepted
+						/>
+					{:else if baseError}
+						{@render listError()}
+					{:else}
+						<p class="muted" role="status">Checking your recipient list…</p>
+					{/if}
 				</UnlockKeys>
-			{:else if afterRemoval && base}
-				<RecipientList
-					title="Your new recipient list"
-					list={afterRemoval}
-					{base}
-					changes={changesFor(afterRemoval)}
-					bind:accepted
-				/>
-			{:else if baseError}
-				{@render listError()}
-			{:else}
-				<p class="muted" role="status">Checking your recipient list…</p>
 			{/if}
 		{:else}
 			<h2 id="remove-title">Decline {removing.display_name}?</h2>
@@ -692,7 +682,7 @@
 				type="button"
 				onclick={remove}
 				disabled={busy ||
-					(removing.state === 'active' && (!keyring.memberFor(session.user?.id) || !afterRemoval))}
+					(removing.state === 'active' && (!keyring.for(session.user?.id) || !afterRemoval))}
 			>
 				{busy ? 'Removing…' : removing.state === 'active' ? 'Remove ally' : 'Decline'}
 			</button>

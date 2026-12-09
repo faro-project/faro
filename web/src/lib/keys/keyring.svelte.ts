@@ -1,43 +1,39 @@
-// Unlocked private keys, held in this tab's memory only.
+// The unlocked account keys, held in this tab's memory only.
+//
+// An account has one key set (docs/PROTOCOL.md §4.3): a seed, and the
+// signing and encryption keys derived from it. They sign the account's
+// recipient lists, endorsements, block lists, roster entries and messages,
+// and open everything sealed to the account, whatever the person does on
+// the instance.
 //
 // Nothing here is ever written to storage: reloading the page, signing out,
-// "Lock" or 30 idle minutes forget the keys, and the passphrase is needed
-// again. (The 30 minutes is the default: Settings offers longer, and Faro
-// Ally no timer at all: idle-lock.ts.) (The one exception is the person's own choice, in Faro Ally on a
-// device with a fingerprint or face check: a copy sealed to the device's
-// secure hardware, which unlocks them instead of the passphrase. That is
-// biometric.svelte.ts and docs/ALLY-APP.md §9.3; this module never stores
-// anything, and locks the same either way.) The member keys (signing seed and encryption secret) sign
-// endorsements and recipient manifests and open the member's own items; the
-// ally key opens what members share. Locking also forgets everything
-// decrypted with them.
+// "Lock" or 30 idle minutes forget the keys, and they must be opened again.
+// (The 30 minutes is the default: Settings offers longer, and Faro Ally no
+// timer at all: idle-lock.ts.) The one exception is the person's own
+// choice, in Faro Ally on a device with a fingerprint or face check: a copy
+// sealed to the device's secure hardware (biometric.svelte.ts and
+// docs/ALLY-APP.md §9.3); this module never stores anything, and locks the
+// same either way. Locking also forgets everything decrypted with the keys.
+//
+// Every way of opening the keys ends in `set`, with an `Unlocked` from
+// unlock.ts: the keys were checked against the stored public keys, and the
+// time they were opened is kept, because sending them to another device
+// (keys/transfer.ts) needs them opened afresh.
 
 import { place } from '#place';
-import { wipe, type Bytes } from '../crypto/bytes.ts';
+import { wipeAccountKeys, type AccountKeys } from '../crypto/account.ts';
 import { clearOpened } from '../feed/feed.ts';
 import { idleLockMs, readIdleLock, saveIdleLock, type IdleLock } from './idle-lock.ts';
+import type { Unlocked, UnlockWay } from './unlock.ts';
 
-export interface MemberKeys {
-	userId: string;
-	signSeed: Bytes;
-	signPk: Bytes;
-	encSecret: Bytes;
-	encPk: Bytes;
-}
-
-export interface AllyKey {
-	userId: string;
-	encSecret: Bytes;
-	encPk: Bytes;
-}
+export type { AccountKeys, Unlocked, UnlockWay };
 
 class Keyring {
-	member = $state.raw<MemberKeys | null>(null);
-	ally = $state.raw<AllyKey | null>(null);
-	/** The member keys were unlocked with the recovery code (time for a new passphrase). */
-	memberRecovered = $state(false);
-	/** The ally key was unlocked with the recovery code. */
-	allyRecovered = $state(false);
+	/** The unlocked keys, or null. */
+	keys = $state.raw<AccountKeys | null>(null);
+	/** How they were opened, and when (`Date.now()`). */
+	how = $state<UnlockWay | null>(null);
+	at = $state(0);
 
 	/**
 	 * How long unused keys stay unlocked (idle-lock.ts). Read where the pages
@@ -49,36 +45,35 @@ class Keyring {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 
 	get unlocked(): boolean {
-		return this.member !== null || this.ally !== null;
+		return this.keys !== null;
 	}
 
-	setMember(k: MemberKeys, recovered = false) {
-		this.forgetMember();
-		this.member = k;
-		this.memberRecovered = recovered;
+	/** The keys were opened with the recovery code: time to offer a passphrase or a passkey. */
+	get recovered(): boolean {
+		return this.keys !== null && this.how === 'recovery';
+	}
+
+	/** Hold keys that were just opened (and forget any held before). */
+	set(u: Unlocked) {
+		if (u.keys !== this.keys) this.forget();
+		this.keys = u.keys;
+		this.how = u.how;
+		this.at = u.at;
 		this.touch();
 	}
 
-	setAlly(k: AllyKey, recovered = false) {
-		this.forgetAlly();
-		this.ally = k;
-		this.allyRecovered = recovered;
-		this.touch();
-	}
-
-	/** Member keys for `userId`, if unlocked (and restart the idle timer). */
-	memberFor(userId: string | undefined): MemberKeys | null {
-		const k = this.member;
+	/** The keys for `userId`, if unlocked (and restart the idle timer). */
+	for(userId: string | undefined): AccountKeys | null {
+		const k = this.keys;
 		if (!k || k.userId !== userId) return null;
 		this.touch();
 		return k;
 	}
 
-	allyFor(userId: string | undefined): AllyKey | null {
-		const k = this.ally;
-		if (!k || k.userId !== userId) return null;
-		this.touch();
-		return k;
+	/** The keys with how and when they were opened, for `userId`, if unlocked. */
+	unlockedFor(userId: string | undefined): Unlocked | null {
+		const keys = this.for(userId);
+		return keys && this.how ? { keys, how: this.how, at: this.at } : null;
 	}
 
 	/** Restart the idle timer. */
@@ -100,22 +95,16 @@ class Keyring {
 		this.touch();
 	}
 
-	private forgetMember() {
-		if (this.member) wipe(this.member.signSeed, this.member.encSecret);
-		this.member = null;
-		this.memberRecovered = false;
-	}
-
-	private forgetAlly() {
-		if (this.ally) wipe(this.ally.encSecret);
-		this.ally = null;
-		this.allyRecovered = false;
+	private forget() {
+		wipeAccountKeys(this.keys);
+		this.keys = null;
+		this.how = null;
+		this.at = 0;
 	}
 
 	lock() {
 		clearOpened();
-		this.forgetMember();
-		this.forgetAlly();
+		this.forget();
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
 	}

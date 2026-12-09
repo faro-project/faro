@@ -3,9 +3,11 @@
 	// or people you choose that you're struggling. They get an urgent note
 	// with no details ("Sam is reaching out. Open Faro to see."), and can
 	// answer "I'll call" or "I'm here". An optional message is encrypted to
-	// them and signed with your member key, so the server can neither read
-	// nor fake it. Without member keys a reach out carries no message and
-	// is marked "Sent through the server. Can't be verified."
+	// them and signed with your keys, so the server can neither read nor
+	// fake it. Everyone has the same one set of keys (docs/PROTOCOL.md §11),
+	// ally-only people included. Sent with your keys locked, or to people who
+	// have none yet, a reach out carries no message and is marked "Sent
+	// through the server. Can't be verified."
 	//
 	// Who it is sealed to is checked in this browser first
 	// (`checkLoadedRecipients`): your allies against your own signed ally
@@ -151,16 +153,15 @@
 		}
 	}
 
-	let canSign = $derived(audience === 'group' ? user.roles.member : !!recipients?.can_sign);
-	let memberKeys = $derived(keyring.memberFor(user.id));
+	let myKeys = $derived(keyring.for(user.id));
 	let readers = $derived(
 		audience === 'group' ? [{ user_id: '' }] : recipients ? sealable(recipients) : []
 	);
-	let noKey = $derived(recipients?.recipients.filter((r) => !r.enc_pubkey) ?? []);
+	let noKey = $derived(recipients?.recipients.filter((r) => !r.keys) ?? []);
 	// Check who it would be sealed to as soon as the keys are open, so the
 	// page can say whose keys aren't verified before anything is written.
 	$effect(() => {
-		const keys = memberKeys;
+		const keys = myKeys;
 		const r = recipients;
 		if (step !== 'write' || audience === 'group' || !keys || !r) return;
 		untrack(() => {
@@ -186,7 +187,7 @@
 		error = '';
 		try {
 			const gid = audience === 'allies' ? null : groupId;
-			const keys = keyring.memberFor(user.id);
+			const keys = keyring.for(user.id);
 			let message;
 			if (audience === 'group') {
 				if (signed && keys && groupId && roster) {
@@ -323,11 +324,10 @@
 					have no keys yet.
 				</p>
 			{/if}
-			{#if canSign && readers.length}
+			{#if readers.length}
 				<NoteField
 					{user}
 					bind:text
-					canSign
 					alwaysSign
 					label="A message (optional)"
 					placeholder="Rough night. Can someone call me?"
@@ -339,21 +339,22 @@
 				{/if}
 			{:else}
 				<p class="muted small">
-					Your reach out is sent through the server. It can't be verified, so it carries no message.
+					Nobody here has keys yet, so your reach out can't carry a message. It is sent through the
+					server and can't be verified.
 				</p>
 			{/if}
 			{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 			<div class="actions">
-				{#if canSign && readers.length}
+				{#if readers.length}
 					<button
 						class="primary"
 						type="button"
-						disabled={busy || !memberKeys || tooLong || !!checkError}
+						disabled={busy || !myKeys || tooLong || !!checkError}
 						onclick={() => send(true)}
 					>
 						{busy ? 'Sending…' : 'Send'}
 					</button>
-					{#if !memberKeys || checkError}
+					{#if !myKeys || checkError}
 						<button class="secondary" type="button" disabled={busy} onclick={() => send(false)}>
 							Send without a message
 						</button>
@@ -365,7 +366,7 @@
 				{/if}
 				<button class="link" type="button" onclick={() => (step = 'who')}>Back</button>
 			</div>
-			{#if canSign && readers.length && !memberKeys}
+			{#if readers.length && !myKeys}
 				<p class="muted small">
 					Unlock your keys to sign it and add a message. Sent without, it can't be verified.
 				</p>

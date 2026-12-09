@@ -144,18 +144,30 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "ally_key_replaced",
                     include_str!("../../migrations/0025_ally_key_replaced.sql"),
                 ),
+                (
+                    PROTOCOL_V2_FIRST,
+                    "account_keys",
+                    include_str!("../../migrations/0026_account_keys.sql"),
+                ),
             ]
         }
     }
 }
+
+/// The first migration of protocol version 2 (PROTOCOL.md §15). A database
+/// whose newest applied migration is below it was made by protocol
+/// version 1, which has no upgrade path (§15.11): [`super::Db::migrate`]
+/// refuses one that has accounts.
+pub const PROTOCOL_V2_FIRST: i64 = 26;
 
 /// Number of embedded migrations for `backend` (for `doctor`).
 pub fn count(backend: Backend) -> i64 {
     i64::try_from(sources(backend).len()).unwrap_or(i64::MAX)
 }
 
+/// The embedded migrations for a backend, up to and including a version.
 #[derive(Debug, Clone, Copy)]
-struct Embedded(Backend);
+struct Embedded(Backend, i64);
 
 type ResolveFuture = Pin<Box<dyn Future<Output = Result<Vec<Migration>, BoxDynError>> + Send>>;
 
@@ -163,6 +175,7 @@ impl MigrationSource<'static> for Embedded {
     fn resolve(self) -> ResolveFuture {
         let migrations = sources(self.0)
             .into_iter()
+            .filter(|(version, _, _)| *version <= self.1)
             .map(|(version, desc, sql)| {
                 Migration::new(
                     version,
@@ -178,7 +191,17 @@ impl MigrationSource<'static> for Embedded {
 }
 
 pub async fn migrator(backend: Backend) -> Result<Migrator, sqlx::migrate::MigrateError> {
-    Migrator::new(Embedded(backend)).await
+    Migrator::new(Embedded(backend, i64::MAX)).await
+}
+
+/// The migrations up to and including `version`: a database as an older
+/// release left it, for tests.
+#[cfg(test)]
+pub(crate) async fn migrator_upto(
+    backend: Backend,
+    version: i64,
+) -> Result<Migrator, sqlx::migrate::MigrateError> {
+    Migrator::new(Embedded(backend, version)).await
 }
 
 #[cfg(test)]
@@ -313,6 +336,111 @@ mod tests {
         .unwrap()
         .get("n");
         assert_eq!(leftovers, 0);
+    }
+
+    async fn table_names(db: &crate::db::Db) -> Vec<String> {
+        use sqlx::Row;
+        sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get("name"))
+            .collect()
+    }
+
+    /// A fresh database gets the version 2 tables and none of version 1's
+    /// key tables.
+    #[tokio::test]
+    async fn fresh_database_is_protocol_2() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = crate::config::sqlite_url_for(&dir.path().join("f.db"));
+        let db = crate::db::Db::connect(&url).await.unwrap();
+        assert_eq!(db.protocol_v1_accounts().await.unwrap(), None);
+        db.migrate().await.unwrap();
+        let last = sources(Backend::Sqlite).last().unwrap().0;
+        assert_eq!(db.applied_version().await.unwrap(), Some(last));
+        let tables = table_names(&db).await;
+        for t in ["account_keys", "person_endorsements", "key_transfers"] {
+            assert!(tables.iter().any(|n| n == t), "missing {t}");
+        }
+        for t in ["member_keys", "ally_keys", "participant_sign_keys"] {
+            assert!(!tables.iter().any(|n| n == t), "{t} is still there");
+        }
+        // Running it again is a no-op, and a version 2 database with
+        // accounts starts.
+        sqlx::query(
+            "INSERT INTO users (id, email, display_name, created_at)
+             VALUES ('usr_a', 'a@x', 'A', 1)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        db.migrate().await.unwrap();
+        assert_eq!(db.protocol_v1_accounts().await.unwrap(), None);
+    }
+
+    /// A version 1 database with accounts is refused before anything is
+    /// migrated, with a message that says what to do; one without accounts
+    /// moves to version 2.
+    #[tokio::test]
+    async fn protocol_1_database_with_accounts_is_refused_untouched() {
+        use sqlx::Row;
+        let dir = tempfile::tempdir().unwrap();
+        let url = crate::config::sqlite_url_for(&dir.path().join("v1.db"));
+        let db = crate::db::Db::connect(&url).await.unwrap();
+        migrator_upto(Backend::Sqlite, PROTOCOL_V2_FIRST - 1)
+            .await
+            .unwrap()
+            .run(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            db.applied_version().await.unwrap(),
+            Some(PROTOCOL_V2_FIRST - 1)
+        );
+        // Without accounts there is nothing to lose: it is not refused.
+        assert_eq!(db.protocol_v1_accounts().await.unwrap(), None);
+        for sql in [
+            "INSERT INTO users (id, email, display_name, created_at)
+             VALUES ('usr_a', 'a@x', 'A', 1), ('usr_b', 'b@x', 'B', 1)",
+            "INSERT INTO member_keys (user_id, sign_pubkey, enc_pubkey, enc_binding_json,
+                 wrapped_sign_key, wrapped_enc_key, recovery_wrapped, created_at, updated_at)
+             VALUES ('usr_a', 's', 'e', '{}', '{}', '{}', '{}', 1, 1)",
+        ] {
+            sqlx::query(sql).execute(db.pool()).await.unwrap();
+        }
+        let before = table_names(&db).await;
+
+        let err = db.migrate().await.unwrap_err();
+        assert!(
+            matches!(err, crate::db::DbError::ProtocolV1 { accounts: 2 }),
+            "{err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("protocol version 1"), "{msg}");
+        assert!(msg.contains("2 account(s)"), "{msg}");
+        assert!(msg.contains("Nothing was changed"), "{msg}");
+        assert!(msg.contains("new, empty database"), "{msg}");
+
+        // Nothing changed: the same tables, the same migrations, the old
+        // keys still there.
+        assert_eq!(table_names(&db).await, before);
+        assert_eq!(
+            db.applied_version().await.unwrap(),
+            Some(PROTOCOL_V2_FIRST - 1)
+        );
+        let keys: i64 = sqlx::query("SELECT COUNT(*) AS n FROM member_keys")
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(keys, 1);
+        // Refused every time, not only the first.
+        assert!(matches!(
+            db.migrate().await,
+            Err(crate::db::DbError::ProtocolV1 { accounts: 2 })
+        ));
     }
 
     #[test]

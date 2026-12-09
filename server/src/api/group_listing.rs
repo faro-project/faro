@@ -19,7 +19,7 @@
 //!   the group leaves the directory for everyone to see.
 //!
 //! A join request may carry a note to the facilitators: signed by the
-//! requester's member key and sealed to each facilitator's key
+//! requester's account key and sealed to each facilitator's key
 //! ([`crate::messages`], GROUPS.md §10.2). Facilitators see that there is
 //! one (`note_id`) and read it in their browser; the instance can't.
 
@@ -262,6 +262,8 @@ pub async fn create_request(
         .await?
         .filter(|g| g.listed && !g.is_archived())
         .ok_or(AppError::NotFound)?;
+    // Everyone in a roster has a signing key (PROTOCOL.md §10.1).
+    super::keys::require_keys(&mut *tx, &s.user.id).await?;
     group_listing::expire_due(&mut tx, now, Some(&s.user.id)).await?;
     if groups::active_participant(&mut *tx, &id, &s.user.id)
         .await?

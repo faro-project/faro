@@ -7,8 +7,15 @@
 // the author's signature all check out, and it is the message the server
 // says it is. Anything else is refused without showing a word of it. A
 // valid signature proves the author's key wrote it; whether that key is
-// really the author's is what the safety code tells an ally (`verified`).
+// really the author's is what the reader's endorsements say (`verified`,
+// PROTOCOL.md §5.2, §11).
 
+import {
+	personStatus,
+	verifyAccountKeys,
+	type AccountKeys,
+	type AccountPublicKeys
+} from './crypto/account.ts';
 import { equal, unb64Fixed } from './crypto/bytes.ts';
 import {
 	MAX_MESSAGE_CHARS,
@@ -23,10 +30,10 @@ import {
 	type GroupMessageKind,
 	type SealedGroupMessage
 } from './crypto/group.ts';
+import type { PersonEndorsement, Signed } from './crypto/proto.ts';
 import type { RosterState } from './crypto/roster.ts';
 import { place } from '#place';
-import { verification, type Verification } from './keys/verified.ts';
-import type { AllyKey, MemberKeys } from './keys/keyring.svelte.ts';
+import { endorsementOf, verificationOf, type Verification } from './keys/person.ts';
 
 /** The longest note, in characters: a group message's limit. */
 export const MAX_NOTE_CHARS = MAX_MESSAGE_CHARS;
@@ -41,18 +48,19 @@ export type ReachOutMode = 'immediate' | 'digest' | 'off';
 export interface RecipientKey {
 	user_id: string;
 	display_name: string;
-	/** null: they have no keys yet, so they can't read a message. */
-	enc_pubkey: string | null;
-	key_id: string | null;
-	source: 'ally_key' | 'member_key' | null;
-	/** Your active ally: the key is in your own signed manifest. */
+	/**
+	 * Their account keys (PROTOCOL.md §4.3); null: they have none yet, so
+	 * they can't read a message.
+	 */
+	keys: AccountPublicKeys | null;
+	/** Your active ally: their keys are in your own signed manifest. */
 	sender_ally: boolean;
 }
 
 export interface Recipients {
 	instance_id: string;
 	recipients: RecipientKey[];
-	/** You have member keys, so you can sign a message. */
+	/** You have keys, so you can sign a message. */
 	can_sign: boolean;
 }
 
@@ -107,7 +115,8 @@ export interface MessageView extends SealedGroupMessage {
 	parent_id?: string | null;
 	id: string;
 	kind: GroupMessageKind;
-	author: { user_id: string; display_name: string; sign_pubkey: string | null };
+	/** The author's account keys as served (§4.3): the signature is checked with `sign_pubkey`. */
+	author: { user_id: string; display_name: string; keys: AccountPublicKeys | null };
 	created_at_ms: number;
 }
 
@@ -134,9 +143,9 @@ export function noteLength(text: string): number {
 	return [...text].length;
 }
 
-/** The people in `r` who can read a message (they have a key). */
+/** The people in `r` who can read a message (they have keys). */
 export function sealable<T extends RecipientKey>(r: { recipients: T[] }): T[] {
-	return r.recipients.filter((p) => p.enc_pubkey);
+	return r.recipients.filter((p) => p.keys);
 }
 
 // ---- Checking who a message is sealed to ---------------------------------------
@@ -144,16 +153,22 @@ export function sealable<T extends RecipientKey>(r: { recipients: T[] }): T[] {
 // The instance says who a message goes to and hands out their keys
 // (`GET /v1/me/message-recipients`), and it could add a key of its own or
 // swap one. So before anything is sealed, every recipient is checked here
-// against what this browser verified itself (GROUPS.md §10.2, §10.3 item 6):
+// against what this browser verified itself (GROUPS.md §10.2, §10.3 item 6,
+// PROTOCOL.md §11), in this order:
 //
-// * your own allies' keys, from your recipient manifest, which your member
-//   key signed after you compared safety codes (`ally`);
+// * every recipient's served encryption key must be bound to the signing
+//   key served with it (§4.3), or nothing is sent;
+// * your own allies' keys, from your recipient manifest, which your key
+//   signed after you compared safety codes (`ally`);
+// * anyone you have verified: your endorsement of them names the signing
+//   key served now (`verified`, §5.2), such as the member you support;
 // * everyone else in a group, against the group's roster as this browser
 //   verified it (`roster`);
-// * outside a group, people you have a link with who aren't your allies,
-//   and the facilitators of a group you ask to join, can't be checked:
-//   their keys are accepted but marked "not yet verified" (`unverified`),
-//   as GROUPS.md §10.2 allows. Inside a group, an unchecked key is refused.
+// * outside a group, people you have a link with whom you haven't
+//   verified, and the facilitators of a group you ask to join, can't be
+//   checked: their keys are accepted but marked "not yet verified"
+//   (`unverified`), as GROUPS.md §10.2 allows. Inside a group, an unchecked
+//   key is refused.
 //
 // Anyone the sender didn't choose (not one of their allies, not a
 // facilitator, not someone they named) is refused, as is a key that isn't
@@ -173,7 +188,9 @@ export type Chosen =
 /** What this browser checked itself, to check a recipient list against. */
 export interface Trusted {
 	/** Your allies and their keys, from your own verified recipient manifest. */
-	allies: readonly { ally_id: string; enc_pubkey: string }[];
+	allies: readonly { ally_id: string; sign_pubkey: string; enc_pubkey: string }[];
+	/** Your own endorsements (`GET /v1/me/endorsements`): checked here against your key. */
+	endorsements: readonly Signed<PersonEndorsement>[];
 	/**
 	 * The group's roster as this browser verified it, for a message in a
 	 * group; null outside one (and for a join request's note).
@@ -182,7 +199,7 @@ export interface Trusted {
 }
 
 /** How a recipient's key was checked: see the section comment. */
-export type KeyTrust = 'ally' | 'roster' | 'unverified';
+export type KeyTrust = 'ally' | 'verified' | 'roster' | 'unverified';
 
 export interface CheckedRecipient extends RecipientKey {
 	/** Null when they have no key (they can't read it). */
@@ -215,6 +232,9 @@ function sameKey(a: string, b: string): boolean {
 	}
 }
 
+/** The sender, as checking needs them (an `AccountKeys` fits). */
+export type Sender = Pick<AccountKeys, 'userId' | 'signPk'>;
+
 /**
  * Check what the instance says a message goes to against what the sender
  * chose and what this browser verified (the section comment). Throws a
@@ -223,12 +243,13 @@ function sameKey(a: string, b: string): boolean {
  */
 export function checkRecipients(
 	r: Recipients,
-	me: string,
+	sender: Sender,
 	groupId: string | null,
 	chosen: Chosen,
 	trusted: Trusted
 ): CheckedRecipients {
-	const allies = new Map(trusted.allies.map((a) => [a.ally_id, a.enc_pubkey]));
+	const me = sender.userId;
+	const allies = new Map(trusted.allies.map((a) => [a.ally_id, a]));
 	const inGroup = groupId !== null && chosen.audience !== 'join_request';
 	const roster = inGroup ? trusted.roster : null;
 	if (inGroup) {
@@ -271,10 +292,38 @@ export function checkRecipients(
 			);
 		}
 		let trust: KeyTrust | null = null;
-		if (p.enc_pubkey) {
-			if (allyKey !== null && sameKey(p.enc_pubkey, allyKey)) trust = 'ally';
-			else if (m && sameKey(p.enc_pubkey, m.enc_pubkey)) trust = 'roster';
-			else if (
+		const k = p.keys;
+		if (k) {
+			if (verifyAccountKeys(r.instance_id, p.user_id, k) !== null) {
+				throw new RecipientError(
+					`The keys the server gave for ${name} don't check out. Nothing was sent. Tell the person who runs this instance.`
+				);
+			}
+			const verified =
+				personStatus(
+					r.instance_id,
+					me,
+					sender.signPk,
+					p.user_id,
+					k,
+					endorsementOf(trusted.endorsements, me, p.user_id)
+				) === 'verified';
+			if (
+				allyKey !== null &&
+				sameKey(k.sign_pubkey, allyKey.sign_pubkey) &&
+				sameKey(k.enc_pubkey, allyKey.enc_pubkey)
+			) {
+				trust = 'ally';
+			} else if (verified) {
+				trust = 'verified';
+			} else if (
+				m &&
+				m.sign_pubkey &&
+				sameKey(k.enc_pubkey, m.enc_pubkey) &&
+				sameKey(k.sign_pubkey, m.sign_pubkey)
+			) {
+				trust = 'roster';
+			} else if (
 				allyKey === null &&
 				!inGroup &&
 				(chosen.audience === 'people' || chosen.audience === 'join_request')
@@ -283,10 +332,10 @@ export function checkRecipients(
 			} else {
 				throw new RecipientError(
 					allyKey !== null
-						? `The key the server gave for ${name} isn't the one in your ally list. Nothing was sent.`
+						? `The keys the server gave for ${name} aren't the ones in your ally list. Nothing was sent.`
 						: m
-							? `${name}'s key isn't the one in this group's member list yet. Nothing was sent. Try again after a facilitator has opened the group.`
-							: `${name} isn't in this group's member list yet, so their key can't be checked. Nothing was sent. Try again after a facilitator has opened the group.`
+							? `${name}'s keys aren't the ones in this group's member list yet. Nothing was sent. Try again after a facilitator has opened the group.`
+							: `${name} isn't in this group's member list yet, so their keys can't be checked. Nothing was sent. Try again after a facilitator has opened the group.`
 				);
 			}
 		}
@@ -311,7 +360,7 @@ export function unverifiedLine(r: CheckedRecipients | null): string | null {
 	const u = unverifiedRecipients(r);
 	if (!u.length) return null;
 	const names = u.map((p) => p.display_name).join(', ');
-	return `The ${u.length === 1 ? 'key' : 'keys'} of ${names} ${u.length === 1 ? "isn't" : "aren't"} from your own ally list or a group member list ${place.here} checked, so ${u.length === 1 ? "it's" : "they're"} not yet verified.`;
+	return `The keys of ${names} aren't from your own ally list, people you verified or a group member list ${place.here} checked, so they're not yet verified.`;
 }
 
 /**
@@ -319,7 +368,7 @@ export function unverifiedLine(r: CheckedRecipients | null): string | null {
  * reach out) to everyone in `recipients` who has a key, and to yourself.
  */
 export function composeMessage(
-	keys: Pick<MemberKeys, 'userId' | 'signSeed' | 'encPk'>,
+	keys: Pick<AccountKeys, 'userId' | 'signSeed' | 'encPk'>,
 	recipients: CheckedRecipients,
 	kind: GroupMessageKind,
 	groupId: string | null,
@@ -341,7 +390,7 @@ export function composeMessage(
 			kind,
 			author_id: keys.userId,
 			issued_at_ms: now,
-			recipients: to.map((p) => ({ user_id: p.user_id, enc_pubkey: p.enc_pubkey! }))
+			recipients: to.map((p) => ({ user_id: p.user_id, enc_pubkey: p.keys!.enc_pubkey }))
 		},
 		text
 	);
@@ -352,7 +401,7 @@ export function composeMessage(
  * (groups of 32 or fewer). It names nobody: whoever is in the group reads it.
  */
 export function composeGroupReachOut(
-	keys: Pick<MemberKeys, 'userId' | 'signSeed'>,
+	keys: Pick<AccountKeys, 'userId' | 'signSeed'>,
 	instanceId: string,
 	groupId: string,
 	epoch: number,
@@ -390,7 +439,7 @@ export interface ReadResult {
 	 */
 	status: 'ok' | 'invalid' | 'locked' | 'unreadable';
 	text: string | null;
-	/** Whether you compared safety codes with the author's key. */
+	/** Whether the author is verified for you (§5.2): `changed` if they replaced their keys since. */
 	verified: Verification;
 	/** Why it was refused, for the console. */
 	reason?: string;
@@ -398,10 +447,11 @@ export interface ReadResult {
 
 /** What is unlocked: your keys, and for a whole-group message the key of its epoch. */
 export interface ReadKeys {
-	member?: MemberKeys | null;
-	ally?: AllyKey | null;
+	keys?: AccountKeys | null;
 	/** The group key of the message's epoch (`currentEpochKey`), once opened. */
 	epochKey?: Uint8Array | null;
+	/** Your endorsements (endorsements.svelte.ts), to say whether the author is verified. */
+	endorsements?: readonly Signed<PersonEndorsement>[] | null;
 }
 
 export interface ReadBytes {
@@ -447,10 +497,11 @@ export function readSealed(
 	});
 	const m = view?.message;
 	if (!m || !view.author) return refuse('no message');
-	if (!view.author.sign_pubkey) return refuse('the author has no signing key');
+	const authorKey = view.author.keys?.sign_pubkey;
+	if (!authorKey) return refuse('the author has no signing key');
 	let pk: Uint8Array;
 	try {
-		pk = unb64Fixed(view.author.sign_pubkey, 32);
+		pk = unb64Fixed(authorKey, 32);
 	} catch {
 		return refuse('malformed signing key');
 	}
@@ -469,7 +520,7 @@ export function readSealed(
 		if (roster.next_seq > 0) {
 			const a = Object.hasOwn(roster.members, m.author_id) ? roster.members[m.author_id] : null;
 			if (!a) return refuse(NOT_IN_ROSTER);
-			if (!a.sign_pubkey || !sameKey(a.sign_pubkey, view.author.sign_pubkey)) {
+			if (!a.sign_pubkey || !sameKey(a.sign_pubkey, authorKey)) {
 				return refuse("the author's signing key isn't the one in the group's member list");
 			}
 		}
@@ -478,7 +529,23 @@ export function readSealed(
 	if (!wholeGroup && m.author_id !== me && !m.recipients.some((r) => r.user_id === me)) {
 		return refuse('it is not addressed to you');
 	}
-	const verified = verification(me, m.author_id, view.author.sign_pubkey);
+	const own = keys.keys && keys.keys.userId === me ? keys.keys : null;
+	const verified: Verification = !own
+		? 'unverified'
+		: m.author_id === me
+			? equal(own.signPk, pk)
+				? 'verified'
+				: 'unverified'
+			: verificationOf(
+					personStatus(
+						m.instance_id,
+						me,
+						own.signPk,
+						m.author_id,
+						view.author.keys,
+						endorsementOf(keys.endorsements, me, m.author_id)
+					)
+				);
 	if (!view.body) return { status: 'ok', bytes: null, verified };
 	const sealed = { message: m, body: view.body };
 	if (wholeGroup) {
@@ -489,18 +556,13 @@ export function readSealed(
 			return { status: 'unreadable', bytes: null, verified };
 		}
 	}
-	const secrets = [keys.member, keys.ally]
-		.filter((k): k is MemberKeys | AllyKey => !!k && k.userId === me)
-		.map((k) => k.encSecret);
-	if (secrets.length === 0) return { status: 'locked', bytes: null, verified };
-	for (const s of secrets) {
-		try {
-			return { status: 'ok', bytes: openGroupMessageBytes(sealed, me, s), verified };
-		} catch {
-			// Not this key (a DecryptError): try the next.
-		}
+	if (!own) return { status: 'locked', bytes: null, verified };
+	try {
+		return { status: 'ok', bytes: openGroupMessageBytes(sealed, me, own.encSecret), verified };
+	} catch {
+		// Not sealed to this key (a DecryptError).
+		return { status: 'unreadable', bytes: null, verified };
 	}
-	return { status: 'unreadable', bytes: null, verified };
 }
 
 /** [`readSealed`] for a body that is a text (reach outs and notes). */
@@ -551,7 +613,7 @@ const MESSAGES: Record<string, string> = {
 	too_many_recipients: `A reach out can go to at most ${MAX_NAMED} people.`,
 	invalid_recipients: `Choose 1 to ${MAX_NAMED} people.`,
 	cannot_reach_self: "You can't reach out to yourself.",
-	member_keys_required: 'Signing a message needs your keys. You can set them up under "Your keys".',
+	keys_required: 'Signing a message needs your keys. You can set them up under "Your keys".',
 	bad_signature: "The message couldn't be signed with your key. Unlock your keys and try again.",
 	stale_recipient_key: "Someone's key changed. Try again.",
 	clock_skew: "Your computer's clock seems to be off. Check it and try again.",

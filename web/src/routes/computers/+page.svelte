@@ -42,7 +42,7 @@
 		type KeyReview
 	} from '#lib/keys/compared.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
-	import { ensureManifest, latestManifest } from '#lib/keys/member.ts';
+	import { ensureManifest } from '#lib/keys/manifests.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, EnrollCode, Platform } from '#lib/types.ts';
 	import Gate from '#lib/ui/Gate.svelte';
@@ -115,7 +115,7 @@
 	// per visit.
 	let reissueTried = false;
 	$effect(() => {
-		const keys = keyring.memberFor(session.user?.id);
+		const keys = keyring.for(session.user?.id);
 		const inst = instance.info;
 		if (reissueTried || !keys || !inst || !devices || deleting || !anyBehind(devices)) return;
 		reissueTried = true;
@@ -151,7 +151,7 @@
 	);
 
 	async function newCode() {
-		const keys = keyring.memberFor(session.user?.id);
+		const keys = keyring.for(session.user?.id);
 		const inst = instance.info;
 		if (!keys || !inst) return;
 		codeBusy = true;
@@ -174,7 +174,8 @@
 
 	/** The link with the member key fingerprint, from the unlocked key. */
 	let linkState = $derived.by(() => {
-		const keys = keyring.member;
+		const k = keyring.keys;
+		const keys = k && k.userId === session.user?.id ? k : null;
 		if (!code || !keys) return { link: '', error: '' };
 		try {
 			// Built here, not from the server's `enroll_url`: the server must not
@@ -229,14 +230,15 @@
 
 	/** Load (again) the list a device would be anchored to. */
 	async function loadAnchor(deviceId: string) {
-		const keys = keyring.memberFor(session.user?.id);
+		const keys = keyring.for(session.user?.id);
 		const inst = instance.info;
 		if (!keys || !inst) return;
 		anchorFor = deviceId;
 		anchorError = '';
 		try {
-			const m = await latestManifest(keys, inst.instance_id);
-			if (!m) throw new Error('Sign your recipient list first (Your keys page).');
+			// The first list is signed here if there is none yet: making keys
+			// no longer makes one.
+			const m = await ensureManifest(keys, inst.instance_id);
 			if (review?.id === deviceId) anchor = m;
 		} catch (e) {
 			anchor = null;
@@ -247,7 +249,7 @@
 	// Once the keys are unlocked, fetch and check the list to show.
 	$effect(() => {
 		const id = review?.id;
-		if (id && keyring.memberFor(session.user?.id) && anchorFor !== id) {
+		if (id && keyring.for(session.user?.id) && anchorFor !== id) {
 			void loadAnchor(id);
 		}
 	});
@@ -258,7 +260,7 @@
 		// The key whose fingerprint is on screen now, and only if the member
 		// ticked for that key: never a key from an earlier fetch of the list.
 		const devicePk = keyToApprove(r, d?.sign_pubkey);
-		const keys = keyring.memberFor(session.user?.id);
+		const keys = keyring.for(session.user?.id);
 		const inst = instance.info;
 		// Anchored to exactly the list shown, which was checked when loaded.
 		const m = anchor;
@@ -320,7 +322,7 @@
 		d: DeviceSummary,
 		endorsement: Signed<DeviceEndorsement>
 	): Promise<string> {
-		const keys = keyring.memberFor(userId);
+		const keys = keyring.for(userId);
 		if (!keys) return '';
 		try {
 			const r = await reissueIfNeeded(keys, instanceId, { [d.device_id]: endorsement });
@@ -392,7 +394,7 @@
 					still monitored until the deletion.
 				</p>
 			</div>
-		{:else if !session.hasMemberKeys}
+		{:else if !session.hasKeys}
 			<div class="notice info">
 				<p>
 					Before adding a computer, <a href={resolve('/keys')}>set up your keys</a>. They approve
@@ -401,7 +403,7 @@
 			</div>
 		{/if}
 
-		{#if session.hasMemberKeys && !deleting}
+		{#if session.hasKeys && !deleting}
 			<p class="blocking-link">
 				<a href={resolve('/blocking')}>Block websites on your computers</a>
 				<span class="muted">choose what is blocked, and see which computer has which list</span>
@@ -440,15 +442,10 @@
 							</div>
 							{#if review?.id === d.device_id && !deleting}
 								<div class="approve">
-									{#if !keyring.memberFor(user.id)}
-										<UnlockKeys kind="member" {user}>
-											{#snippet intro()}
-												<h3>Unlock your keys to approve {d.name}</h3>
-												<p class="muted">
-													Approving signs this computer's key with your member key.
-												</p>
-											{/snippet}
-										</UnlockKeys>
+									{#if !keyring.for(user.id)}
+										<h3>Unlock your keys to approve {d.name}</h3>
+										<p class="muted">Approving signs this computer's key with your keys.</p>
+										<UnlockKeys {user} />
 									{:else}
 										{#if keyChanged(review, d.sign_pubkey)}
 											<div class="notice warn" role="alert">
@@ -514,7 +511,7 @@
 		<section class="section" aria-labelledby="add">
 			<div class="section-head">
 				<h2 id="add">Add a computer or an iPhone</h2>
-				{#if !adding && session.hasMemberKeys && !deleting}
+				{#if !adding && session.hasKeys && !deleting}
 					<div class="actions inline">
 						<button class="primary small" type="button" onclick={() => (adding = 'computer')}>
 							Add a computer
@@ -527,18 +524,14 @@
 			</div>
 			{#if adding && !deleting}
 				<div class="card">
-					{#if !keyring.memberFor(user.id)}
-						<UnlockKeys kind="member" {user}>
-							{#snippet intro()}
-								<h3>Unlock your keys</h3>
-								<p class="muted">
-									The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
-										? 'iPhone'
-										: 'computer'} can check it is joining your account. It is read from your unlocked
-									key.
-								</p>
-							{/snippet}
-						</UnlockKeys>
+					{#if !keyring.for(user.id)}
+						<h3>Unlock your keys</h3>
+						<p class="muted">
+							The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
+								? 'iPhone'
+								: 'computer'} can check it is joining your account. It is read from your unlocked keys.
+						</p>
+						<UnlockKeys {user} />
 					{:else}
 						{#if adding === 'iphone'}
 							<ol class="steps">

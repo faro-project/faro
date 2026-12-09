@@ -31,6 +31,11 @@ export const SEALED_EPOCH_KEY_LEN = 80;
 
 export type GroupRole = 'facilitator' | 'participant';
 
+// A person's keys in a group are their account keys (PROTOCOL.md §10.1), so
+// every `join`, `keys` change and roster member carries a `sign_pubkey`. The
+// encoding keeps version 1's optional form, so `null` still encodes; the
+// structural checks refuse it (`no_signing_key`).
+
 export type RosterChange =
 	| {
 			kind: 'join';
@@ -178,7 +183,20 @@ function checkIds(instance: string, group: string, signer: string): string | nul
 	return null;
 }
 
-/** `RosterEntry::validate`: the structural rules that need no keys. */
+/** The reason `validateRosterEntry` and `validateSnapshot` give for a person without a signing key. */
+const NO_SIGNING_KEY = 'has no signing key';
+
+/** A structural problem's kind: a person without a signing key is `no_signing_key`. */
+function structureKind(bad: string): RosterErrorKind {
+	return bad.endsWith(NO_SIGNING_KEY) ? 'no_signing_key' : 'malformed';
+}
+
+/**
+ * `RosterEntry::validate`: the structural rules that need no keys, among
+ * them that every `join` and `keys` change carries a signing key (protocol
+ * version 2, PROTOCOL.md §10.1). The encoding keeps the optional form, so a
+ * missing key still encodes, and is refused here.
+ */
 export function validateRosterEntry(e: RosterEntry): string | null {
 	const bad = checkIds(e.instance_id, e.group_id, e.signer);
 	if (bad) return bad;
@@ -195,6 +213,9 @@ export function validateRosterEntry(e: RosterEntry): string | null {
 		if ((c.kind === 'join' || c.kind === 'role') && !isRole(c.role)) return 'unknown role';
 		if (i > 0 && compareIds(e.changes[i - 1].user_id, c.user_id) >= 0) {
 			return 'changes are not sorted by user, or name someone twice';
+		}
+		if ((c.kind === 'join' || c.kind === 'keys') && c.sign_pubkey == null) {
+			return `${c.user_id} ${NO_SIGNING_KEY}`;
 		}
 	}
 	if (e.epoch) {
@@ -276,6 +297,7 @@ export function groupSafetyCode(instanceId: string, groupId: string, head: Roste
 
 // ---- Snapshots ------------------------------------------------------------
 
+/** Ids, bounds, sort order, and a signing key for every member (PROTOCOL.md §10.1). */
 export function validateSnapshot(s: RosterSnapshot): string | null {
 	const bad = checkIds(s.instance_id, s.group_id, s.signer);
 	if (bad) return bad;
@@ -289,6 +311,7 @@ export function validateSnapshot(s: RosterSnapshot): string | null {
 		if (i > 0 && compareIds(s.members[i - 1].user_id, m.user_id) >= 0) {
 			return 'members are not sorted by user, or listed twice';
 		}
+		if (m.sign_pubkey == null) return `${m.user_id} ${NO_SIGNING_KEY}`;
 	}
 	return null;
 }
@@ -344,7 +367,7 @@ function strip<T extends object>(s: Signed<T>): { body: T; sig: string } {
 export function stateFromSnapshot(signed: Signed<RosterSnapshot>): RosterState {
 	const { body: s, sig } = strip(signed);
 	const bad = validateSnapshot(s);
-	if (bad) fail('malformed', bad);
+	if (bad) fail(structureKind(bad), bad);
 	const signer = s.members.find((m) => m.user_id === s.signer);
 	if (!signer) fail('not_member', `${s.signer} is not in the snapshot`);
 	if (signer!.role !== 'facilitator') fail('not_facilitator', `${s.signer} was not a facilitator`);
@@ -579,7 +602,7 @@ export function applyEntry(s: RosterState, signed: Signed<RosterEntry>): void {
 	const { body: e, sig } = strip(signed);
 	e.epoch = e.epoch ?? null;
 	const bad = validateRosterEntry(e);
-	if (bad) fail('malformed', bad);
+	if (bad) fail(structureKind(bad), bad);
 	let bytes: Bytes;
 	try {
 		bytes = rosterEntrySigningBytes(e);

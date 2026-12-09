@@ -1,7 +1,8 @@
 //! Reach out and signed, encrypted notes (docs/GROUPS.md §8.3, §10.2, §14;
 //! PROTOCOL.md §11): a signed reach out that recipients verify and open
 //! while the instance can't; forged and misdirected messages refused;
-//! ally-only senders' unverifiable reach outs; the 3-an-hour limit; quiet
+//! anyone with account keys signs (PROTOCOL.md §11), and the content-free
+//! reach out stays for a sender who sends no message; the 3-an-hour limit; quiet
 //! hours and the per-person bypass; answers; audiences; notes on proposals
 //! and join requests, and who may read them.
 
@@ -13,7 +14,7 @@ use faro_crypto::{
     open_group_message, seal_group_message, verify_group_message, EncryptionKeypair, SigningKey,
 };
 use faro_proto::group::{GroupMessage, GroupMessageKind, MessageRecipient, SealedGroupMessage};
-use faro_proto::{EncPublicKey, Hash32, SignPublicKey, UserId};
+use faro_proto::{Hash32, SignPublicKey, UserId};
 use serde_json::{json, Value};
 
 const HOUR: i64 = 3600 * 1000;
@@ -100,10 +101,19 @@ fn compose(
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| !r["enc_pubkey"].is_null())
-        .map(|r| MessageRecipient {
-            user_id: UserId::new(r["user_id"].as_str().unwrap()),
-            enc_pubkey: EncPublicKey::from_b64(r["enc_pubkey"].as_str().unwrap()).unwrap(),
+        .filter(|r| !r["keys"].is_null())
+        .map(|r| {
+            // What a browser does first with served keys (PROTOCOL.md
+            // §4.3): check the binding under the signing key.
+            let user_id = UserId::new(r["user_id"].as_str().unwrap());
+            let keys: faro_proto::keys::AccountPublicKeys =
+                serde_json::from_value(r["keys"].clone()).unwrap();
+            faro_crypto::verify_account_keys(&keys.enc_binding.body.instance_id, &user_id, &keys)
+                .expect("served keys verify");
+            MessageRecipient {
+                user_id,
+                enc_pubkey: keys.enc_pubkey,
+            }
         })
         .collect();
     rs.sort_by(|a, b| a.user_id.cmp(&b.user_id));
@@ -164,7 +174,8 @@ async fn mine(t: &TestApp, s: &str) -> Value {
 async fn read(t: &TestApp, s: &str, id: &str, me: &UserId, key: &EncryptionKeypair) -> String {
     let r = t.get(&format!("/v1/group-messages/{id}"), Some(s)).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    let pk = SignPublicKey::from_b64(r.body["author"]["sign_pubkey"].as_str().unwrap()).unwrap();
+    let pk =
+        SignPublicKey::from_b64(r.body["author"]["keys"]["sign_pubkey"].as_str().unwrap()).unwrap();
     let sealed: SealedGroupMessage = serde_json::from_value(json!({
         "message": r.body["message"],
         "body": r.body["body"],
@@ -208,7 +219,7 @@ async fn a_signed_reach_out_to_my_allies_is_read_only_by_them() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|r| r["sender_ally"] == true && r["source"] == "ally_key"));
+        .all(|r| r["sender_ally"] == true && r["keys"]["enc_binding"].is_object()));
     let m = compose(
         t,
         &w.sam,
@@ -565,19 +576,22 @@ async fn answers_reach_the_sender_and_the_others_see_someone_did() {
 }
 
 #[tokio::test]
-async fn ally_only_senders_reach_out_unverified_and_groups_bound_audiences() {
+async fn anyone_with_keys_signs_content_free_stays_and_groups_bound_audiences() {
     let t = TestApp::new().await;
     let fay = person(&t, "fay", true).await;
     let gid = group_by(&t, &fay).await;
-    let al = person(&t, "al", false).await;
+    // Al isn't a member and has no ally: only his account keys.
+    let mut al = person(&t, "al", false).await;
+    al.keys = Some(t.create_keys(&al.id, &al.s).await);
     let bea = person(&t, "bea", true).await;
     join(&t, &fay, &gid, &al).await;
     join(&t, &fay, &gid, &bea).await;
     let outsider = person(&t, "out", true).await;
 
-    // Al has no member keys: he can't sign, so content-free only.
+    // A reach out without a message: content-free, whoever sends it (what
+    // Al's browser sends while his keys are locked).
     let offered = recipients(&t, &al.s, &format!("audience=facilitators&group_id={gid}")).await;
-    assert_eq!(offered["can_sign"], false);
+    assert_eq!(offered["can_sign"], true);
     assert_eq!(offered["recipients"][0]["user_id"], fay.id.as_str());
     assert_eq!(offered["recipients"][0]["sender_ally"], false);
     let r = reach_out(
@@ -592,7 +606,30 @@ async fn ally_only_senders_reach_out_unverified_and_groups_bound_audiences() {
     let inc = mine(&t, &fay.s).await;
     assert_eq!(inc["incoming"][0]["signed"], false);
     assert_eq!(inc["incoming"][0]["group_name"], NAME);
-    // A message from someone without member keys is refused.
+    // With his keys unlocked, Al signs one like anyone else (PROTOCOL.md
+    // §11), and Fay reads it.
+    let m = compose(
+        &t,
+        &al,
+        &offered,
+        GroupMessageKind::ReachOut,
+        Some(&gid),
+        Some("hello from al"),
+    );
+    let r = reach_out(
+        &t,
+        &al.s,
+        json!({ "audience": "facilitators", "group_id": gid, "message": m }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["signed"], true);
+    let mid = r.body["message_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        read(&t, &fay.s, &mid, &fay.id, &fay.mk().enc).await,
+        "hello from al"
+    );
+    // Someone else's message under Al's name is refused.
     let msg = compose(
         &t,
         &bea,
@@ -606,10 +643,26 @@ async fn ally_only_senders_reach_out_unverified_and_groups_bound_audiences() {
     let r = reach_out(
         &t,
         &al.s,
+        json!({ "audience": "facilitators", "group_id": gid, "message": forged.clone() }),
+    )
+    .await;
+    assert_eq!(r.error_code(), "bad_signature", "{:?}", r.body);
+    // An account without keys can't sign at all: not reachable through the
+    // routes in version 2 (joining needs keys), so they are taken away here.
+    sqlx::query("DELETE FROM account_keys WHERE user_id = $1")
+        .bind(al.id.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    let offered = recipients(&t, &al.s, &format!("audience=facilitators&group_id={gid}")).await;
+    assert_eq!(offered["can_sign"], false);
+    let r = reach_out(
+        &t,
+        &al.s,
         json!({ "audience": "facilitators", "group_id": gid, "message": forged }),
     )
     .await;
-    assert_eq!(r.error_code(), "member_keys_required", "{:?}", r.body);
+    assert_eq!(r.error_code(), "keys_required", "{:?}", r.body);
     // No allies: nobody to reach with "my allies".
     let r = reach_out(&t, &al.s, json!({})).await;
     assert_eq!(r.error_code(), "no_recipients", "{:?}", r.body);
@@ -629,8 +682,8 @@ async fn ally_only_senders_reach_out_unverified_and_groups_bound_audiences() {
     assert!(
         names
             .iter()
-            .any(|r| r["user_id"] == al.id.as_str() && r["enc_pubkey"].is_null()),
-        "no key yet"
+            .any(|r| r["user_id"] == al.id.as_str() && r["keys"].is_null()),
+        "no keys"
     );
     let m = compose(
         &t,

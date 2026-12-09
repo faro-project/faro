@@ -23,7 +23,6 @@ struct P {
     s: String,
     email: String,
     keys: Option<MemberKeys>,
-    ally: AllyKeys,
 }
 
 impl P {
@@ -40,13 +39,7 @@ async fn person(t: &TestApp, name: &str, member_keys: bool) -> P {
     } else {
         None
     };
-    P {
-        id,
-        s,
-        email,
-        keys,
-        ally: AllyKeys::generate(),
-    }
+    P { id, s, email, keys }
 }
 
 async fn group_by(t: &TestApp, f: &P) -> String {
@@ -133,29 +126,13 @@ async fn propose(t: &TestApp, gid: &str, from: &P, to: &P, kind: &str) -> Resp {
     .await
 }
 
-/// Propose, sending `from`'s ally key too (offers and partnerships before
-/// they have one).
-async fn propose_with_key(t: &TestApp, gid: &str, from: &P, to: &P, kind: &str) -> Resp {
-    t.post(
-        &format!("/v1/groups/{gid}/proposals"),
-        json!({ "to": to.id, "kind": kind, "ally_key": from.ally.upload_body() }),
-        Some(&from.s),
-    )
-    .await
-}
-
 fn id_of(r: &Resp) -> String {
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     r.body["id"].as_str().unwrap().to_owned()
 }
 
-async fn accept(t: &TestApp, p: &P, id: &str, with_key: bool) -> Resp {
-    let body = if with_key {
-        json!({ "ally_key": p.ally.upload_body() })
-    } else {
-        json!({})
-    };
-    t.post(&format!("/v1/proposals/{id}/accept"), body, Some(&p.s))
+async fn accept(t: &TestApp, p: &P, id: &str) -> Resp {
+    t.post(&format!("/v1/proposals/{id}/accept"), json!({}), Some(&p.s))
         .await
 }
 
@@ -312,11 +289,17 @@ async fn a_request_accepted_is_a_pending_link_until_the_member_approves() {
     assert_eq!(p["from"]["user_id"], a.id.as_str());
     assert!(find(&theirs, "outgoing", &id).is_none());
 
-    // B has no ally key yet: accepting needs one.
-    let r = accept(t, b, &id, false).await;
-    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
-    assert_eq!(r.error_code(), "ally_key_required");
-    let r = accept(t, b, &id, true).await;
+    // Accepting carries no key: B's keys are their account keys, served
+    // back for A to compare (PROTOCOL.md §4.3). A key is refused.
+    let r = t
+        .post(
+            &format!("/v1/proposals/{id}/accept"),
+            json!({ "ally_key": { "enc_pubkey": b.mk().enc.public() } }),
+            Some(&b.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    let r = accept(t, b, &id).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     assert_eq!(r.body["proposal"]["state"], "accepted");
     let started = r.body["links"].as_array().unwrap();
@@ -324,10 +307,9 @@ async fn a_request_accepted_is_a_pending_link_until_the_member_approves() {
     assert_eq!(started[0]["member_id"], a.id.as_str());
     assert_eq!(started[0]["ally_id"], b.id.as_str());
     assert_eq!(started[0]["state"], "pending");
-    assert_eq!(
-        started[0]["ally_key_id"],
-        faro_proto::keys::key_id(b.ally.enc.public().as_bytes())
-    );
+    let served: faro_proto::keys::AccountPublicKeys =
+        serde_json::from_value(started[0]["ally_keys"].clone()).unwrap();
+    assert_eq!(served, b.mk().public());
     assert_eq!(
         links(t).await,
         vec![(
@@ -344,10 +326,7 @@ async fn a_request_accepted_is_a_pending_link_until_the_member_approves() {
     assert!(p["accepted_at_ms"].is_i64());
     // Answered: no second answer.
     assert_eq!(decline(t, b, &id).await.error_code(), "proposal_closed");
-    assert_eq!(
-        accept(t, b, &id, true).await.error_code(),
-        "proposal_closed"
-    );
+    assert_eq!(accept(t, b, &id).await.error_code(), "proposal_closed");
 
     // A sees B in their allies, pending, and approves after comparing
     // codes: only now is the link active.
@@ -358,7 +337,7 @@ async fn a_request_accepted_is_a_pending_link_until_the_member_approves() {
     assert_eq!(r.body[0]["origin_group_id"], w.gid.as_str());
     assert_eq!(active_links(t).await, 0);
     let r = t
-        .approve(&a.id, a.mk(), &a.s, &b.id, b.ally.enc.public())
+        .approve(&a.id, a.mk(), &a.s, &b.id, &b.mk().public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(active_links(t).await, 1);
@@ -385,35 +364,48 @@ async fn an_offer_uses_the_current_key_and_a_partnership_starts_both_links() {
     let t = &w.t;
     let (a, b, c, d) = (&w.a, &w.b, &w.c, &w.d);
 
-    // B offers to be A's ally. B has no ally key: the offer carries one.
+    // B offers to be A's ally, with B's account keys: the offer carries no
+    // key, and one is refused.
+    let r = t
+        .post(
+            &format!("/v1/groups/{}/proposals", w.gid),
+            json!({ "to": a.id, "kind": "offer", "ally_key": {} }),
+            Some(&b.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
     let r = propose(t, &w.gid, b, a, "offer").await;
-    assert_eq!(r.error_code(), "ally_key_required", "{:?}", r.body);
-    let r = propose_with_key(t, &w.gid, b, a, "offer").await;
     let offer = id_of(&r);
     assert_eq!(notices(t, "alliance_offered", &a.id).await, 1);
-    // A request doesn't take the sender's ally key.
-    let r = propose_with_key(t, &w.gid, a, c, "request").await;
-    assert_eq!(r.error_code(), "ally_key_not_needed");
+    let key_id: Option<String> =
+        sqlx::query("SELECT offer_key_id FROM alliance_proposals WHERE id = $1")
+            .bind(&offer)
+            .fetch_one(t.state.db().pool())
+            .await
+            .unwrap()
+            .get("offer_key_id");
+    assert_eq!(
+        key_id.as_deref(),
+        Some(faro_proto::keys::key_id(b.mk().sign.public().as_bytes()).as_str())
+    );
 
-    let r = accept(t, a, &offer, true).await;
-    assert_eq!(r.error_code(), "ally_key_not_needed", "{:?}", r.body);
-    let r = accept(t, a, &offer, false).await;
+    let r = accept(t, a, &offer).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let started = &r.body["links"][0];
     assert_eq!(started["member_id"], a.id.as_str());
     assert_eq!(started["ally_id"], b.id.as_str());
     assert_eq!(active_links(t).await, 0);
     let r = t
-        .approve(&a.id, a.mk(), &a.s, &b.id, b.ally.enc.public())
+        .approve(&a.id, a.mk(), &a.s, &b.id, &b.mk().public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(active_links(t).await, 1);
 
-    // C and D partner up: C sends their ally key, D accepts with theirs.
-    let r = propose_with_key(t, &w.gid, c, d, "partnership").await;
+    // C and D partner up.
+    let r = propose(t, &w.gid, c, d, "partnership").await;
     let pid = id_of(&r);
     assert_eq!(notices(t, "alliance_partnership", &d.id).await, 1);
-    let r = accept(t, d, &pid, true).await;
+    let r = accept(t, d, &pid).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     assert_eq!(r.body["links"].as_array().unwrap().len(), 2);
     let pending: Vec<_> = links(t)
@@ -427,7 +419,7 @@ async fn an_offer_uses_the_current_key_and_a_partnership_starts_both_links() {
         .all(|l| l.3.as_deref() == Some(w.gid.as_str())));
     // Each side approves only their own; neither activates the other.
     let r = t
-        .approve(&d.id, d.mk(), &d.s, &c.id, c.ally.enc.public())
+        .approve(&d.id, d.mk(), &d.s, &c.id, &c.mk().public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(active_links(t).await, 2);
@@ -438,7 +430,7 @@ async fn an_offer_uses_the_current_key_and_a_partnership_starts_both_links() {
         .await
         .unwrap());
     let r = t
-        .approve(&c.id, c.mk(), &c.s, &d.id, d.ally.enc.public())
+        .approve(&c.id, c.mk(), &c.s, &d.id, &d.mk().public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(active_links(t).await, 3);
@@ -470,9 +462,9 @@ async fn no_route_but_approve_activates_a_link() {
 
     let req = id_of(&propose(t, g, a, b, "request").await);
     still_none!();
-    let off = id_of(&propose_with_key(t, g, c, a, "offer").await);
+    let off = id_of(&propose(t, g, c, a, "offer").await);
     still_none!();
-    let par = id_of(&propose_with_key(t, g, d, e, "partnership").await);
+    let par = id_of(&propose(t, g, d, e, "partnership").await);
     still_none!();
     let dec = id_of(&propose(t, g, b, c, "request").await);
     still_none!();
@@ -480,11 +472,11 @@ async fn no_route_but_approve_activates_a_link() {
     still_none!();
     mine(t, a).await;
     still_none!();
-    assert_eq!(accept(t, b, &req, true).await.status, StatusCode::CREATED);
+    assert_eq!(accept(t, b, &req).await.status, StatusCode::CREATED);
     still_none!();
-    assert_eq!(accept(t, a, &off, false).await.status, StatusCode::CREATED);
+    assert_eq!(accept(t, a, &off).await.status, StatusCode::CREATED);
     still_none!();
-    assert_eq!(accept(t, e, &par, true).await.status, StatusCode::CREATED);
+    assert_eq!(accept(t, e, &par).await.status, StatusCode::CREATED);
     still_none!();
     assert_eq!(decline(t, c, &dec).await.status, StatusCode::NO_CONTENT);
     still_none!();
@@ -505,14 +497,14 @@ async fn no_route_but_approve_activates_a_link() {
     del(t, &format!("/v1/me/proposal-blocks/{}", b.id), &f.s).await;
     still_none!();
     // Retries and answers that must fail change nothing either.
-    accept(t, b, &req, true).await;
-    accept(t, f, &req, true).await;
+    accept(t, b, &req).await;
+    accept(t, f, &req).await;
     still_none!();
     assert_eq!(links(t).await.len(), 4, "{:?}", links(t).await);
 
     // The member approves one link: exactly that one is active.
     let r = t
-        .approve(&a.id, a.mk(), &a.s, &b.id, b.ally.enc.public())
+        .approve(&a.id, a.mk(), &a.s, &b.id, &b.mk().public())
         .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(active_links(t).await, 1);
@@ -575,8 +567,8 @@ async fn no_other_group_route_activates_a_link_either() {
     };
 
     // Invitations: made by address and by account, listed, answered both ways.
-    let x = person(t, "xan", false).await;
-    let y = person(t, "yul", false).await;
+    let x = person(t, "xan", true).await;
+    let y = person(t, "yul", true).await;
     let r = ok!(t.post(
         &format!("/v1/groups/{g}/invites"),
         json!({ "emails": [x.email], "user_ids": [y.id] }),
@@ -627,7 +619,7 @@ async fn no_other_group_route_activates_a_link_either() {
         Some(&f.s)
     ));
     unchanged!();
-    let z = person(t, "zed", false).await;
+    let z = person(t, "zed", true).await;
     let ask = ok!(t.post(
         &format!("/v1/groups/{g}/join-requests"),
         json!({}),
@@ -873,26 +865,24 @@ async fn one_open_per_direction_no_duplicates_and_the_cool_down() {
         "already_proposed"
     );
     assert_eq!(
-        propose_with_key(t, g, a, b, "partnership")
-            .await
-            .error_code(),
+        propose(t, g, a, b, "partnership").await.error_code(),
         "already_proposed"
     );
     // B offering to be A's ally is the same link: B is pointed at A's
     // request instead.
     assert_eq!(
-        propose_with_key(t, g, b, a, "offer").await.error_code(),
+        propose(t, g, b, a, "offer").await.error_code(),
         "proposal_waiting"
     );
     // The other direction is a different link; and while B asks A to be
     // their ally, A offering the same is pointed back at it.
     let other = id_of(&propose(t, g, b, a, "request").await);
     assert_eq!(
-        propose_with_key(t, g, a, b, "offer").await.error_code(),
+        propose(t, g, a, b, "offer").await.error_code(),
         "proposal_waiting"
     );
     assert_eq!(withdraw(t, b, &other).await.status, StatusCode::NO_CONTENT);
-    let off = id_of(&propose_with_key(t, g, a, b, "offer").await);
+    let off = id_of(&propose(t, g, a, b, "offer").await);
     assert_eq!(withdraw(t, a, &off).await.status, StatusCode::NO_CONTENT);
 
     // B declines A's request: A still sees it open, and can't ask again.
@@ -907,7 +897,7 @@ async fn one_open_per_direction_no_duplicates_and_the_cool_down() {
         "proposal_cooldown"
     );
     // Another kind isn't held back by the cool-down.
-    let off = id_of(&propose_with_key(t, g, a, b, "offer").await);
+    let off = id_of(&propose(t, g, a, b, "offer").await);
     assert_eq!(withdraw(t, a, &off).await.status, StatusCode::NO_CONTENT);
     advance(t, 30 * DAY).await;
     let again = id_of(&propose(t, g, a, b, "request").await);
@@ -936,10 +926,7 @@ async fn one_open_per_direction_no_duplicates_and_the_cool_down() {
         "declined"
     );
     // A hidden proposal can't be answered.
-    assert_eq!(
-        accept(t, b, &sneaky, true).await.status,
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(accept(t, b, &sneaky).await.status, StatusCode::NOT_FOUND);
 
     // A withdrawal of an open proposal: the recipient sees "withdrawn".
     let w2 = id_of(&propose(t, g, c, b, "request").await);
@@ -948,20 +935,17 @@ async fn one_open_per_direction_no_duplicates_and_the_cool_down() {
         find(&mine(t, b).await, "incoming", &w2).unwrap()["state"],
         "withdrawn"
     );
-    assert_eq!(
-        accept(t, b, &w2, true).await.error_code(),
-        "proposal_closed"
-    );
+    assert_eq!(accept(t, b, &w2).await.error_code(), "proposal_closed");
 
     // No duplicates of a live link.
     let r = id_of(&propose(t, g, c, &w.d, "request").await);
-    assert_eq!(accept(t, &w.d, &r, true).await.status, StatusCode::CREATED);
+    assert_eq!(accept(t, &w.d, &r).await.status, StatusCode::CREATED);
     assert_eq!(
         propose(t, g, c, &w.d, "request").await.error_code(),
         "already_linked"
     );
     assert_eq!(
-        propose_with_key(t, g, &w.d, c, "offer").await.error_code(),
+        propose(t, g, &w.d, c, "offer").await.error_code(),
         "already_linked"
     );
 }
@@ -972,10 +956,7 @@ async fn proposals_expire_after_14_days() {
     let t = &w.t;
     let id = id_of(&propose(t, &w.gid, &w.a, &w.b, "request").await);
     advance(t, 14 * DAY).await;
-    assert_eq!(
-        accept(t, &w.b, &id, true).await.error_code(),
-        "proposal_closed"
-    );
+    assert_eq!(accept(t, &w.b, &id).await.error_code(), "proposal_closed");
     assert_eq!(decline(t, &w.b, &id).await.error_code(), "proposal_closed");
     assert_eq!(withdraw(t, &w.a, &id).await.error_code(), "proposal_closed");
     // The retention pass marks it and, 90 days on, forgets it.
@@ -1006,31 +987,53 @@ async fn ten_proposals_a_day_and_keys_each_side_needs() {
     advance(t, DAY + 1).await;
     id_of(&propose(t, &w.gid, a, b, "request").await);
 
-    // Someone without member keys can't ask for an ally, and can't be
-    // offered one.
-    let nokeys = person(t, "zed", false).await;
-    join(t, &w.f, &w.gid, &nokeys).await;
+    // Someone who isn't a member (an account an ally invitation made) can't
+    // ask for an ally, and can't be offered one.
+    let ally_only = person(t, "zed", false).await;
+    t.create_keys(&ally_only.id, &ally_only.s).await;
+    sqlx::query("UPDATE users SET is_member = 0 WHERE id = $1")
+        .bind(ally_only.id.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    join(t, &w.f, &w.gid, &ally_only).await;
+    let r = propose(t, &w.gid, &ally_only, b, "request").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    assert_eq!(r.error_code(), "not_a_member");
     assert_eq!(
-        propose(t, &w.gid, &nokeys, b, "request").await.error_code(),
-        "member_keys_required"
+        propose(t, &w.gid, &ally_only, b, "partnership")
+            .await
+            .error_code(),
+        "not_a_member"
     );
     assert_eq!(
-        propose_with_key(t, &w.gid, b, &nokeys, "offer")
+        propose(t, &w.gid, b, &ally_only, "offer")
             .await
             .error_code(),
         "cannot_propose"
     );
     assert_eq!(
-        propose_with_key(t, &w.gid, b, &nokeys, "partnership")
+        propose(t, &w.gid, b, &ally_only, "partnership")
             .await
             .error_code(),
         "cannot_propose"
     );
-    // But they can be asked to be an ally.
-    let id = id_of(&propose(t, &w.gid, &w.c, &nokeys, "request").await);
+    // But they can be asked to be an ally, and accept.
+    let id = id_of(&propose(t, &w.gid, &w.c, &ally_only, "request").await);
+    assert_eq!(accept(t, &ally_only, &id).await.status, StatusCode::CREATED);
+    // Nor can someone without keys take part (PROTOCOL.md §4.3): not
+    // reachable through a route, since joining a group needs keys, so the
+    // keys are taken away here.
+    let id = id_of(&propose(t, &w.gid, &w.d, &w.e, "request").await);
+    sqlx::query("DELETE FROM account_keys WHERE user_id = $1")
+        .bind(w.e.id.as_str())
+        .execute(t.state.db().pool())
+        .await
+        .unwrap();
+    assert_eq!(accept(t, &w.e, &id).await.error_code(), "keys_required");
     assert_eq!(
-        accept(t, &nokeys, &id, true).await.status,
-        StatusCode::CREATED
+        propose(t, &w.gid, &w.e, &w.d, "offer").await.error_code(),
+        "keys_required"
     );
 }
 
@@ -1078,7 +1081,7 @@ async fn proposals_share_the_live_invite_limit_and_allies_are_checked_on_accepti
     let (d, e) = (&w.d, &w.e);
     let req = id_of(&propose(t, &w.gid, d, e, "request").await);
     // And B offers to be D's ally.
-    let off = id_of(&propose_with_key(t, &w.gid, b, d, "offer").await);
+    let off = id_of(&propose(t, &w.gid, b, d, "offer").await);
     for i in 0..32 {
         let ally = fake_user(t, i).await;
         allies_repo::insert_pending(t.state.db().pool(), &d.id, &ally, None, 0)
@@ -1087,9 +1090,9 @@ async fn proposals_share_the_live_invite_limit_and_allies_are_checked_on_accepti
     }
     let before = links(t).await.len();
     // Only the person accepting is told; nothing is created.
-    let r = accept(t, e, &req, true).await;
+    let r = accept(t, e, &req).await;
     assert_eq!(r.error_code(), "too_many_allies", "{:?}", r.body);
-    let r = accept(t, d, &off, false).await;
+    let r = accept(t, d, &off).await;
     assert_eq!(r.error_code(), "too_many_allies", "{:?}", r.body);
     assert_eq!(links(t).await.len(), before);
     // Both stay open, and D's own request reads as open, nothing more.
@@ -1118,10 +1121,10 @@ async fn leave_remove_archive_disable_and_deletion_void_open_proposals_only() {
     let g = &w.gid;
     // A pending link and an active one formed in the group stay throughout.
     let p1 = id_of(&propose(t, g, a, b, "request").await);
-    accept(t, b, &p1, true).await;
+    accept(t, b, &p1).await;
     let p2 = id_of(&propose(t, g, c, d, "request").await);
-    accept(t, d, &p2, true).await;
-    t.approve(&c.id, c.mk(), &c.s, &d.id, d.ally.enc.public())
+    accept(t, d, &p2).await;
+    t.approve(&c.id, c.mk(), &c.s, &d.id, &d.mk().public())
         .await;
     let kept = links(t).await;
     assert_eq!(kept.len(), 2);
@@ -1136,10 +1139,7 @@ async fn leave_remove_archive_disable_and_deletion_void_open_proposals_only() {
     assert_eq!(state(mine(t, b).await, &to_b), "void");
     assert_eq!(state(mine(t, e).await, &from_b), "void");
     assert_eq!(state(mine(t, f).await, &unrelated), "open");
-    assert_eq!(
-        accept(t, b, &to_b, true).await.error_code(),
-        "proposal_closed"
-    );
+    assert_eq!(accept(t, b, &to_b).await.error_code(), "proposal_closed");
 
     // Removal.
     let to_c = id_of(&propose(t, g, e, c, "request").await);
@@ -1171,7 +1171,7 @@ async fn leave_remove_archive_disable_and_deletion_void_open_proposals_only() {
     };
     assert_eq!(state_of(&to_d).await, "void");
     // A disabled person receives nothing new: it's hidden.
-    let hidden = id_of(&propose_with_key(t, g, e, d, "offer").await);
+    let hidden = id_of(&propose(t, g, e, d, "offer").await);
     assert_eq!(state_of(&hidden).await, "not_accepted");
 
     // Deletion hold: open proposals end, and the person can't send more.
@@ -1250,7 +1250,7 @@ async fn blocks_are_private_and_hide_proposals_silently() {
         "open"
     );
     // New ones from A are accepted as usual, and never reach B.
-    let off = id_of(&propose_with_key(t, g, a, b, "offer").await);
+    let off = id_of(&propose(t, g, a, b, "offer").await);
     assert_eq!(off.len(), 32);
     assert!(find(&mine(t, b).await, "incoming", &off).is_none());
     assert_eq!(notices(t, "alliance_offered", &b.id).await, 0);
@@ -1271,7 +1271,7 @@ async fn blocks_are_private_and_hide_proposals_silently() {
     let partner = id_of(&propose(t, g, a, &w.c, "request").await);
     assert!(find(&mine(t, &w.c).await, "incoming", &partner).is_some());
     advance(t, 44 * DAY + 1).await;
-    let off2 = id_of(&propose_with_key(t, g, a, b, "offer").await);
+    let off2 = id_of(&propose(t, g, a, b, "offer").await);
     assert!(find(&mine(t, b).await, "incoming", &off2).is_some());
 }
 
@@ -1288,7 +1288,7 @@ async fn only_the_two_people_see_or_act_on_a_proposal() {
     for p in [f, &w.c] {
         assert!(find(&mine(t, p).await, "incoming", &id).is_none());
         assert!(find(&mine(t, p).await, "outgoing", &id).is_none());
-        assert_eq!(accept(t, p, &id, true).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(accept(t, p, &id).await.status, StatusCode::NOT_FOUND);
         assert_eq!(decline(t, p, &id).await.status, StatusCode::NOT_FOUND);
         assert_eq!(withdraw(t, p, &id).await.status, StatusCode::NOT_FOUND);
     }
@@ -1307,7 +1307,7 @@ async fn only_the_two_people_see_or_act_on_a_proposal() {
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}");
     }
     // The sender can't answer their own; the recipient can't withdraw it.
-    assert_eq!(accept(t, a, &id, true).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(accept(t, a, &id).await.status, StatusCode::NOT_FOUND);
     assert_eq!(decline(t, a, &id).await.status, StatusCode::NOT_FOUND);
     assert_eq!(withdraw(t, b, &id).await.status, StatusCode::NOT_FOUND);
 

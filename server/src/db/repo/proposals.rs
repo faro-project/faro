@@ -147,7 +147,9 @@ pub struct Proposal {
     pub from_id: UserId,
     pub to_id: UserId,
     pub kind: Kind,
-    pub offer_ally_key_id: Option<String>,
+    /// Offers and partnerships: the fingerprint (`key_id`) of the sender's
+    /// account signing key when they sent it.
+    pub offer_key_id: Option<String>,
     pub state: State,
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
@@ -211,7 +213,7 @@ fn proposal_from_row(r: &AnyRow) -> Result<Proposal, sqlx::Error> {
         from_id: UserId::new(r.try_get::<String, _>("from_id")?),
         to_id: UserId::new(r.try_get::<String, _>("to_id")?),
         kind: parse_col(r, "kind", Kind::parse)?,
-        offer_ally_key_id: r.try_get("offer_ally_key_id")?,
+        offer_key_id: r.try_get("offer_key_id")?,
         state: parse_col(r, "state", State::parse)?,
         created_at_ms: r.try_get("created_at")?,
         expires_at_ms: r.try_get("expires_at")?,
@@ -225,7 +227,7 @@ fn proposal_from_row(r: &AnyRow) -> Result<Proposal, sqlx::Error> {
 
 macro_rules! columns {
     () => {
-        "a.id, a.group_id, a.from_id, a.to_id, a.kind, a.offer_ally_key_id, a.state,
+        "a.id, a.group_id, a.from_id, a.to_id, a.kind, a.offer_key_id, a.state,
          a.created_at, a.expires_at, a.decided_at, a.cooldown_until, a.withdrawn_at, a.hidden,
          a.note_blob_ref"
     };
@@ -237,7 +239,7 @@ pub struct NewProposal<'a> {
     pub from: &'a UserId,
     pub to: &'a UserId,
     pub kind: Kind,
-    pub offer_ally_key_id: Option<&'a str>,
+    pub offer_key_id: Option<&'a str>,
     /// Never shown to the recipient (see the `hidden` column).
     pub hidden: bool,
     /// The note, already stored in `group_messages`.
@@ -259,7 +261,7 @@ pub async fn insert<'e>(
         from_id: p.from.clone(),
         to_id: p.to.clone(),
         kind: p.kind,
-        offer_ally_key_id: p.offer_ally_key_id.map(str::to_owned),
+        offer_key_id: p.offer_key_id.map(str::to_owned),
         state: if p.hidden {
             State::NotAccepted
         } else {
@@ -275,7 +277,7 @@ pub async fn insert<'e>(
     };
     sqlx::query(
         "INSERT INTO alliance_proposals
-            (id, group_id, from_id, to_id, kind, offer_ally_key_id, state, created_at,
+            (id, group_id, from_id, to_id, kind, offer_key_id, state, created_at,
              expires_at, cooldown_until, hidden, note_blob_ref)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
@@ -284,7 +286,7 @@ pub async fn insert<'e>(
     .bind(row.from_id.as_str())
     .bind(row.to_id.as_str())
     .bind(row.kind.as_str())
-    .bind(row.offer_ally_key_id.clone())
+    .bind(row.offer_key_id.clone())
     .bind(row.state.as_str())
     .bind(row.created_at_ms)
     .bind(row.expires_at_ms)
@@ -732,7 +734,7 @@ mod tests {
             from_id: UserId::new("a"),
             to_id: UserId::new("b"),
             kind: Kind::Request,
-            offer_ally_key_id: None,
+            offer_key_id: None,
             state,
             created_at_ms: 0,
             expires_at_ms: PROPOSAL_TTL_MS,

@@ -1,8 +1,10 @@
-//! Passphrase and recovery-code wrapping of private keys (§5.2).
+//! Passphrase and recovery-code wrapping of secrets (PROTOCOL.md §4.3).
 //!
-//! An ally's (or member's) X25519 private key is wrapped in the browser with a
-//! passphrase-derived key and uploaded, so the user can unlock it on several
-//! devices. The server stores the [`WrappedSecret`] opaquely.
+//! An account's seed is wrapped in the client under the recovery code and,
+//! optionally, a passphrase, and uploaded as `wrapped_keys`
+//! ([`crate::WrappedKeys`], §4.3), so the person can unlock it on several
+//! devices. Each copy is a [`WrappedSecret`], which the server stores
+//! opaquely.
 //!
 //! Argon2id with `p = 1` matches libsodium's `crypto_pwhash_ALG_ARGON2ID13`,
 //! so the browser (the web app's port, `web/src/lib/crypto/passphrase.ts`)
@@ -218,6 +220,49 @@ pub fn generate_recovery_code() -> Zeroizing<String> {
     Zeroizing::new(out)
 }
 
+/// Whitespace as JavaScript's `\s` matches it (ECMAScript WhiteSpace and
+/// LineTerminator), so a code is read here as the web app's
+/// `normalizeRecoveryCode` reads it.
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// A typed recovery code in its canonical form (PROTOCOL.md §4.3), or
+/// `None` if it can't be one: upper case, spaces and dashes ignored, `I`
+/// and `L` read as `1` and `O` as `0`, then 32 Crockford characters joined
+/// in groups of 4 by `-`. The canonical form is what the code wraps under.
+pub fn normalize_recovery_code(input: &str) -> Option<Zeroizing<String>> {
+    let mut out = Zeroizing::new(String::with_capacity(39));
+    let mut n = 0;
+    for c in input.chars().flat_map(char::to_uppercase) {
+        let c = match c {
+            c if c == '-' || js_space(c) => continue,
+            'I' | 'L' => '1',
+            'O' => '0',
+            c => c,
+        };
+        if !c.is_ascii() || !CROCKFORD.contains(&(c as u8)) || n == 32 {
+            return None;
+        }
+        if n > 0 && n % 4 == 0 {
+            out.push('-');
+        }
+        out.push(c);
+        n += 1;
+    }
+    (n == 32).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +343,33 @@ mod tests {
             .chars()
             .all(|ch| ch == '-' || CROCKFORD.contains(&(ch as u8))));
         assert_ne!(*c, *generate_recovery_code());
+    }
+
+    #[test]
+    fn recovery_codes_are_normalized_as_the_web_app_does() {
+        let n = |s: &str| normalize_recovery_code(s).map(|c| c.to_string());
+        let c = generate_recovery_code();
+        assert_eq!(n(&c), Some(c.to_string()));
+        let typed = c.to_lowercase().replace('-', " ");
+        assert_eq!(n(&typed), Some(c.to_string()));
+        assert_eq!(
+            n("oooo-iiii-llll-0000-0000-0000-0000-0000").as_deref(),
+            Some("0000-1111-1111-0000-0000-0000-0000-0000")
+        );
+        assert_eq!(
+            n("\u{feff}abcd\u{3000}efgh\tjkmn\npqrs-tvwx yz01 2345 6789 ").as_deref(),
+            Some("ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789")
+        );
+        for bad in [
+            "too short",
+            "",
+            "UUUU-0000-0000-0000-0000-0000-0000-0000",
+            "0000-0000-0000-0000-0000-0000-0000-00000",
+            "0000-0000-0000-0000-0000-0000-0000-000",
+            "0000_0000-0000-0000-0000-0000-0000-0000",
+            "Å000-0000-0000-0000-0000-0000-0000-0000",
+        ] {
+            assert_eq!(normalize_recovery_code(bad), None, "{bad:?}");
+        }
     }
 }

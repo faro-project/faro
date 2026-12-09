@@ -24,9 +24,12 @@ struct Person {
     email: String,
 }
 
+/// Someone signed in with account keys, which opening or joining a
+/// group needs (PROTOCOL.md §4.3).
 async fn person(t: &TestApp, name: &str) -> Person {
     let email = format!("{name}@example.org");
     let (id, s) = t.sign_in(&email).await;
+    t.create_keys(&id, &s).await;
     Person { id, s, email }
 }
 
@@ -274,7 +277,8 @@ async fn patch_details() {
 #[tokio::test]
 async fn authorization_matrix() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let fac = person(&t, "fac").await;
     let part = person(&t, "part").await;
     let ex = person(&t, "ex").await;
@@ -613,7 +617,8 @@ async fn at_most_32_facilitators() {
 #[tokio::test]
 async fn participant_and_group_limits() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let b = person(&t, "bob").await;
     let c = person(&t, "cat").await;
@@ -677,7 +682,8 @@ async fn participant_and_group_limits() {
 #[tokio::test]
 async fn who_can_create_and_groups_off() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let gid = group_by(&t, &a).await;
 
@@ -726,7 +732,8 @@ async fn who_can_create_and_groups_off() {
 #[tokio::test]
 async fn who_can_invite_is_instance_then_group() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let b = person(&t, "bob").await;
     let gid = group_by(&t, &a).await;
@@ -822,7 +829,8 @@ async fn a_removed_participant_cant_come_back_on_a_leftover_invitation() {
 #[tokio::test]
 async fn an_invitation_stands_only_while_its_sender_may_invite() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let b = person(&t, "bob").await;
     let c = person(&t, "cat").await;
@@ -1042,7 +1050,8 @@ async fn invites_expire_and_die_with_their_inviter() {
 #[tokio::test]
 async fn group_invite_lets_a_new_address_sign_up_under_invite_only() {
     let t = TestApp::with_config(|c| c.registration.mode = RegistrationMode::InviteOnly).await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let r = t
         .post("/v1/groups", json!({ "name": NAME }), Some(&admin_s))
         .await;
@@ -1068,6 +1077,7 @@ async fn group_invite_lets_a_new_address_sign_up_under_invite_only() {
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let tok = token_of(&r, 0);
     let (id, s) = t.sign_in("newbie@elsewhere.net").await;
+    t.create_keys(&id, &s).await;
     let me = Person {
         id,
         s,
@@ -1290,7 +1300,8 @@ async fn purged_last_facilitator_offers_the_role_to_the_earliest_participant() {
     join(&t, &a, &gid, &b).await;
     t.clock.advance_ms(1000);
     join(&t, &a, &gid, &c).await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
 
     // Ann deletes her account; after the hold and the notices, she is purged.
     let r = t
@@ -1461,7 +1472,8 @@ async fn a_purged_sole_participant_archives_the_group() {
 #[tokio::test]
 async fn the_admin_group_list_is_paged() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let first = group_by(&t, &a).await;
     t.clock.advance_ms(1000);
@@ -1499,7 +1511,8 @@ async fn the_admin_group_list_is_paged() {
 #[tokio::test]
 async fn admin_sees_metadata_and_can_archive() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let b = person(&t, "bob").await;
     let gid = group_by(&t, &a).await;
@@ -1654,7 +1667,8 @@ async fn large_groups_get_one_daily_summary() {
 #[tokio::test]
 async fn no_email_ever_names_the_group() {
     let t = TestApp::with_config(|c| c.registration.mode = RegistrationMode::InviteOnly).await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let admin = Person {
         id: UserId::new("x"),
         s: admin_s.clone(),
@@ -1676,6 +1690,7 @@ async fn no_email_ever_names_the_group() {
     let r = invite(&t, &admin, &gid, &["stranger@elsewhere.net"]).await;
     let tok = token_of(&r, 0);
     let (sid, ss) = t.sign_in("stranger@elsewhere.net").await;
+    t.create_keys(&sid, &ss).await;
     let stranger = Person {
         id: sid,
         s: ss,
@@ -1743,6 +1758,7 @@ async fn person_at(t: &TestApp, by: &Person, gid: &str, email: &str) -> Person {
     let r = invite(t, by, gid, &[email]).await;
     let tok = token_of(&r, 0);
     let (id, s) = t.sign_in(email).await;
+    t.create_keys(&id, &s).await;
     let p = Person {
         id,
         s,
@@ -1856,7 +1872,8 @@ async fn invitations_are_limited_per_sender_and_per_address() {
 #[tokio::test]
 async fn in_a_read_only_group_a_person_can_leave_and_stop_sharing() {
     let t = TestApp::new().await;
-    let (_, admin_s) = t.setup_admin("admin@example.org").await;
+    let (admin_id, admin_s) = t.setup_admin("admin@example.org").await;
+    t.create_keys(&admin_id, &admin_s).await;
     let a = person(&t, "ann").await;
     let b = person(&t, "bob").await;
     let gid = group_by(&t, &a).await;

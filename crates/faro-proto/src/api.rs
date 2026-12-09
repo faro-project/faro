@@ -1,16 +1,19 @@
 //! HTTP API request/response types (ARCHITECTURE.md §4.5).
 
-use crate::encoding::{Canonical, EncPublicKey, Hash32, SignPublicKey, Signature};
+use crate::encoding::{b64, Canonical, EncPublicKey, Hash32, SignPublicKey, Signature};
 use crate::event::{EventHeader, EventKind, SignedEvent, Urgency};
 use crate::ids::{DeviceId, InstanceId, UserId};
 use crate::keys::{
-    AllyEndorsement, DeviceEndorsement, MemberEncKeyBinding, RecipientManifest, Signed,
+    AccountPublicKeys, DeviceEndorsement, KeyRewrap, MemberEncKeyBinding, PersonEndorsement,
+    RecipientManifest, Signed,
 };
 use crate::report::ReportHeader;
 use serde::{Deserialize, Serialize};
 
-/// Wire protocol version advertised in `/.well-known/faro`.
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Wire protocol version advertised in `/.well-known/faro`: 2, one key set
+/// for each account (PROTOCOL.md §15). There is no upgrade from 1: a client
+/// refuses an instance whose number isn't its own (§15.11).
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Path of the discovery document.
 pub const WELL_KNOWN_PATH: &str = "/.well-known/faro";
@@ -122,26 +125,24 @@ pub struct EnrollResponse {
     /// Bearer token; every request is *also* signed with the device key.
     pub device_token: String,
     pub member_id: UserId,
-    /// The member's signing key. The device pins it and only trusts ally keys
-    /// and its own endorsement if signed by this key.
+    /// The member's account signing key. The device pins it and trusts its
+    /// own endorsement, its recipient manifests and its block lists only if
+    /// they are signed by this key.
     pub member_sign_pubkey: SignPublicKey,
 }
 
 /// `POST /v1/devices/{id}/endorse` (from the member's web/tray session).
 pub type DeviceEndorseRequest = Signed<DeviceEndorsement>;
 
-/// `GET /v1/members/{id}/keys`: a member's key directory, with the
-/// individual approvals the member signed. Devices don't pick recipients
-/// from it: endorsements can't express removal, so they use the
-/// [`SignedRecipientManifest`] (PROTOCOL.md §5).
+/// `GET /v1/members/{id}/keys`: a member's account keys, for their own
+/// devices. Devices pick recipients from the [`SignedRecipientManifest`]
+/// only (PROTOCOL.md §5.1); the member's endorsements of other people are
+/// served to the member alone ([`MyEndorsements`]), so none are listed here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberKeysResponse {
     pub member_id: UserId,
     pub member_sign_pubkey: SignPublicKey,
     pub member_enc_key: Signed<MemberEncKeyBinding>,
-    /// Active allies only. Anyone who reads one checks its signature
-    /// against the member's key first.
-    pub allies: Vec<Signed<AllyEndorsement>>,
 }
 
 /// A member-signed [`RecipientManifest`]: the only thing devices use to pick
@@ -343,9 +344,10 @@ pub const DEVICE_REACH_OUT_PATH: &str = "/v1/devices/self/reach-out";
 
 /// `POST /v1/devices/self/reach-out` body: the member reaches out to their
 /// allies from an enrolled device, with one tap. It carries nothing: the
-/// device holds no member keys, so it can't sign or seal a message. The
-/// allies get the same content-free reach out the web app sends without
-/// member keys ("Sent through the server. Can't be verified."). Choosing
+/// device never holds account keys, so it can't sign or seal a message.
+/// The allies get the same content-free reach out the web app sends while
+/// the member's keys are locked ("Sent through the server. Can't be
+/// verified."). Choosing
 /// who, or writing a message, is done in the web app.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -554,13 +556,129 @@ pub struct ApiError {
     pub message: String,
 }
 
-/// An ally's public encryption key as uploaded at invite acceptance, together
-/// with their passphrase-wrapped private key (opaque to the server).
+/// Largest `wrapped_keys` the instance stores, as JSON text (PROTOCOL.md
+/// §4.3). To the instance it is a JSON object of at most this size and
+/// nothing more.
+pub const MAX_WRAPPED_KEYS_BYTES: usize = 16 * 1024;
+
+/// An account's keys as its own sessions upload and read them (PROTOCOL.md
+/// §4.3):
+///
+/// * `PUT /v1/me/keys`: once. `409 keys_exist` afterwards. The instance
+///   checks both keys (§4.2, §5.1 rule 4), that the binding names this
+///   instance, this account and `enc_pubkey`, and that it verifies under
+///   `sign_pubkey`.
+/// * `GET /v1/me/keys`: the same four fields.
+/// * `POST /v1/me/keys/replace`: the same body, for a new seed
+///   ([`ReplaceKeysResponse`], §4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllyKeyUpload {
+pub struct MyKeys {
+    pub sign_pubkey: SignPublicKey,
     pub enc_pubkey: EncPublicKey,
-    /// Serialized `faro_crypto::WrappedSecret`, opaque to the server.
-    pub wrapped_privkey: serde_json::Value,
+    pub enc_binding: Signed<MemberEncKeyBinding>,
+    /// `faro_crypto::WrappedKeys`, opaque to the instance: a JSON object of
+    /// at most [`MAX_WRAPPED_KEYS_BYTES`].
+    pub wrapped_keys: serde_json::Value,
+}
+
+impl MyKeys {
+    /// The three public fields, as the instance serves them to others.
+    pub fn public(&self) -> AccountPublicKeys {
+        AccountPublicKeys {
+            sign_pubkey: self.sign_pubkey,
+            enc_pubkey: self.enc_pubkey,
+            enc_binding: self.enc_binding.clone(),
+        }
+    }
+}
+
+/// `PUT /v1/me/keys/wrapped` body: a signed [`KeyRewrap`] (format 2),
+/// flattened with `sig` (PROTOCOL.md §4.3).
+pub type KeyRewrapRequest = Signed<KeyRewrap>;
+
+/// `POST /v1/me/keys/replace` body: what `PUT /v1/me/keys` takes, for a new
+/// seed (PROTOCOL.md §4.3). It needs a sign-in within the last 10 minutes
+/// (`403 reauth_required`).
+pub type ReplaceKeysRequest = MyKeys;
+
+/// `POST /v1/me/keys/replace` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaceKeysResponse {
+    pub sign_pubkey: SignPublicKey,
+    pub enc_pubkey: EncPublicKey,
+    /// Everyone whose active ally link with the account ended, in either
+    /// direction, and was started again as pending.
+    pub to_reapprove: Vec<UserId>,
+}
+
+/// How long after a key replacement another one is refused with
+/// [`key_errors::KEYS_REPLACED_RECENTLY`] (PROTOCOL.md §4.3).
+pub const KEYS_REPLACE_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The `error` codes of the account key routes (PROTOCOL.md §4.3).
+pub mod key_errors {
+    /// `409`: `PUT /v1/me/keys` when the account already has keys.
+    pub const KEYS_EXIST: &str = "keys_exist";
+    /// `409`: something that needs account keys (accepting an invitation,
+    /// a replacement) from an account that has none.
+    pub const KEYS_REQUIRED: &str = "keys_required";
+    /// `409`: a replacement within [`super::KEYS_REPLACE_COOLDOWN_MS`] of
+    /// the last one.
+    pub const KEYS_REPLACED_RECENTLY: &str = "keys_replaced_recently";
+    /// `400`: a replacement with the keys the account already has.
+    pub const KEYS_UNCHANGED: &str = "keys_unchanged";
+}
+
+/// `PUT /v1/me/endorsements/{user_id}` body: the caller's signed
+/// [`PersonEndorsement`] of that person (PROTOCOL.md §5.2). One is kept for
+/// each subject; a newer one replaces it. `DELETE` on the same path takes
+/// no body.
+pub type PersonEndorsementUpload = Signed<PersonEndorsement>;
+
+/// `GET /v1/me/endorsements` answer: the caller's own endorsements. Nobody
+/// else is served them, the subject included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyEndorsements {
+    pub endorsements: Vec<Signed<PersonEndorsement>>,
+}
+
+/// `POST /v1/me/allies/{ally_id}/approve` body (PROTOCOL.md §5.1): the
+/// member's [`PersonEndorsement`] of the ally and the next version of their
+/// recipient manifest with the ally added, with exactly the signing key
+/// endorsed and the encryption key bound to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveAllyRequest {
+    pub endorsement: Signed<PersonEndorsement>,
+    pub manifest: SignedRecipientManifest,
+}
+
+/// Longest sealed key transfer the instance accepts: the decoded `sealed`
+/// bytes of a [`KeyTransfer`] (PROTOCOL.md §4.4). A real one is under 300.
+pub const MAX_KEY_TRANSFER_BYTES: usize = 512;
+/// How long the instance keeps a key transfer.
+pub const KEY_TRANSFER_TTL_MS: i64 = 5 * 60 * 1000;
+/// Key transfers the instance accepts for one account in an hour.
+pub const KEY_TRANSFERS_PER_HOUR: u32 = 10;
+/// A key transfer id: 16 bytes as lowercase hex.
+pub const KEY_TRANSFER_ID_LEN: usize = 32;
+
+/// Whether `id` can be a key transfer id (`faro_crypto::key_transfer_id`):
+/// [`KEY_TRANSFER_ID_LEN`] lowercase hex digits.
+pub fn is_well_formed_key_transfer_id(id: &str) -> bool {
+    id.len() == KEY_TRANSFER_ID_LEN && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A key transfer (PROTOCOL.md §4.4): the body of
+/// `PUT /v1/me/key-transfers/{id}` and the answer of
+/// `GET /v1/me/key-transfers/{id}`. `sealed` is a `crypto_box_seal` to the
+/// receiving device's one-use key (`faro_crypto::seal_key_transfer`), at
+/// most [`MAX_KEY_TRANSFER_BYTES`]. The instance keeps one waiting
+/// transfer for an account, for [`KEY_TRANSFER_TTL_MS`], and serves it
+/// once, to a session of the account that stored it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyTransfer {
+    #[serde(with = "b64")]
+    pub sealed: Vec<u8>,
 }
 
 #[cfg(test)]
@@ -731,19 +849,135 @@ mod tests {
         assert_eq!(ServerAlertKind::MissedCheckin.urgency(), Urgency::Urgent);
     }
 
+    fn binding() -> Signed<MemberEncKeyBinding> {
+        Signed {
+            body: MemberEncKeyBinding {
+                instance_id: InstanceId::new("inst_a"),
+                member_id: UserId::new("usr_a"),
+                member_enc_pubkey: EncPublicKey([2; 32]),
+                endorsed_at_ms: 1,
+            },
+            sig: Signature([0; 64]),
+        }
+    }
+
+    fn my_keys(wrapped_keys: serde_json::Value) -> MyKeys {
+        MyKeys {
+            sign_pubkey: SignPublicKey([1; 32]),
+            enc_pubkey: EncPublicKey([2; 32]),
+            enc_binding: binding(),
+            wrapped_keys,
+        }
+    }
+
     #[test]
     fn opaque_json_survives_being_stored_as_text() {
-        // Found by the `api` fuzz target. The server stores
-        // `wrapped_privkey.to_string()` and later matches the row by the
-        // text of the value it parsed back; without correctly rounded
-        // float parsing this number came back one ulp off, so the text
-        // changed and the match could never succeed.
-        let json = r#"{"enc_pubkey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
-            "wrapped_privkey":{"x":9555555555555555555555555555555555555555555555555555556.0472870}}"#;
-        let up: AllyKeyUpload = serde_json::from_str(json).unwrap();
-        let stored = up.wrapped_privkey.to_string();
+        // Found by the `api` fuzz target. The server stores opaque wrapped
+        // keys as `to_string()` and may match a row by the text of the
+        // value it parsed back; without correctly rounded float parsing
+        // this number came back one ulp off, so the text changed and the
+        // match could never succeed.
+        let x = r#"{"x":9555555555555555555555555555555555555555555555555555556.0472870}"#;
+        let up = my_keys(serde_json::from_str(x).unwrap());
+        let json = serde_json::to_string(&up).unwrap();
+        let up: MyKeys = serde_json::from_str(&json).unwrap();
+        let stored = up.wrapped_keys.to_string();
         let back: serde_json::Value = serde_json::from_str(&stored).unwrap();
-        assert_eq!(back, up.wrapped_privkey);
+        assert_eq!(back, up.wrapped_keys);
         assert_eq!(back.to_string(), stored);
+    }
+
+    #[test]
+    fn account_key_wire_shapes() {
+        let k = my_keys(serde_json::json!({"v": 2, "recovery": {}}));
+        let v = serde_json::to_value(&k).unwrap();
+        let fields: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(
+            fields,
+            ["enc_binding", "enc_pubkey", "sign_pubkey", "wrapped_keys"]
+        );
+        assert_eq!(serde_json::from_value::<MyKeys>(v).unwrap(), k);
+        let p = k.public();
+        assert_eq!(
+            (p.sign_pubkey, p.enc_pubkey, &p.enc_binding),
+            (k.sign_pubkey, k.enc_pubkey, &k.enc_binding)
+        );
+
+        let r = ReplaceKeysResponse {
+            sign_pubkey: SignPublicKey([1; 32]),
+            enc_pubkey: EncPublicKey([2; 32]),
+            to_reapprove: vec![UserId::new("usr_b")],
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["to_reapprove"], serde_json::json!(["usr_b"]));
+        assert_eq!(serde_json::from_value::<ReplaceKeysResponse>(v).unwrap(), r);
+
+        let e = Signed {
+            body: PersonEndorsement {
+                instance_id: InstanceId::new("inst_a"),
+                signer_id: UserId::new("usr_a"),
+                subject_id: UserId::new("usr_b"),
+                subject_sign_pubkey: SignPublicKey([3; 32]),
+                endorsed_at_ms: 1,
+            },
+            sig: Signature([0; 64]),
+        };
+        let mine = MyEndorsements {
+            endorsements: vec![e.clone()],
+        };
+        let v = serde_json::to_value(&mine).unwrap();
+        assert_eq!(v["endorsements"][0]["subject_id"], "usr_b");
+        assert_eq!(serde_json::from_value::<MyEndorsements>(v).unwrap(), mine);
+
+        let approve = ApproveAllyRequest {
+            endorsement: e,
+            manifest: Signed {
+                body: RecipientManifest {
+                    format: crate::keys::MANIFEST_FORMAT,
+                    instance_id: InstanceId::new("inst_a"),
+                    member_id: UserId::new("usr_a"),
+                    version: 1,
+                    prev_hash: None,
+                    issued_at_ms: 1,
+                    member_enc_pubkey: EncPublicKey([2; 32]),
+                    allies: vec![],
+                },
+                sig: Signature([0; 64]),
+            },
+        };
+        let v = serde_json::to_value(&approve).unwrap();
+        assert!(v["endorsement"].get("sig").is_some() && v["manifest"].get("sig").is_some());
+        assert_eq!(
+            serde_json::from_value::<ApproveAllyRequest>(v).unwrap(),
+            approve
+        );
+    }
+
+    #[test]
+    fn key_transfers() {
+        let t = KeyTransfer {
+            sealed: vec![1, 2, 3],
+        };
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v, serde_json::json!({"sealed": "AQID"}));
+        assert_eq!(serde_json::from_value::<KeyTransfer>(v).unwrap(), t);
+        assert!(is_well_formed_key_transfer_id(&"0a".repeat(16)));
+        assert!(!is_well_formed_key_transfer_id(&"0A".repeat(16)));
+        assert!(!is_well_formed_key_transfer_id(&"0a".repeat(15)));
+        assert!(!is_well_formed_key_transfer_id(&"0a".repeat(17)));
+        assert!(!is_well_formed_key_transfer_id(&"0g".repeat(16)));
+        assert!(!is_well_formed_key_transfer_id(""));
+    }
+
+    #[test]
+    fn member_keys_no_longer_list_endorsements() {
+        let r = MemberKeysResponse {
+            member_id: UserId::new("usr_a"),
+            member_sign_pubkey: SignPublicKey([1; 32]),
+            member_enc_key: binding(),
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(v.get("allies").is_none());
+        assert_eq!(serde_json::from_value::<MemberKeysResponse>(v).unwrap(), r);
     }
 }

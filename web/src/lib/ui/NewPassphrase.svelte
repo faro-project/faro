@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Choose a passphrase, typed twice. The parent calls `check()` before
 	// using `value`.
-	import { passphraseProblem } from '../keys/member.ts';
+	import { passphraseProblem } from '../keys/wrapping.ts';
 
 	let {
 		value = $bindable(''),

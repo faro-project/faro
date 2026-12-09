@@ -451,9 +451,17 @@ async fn a_list_not_sealed_to_this_device_is_refused_and_the_key_published_again
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(*r.links.applied.borrow(), None);
-    let st = fx.status.read(|s| s.blocking.clone());
+    // The status follows the instance's answer, so it can still say the
+    // key is unpublished for a moment after the instance has it.
+    let st = loop {
+        let st = fx.status.read(|s| s.blocking.clone());
+        if st.inbox_key_published {
+            break st;
+        }
+        assert!(Instant::now() < deadline, "the status never said so");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
     assert!(st.list_warning.is_some());
-    assert!(st.inbox_key_published);
     r.stop().await;
 }
 

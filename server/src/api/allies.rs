@@ -1,21 +1,27 @@
-//! Member ↔ ally links (§4.3, §5.2 steps 2 and 4, §3.7 "ally removed").
+//! Member ↔ ally links (§4.3, §5.2 steps 2 and 4, §3.7 "ally removed";
+//! PROTOCOL.md §5.2, §5.1).
 //!
 //! Member side (`/v1/me/allies…`, member role required):
 //!
-//! * `GET` lists live links, with each ally's encryption key and the
-//!   member's signing key: the browser computes the **safety code** from
-//!   these (`faro_proto::keys::safety_code`) so member and ally can compare
-//!   it in person. The server deliberately does not compute it: a code
-//!   computed by the party it is meant to check proves nothing.
+//! * `GET` lists live links, each with the ally's account keys
+//!   (`ally_keys`: `{sign_pubkey, enc_pubkey, enc_binding}`, served
+//!   together, PROTOCOL.md §4.3). The browser computes the **safety code**
+//!   over the two signing keys (`faro_proto::keys::safety_code`) so member
+//!   and ally can compare it in person, and checks the binding before it
+//!   uses the encryption key. The server deliberately does not compute the
+//!   code: a code computed by the party it is meant to check proves nothing.
 //! * `POST …/{ally_id}/approve` takes `{endorsement, manifest}`
-//!   ([`ApproveAlly`]): a [`Signed<AllyEndorsement>`] made with the member's
-//!   key, which must name this instance, the caller, that ally and the
-//!   ally's stored key, and the next [`SignedRecipientManifest`], which must
-//!   be the previous ally set plus exactly this ally with that key
-//!   ([`manifests::Change::Add`]). The link becomes `active` and the
-//!   manifest is stored in **one** transaction, so devices can never be
-//!   handed a manifest listing an ally whose link is not active (or the
-//!   reverse). A normal-urgency `ally_added` alert tells the member and the
+//!   ([`ApproveAllyRequest`]): the member's `PersonEndorsement` of the ally,
+//!   which must name this instance, the caller as signer, that ally as
+//!   subject and the ally's stored signing key, signed with the member's
+//!   account key; and the next format 4 [`SignedRecipientManifest`], which
+//!   must be the previous ally set plus exactly this ally with both their
+//!   stored account keys ([`manifests::Change::Add`]). The link becomes
+//!   `active` and the manifest is stored in **one** transaction, so devices
+//!   can never be handed a manifest listing an ally whose link is not active
+//!   (or the reverse). The endorsement is also kept as the member's
+//!   endorsement of the ally (`GET /v1/me/endorsements`) unless a newer one
+//!   is stored. A normal-urgency `ally_added` alert tells the member and the
 //!   existing allies; the new ally gets a content-free notice instead.
 //! * `DELETE …/{ally_id}` with `{manifest}` ([`RemoveAlly`]) removes the
 //!   link. For an **active** ally the manifest is required and must be the
@@ -26,16 +32,16 @@
 //!   remaining allies: an ally can never be dropped silently. A pending
 //!   link (never in any manifest) is removed without one.
 //!
-//! Ally side (`/v1/ally/members…`): list the members one supports, and
-//! leave (`DELETE`), which tells the member and the remaining allies.
+//! Ally side (`/v1/ally/members…`): list the members one supports, each
+//! with their account keys (`member_keys`), and leave (`DELETE`), which
+//! tells the member and the remaining allies.
 //!
-//! **An ally who replaces a lost key**
-//! ([`super::invites::replace_my_ally_key`]) is, to each member, an ally who
-//! left and was accepted again at once: the active link ends with an
-//! `ally_removed` alert (detail `rekeyed:{ally}`) and a pending link takes
-//! its place, marked `rekeyed_at`. Nothing is shared with the new key until
-//! the member compares its safety code and approves, exactly as for a new
-//! ally.
+//! **Either side replacing lost keys** ([`super::keys::replace_my_keys`])
+//! ends an active link as an ally who left would, and a pending link takes
+//! its place at once, marked `rekeyed_at`: the active link ends with an
+//! `ally_removed` alert (detail `rekeyed:{account}`, the account that
+//! replaced its keys). Nothing is shared with the new keys until the member
+//! compares the new safety code and approves, exactly as for a new ally.
 //!
 //! **Leaving cannot update the manifest.** Only the member can sign one, so
 //! when an ally leaves the link ends at once (feed and blob access stop with
@@ -55,15 +61,15 @@ use super::{ApiJson, OptionalApiJson};
 use crate::auth::session::SessionUser;
 use crate::db::repo::alerts::{self, AlertSource, NewAlert};
 use crate::db::repo::allies::{self, LinkState, LinkView};
-use crate::db::repo::{member_keys, users};
+use crate::db::repo::{account_keys, endorsements, users};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use faro_proto::api::{ServerAlertKind, SignedRecipientManifest};
-use faro_proto::keys::{key_id, AllyEndorsement, ManifestRef, Signed};
-use faro_proto::{EncPublicKey, SignPublicKey, UserId};
+use faro_proto::api::{ApproveAllyRequest, ServerAlertKind, SignedRecipientManifest};
+use faro_proto::keys::{AccountPublicKeys, ManifestRef};
+use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
 
 /// One of the member's allies.
@@ -75,19 +81,18 @@ pub struct AllyLink {
     pub state: LinkState,
     pub created_at_ms: i64,
     pub activated_at_ms: Option<i64>,
-    /// Safety-code inputs: the ally's encryption key …
-    pub ally_enc_pubkey: Option<EncPublicKey>,
-    pub ally_key_id: Option<String>,
-    /// … and the member's signing key.
-    pub member_sign_pubkey: Option<SignPublicKey>,
+    /// The ally's account keys, served together (PROTOCOL.md §4.3): the
+    /// safety code is over their `sign_pubkey` and the caller's own.
+    pub ally_keys: Option<AccountPublicKeys>,
     /// When the ally's account will be deleted, if they asked for that
     /// (§12): they stop being an ally then.
     pub deletion_purge_after_ms: Option<i64>,
     /// The group the link was proposed in, if any (a label only).
     pub origin_group_id: Option<String>,
-    /// When the ally replaced their key, if this link took the place of one
-    /// approved for the old key. A pending link with this set is waiting
-    /// for the member to compare the new safety code and approve again.
+    /// When one of the two replaced their keys, if this link took the place
+    /// of an active one approved for the old keys. A pending link with this
+    /// set is waiting for the member to compare the new safety code and
+    /// approve again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekeyed_at_ms: Option<i64>,
 }
@@ -105,15 +110,13 @@ pub struct MyAllies {
 impl From<LinkView> for AllyLink {
     fn from(v: LinkView) -> Self {
         AllyLink {
-            ally_key_id: v.ally_enc_pubkey.map(|k| key_id(k.as_bytes())),
             ally_id: v.ally_id,
             display_name: v.other_display_name,
             email: v.other_email,
             state: v.state,
             created_at_ms: v.created_at_ms,
             activated_at_ms: v.activated_at_ms,
-            ally_enc_pubkey: v.ally_enc_pubkey,
-            member_sign_pubkey: v.member_sign_pubkey,
+            ally_keys: v.ally_keys,
             deletion_purge_after_ms: v.other_deletion_purge_after_ms,
             origin_group_id: v.origin_group_id,
             rekeyed_at_ms: v.rekeyed_at_ms,
@@ -143,15 +146,6 @@ pub struct LinkStatus {
     pub manifest: ManifestRef,
 }
 
-/// `POST /v1/me/allies/{ally_id}/approve` body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApproveAlly {
-    pub endorsement: Signed<AllyEndorsement>,
-    /// The previous ally set plus exactly this ally.
-    pub manifest: SignedRecipientManifest,
-}
-
 /// `DELETE /v1/me/allies/{ally_id}` body (required for an active ally).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,7 +159,7 @@ pub async fn approve(
     State(state): State<AppState>,
     Path(ally): Path<String>,
     s: SessionUser,
-    ApiJson(req): ApiJson<ApproveAlly>,
+    ApiJson(req): ApiJson<ApproveAllyRequest>,
 ) -> AppResult<Json<LinkStatus>> {
     s.require_member()?;
     s.require_not_being_deleted()?;
@@ -192,30 +186,30 @@ pub async fn approve(
         }
         Some(LinkState::Removed) | None => return Err(AppError::NotFound),
     }
-    let key = allies::live_key(&mut *tx, &ally)
+    let ally_keys = account_keys::public_keys(&mut *tx, &ally)
         .await?
-        .ok_or_else(|| AppError::conflict("ally_has_no_key", "the ally has no key"))?;
+        .ok_or_else(|| AppError::conflict("ally_has_no_keys", "the ally has no keys"))?;
     let endorsement = &req.endorsement;
     let e = &endorsement.body;
-    if &e.instance_id != state.instance_id()
-        || &e.member_id != member
-        || e.ally_id != ally
-        || e.ally_enc_pubkey != key.enc_pubkey
+    if e.validate().is_err()
+        || &e.instance_id != state.instance_id()
+        || &e.signer_id != member
+        || e.subject_id != ally
+        || e.subject_sign_pubkey != ally_keys.sign_pubkey
     {
         return Err(AppError::bad_request(
             "endorsement_mismatch",
-            "the endorsement must name this instance, your account, this ally and their key",
+            "the endorsement must name this instance, you as signer, this ally and their \
+             signing key",
         ));
     }
-    let member_key = member_keys::sign_pubkey(&mut *tx, member)
+    let member_key = account_keys::sign_pubkey(&mut *tx, member)
         .await?
-        .ok_or_else(|| {
-            AppError::conflict("member_keys_required", "set up your member keys first")
-        })?;
+        .ok_or_else(super::keys::keys_required)?;
     faro_crypto::verify_signed(&member_key, endorsement).map_err(|_| {
         AppError::bad_request(
             "bad_endorsement_signature",
-            "endorsement is not signed by your member key",
+            "endorsement is not signed by your account key",
         )
     })?;
     manifests::check_upload(
@@ -225,7 +219,7 @@ pub async fn approve(
         &req.manifest,
         Change::Add {
             ally: &ally,
-            key: key.enc_pubkey,
+            keys: &ally_keys,
         },
     )
     .await?;
@@ -238,6 +232,9 @@ pub async fn approve(
         ));
     }
     let manifest = manifests::store(&mut tx, &req.manifest, now).await?;
+    // The member's record that they compared codes with this ally, unless
+    // they already sent a newer one.
+    endorsements::upsert(&mut tx, endorsement, now).await?;
     let kind = ServerAlertKind::AllyAdded;
     alerts::insert_routed(
         &mut *tx,
@@ -286,10 +283,15 @@ pub(crate) enum EndReason {
     RemovedByMember,
     /// The ally left.
     Left,
-    /// The ally replaced their key ([`super::invites::replace_my_ally_key`]):
-    /// the link the member approved was for the old one. A pending link
-    /// takes its place in the same transaction.
-    KeyReplaced,
+    /// The ally replaced their keys ([`super::keys::replace_my_keys`]): the
+    /// link the member approved was for the old ones. A pending link takes
+    /// its place in the same transaction.
+    KeysReplacedByAlly,
+    /// The member replaced their keys, which ends the link with every ally
+    /// at once. The member's feed gets one alert for all of them, and each
+    /// ally is told by an alert of their own that nobody else sees, since
+    /// they didn't do it.
+    KeysReplacedByMember,
     /// The purge of one side's account (§12). Nobody is alerted again: the
     /// deletion notices told everyone, with the date, when it was asked.
     AccountDeleted,
@@ -298,8 +300,15 @@ pub(crate) enum EndReason {
 /// Inside `tx`: end the live link and, if it was active and the reason
 /// calls for it, raise the `ally_removed` alert. Removed by the member: the
 /// ally is the extra recipient, because they are no longer an ally but must
-/// be told. Left, or replaced their key: the member is told anyway, and the
-/// ally did it themself.
+/// be told. Left, or the ally replaced their keys: the member is told
+/// anyway, and the ally did it themself. The detail is `removed:`, `left:`
+/// or `rekeyed:` and the ally's id, except that `rekeyed:` names whichever
+/// of the two replaced their keys.
+///
+/// The member replaced their keys: every one of their links ends in the
+/// same transaction, so the member's feed gets **one** alert for the
+/// replacement (the same dedupe key from each link), and each ally is told
+/// by an alert only they receive ([`alerts::insert_for_recipient_only`]).
 pub(crate) async fn end_link(
     tx: &mut sqlx::AnyConnection,
     member: &UserId,
@@ -310,30 +319,37 @@ pub(crate) async fn end_link(
     let prev = allies::remove(&mut *tx, member, ally, now)
         .await?
         .ok_or(AppError::NotFound)?;
-    let by_member = reason == EndReason::RemovedByMember;
     if prev == LinkState::Active && reason != EndReason::AccountDeleted {
         let kind = ServerAlertKind::AllyRemoved;
-        let verb = match reason {
-            EndReason::RemovedByMember => "removed",
-            EndReason::KeyReplaced => "rekeyed",
-            EndReason::Left | EndReason::AccountDeleted => "left",
+        let (verb, who) = match reason {
+            EndReason::RemovedByMember => ("removed", ally),
+            EndReason::KeysReplacedByAlly => ("rekeyed", ally),
+            EndReason::KeysReplacedByMember => ("rekeyed", member),
+            EndReason::Left | EndReason::AccountDeleted => ("left", ally),
         };
-        alerts::insert_with_extra_recipient(
-            &mut *tx,
-            &NewAlert {
-                member_id: member,
-                device_id: None,
-                source: AlertSource::Server,
-                kind: kind.as_str(),
-                urgency: kind.urgency(),
-                event_seq: None,
-                detail: Some(format!("{verb}:{ally}")),
-                dedupe_key: Some(format!("ally_removed:{member}:{ally}:{now}")),
-                now_ms: now,
-            },
-            by_member.then_some(ally),
-        )
-        .await?;
+        let alert = |dedupe_key: String| NewAlert {
+            member_id: member,
+            device_id: None,
+            source: AlertSource::Server,
+            kind: kind.as_str(),
+            urgency: kind.urgency(),
+            event_seq: None,
+            detail: Some(format!("{verb}:{who}")),
+            dedupe_key: Some(dedupe_key),
+            now_ms: now,
+        };
+        let for_pair = format!("ally_removed:{member}:{ally}:{now}");
+        if reason == EndReason::KeysReplacedByMember {
+            alerts::insert(&mut *tx, &alert(format!("keys_replaced:{member}:{now}"))).await?;
+            alerts::insert_for_recipient_only(&mut *tx, &alert(for_pair), ally).await?;
+        } else {
+            alerts::insert_with_extra_recipient(
+                &mut *tx,
+                &alert(for_pair),
+                (reason == EndReason::RemovedByMember).then_some(ally),
+            )
+            .await?;
+        }
     }
     crate::notify::link_ended(&mut *tx, ally, member).await?;
     Ok(prev)
@@ -393,16 +409,16 @@ pub struct SupportedMember {
     pub state: LinkState,
     pub created_at_ms: i64,
     pub activated_at_ms: Option<i64>,
-    /// Safety-code inputs, as on the member side.
-    pub member_sign_pubkey: Option<SignPublicKey>,
-    pub ally_enc_pubkey: Option<EncPublicKey>,
+    /// The member's account keys, served together (PROTOCOL.md §4.3).
+    pub member_keys: Option<AccountPublicKeys>,
     /// When the member's account will be deleted, if they asked for that
     /// (§12). Their items can be opened until then.
     pub deletion_purge_after_ms: Option<i64>,
     /// The group the link was proposed in, if any (a label only).
     pub origin_group_id: Option<String>,
-    /// When the caller replaced their key, if this link is waiting (or
-    /// waited) for the member to approve the new one.
+    /// When one of the two replaced their keys, if this link took the place
+    /// of an active one and is waiting (or waited) for the member to approve
+    /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekeyed_at_ms: Option<i64>,
 }
@@ -421,8 +437,7 @@ pub async fn list_my_members(
                 state: v.state,
                 created_at_ms: v.created_at_ms,
                 activated_at_ms: v.activated_at_ms,
-                member_sign_pubkey: v.member_sign_pubkey,
-                ally_enc_pubkey: v.ally_enc_pubkey,
+                member_keys: v.member_keys,
                 deletion_purge_after_ms: v.other_deletion_purge_after_ms,
                 origin_group_id: v.origin_group_id,
                 rekeyed_at_ms: v.rekeyed_at_ms,

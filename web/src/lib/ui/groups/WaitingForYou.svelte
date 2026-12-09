@@ -21,9 +21,9 @@
 		SupportedMember
 	} from '#lib/types.ts';
 	import { resolve } from '$app/paths';
-	import AllyKeySetup from '../AllyKeySetup.svelte';
 	import Modal from '../Modal.svelte';
 	import SignedNote from '../SignedNote.svelte';
+	import UnlockKeys from '../UnlockKeys.svelte';
 	import CompareCodes from './CompareCodes.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 
@@ -80,23 +80,15 @@
 	let accepted = $state(false);
 	let busy = $state(false);
 	let error = $state('');
-	let setup = $state<ReturnType<typeof AllyKeySetup> | null>(null);
-	let setupReady = $state(false);
-	let recovering = $state(false);
 
 	function answer(p: IncomingProposal) {
 		answering = p;
 		accepted = false;
 		error = '';
-		setupReady = false;
 	}
 
-	/** Accepting a request or partnership makes you an ally, so you need an ally key. */
-	let needsAllyKey = $derived(answering?.kind === 'request' || answering?.kind === 'partnership');
-	/** Accepting an offer or partnership makes someone your ally: your keys come first. */
-	let needsMemberKeys = $derived(
-		(answering?.kind === 'offer' || answering?.kind === 'partnership') && !session.hasMemberKeys
-	);
+	/** Accepting makes someone an ally, whichever way: the account's keys come first (§4.3). */
+	let needsKeys = $derived(!session.hasKeys);
 
 	async function accept() {
 		const p = answering;
@@ -104,13 +96,8 @@
 		busy = true;
 		error = '';
 		try {
-			const allyKey = needsAllyKey ? await setup?.prepare() : null;
-			if (allyKey === false) return;
-			await api.post<ProposalAccepted>(`/v1/proposals/${seg(p.id)}/accept`, {
-				...(allyKey ? { ally_key: allyKey } : {})
-			});
+			await api.post<ProposalAccepted>(`/v1/proposals/${seg(p.id)}/accept`, {});
 			accepted = true;
-			setup?.commit();
 			await session.refresh().catch(() => {});
 			await reload();
 		} catch (e) {
@@ -240,20 +227,18 @@
 {#if answering && session.user}
 	<Modal title={describeIncoming(answering)} onclose={() => (answering = null)}>
 		{#if accepted}
-			{#if !recovering}
-				<p class="done">
-					<Icon name="check" /> Accepted. Now you compare safety codes. You can do it now, or later at
-					your next meeting: it will be waiting under "Compare at your next meeting".
-				</p>
-				<CompareCodes
-					person={{ id: answering.from.user_id, name: answering.from.display_name }}
-					user={session.user}
-					ondone={reload}
-				/>
-				<div class="actions">
-					<button class="secondary" type="button" onclick={() => (answering = null)}>Done</button>
-				</div>
-			{/if}
+			<p class="done">
+				<Icon name="check" /> Accepted. Now you compare safety codes. You can do it now, or later at your
+				next meeting: it will be waiting under "Compare at your next meeting".
+			</p>
+			<CompareCodes
+				person={{ id: answering.from.user_id, name: answering.from.display_name }}
+				user={session.user}
+				ondone={reload}
+			/>
+			<div class="actions">
+				<button class="secondary" type="button" onclick={() => (answering = null)}>Done</button>
+			</div>
 		{:else}
 			{#if answering.note_id}
 				<SignedNote
@@ -264,28 +249,18 @@
 			{/if}
 			<p>{acceptNote(answering.kind)}</p>
 		{/if}
-		{#if needsAllyKey}
-			<!-- Stays mounted after accepting, so the recovery code can be shown and saved. -->
-			<AllyKeySetup user={session.user} bind:this={setup} bind:ready={setupReady} bind:recovering />
-		{/if}
 		{#if !accepted}
-			{#if needsMemberKeys}
-				<div class="notice info">
-					<p>
-						To have someone as your ally you first need your keys. <a href={resolve('/keys')}>
-							Set them up
-						</a>, then come back here.
-					</p>
-				</div>
+			{#if needsKeys}
+				<h3>Make your keys first</h3>
+				<p class="muted small">
+					To have someone as your ally you need your keys. You can also set them up on the
+					<a href={resolve('/keys')}>keys page</a>.
+				</p>
+				<UnlockKeys user={session.user} onunlocked={() => session.refresh().catch(() => {})} />
 			{/if}
 			{#if error}<div class="notice error" role="alert"><p>{error}</p></div>{/if}
 			<div class="actions">
-				<button
-					class="primary"
-					type="button"
-					disabled={busy || needsMemberKeys || (needsAllyKey && !setupReady)}
-					onclick={accept}
-				>
+				<button class="primary" type="button" disabled={busy || needsKeys} onclick={accept}>
 					{busy ? 'One moment…' : 'Accept'}
 				</button>
 				<button

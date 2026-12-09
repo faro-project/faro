@@ -391,6 +391,23 @@ async fn check_database(cfg: &Config, key_path: &Path, r: &mut Report) {
         }
     };
     let backend = format!("{:?}", db.backend()).to_lowercase();
+    // A protocol version 1 database with accounts: the server refuses to
+    // start on it (PROTOCOL.md §15.11).
+    match db.protocol_v1_accounts().await {
+        Ok(Some(accounts)) => {
+            r.push(
+                "database",
+                Level::Fail,
+                crate::db::protocol_v1_message(accounts),
+            );
+            return;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            r.push("database", Level::Fail, format!("cannot query: {e}"));
+            return;
+        }
+    }
     let applied: Result<i64, sqlx::Error> = async {
         use sqlx::Row;
         sqlx::query("SELECT COUNT(*) AS n FROM _sqlx_migrations WHERE success = TRUE")
