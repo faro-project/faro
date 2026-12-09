@@ -35,9 +35,11 @@ There is no central Faro service. A church, a college, a small group or one pers
 - [Wire protocol](docs/PROTOCOL.md): byte-level signing, hashing and encryption formats.
 - [Groups](docs/GROUPS.md): groups, proposals, reach outs and check-ins.
 - [Blocking websites](docs/BLOCKING.md): member-chosen site blocking, built on the Mac and Windows clients and in beta, with an unblock delay and alerts to allies. Android and the iPhone joining the shared list are still to come.
+- [Platform parity](docs/PARITY.md): the target for every platform, feature by feature, and the work to get there. A plan, not a record of what is built.
+- [Linux client](docs/LINUX.md): the design for Faro on Linux. Nothing of it is built.
 - [iOS client](docs/IOS.md): the iPhone client, which blocks rather than watches, and what it can and can't do.
 - [Android client](docs/ANDROID.md) and [its README](apps/android/README.md): the design and build notes for the Android app, which isn't published.
-- [Faro Ally](docs/ALLY-APP.md): an app for allies (Mac, Windows, iPhone and Android), so that reading reports doesn't depend on code the instance serves. In development and not released; [the plan](docs/ALLY-APP-PLAN.md) says what is built.
+- [Faro Ally](docs/ALLY-APP.md): an app for allies (Mac, Windows, Linux, iPhone and Android), so that reading reports doesn't depend on code the instance serves. In development and not released; [the plan](docs/ALLY-APP-PLAN.md) says what is built.
 
 **Working on Faro**
 
