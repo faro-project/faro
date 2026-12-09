@@ -248,6 +248,101 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 
 ---
 
+## 10a. On Linux
+
+*Design, not built, and nothing here has run (2026-12-09). Numbered 10a so that the sections after it keep the numbers other documents cite. The rest of the Linux client (processes, capture, the GNOME Shell extension, AT-SPI, the spikes L1 to L22 and the tasks) is [LINUX.md](LINUX.md); its proposal P14 is this section.*
+
+Linux gets both layers, like a Mac and a Windows PC. The list, its delivery, the unblock delay, the resolver (§8.1), the keeper's rules (re-apply once, report the second change within 10 minutes, restore on stop, Leave and uninstall) and the bypass check are the shared code, unchanged. What differs is how the computer is pointed at the resolver, the firewall, and how the block screen is drawn. Linux's boot clock for the delay is `CLOCK_BOOTTIME` with the kernel's `boot_id` (LINUX.md §8.5).
+
+### Layer 1: pointing the computer at the resolver
+
+The resolver listens on `127.0.0.1:53` and `[::1]:53`, as on the other computers. systemd-resolved's own stub listens on `127.0.0.53` and `127.0.0.54`, which shouldn't conflict (K9). A program already holding port 53 on every address is `FilterOff { cause: resolver_down }`.
+
+Three programs can own a Linux computer's DNS, often two at once. The service finds which ones run and uses the first that applies:
+
+| | NetworkManager (Ubuntu and Fedora desktops, most Arch desktops; with or without systemd-resolved behind it) | systemd-resolved without NetworkManager (systemd-networkd) | A plain `/etc/resolv.conf` (neither) |
+|---|---|---|---|
+| **How** | NetworkManager's **global DNS**: a drop-in `/etc/NetworkManager/conf.d/90-faro.conf` with `[global-dns-domain-*]` `servers=127.0.0.1,::1`, then NetworkManager's `Reload` over D-Bus. It then gives only these servers to systemd-resolved or `resolv.conf` for every connection, VPN connections included (K9) | A drop-in `/etc/systemd/resolved.conf.d/90-faro.conf` with `DNS=127.0.0.1 ::1` and `Domains=~.`, and every link's `DefaultRoute` off over resolved's D-Bus (`SetLinkDefaultRoute`), so no link's own servers are asked (K9) | `/etc/resolv.conf` written with `nameserver 127.0.0.1` and `nameserver ::1`, atomically; the original kept in the state directory |
+| **Upstreams** | Each active connection's servers, from NetworkManager's D-Bus (its DNS manager's configuration), primary connection first | Each link's servers, read from resolved before Faro's change | The original file's `nameserver` lines |
+| **Kept up** | NetworkManager's `PropertiesChanged`, inotify on its `conf.d`, plus the 60 s check that the servers in effect (resolved's `DNS` property, or `/etc/resolv.conf`) are only Faro's | resolved's `PropertiesChanged`, inotify on its drop-in directories, plus the 60 s check | inotify on `/etc/resolv.conf` (dhcpcd, netctl and openresolv rewrite it), plus the 60 s check |
+| **Cache** | resolved's `FlushCaches` when it runs; nscd's hosts cache when it runs | resolved's `FlushCaches` | nscd's hosts cache when it runs |
+| **Restored** | The drop-in removed and NetworkManager reloaded | The drop-in removed, links' `DefaultRoute` back, resolved reloaded | The original file put back |
+
+As on a Mac (§8.2, spike K2's simple option), a crash leaves the computer pointed at the resolver, so there is no DNS until systemd starts the service again, 10 s later.
+
+**What else is watched:** the `hosts:` line of `/etc/nsswitch.conf` (glibc asks its modules in that order, and `resolve` talks to systemd-resolved directly, without `resolv.conf`); a module Faro doesn't know there is `FilterOff { cause: dns_changed }`. And `/etc/hosts`, through inotify as well as the 60 s check (`HostsOverride`).
+
+### Layer 1: the encrypted-DNS firewall, on nftables
+
+A table of Faro's own, `inet faro`, with sets of the addresses in `faro_dnsfilter::RESOLVER_ADDRS`, and on the `output` and `forward` hooks a rule that counts and drops TCP and UDP to ports 443 and 853 on them (`forward` covers containers and virtual machines on the computer). It is added from the service over netlink, with no `nft` program needed:
+
+- **Its own table,** so ufw and firewalld, which flush and rebuild only their own tables, leave it alone. In nftables a drop in any table's chain is final, so another table's accept doesn't undo it.
+- **Owned by the service's netlink socket** (nftables' table owner flag, Linux 5.12 and later; to be confirmed on each target's kernel, K10). The kernel removes the table when the service's process ends, like the dynamic WFP session on Windows. So a crash removes the firewall while DNS stays pointed at the resolver.
+- **Removed by someone** (`nft flush ruleset`, a firewall that flushes everything on reload): `DohFirewall::dropped` returns `None`, and the keeper adds it again at the next check, as on a Mac.
+- The counters give `DohDropped` (context), as on the other computers.
+
+### What gets around layer 1 on Linux
+
+| Bypass | Response |
+|---|---|
+| DNS over HTTPS to an unknown resolver, or a browser with a custom one | As §8.4: layer 2 and its bypass check |
+| systemd-resolved told to use other servers, with or without `DNSOverTLS` (a drop-in of the member's, or a link's settings) | The servers in effect are no longer only Faro's: re-applied once, then `FilterOff { cause: dns_changed }`, or `encrypted_dns` when DNS over TLS is on for them |
+| A VPN that sets its own DNS (Tailscale, `wg-quick` through `resolvconf`, OpenVPN's scripts; NetworkManager's own VPN connections are covered by its global DNS) | `FilterOff { cause: other_vpn }`, plus `VpnActive` context. Members who need a work VPN with names only it resolves are told at setup that those names may not resolve (K9) |
+| Editing NetworkManager's, resolved's or `resolv.conf`'s settings by hand | Re-applied once, then reported (§11) |
+| A local encrypted-DNS proxy (`dnscrypt-proxy`, `cloudflared`) the system is pointed at | The servers in effect are no longer Faro's: `dns_changed` |
+| An entry in `/etc/hosts` | `HostsOverride`, as §8.4 |
+| A browser in a container or virtual machine with DNS of its own (Docker falls back to public resolvers when the host's servers are all loopback addresses) | Not caught by layer 1. A browser window shown on the member's screen is still seen by layer 2 if its address can be read, and by detection; `VirtualMachine` context |
+| IP-literal links, brand-new domains | As §8.4 |
+| Stopping or removing the service | Root only, as today: the service-stopped events and missed check-ins |
+
+### Layer 2: the block screen on Linux
+
+- **Deciding** is §9's, unchanged: the agent sends the front browser's `scheme://host/` (`AgentMsg::Browser`), and the service answers `Blocked` or `Unblocked`. On Linux the address comes from AT-SPI (LINUX.md §7.2). **A browser whose address can't be read gets no block screen**, so blocking there is layer 1 only, and the bypass check can't run for it. Which browsers can be read is LINUX.md's spike L9.
+- **Faster when it matters:** every 500 ms while a browser is in front, as on the other computers, and on AT-SPI's change events for the address field where a browser sends them (L9).
+- **Drawing,** per kind of session, always an ordinary window or surface that captures see (§9), opaque, and never taking keyboard focus from the browser:
+
+| Session | How | Placement |
+|---|---|---|
+| X11 | An override-redirect window, stacked just above the browser's window | Over the browser window's frame (`_NET_FRAME_EXTENTS`), moving with it |
+| GNOME, Wayland | Drawn by Faro's GNOME Shell extension, over the browser window, in the compositor (LINUX.md §7.1). An ordinary Wayland client can't place itself over another window on GNOME | Over the window, following it (L6) |
+| KDE, Wayland | A layer-shell surface in the overlay layer, placed with margins from the window geometry the KWin script reports | Over the window (L7); the whole monitor if following proves unreliable |
+| wlroots (later) | A layer-shell surface in the overlay layer | The whole monitor (`Placement::WholeScreen`) at first |
+
+- **Go back:** on X11, the agent focuses the browser window and sends Alt+Left through XTest. On Wayland, an ordinary client can't send keys to another; the agent presses the browser's own Back button through AT-SPI (L9). Where neither works, the button isn't shown and the screen says "Go to another site or close this tab."
+- **Every account** (§18 D6): each session's agent draws it.
+- **Counted** in `block_screen_summary`, as §9.
+
+### What each tamper signal means on Linux
+
+| Signal | Detected by | Reported as | Urgency | Ally sees |
+|---|---|---|---|---|
+| The computer's DNS no longer points at Faro after a re-apply (NetworkManager, resolved or `resolv.conf` changed, or the `hosts:` line of `nsswitch.conf`) | Service | `FilterOff { cause: dns_changed }` | urgent | "Faro's web filter is off on Laptop-X" |
+| DNS over TLS turned on for servers other than Faro's | Service | `FilterOff { cause: encrypted_dns }` | urgent | The same |
+| A VPN took over DNS | Service | `FilterOff { cause: other_vpn }` | urgent | The same |
+| The resolver can't bind port 53 | Service | `FilterOff { cause: resolver_down }` | urgent | The same |
+| A blocked site reached the screen without a blocked lookup | Service, from both layers | `FilterBypassed` | urgent | As §11 |
+| The block screen can't work on GNOME: Faro's GNOME Shell extension is off | Agent | `PermissionRevoked { permission: "gnome_shell_extension" }` | urgent | "Faro's GNOME Shell extension was turned off on Laptop-X, so Faro can't see which app is in front or block websites there" |
+| Browser addresses can't be read: accessibility turned off | Agent | `PermissionRevoked { permission: "accessibility" }` | urgent | "Faro can no longer read the browser's address on Laptop-X" |
+| A hosts-file entry for a blocked name | Service | `HostsOverride` | none (context) | Listed in the report |
+| Known encrypted-DNS connections dropped | Service | `DohDropped` | none (context) | Listed in the report |
+
+No new variant: the two `permission` strings are new words for the web app, not a wire change.
+
+### Spikes for Linux blocking
+
+These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the block screen and the addresses.
+
+| # | Question | If the answer is bad |
+|---|---|---|
+| K9 | Ubuntu 22.04 and 24.04 (NetworkManager and resolved), Fedora (the same), Arch (NetworkManager writing `resolv.conf`; systemd-networkd with resolved): with Faro's NetworkManager or resolved drop-in, does every lookup reach `127.0.0.1` (glibc through `nss-resolve`, `resolvectl query`, Firefox and Chrome with their own secure DNS in automatic mode)? Does binding `127.0.0.1:53` conflict with resolved's stub? What do NetworkManager's WireGuard, `wg-quick`, Tailscale and OpenVPN do, and are a work VPN's own names still resolvable? | Set each link's DNS through resolved's D-Bus instead and re-apply on every change; say in the member guide which VPNs break blocking |
+| K10 | With an owned `inet faro` table: does it work beside firewalld (Fedora), ufw (Ubuntu, on iptables-nft) and Docker's rules? Are the counters right? Does the table go when the service is killed? Do Ubuntu 22.04's 5.15 kernel and the others have the owner flag? | A table without the flag, removed at start and stop; or no encrypted-DNS firewall on Linux, leaning on layer 2 and the bypass check |
+
+### Where the code goes
+
+`crates/faro-platform-linux` (`dns/`: the three backends of `SystemDns`; `nft.rs`: `DohFirewall`; `block_screen.rs`), the Linux branch of `DnsSetup::platform` in `crates/faro-service/src/runtime/dns/mod.rs`, the GNOME Shell extension, and the Linux package's removal script, which restores DNS (`faro-service restore-dns`). The tasks are LINUX.md §19's T7a, T7b, T8, T15 and T17.
+
+---
+
 ## 11. How the layers watch each other
 
 | Signal | Detected by | Reported as | Urgency | Ally sees |
@@ -321,6 +416,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 | **A: Computers** | §6 to §9, §11 to §13: the list, layer 1 and layer 2 on Mac and Windows, the alerts | Beta on the pilot instances (BETA.md) |
 | **B: Android** | §10 | Android beta |
 | **C: iPhone joins** | The iPhone takes the web list for sites and categories (alongside its own Screen Time choices) and moves its loosening onto `faro_core::loosening` | One list for every device |
+| **D: Linux** (design, 2026-12-09) | §10a, with the Linux client ([LINUX.md §19](LINUX.md#19-phases-and-tasks)): layer 1 (NetworkManager, systemd-resolved or `resolv.conf`; nftables) in its wave 1, built and tested in CI without a desktop; layer 2 in its wave 2, after spikes K9, K10 and LINUX.md's L6, L7 and L9 | Blocking on the Linux pilots' computers |
 
 ---
 
