@@ -1,8 +1,8 @@
 # Faro Ally: implementation plan
 
-**Status:** Plan, v1 (2026-12-07). §11 says what of it is built and what isn't.
-**Implements:** [ALLY-APP.md](ALLY-APP.md), the design. Where the two differ, this page is newer, and §1 lists each difference.
-**Needs sign-off before a release:** the decisions in §1, the new signed structure in §4.3, and everything §11 marks as unverified.
+**Status:** Plan, v2 (2026-12-09). §11 says what of it is built and what isn't. v2 adds the work for all five platforms (epic #383): the maintainer's decisions of 2026-12-09 (D9 to D12), work packages WP12 to WP31 (§9.1), and the external prerequisites for each platform (§10). **WP12 to WP31 are design: none is started.**
+**Implements:** [ALLY-APP.md](ALLY-APP.md), the design (v0.3). Where the two differ, this page is newer, and §1 lists each difference.
+**Needs sign-off before a release:** the decisions in §1, the new signed structure in §4.3, the proposals in ALLY-APP.md §19 (P9 to P21 are v0.3's), and everything §11 marks as unverified.
 
 ---
 
@@ -21,7 +21,16 @@ The design left phones and push notifications out. This plan puts both in.
 | D7 | **Phones update through their app store.** `faro-update` is for the desktop app only | Narrows ALLY-APP.md §13.2 |
 | D8 | **An instance says what it supports** in `/.well-known/faro` (`ally_app`), not by its version number | ALLY-APP.md §14, the `well_known.rs` row |
 
-Still open, and not decided here: O1 (the member's pages and the name), O5 (asking the project for updates directly), O6 (passkeys). O3 (unlocking with Touch ID or Face ID) was decided after this plan, as the person's choice: ALLY-APP.md §9.3. Windows Hello and Android's prompt are not built.
+Decided by the maintainer on 2026-12-09, for epic #383:
+
+| # | Decision | Replaces |
+|---|---|---|
+| D9 | **Faro Ally ships on macOS, Windows, Linux, iPhone and Android,** with the same features wherever the system allows (ALLY-APP.md §1.1) | ALLY-APP.md §16 "D: Later: Linux packages" |
+| D10 | **Linux means Ubuntu 22.04+, Fedora 39+ and Arch Linux;** GNOME and KDE on Wayland first, then X11 | New (but see O7) |
+| D11 | **No fingerprint unlock on Linux:** the passphrase and the recovery code only, so keys with no passphrase (ALLY-APP.md §9.4) aren't available there | New |
+| D12 | **Out of scope:** Windows on ARM; features that exist on no platform; the member's own pages in the app (ALLY-APP.md §10, Phase C), which the docs don't commit to | New |
+
+Still open, and not decided here: O1 (the member's pages and the name), O5 (asking the project for updates directly), O6 (passkeys), and v0.3's O7 to O13 (ALLY-APP.md §19). O3 (unlocking with Touch ID or Face ID) was decided after this plan, as the person's choice: ALLY-APP.md §9.3. Windows Hello and Android's prompt are designed there (P10, P13) and not built.
 
 ### What the relay costs, plainly
 
@@ -48,6 +57,9 @@ An instance that never sets `push.relay_url` sends the project nothing, and an a
 | The shell: window, commands, links, notifications, the iOS push plugin | `apps/ally/src-tauri` (its own lock file, outside the workspace) | New |
 | The pages: a second build of `web/` | `web/src/lib/platform`, `web/src/routes/app` | Changes |
 | Updates: tolerate unknown target kinds, add `ally` | `crates/faro-update` | Changes |
+| Package checks shared by the client's service and the app (v2) | A new crate, from `crates/faro-service/src/update` (WP20) | New, not started |
+| The Android project, and the Android halves of the plugins (v2) | `apps/ally/src-tauri/gen/android`, `apps/ally/plugins/push/android`, `apps/ally/plugins/keystore` | New, not started |
+| Linux and Windows packaging (v2) | `apps/ally/linux/`, `tauri.conf.json`, `release/`, `release.yml`, `ally.yml` | New, not started |
 
 ---
 
@@ -221,7 +233,7 @@ The sentences are in the relay, not the request. An instance has no field to put
 | Module | Holds |
 |---|---|
 | `accounts` | The account list (`accounts.json`), the pinned `instance_id` and `identity_pubkey`, the active account |
-| `secrets` | `SecretStore`: the OS keychain (Apple, Windows), a `0600` file elsewhere and in tests |
+| `secrets` | `SecretStore`: the keychain (Apple, built); Credential Manager (Windows), the Secret Service with a stated fallback (Linux), and on Android a file the Keystore encrypts through the shell's plugin (v2, design: ALLY-APP.md §9.6); a `0600` file in development builds and tests |
 | `transport` | Every request. The path allowlist, the bearer token, response size caps, `https` only (loopback `http` in a `dev` build) |
 | `signin` | `start`, `finish`, and the one pending sign-in per account |
 | `link` | The strict parser for `faro-ally://signin`, `faro-ally://invite` and a pasted `https://…/auth/verify#token=` |
@@ -263,25 +275,26 @@ Changes both builds get: **Open Faro Ally** on `/auth/verify` when the server an
 
 ## 7. The shell (`apps/ally/src-tauri`)
 
-Tauri 2.13. One project for macOS, Windows, iPhone and Android.
+Tauri 2.13. One project for macOS, Windows, Linux, iPhone and Android (each platform's part: ALLY-APP.md §6.4).
 
 - **Commands** are thin calls into the core. `build.rs` lists them, and the one capability file allows only those, plus `deep-link:default`, `notification:default` and nothing from the file-system, shell or HTTP plugins.
 - **CSP:** `default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'`. Tauri adds the hash of SvelteKit's inline bootstrap script at build time. `freezePrototype` is on.
 - **The window** only ever shows the app's own pages (`on_navigation`). A link that leaves goes to the system's browser through `open_external`, which opens `https:`, `mailto:`, and one link of Faro's own client: the `faro://enroll` link a member makes on Computers, so **Open in Faro** works on the computer being added. The core takes that link only in the exact form the client's parser does, with the member key's fingerprint and nothing extra (`link::external_url`). Nothing else leaves.
-- **The session token** is in the keychain on a Mac and an iPhone. On Windows, Linux and Android it is in a file only the user can read, until those get their own keystores.
-- **Links:** `tauri-plugin-deep-link` for `faro-ally://`, with `tauri-plugin-single-instance` on the desktop so a second copy hands the link to the first.
-- **Desktop only:** **Open at login**, the two-minute poll while running. No tray or menu-bar item: on a Mac the app runs on in the Dock with its window closed, and on Windows closing the window quits it.
+- **The session token** is in the keychain on a Mac and an iPhone. On Windows, Linux and Android it is in a file only the user can read, until those get their own stores: Credential Manager, the Secret Service and the Keystore (ALLY-APP.md §9.6; WP13, WP14, WP27).
+- **Links:** `tauri-plugin-deep-link` for `faro-ally://`, with `tauri-plugin-single-instance` on the desktop so a second copy hands the link to the first. The link the app was started with isn't read yet (WP12).
+- **Desktop only:** **Open at login**, the two-minute poll while running. No tray or menu-bar item: on a Mac the app runs on in the Dock with its window closed, and on Windows and Linux closing the window quits it.
 - **Phones:** poll when the app comes to the front. Push is the only thing that reaches a phone whose app isn't open.
 - **The iOS push plugin** (`apps/ally/plugins/push`): Tauri has no remote-push support (its pull requests #11652 and tao #1015 are unmerged), so a small Swift plugin asks for permission, calls `registerForRemoteNotifications`, adds the two delegate methods to tao's app delegate at run time and returns the token. It displays nothing itself: the system shows the relay's sentence.
-- **Identifiers:** `org.faro-project.ally` (Apple, Windows), `org.faro_project.ally` (Android, which allows no hyphen).
+- **The Android push plugin** (v2, design): the Kotlin half of the same plugin, with the same one command, through FCM (ALLY-APP.md §6.4.3; WP28).
+- **Identifiers:** `org.faro-project.ally` (Apple, Windows, Linux), `org.faro_project.ally` (Android, which allows no hyphen), set for Android in `tauri.android.conf.json` because Tauri takes the Android package from `identifier`.
 
 ---
 
 ## 8. Updates
 
 - `faro-update`: a target of a kind this build doesn't know is skipped, not fatal, and the signer refuses to sign one. `ally` becomes a kind. Pinned by a test. This must ship in the first real client release, with or without Faro Ally.
-- The desktop app's own update check and install (ALLY-APP.md §13.2) is Phase 6.
-- Phones: the store.
+- The desktop app's own update check and install (ALLY-APP.md §13.2) is Phase 6: WP20 to WP22.
+- Phones: the store. The Android APK built for the GitHub Release checks and tells only (ALLY-APP.md §13.2).
 
 ---
 
@@ -301,7 +314,45 @@ Tauri 2.13. One project for macOS, Windows, iPhone and Android.
 | 10 | Shell: Android, with FCM | 8 | Needs the Android SDK |
 | 11 | Docs: ALLY-APP.md v0.2, PROTOCOL.md, SELF-HOSTING.md, the privacy notice template, STATUS.md, DEVELOPMENT.md | All | |
 
-Phases: **1** WP 1, 2, 3, 5 (useful to the web app alone). **2** WP 4, 6. **3** WP 7, 8. **4** WP 9. **5** WP 10. **6** desktop self-update, packaging, signing, store submissions.
+Phases: **1** WP 1, 2, 3, 5 (useful to the web app alone). **2** WP 4, 6. **3** WP 7, 8. **4** WP 9. **5** WP 10. **6** desktop self-update, packaging, signing, store submissions. v2 splits WP10 and Phase 6 into the packages below.
+
+### 9.1 The five platforms (v2, 2026-12-09)
+
+Each package is sized for one agent in one session, and could become one GitHub issue under epic #383. "Model" is the suggestion: Opus for key handling, token storage and anything security-sensitive; Sonnet for shells, CI, packaging and screens; Haiku for guides. **None of these is started.** Each one's tests are the automated ones CI can run; what only a person can confirm is in ALLY-APP.md §17.1, named by number.
+
+| WP | What | Needs | Files | Tests in CI | Model |
+|---|---|---|---|---|---|
+| 12 | **Gaps on every platform:** read the link the app was started with (`get_current`); run `bio_enable` off the window's thread and change `Biometrics::seal`'s contract to "may ask"; on a first start with no `accounts.json`, delete every keychain item under the app's service (Apple) | | `apps/ally/src-tauri/src/lib.rs`, `commands.rs`; `crates/faro-ally/src/core.rs`, `types.rs`, `secrets.rs` | `cargo test` in the shell and the core; the keychain sweep against `MemorySecrets` | Sonnet |
+| 13 | **Windows: Credential Manager** as the `SecretStore` (`CRED_PERSIST_LOCAL_MACHINE`, names `org.faro-project.ally/<key>`); the app's files in the local profile | | `crates/faro-ally/src/secrets.rs` (`cfg(windows)`), `apps/ally/src-tauri/src/lib.rs` | The store's shared test on `windows-2025`; ignored by default if the runner's session has no credential store | Opus |
+| 14 | **Linux: the Secret Service** as the `SecretStore`, the stated fallback to the file, the choice recorded in `accounts.json`, and the commands the pages need to say which is in use and to move to the keyring | | `crates/faro-ally/src/secrets.rs`, `core.rs`, `types.rs`; `apps/ally/README.md` (the command table) | The store's test on `ubuntu-24.04` against `gnome-keyring-daemon` under `dbus-run-session`; the fallback rules with a fake bus | Opus |
+| 15 | **Linux shell and CI:** the shell builds and tests on Linux; bundle targets `deb` and `rpm` with their dependencies and `.desktop` file (`x-scheme-handler/faro-ally`); autostart; an `ally.yml` job in an Ubuntu 22.04 container that lints, tests and builds both packages and checks their metadata | | `apps/ally/src-tauri/tauri.conf.json` (or `tauri.linux.conf.json`), `src/*.rs` where `cfg` is needed, `.github/workflows/ally.yml` | `cargo clippy`, `cargo test`; `dpkg-deb --info`, `rpm -qpR` on the outputs; installing the `.deb` in the container | Sonnet |
+| 16 | **Arch package:** `PKGBUILD` (`faro-ally-bin`) repacking the release `.deb`, pinned by SHA-256; `.SRCINFO`; a CI job that runs `makepkg` and `namcap` in an Arch container on the `.deb` WP15 built | 15 | `apps/ally/linux/arch/`, `.github/workflows/ally.yml` | `makepkg`, `namcap`, installing it with `pacman -U` in the container | Sonnet |
+| 17 | **Windows installer:** NSIS, `installMode: currentUser`, WebView2 by the embedded bootstrapper, the Start menu shortcut's AppUserModelID, `faro-ally://` under `HKCU`; the signing hook through `installers/windows/sign.ps1` (no provider yet: unsigned); a CI job that builds it and installs and uninstalls it silently | | `apps/ally/src-tauri/tauri.conf.json` (or `tauri.windows.conf.json`), `.github/workflows/ally.yml` | Silent install and uninstall on `windows-2025`; the registry key and shortcut are there, then gone | Sonnet |
+| 18 | **`faro-ally://open`:** the parser (and its fuzz target), the per-run nonce, a `PendingLink::Open`, the core switching account, and the pages' confirmation screen and navigation to the member's feed | | `crates/faro-ally/src/link.rs`, `core.rs`, `types.rs`; a new `crates/faro-ally/fuzz`; `web/src/lib/platform/app.ts`, `web/src/routes-app/` | Unit tests, the fuzz target, `npm test` | Opus |
+| 19 | **Desktop notification clicks:** macOS through `UNUserNotificationCenter` in the Swift library; Windows toasts with the link as a protocol launch; Linux's `default` action; all handing the link of WP18 to the core | 18 | `apps/ally/src-tauri/swift/`, `src/desktop.rs`, `Cargo.toml` | `swift test` for the Swift half; the toast XML and the D-Bus call by unit tests | Sonnet |
+| 20 | **Shared package checks:** move `faro-service`'s package checks (the `.pkg`, the MSI, Authenticode) into a new crate both use; add a `.app` bundle check (`codesign`, Team ID, `spctl --type execute`, `Info.plist` version) and an NSIS `.exe` check (Authenticode, version resource) | | `crates/faro-service/src/update/`, a new `crates/faro-package-check`, `faro-platform-windows/src/authenticode.rs` | The moved tests still pass; the parsers of the tools' output, from recorded output | Opus |
+| 21 | **Self-update, the check:** root 1 compiled in; the core's trust state; mirrors from its accounts' instances in turn; the person's channel; selection of `kind: ally` by the build's package kind; download with streaming verification; the attempts and rejections files | | `crates/faro-ally/src/update.rs` (new), `core.rs` | Against the real instance's mirror in-process, with throwaway keys (as `faro-service`'s tests) | Opus |
+| 22 | **Self-update, installing:** the Mac swap or opening the `.dmg`; the Windows installer started detached; Linux saving the package and the command; Arch and the APK telling only; the pages' **Updates** card and restart question | 20, 21 | `crates/faro-ally/src/update.rs`, `apps/ally/src-tauri/src/`, `web/src/routes-app/`, Settings | The installers' decisions by unit tests with fake tools; nothing is installed in CI | Opus |
+| 23 | **The release pipeline for the app:** `release.yml` builds the `.dmg` (signed when the identities exist), the NSIS installer (signed when a provider exists), the `.deb` and `.rpm`; `build-layout.sh` lists the `ally:*` targets; `third-party.sh` gains components for the app and the relay | 15, 17 | `.github/workflows/release.yml`, `release/build-layout.sh`, `release/notices/third-party.sh`, `release/test-release.sh` | A dry run (`dry_run=true`); `test-release.sh` with `ally` targets | Sonnet |
+| 24 | **Windows Hello:** `hello.rs` implementing `Biometrics` with `KeyCredentialManager`, the `FAW1` envelope in Rust, the TPM check by attestation, error mapping (not found → invalidated); `bio_status` method `windows_hello` | 12, 13 | `apps/ally/src-tauri/src/hello.rs`, `lib.rs`, `Cargo.toml`; `crates/faro-ally/src/types.rs` | The envelope with a fake signer (sealing, opening, wrong context, wrong signature); it compiles and lints on `windows-2025`. Hello itself: W4 to W7 | Opus |
+| 25 | **The pages on each platform:** the method names (`windows_hello`, `android_biometric`) in the system's words; on Linux no fingerprint choice, the form that makes keys always asking for a passphrase, and P21's offer; where the token is kept and the move to the keyring (WP14); the platform's words in `#place` where they differ | 14, 24 | `web/src/lib/keys/device-copy.ts`, `biometric.svelte.ts`, `web/src/lib/ui/MakeKeys.svelte`, Settings, `web/src/lib/platform/` | `npm test` for both builds, `npm run check` | Sonnet |
+| 26 | **The Android project:** `tauri android init`; `tauri.android.conf.json` (`org.faro_project.ally`); `gen/android` checked in with `minSdk` 30, the `faro-ally` intent filter, `singleTask`, backups off; an `ally.yml` job on `ubuntu-24.04` building a debug APK for the emulator and `aarch64` | | `apps/ally/src-tauri/gen/android/`, `tauri.android.conf.json`, `.github/workflows/ally.yml` | The build; the manifest's intent filter, `allowBackup` and `minSdk` checked by a script; starting it in an emulator if the runner allows (KVM) | Sonnet |
+| 27 | **Android Keystore plugin:** the Kotlin plugin with the secrets file (`secrets` key, no check) and the biometric copy (`FAN1`, Class 3, a check for every use, made useless by enrolment); the Rust side's `SecretStore` and `Biometrics` | 12, 26 | `apps/ally/plugins/keystore/` (new), `apps/ally/src-tauri/src/lib.rs`, `Cargo.toml` | Kotlin unit tests of the envelope format; an instrumented test on the emulator for the Keystore, and the fingerprint through `adb emu finger touch` if CI can run it (otherwise N4, N5) | Opus |
+| 28 | **Android push plugin:** the Kotlin half of `plugins/push`: `token { prompt }`, `POST_NOTIFICATIONS`, Firebase off until asked and set up from build-time options, `deleteToken()`, `onNewToken` and `onMessageReceived` reaching the core, the two channels; the Rust side's `PushTokens` for FCM | 26 | `apps/ally/plugins/push/android/` (new), `plugins/push/src/lib.rs`, `build.rs`, `apps/ally/src-tauri/src/lib.rs` | Builds with and without Firebase options; Kotlin unit tests; a build without options offers no push | Sonnet |
+| 29 | **The relay's Android channel and tag** (P15, once signed off): `android.notification.channel_id` and `tag` from fixed values | Sign-off of P15 | `relay/src/fcm.rs`, `relay/README.md` | The fake-Google tests check the new fields | Sonnet |
+| 30 | **iPhone, what needs no phone:** a Simulator build job in `ally.yml` on `xcode-27`; the team id and the release `aps-environment` from build settings, not edits by hand; the export-compliance key in `Info.plist` | | `.github/workflows/ally.yml`, `apps/ally/src-tauri/gen/apple/project.yml`, `tauri.conf.json` | The Simulator build | Sonnet |
+| 31 | **Guides:** ALLY-GUIDE.md's install sections for each platform (Linux: which package, the keyring note, no fingerprint), `apps/ally/README.md`'s building on Linux, Windows and Android, DEVELOPMENT.md's Faro Ally section | All above that have shipped | `docs/ALLY-GUIDE.md`, `apps/ally/README.md`, `docs/DEVELOPMENT.md` | | Haiku |
+
+**Waves.** The first two need no real device and no external account; only the last needs either.
+
+| Wave | Packages | Needs from outside |
+|---|---|---|
+| 1 | 12, 13, 14, 15, 17, 18, 20, 26, 30 | Nothing: each is independent of the others |
+| 2 | 16, 19, 21, 23 (dry run only), 24, 27, 28 | Nothing |
+| 3 | 22, 25, 29 (after P15's sign-off) | Nothing |
+| 4 | The device checks (ALLY-APP.md §17.1), signing, the hosted relay, store submissions, then 31 | §10 |
+
+The order inside a platform: Windows is 13 → 17 → 24 → 22; Linux 14 → 15 → 16 → 22; Android 26 → 27, 28; iPhone 12 → 30 → the device. Notification clicks (18, 19) and self-update (20 to 22) serve every computer.
 
 ---
 
@@ -311,17 +362,42 @@ Phases: **1** WP 1, 2, 3, 5 (useful to the web app alone). **2** WP 4, 6. **3** 
 |---|---|
 | Sign off D1 to D8 and the `faro/push-send/v1` structure | Design and protocol decisions |
 | Apple Developer account: the `org.faro-project.ally` App ID with Push Notifications, an APNs auth key, a team id in `tauri.conf.json` | Nothing reaches a real iPhone without them |
-| A Firebase project and `google-services.json` | Android push |
+| A Firebase project, its client options and a service account (§10.1) | Android push |
 | Host `faro-push-relay` at `push.faro-project.org` and publish who runs it and what it logs | The relay is a service with an operator |
 | The key ceremony, and Apple and Windows signing in CI | An app the project hasn't signed gives none of what the design promises |
 | A real iPhone and Android phone: push end to end, the sign-in link, cold-start links | The simulator can't receive real pushes |
 | App Store and Play review | The notes must explain self-hosted instances and include a test instance |
 
+### 10.1 External prerequisites, by platform (v2)
+
+What the project has to get from outside before a feature can work for real, and what each blocks. None of it is needed for waves 1 to 3 of §9.1. The checks a person makes on each kind of device are ALLY-APP.md §17.1.
+
+| Platform | Prerequisite | Blocks |
+|---|---|---|
+| **All** | Sign-off of D9 to D12's consequences: P9 to P21 and O7 to O13 (ALLY-APP.md §19) | Starting the packages that depend on each |
+| All | The key ceremony: root 1 committed as `release/update-root.json`, the targets and timestamp keys in CI (KEY-CEREMONY.md) | Self-update on every computer (WP21, WP22), any real release |
+| All | `faro-project/updates` and `updates.faro-project.org` set up (DEVELOPMENT.md, "What to set up") | Publishing the app's update targets |
+| All | A test instance on `https` with a real certificate and working email, reachable from phones, with a test account | Every phone check (I2 to I8, N3 to N8), the App Store's and Play's review notes |
+| iPhone, Android | `faro-push-relay` hosted at `push.faro-project.org`, with a published note of who runs it and what it logs (§4.6) | Push on both phones (I3, I4, I7, N6), and so phone alerts at all |
+| **macOS** | Apple Developer Program membership; a Developer ID Application certificate and notary credentials imported into CI (DEVELOPMENT.md, "Apple signing", not working on hosted runners yet) | A signed, notarized `.dmg`; the keychain without prompts (M1); the Mac's self-update check (M4) |
+| **Windows** | A code-signing provider (`FARO_WINDOWS_SIGNING`: SignPath Foundation or Azure Trusted Signing) and the signer requirement (`FARO_WINDOWS_SIGNER`); none is chosen yet | A signed installer, SmartScreen's trust (W1), the self-update check (W10). Windows Hello and Credential Manager don't need it |
+| Windows | A Windows 10 22H2 PC and a Windows 11 PC, one with a TPM and a Hello fingerprint or face | W1 to W11, and so Windows Hello shipping at all |
+| **Linux** | An AUR account for the project | Publishing `faro-ally-bin` |
+| Linux | If O8 says yes: a repository signing key, kept like the release keys, and hosting | A signed apt and dnf repository |
+| Linux | Ubuntu 22.04 and 24.04, Fedora and Arch with GNOME and KDE (virtual machines will do for most; one PC with an NVIDIA card) | L1 to L8 |
+| **iPhone** | The same Apple membership; the App ID `org.faro-project.ally` with Push Notifications; development and distribution profiles; an APNs auth key for the relay; an App Store Connect record; the export-compliance answer | Running on a phone at all (I1), APNs (I3, I4), TestFlight (I7), the App Store |
+| iPhone | A real iPhone with Face ID | I1 to I8 |
+| **Android** | A Firebase project with the Android app `org.faro_project.ally`; its client options for the build (`FARO_ALLY_FCM_*`) and a service account for the relay (`relay/README.md` §7) | Push on Android (N6) |
+| Android | A Google Play Console developer account (an organisation account needs a D-U-N-S number; a new personal account must run a closed test with testers before production, by Play's rules when checked) | Play distribution |
+| Android | Android developer verification of the project as the APK's developer, and the app registered with its signing certificate | The APK installing on certified phones where verification is enforced (N9) |
+| Android | The app's signing key (and an upload key if O9 says two), made and kept like the release keys | Any APK or App Bundle that can be updated later |
+| Android | A phone with Android 11 or 12 and a current one, with a Class 3 fingerprint; a phone without Google Play services | N1 to N9 |
+
 ---
 
 ## 11. Status
 
-As of 2026-12-07. "Tested" means automated tests that pass on a Mac; "run by hand" means a person or a script drove the real thing once. Nothing here is signed, published or hosted.
+As of 2026-12-07, rechecked on 2026-12-09 for v2: nothing was built between the two dates, and the one change below is that `ally.yml` has since run. "Tested" means automated tests that pass on a Mac; "run by hand" means a person or a script drove the real thing once. Nothing here is signed, published or hosted.
 
 | WP | State | Not checked, or not built |
 |---|---|---|
@@ -330,15 +406,16 @@ As of 2026-12-07. "Tested" means automated tests that pass on a Mac; "run by han
 | 3 Push on the instance | Built and tested with a recording sender (`server/tests/push.rs`) | No instance has sent to a relay over a network |
 | 4 The relay | Built and tested: 76 tests, with fake Apple and Google endpoints | Real APNs and FCM. The image in `deploy/push-relay/` has never been built. It isn't hosted |
 | 5 `faro-update` | Built and tested: an unknown kind is skipped, the signer refuses one, `ally` is a kind | No release of any kind is published |
-| 6 The core | Built and tested: 26 tests against the real instance and the real relay in-process. The keychain store's test is ignored by default and was run once on macOS | Windows Credential Manager and Android Keystore storage aren't built: a per-user file holds the token there |
+| 6 The core | Built and tested: 26 tests against the real instance and the real relay in-process. The keychain store's test is ignored by default and was run once on macOS | Windows Credential Manager, the Linux Secret Service and Android Keystore storage aren't built: a per-user file holds the token there (WP13, WP14, WP27) |
 | 7 The pages | Built. `npm test`, `npm run check`, lint, and both builds pass | The app's pages were looked at on one Mac and one simulator, not across screen sizes |
-| 8 The shell, desktop | Builds on a Mac, debug and as a release `.app`. A development build was run by hand against a local instance: the pages render with the signed-in account, and from inside the window other plugins' commands, `fetch` to any site, `eval`, outside frames, an admin path and a `file:` link were all refused | Windows (`ally.yml` is written and has never run). The release build has never been started. A link reaching the bundled app, notifications and start at sign-in were not exercised. Signing and notarization. Self-update isn't built |
+| 8 The shell, desktop | Builds on a Mac, debug and as a release `.app`. A development build was run by hand against a local instance: the pages render with the signed-in account, and from inside the window other plugins' commands, `fetch` to any site, `eval`, outside frames, an admin path and a `file:` link were all refused | Windows: `ally.yml` now runs and passes on `windows-2025` (format, lint, tests), but no installer is built and the app has never been started on Windows. Linux: nothing (no bundle target, no CI job). The release build has never been started. A link reaching the bundled app, notifications and start at sign-in were not exercised. Signing and notarization. Self-update isn't built |
 | 9 The shell, iPhone | Builds for the Simulator with the push plugin. Started in an iPhone 17 simulator (iOS 27.2): the accounts page renders, and iOS offers a `faro-ally://` link to the app | The link past iOS's own prompt; sign-in; the push plugin at run time (it adds two methods to the app delegate, and that has only been compiled); a real iPhone; APNs. No team id is set |
-| 10 The shell, Android | **Not built.** No Android project is generated and there is no FCM plugin; the core gets no push address off iOS | Needs the Android SDK and a Firebase project |
-| 11 Docs | Written: ALLY-APP.md v0.2, PROTOCOL.md §14, SELF-HOSTING.md, the privacy notice template, STATUS.md, DEVELOPMENT.md, ARCHITECTURE.md §4.6 | `faro/push-send/v1` and D1 to D8 are not signed off (§10) |
+| 10 The shell, Android | **Not built.** No Android project is generated and there is no FCM plugin; the core gets no push address off iOS | Needs the Android SDK and a Firebase project. Split into WP26 to WP28 (§9.1) |
+| 11 Docs | Written: ALLY-APP.md v0.2, PROTOCOL.md §14, SELF-HOSTING.md, the privacy notice template, STATUS.md, DEVELOPMENT.md, ARCHITECTURE.md §4.6. ALLY-APP.md v0.3 and this plan's v2 (2026-12-09): the design for the five platforms | `faro/push-send/v1` and D1 to D8 are not signed off (§10); nor are v0.3's P9 to P21 |
+| 12 to 31 The five platforms (§9.1) | **Not started.** Design only | Everything |
 
 Also open:
 
-- `release/notices/third-party.sh` has no component for the relay or the app, so neither has a third-party notices file yet. `cargo deny` covers both: the relay as a workspace member, the shell's own lock file (`apps/ally/src-tauri/Cargo.lock`) as a second run in `ci.yml`. Licences, bans and sources pass for both.
+- `release/notices/third-party.sh` has no component for the relay or the app, so neither has a third-party notices file yet (WP23). `cargo deny` covers both: the relay as a workspace member, the shell's own lock file (`apps/ally/src-tauri/Cargo.lock`) as a second run in `ci.yml`. Licences, bans and sources pass for both.
 - The shell's lock file is separate from the workspace's. `rustls` is pinned in it to the workspace's version by hand.
 - The notification plugin's own page script asks a command the window isn't allowed (`is_permission_granted`), so every page load logs one refusal. Harmless; see `apps/ally/README.md`.
