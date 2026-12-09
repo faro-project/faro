@@ -2,7 +2,7 @@
 
 **Status:** Built and in the tree (epic #138 is merged), as of 2026-11-29. The design below is still the reference, and §10.2 and §11 describe what the code does. **Not yet confirmed on real phones:** the eight spikes in §17 are unanswered (BETA.md lists them as a check before the pilot), and nothing in the repository shows that Apple has approved the entitlements in §14, so the app has not gone to TestFlight. BETA.md says an iPhone goes out through TestFlight once both are done. Everything the app does is checked on the host and the Simulator in CI only (`ios` job, DEVELOPMENT.md "The iOS app").
 **Replaced:** the roadmap line "a limited iOS client (Screen Time / content filter)" in [ARCHITECTURE.md §13](ARCHITECTURE.md#13-roadmap), and answers the "Mobile timing" open question (§14) for iOS.
-**Changes a v1 non-goal, on iOS only:** content **blocking** ([ARCHITECTURE.md §1](ARCHITECTURE.md#non-goals-for-v1)). The desktop clients still don't block.
+**Changes a v1 non-goal, on iOS only:** content **blocking** ([ARCHITECTURE.md §1](ARCHITECTURE.md#non-goals-for-v1)). The Mac and Windows clients block websites too since the blocking epic ([BLOCKING.md](BLOCKING.md)), and Android is decided to ([ANDROID.md](ANDROID.md)). What the iPhone still lacks to be level with them is the numbered tasks in §16 (IOS-1 to IOS-5); the one table of what every platform should do is [PARITY.md](PARITY.md).
 **Depends on:** enrollment and member approval (§3.8, §7), the hash chain and heartbeats ([PROTOCOL.md](PROTOCOL.md)), urgency flags and tamper-class alerts (§5.4), the signed data-bundle channel and the domain category bundle ([DEVELOPMENT.md](DEVELOPMENT.md#the-domain-category-bundle)).
 
 ---
@@ -189,10 +189,24 @@ It would add full-URL matching (`reddit.com/r/…`, not just `reddit.com`), whic
 
 - **At setup**, the defaults are: adult (both layers), Faro protected from deletion, explicit media blocked, automatic time. Setup doesn't ask about the optional extras. They are on the **Choices** screen, one tap from the status screen: gambling, chosen apps or categories, chosen sites, App Store rating.
 - **Tightening** takes effect at once and is a normal-urgency `settings_change`. Allies can switch these notifications off.
-- **Loosening** (removing a category, app or site, or switching a default off) takes effect **after a delay**, 24 hours by default. Allies are told when it is asked for and again when it takes effect, and the member can cancel in between. The delay is the member's own setting (0 to 72 hours). Changing it is itself a loosening when it gets shorter. Desktop has no equivalent, because desktop doesn't block. On a phone, a short pause between the urge and the setting is most of what makes blocking work.
+- **Loosening** (removing a category, app or site, or switching a default off) takes effect **after a delay**, 24 hours by default. Allies are told when it is asked for and again when it takes effect, and the member can cancel in between. The delay is the member's own setting (0 to 72 hours). Changing it is itself a loosening when it gets shorter. Computers have the same rule now ([BLOCKING.md §7](BLOCKING.md#7-applying-a-list-on-the-device)), in shared Rust (`faro_core::loosening`); the iPhone's is still its own Swift copy (§9, "The web list joins the Choices"). On a phone, a short pause between the urge and the setting is most of what makes blocking work.
 - **How it is kept.** A loosening is stored as pending with its `takes_effect_at`, in the app group. Whichever of the app, the monitor and the tunnel runs first after that time applies it. The monitor can't link the core, so it leaves a request that the app or the tunnel turns into the `settings_change` event. Waiting loosenings are applied to the settings as they are by then, and asking for something else on the same setting cancels the waiting one (with an event). A cancel that comes after the time is too late. A delay of 0 applies at once and is still an event allies see. Setting the clock back keeps a loosening waiting. Setting it forward is for the automatic date and time requirement (§6.2) and the instance's clock-skew alert to catch.
 - **The tunnel's copy.** The choices are also written into the tunnel's `providerConfiguration`, which it can read before the first unlock, so an opted-in gambling block holds from the first lookup. A copy only changes when the app runs, so each carries a generation number and the tunnel takes the newer one (the configuration when they tie).
 - **Allies can't change anything** (§4 principle 5). They can only see it.
+
+### The web list joins the Choices
+
+**Proposed, not built:** [#323](https://github.com/faro-project/faro/issues/323), [BLOCKING.md §15](BLOCKING.md#15-rollout) phase C. The rest of this section describes the phone as it is. Today a member with computers has two lists: the web one ([BLOCKING.md §6](BLOCKING.md#6-the-block-list-document)), which the iPhone ignores, and the Choices screen, which computers can't see. The unblock delay is Swift here (`PendingState`, `ChoiceDiff`, `SettingOp` in `FaroKit`) and Rust everywhere else (`faro_core::loosening`).
+
+- **A union, not one list.** The phone makes an inbox key (its secret is one more `KeyStore` item in the Keychain, next to `DEVICE_KEY`), publishes it, and fetches and checks the web list through `faro-mobile`, with the code computers use (`faro_client::block`, `faro_core::blocklist`). The tunnel's filter takes the union: blocked sites are the web list's sites and the phone's chosen sites, categories are both lists' categories, and allowed sites are the web list's. The order of checks is the filter's own ([BLOCKING.md §5](BLOCKING.md#5-what-a-member-can-block)). The union reaches the tunnel the way the phone's choices do now (`filter.json` and the tunnel's `providerConfiguration`, each with a generation number).
+- **What stays on the phone.** Everything Screen Time holds: chosen apps, app categories, web domains and their categories (all opaque tokens the web app can't name), explicit media, protection from deletion, automatic time and the App Store rating.
+- **The Choices screen stays.** Its rows keep working and say they are for this iPhone. It gains a read-only section, **From your web list**: the version this phone has, how many sites and categories, and each unblock that waits ("Unblocks tomorrow at 21:04"), with a link to the web app's Blocking page. Changing the web list happens there, never here.
+- **Two delays, and the longer one wins for a site on both lists.** The phone's own delay (`ios.delay_hours`) governs the phone's own choices. The web list's delay (`delay_secs` in the list) governs the web list. A site named on both lists stays blocked until it has left both, so it waits for the longer one. BLOCKING.md P4 says one delay is shared by all of a member's devices. That is how the web page shows it, and the phone's own delay is the one thing the web page doesn't set. Whether the phone's own delay should follow the web's is the first open question in §19.
+- **The state machine moves to Rust.** `PendingState`, `ChoiceDiff` and `SettingOp` go. `faro_core::loosening` replaces them through `faro-mobile`, with the `ios.*` rules for the phone's choices (the core already holds them, under the same keys the phone sends now, so the web app's `ios-settings.ts` and the feed change nothing) and the `block.*` rules for the web list. The Rust side is pure: it takes the saved state and the time and returns the new state and the events to send. **The store and its `flock` stay in Swift** (`ChoicesStore`), so the app, the tunnel and the monitor still share it as they do now. The clock stays the wall clock, as above: a change keeps the clock it was asked for under, and the iPhone's own boot clock is not designed.
+- **Two behaviours change.** Allowed sites become a loosening (`ChoiceDiff` skips them today, [BLOCKING.md §5](BLOCKING.md#5-what-a-member-can-block)). And the monitor extension no longer applies a due change, because it can't link the Rust core (it has 6 MB). The app or the tunnel applies it, and the monitor re-applies the Screen Time store from the settings file as it does now. How soon the Screen Time store follows a due change when the app isn't opened is **not confirmed**.
+- **Delays already waiting on a phone.** The first start of the new build, in the app or the tunnel, whichever runs first, under the same lock: read `pending.json` and `settings.json` once; turn each waiting change, and each `settings_change` request not yet sent, into the Rust state, keeping its `requested_at`, `takes_effect_at`, `delay_secs` and changes; write the new state; keep the old file as `pending.json.v1` until the next release. A change already due applies at the first check, as it would have. A change that can't be converted is **cancelled, with a `cancelled` event**, so a failure blocks and never unblocks; the Choices screen tells the member it has to be asked for again. A request waiting to be sent stays queued, so allies still hear of it. The tests use a file written by the Swift code. The old format and the Rust one have the same shape (`version`, `items`, `events`) but are not confirmed to be the same bytes, so nothing reads one as the other.
+- **The urgency** of an unblock request is already urgent on the phone (`faro-mobile`'s `settings_change_urgency`, BLOCKING.md P1).
+- **Needs Xcode** for the Swift parts. The Rust parts don't.
 
 ---
 
@@ -272,6 +286,10 @@ The status screen has a **Struggling?** section at the top, shown once the phone
 - **Off the main thread.** `AppModel.reachOut` calls the core on a detached task, with the button disabled and a progress indicator meanwhile.
 - **The result** appears under the button and is announced for VoiceOver: sent (with how many allies were told), no allies, too many in the last hour, not approved, not allowed, or unreachable. The words live in `FaroKitApp/ReachOutText.swift`, with unit tests.
 
+### Problem report
+
+**Proposed, not built.** **Settings → Report a problem** lists what a report holds, shows it in full on request, and only then writes a zip and opens the share sheet. Faro sends nothing itself. The same design serves Android: [PARITY.md §6](PARITY.md#6-the-problem-report-on-phones) says what it contains, what it never contains and how it leaves the phone. On the iPhone the report reads the app group's markers and counts (never the Choices lists or Screen Time selections) and a log file the app and the tunnel will write there (the core has none today). The iPhone parts are RPT-1 to RPT-3 and RPT-5. [BETA.md §4.6](BETA.md#46-on-an-iphone) has a `[TO FILL IN]` for it.
+
 ---
 
 ## 12. Consent and never invisible
@@ -343,7 +361,37 @@ Small, and none of them gives the instance new visibility:
 | **0: Spikes** | S1 to S8 (§17), on real phones (the Simulator can't run Screen Time authorization or the monitor extension) | Every spike answered and this doc updated to v0.2 |
 | **A: Beta** | Layer 1 defaults, layer 2 with the packaged list, heartbeats, the tamper signals in §10.2, enrollment, Leave Faro, the status timeline in reports | TestFlight with the pilot instances (BETA.md) |
 | **B** | Chosen apps, categories and sites; the loosening delay; blocked counts and `blocked_burst` flags; domain bundle updates over the channel; App Store release | Public release |
-| **C** | Layer 3 (URL filter) if §19 approves it; iPadOS | |
+| **C** | The web list and the shared loosening (IOS-1 to IOS-4, below); the problem report (RPT-5); layer 3 (URL filter) if §19 approves it; iPadOS | One list for every device |
+
+### Phase C tasks
+
+Proposed. Each is sized for one agent in one session. **Model:** Opus for blocking, keys and anything security-sensitive, Sonnet for screens and glue, Haiku for guides. Task IDs are used in [PARITY.md](PARITY.md#83-index-of-every-task). Issue [#323](https://github.com/faro-project/faro/issues/323) holds IOS-1 to IOS-4 as one issue: split it. Its rule stays: the work goes into the `blocking` integration branch, and the Swift parts need Xcode. The design is §9, "The web list joins the Choices".
+
+**IOS-1: The shared loosening through `faro-mobile` (Rust only).**
+- *Do:* UniFFI functions over `faro_core::loosening` with the `ios.*` rules: submit a draft, apply what is due, cancel, claim and settle events, all pure over the saved state as a string. A function that imports the Swift `pending.json` and `settings.json` (§9, "Delays already waiting"). The ported Swift tests (`ChoicesTests`, `PendingChanges` cases) must pass in Rust, plus one that reads a fixture file the Swift code wrote.
+- *Depends on:* #312. *Files:* `crates/faro-mobile/src/loosening.rs` (new), `lib.rs`, `types.rs`, `crates/faro-mobile/tests/`. *Model:* Opus.
+- *A person confirms:* nothing on a device. IOS-3 does.
+
+**IOS-2: The inbox key and the web list in `faro-mobile` (Rust only).**
+- *Do:* make and keep the inbox key (a `KeyStore` item), publish it, fetch the sealed list, open and check it against the pinned member key and its checkpoint, and keep the applied version for the heartbeat (`block_list_applied`). A function that builds the tunnel's `FilterConfig` as the union of the web list and the phone's choices, with tests for the order of checks (allowed sites, categories, a site on both lists).
+- *Depends on:* #316. *Files:* `crates/faro-mobile/src/{block,keys,dnsfilter}.rs`, tests. *Model:* Opus.
+- *A person confirms:* nothing on a device. IOS-4 does.
+
+**IOS-3: The Choices on the shared loosening, with the migration (Swift).**
+- *Do:* `FaroKit`'s `PendingChanges.swift` and `Choices.swift` keep the store and its lock and call IOS-1 for every step; delete `PendingState`, `ChoiceDiff` and `SettingOp`. The monitor stops applying due changes (`apps/ios/ScreenTime/ScreenTimeEnforcer.swift` calls `applyDue` today). The migration runs at the first start. The XCTests are ported or deleted with the code they tested.
+- *Depends on:* IOS-1. Needs Xcode. *Files:* `apps/ios/FaroKit/Sources/FaroKit/{PendingChanges,Choices,FaroSettings}.swift`, `apps/ios/ScreenTime/ScreenTimeEnforcer.swift`, `apps/ios/FaroKit/Tests/`, `apps/ios/Faro/ChoicesView.swift`. *Model:* Opus.
+- *A person confirms:* on a real iPhone, with a loosening left waiting by the **old** build: install the new build; it still waits, applies at its time and not before, and allies get the same events. Cancelling still works. Setting the clock back keeps it waiting. After a due change, the Screen Time store follows without the app being opened, and how soon.
+
+**IOS-4: The tunnel takes the union, and the Choices screen shows the web list (Swift).**
+- *Do:* the tunnel and the app use IOS-2's `FilterConfig`; the app fetches the list at launch, and the tunnel on its heartbeat; the **From your web list** section; the heartbeat carries `block_list_applied` so the web app shows a lag.
+- *Depends on:* IOS-2, IOS-3. Needs Xcode. *Files:* `apps/ios/FaroTunnel/`, `apps/ios/Faro/ChoicesView.swift`, `apps/ios/FaroKit/Sources/FaroKitApp/ChoiceText.swift`, `apps/ios/Shared/`. *Model:* Sonnet.
+- *A person confirms:* with one site on the web list, a real iPhone refuses it in Safari and in another app within a few minutes; removing it waits the web list's delay; the web app shows the phone's list version; a site on both lists stays blocked after leaving one; before the first unlock after a reboot the tunnel still blocks what the last list said.
+
+**IOS-5: The docs.**
+- *Do:* revise §9 and §13 to what was built, PROTOCOL.md (the iPhone's pending fields and the inbox key), and BLOCKING.md §2 and §15.
+- *Depends on:* IOS-3, IOS-4. *Files:* `docs/IOS.md`, `docs/PROTOCOL.md`, `docs/BLOCKING.md`. *Model:* Haiku.
+
+**The problem report** is RPT-1 to RPT-3 and RPT-5 in [PARITY.md §8.1](PARITY.md#81-the-phone-problem-report), and RPT-5 is the iPhone screen. The design is [PARITY.md §6](PARITY.md#6-the-problem-report-on-phones).
 
 ---
 
@@ -393,8 +441,14 @@ These are facts the design depends on that Apple's documentation doesn't settle.
 - **Names are checked leniently.** Verifiers refuse only names over 256 bytes, and devices sanitize again before showing a name, so a name can never make a valid list invalid.
 - **The desktop login notice keeps the ally count.** Everyone who signs in to the computer sees it, so it doesn't name the allies.
 
+### Decided 2026-12-09 (the maintainer)
+
+- **Parity** means every feature on every platform the system allows, with the closest substitute elsewhere, in one table: [PARITY.md](PARITY.md). The iPhone's "no" cells there are the limits of §2 (no screen capture, no model, no app names or URLs), which stay.
+- **A pause control, member settings screens, false-positive marking, a browser extension and so incognito detection, and hardware-held keys on desktop** exist on no platform and are out of scope.
+
 ### Open
 
+- **The phone's own delay and the web list's** (§9): should the phone's own delay follow the web list's, so a member has one delay, or stay separate? Proposed: separate, because the web page doesn't set the phone's own choices.
 - **A project-run, content-blind PIR service for the URL filter (§8):** acceptable as an exception to "no central service", or not?
 - **The Apple Developer organization** that will own the app and its VPN entitlement (ties to ARCHITECTURE.md §14 "Funding and stewardship").
 - **The iOS grace period:** the same as computers, or longer, once Phase A shows how long real phones sleep without a wake.
