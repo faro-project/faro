@@ -2,7 +2,7 @@
 
 **Status:** Target and proposal, 2026-12-09. This page says what every platform should do when epic [#383](https://github.com/faro-project/faro/issues/383) is done. It does **not** say what is built today: [STATUS.md](STATUS.md) records that, and the platform pages ([IOS.md](IOS.md), [ANDROID.md](ANDROID.md), [BLOCKING.md](BLOCKING.md)) say how each part works. The parts of this page that are decisions are marked **decided**. The rest is **proposed** until the maintainer signs it off (section 9 lists the questions).
 **Decided by the maintainer, 2026-12-09:** parity means every feature on every platform the operating system allows, with the closest substitute elsewhere, written down in one table (section 2). Linux targets Ubuntu 22.04 and later, Fedora 39 and later and Arch, with GNOME and KDE on Wayland first and X11 too.
-**Not written here:** the Linux client ([LINUX.md](LINUX.md)) and Faro Ally's design ([ALLY-APP.md](ALLY-APP.md), [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md)). Linux cells say "to build (LINUX.md)" and nothing more.
+**Not written here:** the Linux client ([LINUX.md](LINUX.md)) and Faro Ally's design ([ALLY-APP.md](ALLY-APP.md), [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md)). Most Linux cells say "to build (LINUX.md)" and nothing more; what each Linux desktop can and can't do is the table in [LINUX.md §2](LINUX.md#2-what-the-client-can-and-cannot-do-on-each-desktop).
 
 ---
 
@@ -49,7 +49,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Liveness: heartbeats, and the missed check-in alert | built | built | to build (LINUX.md) | built (from the tunnel) | built |
 | Capture permission revoked or never granted | built (Screen Recording) | no: Windows has no such permission. Instead: capture failing | to build (LINUX.md) | built as `screen_time_revoked` | built (`accessibility_service`) |
 | Captures keep failing | built | built | to build (LINUX.md) | no: no captures. Instead: filter off | built |
-| A window hidden from capture | built | built | to build (LINUX.md) | no: no captures. Instead: nothing | built (`FLAG_SECURE`) |
+| A window hidden from capture | built | built | no: no Linux desktop is known to let an app keep a window out of a capture (LINUX.md §8, spike L18). Instead: nothing | no: no captures. Instead: nothing | built (`FLAG_SECURE`) |
 | No agent in an account or session | built | built | to build (LINUX.md) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
 | Clock changed | built | built | to build (LINUX.md) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
 | Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | to build: AND-4 |
@@ -90,23 +90,24 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 ## 3. The target: Faro Ally
 
-Feature names only. The design is [ALLY-APP.md](ALLY-APP.md), and what is built is the status table in [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md). Another writer is revising both, so this table gives no section numbers. Every cell says "to build" or "in development", because nothing of Faro Ally is released. Where the plan says a platform's shell is not built, the cell says so.
+Feature names only. The design, with what differs on each platform, is the table in [ALLY-APP.md §1.1](ALLY-APP.md#11-five-platforms), and what is built is the status table in [ALLY-APP-PLAN.md §11](ALLY-APP-PLAN.md). Where the two tables differ, ALLY-APP.md §1.1 is the one to follow. Every cell says "to build" or "in development", because nothing of Faro Ally is released. Where the plan says a platform's shell is not built, the cell says so.
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
 | Sign-in by emailed link, or a pasted link; app sessions and **Where you're signed in** | in development | in development (never run) | to build (ALLY-APP.md) | in development (Simulator only) | to build (ALLY-APP.md): no shell yet |
 | Accounts, one active in a window at a time | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
 | Making and unlocking the account's keys: passphrase, recovery code | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
-| Unlocking keys with a fingerprint or face | in development (Touch ID, tried by hand on one Mac) | to build (ALLY-APP.md) | no: out of scope, decided 2026-12-09 | to build (ALLY-APP.md) | to build (ALLY-APP.md) |
-| Keys with no passphrase; how long keys stay unlocked | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
+| Unlocking keys with a fingerprint or face | in development (Touch ID, tried by hand on one Mac) | to build (ALLY-APP.md): Windows Hello, which also accepts the Hello PIN | no: out of scope, decided 2026-12-09. Instead: the passphrase or the recovery code | in development (Face ID and Touch ID; never run on a phone) | to build (ALLY-APP.md) |
+| Keys with no passphrase | in development | to build (ALLY-APP.md): it needs Windows Hello | no: it needs the unlock above (decided 2026-12-09). Instead: a passphrase is always asked for; keys made without one elsewhere open with the recovery code | in development | to build (ALLY-APP.md) |
+| Choosing how long keys stay unlocked | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
 | Sending keys to another device; replacing lost keys | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
 | The feed, reports, safety code, notifications settings | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
 | Alerts while the app runs, with quiet hours | in development | in development | to build (ALLY-APP.md) | not applicable: phones use push | not applicable: phones use push |
 | Push, off unless the operator and the ally turn it on | no: desktop polls. Instead: the poll | no: same | no: same | in development (no real APNs yet) | to build (ALLY-APP.md): no FCM plugin |
 | Invitations, groups, reach outs and check-ins | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
 | `faro-ally://` links | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
-| Updates | in development (signed updates; self-update not built) | in development | to build (ALLY-APP.md) | no: the App Store. Instead: the App Store | no: the store or APK. Instead: to build (ALLY-APP.md) |
-| The member's own pages (keys, allies, computers, activity, blocking) in the app | to build (ALLY-APP.md) | to build (ALLY-APP.md) | to build (ALLY-APP.md) | to build (ALLY-APP.md) | to build (ALLY-APP.md) |
+| A click on an alert opens the member's feed | to build (ALLY-APP.md) | to build (ALLY-APP.md) | to build (ALLY-APP.md): while the app runs | no: a push carries no member. Instead: it opens the app | no: same. Instead: it opens the app |
+| Updates | to build (ALLY-APP.md): the app updates itself | to build (ALLY-APP.md): the app runs the new signed installer | to build (ALLY-APP.md): the app checks, verifies and downloads; the person's package manager installs | no: Apple allows the App Store only. Instead: the App Store | to build (ALLY-APP.md): Google Play; the project's APK checks and tells the person |
 
 ---
 
@@ -121,7 +122,8 @@ Feature names only. The design is [ALLY-APP.md](ALLY-APP.md), and what is built 
 | False-positive marking | The report field exists. Nothing sets it. |
 | A browser extension, and so incognito detection | No extension is built. `incognito` is always false on desktop and the phones see no private window. |
 | Hardware-held device keys on desktop (TPM, CNG, Keychain, Secure Enclave) | The key is a file in the protected directory on every desktop. |
-| Fingerprint unlock in Faro Ally on Linux | Decided out. |
+| Fingerprint unlock in Faro Ally on Linux, and so keys with no passphrase there | Decided out. Nothing on Linux releases a key only after a fingerprint match (ALLY-APP.md §9.3). |
+| The member's own pages inside Faro Ally (keys, allies, computers, activity, blocking) | No platform has them: they are a later phase of ALLY-APP.md §10. The web app has them. |
 | Windows on ARM | Windows is x64 only. |
 
 ---
@@ -311,6 +313,5 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 5. **The iPhone's delay clock.** BLOCKING.md §7 leaves it on the wall clock until Phase C. IOS-1 keeps that. Using a boot clock on the iPhone is not designed and is not confirmed to be readable from the tunnel.
 6. **Where problem reports are sent.** `[TO FILL IN]` in BETA.md §5, for computers and phones.
 7. **The iPhone's own delay** and the web list's ([IOS.md §9](IOS.md#9-choosing-what-is-blocked)): one delay, or two? Proposed: two, because the web page doesn't set the phone's own choices.
-8. **Faro Ally cells** in section 3 follow ALLY-APP-PLAN.md as it is on `main` today. They need a second look when its writer is done.
 
 Lines of [STATUS.md](STATUS.md) that need changing when these land (not edited here): the Android row, "Binary integrity check", "Monthly on-device notice", "Capturing from more than one session on a Mac", the iPhone and Android blocking rows under "Planned".
