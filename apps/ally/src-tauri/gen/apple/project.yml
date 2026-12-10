@@ -56,8 +56,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.4.0
-        CFBundleVersion: "0.4.0.1"
+        CFBundleShortVersionString: 0.5.0
+        CFBundleVersion: "0.5.0.1"
         # Shown the first time Face ID is used (ALLY-APP.md §9.3).
         NSFaceIDUsageDescription: Faro Ally uses Face ID to unlock your keys, if you turn that on.
     entitlements:

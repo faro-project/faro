@@ -26,7 +26,7 @@ members = [
 exclude = ["apps/ally/src-tauri", "apps/ally/plugins"]
 
 [workspace.package]
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -34,18 +34,18 @@ rust-version = "1.94"
 
 [workspace.dependencies]
 # Internal crates
-faro-proto = { path = "crates/faro-proto", version = "0.4.0-beta.1" }
-faro-crypto = { path = "crates/faro-crypto", version = "0.4.0-beta.1" }
-faro-core = { path = "crates/faro-core", version = "0.4.0-beta.1" }
-faro-detect = { path = "crates/faro-detect", version = "0.4.0-beta.1" }
-faro-dnsfilter = { path = "crates/faro-dnsfilter", version = "0.4.0-beta.1" }
-faro-ipc = { path = "crates/faro-ipc", version = "0.4.0-beta.1" }
-faro-platform = { path = "crates/faro-platform", version = "0.4.0-beta.1" }
-faro-platform-macos = { path = "crates/faro-platform-macos", version = "0.4.0-beta.1" }
-faro-platform-windows = { path = "crates/faro-platform-windows", version = "0.4.0-beta.1" }
-faro-update = { path = "crates/faro-update", version = "0.4.0-beta.1" }
-faro-client = { path = "crates/faro-client", version = "0.4.0-beta.1" }
-faro-android = { path = "crates/faro-android", version = "0.4.0-beta.1" }
+faro-proto = { path = "crates/faro-proto", version = "0.5.0-beta.1" }
+faro-crypto = { path = "crates/faro-crypto", version = "0.5.0-beta.1" }
+faro-core = { path = "crates/faro-core", version = "0.5.0-beta.1" }
+faro-detect = { path = "crates/faro-detect", version = "0.5.0-beta.1" }
+faro-dnsfilter = { path = "crates/faro-dnsfilter", version = "0.5.0-beta.1" }
+faro-ipc = { path = "crates/faro-ipc", version = "0.5.0-beta.1" }
+faro-platform = { path = "crates/faro-platform", version = "0.5.0-beta.1" }
+faro-platform-macos = { path = "crates/faro-platform-macos", version = "0.5.0-beta.1" }
+faro-platform-windows = { path = "crates/faro-platform-windows", version = "0.5.0-beta.1" }
+faro-update = { path = "crates/faro-update", version = "0.5.0-beta.1" }
+faro-client = { path = "crates/faro-client", version = "0.5.0-beta.1" }
+faro-android = { path = "crates/faro-android", version = "0.5.0-beta.1" }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

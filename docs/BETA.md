@@ -36,8 +36,8 @@ Which platforms can you use today?
 
 Also in this beta:
 
-- **One version: `0.4.0-beta.1`.** The Mac app, the Windows client and the server have the same version number. The iPhone app carries the version without the suffix, `0.4.0` (build 1).
-- **The `beta` update channel.** Members' computers get updates through their instance, and the instance offers one channel. A `0.4.0-beta.1` release goes to `beta` only. `stable` gets nothing until `0.4.0`, so every pilot instance must choose **Beta** ([2.2](#22-choose-the-beta-update-channel)).
+- **One version: `0.5.0-beta.1`.** The Mac app, the Windows client and the server have the same version number. The iPhone app carries the version without the suffix, `0.5.0`.
+- **The `beta` update channel.** Members' computers get updates through their instance, and the instance offers one channel. A `0.5.0-beta.1` release goes to `beta` only. `stable` gets nothing until `0.5.0`, so every pilot instance must choose **Beta** ([2.2](#22-choose-the-beta-update-channel)).
 - **Small on purpose.** A few instances and the people they invite, so problems are found while they are easy to fix. Expect some false alarms ([section 4](#4-known-limitations-and-false-alarms)), and please report what goes wrong ([section 5](#5-reporting-problems)).
 
 ### What works
@@ -85,11 +85,11 @@ The Windows items below describe the client as built. No Windows package is publ
 
 ### 2.1 Set up or upgrade the instance
 
-**`0.4.0-beta.1` starts on a new, empty database.** There is no upgrade from an earlier version, so a pilot instance that already has accounts starts again: everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. A server started on an old database that still has accounts refuses to start and says why. Keep the old database file until you are sure you don't need it. [SELF-HOSTING.md, section 10](SELF-HOSTING.md#10-upgrading) has the steps.
+**Since `0.4.0-beta.1`, Faro starts on a new, empty database.** There is no upgrade from a version before that (`0.5.0-beta.1` uses the same database as `0.4.0-beta.1`, which was never published), so a pilot instance that already has accounts starts again: everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. A server started on an old database that still has accounts refuses to start and says why. Keep the old database file until you are sure you don't need it. [SELF-HOSTING.md, section 10](SELF-HOSTING.md#10-upgrading) has the steps.
 
 Follow [SELF-HOSTING.md](SELF-HOSTING.md): what you need, the three ways to host it, the first admin account, email, `doctor`, backups and upgrading. Everything there applies to the beta.
 
-**Get the `0.4.0-beta.1` server.** [TO FILL IN: how pilot operators get the `0.4.0-beta.1` server. A release tags the container image `ghcr.io/faro-project/faro-server:0.4.0-beta.1`, and the GitHub Release has the `faro-server` binaries. The repository is public, but the container package `ghcr.io/faro-project/faro-server` still refuses anonymous pulls: until that changes, log in to ghcr.io or build from source ([SELF-HOSTING.md, Path B](SELF-HOSTING.md#4-path-b-a-raspberry-pi)).] Until a release exists, the development image `:main` from SELF-HOSTING.md is the latest code, which can be broken.
+**Get the `0.5.0-beta.1` server.** [TO FILL IN: how pilot operators get the `0.5.0-beta.1` server. A release tags the container image `ghcr.io/faro-project/faro-server:0.5.0-beta.1`, and the GitHub Release has the `faro-server` binaries. The repository is public, but the container package `ghcr.io/faro-project/faro-server` still refuses anonymous pulls: until that changes, log in to ghcr.io or build from source ([SELF-HOSTING.md, Path B](SELF-HOSTING.md#4-path-b-a-raspberry-pi)).] Until a release exists, the development image `:main` from SELF-HOSTING.md is the latest code, which can be broken.
 
 **Before every upgrade, make a backup** and copy it off the server ([section 9](SELF-HOSTING.md#9-backups-and-restore) and [section 10](SELF-HOSTING.md#10-upgrading) of SELF-HOSTING.md). Database changes only go forward: the only way back to an older version is restoring the backup you made before upgrading. (`0.4.0-beta.1` is the exception: it doesn't change an older database, so see section 2.1 above.) Keep a copy of `faro.env` too, which isn't in the backup.
 
@@ -97,7 +97,7 @@ Follow [SELF-HOSTING.md](SELF-HOSTING.md): what you need, the three ways to host
 
 On the admin console's **Settings** page, under **Software updates**, choose **Beta** and save. (If that section says the server isn't passing on updates yet, set up the mirror first: [2.3](#23-updates-for-members-computers).) You can also set `FARO_UPDATES_CHANNEL=beta` in `faro.env`, or `channel = "beta"` in the `[updates]` section of `faro.toml`. A choice saved on the Settings page wins over the file.
 
-On **Stable**, the default, members' computers on `0.4.0-beta.1` get no updates at all until `0.4.0` exists. **One release behind** has nothing to offer either.
+On **Stable**, the default, members' computers on `0.5.0-beta.1` get no updates at all until `0.5.0` exists. **One release behind** has nothing to offer either.
 
 ### 2.3 Updates for members' computers
 
@@ -109,8 +109,8 @@ FARO_UPDATES_UPSTREAM=https://updates.faro-project.org/   # updates.upstream in 
 ```
 
 - The official image includes `update-root.json` once the project has made it (the key ceremony). An instance without the image downloads the file and points `FARO_UPDATES_ROOT` at it.
-- Check your copy with `shasum -a 256 update-root.json` and compare it with **[TO FILL IN: the SHA-256 of `update-root.json` for `0.4.0-beta.1`]**.
-- [TO FILL IN: confirm when `https://updates.faro-project.org/` serves `0.4.0-beta.1`. Until the first real release, nothing is published there, and the mirror has nothing to fetch.]
+- Check your copy with `shasum -a 256 update-root.json` and compare it with **[TO FILL IN: the SHA-256 of `update-root.json` for `0.5.0-beta.1`]**.
+- [TO FILL IN: confirm when `https://updates.faro-project.org/` serves `0.5.0-beta.1`. Until the first real release, nothing is published there, and the mirror has nothing to fetch.]
 
 Your instance can't change an update: every computer checks the project's signature itself. A Mac checks your instance for updates about every 6 hours, and a Windows PC checks on the same schedule. If your instance offers nothing for a week, the computer's menu says its update check is failing (allies aren't told). On Windows, the project-signed update metadata is checked first, as on a Mac, and then the installer's publisher signature and version.
 
@@ -155,19 +155,19 @@ The order that works best:
 
 ### 3.1 Download: only the signed package
 
-Download Faro from **[TO FILL IN: download link for 0.4.0-beta.1]**.
+Download Faro from **[TO FILL IN: download link for 0.5.0-beta.1]**.
 
 **Only install a signed, notarized package from that link.** The Faro project also makes unsigned test packages for its own testing (their names end in `-dev.pkg`). They are not safe to use on anyone: an unsigned package's service accepts any program running in a logged-in account as its agent. (The signed package's service accepts only the signed agent, and refuses one that isn't running with the hardened runtime.) If someone sends you a Faro package any other way, don't install it.
 
 To check the package before you open it, run in Terminal (with the real file name):
 
 ```sh
-pkgutil --check-signature ~/Downloads/Faro-0.4.0-beta.1.pkg
+pkgutil --check-signature ~/Downloads/Faro-0.5.0-beta.1.pkg
 ```
 
 It must say the package is signed with a **Developer ID Installer** certificate and is **notarized** by Apple, and name **[TO FILL IN: the Developer ID name and Team ID pilots should see]**. If it says `no signature`, delete the file. The package's name has no `-dev` in it.
 
-**On Windows,** the installer will be `Faro-0.4.0-beta.1-x64.msi`. No Windows package is published yet, because the company that will sign it isn't chosen, so there is no Windows link for the beta. Don't install an unsigned build. To check the signature once there is a package, right-click the file, choose **Properties**, then **Digital Signatures**. [TO FILL IN: the publisher name to expect, which depends on the signing provider.]
+**On Windows,** the installer will be `Faro-0.5.0-beta.1-x64.msi`. No Windows package is published yet, because the company that will sign it isn't chosen, so there is no Windows link for the beta. Don't install an unsigned build. To check the signature once there is a package, right-click the file, choose **Properties**, then **Digital Signatures**. [TO FILL IN: the publisher name to expect, which depends on the signing provider.]
 
 ### 3.2 Install it
 

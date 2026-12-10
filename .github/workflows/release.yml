@@ -1,7 +1,7 @@
 # Builds, signs and publishes a Faro release (docs/DEVELOPMENT.md
 # "Releasing"; PROTOCOL.md §8).
 #
-#   git tag v0.4.0-beta.1 && git push origin v0.4.0-beta.1   # a real release
+#   git tag v0.5.0-beta.1 && git push origin v0.5.0-beta.1   # a real release
 #   gh workflow run release.yml -f dry_run=true             # a dry run of main
 #
 # Jobs, in order:

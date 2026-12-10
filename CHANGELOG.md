@@ -2,7 +2,17 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.4.0-beta.1 (in preparation)
+## 0.5.0-beta.1 (in preparation)
+
+The same protocol and the same database as `0.4.0-beta.1`, which was never published. Moving from a `0.4.0-beta.1` development build to this one needs nothing; moving from anything earlier is as described under `0.4.0-beta.1` below.
+
+### Changed
+
+- **The key ceremony can be run on Arch Linux** as well as on a Mac ([KEY-CEREMONY.md](docs/KEY-CEREMONY.md)). Nobody has run the Arch steps on a real computer yet, and the runbook says so.
+- **The server image** is built with Rust 1.100.1 and Node 26.
+- **Dependencies:** serde 1.0.230, because 1.0.229 was withdrawn by its authors.
+
+## 0.4.0-beta.1 (not published)
 
 **An instance running an earlier version cannot be upgraded to this one.** This version speaks protocol version 2, which changes how keys work, and version 1 keys and version 2 keys can't be converted. An instance whose database has any account in it and was last run by an earlier version refuses to start, with a message that says so and changes nothing. Start this version with a new, empty database. Nobody's keys, allies, reports or settings carry over; everyone signs up again. No release has been published, so there is nothing to upgrade from outside testing. See [PROTOCOL.md §15.11](docs/PROTOCOL.md#1511-moving-to-version-2).
 
