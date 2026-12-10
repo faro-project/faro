@@ -4,7 +4,7 @@
 [package]
 name = "faro-ally-push"
 description = "Faro Ally's iOS push plugin: permission and the APNs device token"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 edition = "2021"
 rust-version = "1.85"
 license = "AGPL-3.0-or-later"

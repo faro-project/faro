@@ -48,7 +48,7 @@ faro-client.workspace = true
 faro-detect.workspace = true
 faro-ipc.workspace = true
 faro-platform.workspace = true
-faro-service = { path = "../faro-service", version = "0.4.0-beta.1", default-features = false }
+faro-service = { path = "../faro-service", version = "0.5.0-beta.1", default-features = false }
 # Proc-macro mode only: no UDL, no build script. MPL-2.0, used unmodified
 # (deny.toml), the same version as faro-mobile's.
 uniffi = { version = "0.29", default-features = false }
@@ -70,6 +70,6 @@ serde_json.workspace = true
 # The tests run the real instance in-process and reuse its integration-test
 # harness (server/tests/common/mod.rs), as faro-mobile's and faro-service's
 # end-to-end tests do.
-faro-server = { path = "../../server", version = "0.4.0-beta.1" }
+faro-server = { path = "../../server", version = "0.5.0-beta.1" }
 sqlx.workspace = true
 tower = { workspace = true, features = ["util"] }

@@ -1140,7 +1140,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "faro-agent"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "clap",
  "faro-client",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "faro-ally"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "faro-android"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "blake3",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "faro-client"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "faro-core",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "faro-core"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "faro-crypto",
  "faro-proto",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "faro-crypto"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "argon2",
  "blake3",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "faro-detect"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "faro-dnsfilter"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "faro-detect",
  "proptest",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "faro-ipc"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "faro-platform",
  "faro-proto",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "faro-mobile"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "blake3",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "faro-platform"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "faro-proto",
  "serde",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "faro-platform-macos"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "faro-platform-windows"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "faro-platform",
  "faro-proto",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "faro-proto"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "faro-push-relay"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "faro-server"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "faro-service"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "axum",
  "blake3",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "faro-update"
-version = "0.4.0-beta.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "blake3",
