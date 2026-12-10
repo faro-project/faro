@@ -19,6 +19,14 @@
 #                  the same list the package ships
 #   server         the container image and the faro-server binary, natively
 #                  on each architecture (images are pushed by digest only)
+#   android-apk    dry runs only: a debug-signed development APK of the
+#                  Android app, for the draft release. A real release builds
+#                  none until the APK has a signing key and an update path
+#                  (docs/ANDROID.md §11)
+#   ally           dry runs only: unsigned development builds of Faro Ally
+#                  (a .dmg for Apple Silicon Macs, an installer for 64-bit
+#                  Windows), for the draft release. A real release builds
+#                  none until they are signed (docs/ALLY-APP.md §13)
 #   layout         targets.json with every artifact (the model and the
 #                  domain list as data bundles, PROTOCOL.md §8.1), signed with the targets
 #                  key, and a timestamp signed with the timestamp key, then
@@ -527,6 +535,143 @@ jobs:
           rm -rf dist "$RUNNER_TEMP/digests"
           if [[ "$DRY_RUN" == true ]]; then docker image rm -f "$IMG" || true; fi
 
+  # A development APK of the Android app, for a dry run's draft release
+  # only: the debug build, signed with the throwaway debug key Gradle makes
+  # on this runner, so it installs beside nothing and updates nothing. A
+  # real release has no APK yet: the app has no signing key and no update
+  # path (docs/ANDROID.md §11). The steps are android.yml's, without the
+  # tests; the image model is the one the macOS job built. It is not a
+  # `release-*` artifact, so `layout` never lists it on the update channel.
+  android-apk:
+    needs: [prepare, macos-pkg]
+    if: needs.prepare.outputs.dry_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "::warning title=DEVELOPMENT APK::Dry run. The APK is a debug build signed with a throwaway key. Never install it on anyone's phone."
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;30.0.16248370"
+      - name: Point the build at the NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-ndk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: data-model
+          path: ${{ runner.temp }}/model
+      - name: Build the domain list
+        run: crates/faro-android/build-domains.sh "$RUNNER_TEMP/domains"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build the debug APK
+        working-directory: apps/android
+        run: ./gradlew --no-daemon -Pfaro.modelDir="$RUNNER_TEMP/model/model" -Pfaro.domainsDir="$RUNNER_TEMP/domains" :app:assembleDebug
+      - name: Name it
+        run: |
+          shopt -s nullglob
+          apks=(apps/android/app/build/outputs/apk/debug/*.apk)
+          (( ${#apks[@]} == 1 )) || { echo "::error::Expected one debug APK, found ${#apks[@]}"; exit 1; }
+          mkdir -p dist
+          cp "${apks[0]}" "dist/Faro-$VERSION-android-debug.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-android
+          path: dist/Faro-*.apk
+          if-no-files-found: error
+          retention-days: 1
+      - if: always()
+        run: rm -rf dist "$RUNNER_TEMP/model" "$RUNNER_TEMP/domains"
+
+  # Development builds of Faro Ally (apps/ally), for a dry run's draft
+  # release only: unsigned, with no push relay and no update check. A real
+  # release has none yet: nothing signs them (docs/ALLY-APP.md §13). The
+  # Mac build is for Apple Silicon only (the runner's own architecture).
+  # Not `release-*` artifacts, so `layout` never lists them.
+  ally:
+    name: ally (${{ matrix.os }})
+    needs: prepare
+    if: needs.prepare.outputs.dry_run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            runner: macos-15
+            bundle: dmg
+          - os: windows
+            runner: windows-2025
+            bundle: nsis
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      BUNDLE: ${{ matrix.bundle }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Git's bash, not WSL's, for the `shell: bash` steps.
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
+      - shell: bash
+        run: echo "::warning title=UNSIGNED FARO ALLY::Dry run. Faro Ally ($BUNDLE) is an unsigned development build. Never give it to anyone as a release."
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # The app's pages come from web/ (FARO_TARGET=app, into web/build-app).
+      - name: Build the pages
+        working-directory: web
+        shell: bash
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Build Faro Ally
+        working-directory: apps/ally
+        shell: bash
+        run: |
+          npm ci
+          npm run tauri build -- --bundles "$BUNDLE"
+      - name: Name it
+        shell: bash
+        run: |
+          shopt -s nullglob
+          out=apps/ally/src-tauri/target/release/bundle
+          mkdir -p dist
+          if [[ "$BUNDLE" == dmg ]]; then
+            files=("$out"/dmg/*.dmg)
+            to="dist/Faro-Ally-$VERSION-macos-arm64-unsigned.dmg"
+          else
+            files=("$out"/nsis/*-setup.exe)
+            to="dist/Faro-Ally-$VERSION-x64-setup-unsigned.exe"
+          fi
+          (( ${#files[@]} == 1 )) || { echo "::error::Expected one $BUNDLE bundle, found ${#files[@]}"; exit 1; }
+          cp "${files[0]}" "$to"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-ally-${{ matrix.os }}
+          path: dist/Faro-Ally-*
+          if-no-files-found: error
+          retention-days: 1
+      - if: always()
+        shell: bash
+        run: rm -rf dist apps/ally/src-tauri/target/release/bundle
+
   layout:
     needs: [prepare, macos-pkg, windows-msi, blocklist, server]
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
@@ -759,9 +904,11 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/layout"
 
   publish:
-    needs: [prepare, server, layout, publish-layout]
+    needs: [prepare, server, layout, publish-layout, android-apk, ally]
     # A release after its layout is live; a dry run after its layout is
-    # verified.
+    # verified. A dry run also waits for the Android and Faro Ally
+    # development builds, and makes the draft with whichever of them built:
+    # a failed one fails the run, not the draft.
     if: >-
       always()
       && needs.layout.result == 'success'
@@ -792,6 +939,14 @@ jobs:
         with:
           name: update-layout
           path: ${{ runner.temp }}/layout
+      # A dry run's development builds of the Android app and Faro Ally,
+      # for the draft only. They are not on the update channel.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.DRY_RUN == 'true'
+        with:
+          pattern: draft-*
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
 
       # The container image: join the two digests and tag them, as
       # container.yml did for tags before. Both platforms or nothing.
@@ -837,7 +992,7 @@ jobs:
           {
             if [[ "$DRY_RUN" == true ]]; then
               echo "> [!CAUTION]"
-              echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent: never install it on anyone's computer. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
+              echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent: never install it on anyone's computer. The Android APK and the Faro Ally builds, where listed, are unsigned development builds too. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
               echo
             fi
             echo "## Faro $VERSION"
@@ -851,6 +1006,19 @@ jobs:
             echo "- **macOS** (13 or later, Apple Silicon and Intel): \`$(cd "$dist" && ls Faro-*.pkg)\`. Computers enrolled in an instance update themselves through it."
             if ls "$dist"/Faro-*.msi > /dev/null 2>&1; then
               echo "- **Windows** (10 22H2 or later, 64-bit): \`$(cd "$dist" && ls Faro-*.msi)\`. Computers enrolled in an instance update themselves through it."
+            fi
+            if ls "$dist"/Faro-*-android-debug.apk > /dev/null 2>&1; then
+              echo "- **Android** (11 or later, a development build): \`$(cd "$dist" && ls Faro-*-android-debug.apk)\`. Signed with a throwaway debug key, and it doesn't update itself. It is not on the update channel."
+            fi
+            if ls "$dist"/Faro-Ally-* > /dev/null 2>&1; then
+              names=""
+              for f in "$dist"/Faro-Ally-*; do
+                names+="${names:+, }\`$(basename "$f")\`"
+              done
+              echo "- **Faro Ally** (development builds, unsigned; macOS and Windows will warn before opening them): $names. The Mac build is for Apple Silicon only. No push and no update check. They are not on the update channel."
+            fi
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "- **Not here:** no Linux client and no Faro Ally for Linux or Android exist yet, and the iPhone apps can only be installed through Xcode or TestFlight."
             fi
             echo "- **Instances:** the container image \`$IMAGE:$VERSION\`, or the \`faro-server\` binaries for Linux (glibc 2.41 or newer, as in Debian 13), each with its third-party licences (\`-third-party.txt\`). See SELF-HOSTING.md."
             echo
@@ -890,7 +1058,7 @@ jobs:
         if: env.DRY_RUN == 'true'
         run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
-              --jq '.artifacts[] | select(.name | test("^(release-|update-layout$)")) | .id' |
+              --jq '.artifacts[] | select(.name | test("^(release-|draft-|update-layout$)")) | .id' |
             while read -r id; do gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
       - if: always()
         run: rm -rf "$RUNNER_TEMP/dist" "$RUNNER_TEMP/layout" "$RUNNER_TEMP/digests" "$RUNNER_TEMP/notes.md"

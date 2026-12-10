@@ -8,6 +8,7 @@ The same protocol and the same database as `0.4.0-beta.1`, which was never publi
 
 ### Changed
 
+- **A release dry run also builds the Android app and Faro Ally,** so its draft has something for every platform that has a build: a debug APK of the Android app, and unsigned Faro Ally builds for Apple Silicon Macs and 64-bit Windows. They are development builds for testing, not releases: nothing signs them yet, and they aren't on the update channel. There is still no Linux client, and no Faro Ally for Linux or Android.
 - **The key ceremony can be run on Arch Linux** as well as on a Mac ([KEY-CEREMONY.md](docs/KEY-CEREMONY.md)). Nobody has run the Arch steps on a real computer yet, and the runbook says so.
 - **The server image** is built with Rust 1.100.1 and Node 26.
 - **Dependencies:** serde 1.0.230, because 1.0.229 was withdrawn by its authors.

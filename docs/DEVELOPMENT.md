@@ -750,6 +750,7 @@ It builds everything from `main`, but:
 
 - the package is the unsigned development package (`--dev`, with a warning in the run): never install it on anyone;
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
+- it also builds three development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner) and unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows (the `android-apk` and `ally` jobs). If one of them fails, the run fails and the draft is made without it. There is no Linux client and no Faro Ally for Linux or Android to build, and an iPhone app can't be a download;
 - it publishes no layout and no image. It makes a **draft** GitHub Release named `dry-run-<version>-<run>` with the artifacts, `SHA256SUMS` and `update-layout.tar.gz` (the verified layout and its throwaway root, `dry-run-root.json`). It deletes the previous dry-run draft. Never publish it. Its artifacts (which anyone can download from a public repository) are kept for a day at most, and `publish` deletes them once the draft has them.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
