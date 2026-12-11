@@ -337,6 +337,7 @@ pub async fn remove_device(
         .await?;
     }
     tx.commit().await?;
+    state.live().feed(&s.user.id);
     tracing::info!(device = %id, "device removed by its member");
     Ok(StatusCode::NO_CONTENT)
 }

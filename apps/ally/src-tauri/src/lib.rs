@@ -41,6 +41,7 @@ impl Events for ShellEvents {
             }
             Event::SigninFailed(e) => app.emit("signin-failed", e),
             Event::LinkReceived => app.emit("link-received", ()),
+            Event::Live(hint) => app.emit("live-hint", hint),
             Event::Notify(n) => {
                 // A phone is told by push; while the app is open its pages
                 // show the counts.

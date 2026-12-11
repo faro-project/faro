@@ -192,6 +192,7 @@ interface BioStatus {
 | `signin-finished` | `{ account }` | A sign-in link opened the app and the sign-in worked |
 | `signin-failed` | `{ code, message }` | A sign-in link opened the app and it didn't |
 | `link-received` | | An invitation link opened the app: call `take_pending_link` |
+| `live-hint` | `{account, kind, member_id?}` | On a computer: something changed on the account's instance (`kind` is `feed` with the `member_id`, `inbox`, or `resync`); the page reloads it (PROTOCOL.md §9) |
 
 ### What `api` allows
 

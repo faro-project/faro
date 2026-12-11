@@ -309,6 +309,42 @@ impl Http {
     }
 }
 
+/// Why no live connection opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRefused {
+    /// The session is gone (or the account can't be used): don't retry.
+    Gone,
+    /// The instance has no live hints.
+    NotOffered,
+    /// Anything else: retry later.
+    Other,
+}
+
+impl Http {
+    /// Open `url` (`/v1/live`) as a WebSocket with the session `bearer`.
+    pub async fn live(
+        &self,
+        url: Url,
+        bearer: &str,
+    ) -> Result<faro_client::live::LiveSocket, LiveRefused> {
+        use faro_client::live::{upgrade, UpgradeFailed};
+        let req = self
+            .client(&url)
+            .map_err(|_| LiveRefused::Other)?
+            .get(url)
+            .bearer_auth(bearer);
+        match upgrade(req).await {
+            Ok(socket) => Ok(socket),
+            Err(UpgradeFailed::Refused(resp)) => Err(match resp.status().as_u16() {
+                401 | 403 => LiveRefused::Gone,
+                404 => LiveRefused::NotOffered,
+                _ => LiveRefused::Other,
+            }),
+            Err(UpgradeFailed::Transport(_)) => Err(LiveRefused::Other),
+        }
+    }
+}
+
 impl Default for Http {
     fn default() -> Self {
         Self::new()

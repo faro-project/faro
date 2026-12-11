@@ -17,6 +17,8 @@
 	import { count, dateTime } from '../format.ts';
 	import { instance } from '../instance.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
+	import { onLive } from '../live.ts';
+	import { touchesFeed } from '../live-hint.ts';
 	import { endorsements as personEndorsements } from '../keys/endorsements.svelte.ts';
 	import type { BlockListStatus, ChainLink, FeedEntry, Platform, User } from '../types.ts';
 	import Icon from '../ui/Icon.svelte';
@@ -126,7 +128,22 @@
 		} finally {
 			loading = false;
 		}
+		if (again) {
+			again = false;
+			void load();
+		}
 	}
+
+	// A live hint reloads at once; one that comes during a load, once more
+	// after it. The two-minute refresh below stays for when hints can't come.
+	let again = false;
+	onDestroy(
+		onLive((h) => {
+			if (!touchesFeed(h, memberId)) return;
+			if (loading) again = true;
+			else void load();
+		})
+	);
 
 	$effect(() => {
 		const k = `${memberId}:${days}`;
