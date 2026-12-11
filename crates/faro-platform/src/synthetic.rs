@@ -247,6 +247,8 @@ pub struct BlockScreenLog {
     pub times_shown: u32,
     /// "Go back" presses the test makes, taken by `take_went_back`.
     pub went_back: u32,
+    /// "Reach out" presses the test makes, taken by `take_reach_out`.
+    pub reach_out: u32,
 }
 
 /// A [`crate::BlockScreen`] that only records, for tests of the agent.
@@ -259,6 +261,14 @@ impl SyntheticBlockScreen {
             .lock()
             .expect("synthetic block screen poisoned")
             .clone()
+    }
+
+    /// The person pressed Reach out.
+    pub fn press_reach_out(&self) {
+        self.0
+            .lock()
+            .expect("synthetic block screen poisoned")
+            .reach_out += 1;
     }
 
     /// The person pressed Go back `n` times.
@@ -292,6 +302,15 @@ impl crate::BlockScreen for SyntheticBlockScreen {
                 .lock()
                 .expect("synthetic block screen poisoned")
                 .went_back,
+        )
+    }
+    fn take_reach_out(&mut self) -> u32 {
+        std::mem::take(
+            &mut self
+                .0
+                .lock()
+                .expect("synthetic block screen poisoned")
+                .reach_out,
         )
     }
 }

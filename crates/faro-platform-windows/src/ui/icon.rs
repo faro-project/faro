@@ -27,6 +27,12 @@ pub(super) fn tray_icon() -> HICON {
     }
 }
 
+/// The lighthouse at `size` pixels, for the block screen; `None` if it
+/// can't be read. The caller destroys it (`DestroyIcon`).
+pub(crate) fn faro_icon(size: i32) -> Option<HICON> {
+    from_ico(TRAY_ICO, size.clamp(16, 256)).ok()
+}
+
 /// The image in `ico` that suits `size`, as an icon of that size.
 fn from_ico(ico: &[u8], size: i32) -> Result<HICON, String> {
     let image = pick(ico, size)?;

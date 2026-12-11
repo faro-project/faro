@@ -1031,6 +1031,15 @@ async fn start_blocking(
     fast: Option<Duration>,
     host: &str,
 ) -> (Harness, IpcServer, SyntheticBlockScreen) {
+    start_blocking_with(fast, host, |_: &str, _: &str| {}).await
+}
+
+/// [`start_blocking`], telling `sink` what the person should be told.
+async fn start_blocking_with(
+    fast: Option<Duration>,
+    host: &str,
+    sink: impl faro_agent::NoticeSink + 'static,
+) -> (Harness, IpcServer, SyntheticBlockScreen) {
     let script = Script::new();
     script.with(|s| {
         s.app = Some(AppInfo {
@@ -1047,7 +1056,9 @@ async fn start_blocking(
     cfg.poll_interval = Duration::from_secs(3600);
     cfg.browser_poll_interval = fast;
     let screen = SyntheticBlockScreen::default();
-    let agent = Agent::new(cfg, script.platform()).with_block_screen(screen.clone());
+    let agent = Agent::new(cfg, script.platform())
+        .with_block_screen(screen.clone())
+        .with_notice_sink(sink);
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let agent = tokio::spawn(agent.run(async move {
         let _ = stop_rx.await;
@@ -1131,6 +1142,58 @@ async fn the_block_screen_covers_follows_and_goes() {
         screen.log().shown.is_none()
     })
     .await;
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// Counts the times the person is asked whether to reach out.
+struct AskSink(Arc<std::sync::atomic::AtomicU32>);
+
+impl faro_agent::NoticeSink for AskSink {
+    fn show(&mut self, _title: &str, _body: &str) {}
+
+    fn ask_reach_out(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Reach out on the block screen asks the person, as the status menu's item
+/// does, and tells the service nothing by itself: sending is the question's
+/// answer. Two presses before the question shows ask once.
+#[tokio::test]
+async fn reach_out_on_the_block_screen_asks_the_person() {
+    let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (h, server, screen) = start_blocking_with(
+        Some(Duration::from_millis(10)),
+        "blocked.example",
+        AskSink(asked.clone()),
+    )
+    .await;
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Browser(tab("blocked.example"))
+    })
+    .await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+
+    screen.press_reach_out();
+    screen.press_reach_out();
+    until("the person to be asked", || {
+        asked.load(std::sync::atomic::Ordering::SeqCst) == 1
+    })
+    .await;
+    // A ping round trip: the agent has been through its loop since, and sent
+    // nothing about the press.
+    conn.send(&ServiceMsg::Ping { nonce: 7 }).await.unwrap();
+    let (before, _) = recv_until(&mut conn, |m| *m == AgentMsg::Pong { nonce: 7 }).await;
+    assert!(
+        before
+            .iter()
+            .all(|m| !matches!(m, AgentMsg::BlockScreenWentBack)),
+        "{before:?}"
+    );
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     drop(conn);
     let _ = h.exit_after_stop().await;
 }

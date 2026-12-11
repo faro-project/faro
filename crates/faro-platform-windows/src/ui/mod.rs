@@ -123,7 +123,7 @@
 //!   normal operation).
 
 mod dialog;
-mod icon;
+pub(crate) mod icon;
 mod window;
 
 pub mod approval;
@@ -384,6 +384,14 @@ impl UiHandle {
     /// opens a window by itself.
     pub fn set_status(&self, status: StatusMenu) {
         enqueue(Box::new(move |ui| ui.set_status(status)));
+    }
+
+    /// Ask "Reach out to your allies?" as the menu's item does, for the
+    /// block screen's button; nothing is sent unless the person confirms.
+    /// Doesn't block. Does nothing while a reach out is on its way or the
+    /// item is unavailable.
+    pub fn ask_reach_out(&self) {
+        enqueue(Box::new(|ui| ui.present_reach_out()));
     }
 
     /// Show what happened to the reach out the person confirmed, and make

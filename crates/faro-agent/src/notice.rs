@@ -81,6 +81,14 @@ pub trait NoticeSink: Send {
     fn reach_out_result(&mut self, answer: crate::reach_out::Answer) {
         tracing::info!(?answer, "reach out answered (no UI to tell the person)");
     }
+
+    /// The person pressed **Reach out to my allies…** on the block screen:
+    /// ask them, as the status menu's item does ([`crate::reach_out`]),
+    /// and send it only if they confirm. Without a UI nothing can ask, so
+    /// by default it is only logged and nothing is sent.
+    fn ask_reach_out(&mut self) {
+        tracing::info!("reach out pressed on the block screen (no UI to ask)");
+    }
 }
 
 /// Logs notices. The title goes to `info` so it is visible in the unified

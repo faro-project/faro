@@ -373,6 +373,10 @@ impl faro_agent::NoticeSink for MacNotices {
         self.ui.show_reach_out_result(reach_out_result(told));
     }
 
+    fn ask_reach_out(&mut self) {
+        self.ui.ask_reach_out();
+    }
+
     fn screen_recording_off(&mut self) {
         // The first time in an account, ask macOS: that is what puts Faro
         // Agent in the Screen Recording list (nothing else calls a capture
