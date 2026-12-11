@@ -8,6 +8,7 @@ The app for allies: the web app's pages in a project-signed shell, for Mac, Wind
 |---|---|
 | `src-tauri/` | The Tauri shell. Its own Cargo lock file, outside the workspace |
 | `src-tauri/gen/apple/` | The Xcode project `tauri ios init` wrote, checked in for its entitlements (`aps-environment`) |
+| `src-tauri/gen/android/` | The Gradle project `tauri android init` wrote, checked in for its SDK levels (compile against 36, target 35, Android 7 or later) and its manifest. The deep-link plugin adds the `faro-ally` link filter to the manifest when it builds |
 | `src-tauri/swift/` | The Swift half of unlocking with Touch ID or Face ID: the Secure Enclave has no C API. `build.rs` compiles it with `swiftc` for a Mac or an iPhone; `swift test` there tests it |
 | `plugins/push/` | The iOS plugin that gets the phone's push address |
 | `../../crates/faro-ally` | The core: everything that needs no window |
@@ -20,6 +21,7 @@ cd web && npm ci && npm run build:app                 # the pages, into web/buil
 cd apps/ally && npm ci                                # the Tauri CLI
 npm run tauri build -- --bundles app                  # Faro Ally.app (unsigned)
 npm run tauri ios build -- --target aarch64-sim --debug --features dev
+npm run tauri android build -- --apk --target x86_64 --debug --features dev   # for an emulator
 ```
 
 The shell is outside the Cargo workspace and has its own lock file, so `cargo` at the root doesn't build or test it. In `src-tauri`: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. In `src-tauri/swift`: `swift test`. A Mac or iPhone build needs Xcode's `swiftc` (the command line tools are enough for a Mac).
@@ -27,6 +29,7 @@ The shell is outside the Cargo workspace and has its own lock file, so `cargo` a
 - **`--features dev`** makes a development build: it may talk to an instance on `http://localhost`, and it keeps the session tokens in a file in the app's data folder, so a rebuilt binary doesn't raise a keychain prompt. A build without it is `https` only and uses the keychain on a Mac and an iPhone. An unsigned build is a different app to macOS after every rebuild, so the first keychain read after one asks "Faro Ally wants to use your confidential information…". The core reads each secret once per run (`CachedSecrets`), so **Allow** lasts until the app quits and **Always Allow** until the next rebuild. A build signed with the project's Developer ID isn't asked. A development build also offers no Touch ID or Face ID unlock: the copy that makes is only ever kept in the keychain.
 - **`FARO_ALLY_RELAY_URL`**, set when building, is the push relay the app uses. Without it the app never offers push. An instance must name the same relay.
 - **iPhone builds** need Xcode, `xcodegen`, CocoaPods and the Rust iOS targets from `rustup`. With Homebrew's Rust also installed, put `rustup`'s first: `PATH="$(brew --prefix rustup)/bin:$PATH"`. The Tauri CLI installs `libimobiledevice` with Homebrew by itself the first time.
+- **Android builds** need the Android SDK with platform 36 and NDK r30 (`ANDROID_HOME`, and `NDK_HOME` pointing at the NDK), Java 17 or later, and the Rust Android targets. A release build (no `--debug`) is unsigned, and Android installs nothing unsigned: sign it with `apksigner` (release.yml's `ally-android` job uses a throwaway key). There is no push on Android yet. In an emulator, `adb reverse tcp:<port> tcp:<port>` lets a `dev` build reach an instance on the computer's `http://127.0.0.1:<port>`.
 - **To try it by hand:** `cargo run -p faro-server -- serve --dev` prints its emails, sign-in links included; add `http://127.0.0.1:8080` in a `dev` build and paste the link.
 
 ## What the window may do

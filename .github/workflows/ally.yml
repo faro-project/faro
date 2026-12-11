@@ -8,7 +8,8 @@ name: Faro Ally
 #
 # Nothing here signs, bundles or publishes: it formats, lints, builds and
 # tests the shell on the two desktop systems it targets. The iPhone and
-# Android builds are not in CI yet (docs/ALLY-APP-PLAN.md §11).
+# Android builds are not in CI yet (docs/ALLY-APP-PLAN.md §11); a release
+# dry run builds the Android APK (release.yml, `ally-android`).
 #
 # It runs on pushes to main, on pull requests that touch the shell, the
 # pages or the crates the shell depends on, and on manual dispatch. The

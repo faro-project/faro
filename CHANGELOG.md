@@ -8,7 +8,8 @@ The same protocol and the same database as `0.4.0-beta.1`, which was never publi
 
 ### Changed
 
-- **A release dry run also builds the Android app and Faro Ally,** so its draft has something for every platform that has a build: a debug APK of the Android app, and unsigned Faro Ally builds for Apple Silicon Macs and 64-bit Windows. They are development builds for testing, not releases: nothing signs them yet, and they aren't on the update channel. There is still no Linux client, and no Faro Ally for Linux or Android.
+- **A release dry run also builds the Android app and Faro Ally,** so its draft has something for every platform that has a build: a debug APK of the Android app, and unsigned Faro Ally builds for Apple Silicon Macs and 64-bit Windows. They are development builds for testing, not releases: nothing signs them yet, and they aren't on the update channel. There is still no Linux client, and no Faro Ally for Linux.
+- **Faro Ally builds for Android,** from the same Tauri project as the other platforms (`apps/ally/src-tauri/gen/android`), for Android 7 or later. A release dry run's draft has a development APK for arm64 phones and x86_64 emulators, signed with a throwaway key. A development build was run in an emulator against a local instance: adding the instance, signing in with a pasted link, the pages, and the session lasting past a restart all work, and Android hands `faro-ally://` links to the app. There is no push on Android yet: that needs a Firebase project and an FCM plugin.
 - **The key ceremony can be run on Arch Linux** as well as on a Mac ([KEY-CEREMONY.md](docs/KEY-CEREMONY.md)). Nobody has run the Arch steps on a real computer yet, and the runbook says so.
 - **The server image** is built with Rust 1.100.1 and Node 26.
 - **Dependencies:** serde 1.0.230, because 1.0.229 was withdrawn by its authors.
