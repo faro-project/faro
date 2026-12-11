@@ -52,6 +52,6 @@ faro-update = { workspace = true, features = ["testing"] }
 axum.workspace = true
 # The tests run the real instance in-process and reuse its integration-test
 # harness (server/tests/common/mod.rs), as faro-service's end-to-end tests do.
-faro-server = { path = "../../server", version = "0.5.0-beta.1" }
+faro-server = { path = "../../server", version = "0.6.0-beta.1" }
 sqlx.workspace = true
 tower = { workspace = true, features = ["util"] }
