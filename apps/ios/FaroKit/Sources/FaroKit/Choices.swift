@@ -12,7 +12,7 @@ import Foundation
 /// | `ios.apps`, `ios.app_categories`, `ios.web_domains`, `ios.web_domain_categories` | how many are shielded (a count: which ones is never sent) |
 /// | `ios.explicit_media`, `ios.app_removal_protection`, `ios.automatic_time` | `on` or `off` |
 /// | `ios.app_rating` | `4`, `9`, `12`, `17`, or `off` |
-/// | `ios.delay_hours` | the loosening delay in hours, `0` to `72` |
+/// | `ios.delay_hours` | the loosening delay in hours, `24` to `72` (`0` from older versions) |
 public enum IosSettingKey {
     public static let categoryPrefix = "ios.category."
     public static let site = "ios.site"

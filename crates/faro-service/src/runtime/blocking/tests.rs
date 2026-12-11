@@ -315,7 +315,7 @@ async fn a_list_is_applied_and_an_unblock_waits_across_a_restart() {
     assert_eq!(f.config.instance_host.as_deref(), Some("127.0.0.1"));
 
     // Version 1: blocked at once, announced normal.
-    let v1 = fx.save_list(None, &["a.example", "b.example"], 3600);
+    let v1 = fx.save_list(None, &["a.example", "b.example"], 24 * 3600);
     r.heartbeat(&fx, Some(1)).await;
     let f = r
         .filter_until("list 1", |f| f.list_version == Some(1))
@@ -329,7 +329,7 @@ async fn a_list_is_applied_and_an_unblock_waits_across_a_restart() {
     assert_eq!(event_urgency(&e[0]), Urgency::Normal);
 
     // Version 2 unblocks b.example: urgent request, still blocked.
-    fx.save_list(Some(&v1), &["a.example"], 3600);
+    fx.save_list(Some(&v1), &["a.example"], 24 * 3600);
     r.heartbeat(&fx, Some(2)).await;
     let e = r.commit().await;
     assert_eq!(e[0].kind, RequestKind::LoosenRequested);
@@ -339,7 +339,7 @@ async fn a_list_is_applied_and_an_unblock_waits_across_a_restart() {
     let st = fx.status.read(|s| s.blocking.clone());
     assert_eq!(st.list_version, Some(2));
     assert_eq!(st.waiting.len(), 1);
-    assert!(st.waiting[0].remaining_ms <= HOUR);
+    assert!(st.waiting[0].remaining_ms <= 24 * HOUR);
 
     // Half an hour on the boot clock; the wall clock set on two days.
     fx.boot.advance(HOUR / 2);
@@ -367,7 +367,7 @@ async fn a_list_is_applied_and_an_unblock_waits_across_a_restart() {
     let st = fx.status.read(|s| s.blocking.clone());
     assert_eq!(st.waiting.len(), 1);
     let left = st.waiting[0].remaining_ms;
-    assert!(left > 0 && left <= HOUR / 2, "{left}");
+    assert!(left > 0 && left <= 24 * HOUR - HOUR / 2, "{left}");
 
     // Once the boot clock has made up the rest, it applies, announced
     // normal, and the filter lets it through.
