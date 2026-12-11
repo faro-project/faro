@@ -169,7 +169,7 @@ npm run vectors     # rewrite the vectors' from_web part after changing web/src/
 | `/` | everyone | Landing page; signed in, a dashboard with next steps |
 | `/setup` | the first admin | Setup token, admin account, test email, registration and retention |
 | `/signin`, `/auth/verify` | everyone | Email sign-in; sign-in emails link to `/auth/verify` |
-| `/invite` | invitees | Member invitations hand over to sign-in; ally invitations make (or unlock) the account's keys and accept |
+| `/invite` | invitees | Member invitations hand over to sign-in, or join from a session for the invited address; ally invitations make (or unlock) the account's keys and accept |
 | `/keys` | everyone | Make the account's keys (a recovery code, and a passphrase or a passkey), unlock them, and manage them: change the passphrase, passkeys, the fingerprint or face copy, how long they stay unlocked, send them to another device, replace lost ones. A member's first recipient list is signed from **Allies** |
 | `/keys/send` | everyone | The page a QR code or link from another device opens, to send that device the keys (PROTOCOL.md §4.4) |
 | `/computers` | members | Enrollment codes and links (with `m`), approving and removing computers |
