@@ -1,7 +1,10 @@
 //! The block screen on Windows (docs/BLOCKING.md §9): a borderless, opaque
-//! Win32 window over the browser window's frame, with "Blocked by Faro. You
-//! chose to block example.com." and one button, **Go back**, which sends the
-//! browser its own Back shortcut (Alt+Left).
+//! Win32 window over the browser window's frame, in Faro's look (the web
+//! app's `app.css`): a card with the lighthouse, "Blocked by Faro", "You
+//! chose to block example.com.", a line about why it might matter, and two
+//! buttons. **Go back** sends the browser its own Back shortcut (Alt+Left);
+//! **Reach out to my allies…** has the agent ask, as the status menu does
+//! ([`BlockScreen::take_reach_out`]).
 //!
 //! # Threads
 //!
@@ -18,11 +21,18 @@
 //!   above the browser, never in the taskbar, and never taking the
 //!   foreground from the browser (the agent finds the browser by asking
 //!   which window is in front). `WM_MOUSEACTIVATE` answers "don't activate",
-//!   so clicking **Go back** doesn't change it either. It exists only while
-//!   a browser is in front on a blocked host, so a topmost window doesn't
+//!   so clicking a button doesn't change it either. It exists only while a
+//!   browser is in front on a blocked host, so a topmost window doesn't
 //!   cover other apps for long.
-//! * Opaque, painted in the system's window colors (so high-contrast themes
-//!   work), in Segoe UI.
+//! * Opaque. Painted in Faro's colours ([`Palette`]): light, or graphite
+//!   when Windows is set to dark apps; in a high-contrast theme, in the
+//!   system's colours instead. Text in Segoe UI; the eyebrow and the
+//!   buttons in Faro's monospaced face where it is installed (Fira Code,
+//!   else Cascadia Mono, else Consolas). Drawn into a bitmap first, so
+//!   moving doesn't flicker.
+//! * The buttons are real `BUTTON` controls (`BS_OWNERDRAW`), so screen
+//!   readers name them and clicks work as on any button; the window draws
+//!   them (`WM_DRAWITEM`).
 //! * **Shareable.** It never calls `SetWindowDisplayAffinity`, so there is no
 //!   `WDA_EXCLUDEFROMCAPTURE` and the hidden-window check
 //!   ([`crate::tamper`], ARCHITECTURE.md §3.7) doesn't report it; captures
@@ -37,7 +47,8 @@
 //!
 //! The agent is not per-monitor DPI aware, so coordinates are in the units
 //! Windows gives a system-DPI-aware process; the browser frame and the block
-//! screen are read and set in the same units, so they match.
+//! screen are read and set in the same units, so they match. Sizes are
+//! scaled by the system DPI.
 //!
 //! # Go back
 //!
@@ -50,52 +61,83 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-use faro_platform::block_screen::{headline, GO_BACK};
+use faro_platform::block_screen::{headline, Palette, Rgb, BODY, EYEBROW, GO_BACK, REACH_OUT};
 use faro_platform::{BlockScreen, BrowserWindow, Placement, PlatformError, Result, ScreenRect};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{GetLastError, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
-    GetStockObject, GetSysColor, GetSysColorBrush, InvalidateRect, MonitorFromWindow, SelectObject,
-    SetBkMode, SetTextColor, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET,
-    DEFAULT_GUI_FONT, DEFAULT_QUALITY, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE,
-    FW_SEMIBOLD, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, TRANSPARENT, VARIABLE_PITCH,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetDeviceCaps,
+    GetMonitorInfoW, GetSysColor, GetSysColorBrush, GetTextFaceW, InvalidateRect,
+    MonitorFromWindow, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
+    DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE,
+    FF_MODERN, FIXED_PITCH, FONT_WEIGHT, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, HGDIOBJ,
+    LOGPIXELSY, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    SRCCOPY, SYS_COLOR_INDEX, TRANSPARENT, VARIABLE_PITCH,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LEFT, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    BS_PUSHBUTTON, CREATESTRUCTW, GWLP_USERDATA, HMENU, HWND_TOPMOST, MSG, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-    WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
+    GetClientRect, GetMessageW, GetWindowLongPtrW, LoadCursorW, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, BS_OWNERDRAW, CREATESTRUCTW,
+    DI_NORMAL, GWLP_USERDATA, HICON, HMENU, HWND_TOPMOST, IDC_HAND, MSG, SPI_GETHIGHCONTRAST,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 /// Wakes the window: look in the command slot.
 const WM_COMMAND_READY: u32 = WM_APP + 1;
-/// The button's control id.
+/// The buttons' control ids.
 const ID_GO_BACK: usize = 1;
+const ID_REACH_OUT: usize = 2;
 /// `MA_NOACTIVATE`.
 const MA_NOACTIVATE: isize = 3;
+/// `HTCLIENT`.
+const HTCLIENT: usize = 1;
 
 /// Longest host shown, so a hostile name can't fill the screen (a DNS name
 /// is at most 253 bytes).
 const MAX_HOST_CHARS: usize = 253;
 
-const LABEL_WIDTH: i32 = 640;
-const LABEL_HEIGHT: i32 = 96;
-const BUTTON_WIDTH: i32 = 120;
-const BUTTON_HEIGHT: i32 = 34;
-const GAP: i32 = 20;
-const MARGIN: i32 = 24;
+/// The monospaced faces, in the order they are wanted: Faro's own, then
+/// what Windows ships.
+const MONO_FACES: [&str; 3] = ["Fira Code", "Cascadia Mono", "Consolas"];
+
+// The layout, in pixels at 96 DPI (scaled by `Metrics::px`). The card
+// follows the web app's: small radii, hairline borders, and a beam of Faro
+// amber along its top edge.
+const CARD_MAX_WIDTH: i32 = 520;
+const OUTER_MARGIN: i32 = 24;
+const PADDING: i32 = 32;
+const RADIUS: i32 = 6;
+const BUTTON_RADIUS: i32 = 4;
+const BEAM: i32 = 3;
+const ICON: i32 = 28;
+const ICON_GAP: i32 = 10;
+const AFTER_EYEBROW: i32 = 20;
+const AFTER_HEADLINE: i32 = 10;
+const AFTER_BODY: i32 = 28;
+const BUTTON_HEIGHT: i32 = 38;
+const BUTTON_PAD_X: i32 = 18;
+const BUTTON_GAP: i32 = 10;
+const SIZE_EYEBROW: i32 = 13;
+const SIZE_HEADLINE: i32 = 24;
+const SIZE_BODY: i32 = 15;
+const SIZE_BUTTON: i32 = 14;
 
 enum Cmd {
     Show {
@@ -112,6 +154,7 @@ struct Shared {
     /// The newest command, not yet applied.
     cmd: Mutex<Option<Cmd>>,
     went_back: AtomicU32,
+    reach_out: AtomicU32,
     hwnd: AtomicIsize,
     placement: Placement,
 }
@@ -133,6 +176,7 @@ impl WinBlockScreen {
         let shared = Arc::new(Shared {
             cmd: Mutex::new(None),
             went_back: AtomicU32::new(0),
+            reach_out: AtomicU32::new(0),
             hwnd: AtomicIsize::new(0),
             placement,
         });
@@ -209,29 +253,258 @@ impl BlockScreen for WinBlockScreen {
     fn take_went_back(&mut self) -> u32 {
         self.shared.went_back.swap(0, Ordering::SeqCst)
     }
+
+    fn take_reach_out(&mut self) -> u32 {
+        self.shared.reach_out.swap(0, Ordering::SeqCst)
+    }
+}
+
+/// Sizes in this window's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Metrics {
+    /// Pixels per 96-DPI pixel, in hundredths.
+    scale: i32,
+}
+
+impl Metrics {
+    fn px(&self, v: i32) -> i32 {
+        (v * self.scale + 50) / 100
+    }
+}
+
+/// The colours to paint with.
+#[derive(Debug, Clone, Copy)]
+struct Colours {
+    bg: COLORREF,
+    surface: COLORREF,
+    border: COLORREF,
+    border_strong: COLORREF,
+    text: COLORREF,
+    muted: COLORREF,
+    accent: COLORREF,
+    accent_hover: COLORREF,
+    accent_text: COLORREF,
+    surface_hover: COLORREF,
+    brand: COLORREF,
+}
+
+fn rgb(c: Rgb) -> COLORREF {
+    COLORREF(u32::from(c.0) | (u32::from(c.1) << 8) | (u32::from(c.2) << 16))
+}
+
+fn sys(i: SYS_COLOR_INDEX) -> COLORREF {
+    // SAFETY: a plain read of a system colour.
+    COLORREF(unsafe { GetSysColor(i) })
+}
+
+impl Colours {
+    fn of(p: Palette) -> Colours {
+        Colours {
+            bg: rgb(p.bg),
+            surface: rgb(p.surface),
+            border: rgb(p.border),
+            border_strong: rgb(p.border_strong),
+            text: rgb(p.text),
+            muted: rgb(p.muted),
+            accent: rgb(p.accent),
+            accent_hover: rgb(p.accent_hover),
+            accent_text: rgb(p.accent_text),
+            surface_hover: rgb(p.surface_hover),
+            brand: rgb(p.brand),
+        }
+    }
+
+    /// The system's, for a high-contrast theme: the person chose them.
+    fn system() -> Colours {
+        Colours {
+            bg: sys(COLOR_WINDOW),
+            surface: sys(COLOR_WINDOW),
+            border: sys(COLOR_WINDOWTEXT),
+            border_strong: sys(COLOR_WINDOWTEXT),
+            text: sys(COLOR_WINDOWTEXT),
+            muted: sys(COLOR_WINDOWTEXT),
+            accent: sys(COLOR_HIGHLIGHT),
+            accent_hover: sys(COLOR_HIGHLIGHT),
+            accent_text: sys(COLOR_HIGHLIGHTTEXT),
+            surface_hover: sys(COLOR_BTNFACE),
+            brand: sys(COLOR_HIGHLIGHT),
+        }
+    }
+
+    /// For how Windows is set now.
+    fn now() -> Colours {
+        if high_contrast() {
+            Colours::system()
+        } else {
+            Colours::of(Palette::for_dark(dark_apps()))
+        }
+    }
+}
+
+fn high_contrast() -> bool {
+    let mut hc = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `hc` is a valid out-buffer with `cbSize` set.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some((&mut hc as *mut HIGHCONTRASTW).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && hc.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// Whether Windows is set to dark apps (Settings > Personalization >
+/// Colours). Light when it can't be read, as Windows itself defaults.
+fn dark_apps() -> bool {
+    let mut value: u32 = 1;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: a DWORD out-buffer of the size passed.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    r.is_ok() && value == 0
+}
+
+/// The fonts, made for one DPI.
+struct Fonts {
+    eyebrow: HFONT,
+    headline: HFONT,
+    body: HFONT,
+    button: HFONT,
+}
+
+impl Fonts {
+    fn new(m: Metrics) -> Fonts {
+        let mono = mono_face();
+        Fonts {
+            eyebrow: font(m.px(SIZE_EYEBROW), FW_MEDIUM, &mono, true),
+            headline: font(m.px(SIZE_HEADLINE), FW_SEMIBOLD, "Segoe UI", false),
+            body: font(m.px(SIZE_BODY), FW_NORMAL, "Segoe UI", false),
+            button: font(m.px(SIZE_BUTTON), FW_MEDIUM, &mono, true),
+        }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        for f in [self.eyebrow, self.headline, self.body, self.button] {
+            // SAFETY: made by `CreateFontW`, deleted once, never selected
+            // into a DC by then.
+            let _ = unsafe { DeleteObject(HGDIOBJ(f.0)) };
+        }
+    }
+}
+
+fn font(px: i32, weight: FONT_WEIGHT, face: &str, mono: bool) -> HFONT {
+    let face = wide(face);
+    let pitch = if mono {
+        u32::from(FIXED_PITCH.0) | u32::from(FF_MODERN.0)
+    } else {
+        u32::from(VARIABLE_PITCH.0) | u32::from(FF_DONTCARE.0)
+    };
+    // SAFETY: plain GDI call; `face` outlives it.
+    unsafe {
+        CreateFontW(
+            -px,
+            0,
+            0,
+            0,
+            weight.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            pitch,
+            PCWSTR(face.as_ptr()),
+        )
+    }
+}
+
+/// The first of [`MONO_FACES`] that is installed. GDI quietly substitutes a
+/// missing face, so each is made and asked what it really is.
+fn mono_face() -> String {
+    let mut found = None;
+    // SAFETY: the screen's DC, released below; each font is deselected and
+    // deleted before the next.
+    unsafe {
+        let dc = GetDC(None);
+        for face in MONO_FACES {
+            let f = font(13, FW_NORMAL, face, true);
+            let old = SelectObject(dc, HGDIOBJ(f.0));
+            let mut buf = [0u16; 64];
+            let n = usize::try_from(GetTextFaceW(dc, Some(&mut buf))).unwrap_or(0);
+            SelectObject(dc, old);
+            let _ = DeleteObject(HGDIOBJ(f.0));
+            let got = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+            if got.trim_end_matches('\0').eq_ignore_ascii_case(face) {
+                found = Some(face);
+                break;
+            }
+        }
+        ReleaseDC(None, dc);
+    }
+    found.unwrap_or("Consolas").to_owned()
+}
+
+fn system_metrics() -> Metrics {
+    // SAFETY: the screen's DC, released at once.
+    let dpi = unsafe {
+        let dc = GetDC(None);
+        let dpi = GetDeviceCaps(Some(dc), LOGPIXELSY);
+        ReleaseDC(None, dc);
+        dpi
+    };
+    Metrics {
+        scale: if dpi > 0 { dpi * 100 / 96 } else { 100 },
+    }
 }
 
 /// What the window procedure keeps, on the window's thread only.
 struct Window {
     shared: Arc<Shared>,
-    button: Cell<isize>,
+    go_back: Cell<isize>,
+    reach_out: Cell<isize>,
     host: RefCell<String>,
     browser: Cell<isize>,
     pid: Cell<u32>,
-    font: HFONT,
+    metrics: Metrics,
+    fonts: Fonts,
+    icon: Option<HICON>,
+    colours: Cell<Colours>,
 }
 
 const CLASS: PCWSTR = w!("FaroBlockScreen");
 
 fn run(shared: Arc<Shared>, ready: mpsc::Sender<std::result::Result<(), String>>) {
+    let metrics = system_metrics();
     // The window owns this reference; `WM_NCDESTROY` takes it back.
     let data = Box::into_raw(Box::new(Window {
         shared: shared.clone(),
-        button: Cell::new(0),
+        go_back: Cell::new(0),
+        reach_out: Cell::new(0),
         host: RefCell::new(String::new()),
         browser: Cell::new(0),
         pid: Cell::new(0),
-        font: make_font(),
+        metrics,
+        fonts: Fonts::new(metrics),
+        icon: crate::ui::icon::faro_icon(metrics.px(ICON)),
+        colours: Cell::new(Colours::now()),
     }));
     // SAFETY: plain Win32 calls; every pointer passed outlives its call and
     // `wndproc` matches WNDPROC. `data` is owned by the window from
@@ -290,28 +563,6 @@ fn run(shared: Arc<Shared>, ready: mpsc::Sender<std::result::Result<(), String>>
     }
 }
 
-fn make_font() -> HFONT {
-    // SAFETY: plain GDI call with a static face name.
-    unsafe {
-        CreateFontW(
-            -28,
-            0,
-            0,
-            0,
-            FW_SEMIBOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            DEFAULT_QUALITY,
-            (VARIABLE_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
-        )
-    }
-}
-
 fn window_of(hwnd: HWND) -> Option<&'static Window> {
     // SAFETY: the pointer was stored at `WM_NCCREATE` and is cleared at
     // `WM_NCDESTROY`, both on this thread; it is only used between.
@@ -329,7 +580,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_CREATE => {
             if let Some(win) = window_of(hwnd) {
-                win.create_button(hwnd);
+                win.create_buttons(hwnd);
             }
         }
         WM_COMMAND_READY => {
@@ -339,12 +590,47 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_COMMAND => {
-            if wp.0 & 0xFFFF == ID_GO_BACK {
-                if let Some(win) = window_of(hwnd) {
-                    win.go_back();
+            if let Some(win) = window_of(hwnd) {
+                match wp.0 & 0xFFFF {
+                    ID_GO_BACK => win.go_back(),
+                    ID_REACH_OUT => {
+                        win.shared.reach_out.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => {}
                 }
             }
             return LRESULT(0);
+        }
+        WM_DRAWITEM => {
+            if let Some(win) = window_of(hwnd) {
+                // SAFETY: for this message `lp` is a `DRAWITEMSTRUCT`.
+                let item = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
+                win.draw_button(item);
+                return LRESULT(1);
+            }
+        }
+        WM_SETCURSOR => {
+            // A hand over the buttons, as buttons have in the web app.
+            let over = wp.0 as isize;
+            if let Some(win) = window_of(hwnd) {
+                if (lp.0 as usize) & 0xFFFF == HTCLIENT
+                    && over != 0
+                    && (over == win.go_back.get() || over == win.reach_out.get())
+                {
+                    // SAFETY: a stock cursor.
+                    if let Ok(hand) = unsafe { LoadCursorW(None, IDC_HAND) } {
+                        unsafe { SetCursor(Some(hand)) };
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        WM_SETTINGCHANGE => {
+            // Dark, light or high contrast may have changed: repaint.
+            if let Some(win) = window_of(hwnd) {
+                win.colours.set(Colours::now());
+                win.repaint(hwnd);
+            }
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE),
         WM_ERASEBKGND => return LRESULT(1),
@@ -369,8 +655,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let p = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut Window;
             if !p.is_null() {
                 let win = unsafe { Box::from_raw(p) };
-                // SAFETY: made by `CreateFontW`, deleted once.
-                let _ = unsafe { DeleteObject(HGDIOBJ(win.font.0)) };
+                if let Some(icon) = win.icon {
+                    // SAFETY: made by `CreateIconFromResourceEx`, destroyed once.
+                    let _ = unsafe { DestroyIcon(icon) };
+                }
             }
         }
         _ => {}
@@ -379,37 +667,191 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-impl Window {
-    fn create_button(&self, parent: HWND) {
-        // SAFETY: a child control of this window, with a static class and a
-        // static title.
-        let button = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("BUTTON"),
-                PCWSTR(wide(GO_BACK).as_ptr()),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                0,
-                0,
-                BUTTON_WIDTH,
-                BUTTON_HEIGHT,
-                Some(parent),
-                Some(HMENU(ID_GO_BACK as *mut c_void)),
-                None,
-                None,
-            )
+/// Where everything goes in a client area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Layout {
+    card: RECT,
+    icon: RECT,
+    eyebrow: RECT,
+    headline: RECT,
+    body: RECT,
+    go_back: RECT,
+    reach_out: RECT,
+}
+
+/// What [`Layout::new`] needs measured: the height of the headline and the
+/// body at a width, and the width of a button's label.
+trait Measure {
+    fn headline_height(&self, width: i32) -> i32;
+    fn body_height(&self, width: i32) -> i32;
+    fn label_width(&self, label: &str) -> i32;
+}
+
+fn rect(left: i32, top: i32, width: i32, height: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+impl Layout {
+    /// The card centred in a `w` by `h` client area. The buttons sit side
+    /// by side, or stacked at full width when they don't fit.
+    fn new(w: i32, h: i32, m: Metrics, measure: &impl Measure) -> Layout {
+        let card_w = m.px(CARD_MAX_WIDTH).min(w - 2 * m.px(OUTER_MARGIN)).max(1);
+        let inner = (card_w - 2 * m.px(PADDING)).max(1);
+        let headline_h = measure.headline_height(inner);
+        let body_h = measure.body_height(inner);
+        let back_w = measure.label_width(GO_BACK) + 2 * m.px(BUTTON_PAD_X);
+        let reach_w = measure.label_width(REACH_OUT) + 2 * m.px(BUTTON_PAD_X);
+        let bh = m.px(BUTTON_HEIGHT);
+        let gap = m.px(BUTTON_GAP);
+        let side_by_side = back_w + gap + reach_w <= inner;
+        let buttons_h = if side_by_side { bh } else { 2 * bh + gap };
+        let card_h = m.px(BEAM)
+            + 2 * m.px(PADDING)
+            + m.px(ICON)
+            + m.px(AFTER_EYEBROW)
+            + headline_h
+            + m.px(AFTER_HEADLINE)
+            + body_h
+            + m.px(AFTER_BODY)
+            + buttons_h;
+        let left = (w - card_w) / 2;
+        let top = ((h - card_h) / 2).max(0);
+        let card = rect(left, top, card_w, card_h);
+        let x = left + m.px(PADDING);
+        let mut y = top + m.px(BEAM) + m.px(PADDING);
+        let icon = rect(x, y, m.px(ICON), m.px(ICON));
+        let eyebrow_x = icon.right + m.px(ICON_GAP);
+        let eyebrow = rect(eyebrow_x, y, (x + inner - eyebrow_x).max(1), m.px(ICON));
+        y += m.px(ICON) + m.px(AFTER_EYEBROW);
+        let headline = rect(x, y, inner, headline_h);
+        y += headline_h + m.px(AFTER_HEADLINE);
+        let body = rect(x, y, inner, body_h);
+        y += body_h + m.px(AFTER_BODY);
+        let (go_back, reach_out) = if side_by_side {
+            let a = rect(x, y, back_w, bh);
+            (a, rect(a.right + gap, y, reach_w, bh))
+        } else {
+            (rect(x, y, inner, bh), rect(x, y + bh + gap, inner, bh))
         };
-        if let Ok(button) = button {
-            // SAFETY: the system's stock UI font is never deleted.
-            unsafe {
-                SendMessageW(
-                    button,
-                    WM_SETFONT,
-                    Some(WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize)),
-                    Some(LPARAM(1)),
-                );
+        Layout {
+            card,
+            icon,
+            eyebrow,
+            headline,
+            body,
+            go_back,
+            reach_out,
+        }
+    }
+}
+
+/// Measures with a DC and this window's fonts.
+struct DcMeasure<'a> {
+    dc: HDC,
+    fonts: &'a Fonts,
+    host: &'a str,
+}
+
+impl DcMeasure<'_> {
+    fn height(&self, font: HFONT, text: &str, width: i32) -> i32 {
+        let mut r = rect(0, 0, width, 0);
+        draw_text(self.dc, font, text, &mut r, WRAP | DT_CALCRECT);
+        r.bottom - r.top
+    }
+}
+
+impl Measure for DcMeasure<'_> {
+    fn headline_height(&self, width: i32) -> i32 {
+        self.height(self.fonts.headline, &headline(self.host), width)
+    }
+    fn body_height(&self, width: i32) -> i32 {
+        self.height(self.fonts.body, BODY, width)
+    }
+    fn label_width(&self, label: &str) -> i32 {
+        let mut r = RECT::default();
+        draw_text(
+            self.dc,
+            self.fonts.button,
+            label,
+            &mut r,
+            DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+        );
+        r.right - r.left
+    }
+}
+
+/// Wrapped like an edit control, so a long host without spaces breaks too.
+const WRAP: DRAW_TEXT_FORMAT =
+    DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_WORDBREAK.0 | DT_EDITCONTROL.0 | DT_NOPREFIX.0);
+
+fn draw_text(dc: HDC, font: HFONT, text: &str, r: &mut RECT, format: DRAW_TEXT_FORMAT) {
+    let mut t: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: a font of ours selected into a DC of ours, and restored.
+    unsafe {
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        DrawTextW(dc, &mut t, r, format);
+        SelectObject(dc, old);
+    }
+}
+
+/// A filled rounded rectangle with a one-pixel border.
+fn round_rect(dc: HDC, r: RECT, radius: i32, fill: COLORREF, border: COLORREF) {
+    // SAFETY: a pen and a brush made here, selected, restored and deleted.
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, border);
+        let brush = CreateSolidBrush(fill);
+        let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
+        let old_brush = SelectObject(dc, HGDIOBJ(brush.0));
+        let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, 2 * radius, 2 * radius);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+        let _ = DeleteObject(HGDIOBJ(brush.0));
+    }
+}
+
+fn fill(dc: HDC, r: &RECT, colour: COLORREF) {
+    // SAFETY: a brush made here and deleted.
+    unsafe {
+        let brush = CreateSolidBrush(colour);
+        FillRect(dc, r, brush);
+        let _ = DeleteObject(HGDIOBJ(brush.0));
+    }
+}
+
+impl Window {
+    fn create_buttons(&self, parent: HWND) {
+        for (id, label, slot) in [
+            (ID_GO_BACK, GO_BACK, &self.go_back),
+            (ID_REACH_OUT, REACH_OUT, &self.reach_out),
+        ] {
+            let title = wide(label);
+            // SAFETY: a child control of this window, with a static class;
+            // `title` outlives the call (the control copies it).
+            let button = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("BUTTON"),
+                    PCWSTR(title.as_ptr()),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                    0,
+                    0,
+                    1,
+                    1,
+                    Some(parent),
+                    Some(HMENU(id as *mut c_void)),
+                    None,
+                    None,
+                )
+            };
+            if let Ok(button) = button {
+                slot.set(button.0 as isize);
             }
-            self.button.set(button.0 as isize);
         }
     }
 
@@ -435,10 +877,9 @@ impl Window {
             }) => {
                 self.pid.set(pid);
                 self.browser.set(browser);
-                if *self.host.borrow() != host {
+                let changed = *self.host.borrow() != host;
+                if changed {
                     *self.host.borrow_mut() = host;
-                    // SAFETY: our own window; repaint with the new text.
-                    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
                 }
                 let r = match self.shared.placement {
                     Placement::FollowWindow => rect_of(frame),
@@ -459,56 +900,171 @@ impl Window {
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     )
                 };
-                self.layout(w, h);
+                if changed {
+                    self.repaint(hwnd);
+                } else {
+                    self.place_buttons(hwnd);
+                }
             }
         }
     }
 
-    /// The button, centered under the headline.
-    fn layout(&self, w: i32, h: i32) {
-        let (_, button) = parts(w, h);
-        let b = self.button.get();
-        if b != 0 {
-            // SAFETY: our own child window.
-            let _ = unsafe {
-                MoveWindow(
-                    HWND(b as *mut c_void),
-                    button.left,
-                    button.top,
-                    BUTTON_WIDTH,
-                    BUTTON_HEIGHT,
-                    true,
-                )
-            };
+    fn repaint(&self, hwnd: HWND) {
+        self.place_buttons(hwnd);
+        // SAFETY: our own window and its children.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            for b in [self.go_back.get(), self.reach_out.get()] {
+                if b != 0 {
+                    let _ = InvalidateRect(Some(HWND(b as *mut c_void)), None, false);
+                }
+            }
+        }
+    }
+
+    /// The layout for the window's client area now.
+    fn layout(&self, hwnd: HWND, dc: HDC) -> Layout {
+        let mut client = RECT::default();
+        // SAFETY: our own window, a valid out-buffer.
+        let _ = unsafe { GetClientRect(hwnd, &mut client) };
+        let host = self.host.borrow();
+        let measure = DcMeasure {
+            dc,
+            fonts: &self.fonts,
+            host: &host,
+        };
+        Layout::new(
+            client.right - client.left,
+            client.bottom - client.top,
+            self.metrics,
+            &measure,
+        )
+    }
+
+    /// Move the buttons to where the layout puts them.
+    fn place_buttons(&self, hwnd: HWND) {
+        // SAFETY: the window's DC, released below.
+        let dc = unsafe { GetDC(Some(hwnd)) };
+        let l = self.layout(hwnd, dc);
+        // SAFETY: released once.
+        unsafe { ReleaseDC(Some(hwnd), dc) };
+        for (b, r) in [
+            (self.go_back.get(), l.go_back),
+            (self.reach_out.get(), l.reach_out),
+        ] {
+            if b != 0 {
+                // SAFETY: our own child window.
+                let _ = unsafe {
+                    MoveWindow(
+                        HWND(b as *mut c_void),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        true,
+                    )
+                };
+            }
         }
     }
 
     fn paint(&self, hwnd: HWND) {
+        let c = self.colours.get();
+        let m = self.metrics;
         let mut ps = PAINTSTRUCT::default();
-        // SAFETY: the standard paint sequence on our own window; every
-        // object selected is restored and the font is ours.
+        // SAFETY: the standard paint sequence on our own window, drawn into
+        // a bitmap of the client's size and copied in one go; every object
+        // selected is restored and everything made here is deleted.
         unsafe {
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut client = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-            FillRect(hdc, &client, GetSysColorBrush(COLOR_WINDOW));
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(
-                hdc,
-                windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+            let _ = GetClientRect(hwnd, &mut client);
+            let (w, h) = (client.right.max(1), client.bottom.max(1));
+            let mem = CreateCompatibleDC(Some(hdc));
+            let bmp = CreateCompatibleBitmap(hdc, w, h);
+            let old_bmp = SelectObject(mem, HGDIOBJ(bmp.0));
+            let l = self.layout(hwnd, mem);
+
+            fill(mem, &client, c.bg);
+            // The card, with the beam showing along its top edge.
+            round_rect(mem, l.card, m.px(RADIUS), c.brand, c.brand);
+            let body = RECT {
+                top: l.card.top + m.px(BEAM),
+                ..l.card
+            };
+            round_rect(mem, body, m.px(RADIUS), c.surface, c.border);
+
+            if let Some(icon) = self.icon {
+                let _ = DrawIconEx(
+                    mem,
+                    l.icon.left,
+                    l.icon.top,
+                    icon,
+                    m.px(ICON),
+                    m.px(ICON),
+                    0,
+                    None,
+                    DI_NORMAL,
+                );
+            }
+            SetBkMode(mem, TRANSPARENT);
+            SetTextColor(mem, c.muted);
+            let mut r = l.eyebrow;
+            draw_text(
+                mem,
+                self.fonts.eyebrow,
+                EYEBROW,
+                &mut r,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
             );
-            let old = SelectObject(hdc, HGDIOBJ(self.font.0));
-            let (mut label, _) = parts(client.right - client.left, client.bottom - client.top);
-            let mut text: Vec<u16> = headline(&self.host.borrow()).encode_utf16().collect();
-            DrawTextW(
-                hdc,
-                &mut text,
-                &mut label,
-                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
-            );
-            SelectObject(hdc, old);
+            SetTextColor(mem, c.text);
+            let mut r = l.headline;
+            let words = headline(&self.host.borrow());
+            draw_text(mem, self.fonts.headline, &words, &mut r, WRAP);
+            SetTextColor(mem, c.muted);
+            let mut r = l.body;
+            draw_text(mem, self.fonts.body, BODY, &mut r, WRAP);
+
+            let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+            SelectObject(mem, old_bmp);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(mem);
             let _ = EndPaint(hwnd, &ps);
         }
+    }
+
+    /// A button: Go back filled with the accent and Reach out outlined, as
+    /// the web app's primary and secondary buttons; darker while pressed.
+    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+        let c = self.colours.get();
+        let m = self.metrics;
+        let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
+        let primary = item.CtlID as usize == ID_GO_BACK;
+        let (fill_c, border_c, text_c) = match (primary, pressed) {
+            (true, false) => (c.accent, c.accent, c.accent_text),
+            (true, true) => (c.accent_hover, c.accent_hover, c.accent_text),
+            (false, false) => (c.surface, c.border_strong, c.text),
+            (false, true) => (c.surface_hover, c.border_strong, c.text),
+        };
+        let dc = item.hDC;
+        let r = item.rcItem;
+        // The card shows in the corners the rounding leaves.
+        fill(dc, &r, c.surface);
+        round_rect(dc, r, m.px(BUTTON_RADIUS), fill_c, border_c);
+        let label = if primary { GO_BACK } else { REACH_OUT };
+        // SAFETY: the DC the system lent for this message.
+        unsafe {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, text_c);
+        }
+        let mut t = r;
+        draw_text(
+            dc,
+            self.fonts.button,
+            label,
+            &mut t,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
     }
 
     /// Alt+Left to the browser.
@@ -555,26 +1111,6 @@ fn send_back() {
         let e = unsafe { GetLastError() };
         tracing::warn!(?e, sent, "the Back shortcut was not fully sent");
     }
-}
-
-/// The headline's rectangle and the button's, in a client area `w` by `h`.
-fn parts(w: i32, h: i32) -> (RECT, RECT) {
-    let lw = LABEL_WIDTH.min((w - 2 * MARGIN).max(1));
-    let total = LABEL_HEIGHT + GAP + BUTTON_HEIGHT;
-    let top = (h - total) / 2;
-    let label = RECT {
-        left: (w - lw) / 2,
-        top,
-        right: (w - lw) / 2 + lw,
-        bottom: top + LABEL_HEIGHT,
-    };
-    let button = RECT {
-        left: (w - BUTTON_WIDTH) / 2,
-        top: top + LABEL_HEIGHT + GAP,
-        right: (w - BUTTON_WIDTH) / 2 + BUTTON_WIDTH,
-        bottom: top + LABEL_HEIGHT + GAP + BUTTON_HEIGHT,
-    };
-    (label, button)
 }
 
 fn rect_of(f: ScreenRect) -> RECT {
@@ -632,19 +1168,126 @@ pub fn visible_frame(hwnd: HWND) -> Option<ScreenRect> {
 mod tests {
     use super::*;
 
+    /// Measures as if every character were 8 by 20 pixels (30 for the
+    /// headline).
+    struct Fixed {
+        host: &'static str,
+    }
+
+    fn lines(text: &str, width: i32) -> i32 {
+        let per_line = usize::try_from(width / 8).unwrap_or(1).max(1);
+        i32::try_from(text.chars().count().div_ceil(per_line).max(1)).unwrap_or(1)
+    }
+
+    impl Measure for Fixed {
+        fn headline_height(&self, width: i32) -> i32 {
+            30 * lines(&headline(self.host), width)
+        }
+        fn body_height(&self, width: i32) -> i32 {
+            20 * lines(BODY, width)
+        }
+        fn label_width(&self, label: &str) -> i32 {
+            8 * i32::try_from(label.chars().count()).unwrap_or(0)
+        }
+    }
+
+    const AT_96: Metrics = Metrics { scale: 100 };
+
+    fn inside(inner: RECT, outer: RECT) -> bool {
+        inner.left >= outer.left
+            && inner.right <= outer.right
+            && inner.top >= outer.top
+            && inner.bottom <= outer.bottom
+    }
+
     #[test]
-    fn the_headline_and_button_are_centered() {
-        let (label, button) = parts(1000, 600);
-        assert_eq!(label.right - label.left, LABEL_WIDTH);
-        assert_eq!((label.left + label.right) / 2, 500);
-        assert_eq!((button.left + button.right) / 2, 500);
-        assert!(button.top > label.bottom);
-        assert!(button.bottom <= 600);
-        // A narrow window shrinks the headline, never below a pixel.
-        let (label, _) = parts(100, 600);
-        assert_eq!(label.right - label.left, 100 - 2 * MARGIN);
-        let (label, _) = parts(10, 600);
-        assert_eq!(label.right - label.left, 1);
+    fn the_card_is_centred_with_everything_inside_it() {
+        let l = Layout::new(
+            1200,
+            800,
+            AT_96,
+            &Fixed {
+                host: "example.com",
+            },
+        );
+        assert_eq!(l.card.right - l.card.left, CARD_MAX_WIDTH);
+        assert_eq!((l.card.left + l.card.right) / 2, 600);
+        assert!(((l.card.top + l.card.bottom) / 2 - 400).abs() <= 1);
+        for part in [
+            l.icon,
+            l.eyebrow,
+            l.headline,
+            l.body,
+            l.go_back,
+            l.reach_out,
+        ] {
+            assert!(inside(part, l.card), "{part:?} outside {:?}", l.card);
+        }
+        // Top to bottom, and the buttons side by side, Go back first.
+        assert!(l.headline.top >= l.icon.bottom);
+        assert!(l.body.top >= l.headline.bottom);
+        assert!(l.go_back.top >= l.body.bottom);
+        assert_eq!(l.go_back.top, l.reach_out.top);
+        assert!(l.reach_out.left > l.go_back.right);
+        assert_eq!(l.go_back.bottom - l.go_back.top, BUTTON_HEIGHT);
+    }
+
+    #[test]
+    fn a_narrow_window_stacks_the_buttons_and_a_long_host_grows_the_card() {
+        let short = Layout::new(1200, 800, AT_96, &Fixed { host: "a.example" });
+        let long = Layout::new(
+            1200,
+            800,
+            AT_96,
+            &Fixed {
+                host: "a-very-long-name-that-goes-on-and-on-and-on.example.com",
+            },
+        );
+        assert!(long.card.bottom - long.card.top > short.card.bottom - short.card.top);
+
+        let l = Layout::new(
+            300,
+            800,
+            AT_96,
+            &Fixed {
+                host: "example.com",
+            },
+        );
+        assert_eq!(l.card.right - l.card.left, 300 - 2 * OUTER_MARGIN);
+        assert!(l.reach_out.top > l.go_back.bottom, "stacked");
+        assert_eq!(l.go_back.left, l.reach_out.left);
+        assert!(inside(l.reach_out, l.card));
+        // Tiny: never negative sizes.
+        let l = Layout::new(
+            10,
+            10,
+            AT_96,
+            &Fixed {
+                host: "example.com",
+            },
+        );
+        assert!(l.card.right > l.card.left);
+        assert!(l.card.top >= 0);
+    }
+
+    #[test]
+    fn sizes_follow_the_dpi() {
+        let m = Metrics { scale: 150 };
+        assert_eq!(m.px(BUTTON_HEIGHT), 57);
+        let l = Layout::new(
+            2400,
+            1600,
+            m,
+            &Fixed {
+                host: "example.com",
+            },
+        );
+        assert_eq!(l.card.right - l.card.left, m.px(CARD_MAX_WIDTH));
+    }
+
+    #[test]
+    fn colours_are_in_windows_order() {
+        assert_eq!(rgb(Rgb(0x11, 0x22, 0x33)), COLORREF(0x0033_2211));
     }
 
     #[test]
@@ -659,6 +1302,7 @@ mod tests {
             shared: Arc::new(Shared {
                 cmd: Mutex::new(None),
                 went_back: AtomicU32::new(0),
+                reach_out: AtomicU32::new(0),
                 hwnd: AtomicIsize::new(0),
                 placement: Placement::FollowWindow,
             }),
@@ -670,6 +1314,7 @@ mod tests {
         };
         assert!(s.show("example.com", &w).is_err());
         assert_eq!(s.take_went_back(), 0);
+        assert_eq!(s.take_reach_out(), 0);
     }
 
     /// The window can be made and told to show and hide (a desktop session
@@ -689,5 +1334,6 @@ mod tests {
         s.hide();
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(s.take_went_back(), 0);
+        assert_eq!(s.take_reach_out(), 0);
     }
 }
