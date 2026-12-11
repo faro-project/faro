@@ -11,7 +11,7 @@
 import { untrack } from 'svelte';
 import { describeError } from '../api.ts';
 import type { AccountPublicKeys } from '../crypto/account.ts';
-import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
+import type { DeviceEndorsement, DeviceName, Signed } from '../crypto/proto.ts';
 import { instance } from '../instance.svelte.ts';
 import { keyring } from '../keys/keyring.svelte.ts';
 import { endorsements as personEndorsements } from '../keys/endorsements.svelte.ts';
@@ -34,6 +34,7 @@ import {
 	checkEntry,
 	deviceKeys,
 	passed,
+	signedDeviceNames,
 	type ChainCheck,
 	type Gap,
 	type ItemCheck,
@@ -76,6 +77,7 @@ export class MemberFeed {
 	#serverPlatforms = $state<Record<string, Platform>>({});
 	#learnedIos = $state<Record<string, true>>({});
 	#endorsements = $state<Record<string, Signed<DeviceEndorsement>>>({});
+	#servedNames = $state<Record<string, Signed<DeviceName>>>({});
 	#loadedSince = $state(0);
 	#blockLists = $state<BlockListStatus | undefined>(undefined);
 	#chains = $state<Record<string, Chain>>({});
@@ -104,6 +106,7 @@ export class MemberFeed {
 			this.truncated = r.truncated;
 			this.#serverPlatforms = r.platforms;
 			this.#endorsements = r.endorsements;
+			this.#servedNames = r.names;
 			this.#blockLists = r.blockLists;
 			this.#loadedSince = sinceMs;
 			// A history that failed to load is fetched again.
@@ -220,7 +223,14 @@ export class MemberFeed {
 
 	device(id: string | null): string {
 		if (!id) return 'A computer';
-		return this.source.deviceNames?.[id] ?? this.#learnedNames[id] ?? 'A computer';
+		// The member's own list, then what the member signed (an ally has no
+		// list), then what a computer's signed report called itself.
+		return (
+			this.source.deviceNames?.[id] ??
+			this.#signedNames[id] ??
+			this.#learnedNames[id] ??
+			'A computer'
+		);
 	}
 
 	nameOf: NameOf = (id) => this.source.nameOf?.(id);
@@ -249,6 +259,18 @@ export class MemberFeed {
 			personEndorsements.endorsedKey(inst, k, this.memberId)
 		);
 	});
+
+	/** The names the member signed, checked against the member key. */
+	#signedNames = $derived(
+		this.memberKey && instance.info
+			? signedDeviceNames(
+					this.memberKey,
+					instance.info.instance_id,
+					this.memberId,
+					this.#servedNames
+				)
+			: {}
+	);
 
 	#keys = $derived(
 		this.memberKey && instance.info

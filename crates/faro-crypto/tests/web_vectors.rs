@@ -56,9 +56,9 @@ use faro_proto::group::{
     SealedGroupMessage,
 };
 use faro_proto::keys::{
-    key_id, safety_code, sanitize_ally_name, AccountPublicKeys, DeviceEndorsement, KeyRewrap,
-    ManifestAlly, ManifestRef, MemberEncKeyBinding, PersonEndorsement, RecipientManifest, Signed,
-    MANIFEST_FORMAT,
+    key_id, safety_code, sanitize_ally_name, AccountPublicKeys, DeviceEndorsement, DeviceName,
+    KeyRewrap, ManifestAlly, ManifestRef, MemberEncKeyBinding, PersonEndorsement,
+    RecipientManifest, Signed, MANIFEST_FORMAT,
 };
 use faro_proto::report::ReportHeader;
 use faro_proto::roster::{
@@ -410,6 +410,17 @@ fn device_endorsement() -> DeviceEndorsement {
             )
             .unwrap(),
         },
+    }
+}
+
+/// A name with a non-ASCII character, so both sides encode it as UTF-8.
+fn device_name() -> DeviceName {
+    DeviceName {
+        instance_id: InstanceId::new(INSTANCE),
+        member_id: UserId::new(MEMBER),
+        device_id: DeviceId::new(DEVICE),
+        name: "Zoë's MacBook Air".into(),
+        named_at_ms: 1_790_000_200_000,
     }
 }
 
@@ -1123,6 +1134,7 @@ const RANDOMIZED: &[&str] = &[
 fn generate() -> Value {
     let ms = member_sign();
     let de = device_endorsement();
+    let dn = device_name();
     let mb = member_binding();
     let recips = |pairs: &[(&str, &EncryptionKeypair)]| -> Vec<Recipient> {
         pairs
@@ -1280,6 +1292,10 @@ fn generate() -> Value {
         "device_endorsement": {
             "signed": signed_json(de.clone(), ms.sign(&de)),
             "signing_bytes_hex": hex::encode(de.signing_bytes()),
+        },
+        "device_name": {
+            "signed": signed_json(dn.clone(), ms.sign(&dn)),
+            "signing_bytes_hex": hex::encode(dn.signing_bytes()),
         },
         "event_chain": {
             "genesis_hash": event::genesis_hash(&inst, &DeviceId::new(DEVICE)),

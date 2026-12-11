@@ -138,6 +138,7 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route("/v1/me/enroll-codes", post(devices::create_enroll_code))
         .route("/v1/me/devices", get(devices::list_my_devices))
         .route("/v1/me/devices/{id}", delete(devices::remove_device))
+        .route("/v1/me/devices/{id}/name", put(devices::put_device_name))
         .route(
             "/v1/devices/enroll",
             post(devices::enroll.layer(limited.clone())),
