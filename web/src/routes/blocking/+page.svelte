@@ -179,7 +179,7 @@
 	}
 
 	function setHours(h: number) {
-		const n = Number.isFinite(h) ? Math.min(72, Math.max(0, Math.round(h))) : 24;
+		const n = Number.isFinite(h) ? Math.min(72, Math.max(24, Math.round(h))) : 24;
 		draft.delay_secs = n * 3600;
 	}
 
@@ -564,7 +564,7 @@
 						<label for="delay">
 							Wait before unblocking, in hours
 							<span class="hint">
-								0 to 72. Unblocking, allowing a site, turning a kind off and shortening this wait
+								24 to 72. Unblocking, allowing a site, turning a kind off and shortening this wait
 								all wait as long as it was before this save. Blocking more never waits.
 							</span>
 						</label>
@@ -572,7 +572,7 @@
 							id="delay"
 							class="hours"
 							type="number"
-							min="0"
+							min="24"
 							max="72"
 							step="1"
 							value={hours}

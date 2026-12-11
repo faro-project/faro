@@ -13,7 +13,7 @@ A member chooses websites to block **for themselves**, in the web app. The list 
 1. **A DNS filter on the device.** The privileged service (on a computer) or a DNS-only VPN (on Android) answers every lookup, and blocked names get `NXDOMAIN`. It reuses `faro-dnsfilter`, the iPhone's engine, so the matching, alias checks and privacy rules are the same code.
 2. **A block screen over the browser.** The agent (on a computer) or the accessibility service (on Android) already reads the address bar of the browser in front. When that shows a blocked site, it covers the page with **"Blocked by Faro. You chose to block example.com."**
 
-Blocking more takes effect at once. **Unblocking waits**, 24 hours by default (the member chooses 0 to 72 hours), and allies get an **urgent** alert when an unblock is asked for, so there is time to talk before it takes effect. They are told again when it takes effect or is cancelled. This is the iPhone's loosening delay (IOS.md §9), moved into shared Rust so every platform runs one implementation.
+Blocking more takes effect at once. **Unblocking waits**, 24 hours by default (the member chooses 24 to 72 hours), and allies get an **urgent** alert when an unblock is asked for, so there is time to talk before it takes effect. They are told again when it takes effect or is cancelled. This is the iPhone's loosening delay (IOS.md §9), moved into shared Rust so every platform runs one implementation.
 
 Nothing about browsing leaves the device except the encrypted report to allies, as on the iPhone.
 
@@ -78,7 +78,7 @@ These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPM
 | **Sites** | Domains. A domain also blocks its subdomains (`example.com` blocks `www.example.com`). Entered as a name or a pasted link; the web app keeps the host only, lower-cased, as IDNA A-labels. At most 2,000 | None |
 | **Categories** | From the signed domain bundle: `adult`, `gambling` (the categories the bundle lists with hosts) | None on existing devices; the web app offers `adult` first and recommends it (§18, P3) |
 | **Allowed sites** | Domains that a category would block but the member needs (a work site the bundle gets wrong) | None |
-| **Unblock delay** | 0 to 72 hours | 24 hours |
+| **Unblock delay** | 24 to 72 hours | 24 hours |
 
 `faro-dnsfilter`'s `Filter::new` already takes exactly this shape (`FilterConfig { categories, block, allow, instance_host }`), and its order of checks applies unchanged: the always-blocked names (DoH bootstrap names), the instance host, the block list, the allow list, then the categories.
 
@@ -142,7 +142,7 @@ The browser signs it, then seals the signed bytes as one item (`seal_item`, PROT
 The device compares the new list with what it enforces now:
 
 - **Tightenings apply at once.** A normal-urgency `settings_change`.
-- **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. A delay of 0 applies at once and is still announced.
+- **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. The delay is at least 24 hours (`MIN_BLOCK_DELAY_SECS`): the web app signs nothing shorter, and a device holds a list saved with less (0 was allowed before) to 24 hours. A device with no list has no delay, so its first list applies at once.
 - **Cancelling is re-adding.** If a later list restores something that is waiting (the site is back), the waiting change is cancelled and announced with `cancelled_at`. A list that arrives after the time is too late: the change has already applied.
 - **Clock.** On a computer and on Android the delay is measured as time waited, not against the wall clock, so setting the clock either way changes nothing. Each waiting change keeps how long it has waited (`waited_ms`) and applies when that reaches its delay.
   - **Within one boot**, waiting time comes from the system's boot clock, which can't be set and keeps counting during sleep: `mach_continuous_time` on a Mac, `QueryInterruptTime` on Windows, `SystemClock.elapsedRealtime` on Android. A service restart within the same boot loses nothing. The boot is told apart by `kern.bootsessionuuid` on a Mac and `Settings.Global.BOOT_COUNT` on Android. Windows has no documented boot id that doesn't move with the wall clock, so there every service start counts as a restart.
@@ -162,7 +162,7 @@ This is the iPhone's state machine (`PendingState` and `ChoiceDiff`, about 250 l
 | `block.site` | `old` is the domain when it was unblocked, `new` when it was blocked |
 | `block.allowed` | `new` is the domain when it was allowed, `old` when it no longer is |
 | `block.category.<name>` | `blocked` or `allowed` |
-| `block.delay_hours` | `0` to `72` |
+| `block.delay_hours` | `24` to `72`, or `0` for a device with no list yet (older devices may also report `1` to `23`) |
 
 ---
 

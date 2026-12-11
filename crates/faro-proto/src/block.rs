@@ -44,6 +44,11 @@ pub const MAX_HOST_LEN: usize = 253;
 pub const MAX_LABEL_LEN: usize = 63;
 /// The longest unblock delay: 72 hours.
 pub const MAX_BLOCK_DELAY_SECS: u32 = 72 * 3600;
+/// The shortest unblock delay a device runs: 24 hours. The web app signs
+/// nothing shorter. A list may still say less (one saved before this
+/// minimum, when 0 was allowed): it stays valid, and devices wait this
+/// long anyway (`faro_core::blocklist::delay_hours`).
+pub const MIN_BLOCK_DELAY_SECS: u32 = 24 * 3600;
 /// The delay the web app offers first: 24 hours.
 pub const DEFAULT_BLOCK_DELAY_SECS: u32 = 24 * 3600;
 /// Most envelopes on a sealed list: the member and their approved devices,
@@ -128,7 +133,8 @@ pub struct BlockList {
     pub prev_hash: Hash32,
     pub issued_at_ms: i64,
     /// How long a loosening waits on each device, from when the device
-    /// receives it: 0 to [`MAX_BLOCK_DELAY_SECS`].
+    /// receives it: 0 to [`MAX_BLOCK_DELAY_SECS`], of which devices hold
+    /// anything under [`MIN_BLOCK_DELAY_SECS`] to that.
     pub delay_secs: u32,
     /// Domain bundle categories to block (`adult`, `gambling`).
     pub categories: Vec<String>,
