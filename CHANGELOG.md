@@ -2,7 +2,23 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.5.0-beta.1 (in preparation)
+## 0.6.0-beta.1 (in preparation)
+
+The same protocol version as `0.5.0-beta.1`, which was never published. The server adds one database migration (`0027`, a column for signed computer names) and applies it by itself on start, so a `0.4.0-beta.1` or `0.5.0-beta.1` database keeps everything in it. **An instance behind nginx needs the WebSocket lines** now in [SELF-HOSTING.md](docs/SELF-HOSTING.md) for live updates; without them everything still works, at the old pace.
+
+### Added
+
+- **Live updates.** The instance tells open pages, Faro Ally and members' computers the moment something they read changes, over a WebSocket ([PROTOCOL.md §9](docs/PROTOCOL.md#9-live-hints)). A saved block list reaches computers in seconds instead of at their next 5-minute check-in, and Activity and reach outs refresh as things happen. The message says only what changed, never what; the client fetches and checks it as before, and the old polling stays as a fallback. Not yet in the Android and iPhone apps, or in Faro Ally on a phone. Email is unchanged: urgent items at once, the rest in the hourly digest.
+- **One Activity list** for a person and everyone they support as an ally, newest first, with a **Person** filter beside the time range and Everything / Urgent / Reports. Allies who aren't members see Activity too. Each person's items are still checked against that person's own keys.
+- **Computer names allies can trust.** When a member approves a computer, their browser signs its name with their key, and computers approved earlier get theirs signed the next time the member opens **Computers**. Allies see the name instead of "A computer" once it checks out against the member's key, so the instance can't relabel a computer.
+- **Reach out from the block screen.** The desktop block screen has a **Reach out to my allies…** button that opens the same question as the menu; nothing is sent unless the person confirms.
+
+### Changed
+
+- **The shortest wait before unblocking a website is 24 hours** (it was 0), and the longest is still 72. Computers, Android and the iPhone treat a saved setting under 24 hours as 24, so a list saved with no wait no longer unblocks at once. A computer's very first block list still applies at once.
+- **The block screen** on Windows and macOS uses Faro's look (the card, the amber edge, light and dark), and its words make room for something heavier going on. On macOS it has not yet been looked at on a real Mac.
+
+## 0.5.0-beta.1 (not published)
 
 The same protocol and the same database as `0.4.0-beta.1`, which was never published. Moving from a `0.4.0-beta.1` development build to this one needs nothing; moving from anything earlier is as described under `0.4.0-beta.1` below.
 
