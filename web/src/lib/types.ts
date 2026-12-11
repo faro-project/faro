@@ -574,6 +574,11 @@ export interface InviteAccepted {
 	state: LinkState;
 }
 
+/** `POST /v1/invites/{token}/join`: a signed-in account redeems a member invitation. */
+export interface InviteJoined {
+	user: User;
+}
+
 // ---- Feed ----------------------------------------------------------------
 
 export type Urgency = 'none' | 'normal' | 'urgent';

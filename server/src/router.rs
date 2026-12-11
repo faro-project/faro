@@ -175,6 +175,10 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             "/v1/invites/{token}/accept",
             post(invites::accept.layer(limited.clone())),
         )
+        .route(
+            "/v1/invites/{token}/join",
+            post(invites::join.layer(limited.clone())),
+        )
         .route("/v1/me/allies", get(allies::list_my_allies))
         .route("/v1/me/allies/{ally_id}", delete(allies::remove))
         .route("/v1/me/allies/{ally_id}/approve", post(allies::approve))

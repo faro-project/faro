@@ -3,7 +3,8 @@
 //! * `kind = 'ally'`: a member invites someone to be their ally. Redeemed by
 //!   `POST /v1/invites/{token}/accept` from a session for the invited email.
 //! * `kind = 'member'`: an admin invites someone to become a member. Redeemed
-//!   when the invited address first signs in.
+//!   when the invited address next signs in, or by
+//!   `POST /v1/invites/{token}/join` from a session it already has.
 //!
 //! An outstanding invite of either kind lets its email address sign in (and
 //! so create an account) under `invite-only` registration.
@@ -136,7 +137,8 @@ pub async fn live_kinds_for_email<'e>(
         .collect()
 }
 
-/// Redeem every live member invite for `email` (on first sign-in).
+/// Redeem every live member invite for `email` (on sign-in, or joining from
+/// a session).
 pub async fn consume_member_invites(
     conn: &mut AnyConnection,
     email: &str,
