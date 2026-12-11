@@ -55,6 +55,20 @@ fn same_origin(headers: &HeaderMap, public_url: &str) -> bool {
     }
 }
 
+/// Whether a browser's WebSocket upgrade comes from the instance's own page
+/// (`GET /v1/live`). Browsers send `Origin` on every WebSocket handshake,
+/// so unlike [`same_origin`] a missing one is refused unless
+/// `Sec-Fetch-Site` says `same-origin` (as behind the Vite dev proxy).
+pub(crate) fn websocket_origin_ok(headers: &HeaderMap, public_url: &str) -> bool {
+    if let Some(site) = headers.get(SEC_FETCH_SITE) {
+        return site.as_bytes().eq_ignore_ascii_case(b"same-origin");
+    }
+    headers
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .is_some_and(|o| o.eq_ignore_ascii_case(origin_of(public_url)))
+}
+
 pub async fn require_same_origin(
     State(state): State<AppState>,
     req: Request,
@@ -80,6 +94,32 @@ mod tests {
             m.insert(*k, v.parse().unwrap());
         }
         m
+    }
+
+    #[test]
+    fn a_websocket_needs_its_origin() {
+        let u = "https://faro.example.org/base";
+        // Unlike a request, a handshake with neither header is refused.
+        assert!(!websocket_origin_ok(&h(&[]), u));
+        assert!(websocket_origin_ok(
+            &h(&[("origin", "https://faro.example.org")]),
+            u
+        ));
+        assert!(!websocket_origin_ok(
+            &h(&[("origin", "https://evil.example")]),
+            u
+        ));
+        assert!(websocket_origin_ok(
+            &h(&[("sec-fetch-site", "same-origin")]),
+            u
+        ));
+        assert!(!websocket_origin_ok(
+            &h(&[
+                ("sec-fetch-site", "cross-site"),
+                ("origin", "https://faro.example.org")
+            ]),
+            u
+        ));
     }
 
     #[test]

@@ -15,6 +15,8 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { count, dateTime } from '../format.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
+	import { touchesFeed } from '../live-hint.ts';
+	import { onLive } from '../live.ts';
 	import type { User } from '../types.ts';
 	import Icon from '../ui/Icon.svelte';
 	import UnlockKeys from '../ui/UnlockKeys.svelte';
@@ -99,6 +101,27 @@
 	onDestroy(() => {
 		clearInterval(timer);
 		for (const f of feeds) f.stop();
+	});
+
+	// A live hint reloads that person's feed at once; one that comes during
+	// a load, once more after it. The two-minute refresh above stays for when
+	// hints can't come.
+	const again = new Set<MemberFeed>();
+	onDestroy(
+		onLive((h) => {
+			for (const f of feeds) {
+				if (!touchesFeed(h, f.memberId)) continue;
+				if (f.loading) again.add(f);
+				else void f.load(sinceMs(days));
+			}
+		})
+	);
+	$effect(() => {
+		for (const f of feeds) {
+			if (f.loading || !again.has(f)) continue;
+			again.delete(f);
+			untrack(() => void f.load(sinceMs(days)));
+		}
 	});
 
 	let multi = $derived(feeds.length > 1);

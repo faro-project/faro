@@ -84,6 +84,9 @@ pub async fn put_my_list(
     }
     block_lists::prune(&mut *tx, &s.user.id, list.version).await?;
     tx.commit().await?;
+    state.live().publish(crate::live::Hint::BlockList {
+        member: s.user.id.clone(),
+    });
     tracing::info!(member = %s.user.id, version = list.version, "block list stored");
     Ok((StatusCode::CREATED, Json(list.reference())))
 }

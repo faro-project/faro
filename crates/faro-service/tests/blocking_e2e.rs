@@ -189,3 +189,34 @@ async fn a_block_list_reaches_the_device_and_an_unblock_waits_announced_urgent()
     assert!(dev.status().blocking.waiting.is_empty());
     dev.shutdown().await;
 }
+
+/// A saved list reaches the device in seconds: the instance hints on the
+/// device's live connection, and the service sends its heartbeat at once
+/// instead of after `heartbeat_interval` (five minutes here).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_list_arrives_without_waiting_for_a_heartbeat() {
+    let w = World::new().await;
+    let dev = w.active_device(quiet_classifier()).await;
+    dev.wait("inbox key published", |s| s.blocking.inbox_key_published)
+        .await;
+    let key = inbox_key(&w, &dev).await;
+    let v1 = save(&w, &dev, &key, None, &["blocked.example"]).await;
+    heartbeat_until(&dev, "list 1", |s| s.blocking.list_version == Some(1)).await;
+
+    // No more pokes from here: only the hint can bring version 2.
+    let _v2 = save(
+        &w,
+        &dev,
+        &key,
+        Some(&v1),
+        &["blocked.example", "more.example"],
+    )
+    .await;
+    for _ in 0..100 {
+        if dev.status().blocking.list_version == Some(2) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("list 2 not applied: {:?}", dev.status().blocking);
+}

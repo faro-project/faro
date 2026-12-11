@@ -254,5 +254,6 @@ async fn store(
     // duplicate never gets here, so it can't stand in for a new one.
     crate::db::repo::devices::record_report(&mut *tx, &h.device_id, now).await?;
     tx.commit().await?;
+    state.live().feed(&h.member_id);
     Ok(())
 }

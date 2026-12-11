@@ -125,7 +125,7 @@ The browser signs it, then seals the signed bytes as one item (`seal_item`, PROT
 
 ### 6.3 Reaching the device
 
-- `HeartbeatResponse` gains `block_list_version` (additive). A device that sees a higher version than it holds fetches `GET /v1/devices/self/block-list`. A tightening reaches a computer within about 5 minutes (the heartbeat interval), sooner on the manifest refresh.
+- `HeartbeatResponse` gains `block_list_version` (additive). A device that sees a higher version than it holds fetches `GET /v1/devices/self/block-list`. A computer also keeps a live connection open ([PROTOCOL.md §9](PROTOCOL.md#9-live-hints)), on which the instance says when the member saves a list, and sends its heartbeat at once: a saved list reaches a connected computer in seconds. Without one (an instance that predates it, a proxy that doesn't pass WebSockets, or an Android phone, which doesn't keep one open) it arrives with the next heartbeat, within about 5 minutes.
 - The device opens the item with its inbox key, verifies the member signature against the member key pinned at enrollment, and refuses a version lower than or equal to its checkpoint. It stores the signed list and its checkpoint atomically, as `accept_manifest` does for the manifest (`crates/faro-core/src/outbox.rs`).
 - Every heartbeat carries the version the device has applied (`block_list_applied`, additive and signed). The web app shows **"New-Mac has block list 4; the latest is 5"** when a device lags, to the member and to allies.
 

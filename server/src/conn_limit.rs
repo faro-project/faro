@@ -38,6 +38,11 @@ pub struct Gate {
     counts: Counts,
 }
 
+/// A connection's permit, shared with its requests: a WebSocket keeps a
+/// clone so the connection's places stay taken until it closes.
+#[derive(Clone, Debug)]
+pub struct Held(pub Arc<Permit>);
+
 /// One admitted connection; dropping it frees its places.
 #[derive(Debug)]
 pub struct Permit {

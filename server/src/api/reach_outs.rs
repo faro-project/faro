@@ -326,6 +326,7 @@ pub async fn create(
         .ok_or_else(|| AppError::internal("reach out vanished"))?;
     let view = outgoing_view(&mut tx, row).await?;
     tx.commit().await?;
+    state.live().inbox(&people);
     tracing::info!(
         audience = audience.as_str(),
         recipients = people.len(),
@@ -359,6 +360,7 @@ pub async fn from_device(
     let id = messages::send_reach_out(&mut tx, &state, me, Audience::Allies, None, &people, None)
         .await?;
     tx.commit().await?;
+    state.live().inbox(&people);
     tracing::info!(recipients = people.len(), "reach out sent from a device");
     Ok((
         StatusCode::CREATED,
@@ -414,8 +416,12 @@ pub async fn answer(
     if first {
         crate::groups::tell_reach_out_answered(&mut tx, &id, &row.sender_id, me, now).await?;
     }
+    let sender = row.sender_id.clone();
     let view = incoming_view(&mut tx, me, row).await?;
     tx.commit().await?;
+    if first {
+        state.live().inbox([&sender]);
+    }
     Ok(Json(view))
 }
 

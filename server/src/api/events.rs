@@ -135,6 +135,9 @@ pub async fn post_batch(
             }
         }
     }
+    if last_seq != dev.last_seq {
+        state.live().feed(&dev.owner_user_id);
+    }
     Ok(Json(EventsBatchResponse {
         results,
         acked_through: last_seq,

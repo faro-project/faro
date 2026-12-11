@@ -35,6 +35,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 # The rustls under reqwest, adding no features: to tell a failed certificate
 # check from other transport errors, and to check Android's roots.
 rustls = { version = "0.23", default-features = false }
+# WebSocket framing for live hints (src/live.rs), over reqwest's upgraded
+# connection: no handshake or connect features, so no second HTTP or TLS
+# stack. MIT.
+tokio-tungstenite = { version = "0.29", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+base64.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # The iPhone verifies the instance's certificate with SecTrust, so the

@@ -115,6 +115,7 @@ async fn check_reported_head(
     .await?;
     if created {
         tracing::warn!(device = %dev.id, seq, "heartbeat reports a different chain");
+        state.live().feed(&dev.owner_user_id);
     }
     Ok(())
 }

@@ -365,6 +365,9 @@ pub async fn put_my_manifest(
     check_upload(&mut tx, &state, &s.user.id, &m, Change::Refresh).await?;
     let r = store(&mut tx, &m, state.now_ms()).await?;
     tx.commit().await?;
+    state.live().publish(crate::live::Hint::Manifest {
+        member: s.user.id.clone(),
+    });
     tracing::info!(member = %s.user.id, version = r.version, "recipient manifest stored");
     Ok((StatusCode::CREATED, Json(r)))
 }

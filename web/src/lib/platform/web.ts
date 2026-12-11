@@ -5,6 +5,7 @@ import { resolve } from '$app/paths';
 import { apiRequest } from '../api-core.ts';
 import { saveReturnTo } from '../return-to.ts';
 import { browserStore } from '../storage.ts';
+import { LiveSocket, type SocketLike } from '../live-hint.ts';
 import { fetchRequest } from './fetch.ts';
 import type { Platform, Transport } from './types.ts';
 
@@ -39,5 +40,27 @@ export const platform: Platform = {
 	instanceOrigin: () => location.origin,
 	redirect: () => null,
 	account: null,
-	biometric: null
+	biometric: null,
+	live(emit) {
+		const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+		const url = `${scheme}//${location.host}${base()}/v1/live`;
+		const socket = new LiveSocket(
+			{
+				open: () => {
+					const ws = new WebSocket(url);
+					const s: SocketLike = { onmessage: null, onclose: null, close: () => ws.close() };
+					ws.onmessage = (e) => s.onmessage?.(e);
+					ws.onclose = () => s.onclose?.();
+					return s;
+				},
+				now: () => Date.now(),
+				random: Math.random,
+				setTimer: (f, ms) => setTimeout(f, ms),
+				clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>)
+			},
+			emit
+		);
+		socket.start();
+		return () => socket.stop();
+	}
 };

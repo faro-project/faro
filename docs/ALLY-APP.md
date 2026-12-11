@@ -348,6 +348,7 @@ The code: `web/src/lib/keys/idle-lock.ts` and `keyring.svelte.ts`.
 Email is unchanged and remains how allies are told. The app adds a desktop notification while it is running.
 
 - **The poll.** The core asks each account for what is new: `GET /v1/ally/summary?since_ms=…` (new), one request per account, answering for every member the person supports (and themself): the newest receive time and the count of urgent and normal items since. Every 2 minutes with jitter, which is how often the feed page refreshes today, and at once when the computer wakes. It is metadata the feed already serves, without one request per member.
+- **Live hints.** On a computer the core also keeps a WebSocket open for each signed-in account (`GET /v1/live`, [PROTOCOL.md §9](PROTOCOL.md#9-live-hints)). When a feed the person reads or their inbox changes, it polls at once (hints that come together make one poll), so an urgent item notifies within seconds, and sends the window a `live-hint` event so the open page reloads. The two-minute poll stays for when hints can't come.
 - **The words** are the email's: *"Urgent: new alert for Sam on Laptop-X. Open Faro Ally to view."* The instance's name is added when the person has more than one account. Nothing decrypted is ever in a notification, even when the keys are unlocked: notification centres keep and sync their text.
 - **What notifies.** Urgent items, and reach outs. Normal items show as a count in the window.
 - **Clicking** opens the member's feed, which asks for the passphrase if the account is locked.
