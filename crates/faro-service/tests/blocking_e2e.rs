@@ -54,7 +54,7 @@ async fn save(
         version,
         prev_hash,
         issued_at_ms: w.t.clock_ms(),
-        delay_secs: 3600,
+        delay_secs: 24 * 3600,
         categories: vec!["gambling".into()],
         sites: sites.iter().map(|s| s.to_string()).collect(),
         allowed: vec![],
@@ -140,7 +140,7 @@ async fn a_block_list_reaches_the_device_and_an_unblock_waits_announced_urgent()
     }
     assert!(recorded, "the instance never saw block_list_applied");
 
-    // Version 2 unblocks later.example: it waits the hour, still blocked.
+    // Version 2 unblocks later.example: it waits the day, still blocked.
     save(&w, &dev, &key, Some(&v1), &["blocked.example"]).await;
     heartbeat_until(&dev, "the unblock waiting", |s| {
         s.blocking.list_version == Some(2) && s.blocking.waiting.len() == 1
@@ -153,7 +153,7 @@ async fn a_block_list_reaches_the_device_and_an_unblock_waits_announced_urgent()
         .iter()
         .any(|s| s == "later.example"));
     let waiting = dev.status().blocking.waiting[0];
-    assert!(waiting.remaining_ms <= 3_600_000);
+    assert!(waiting.remaining_ms <= 24 * 3_600_000);
 
     // Allies see the tightening (normal) and the request (urgent).
     let mut settings = Vec::new();
@@ -176,8 +176,8 @@ async fn a_block_list_reaches_the_device_and_an_unblock_waits_announced_urgent()
     assert!(settings.contains(&Urgency::Normal), "{settings:?}");
     assert!(settings.contains(&Urgency::Urgent), "{settings:?}");
 
-    // An hour on the boot clock (the computer asleep, say): it applies.
-    dev.boot.advance(3_600_000);
+    // A day on the boot clock (the computer asleep, say): it applies.
+    dev.boot.advance(24 * 3_600_000);
     let mut rx = filter.clone();
     tokio::time::timeout(
         Duration::from_secs(30),

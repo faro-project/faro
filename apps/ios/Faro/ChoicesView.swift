@@ -91,7 +91,7 @@ struct ChoicesView: View {
             .faroRows()
 
             Section {
-                Stepper(value: $draft.loosenDelayHours, in: 0...FaroSettings.maxLoosenDelayHours) {
+                Stepper(value: $draft.loosenDelayHours, in: FaroSettings.minLoosenDelayHours...FaroSettings.maxLoosenDelayHours) {
                     Text(delayText(draft.loosenDelayHours)).font(.mono(15, .medium))
                 }
             } header: {

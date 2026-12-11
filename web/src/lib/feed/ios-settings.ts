@@ -10,7 +10,7 @@
 //   ios.explicit_media, ios.app_removal_protection, ios.automatic_time
 //                            on | off
 //   ios.app_rating           4 | 9 | 12 | 17 | off
-//   ios.delay_hours          the wait before a loosening, 0 to 72
+//   ios.delay_hours          the wait before a loosening, 24 to 72 (0 from older apps)
 
 export interface SettingChangeEntry {
 	key: string;

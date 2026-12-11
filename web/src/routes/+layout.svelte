@@ -72,9 +72,11 @@
 		const r = session.user?.roles;
 		if (!r) return [];
 		const items: NavItem[] = [{ path: '/', label: 'Home', match: /^\/$/ }];
+		// Activity lists your own and the people you support, so it is for both roles.
+		if (r.member || r.ally)
+			items.push({ path: '/activity', label: 'Activity', match: /^\/activity/ });
 		if (r.member) {
 			items.push(
-				{ path: '/activity', label: 'Activity', match: /^\/activity/ },
 				{ path: '/computers', label: 'Computers', match: /^\/computers/ },
 				{ path: '/allies', label: 'Allies', match: /^\/allies/ }
 			);

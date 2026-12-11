@@ -149,14 +149,36 @@ fn reload(s: &BlockState) -> BlockState {
 }
 
 #[test]
-fn the_delay_rounds_up_to_whole_hours() {
-    assert_eq!(delay_hours(0), 0);
-    assert_eq!(delay_hours(1), 1);
-    assert_eq!(delay_hours(3600), 1);
-    assert_eq!(delay_hours(3601), 2);
+fn the_delay_rounds_up_to_whole_hours_from_24_to_72() {
+    // Under the minimum (a list saved when 0 was allowed): a day.
+    assert_eq!(delay_hours(0), 24);
+    assert_eq!(delay_hours(1), 24);
+    assert_eq!(delay_hours(3600), 24);
     assert_eq!(delay_hours(24 * 3600), 24);
+    assert_eq!(delay_hours(24 * 3600 + 1), 25);
     assert_eq!(delay_hours(72 * 3600), 72);
     assert_eq!(delay_hours(u32::MAX), 72);
+}
+
+#[test]
+fn a_list_saved_with_no_wait_still_waits_a_day() {
+    let mut fx = Fx::new();
+    let mut s = BlockState::new();
+    // A device with no list has no delay: the first list applies at once,
+    // allowed site and all.
+    let v1 = fx.next_list(None, &["a.com"], &["ok.example"], 0);
+    fx.accept(&mut s, &at("b", 0, T0), &v1).unwrap();
+    assert_eq!(sites(&s), vec!["a.com"]);
+    assert!(s.choices().set(setting::ALLOWED).contains("ok.example"));
+    assert_eq!(s.choices().delay_hours(), 24);
+    // Its delay of 0 is held to a day.
+    let v2 = fx.next_list(Some(&v1), &[], &["ok.example"], 0);
+    fx.accept(&mut s, &at("b", SEC, T0), &v2).unwrap();
+    assert_eq!(sites(&s), vec!["a.com"]);
+    assert_eq!(s.waiting(T0)[0].remaining_ms, 24 * HOUR);
+    assert!(!fx.tick(&mut s, &at("b", 24 * HOUR, T0)));
+    assert!(fx.tick(&mut s, &at("b", 24 * HOUR + SEC, T0)));
+    assert!(sites(&s).is_empty());
 }
 
 #[test]
@@ -314,10 +336,10 @@ fn a_bad_signature_is_refused() {
 fn an_unblock_waits_on_the_waited_clock_across_a_restart() {
     let mut fx = Fx::new();
     let mut s = BlockState::new();
-    let v1 = fx.next_list(None, &["a.com", "b.com"], &[], 3600);
+    let v1 = fx.next_list(None, &["a.com", "b.com"], &[], 24 * 3600);
     fx.accept(&mut s, &at("b", 0, T0), &v1).unwrap();
-    // Unblock b.com: it waits the hour in force.
-    let v2 = fx.next_list(Some(&v1), &["a.com"], &[], 3600);
+    // Unblock b.com: it waits the day in force.
+    let v2 = fx.next_list(Some(&v1), &["a.com"], &[], 24 * 3600);
     let r = fx
         .accept(&mut s, &heard(at("b", MIN, T0), T0), &v2)
         .unwrap();
@@ -329,18 +351,18 @@ fn an_unblock_waits_on_the_waited_clock_across_a_restart() {
     let request = s.pending().events.last().unwrap().clone();
     assert_eq!(request.kind, RequestKind::LoosenRequested);
     assert_eq!(request.suggested_urgency(), Urgency::Urgent);
-    assert_eq!(s.waiting(T0)[0].remaining_ms, HOUR);
+    assert_eq!(s.waiting(T0)[0].remaining_ms, 24 * HOUR);
 
     // 30 minutes on the boot clock, with the wall clock set two days on.
     assert!(!fx.tick(&mut s, &at("b", 31 * MIN, T0 + ms(48 * HOUR))));
-    assert_eq!(s.waiting(0)[0].remaining_ms, 30 * MIN);
+    assert_eq!(s.waiting(0)[0].remaining_ms, 24 * HOUR - 30 * MIN);
 
     // The computer restarts: a new boot, 10 minutes later by every clock.
     let mut s = reload(&s);
     let wall = T0 + ms(40 * MIN);
     assert!(!fx.tick(&mut s, &at("c", 5 * SEC, wall)));
     assert!(s.is_uncertain(), "paused until it reaches its instance");
-    assert_eq!(s.waiting(0)[0].remaining_ms, 30 * MIN);
+    assert_eq!(s.waiting(0)[0].remaining_ms, 24 * HOUR - 30 * MIN);
     // Wall clock set forward a week while uncertain: nothing.
     assert!(!fx.tick(&mut s, &at("c", 6 * SEC, wall + ms(168 * HOUR))));
     assert_eq!(sites(&s), vec!["a.com", "b.com"]);
@@ -349,7 +371,7 @@ fn an_unblock_waits_on_the_waited_clock_across_a_restart() {
     fx.tick(&mut s, &heard(at("c", 7 * SEC, wall), T0 + ms(40 * MIN)));
     assert!(!s.is_uncertain());
     let left = s.waiting(0)[0].remaining_ms;
-    assert!(left > 0 && left <= 30 * MIN, "{left}");
+    assert!(left > 0 && left <= 24 * HOUR - 30 * MIN, "{left}");
     assert_eq!(sites(&s), vec!["a.com", "b.com"]);
 
     // Once the boot clock has made up the rest, it applies, once.
@@ -397,16 +419,16 @@ fn re_adding_a_site_cancels_its_unblock() {
 fn allowing_a_site_and_shortening_the_delay_wait_too() {
     let mut fx = Fx::new();
     let mut s = BlockState::new();
-    let v1 = fx.next_list(None, &[], &[], 2 * 3600);
+    let v1 = fx.next_list(None, &[], &[], 25 * 3600);
     fx.accept(&mut s, &at("b", 0, T0), &v1).unwrap();
-    // 1.5 h rounds up to 2: no change to the delay at all.
-    let v2 = fx.next_list(Some(&v1), &[], &["work.example"], 5400);
+    // 24.5 h rounds up to 25: no change to the delay at all.
+    let v2 = fx.next_list(Some(&v1), &[], &["work.example"], 24 * 3600 + 1800);
     fx.accept(&mut s, &at("b", SEC, T0), &v2).unwrap();
-    assert_eq!(s.choices().delay_hours(), 2);
+    assert_eq!(s.choices().delay_hours(), 25);
     assert_eq!(s.pending().items.len(), 1);
     assert!(s.choices().set(setting::ALLOWED).is_empty());
-    assert!(!fx.tick(&mut s, &at("b", 2 * HOUR, T0)));
-    assert!(fx.tick(&mut s, &at("b", 2 * HOUR + SEC, T0)));
+    assert!(!fx.tick(&mut s, &at("b", 25 * HOUR, T0)));
+    assert!(fx.tick(&mut s, &at("b", 25 * HOUR + SEC, T0)));
     assert!(s.choices().set(setting::ALLOWED).contains("work.example"));
 }
 
@@ -417,13 +439,13 @@ fn allowing_a_site_and_shortening_the_delay_wait_too() {
 fn a_crash_between_steps_loses_no_event_and_applies_nothing_early() {
     let mut fx = Fx::new();
     let mut s = BlockState::new();
-    let v1 = fx.next_list(None, &["a.com"], &[], 3600);
+    let v1 = fx.next_list(None, &["a.com"], &[], 24 * 3600);
     fx.accept(&mut s, &at("b", 0, T0), &v1).unwrap();
     let saved = reload(&s);
 
     // Unblock a.com, claim the events, crash before saving: the next run
     // has the old state, fetches the list again and asks again.
-    let v2 = fx.next_list(Some(&v1), &[], &[], 3600);
+    let v2 = fx.next_list(Some(&v1), &[], &[], 24 * 3600);
     fx.accept(&mut s, &at("b", SEC, T0), &v2).unwrap();
     s.claim_events(T0);
     let mut s = saved;
@@ -450,7 +472,7 @@ fn a_crash_between_steps_loses_no_event_and_applies_nothing_early() {
     assert!(!s.has_events());
 
     // Crash and restart repeatedly with the wall clock racing ahead: the
-    // unblock never applies before an hour has really passed.
+    // unblock never applies before a day has really passed.
     let mut real = 2 * SEC;
     for boot in 0..10 {
         real += 5 * MIN;
@@ -466,11 +488,11 @@ fn a_crash_between_steps_loses_no_event_and_applies_nothing_early() {
         &mut s,
         &heard(at("boot9", 2 * SEC, T0 + ms(real)), T0 + ms(real)),
     );
-    assert_eq!(sites(&s), vec!["a.com"], "{real} ms is under the hour");
+    assert_eq!(sites(&s), vec!["a.com"], "{real} ms is under the day");
     let left = s.waiting(0)[0].remaining_ms;
-    assert!(left >= HOUR - real, "{left}");
+    assert!(left >= 24 * HOUR - real, "{left}");
     assert!(
-        left < HOUR - real + 2 * SEC,
+        left < 24 * HOUR - real + 2 * SEC,
         "the restarts were credited: {left}"
     );
     assert!(fx.tick(&mut s, &at("boot9", 2 * SEC + left, T0)));

@@ -38,7 +38,8 @@ public struct FaroSettings: Codable, Equatable, Sendable {
     public var shieldAppCategories: [String]
     public var shieldWebDomains: [String]
     public var shieldWebDomainCategories: [String]
-    /// How long a loosening waits, in hours, 0 to 72 (docs/IOS.md §9).
+    /// How long a loosening waits, in hours, 24 to 72 (docs/IOS.md §9).
+    /// Settings saved when 0 was allowed are read as 24.
     public var loosenDelayHours: Int
     /// Counts up each time the settings are saved by any process. The tunnel
     /// compares it with the copy in its provider configuration to choose the
@@ -46,12 +47,13 @@ public struct FaroSettings: Codable, Equatable, Sendable {
     public var generation: Int
 
     public static let defaultLoosenDelayHours = 24
+    public static let minLoosenDelayHours = 24
     public static let maxLoosenDelayHours = 72
 
-    /// `hours` kept inside 0 to ``maxLoosenDelayHours``: what a saved or
-    /// changed delay counts as.
+    /// `hours` kept inside ``minLoosenDelayHours`` to ``maxLoosenDelayHours``:
+    /// what a saved or changed delay counts as.
     public static func clampDelayHours(_ hours: Int) -> Int {
-        min(max(hours, 0), maxLoosenDelayHours)
+        min(max(hours, minLoosenDelayHours), maxLoosenDelayHours)
     }
 
     public init(
@@ -107,7 +109,7 @@ public struct FaroSettings: Codable, Equatable, Sendable {
             generation: try c.decodeIfPresent(Int.self, forKey: .generation) ?? 0)
     }
 
-    /// The delay in seconds, kept inside 0 to 72 hours.
+    /// The delay in seconds, kept inside 24 to 72 hours.
     public var loosenDelaySecs: Int64 {
         Int64(FaroSettings.clampDelayHours(loosenDelayHours)) * 3600
     }
