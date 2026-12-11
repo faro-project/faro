@@ -53,6 +53,7 @@ Tags in use:
 | `faro/update-envelope/v1` | Update metadata signing input (§8) |
 | `faro/person-endorsement/v1` | Signer's record that they compared codes with a person (§5.2) |
 | `faro/device-endorsement/v2` | Member-signed device key, with the `min_manifest` anchor (§5) |
+| `faro/device-name/v1` | Member-signed name of one of their devices (§5) |
 | `faro/member-enc-key/v1` | An account's encryption key binding (§4.3, §5) |
 | `faro/recipient-manifest/v4` | Member-signed, versioned recipient list (§5.1) |
 | `faro/key-id/v1` | Key identifier |
@@ -186,7 +187,7 @@ A reader that doesn't know a key shows it as `key: old → new`.
 
 The instance knows every recipient's public key and sealed boxes are anonymous, so a valid seal proves nothing about who wrote an item. The web app therefore checks every event and report in `GET /v1/ally/feed` against the device's signature before it shows it, the same way for the member and for allies (`web/src/lib/feed/verify.ts`, `open.ts`; the encodings are `web/src/lib/crypto/event.ts`, checked against the `event_chain` and `report_header` test vectors).
 
-**What the instance serves.** Each `event` and `report` item carries `header` (the `EventHeader` or `ReportHeader` as the device signed it) and `sig`. The response carries `device_endorsements`: `device_id` to the member-signed `Signed<DeviceEndorsement>` of each device in the page. `GET /v1/ally/chain?member_id=&device_id=&from_seq=&limit=` (at most 1000 per page, the same access as the feed) serves one device's stored headers in ascending `seq` as `{received_at_ms, header, sig}`, including the urgency `none` events the feed leaves out, with `has_more`. All of these fields are additive: older readers ignore them.
+**What the instance serves.** Each `event` and `report` item carries `header` (the `EventHeader` or `ReportHeader` as the device signed it) and `sig`. The response carries `device_endorsements`: `device_id` to the member-signed `Signed<DeviceEndorsement>` of each device in the page, and `device_names`: `device_id` to the member-signed `Signed<DeviceName>` (§5) of each device in the page that has one, which the member stores with `PUT /v1/me/devices/{id}/name` (the instance keeps only one newer than the last). A reader shows a device's name from it only if it verifies under the member key and names this instance, member and device; otherwise it names the device from a report it signed, or not at all. `GET /v1/ally/chain?member_id=&device_id=&from_seq=&limit=` (at most 1000 per page, the same access as the feed) serves one device's stored headers in ascending `seq` as `{received_at_ms, header, sig}`, including the urgency `none` events the feed leaves out, with `has_more`. All of these fields are additive: older readers ignore them.
 
 **The member key.** Everything is checked against the member's signing key, from a source the reader trusts:
 
@@ -410,6 +411,7 @@ The digits do nothing for a person who is led to scan a code that isn't their ow
 An account's Ed25519 signing key (§4.3) is the root of trust for what it signs. For a member, that is their key directory: the devices that report for them and the people they share with. The instance stores endorsements but cannot forge them.
 
 - `DeviceEndorsement {instance_id, member_id, device_id, device_sign_pubkey, endorsed_at_ms, min_manifest}`: the member vouches for a device key. `min_manifest` is a `ManifestRef {version, hash}` (§5.1): the manifest that was current when the member approved the device, which the device's first accepted manifest must match or exceed.
+- `DeviceName {instance_id, member_id, device_id, name, named_at_ms}`: what the member calls one of their devices (1 to 64 characters, no controls, no surrounding spaces). The member's web app signs it when the member approves the device, and for a device approved before names were signed, when the member next opens their computers page. A reader who has no device list of the member's (an ally) names the device from it, so the instance can't relabel one computer as another. It is a separate statement, not a field of `DeviceEndorsement`, because devices already check the endorsement's bytes: a new field would stop older devices from activating. Of several for a device, the newest `named_at_ms` wins.
 - `PersonEndorsement {instance_id, signer_id, subject_id, subject_sign_pubkey, endorsed_at_ms}`: the signer compared the safety code with the subject and it matched. It says that the signer verified the person who holds that signing key (§5.2). It is signed by the signer, and a member's approval of an ally is one.
 - `MemberEncKeyBinding {instance_id, member_id, member_enc_pubkey, endorsed_at_ms}`: an account binds its own encryption key to its signing key (§4.3). `member_id` is the account's id.
 
@@ -418,6 +420,7 @@ Each is signed with its signer's Ed25519 account key over its `signing_bytes` (s
 | Structure | `signing_bytes` |
 |---|---|
 | `DeviceEndorsement` | `Canonical("faro/device-endorsement/v2").str(instance_id).str(member_id).str(device_id).fixed(device_sign_pubkey).i64(endorsed_at_ms).u64(min_manifest.version).fixed(min_manifest.hash)` |
+| `DeviceName` | `Canonical("faro/device-name/v1").str(instance_id).str(member_id).str(device_id).str(name).i64(named_at_ms)` |
 | `PersonEndorsement` | `Canonical("faro/person-endorsement/v1").str(instance_id).str(signer_id).str(subject_id).fixed(subject_sign_pubkey).i64(endorsed_at_ms)` |
 | `MemberEncKeyBinding` | `Canonical("faro/member-enc-key/v1").str(instance_id).str(member_id).fixed(member_enc_pubkey).i64(endorsed_at_ms)` |
 

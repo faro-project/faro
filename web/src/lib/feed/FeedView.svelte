@@ -13,7 +13,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { describeError } from '../api.ts';
 	import type { AccountPublicKeys } from '../crypto/account.ts';
-	import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
+	import type { DeviceEndorsement, DeviceName, Signed } from '../crypto/proto.ts';
 	import { count, dateTime } from '../format.ts';
 	import { instance } from '../instance.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
@@ -50,6 +50,7 @@
 		checkEntry,
 		deviceKeys,
 		passed,
+		signedDeviceNames,
 		type ChainCheck,
 		type Gap,
 		type ItemCheck,
@@ -99,6 +100,7 @@
 	let serverPlatforms = $state<Record<string, Platform>>({});
 	let learnedIos = $state<Record<string, true>>({});
 	let endorsements = $state<Record<string, Signed<DeviceEndorsement>>>({});
+	let servedNames = $state<Record<string, Signed<DeviceName>>>({});
 	let loadedSince = $state(0);
 	let blockLists = $state<BlockListStatus | undefined>(undefined);
 	type Chain =
@@ -117,6 +119,7 @@
 			truncated = r.truncated;
 			serverPlatforms = r.platforms;
 			endorsements = r.endorsements;
+			servedNames = r.names;
 			blockLists = r.blockLists;
 			loadedSince = since;
 			// A history that failed to load is fetched again.
@@ -205,7 +208,9 @@
 
 	function device(id: string | null): string {
 		if (!id) return 'A computer';
-		return deviceNames[id] ?? learnedNames[id] ?? 'A computer';
+		// The member's own list, then what the member signed (an ally has no
+		// list), then what a computer's signed report called itself.
+		return deviceNames[id] ?? signedNames[id] ?? learnedNames[id] ?? 'A computer';
 	}
 
 	// ---- Checking (verify.ts) ----------------------------------------------
@@ -227,6 +232,13 @@
 			personEndorsements.endorsedKey(inst, k, memberId)
 		);
 	});
+
+	/** The names the member signed, checked against the member key. */
+	let signedNames = $derived(
+		memberKey && instance.info
+			? signedDeviceNames(memberKey, instance.info.instance_id, memberId, servedNames)
+			: {}
+	);
 
 	let keys = $derived(
 		memberKey && instance.info

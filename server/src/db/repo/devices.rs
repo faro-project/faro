@@ -371,6 +371,48 @@ pub async fn endorsements_for_owner<'e>(
     .collect()
 }
 
+/// Store the member-signed name of one of `owner`'s devices that is not
+/// removed. `false` if there is no such device.
+pub async fn set_name_sig<'e>(
+    e: impl Executor<'e, Database = Any>,
+    id: &DeviceId,
+    owner: &UserId,
+    name_json: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE devices SET name_sig = $1
+         WHERE id = $2 AND owner_user_id = $3 AND status <> 'removed'",
+    )
+    .bind(name_json)
+    .bind(id.as_str())
+    .bind(owner.as_str())
+    .execute(e)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// The stored `Signed<DeviceName>` JSON of each of a member's devices that
+/// has one, removed ones included (the feed still shows their history).
+pub async fn name_sigs_for_owner<'e>(
+    e: impl Executor<'e, Database = Any>,
+    owner: &UserId,
+) -> Result<Vec<(DeviceId, String)>, sqlx::Error> {
+    sqlx::query(
+        "SELECT id, name_sig FROM devices WHERE owner_user_id = $1 AND name_sig IS NOT NULL",
+    )
+    .bind(owner.as_str())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            DeviceId::new(row.try_get::<String, _>("id")?),
+            row.try_get::<String, _>("name_sig")?,
+        ))
+    })
+    .collect()
+}
+
 /// The platform of each of a member's devices, removed ones included: a
 /// goodbye is the last thing a removed device says, and the feed still shows
 /// it. Platform is not secret from anyone who can read the feed.

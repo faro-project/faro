@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 const TAG_RECIPIENT_MANIFEST: &str = "faro/recipient-manifest/v4";
 const TAG_PERSON_ENDORSEMENT: &str = "faro/person-endorsement/v1";
 const TAG_DEVICE_ENDORSEMENT: &str = "faro/device-endorsement/v2";
+const TAG_DEVICE_NAME: &str = "faro/device-name/v1";
 const TAG_MEMBER_SELF: &str = "faro/member-enc-key/v1";
 const TAG_KEY_ID: &str = "faro/key-id/v1";
 const TAG_SAFETY: &str = "faro/safety-code/v1";
@@ -405,6 +406,51 @@ impl DeviceEndorsement {
             .u64(self.min_manifest.version)
             .fixed(self.min_manifest.hash.as_bytes())
             .finish()
+    }
+}
+
+/// Longest a [`DeviceName`] may be, in scalar values: the instance's limit
+/// for the name a device enrolls with.
+pub const MAX_DEVICE_NAME_CHARS: usize = 64;
+
+/// "On instance I, member M calls their device D `name`" (PROTOCOL.md §5).
+/// The member signs it when they approve the device, and for a device
+/// approved before names were signed, the next time they open their
+/// computers page. Readers who don't hold the member's device list (an
+/// ally's feed) name the device from it without trusting the instance.
+///
+/// It is separate from [`DeviceEndorsement`] on purpose: devices already
+/// check the endorsement's bytes, so a new field there would stop devices of
+/// older versions from activating. Of several, the newest `named_at_ms`
+/// wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceName {
+    pub instance_id: InstanceId,
+    pub member_id: UserId,
+    pub device_id: DeviceId,
+    pub name: String,
+    pub named_at_ms: i64,
+}
+
+impl DeviceName {
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        Canonical::new(TAG_DEVICE_NAME)
+            .str(self.instance_id.as_str())
+            .str(self.member_id.as_str())
+            .str(self.device_id.as_str())
+            .str(&self.name)
+            .i64(self.named_at_ms)
+            .finish()
+    }
+
+    /// Whether the name is one a reader may show: 1 to
+    /// [`MAX_DEVICE_NAME_CHARS`] scalar values, no controls, and no
+    /// surrounding spaces.
+    pub fn name_is_valid(&self) -> bool {
+        let n = self.name.chars().count();
+        (1..=MAX_DEVICE_NAME_CHARS).contains(&n)
+            && !self.name.chars().any(char::is_control)
+            && self.name.trim() == self.name
     }
 }
 

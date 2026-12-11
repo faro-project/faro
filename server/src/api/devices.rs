@@ -40,7 +40,7 @@ use axum::Json;
 use faro_crypto::random_bytes;
 use faro_proto::api::{EnrollRequest, EnrollResponse, Platform, ServerAlertKind};
 use faro_proto::block::DeviceInboxKey;
-use faro_proto::keys::{key_id, DeviceEndorsement, ManifestRef, Signed};
+use faro_proto::keys::{key_id, DeviceEndorsement, DeviceName, ManifestRef, Signed};
 use faro_proto::{DeviceId, SignPublicKey, UserId};
 use serde::{Deserialize, Serialize};
 
@@ -244,12 +244,19 @@ pub struct DeviceSummary {
     /// (absent when there is no list): the lag warning compares the two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_list_version: Option<u64>,
+    /// The member-signed name (PROTOCOL.md §5, `DeviceName`) once the
+    /// member's web app has signed one. Only `GET /v1/me/devices` fills it:
+    /// the web app signs the name again when this is absent, doesn't verify
+    /// under the member's current key, or names something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_name: Option<Signed<DeviceName>>,
 }
 
 impl From<&DeviceRow> for DeviceSummary {
     fn from(d: &DeviceRow) -> Self {
         DeviceSummary {
             inbox_key: None,
+            signed_name: None,
             block_list_applied: d.block_list_applied,
             block_list_version: None,
             device_id: d.id.clone(),
@@ -275,10 +282,17 @@ pub async fn list_my_devices(
     let latest = block_lists::latest_ref(state.db().pool(), &s.user.id)
         .await?
         .map(|l| l.version);
+    let mut names: std::collections::HashMap<DeviceId, Signed<DeviceName>> =
+        devices::name_sigs_for_owner(state.db().pool(), &s.user.id)
+            .await?
+            .into_iter()
+            .filter_map(|(id, json)| Some((id, serde_json::from_str(&json).ok()?)))
+            .collect();
     Ok(Json(
         rows.iter()
             .map(|d| DeviceSummary {
                 inbox_key: keys.remove(&d.id),
+                signed_name: names.remove(&d.id),
                 block_list_version: latest,
                 ..DeviceSummary::from(d)
             })
@@ -434,6 +448,75 @@ pub async fn endorse(
         device_id: device.id,
         status: DeviceStatus::Active.as_str().to_owned(),
     }))
+}
+
+/// `PUT /v1/me/devices/{id}/name`: the member's signed name for one of their
+/// devices (PROTOCOL.md §5, `DeviceName`), which an ally's feed names the
+/// device by. It must name this instance, the member and the device, be a
+/// name a reader may show, verify under the member's account key, and be
+/// newer than the one stored. The device's own `name` is left as it
+/// enrolled.
+pub async fn put_device_name(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    s: SessionUser,
+    ApiJson(req): ApiJson<Signed<DeviceName>>,
+) -> AppResult<StatusCode> {
+    s.require_member()?;
+    s.require_not_being_deleted()?;
+    let id = DeviceId::new(id);
+    if !id.is_well_formed() {
+        return Err(AppError::NotFound);
+    }
+    let n = &req.body;
+    if &n.instance_id != state.instance_id() || n.member_id != s.user.id || n.device_id != id {
+        return Err(AppError::bad_request(
+            "device_name_mismatch",
+            "the name must name this instance, your account and this device",
+        ));
+    }
+    if !n.name_is_valid() {
+        return Err(AppError::bad_request(
+            "invalid_device_name",
+            "a device name is 1 to 64 characters, with no control characters or surrounding spaces",
+        ));
+    }
+    let mut tx = state.db().begin_write().await?;
+    super::account::refuse_if_being_deleted(&mut *tx, &s.user.id).await?;
+    // Someone else's device is indistinguishable from a missing one.
+    let device = devices::by_id(&mut *tx, &id)
+        .await?
+        .filter(|d| d.owner_user_id == s.user.id && d.status != DeviceStatus::Removed)
+        .ok_or(AppError::NotFound)?;
+    let member_key = account_keys::sign_pubkey(&mut *tx, &s.user.id)
+        .await?
+        .ok_or_else(super::keys::keys_required)?;
+    faro_crypto::verify_signed(&member_key, &req).map_err(|_| {
+        AppError::bad_request(
+            "bad_device_name_signature",
+            "the name is not signed by your account key",
+        )
+    })?;
+    let stored = devices::name_sigs_for_owner(&mut *tx, &s.user.id)
+        .await?
+        .into_iter()
+        .find(|(d, _)| *d == device.id)
+        .and_then(|(_, json)| serde_json::from_str::<Signed<DeviceName>>(&json).ok());
+    if let Some(old) = stored {
+        if old.body.named_at_ms >= n.named_at_ms {
+            return Err(AppError::conflict(
+                "stale_device_name",
+                "a newer name is already stored for this device",
+            ));
+        }
+    }
+    let json =
+        serde_json::to_string(&req).map_err(|_| AppError::internal("cannot serialize name"))?;
+    if !devices::set_name_sig(&mut *tx, &device.id, &s.user.id, &json).await? {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /v1/devices/self` response.

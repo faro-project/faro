@@ -10,6 +10,9 @@
 	//    list (`min_manifest`). That list is checked against the highest one
 	//    this browser has signed or seen (no rollback to a list that still
 	//    names a removed ally) and shown, names and key ids, before approving.
+	//    It also signs the computer's name (PROTOCOL.md §5, `DeviceName`), so
+	//    allies' feeds can name it; computers approved before that are named
+	//    on the next visit (`device-names.ts`).
 	// 3. Removing an active computer stops its monitoring, so the server
 	//    alerts the member's allies (urgent, can't be switched off).
 
@@ -29,6 +32,7 @@
 	} from '#lib/crypto/proto.ts';
 	import { ago, date, dateTime } from '#lib/format.ts';
 	import { reissueIfNeeded } from '#lib/blocking-api.ts';
+	import { namePath, needsSignedName, signName, type Namer } from '#lib/device-names.ts';
 	import { buildEnrollLink } from '#lib/enroll-link.ts';
 	import { platform } from '#platform';
 	import { anyBehind, lagText } from '#lib/feed/block-settings.ts';
@@ -105,6 +109,45 @@
 			loadedFor = u.id;
 			void load();
 		}
+	});
+
+	/** Who signs device names here, once the keys are open. */
+	function namer(): Namer | null {
+		const keys = keyring.for(session.user?.id);
+		const inst = instance.info;
+		if (!keys || !inst) return null;
+		return {
+			instanceId: inst.instance_id,
+			memberId: keys.userId,
+			signSeed: keys.signSeed,
+			signPk: keys.signPk
+		};
+	}
+
+	/** Sign and store `d`'s name. Best effort: allies fall back to other names. */
+	async function nameDevice(d: DeviceSummary, n: Namer): Promise<boolean> {
+		try {
+			await api.put(namePath(d.device_id), signName(d, n, Date.now()));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	// Computers approved before names were signed, or whose name was signed
+	// with keys since replaced, are named for allies once per visit.
+	let namesTried = false;
+	$effect(() => {
+		const n = namer();
+		if (namesTried || !n || !devices || deleting) return;
+		const unnamed = devices.filter((d) => needsSignedName(d, n));
+		namesTried = true;
+		if (unnamed.length === 0) return;
+		void (async () => {
+			let any = false;
+			for (const d of unnamed) any = (await nameDevice(d, n)) || any;
+			if (any) await load();
+		})();
 	});
 
 	// A computer approved before it had a list key, or before blocking was on
@@ -291,6 +334,8 @@
 				}
 				throw e;
 			}
+			const n = namer();
+			if (n) await nameDevice(d, n);
 			const listNote = await reissueList(keys.userId, inst.instance_id, d, body);
 			done = `${d.name} is approved. It starts monitoring within a minute.${listNote}`;
 			review = null;

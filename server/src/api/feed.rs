@@ -45,7 +45,7 @@ use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use faro_proto::api::{ChainLink, FeedItem, Platform, ServerAlertKind};
-use faro_proto::keys::{DeviceEndorsement, Signed};
+use faro_proto::keys::{DeviceEndorsement, DeviceName, Signed};
 use faro_proto::report::ReportHeader;
 use faro_proto::{DeviceId, EventHeader, Signature, UserId};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,13 @@ pub struct FeedResponse {
     /// none (never endorsed) is left out. Absent from older instances.
     #[serde(default)]
     pub device_endorsements: BTreeMap<String, Signed<DeviceEndorsement>>,
+    /// The member-signed name of each device in `items` that has one
+    /// (`device_id` to `Signed<DeviceName>`, PROTOCOL.md §5), as the member
+    /// uploaded it: what a reader without the member's device list (an ally)
+    /// names the device by, once it verifies under the member's key. Absent
+    /// from older instances.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_names: BTreeMap<String, Signed<DeviceName>>,
     /// Which block list each of the member's devices has applied
     /// (BLOCKING.md 6.3), for the lag warning. Absent until the member has
     /// a list, and from older instances. The versions are what the instance
@@ -243,6 +250,7 @@ pub async fn get_feed(
     }
     let mut device_platforms = BTreeMap::new();
     let mut device_endorsements = BTreeMap::new();
+    let mut device_names = BTreeMap::new();
     let wanted: std::collections::HashSet<&str> = items
         .iter()
         .filter_map(|e| match &e.item {
@@ -262,6 +270,13 @@ pub async fn get_feed(
             if wanted.contains(id.as_str()) {
                 if let Some(e) = parse_stored::<Signed<DeviceEndorsement>>(&json) {
                     device_endorsements.insert(id.as_str().to_owned(), e);
+                }
+            }
+        }
+        for (id, json) in devices::name_sigs_for_owner(&mut *conn, &member).await? {
+            if wanted.contains(id.as_str()) {
+                if let Some(n) = parse_stored::<Signed<DeviceName>>(&json) {
+                    device_names.insert(id.as_str().to_owned(), n);
                 }
             }
         }
@@ -290,6 +305,7 @@ pub async fn get_feed(
         member_id: member,
         device_platforms,
         device_endorsements,
+        device_names,
         items,
         next_cursor,
         has_more,

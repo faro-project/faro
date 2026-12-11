@@ -1,6 +1,7 @@
 import type { AccountPublicKeys } from './crypto/account.ts';
 import type {
 	DeviceEndorsement,
+	DeviceName,
 	DeviceInboxKey,
 	ManifestRef,
 	MemberEncKeyBinding,
@@ -483,6 +484,12 @@ export interface DeviceSummary {
 	block_list_applied?: number;
 	/** The member's latest block list version; absent when there is none. */
 	block_list_version?: number;
+	/**
+	 * The member-signed name, once one was stored (PROTOCOL.md §5). Not
+	 * trusted: the Computers page signs again when it doesn't verify under
+	 * the member's key or names something else.
+	 */
+	signed_name?: Signed<DeviceName>;
 }
 
 /** `POST /v1/me/enroll-codes` */
@@ -667,6 +674,8 @@ export interface FeedResponse {
 	device_platforms?: Record<string, Platform>;
 	/** The member-signed endorsement of each device in `items`. */
 	device_endorsements?: Record<string, Signed<DeviceEndorsement>>;
+	/** The member-signed name of each device in `items` that has one (PROTOCOL.md §5). */
+	device_names?: Record<string, Signed<DeviceName>>;
 	/** Which block list each device has (BLOCKING.md §6.3); absent until there is a list. */
 	block_lists?: BlockListStatus;
 }
