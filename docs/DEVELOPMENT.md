@@ -175,7 +175,7 @@ npm run vectors     # rewrite the vectors' from_web part after changing web/src/
 | `/computers` | members | Enrollment codes and links (with `m`), approving and removing computers |
 | `/allies` | members | Inviting allies, safety codes, approving and removing them, re-signing after one leaves |
 | `/blocking` | members | The website block list, its categories, the unblock delay, and which computers have the latest version (BLOCKING.md §6) |
-| `/activity` | members | Their own feed, decrypted with their key: what their allies see |
+| `/activity` | members, allies | One list: their own feed (what their allies see) and the feeds of everyone they support, newest first, with a person picker beside the time range and Everything / Urgent / Reports. Each person's items are checked on their own (`feed/member-feed.svelte.ts`) |
 | `/supporting`, `/supporting/member?id=` | allies | The members they support, each member's feed, notification settings, safety code, leaving |
 | `/groups`, `/groups/view?id=` | everyone | Their groups, the directory of listed groups and join requests; one group's people, meetings, reach out, check-ins, sharing and (for facilitators) management (GROUPS.md) |
 | `/group-invite` | invitees | Read and answer a group invitation |
