@@ -35,8 +35,8 @@
 use crate::api::{
     account, admin, allies, auth, block_lists, branding, devices, endorsements, events, feed,
     group_listing, group_posts, group_roster, group_sharing, groups, heartbeat, invites,
-    key_transfers, keys, manifests, prefs, privacy, proposals, push, reach_outs, reports, sessions,
-    setup, summary, well_known,
+    key_transfers, keys, live, manifests, prefs, privacy, proposals, push, reach_outs, reports,
+    sessions, setup, summary, well_known,
 };
 use crate::error::AppError;
 use crate::ratelimit;
@@ -180,6 +180,9 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             "/v1/invites/{token}/join",
             post(invites::join.layer(limited.clone())),
         )
+        // Live hints (WebSockets; crate::live).
+        .route("/v1/live", get(live::person))
+        .route("/v1/devices/self/live", get(live::device))
         .route("/v1/me/allies", get(allies::list_my_allies))
         .route("/v1/me/allies/{ally_id}", delete(allies::remove))
         .route("/v1/me/allies/{ally_id}/approve", post(allies::approve))

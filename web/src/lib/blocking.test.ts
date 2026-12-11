@@ -93,6 +93,22 @@ test('nothing is on by default, and the wait starts at 24 hours', () => {
 	});
 });
 
+test('a list saved with less than the minimum wait reads as the minimum', () => {
+	const list = {
+		instance_id: 'ins_1',
+		member_id: 'usr_1',
+		version: 1,
+		prev_hash: '',
+		issued_at_ms: 0,
+		delay_secs: 0,
+		categories: [],
+		sites: ['a.com'],
+		allowed: []
+	};
+	assert.equal(choiceOf(list).delay_secs, 86400);
+	assert.equal(choiceOf({ ...list, delay_secs: 48 * 3600 }).delay_secs, 48 * 3600);
+});
+
 test('what a save would loosen', () => {
 	const prev = {
 		delay_secs: 86400,
@@ -125,9 +141,13 @@ test('what a save would loosen', () => {
 test('a choice outside the limits is refused', () => {
 	const c = choiceOf(null);
 	assert.equal(choiceProblem(c), null);
-	assert.match(choiceProblem({ ...c, delay_secs: 73 * 3600 }) ?? '', /0 to 72/);
-	assert.match(choiceProblem({ ...c, delay_secs: -1 }) ?? '', /0 to 72/);
-	assert.match(choiceProblem({ ...c, delay_secs: 90 }) ?? '', /whole number|0 to 72/);
+	assert.match(choiceProblem({ ...c, delay_secs: 73 * 3600 }) ?? '', /24 to 72/);
+	assert.match(choiceProblem({ ...c, delay_secs: -1 }) ?? '', /24 to 72/);
+	assert.match(choiceProblem({ ...c, delay_secs: 90 }) ?? '', /whole number|24 to 72/);
+	// The minimum wait is 24 hours: nothing shorter is signed.
+	assert.match(choiceProblem({ ...c, delay_secs: 0 }) ?? '', /24 to 72/);
+	assert.match(choiceProblem({ ...c, delay_secs: 23 * 3600 }) ?? '', /24 to 72/);
+	assert.equal(choiceProblem({ ...c, delay_secs: 24 * 3600 }), null);
 	const many = Array.from({ length: 2001 }, (_, i) => `s${i}.com`);
 	assert.match(choiceProblem({ ...c, sites: many }) ?? '', /at most 2000/);
 });
@@ -472,6 +492,8 @@ test('Keep it blocked saves a list that puts the change back', () => {
 		['gambling', 'adult']
 	);
 	assert.equal(keepBlocked(choice, w(BLOCK_SETTING.delayHours, '24', '1')).delay_secs, 86400);
+	// An old shorter wait is put back as the minimum.
+	assert.equal(keepBlocked(choice, w(BLOCK_SETTING.delayHours, '2', '1')).delay_secs, 86400);
 	// The input is not changed, and a list that already has it needs no save.
 	assert.deepEqual(choice.sites, ['b.com']);
 	assert.equal(alreadyKept(choice, w(BLOCK_SETTING.site, 'b.com')), true);

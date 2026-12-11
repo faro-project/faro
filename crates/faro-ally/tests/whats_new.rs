@@ -340,3 +340,46 @@ async fn a_relay_that_cannot_be_reached_turns_nothing_on() {
     assert_eq!(inst.registrations().await, 0);
     drop(relay);
 }
+
+#[tokio::test]
+async fn a_computer_hears_of_a_new_item_at_once() {
+    let mut inst = instance(None).await;
+    let app = App::desktop();
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    core.summary_refresh().await;
+    let live = {
+        let core = core.clone();
+        tokio::spawn(async move { core.live_run().await })
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while inst.t.state.live().open() == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no live connection");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // No poll is run here: the hint brings the notification.
+    app.events.clear();
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.events.notifications().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "no notification");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let hints: Vec<_> = app
+        .events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Live(h) => Some(h),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        hints.iter().any(|h| h.account == id
+            && h.kind == "feed"
+            && h.member_id.as_deref() == Some(inst.member.as_str())),
+        "{hints:?}"
+    );
+    live.abort();
+}

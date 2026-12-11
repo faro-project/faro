@@ -396,6 +396,7 @@ async fn raise_missed(
     )
     .await?;
     tx.commit().await?;
+    state.live().feed(&d.member_id);
     tracing::warn!(device = %d.device_id, "device missed its check-in");
     Ok(true)
 }
@@ -508,6 +509,7 @@ pub async fn check_in(state: &AppState, device: &DeviceId) -> Result<bool, AppEr
     )
     .await?;
     tx.commit().await?;
+    state.live().feed(&ep.member_id);
     tracing::info!(device = %device, "device back online");
     Ok(true)
 }

@@ -33,6 +33,7 @@ struct Inner {
     settings: RwLock<InstanceSettings>,
     updates: Option<Arc<Mirror>>,
     push: RwLock<Option<Arc<dyn PushSender>>>,
+    live: crate::live::Live,
 }
 
 /// Everything needed to build an [`AppState`]; see [`crate::bootstrap`].
@@ -67,7 +68,13 @@ impl AppState {
             settings: RwLock::new(p.settings),
             updates: p.updates,
             push: RwLock::new(p.push),
+            live: crate::live::Live::new(crate::live::MAX_OPEN),
         }))
+    }
+
+    /// Live hints for open clients ([`crate::live`]).
+    pub fn live(&self) -> &crate::live::Live {
+        &self.0.live
     }
 
     pub fn config(&self) -> &Config {

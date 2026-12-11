@@ -6,6 +6,8 @@
 // The app's types mirror the command contract in apps/ally/README.md, which
 // the Rust core implements. Change both together.
 
+import type { LiveHint } from '../live-hint.ts';
+
 /** What a transport hands back: the answer, not yet read as the API's. */
 export interface TransportResponse {
 	status: number;
@@ -122,6 +124,12 @@ export interface Platform {
 	 * keeps keys in memory only and has nowhere safe to keep a copy.
 	 */
 	readonly biometric: Biometric | null;
+	/**
+	 * Start handing live hints to `emit` (live.ts); returns what stops it. A
+	 * browser opens `/v1/live` itself; the app's core keeps the connection
+	 * and sends the window `live-hint` events.
+	 */
+	live(emit: (h: LiveHint) => void): () => void;
 }
 
 // ---- The app's commands (apps/ally/README.md) ----------------------------
@@ -237,4 +245,6 @@ export interface AppEvents {
 	'signin-finished': { account: string };
 	'signin-failed': CommandError;
 	'link-received': null;
+	/** Something changed on an account's instance (`Event::Live` in the core). */
+	'live-hint': { account: string; kind: 'feed' | 'inbox' | 'resync'; member_id?: string };
 }

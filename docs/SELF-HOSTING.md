@@ -83,9 +83,23 @@ Faro limits how often one address may try sign-in links, setup, enrollment codes
            # Replace whatever the client sent with the address nginx saw.
            proxy_set_header X-Forwarded-For $remote_addr;
            proxy_set_header X-Forwarded-Proto https;
+           # Live updates are WebSockets (/v1/live): pass the upgrade on,
+           # and let a quiet one stay open (Faro pings every 25 seconds).
+           proxy_http_version 1.1;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection $connection_upgrade;
+           proxy_read_timeout 120s;
        }
    }
+
+   # In the http block (nginx's own config often has it already):
+   map $http_upgrade $connection_upgrade {
+       default upgrade;
+       ''      close;
+   }
    ```
+
+   **Live updates.** Pages, Faro Ally and computers keep a WebSocket open so new activity and block lists arrive in seconds. Caddy, Traefik and Cloudflare Tunnel pass WebSockets on without being told; nginx needs the lines above. Without them everything still works, a little slower: pages refresh every 2 minutes and computers check in every 5.
 
    If a request arrives from the proxy without the header, all your users share one limit, and Faro logs `behind_proxy is set but a request arrived from the proxy without a usable X-Forwarded-For` once.
 

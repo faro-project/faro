@@ -19,6 +19,7 @@ pub mod heartbeat;
 pub mod invites;
 pub mod key_transfers;
 pub mod keys;
+pub mod live;
 pub mod manifests;
 pub mod prefs;
 pub mod privacy;

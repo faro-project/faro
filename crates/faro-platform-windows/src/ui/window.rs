@@ -471,7 +471,7 @@ impl Ui {
 
     /// Ask before reaching out; send it only on the default button. The
     /// second button opens the web app's Reach out dialog instead.
-    fn present_reach_out(&self) {
+    pub(super) fn present_reach_out(&self) {
         let Some(r) = self.status.borrow().reach_out.clone() else {
             return;
         };

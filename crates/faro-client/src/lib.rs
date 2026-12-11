@@ -38,6 +38,7 @@ pub mod client;
 pub mod enroll;
 pub mod fetch;
 pub mod link;
+pub mod live;
 pub mod reach_out;
 mod tls;
 pub mod uplink;

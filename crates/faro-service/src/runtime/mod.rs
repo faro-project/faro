@@ -27,6 +27,8 @@ mod core;
 pub mod dns;
 mod goodbye;
 pub mod journal;
+#[cfg(not(target_os = "android"))]
+mod live;
 mod net;
 pub mod screen;
 pub mod spawn;
@@ -940,6 +942,18 @@ impl Service {
                 },
             ));
         }
+        // Hints that bring the block list and manifest checks forward. Not
+        // on Android, whose radio a socket held open would keep awake.
+        #[cfg(not(target_os = "android"))]
+        tasks.spawn(live::run(
+            client.clone(),
+            gate.clone(),
+            live::LivePokes {
+                block_list: pokes.heartbeat.clone(),
+                manifest: pokes.manifest.clone(),
+            },
+            stop_rx.clone(),
+        ));
         {
             let r = refresher.clone();
             tasks.spawn(periodic(

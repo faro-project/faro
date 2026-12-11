@@ -863,6 +863,20 @@ impl UiHandle {
         });
     }
 
+    /// Ask "Reach out to your allies?" as the menu's item does, for the
+    /// block screen's button; nothing is sent unless the person confirms.
+    /// Doesn't block. Does nothing while a reach out is on its way or the
+    /// item is unavailable.
+    pub fn ask_reach_out(&self) {
+        DispatchQueue::main().exec_async(|| {
+            UI.with(|ui| {
+                if let Some(ui) = ui.get() {
+                    ui.present_reach_out();
+                }
+            });
+        });
+    }
+
     /// Show what happened to the reach out the person confirmed, and enable
     /// "Reach out to my allies…" again. Doesn't block.
     pub fn show_reach_out_result(&self, result: ReachOutResult) {

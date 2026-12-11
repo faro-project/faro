@@ -3,7 +3,10 @@
 	// To you: who is reaching out, their message (opened and checked here),
 	// and "I'll call" / "I'm here". You see that others answered (so five
 	// people don't all call at once), not who. From you: who answered.
+	import { onDestroy } from 'svelte';
 	import { ago } from '../format.ts';
+	import { onLive } from '../live.ts';
+	import { touchesInbox } from '../live-hint.ts';
 	import {
 		answerReachOut,
 		listReachOuts,
@@ -42,6 +45,13 @@
 		void user.id;
 		void load();
 	});
+
+	// Someone reached out to you, or answered: show it now.
+	onDestroy(
+		onLive((h) => {
+			if (touchesInbox(h)) void load();
+		})
+	);
 
 	function replace(next: IncomingReachOut) {
 		if (!data) return;

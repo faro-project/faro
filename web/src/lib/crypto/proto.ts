@@ -522,6 +522,11 @@ export const MAX_ALLOWED_SITES = 2000;
 export const MAX_BLOCK_CATEGORIES = 64;
 /** The longest unblock delay: 72 hours. */
 export const MAX_BLOCK_DELAY_SECS = 72 * 3600;
+/**
+ * The shortest unblock delay: 24 hours. Nothing shorter is signed; a list
+ * saved earlier with less stays valid, and devices wait this long anyway.
+ */
+export const MIN_BLOCK_DELAY_SECS = 24 * 3600;
 /** The delay the web app offers first: 24 hours. */
 export const DEFAULT_BLOCK_DELAY_SECS = 24 * 3600;
 /** Most envelopes on a sealed list (the member and their devices). */
@@ -544,7 +549,10 @@ export interface BlockList {
 	/** `b3:<hex>` of version `version - 1`; `NO_PREV_BLOCK_LIST` at 1. */
 	prev_hash: string;
 	issued_at_ms: number;
-	/** 0 to `MAX_BLOCK_DELAY_SECS`. */
+	/**
+	 * 0 to `MAX_BLOCK_DELAY_SECS`; devices hold anything under
+	 * `MIN_BLOCK_DELAY_SECS` to that, and the web app signs nothing shorter.
+	 */
 	delay_secs: number;
 	categories: string[];
 	sites: string[];

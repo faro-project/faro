@@ -175,7 +175,7 @@ npm run vectors     # rewrite the vectors' from_web part after changing web/src/
 | `/computers` | members | Enrollment codes and links (with `m`), approving and removing computers |
 | `/allies` | members | Inviting allies, safety codes, approving and removing them, re-signing after one leaves |
 | `/blocking` | members | The website block list, its categories, the unblock delay, and which computers have the latest version (BLOCKING.md §6) |
-| `/activity` | members | Their own feed, decrypted with their key: what their allies see |
+| `/activity` | members, allies | One list: their own feed (what their allies see) and the feeds of everyone they support, newest first, with a person picker beside the time range and Everything / Urgent / Reports. Each person's items are checked on their own (`feed/member-feed.svelte.ts`) |
 | `/supporting`, `/supporting/member?id=` | allies | The members they support, each member's feed, notification settings, safety code, leaving |
 | `/groups`, `/groups/view?id=` | everyone | Their groups, the directory of listed groups and join requests; one group's people, meetings, reach out, check-ins, sharing and (for facilitators) management (GROUPS.md) |
 | `/group-invite` | invitees | Read and answer a group invitation |
@@ -493,7 +493,7 @@ faro-agent open-url <link>
 ```
 
 - **What may load into the agent.** The service starts the agent with extension points (window hooks, AppInit DLLs, legacy IMEs) disabled and image loads restricted, and the agent narrows its DLL search as it starts (`faro_platform_windows::harden`), so a global hook, an AppInit DLL or a legacy IME no longer loads into it. There is no signature policy (it would block graphics drivers; see the module docs), so nothing in the agent may call `CoCreateInstance` for a class the member could re-register, or `ShellExecute`: the UI Automation client comes straight from `System32\UIAutomationCore.dll`, links and folders open through `explorer.exe`, and the UAC prompt runs in `faro-agent request-approval`.
-- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `win_capture_probe`, `win_browser_probe`, `win_hidden_window_probe`, `win_sessions_probe` or `win_session_ui` (prefixed, so they don't share output names with the macOS crate's examples).
+- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `win_capture_probe`, `win_browser_probe`, `win_hidden_window_probe`, `win_block_screen_probe` (draws the block screen over a rectangle, to check it by eye), `win_sessions_probe` or `win_session_ui` (prefixed, so they don't share output names with the macOS crate's examples).
 - **Capture cost.** Spike results on one 2400×1600 monitor: DXGI takes about 17 ms, and under 16 ms of CPU, per warm capture; the first capture takes about 400 ms. The D3D driver adds about 70–80 MiB of working set (GDI alone adds about 27 MiB), which is significant against the 150 MB budget in ARCHITECTURE.md §3.4.
 
 ## The Windows installer

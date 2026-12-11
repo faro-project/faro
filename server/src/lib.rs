@@ -63,6 +63,7 @@ pub mod doctor;
 pub mod error;
 pub mod groups;
 pub mod identity;
+pub mod live;
 pub mod liveness;
 pub mod mailer;
 pub mod meetings;

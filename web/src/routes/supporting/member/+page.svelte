@@ -145,11 +145,16 @@
 				{#if tab === 'activity'}
 					{#if member.state === 'active'}
 						<FeedView
-							memberId={member.member_id}
 							viewer={user}
-							viewing="ally"
-							memberKeys={member.member_keys}
-							nameOf={(id) => (id === user.id ? 'You' : undefined)}
+							sources={[
+								{
+									memberId: member.member_id,
+									viewing: 'ally',
+									name: member.display_name,
+									memberKeys: member.member_keys,
+									nameOf: (id) => (id === user.id ? 'You' : undefined)
+								}
+							]}
 						/>
 					{:else}
 						<div class="empty">
