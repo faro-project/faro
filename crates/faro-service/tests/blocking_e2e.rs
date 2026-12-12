@@ -186,7 +186,11 @@ async fn a_block_list_reaches_the_device_and_an_unblock_waits_announced_urgent()
     .await
     .expect("the unblock applied")
     .unwrap();
-    assert!(dev.status().blocking.waiting.is_empty());
+    // The status is published after the filter, so wait for it.
+    dev.wait("the unblock left the waiting list", |s| {
+        s.blocking.waiting.is_empty()
+    })
+    .await;
     dev.shutdown().await;
 }
 
