@@ -363,7 +363,14 @@ async fn a_list_is_applied_and_an_unblock_waits_across_a_restart() {
         "kept across the restart"
     );
     // (The inbox key's answer carried the instance's time, which ends the
-    // pause; the time credited is only what both clocks agree on.)
+    // pause; the time credited is only what both clocks agree on.) Wait for
+    // the pause to end before moving the boot clock: time that passes on
+    // it while paused is not credited, so the unblock would never come due.
+    let deadline = Instant::now() + WAIT;
+    while fx.status.read(|s| s.blocking.clock_paused) {
+        assert!(Instant::now() < deadline, "the delay stayed paused");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let st = fx.status.read(|s| s.blocking.clone());
     assert_eq!(st.waiting.len(), 1);
     let left = st.waiting[0].remaining_ms;
