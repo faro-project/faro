@@ -114,7 +114,7 @@ Faro Ally is the app for allies (macOS, Windows, iPhone, Android). It is in deve
 
 The relay is `relay/` (`faro-push-relay`; settings in `relay/README.md`, deployment files in `deploy/push-relay/`).
 
-Tests: `cargo test -p faro-ally` (against the real instance in-process and a fake relay), `cargo test -p faro-push-relay` (against fake Apple and Google servers; nothing here has talked to the real ones), and in `server/tests`: `app_sessions.rs`, `ally_summary.rs` and `push.rs` (a recording sender). `npm test` and `npm run check` in `web/` cover the pages. Nothing runs on a real phone.
+Tests: `cargo test -p faro-ally` (against the real instance in-process and a fake relay), `cargo test -p faro-push-relay` (against fake Apple and Google servers; nothing here has talked to the real ones), and in `server/tests`: `app_sessions.rs`, `ally_summary.rs` and `push.rs` (a recording sender). `npm test` and `npm run check` in `web/` cover the pages. Nothing runs on a real phone. Inside `apps/ally/src-tauri`, `cargo check` needs a `web/build-app` folder to exist (an empty page is enough; `FARO_TARGET=app npm run build:app` makes the real one, and needs symbolic-link rights on Windows). `cargo test -p faro-ally --lib credential_manager -- --ignored` tries the real Credential Manager on Windows, and `secret_service_store` the real Secret Service on Linux (run it under `dbus-run-session` with an unlocked keyring).
 
 ## The server
 

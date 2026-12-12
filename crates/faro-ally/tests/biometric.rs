@@ -139,7 +139,8 @@ async fn a_copy_opens_only_for_what_it_was_sealed_for() {
 
     // Someone who can write to the secret store puts a copy sealed for
     // another account there. The device refuses it, and it is deleted.
-    let other = faro_ally::Biometrics::seal(&*bio, &[1u8; 32], b"another account").unwrap();
+    let other =
+        faro_ally::Biometrics::seal(&*bio, "acct_x", &[1u8; 32], b"another account").unwrap();
     faro_ally::SecretStore::set(&*app.secrets, &format!("bio:{id}"), &b64_encode(&other)).unwrap();
     assert_eq!(core.bio_unlock(&id).unwrap_err().code, "bio_invalidated");
     assert!(!core.bio_status(&id).unwrap().enabled);
@@ -289,6 +290,19 @@ async fn signing_out_removing_or_losing_the_session_deletes_the_copies() {
     core.bio_enable(&id, &key(2)).unwrap();
     core.account_remove(&id).await.unwrap();
     assert!(app.secrets.keys().is_empty());
+
+    // Each time the copy went, the device key behind it was told to go too
+    // (on Windows and Android it lives outside the copy).
+    let bio = app.bio.as_ref().unwrap();
+    assert_eq!(
+        bio.discarded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| **a == id)
+            .count(),
+        3
+    );
 }
 
 #[tokio::test]

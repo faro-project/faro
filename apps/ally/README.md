@@ -22,7 +22,11 @@ cd apps/ally && npm ci                                # the Tauri CLI
 npm run tauri build -- --bundles app                  # Faro Ally.app (unsigned)
 npm run tauri ios build -- --target aarch64-sim --debug --features dev
 npm run tauri android build -- --apk --target x86_64 --debug --features dev   # for an emulator
+npm run tauri build -- --bundles nsis                 # Windows: the installer (WP17; the signing step needs the project's certificate)
+npm run tauri build -- --bundles deb,rpm             # Linux: the packages (WP15; see linux/arch for the Arch package)
 ```
+
+On Windows and Linux the build is the same one with different bundle settings (`tauri.windows.conf.json`, `tauri.linux.conf.json`). A Linux build needs the WebKitGTK 4.1, GTK 3, libsoup 3 and D-Bus development packages (the `linux` job in `.github/workflows/ally.yml` lists them). On Windows a build needs the WebView2 loader and, for the installer, NSIS. `scripts/check-*.sh` and `check-windows-installer.ps1` check what a build made.  A non-`dev` Windows build keeps tokens in Credential Manager and offers Windows Hello (it needs a TPM 2.0 chip); on Linux it uses the Secret Service and falls back to a file only when no keyring runs. A `dev` build uses a file everywhere. The iPhone project needs `DEVELOPMENT_TEAM` (your Apple team id) passed to `xcodebuild`; it is not committed. The Android project is minSdk 30 with backups off (`scripts/check-android.sh`).
 
 The shell is outside the Cargo workspace and has its own lock file, so `cargo` at the root doesn't build or test it. In `src-tauri`: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. In `src-tauri/swift`: `swift test`. A Mac or iPhone build needs Xcode's `swiftc` (the command line tools are enough for a Mac).
 
@@ -181,10 +185,12 @@ interface BioStatus {
 | `settings_set` | `{ open_at_login }` | same | |
 | `open_external` | `{ url }` | `null` | `https:` and `mailto:`, in the system browser or mail app, and a `faro://enroll` link in exactly the form Computers makes, in Faro's client. Nothing else. Errors: `not_allowed`, `open_failed` (the system refused; on a computer it usually shows its own message instead when nothing opens the link) |
 | `take_pending_link` | | `PendingLink \| null` | Returned once. An invitation to an instance the app doesn't have is returned once with `account: null`, and once more, with its account, after the instance is added (within 30 minutes) |
-| `bio_status` | `{ account, kind }` | `BioStatus` | `kind` is `member` or `ally`. Reads no secret and asks the person nothing |
-| `bio_enable` | `{ account, kind, secret }` | `BioStatus` | Keeps a copy of an unlocked key, sealed to the device's Secure Enclave, in the keychain. `secret` is the key's bytes in unpadded base64url, at most 256 bytes. Asks the person nothing. Errors: `not_signed_in`, `invalid_key`, `bio_unavailable`, `bio_failed` |
-| `bio_unlock` | `{ account, kind }` | `{ secret }` | Asks for the fingerprint or face and answers with what `bio_enable` was given. Errors: `bio_not_enabled`, `bio_cancelled`, `bio_unavailable` (locked out for now), `bio_invalidated` (the copy can't be opened any more and was deleted), `bio_failed` |
-| `bio_disable` | `{ account, kind }` | `BioStatus` | Deletes the copy |
+| `bio_status` | `{ account }` | `BioStatus` | `method` is `touch_id`, `face_id`, `optic_id`, `windows_hello` or `android_biometric`. Reads no secret and asks the person nothing |
+| `bio_enable` | `{ account, secret }` | `BioStatus` | Keeps a copy of an unlocked key, sealed to the device's secure hardware (the Secure Enclave, the Windows Hello key), in the system's store. On Windows it may ask for Windows Hello. `secret` is the key's bytes in unpadded base64url, at most 256 bytes. Errors: `not_signed_in`, `invalid_key`, `bio_unavailable`, `bio_failed` |
+| `bio_unlock` | `{ account }` | `{ secret }` | Asks for the fingerprint or face and answers with what `bio_enable` was given. Errors: `bio_not_enabled`, `bio_cancelled`, `bio_unavailable` (locked out for now), `bio_invalidated` (the copy can't be opened any more and was deleted), `bio_failed` |
+| `bio_disable` | `{ account }` | `BioStatus` | Deletes the copy |
+| `secrets_status` | | `{ place, keyring_offered }` | Where the secrets are kept: `keychain`, `credential_manager`, `keyring`, `file`. `keyring_offered`: on Linux, they are in a file and a keyring now runs |
+| `secrets_move_to_keyring` | | `{ place, keyring_offered }` | Moves them from the file to the keyring, all or nothing. Errors: `keyring_locked`, `storage` |
 
 ### Events
 

@@ -534,9 +534,38 @@ async fn fcm_request_is_what_google_documents() {
             "message": {
                 "token": FCM_TOKEN,
                 "notification": { "title": title, "body": body },
-                "android": { "priority": "HIGH", "collapse_key": id, "ttl": "86400s" },
+                "android": {
+                    "priority": "HIGH",
+                    "collapse_key": id,
+                    "ttl": "86400s",
+                    "notification": { "channel_id": "urgent", "tag": id },
+                },
             }
         })
+    );
+}
+
+#[tokio::test]
+async fn fcm_channel_follows_urgency_and_the_tag_is_the_send_id() {
+    let f = fcm().await;
+    let (urgent_id, other_id) = (send_id(), send_id());
+    f.sender
+        .send(&fcm_target(), true, &urgent_id)
+        .await
+        .unwrap();
+    f.sender
+        .send(&fcm_target(), false, &other_id)
+        .await
+        .unwrap();
+    let seen = f.fake.seen();
+    let notification = |i: usize| seen[i].body["message"]["android"]["notification"].clone();
+    assert_eq!(
+        notification(0),
+        serde_json::json!({ "channel_id": "urgent", "tag": urgent_id })
+    );
+    assert_eq!(
+        notification(1),
+        serde_json::json!({ "channel_id": "other", "tag": other_id })
     );
 }
 

@@ -94,7 +94,7 @@ impl Biometrics for Enclave {
         device(unsafe { faro_bio_status() })
     }
 
-    fn seal(&self, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError> {
+    fn seal(&self, _account: &str, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError> {
         let mut out = vec![0u8; secret.len() + ENVELOPE_ROOM];
         let mut written: isize = 0;
         // SAFETY: each pointer is to a live slice of the length given with
@@ -124,6 +124,7 @@ impl Biometrics for Enclave {
 
     fn open(
         &self,
+        _account: &str,
         sealed: &[u8],
         context: &[u8],
         why: &str,
@@ -156,6 +157,9 @@ impl Biometrics for Enclave {
         out.truncate(written);
         Ok(out)
     }
+
+    /// The enclave key is inside the sealed copy: nothing else to delete.
+    fn discard(&self, _account: &str) {}
 }
 
 #[cfg(test)]
@@ -199,9 +203,9 @@ mod tests {
             return;
         }
         let secret = [7u8; 64];
-        let sealed = e.seal(&secret, b"a context").unwrap();
+        let sealed = e.seal("acct_test", &secret, b"a context").unwrap();
         assert!(sealed.starts_with(b"FAB1"));
         assert!(!sealed.windows(16).any(|w| w == [7u8; 16]));
-        assert_ne!(sealed, e.seal(&secret, b"a context").unwrap());
+        assert_ne!(sealed, e.seal("acct_test", &secret, b"a context").unwrap());
     }
 }

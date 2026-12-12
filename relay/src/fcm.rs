@@ -35,6 +35,13 @@ pub const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 /// Android keeps trying for an hour, or a day when urgent, like APNs.
 const TTL: &str = "3600s";
 const URGENT_TTL: &str = "86400s";
+/// The notification channels Faro Ally's Android app creates at start
+/// ("Urgent alerts" and "Other news", `apps/ally/plugins/push`), so a person
+/// can silence one. Fixed values: the relay never takes a channel from a
+/// request, and an id the app doesn't have is shown on Android's default
+/// channel.
+const CHANNEL_URGENT: &str = "urgent";
+const CHANNEL_OTHER: &str = "other";
 /// An access token is used until this long before Google says it expires.
 const TOKEN_MARGIN_MS: i64 = 5 * 60 * 1000;
 /// Never cache an access token for less than this.
@@ -277,6 +284,13 @@ impl FcmSender {
                     "priority": "HIGH",
                     "collapse_key": collapse_id,
                     "ttl": if urgent { URGENT_TTL } else { TTL },
+                    // `collapse_key` only collapses messages not yet
+                    // delivered; the `tag` makes a replayed send replace
+                    // the notification already shown (ALLY-APP.md §6.4.3).
+                    "notification": {
+                        "channel_id": if urgent { CHANNEL_URGENT } else { CHANNEL_OTHER },
+                        "tag": collapse_id,
+                    },
                 },
             }
         });

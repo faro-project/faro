@@ -4,9 +4,10 @@
 //! |---|---|
 //! | `faro-ally://signin?i=<instance>#t=<token>` | Finish a sign-in this app started |
 //! | `faro-ally://invite?i=<instance>#token=<token>` | Open an invitation |
+//! | `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]` | A click on a desktop notification: open a member's feed |
 //! | `https://<instance>/auth/verify#token=<token>` | The emailed sign-in link, pasted |
 //!
-//! Secrets ride in the fragment. Known parameters once each, nothing
+//! Secrets ride in the fragment; `open` carries none. Known parameters once each, nothing
 //! unknown, `https` instances only (loopback `http` in a development
 //! build), no credentials in a URL. Parsing a link does nothing: the caller
 //! decides, and a link never acts without a screen the person confirms.
@@ -23,16 +24,49 @@ const VERIFY_PATH: &str = "auth/verify";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
-    SignIn { instance: Url, token: String },
-    Invite { instance: Url, token: String },
+    SignIn {
+        instance: Url,
+        token: String,
+    },
+    Invite {
+        instance: Url,
+        token: String,
+    },
+    /// Open a member's feed. Any page or program can fire this link, so the
+    /// core acts on it only for an instance and member it already knows,
+    /// and asks the person unless `nonce` is this run's (core.rs).
+    Open {
+        instance: Url,
+        member: String,
+        nonce: Option<String>,
+    },
 }
 
 impl Link {
     pub fn instance(&self) -> &Url {
         match self {
-            Link::SignIn { instance, .. } | Link::Invite { instance, .. } => instance,
+            Link::SignIn { instance, .. }
+            | Link::Invite { instance, .. }
+            | Link::Open { instance, .. } => instance,
         }
     }
+}
+
+/// Whether `s` is a member's user id: `usr_` and a short run of the
+/// characters an id is made of. Says nothing about whether it exists.
+pub fn is_member_id(s: &str) -> bool {
+    s.strip_prefix("usr_").is_some_and(|rest| {
+        (1..=64).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+/// The per-run value a notification's link carries: 32 lowercase hex
+/// characters.
+pub fn is_nonce(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -139,6 +173,9 @@ fn parse_app(url: &Url, dev: bool) -> Result<Link, LinkError> {
     {
         return Err(LinkError::Malformed);
     }
+    if url.host_str() == Some("open") {
+        return parse_open(url, dev);
+    }
     // Exactly one parameter, `i`.
     let mut pairs = url.query_pairs();
     let instance = match (pairs.next(), pairs.next()) {
@@ -168,6 +205,37 @@ fn parse_app(url: &Url, dev: bool) -> Result<Link, LinkError> {
         }),
         _ => Err(LinkError::NotALink),
     }
+}
+
+/// `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]`: each parameter
+/// once, no others, and no fragment (it carries no secret).
+fn parse_open(url: &Url, dev: bool) -> Result<Link, LinkError> {
+    if url.fragment().is_some() {
+        return Err(LinkError::Malformed);
+    }
+    let (mut instance, mut member, mut nonce) = (None, None, None);
+    for (k, v) in url.query_pairs() {
+        let slot = match k.as_ref() {
+            "i" => &mut instance,
+            "member" => &mut member,
+            "n" => &mut nonce,
+            _ => return Err(LinkError::Malformed),
+        };
+        if slot.replace(v.into_owned()).is_some() {
+            return Err(LinkError::Malformed);
+        }
+    }
+    let (Some(instance), Some(member)) = (instance, member) else {
+        return Err(LinkError::Malformed);
+    };
+    if !is_member_id(&member) || nonce.as_deref().is_some_and(|n| !is_nonce(n)) {
+        return Err(LinkError::Malformed);
+    }
+    Ok(Link::Open {
+        instance: instance_url(&instance, dev)?,
+        member,
+        nonce,
+    })
 }
 
 /// `https://<instance>/auth/verify#token=<token>`, as the instance emails it.
@@ -253,7 +321,7 @@ mod tests {
             "hello".into(),
             format!("faro://signin?i=https%3A%2F%2Fa.example#t={T}"),
             // Unknown action.
-            format!("faro-ally://open?i=https%3A%2F%2Fa.example#t={T}"),
+            format!("faro-ally://close?i=https%3A%2F%2Fa.example#t={T}"),
             // No instance, two instances, an extra parameter.
             format!("faro-ally://signin#t={T}"),
             format!("faro-ally://signin?i=https%3A%2F%2Fa.example&i=https%3A%2F%2Fb.example#t={T}"),
@@ -287,6 +355,74 @@ mod tests {
                 "https://a.example/auth/verify#token={}",
                 "a".repeat(MAX_LINK_LEN)
             ),
+        ];
+        for b in bad {
+            assert!(parse(&b, false).is_err(), "{b}");
+        }
+    }
+
+    const N: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn the_open_link() {
+        let a = "faro-ally://open?i=https%3A%2F%2Ffaro.example.org&member=usr_abc123";
+        assert_eq!(
+            parse(a, false).unwrap(),
+            Link::Open {
+                instance: Url::parse("https://faro.example.org/").unwrap(),
+                member: "usr_abc123".into(),
+                nonce: None
+            }
+        );
+        let with_nonce = format!("{a}&n={N}");
+        assert_eq!(
+            parse(&with_nonce, false).unwrap(),
+            Link::Open {
+                instance: Url::parse("https://faro.example.org/").unwrap(),
+                member: "usr_abc123".into(),
+                nonce: Some(N.into())
+            }
+        );
+        // The parameters in any order.
+        assert!(parse(
+            &format!("faro-ally://open?n={N}&member=usr_a&i=https%3A%2F%2Fa.example"),
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_open_link_is_strict() {
+        let i = "i=https%3A%2F%2Fa.example";
+        let bad = [
+            // Missing parts.
+            "faro-ally://open".to_owned(),
+            format!("faro-ally://open?{i}"),
+            "faro-ally://open?member=usr_a".to_owned(),
+            // Each parameter once; no others.
+            format!("faro-ally://open?{i}&{i}&member=usr_a"),
+            format!("faro-ally://open?{i}&member=usr_a&member=usr_b"),
+            format!("faro-ally://open?{i}&member=usr_a&n={N}&n={N}"),
+            format!("faro-ally://open?{i}&member=usr_a&x=1"),
+            // Not a member id.
+            format!("faro-ally://open?{i}&member=abc"),
+            format!("faro-ally://open?{i}&member=usr_"),
+            format!("faro-ally://open?{i}&member=usr_a%2Fb"),
+            format!("faro-ally://open?{i}&member=usr_a b"),
+            format!("faro-ally://open?{i}&member=usr_{}", "a".repeat(65)),
+            // Not this app's nonce: wrong length, case or characters.
+            format!("faro-ally://open?{i}&member=usr_a&n=abc"),
+            format!("faro-ally://open?{i}&member=usr_a&n={}", N.to_uppercase()),
+            format!("faro-ally://open?{i}&member=usr_a&n={}g", &N[1..]),
+            // A fragment, where the other links hide secrets.
+            format!("faro-ally://open?{i}&member=usr_a#t={T}"),
+            // An instance the other links wouldn't take.
+            "faro-ally://open?i=http%3A%2F%2Fa.example&member=usr_a".to_owned(),
+            "faro-ally://open?i=https%3A%2F%2Fu%3Ap%40a.example&member=usr_a".to_owned(),
+            // A path, a port or credentials on the link itself.
+            format!("faro-ally://open/x?{i}&member=usr_a"),
+            format!("faro-ally://open:80?{i}&member=usr_a"),
+            format!("faro-ally://u@open?{i}&member=usr_a"),
         ];
         for b in bad {
             assert!(parse(&b, false).is_err(), "{b}");

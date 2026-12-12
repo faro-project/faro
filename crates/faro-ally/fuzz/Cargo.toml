@@ -1,0 +1,29 @@
+# cargo-fuzz harness for Faro Ally's link parser (docs/ALLY-APP.md §12,
+# docs/DEVELOPMENT.md "Fuzzing").
+#
+# Requires a nightly toolchain and cargo-fuzz:
+#   cargo +nightly fuzz run link
+# The empty [workspace] table keeps this crate out of the main workspace so
+# stable `cargo build`/`cargo test` never try to build it.
+
+[package]
+name = "faro-ally-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+faro-ally = { path = ".." }
+
+[[bin]]
+name = "link"
+path = "fuzz_targets/link.rs"
+test = false
+doc = false
+bench = false

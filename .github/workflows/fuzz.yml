@@ -42,6 +42,8 @@ jobs:
             targets: packet response answer state dns
           - crate: faro-detect
             targets: domains_bundle domains_load
+          - crate: faro-ally
+            targets: link
     defaults:
       run:
         working-directory: crates/${{ matrix.crate }}/fuzz

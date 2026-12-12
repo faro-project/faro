@@ -41,6 +41,7 @@ export const platform: Platform = {
 	redirect: () => null,
 	account: null,
 	biometric: null,
+	secrets: null,
 	live(emit) {
 		const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
 		const url = `${scheme}//${location.host}${base()}/v1/live`;

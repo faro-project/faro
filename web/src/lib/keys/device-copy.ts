@@ -62,6 +62,10 @@ export function bioName(method: BioMethod | null): string {
 			return 'Face ID';
 		case 'optic_id':
 			return 'Optic ID';
+		case 'windows_hello':
+			return 'Windows Hello';
+		case 'android_biometric':
+			return 'your fingerprint or face';
 		default:
 			return 'your fingerprint or face';
 	}

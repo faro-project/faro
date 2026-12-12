@@ -39,6 +39,9 @@
     },
     "iOS": {
       "minimumSystemVersion": "16.0"
+    },
+    "android": {
+      "minSdkVersion": 30
     }
   },
   "plugins": {

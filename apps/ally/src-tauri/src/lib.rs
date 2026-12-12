@@ -13,6 +13,9 @@ mod biometric;
 mod commands;
 #[cfg(desktop)]
 mod desktop;
+// Likewise, on Windows, where the sealed copy is kept in Credential Manager.
+#[cfg(all(windows, not(feature = "dev")))]
+mod hello;
 
 use faro_ally::{AppInfo, Core, CoreOptions, Event, Events};
 use std::sync::Arc;
@@ -23,9 +26,14 @@ use tauri_plugin_deep_link::DeepLinkExt;
 /// must name the same relay for push to be offered at all.
 const RELAY_URL: Option<&str> = option_env!("FARO_ALLY_RELAY_URL");
 
-/// The service the keychain items are kept under.
-#[cfg(all(target_vendor = "apple", not(feature = "dev")))]
-const KEYCHAIN_SERVICE: &str = "org.faro-project.ally";
+/// The service the keychain items (and, on Windows, the credentials: named
+/// `org.faro-project.ally/<key>`, and on Linux the Secret Service items'
+/// `application` attribute) are kept under.
+#[cfg(all(
+    any(target_vendor = "apple", windows, target_os = "linux"),
+    not(feature = "dev")
+))]
+const SECRET_SERVICE: &str = "org.faro-project.ally";
 
 /// Sends the core's events to the window and the system.
 struct ShellEvents(AppHandle);
@@ -81,24 +89,50 @@ fn label() -> &'static str {
 }
 
 fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
+    // On Windows the app's files are in the local profile: Tauri's data
+    // directory there is in the roaming one, which a domain can copy to
+    // every PC the person signs in to (ALLY-APP.md §6.4.1).
+    #[cfg(windows)]
+    let data_dir = app.path().app_local_data_dir()?;
+    #[cfg(not(windows))]
     let data_dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
     // Read once per run, not once per request: a keychain read can ask the
     // person (faro_ally::CachedSecrets says when).
     #[cfg(all(target_vendor = "apple", not(feature = "dev")))]
     let secrets: Arc<dyn faro_ally::SecretStore> = Arc::new(faro_ally::CachedSecrets::new(
-        faro_ally::KeychainSecrets::new(KEYCHAIN_SERVICE),
+        faro_ally::KeychainSecrets::new(SECRET_SERVICE),
+    ));
+    // Windows: Credential Manager, kept on this PC only.
+    #[cfg(all(windows, not(feature = "dev")))]
+    let secrets: Arc<dyn faro_ally::SecretStore> = Arc::new(faro_ally::CachedSecrets::new(
+        faro_ally::CredentialSecrets::new(SECRET_SERVICE),
+    ));
+    // Linux: the Secret Service, or a file when none runs, chosen once and
+    // recorded by the core (faro_ally::PlacedSecrets says how).
+    #[cfg(all(target_os = "linux", not(feature = "dev")))]
+    let secrets: Arc<dyn faro_ally::SecretStore> = Arc::new(faro_ally::CachedSecrets::new(
+        faro_ally::PlacedSecrets::new(
+            faro_ally::SecretServiceKeyring::new(SECRET_SERVICE),
+            faro_ally::FileSecrets::new(data_dir.join("secrets.json")),
+        ),
     ));
     // Elsewhere, and in a development build: a file only the user can read.
-    #[cfg(not(all(target_vendor = "apple", not(feature = "dev"))))]
+    #[cfg(not(all(
+        any(target_vendor = "apple", windows, target_os = "linux"),
+        not(feature = "dev")
+    )))]
     let secrets: Arc<dyn faro_ally::SecretStore> =
         Arc::new(faro_ally::FileSecrets::new(data_dir.join("secrets.json")));
 
     // Touch ID or Face ID to unlock keys (ALLY-APP.md §9.3), only where
-    // the sealed copy it makes is kept in the keychain.
+    // the sealed copy it makes is kept in the keychain; Windows Hello, only
+    // where it is kept in Credential Manager.
     #[cfg(all(target_vendor = "apple", not(feature = "dev")))]
     let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = Some(Arc::new(biometric::Enclave));
-    #[cfg(not(all(target_vendor = "apple", not(feature = "dev"))))]
+    #[cfg(all(windows, not(feature = "dev")))]
+    let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = Some(Arc::new(hello::Hello));
+    #[cfg(not(all(any(target_vendor = "apple", windows), not(feature = "dev"))))]
     let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = None;
 
     #[cfg(target_os = "ios")]
@@ -154,8 +188,38 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// How long the same link is taken to be one delivery, not two.
+const SAME_LINK_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The link last handed to the core, and when. A link that starts the app
+/// can reach it twice, once from `get_current` and once as an open-URL
+/// event (as on a Mac or an iPhone); a sign-in link works only once, so the
+/// second delivery would show a failure for a sign-in that worked.
+#[derive(Default)]
+struct RecentLink(std::sync::Mutex<Option<(String, std::time::Instant)>>);
+
+impl RecentLink {
+    /// Whether `url` is new, as opposed to the one just seen.
+    fn is_new(&self, url: &str, now: std::time::Instant) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, at)) = last.as_ref() {
+            if seen == url && now.duration_since(*at) < SAME_LINK_WITHIN {
+                return false;
+            }
+        }
+        *last = Some((url.to_owned(), now));
+        true
+    }
+}
+
 /// A link the system handed the app.
 fn link_arrived(app: &AppHandle, url: String) {
+    if !app
+        .state::<RecentLink>()
+        .is_new(&url, std::time::Instant::now())
+    {
+        return;
+    }
     #[cfg(desktop)]
     desktop::show_window(app);
     let core = app.state::<Core>().inner().clone();
@@ -199,6 +263,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let core = open_core(&handle)?;
             app.manage(core);
+            app.manage(RecentLink::default());
             open_window(&handle)?;
             #[cfg(desktop)]
             desktop::setup(&handle)?;
@@ -209,6 +274,19 @@ pub fn run() {
                     link_arrived(&for_links, url.to_string());
                 }
             });
+            // The link the app was started with: the listener above is
+            // only told of links that arrive while it runs. Asked after it
+            // is set up and the core is managed, so nothing is lost on a
+            // phone, on Windows or on Linux.
+            match app.deep_link().get_current() {
+                Ok(Some(urls)) => {
+                    for url in urls {
+                        link_arrived(&handle, url.to_string());
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(error = %e, "couldn't ask for the starting link"),
+            }
             refresh(&handle);
             Ok(())
         })
@@ -242,6 +320,8 @@ pub fn run() {
             commands::bio_enable,
             commands::bio_unlock,
             commands::bio_disable,
+            commands::secrets_status,
+            commands::secrets_move_to_keyring,
         ])
         .build(tauri::generate_context!())
         .expect("Faro Ally couldn't start");
@@ -269,6 +349,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn one_link_delivered_twice_is_handled_once() {
+        let recent = RecentLink::default();
+        let t0 = Instant::now();
+        assert!(recent.is_new("faro-ally://signin?token=a", t0));
+        // The same link at once, from the other source.
+        assert!(!recent.is_new("faro-ally://signin?token=a", t0 + Duration::from_millis(300)));
+        // Another link is new, and replaces the one remembered.
+        assert!(recent.is_new("faro-ally://signin?token=b", t0 + Duration::from_secs(1)));
+        assert!(recent.is_new("faro-ally://signin?token=a", t0 + Duration::from_secs(2)));
+        // The same link much later is the person trying again.
+        assert!(recent.is_new("faro-ally://signin?token=a", t0 + Duration::from_secs(60)));
+    }
 
     #[test]
     fn the_window_only_shows_the_apps_own_pages() {
