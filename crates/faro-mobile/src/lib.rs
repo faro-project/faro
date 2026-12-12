@@ -13,6 +13,7 @@
 //! | [`keys`] | the [`KeyStore`] the platform implements (the Keychain), and [`MemoryKeyStore`] |
 //! | [`store`] | the one database in the app group container |
 //! | [`dnsfilter`] | [`DnsFilter`]: the packet tunnel's DNS filter (`faro-dnsfilter`) |
+//! | [`loosening`] | the iPhone's own unblock delay on `faro_core::loosening`, pure over the saved text |
 //! | [`logging`] | the core's own rotating log file, one per process (the problem report reads it) |
 //! | [`problem`] | [`FaroCore::problem_report`]: the problem report the member can share |
 //! | [`reports`] | summaries without double counting, burst flags, the daily report |
@@ -56,6 +57,7 @@ pub mod domains;
 pub mod error;
 pub mod keys;
 pub mod logging;
+pub mod loosening;
 pub mod problem;
 pub mod reports;
 pub mod store;

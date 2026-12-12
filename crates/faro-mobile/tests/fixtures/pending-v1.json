@@ -1,0 +1,108 @@
+{
+  "events" : [
+    {
+      "changes" : [
+        {
+          "key" : "ios.site",
+          "old" : "a.example",
+          "op" : {
+            "add" : [
+
+            ],
+            "field" : "extraBlockedDomains",
+            "remove" : [
+              "a.example"
+            ]
+          }
+        }
+      ],
+      "delaySecs" : 86400,
+      "id" : "e1",
+      "kind" : "loosenRequested",
+      "requestedAtMs" : 1800000000000,
+      "takesEffectAtMs" : 1800086400000
+    },
+    {
+      "changes" : [
+        {
+          "key" : "ios.explicit_media",
+          "new" : "on",
+          "old" : "off",
+          "op" : {
+            "add" : [
+
+            ],
+            "field" : "explicitMedia",
+            "remove" : [
+
+            ],
+            "value" : "on"
+          }
+        }
+      ],
+      "id" : "e2",
+      "kind" : "tightened"
+    }
+  ],
+  "items" : [
+    {
+      "changes" : [
+        {
+          "key" : "ios.site",
+          "old" : "a.example",
+          "op" : {
+            "add" : [
+
+            ],
+            "field" : "extraBlockedDomains",
+            "remove" : [
+              "a.example"
+            ]
+          }
+        }
+      ],
+      "delaySecs" : 86400,
+      "id" : "p1",
+      "requestedAtMs" : 1800000000000,
+      "takesEffectAtMs" : 1800086400000
+    },
+    {
+      "changes" : [
+        {
+          "key" : "ios.category.gambling",
+          "new" : "allowed",
+          "old" : "blocked",
+          "op" : {
+            "add" : [
+
+            ],
+            "field" : "blockedCategories",
+            "remove" : [
+              "gambling"
+            ]
+          }
+        },
+        {
+          "key" : "ios.app_rating",
+          "new" : "off",
+          "old" : "12",
+          "op" : {
+            "add" : [
+
+            ],
+            "field" : "appRating",
+            "remove" : [
+
+            ],
+            "value" : "off"
+          }
+        }
+      ],
+      "delaySecs" : 172800,
+      "id" : "p2",
+      "requestedAtMs" : 1800000100000,
+      "takesEffectAtMs" : 1800172900000
+    }
+  ],
+  "version" : 1
+}
