@@ -10,6 +10,8 @@
 //! | Module | Role |
 //! |---|---|
 //! | [`core`] | [`FaroCore`]: enrollment, events, heartbeats, uploads |
+//! | [`block`] | the member's web block list: the inbox key, fetching, checking and applying it on the delay clock, and the tunnel's filter as the union with the phone's own choices |
+//! | [`boot`] | the boot clock the web list's delay runs on |
 //! | [`keys`] | the [`KeyStore`] the platform implements (the Keychain), and [`MemoryKeyStore`] |
 //! | [`store`] | the one database in the app group container |
 //! | [`dnsfilter`] | [`DnsFilter`]: the packet tunnel's DNS filter (`faro-dnsfilter`) |
@@ -42,6 +44,10 @@
 //!   `tamper` events, floored at `urgent` by `faro-core` and the instance.
 //! * **Updates trust the project, never the instance** (invariant 5): data
 //!   bundles verify against the root the app passes in.
+//! * **The instance can delay the web list, never forge or roll it back**
+//!   ([`block`]): a list is opened with the phone's inbox key and applied
+//!   only if `faro_core::blocklist` verifies it under the member key pinned
+//!   at enrollment and finds it newer than the checkpoint.
 //! * **Keys never leave the device**, and Rust wipes its copies of them
 //!   ([`keys`]).
 //! * **Nothing about browsing leaves the phone** except sealed event
@@ -51,6 +57,8 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod block;
+pub mod boot;
 pub mod core;
 pub mod dnsfilter;
 pub mod domains;
@@ -64,6 +72,7 @@ pub mod store;
 pub mod types;
 
 pub use crate::core::FaroCore;
+pub use block::{union_filter_config, WebFilter, WebListStatus, WebUnblock};
 pub use dnsfilter::{DnsFilter, DnsFilterStatus, DnsStep, TunnelNetwork, UpstreamServer};
 pub use error::FaroError;
 pub use keys::{KeyStore, KeyStoreError, MemoryKeyStore};

@@ -1,7 +1,7 @@
 //! [`FaroCore`]: enrollment, events, heartbeats and uploads.
 
 use crate::error::FaroError;
-use crate::keys::{self, KeyStore, DEVICE_KEY, DEVICE_TOKEN};
+use crate::keys::{self, KeyStore, DEVICE_KEY, DEVICE_TOKEN, INBOX_KEY};
 use crate::store::{
     self, Store, BUSY_TIMEOUT, CLEARED_WITHOUT_KEYS, CLOCK_SKEW, ENDORSEMENT, ENROLLMENT, LEAVING,
     MANIFEST_REFUSED,
@@ -23,6 +23,7 @@ use faro_core::{
     ChainSkip, Clock, ClockGuard, EventWriter, Outbox, OutboxError, PrunePolicy, SystemClock,
 };
 use faro_crypto::{ChainHead, SigningKey};
+use faro_platform::BootClock;
 use faro_proto::api::SignedRecipientManifest;
 use faro_proto::body::{EventBody, GoodbyeReason, TamperSignal};
 use faro_proto::keys::{key_id, safety_code, DeviceEndorsement, Signed};
@@ -70,6 +71,9 @@ pub struct FaroCore {
     pub(crate) dir: PathBuf,
     pub(crate) keys: Arc<dyn KeyStore>,
     pub(crate) clock: Arc<dyn Clock>,
+    /// The clock the web block list's unblock delay runs on
+    /// (`crate::block`): a clock the member can't set, which counts sleep.
+    pub(crate) boot: Arc<dyn BootClock>,
     pub(crate) opts: ClientOptions,
     pub(crate) rt: Rt,
     pub(crate) store: Mutex<Store>,
@@ -184,6 +188,9 @@ impl FaroCore {
                     .into(),
             });
         }
+        // An inbox key left by an earlier enrollment is never reused: the
+        // web block list makes a new one for this device (`crate::block`).
+        self.keys.delete(INBOX_KEY.to_owned())?;
         let key = keys::create_device_key(self.keys.as_ref())?;
         let enrollment = self.rt.block_on(shared::register(
             &client,
@@ -636,6 +643,9 @@ impl FaroCore {
         let client = self.device_client(&e, key.clone())?;
         self.check_identity(&client, &e)?;
         let access = Access { core: self, e: &e };
+        // The boot clock before sending, for the web list's delay clock
+        // (`crate::block`), and the list version in force.
+        let sent_boot_ms = self.boot.read().boot_ms;
         let sent = self.rt.block_on(uplink::send_heartbeat(
             &client,
             &access,
@@ -643,14 +653,20 @@ impl FaroCore {
             &e,
             self.clock.as_ref(),
             state.into(),
-            // The iPhone takes no block list yet (Phase C).
-            None,
+            self.web_list_applied(),
         ))?;
         if let Some(skip) = &sent.moved_past {
             self.declare_skip(skip);
         }
         let resp = sent.response;
         self.observe_server_clock(self.clock.wall_ms(), resp.server_time_ms, true);
+        // The instance's time, and the web list version it names.
+        self.web_list_after_heartbeat(
+            &e,
+            sent_boot_ms,
+            resp.server_time_ms,
+            resp.block_list_version,
+        );
         Ok(HeartbeatAnswer {
             server_time_ms: resp.server_time_ms,
             next_in_secs: resp.next_in_secs,
@@ -794,12 +810,25 @@ impl FaroCore {
 
 /// Rust-only API (tests, and the crates built on this one).
 impl FaroCore {
-    /// As [`FaroCore::new`], with the clock and client options chosen.
+    /// As [`FaroCore::new`], with the clock and client options chosen, and
+    /// the platform's boot clock (`crate::boot`).
     pub fn with_options(
         dir: PathBuf,
         keys: Arc<dyn KeyStore>,
         clock: Arc<dyn Clock>,
         opts: ClientOptions,
+    ) -> Result<Arc<Self>, FaroError> {
+        Self::with_boot_clock(dir, keys, clock, opts, crate::boot::platform_boot_clock())
+    }
+
+    /// As [`FaroCore::with_options`], with the boot clock chosen too (tests
+    /// move it by hand).
+    pub fn with_boot_clock(
+        dir: PathBuf,
+        keys: Arc<dyn KeyStore>,
+        clock: Arc<dyn Clock>,
+        opts: ClientOptions,
+        boot: Arc<dyn BootClock>,
     ) -> Result<Arc<Self>, FaroError> {
         let store = Store::open(&dir)?;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -810,6 +839,7 @@ impl FaroCore {
             dir,
             keys,
             clock,
+            boot,
             opts,
             rt: Rt(Some(rt)),
             store: Mutex::new(store),
@@ -920,7 +950,7 @@ impl FaroCore {
         }
     }
 
-    fn leaving(&self) -> Result<Option<Leaving>, FaroError> {
+    pub(crate) fn leaving(&self) -> Result<Option<Leaving>, FaroError> {
         lock(&self.store).get::<Leaving>(LEAVING)
     }
 
@@ -1014,10 +1044,10 @@ impl FaroCore {
         Ok(GoodbyeOutcome::AlreadyRetired)
     }
 
-    /// Delete the device key and token once nothing is left to sign. A
-    /// failure is logged: the phone is leaving either way.
+    /// Delete the device key, token and inbox key once nothing is left to
+    /// sign or open. A failure is logged: the phone is leaving either way.
     fn forget_keys(&self) {
-        for name in [DEVICE_KEY, DEVICE_TOKEN] {
+        for name in [DEVICE_KEY, DEVICE_TOKEN, INBOX_KEY] {
             if let Err(err) = self.keys.delete(name.to_owned()) {
                 tracing::warn!(%err, name, "could not delete a key after leaving");
             }
@@ -1115,7 +1145,7 @@ impl FaroCore {
     }
 
     /// The stored enrollment with its token from the key store.
-    fn enrollment(&self) -> Result<Enrollment, FaroError> {
+    pub(crate) fn enrollment(&self) -> Result<Enrollment, FaroError> {
         let mut e = self.enrollment_record()?;
         let token = keys::device_token(self.keys.as_ref())?.ok_or_else(|| FaroError::KeyStore {
             message: "the device token is missing from the key store".into(),
@@ -1130,7 +1160,7 @@ impl FaroCore {
         })
     }
 
-    fn device_client(
+    pub(crate) fn device_client(
         &self,
         e: &Enrollment,
         key: Arc<SigningKey>,
@@ -1143,7 +1173,7 @@ impl FaroCore {
 
     /// Approved: a verified endorsement is stored and the recipient
     /// checkpoint is bootstrapped.
-    fn is_approved(&self, e: &Enrollment) -> Result<bool, FaroError> {
+    pub(crate) fn is_approved(&self, e: &Enrollment) -> Result<bool, FaroError> {
         if lock(&self.store)
             .get::<Signed<DeviceEndorsement>>(ENDORSEMENT)?
             .is_none()
@@ -1158,7 +1188,11 @@ impl FaroCore {
     /// Re-check the instance's identity against the pin, at most every
     /// [`IDENTITY_RECHECK_MS`] per process. A mismatch stops the call
     /// before any device request is made.
-    fn check_identity(&self, client: &InstanceClient, e: &Enrollment) -> Result<(), FaroError> {
+    pub(crate) fn check_identity(
+        &self,
+        client: &InstanceClient,
+        e: &Enrollment,
+    ) -> Result<(), FaroError> {
         let now = self.clock.mono_ms();
         if lock(&self.identity_checked).is_some_and(|t| now >= t && now - t < IDENTITY_RECHECK_MS) {
             return Ok(());

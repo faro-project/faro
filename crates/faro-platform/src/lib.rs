@@ -9,6 +9,8 @@
 //! tamper polling run in the per-user **agent**; [`ServiceHost`] runs in the
 //! privileged **service**.
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub mod apple_boot_clock;
 pub mod block_screen;
 pub mod browser_url;
 pub mod corelog;
@@ -153,7 +155,8 @@ pub struct BootClockReading {
 ///
 /// | OS | `boot_ms` | `boot_id` |
 /// |---|---|---|
-/// | macOS | `mach_continuous_time` (`faro_platform_macos::MacBootClock`) | `kern.bootsessionuuid` |
+/// | macOS | `mach_continuous_time` (`faro_platform_macos::MacBootClock`, which is [`apple_boot_clock`]'s) | `kern.bootsessionuuid` |
+/// | iOS | `mach_continuous_time` (`apple_boot_clock::AppleBootClock`, in `faro-mobile`) | `kern.bootsessionuuid`, if the sandbox lets it be read (not confirmed on a device) |
 /// | Windows | `QueryInterruptTime` (`faro_platform_windows::WinBootClock`) | random per process: every service start counts as a possible restart |
 /// | Android | `SystemClock.elapsedRealtime()`, read in Kotlin (#322) | `Settings.Global.BOOT_COUNT` |
 ///

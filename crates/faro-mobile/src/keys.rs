@@ -5,12 +5,13 @@
 //! so the app and the tunnel see the same items and a backup restored onto
 //! another phone carries none of them. [`MemoryKeyStore`] is for tests.
 //!
-//! Two items are kept:
+//! Three items are kept:
 //!
 //! | Name | Contents |
 //! |---|---|
 //! | [`DEVICE_KEY`] | the 32-byte Ed25519 seed of the device signing key |
 //! | [`DEVICE_TOKEN`] | the bearer token the instance issued at enrollment |
+//! | [`INBOX_KEY`] | the 32-byte X25519 secret of the device's inbox key, which the member's web block list is sealed to (docs/BLOCKING.md §6.1; `crate::block`). Made the first time the list is synced, and deleted with the others |
 //!
 //! **Keys are made in Rust** with `faro-crypto` and never leave the device.
 //! Rust holds key bytes only while it uses them: every copy it makes is in
@@ -20,7 +21,7 @@
 //! Swift keeps, are outside Rust's reach; the Swift side should hand the
 //! bytes straight to the Keychain and keep no copy.
 
-use faro_crypto::SigningKey;
+use faro_crypto::{EncryptionKeypair, SigningKey};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use zeroize::Zeroizing;
@@ -29,6 +30,8 @@ use zeroize::Zeroizing;
 pub const DEVICE_KEY: &str = "device-signing-key";
 /// The device's bearer token.
 pub const DEVICE_TOKEN: &str = "device-token";
+/// The secret of the device's inbox key (X25519).
+pub const INBOX_KEY: &str = "device-inbox-key";
 
 /// Why the platform's key store failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -130,6 +133,27 @@ pub(crate) fn device_key(keys: &dyn KeyStore) -> Result<Option<SigningKey>, KeyS
                 })?,
         );
     Ok(Some(SigningKey::from_bytes(&seed)))
+}
+
+/// The inbox key, made and stored as [`INBOX_KEY`] the first time, or
+/// again if the stored one is unusable (the browser then seals to the new
+/// one once it is published).
+pub(crate) fn inbox_key(keys: &dyn KeyStore) -> Result<EncryptionKeypair, KeyStoreError> {
+    if let Some(bytes) = load_secret(keys, INBOX_KEY)? {
+        if let Ok(seed) = <[u8; 32]>::try_from(bytes.as_slice()) {
+            let seed = Zeroizing::new(seed);
+            let kp = EncryptionKeypair::from_secret_bytes(&seed);
+            if faro_crypto::validate_enc_pubkey(&kp.public()).is_ok() {
+                return Ok(kp);
+            }
+        }
+        tracing::error!("the inbox key is unusable; making a new one");
+    }
+    let kp = EncryptionKeypair::generate();
+    // As for the device key: the Vec goes to the store, the copy here is
+    // wiped on return.
+    keys.store(INBOX_KEY.to_owned(), kp.secret_bytes().to_vec())?;
+    Ok(kp)
 }
 
 /// The device token, or `None` if the store has none.

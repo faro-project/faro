@@ -471,7 +471,7 @@ fn dump(state: &PendingState) -> String {
 }
 
 /// A fresh id for a pending change or an event.
-fn random_id() -> String {
+pub(crate) fn random_id() -> String {
     hex::encode(faro_crypto::random_bytes::<16>())
 }
 
@@ -581,7 +581,7 @@ pub struct ClaimOutcome {
 }
 
 impl LooseningEvent {
-    fn from_request(e: &EventRequest) -> Self {
+    pub(crate) fn from_request(e: &EventRequest) -> Self {
         let pending = (e.kind != RequestKind::Tightened).then(|| PendingLoosening {
             requested_at_ms: e.requested_at_ms,
             takes_effect_at_ms: e.takes_effect_at_ms,
