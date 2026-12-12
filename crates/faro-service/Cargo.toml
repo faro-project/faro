@@ -101,6 +101,9 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 faro-platform-macos.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+faro-platform-linux.workspace = true
+
 [dev-dependencies]
 # tests/runtime_mock.rs breaks the outbox the way a full volume does.
 rusqlite.workspace = true

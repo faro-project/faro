@@ -1,0 +1,23 @@
+[package]
+name = "faro-platform-linux"
+description = "Faro Linux platform layer (logind sessions, the agent launcher and its peer check, the boot clock, X11, the screen-cast portal)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# The pure half of every module (parsing, checks, state machines) compiles
+# and is tested on every OS, so its tests run on any developer's computer.
+# What talks to the kernel, the system bus or the display is Linux-only.
+[dependencies]
+faro-platform.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

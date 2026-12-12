@@ -1149,6 +1149,7 @@ dependencies = [
  "faro-client",
  "faro-ipc",
  "faro-platform",
+ "faro-platform-linux",
  "faro-platform-macos",
  "faro-platform-windows",
  "faro-proto",
@@ -1387,6 +1388,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "faro-platform-linux"
+version = "0.6.1-beta.1"
+dependencies = [
+ "faro-platform",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "faro-platform-macos"
 version = "0.6.1-beta.1"
 dependencies = [
@@ -1522,6 +1532,7 @@ dependencies = [
  "faro-dnsfilter",
  "faro-ipc",
  "faro-platform",
+ "faro-platform-linux",
  "faro-platform-macos",
  "faro-platform-windows",
  "faro-proto",
