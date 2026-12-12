@@ -1,9 +1,11 @@
 # Faro for Android
 
 The Android app: a Kotlin shell around the Rust core in `crates/faro-android` (UniFFI, package
-`org.faro_project.core`). Design: `docs/ARCHITECTURE.md` section 3 (process model, tamper table) and
-section 12 (never invisible). **This project has not been built yet**: it was written without a
-Gradle, NDK or cargo-ndk on the machine. The first build may need small fixes.
+`org.faro_project.core`). Design: `docs/ANDROID.md`, with `docs/ARCHITECTURE.md` section 3 (tamper
+table) and section 12 (never invisible). **The project builds in CI:** `.github/workflows/android.yml`
+builds a debug APK and runs the unit and screenshot tests on every pull request that touches it (see
+"CI" below). **It has not been confirmed on a real phone**; `docs/ANDROID.md` section 15 lists what a
+person must check first.
 
 ## What it does
 
@@ -25,8 +27,11 @@ Gradle, NDK or cargo-ndk on the machine. The first build may need small fixes.
 Nothing in the app can stop, pause or hide monitoring. No screenshot, title or address is written to
 disk or logged.
 
-Not done yet: QR scanning for enrollment (paste the link), Android Keystore wrapping of the device
-key (keys are files in `noBackupFilesDir/faro`), a release signing setup.
+Not done yet, each a numbered task in `docs/ANDROID.md` section 16: blocking websites (AND-1 to
+AND-4), QR scanning for enrollment (AND-5; for now paste the link), Android Keystore wrapping of the
+device key (AND-6; keys are files in `noBackupFilesDir/faro`), the update path and a release signing
+setup (AND-7 to AND-9), the monthly notice (AND-10) and a problem report made on the phone (RPT-4 in
+`docs/PARITY.md`).
 
 ## Prerequisites
 
