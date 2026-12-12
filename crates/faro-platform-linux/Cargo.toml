@@ -15,9 +15,22 @@ workspace = true
 # What talks to the kernel, the system bus or the display is Linux-only.
 [dependencies]
 faro-platform.workspace = true
+thiserror.workspace = true
+# Reading and checking an update package (`pkgfile`): its envelope's
+# signature, and the version inside a .deb, .rpm or pacman package.
+ed25519-dalek.workspace = true
+blake3.workspace = true
+flate2 = "1"
+tar = "0.4.46"
+ruzstd = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+tracing.workspace = true
+# The system and session buses (logind, systemd, polkit, the portals).
+zbus.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

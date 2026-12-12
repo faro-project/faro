@@ -32,7 +32,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Run(args) => {
+            // Linux: before anything else, so no debugger the user starts
+            // can attach and nothing can read or write the agent's memory
+            // (LINUX.md §5.3 rule 3).
+            #[cfg(target_os = "linux")]
+            let dumpable = faro_platform_linux::integrity::forbid_dumping();
             init_logging(true);
+            #[cfg(target_os = "linux")]
+            if let Err(e) = dumpable {
+                tracing::error!(error = %e, "cannot keep debuggers out of the agent");
+            }
             #[cfg(windows)]
             lock_down();
             run(args)

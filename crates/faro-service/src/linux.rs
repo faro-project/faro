@@ -1,0 +1,148 @@
+//! Linux: the service's process-wide view of sessions and of the agents it
+//! started (LINUX.md §5), shared by the launcher
+//! (`source::linux_agents`), the session list (`source::sessions`) and the
+//! peer check (`source::ipc`'s `PeerPolicy::Spawned`). The Linux
+//! counterpart of `crate::win`.
+
+use faro_ipc::PeerInfo;
+use faro_platform_linux::logind::Watcher;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use tokio::sync::watch;
+
+/// The logind watcher, started on first use. `None` if its thread can't be
+/// started (the lister then reports "lookup failed", never "nobody").
+pub fn logind() -> Option<&'static Watcher> {
+    static W: OnceLock<Option<Watcher>> = OnceLock::new();
+    W.get_or_init(|| match Watcher::spawn() {
+        Ok(w) => Some(w),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot start watching logind sessions");
+            None
+        }
+    })
+    .as_ref()
+}
+
+/// Changes whenever logind's session list does.
+pub fn session_changes() -> watch::Receiver<u64> {
+    match logind() {
+        Some(w) => w.changes(),
+        None => watch::channel(0).1,
+    }
+}
+
+// ---- the agents the service started ----------------------------------------
+
+/// One agent the launcher started and still holds as its child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Launched {
+    pub uid: u32,
+    pub pid: u32,
+}
+
+#[derive(Default)]
+struct Presence {
+    /// logind session id → the agent started there. Only processes the
+    /// launcher spawned itself are listed, and each is removed before it
+    /// is reaped, so a listed pid is never a recycled one.
+    launched: BTreeMap<String, Launched>,
+}
+
+fn presence() -> std::sync::MutexGuard<'static, Presence> {
+    static P: OnceLock<Mutex<Presence>> = OnceLock::new();
+    P.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Record (`Some`) or forget (`None`) the agent of logind session
+/// `session`.
+pub fn set_launched(session: &str, agent: Option<Launched>) {
+    let mut p = presence();
+    match agent {
+        Some(a) => {
+            p.launched.insert(session.to_owned(), a);
+        }
+        None => {
+            p.launched.remove(session);
+        }
+    }
+}
+
+/// Every agent the launcher holds now.
+pub fn launched() -> BTreeMap<String, Launched> {
+    presence().launched.clone()
+}
+
+/// Whether `pid` is an agent the launcher started for account `uid`, in
+/// any of its sessions (the socket is per account; [`session_pid_allowed`]
+/// then pins the session at `Hello`).
+fn launched_for_account(uid: u32, pid: u32) -> bool {
+    presence()
+        .launched
+        .values()
+        .any(|a| a.uid == uid && a.pid == pid)
+}
+
+/// Whether a connection naming the service session `session`
+/// (`logind:<id>`) may come from `pid`: only from the agent the launcher
+/// started in that very session.
+pub fn session_pid_allowed(session: &str, pid: Option<u32>) -> bool {
+    let Some(id) = faro_platform_linux::logind::parse_service_id(session) else {
+        return false;
+    };
+    pid.is_some() && presence().launched.get(id).map(|a| a.pid) == pid
+}
+
+/// `PeerPolicy::Spawned` (LINUX.md §5.3), checked at accept, before a byte
+/// is read: the peer is an agent the service started for this account,
+/// running the installed agent file, which only root can change, and
+/// nobody is tracing it.
+pub fn check_spawned_peer(peer: &PeerInfo) -> Result<(), String> {
+    use faro_platform_linux::{integrity, layout, procfs};
+    let pid = peer.pid.ok_or("the kernel did not report the peer's pid")?;
+    if !launched_for_account(peer.uid, pid) {
+        return Err(format!(
+            "pid {pid} is not an agent the service started for uid {}",
+            peer.uid
+        ));
+    }
+    let program = std::path::Path::new(layout::AGENT_PROGRAM);
+    if !procfs::runs_file(pid, program) {
+        return Err(format!("pid {pid} does not run {}", layout::AGENT_PROGRAM));
+    }
+    if let Some(why) = integrity::program_tamper(program) {
+        return Err(why);
+    }
+    match procfs::status(pid) {
+        Some(s) if s.tracer_pid == 0 => Ok(()),
+        Some(s) => Err(format!("pid {pid} is being traced by pid {}", s.tracer_pid)),
+        None => Err(format!("cannot read the status of pid {pid}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_launched_pid_may_speak_for_its_session() {
+        set_launched(
+            "t7",
+            Some(Launched {
+                uid: 1000,
+                pid: 4242,
+            }),
+        );
+        assert!(session_pid_allowed("logind:t7", Some(4242)));
+        assert!(!session_pid_allowed("logind:t7", Some(4243)));
+        assert!(!session_pid_allowed("logind:t7", None));
+        assert!(!session_pid_allowed("logind:t8", Some(4242)));
+        assert!(!session_pid_allowed("uid:1000", Some(4242)));
+        assert!(launched_for_account(1000, 4242));
+        assert!(!launched_for_account(1001, 4242));
+        set_launched("t7", None);
+        assert!(!session_pid_allowed("logind:t7", Some(4242)));
+    }
+}

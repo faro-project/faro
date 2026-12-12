@@ -39,6 +39,8 @@
 //! link), in a Desktop folder the account owns, and then given to the
 //! account.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 #[cfg(windows)]
 pub(crate) mod windows;
 
@@ -127,7 +129,7 @@ impl Sources {
             agent_logs: Vec::new(),
             lines,
             listings,
-            system: cfg!(any(target_os = "macos", windows)),
+            system: cfg!(any(target_os = "macos", windows, target_os = "linux")),
             agent_uid: member.map(|m| m.uid),
             agent_log_notes: String::new(),
         };
@@ -172,6 +174,28 @@ impl Sources {
             s.listings.push(layout::LOG_DIR.into());
             s.listings.push(layout::PROGRAM_DIR.into());
             s.listings.push(layout::NOTICES_DIR.into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // The service logs to the journal: its lines are in
+            // `service.txt` (`journalctl -u faro-service`).
+            use faro_platform_linux::layout;
+            if let Some(m) = member {
+                s.agent_logs.push((
+                    m.name.clone(),
+                    LogSource {
+                        path: m.home.join(layout::AGENT_LOG_IN_HOME),
+                        keep: layout::LOG_KEEP,
+                        owner: Some(m.uid),
+                    },
+                ));
+                if let Some(dir) = m.home.join(layout::AGENT_LOG_IN_HOME).parent() {
+                    s.listings.push(dir.to_path_buf());
+                }
+            }
+            s.listings.push(layout::PROGRAM_DIR.into());
+            s.listings.push("/usr/share/faro".into());
+            s.listings.push("/etc/faro".into());
         }
         s
     }
@@ -366,6 +390,8 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
         "system.txt",
         if cfg!(windows) {
             "versions, Windows version, hardware model, disk space"
+        } else if cfg!(target_os = "linux") {
+            "versions, the distribution and kernel, disk space"
         } else {
             "versions, macOS version, hardware model, disk space"
         },
@@ -382,6 +408,19 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
         files.push(ReportFile::text(
             "package.txt",
             "the installed product's version and the programs' signatures",
+            &package(),
+            &r,
+        ));
+    } else if sources.system && cfg!(target_os = "linux") {
+        files.push(ReportFile::text(
+            "service.txt",
+            "the service unit, its last journal lines, and the graphical sessions",
+            &service_linux(),
+            &r,
+        ));
+        files.push(ReportFile::text(
+            "package.txt",
+            "the installed packages' versions and their file checks",
             &package(),
             &r,
         ));
@@ -535,6 +574,8 @@ fn system(s: &Sources, view: Option<&crate::status_view::StatusView>) -> String 
     if s.system {
         system_macos(&mut o);
         system_windows(&mut o);
+        #[cfg(target_os = "linux")]
+        linux::system(&mut o);
     }
     o
 }
@@ -554,6 +595,16 @@ fn service_windows() -> String {
 
 #[cfg(not(windows))]
 fn service_windows() -> String {
+    String::new()
+}
+
+#[cfg(target_os = "linux")]
+fn service_linux() -> String {
+    linux::service_text()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn service_linux() -> String {
     String::new()
 }
 
@@ -729,7 +780,12 @@ fn package() -> String {
     windows::package()
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+fn package() -> String {
+    linux::package()
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn package() -> String {
     String::new()
 }
@@ -1316,11 +1372,15 @@ pub fn desktop(member: &Member) -> Result<PathBuf, WriteError> {
             ))),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::desktop_folder(member)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     desktop_in_home(member)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn desktop_in_home(member: &Member) -> Result<PathBuf, WriteError> {
     let d = member.home.join("Desktop");
     let m = std::fs::symlink_metadata(&d).map_err(|e| {

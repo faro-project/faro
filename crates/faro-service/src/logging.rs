@@ -17,6 +17,10 @@
 //! private is logged: no URLs, window titles, notice texts or anything from
 //! a frame (`faro-platform`'s `log_privacy` test checks the log calls).
 //!
+//! **Linux** has no log file: the service started by systemd logs to
+//! stderr, which is the journal (`journalctl -u faro-service`), without
+//! colours or time stamps of its own.
+//!
 //! **Panics** are logged too (as an `error` with target `panic`): launchd
 //! discards the service's stderr, where the default hook writes them.
 
@@ -37,6 +41,18 @@ pub fn init(cli: &Cli) {
         .ok()
         .and_then(|c| c.log_level);
     let filter = filter(cli.verbose, config_level.as_deref());
+    // Linux: systemd connects the service's stderr to the journal, which
+    // rotates and stamps the time itself (LINUX.md §11).
+    #[cfg(target_os = "linux")]
+    if faro_platform_linux::journal::stderr_is_journal() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(std::io::stderr)
+            .try_init();
+        return;
+    }
     if is_service_command(&cli.command) && packaged_and_detached() {
         match open_service_log() {
             Ok(file) => {

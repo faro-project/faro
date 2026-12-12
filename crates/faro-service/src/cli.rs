@@ -696,6 +696,15 @@ async fn cmd_run(
     spawn_agent: Option<PathBuf>,
     capture: CaptureMode,
 ) -> Result<(), CliError> {
+    // Linux: the root service starts the session agents itself and watches
+    // over them (LINUX.md §5).
+    #[cfg(target_os = "linux")]
+    if spawn_agent.is_none()
+        && capture == CaptureMode::Ipc
+        && crate::source::sessions::is_privileged()
+    {
+        return linux_service::run(config).await;
+    }
     cmd_run_until(config, spawn_agent, capture, shutdown_signal(), None).await
 }
 
@@ -1277,11 +1286,15 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
         // SAFETY: geteuid has no preconditions.
         let root = unsafe { libc::geteuid() } == 0;
         if !root && !o.development {
-            return Err(CliError::Usage(
+            return Err(CliError::Usage(if cfg!(target_os = "linux") {
+                "diagnose reads the service's state and logs, so it needs an administrator: \
+                 sudo faro-service diagnose"
+                    .into()
+            } else {
                 "diagnose reads the service's state and logs, so it needs an administrator: \
                  sudo /Library/Faro/bin/faro-service diagnose"
-                    .into(),
-            ));
+                    .into()
+            }));
         }
     }
     let member = diagnose::member();
@@ -1359,6 +1372,125 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
          says where). The files in it are plain text: open it to check them first."
     );
     Ok(())
+}
+
+/// Linux: `faro-service run` as the systemd unit starts it (LINUX.md §5.1):
+/// the service with the session agents' launcher beside it, the integrity
+/// check of Faro's files every minute, and the wall clock watched for
+/// being set.
+#[cfg(target_os = "linux")]
+mod linux_service {
+    use super::*;
+    use crate::source::linux_agents::{AgentLauncher, LauncherEvent, AGENT_TRACED};
+    use faro_proto::body::TamperSignal;
+    use std::collections::BTreeSet;
+
+    /// How often Faro's files are checked (LINUX.md §8.1).
+    const INTEGRITY_EVERY: Duration = Duration::from_secs(60);
+
+    pub(super) async fn run(config: Config) -> Result<(), CliError> {
+        let (events_tx, mut events) = tokio::sync::mpsc::channel(16);
+        let launcher = AgentLauncher::production(config.ipc.socket_path.clone());
+        let _launcher = AbortOnDrop(Some(tokio::spawn(launcher.run(events_tx))));
+        let mut clock = match faro_platform_linux::clock_change::ClockChanges::new() {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot watch for the clock being set; the periodic check remains");
+                None
+            }
+        };
+        let (sig_tx, sig_rx) = tokio::sync::oneshot::channel();
+        let mut sig_rx = Some(sig_rx);
+        let mut signals: Option<crate::ServiceSignals> = None;
+        // Seen before the service was enrolled and running: kept until it is.
+        let mut pending: Vec<TamperSignal> = Vec::new();
+        // The version floor (LINUX.md §12.3): reported at every start
+        // until the version is back at or above the highest that ran.
+        let running = faro_update::Version::parse(env!("CARGO_PKG_VERSION"))
+            .unwrap_or_else(|_| faro_update::Version::new(0, 0, 0));
+        match StateDir::open(&config.state_dir)
+            .and_then(|dir| crate::version_floor::check(&dir, &running))
+        {
+            Ok(Some(component)) => {
+                tracing::error!(problem = %component, "an older Faro was installed by hand");
+                pending.push(TamperSignal::IntegrityFailure { component });
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "cannot check the version floor"),
+        }
+        let mut reported: BTreeSet<String> = BTreeSet::new();
+        let run = cmd_run_until(
+            config,
+            None,
+            CaptureMode::Ipc,
+            shutdown_signal(),
+            Some(sig_tx),
+        );
+        tokio::pin!(run);
+        let mut integrity = tokio::time::interval(INTEGRITY_EVERY);
+        integrity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                r = &mut run => return r,
+                Some(Ok(s)) = async {
+                    match sig_rx.as_mut() {
+                        Some(rx) => Some(rx.await),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    pending.retain(|t| !s.tamper(t.clone()));
+                    signals = Some(s);
+                    sig_rx = None;
+                },
+                Some(ev) = events.recv() => match ev {
+                    LauncherEvent::Traced { .. } => {
+                        let t = TamperSignal::IntegrityFailure {
+                            component: AGENT_TRACED.to_owned(),
+                        };
+                        if !signals.as_ref().is_some_and(|s| s.tamper(t.clone())) {
+                            pending.push(t);
+                        }
+                    }
+                },
+                r = async {
+                    match clock.as_mut() {
+                        Some(c) => c.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => match r {
+                    Ok(()) => {
+                        tracing::info!("the system clock was set");
+                        if let Some(s) = &signals {
+                            s.clock_changed();
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "stopped watching for the clock being set");
+                        clock = None;
+                    }
+                },
+                _ = integrity.tick() => {
+                    let found = tokio::task::spawn_blocking(
+                        faro_platform_linux::integrity::installed_files_tamper,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    for component in found {
+                        if reported.contains(&component) {
+                            continue;
+                        }
+                        tracing::error!(problem = %component, "Faro's files or settings were changed");
+                        let t = TamperSignal::IntegrityFailure { component: component.clone() };
+                        // Remembered once the core has taken it; a full
+                        // queue, or no service yet, means it is offered again.
+                        if signals.as_ref().is_some_and(|s| s.tamper(t)) {
+                            reported.insert(component);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A note when `[dev_thresholds]` is set: lowered (a development build) or

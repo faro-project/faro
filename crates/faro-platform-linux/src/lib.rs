@@ -9,7 +9,17 @@
 //! |---|---|---|
 //! | Which session, which backend | [`desktop`]: `XDG_SESSION_TYPE` and `XDG_CURRENT_DESKTOP` as the service set them | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
+//! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
+//! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched | service |
+//! | Starting agents | [`launch`] (as the user, a scope, a pidfd) with the environment of [`agent_env`] | service |
+//! | The peer check | [`procfs`] (`TracerPid`, the running file) and [`integrity`] (who can change Faro's files) | service |
+//! | Enrollment approval | [`polkit`]: `org.faro-project.enroll`, the agent's process as the subject | service |
+//! | Clock set | [`clock_change`]: a `timerfd` cancelled when the clock is set | service |
+//! | The journal | [`journal`]: whether stderr is systemd's journal stream | service |
+//! | Update packages | [`pkgfile`]: the signed envelope, the version inside a `.deb`, `.rpm` or pacman package | service |
+//! | Installing them | [`install_cmd`]: the distribution's tool in a `systemd-run` unit; which format is installed | service |
+//! | Desktop files | [`xdg`]: an account's Desktop folder, `/etc/os-release` | service (`diagnose`) |
 //! | Package layout | [`layout`] | both |
 //!
 //! Nothing here has run on a Linux desktop yet (LINUX.md §18): what depends
@@ -28,10 +38,24 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(unused))]
 
+pub mod agent_env;
 pub mod boot_clock;
+#[cfg(target_os = "linux")]
+pub mod clock_change;
 pub mod desktop;
+pub mod install_cmd;
+pub mod integrity;
+pub mod journal;
+#[cfg(target_os = "linux")]
+pub mod launch;
 pub mod layout;
+pub mod logind;
+pub mod pkgfile;
+pub mod polkit;
+pub mod procfs;
+pub mod session;
 pub mod unavailable;
+pub mod xdg;
 
 #[cfg(target_os = "linux")]
 pub use boot_clock::LinuxBootClock;
@@ -62,10 +86,29 @@ impl LinuxPlatform {
         faro_platform::AgentPlatform {
             capture: Box::new(unavailable::NoCapture::new(why)),
             foreground: Box::new(unavailable::NoForeground),
-            session: Box::new(unavailable::NoSession),
+            session: session_state(kind),
             tamper: Box::new(unavailable::NoTamper),
         }
     }
+}
+
+/// The session's lock and idle state from logind, for the session the
+/// service named in `XDG_SESSION_ID`; none known without one.
+#[cfg(target_os = "linux")]
+fn session_state(kind: Option<&SessionKind>) -> Box<dyn faro_platform::SessionState> {
+    let gnome = kind.is_some_and(|k| k.desktop == desktop::Desktop::Gnome);
+    std::env::var("XDG_SESSION_ID")
+        .ok()
+        .and_then(|id| session::LogindSessionState::start(&id, gnome))
+        .map_or_else(
+            || Box::new(unavailable::NoSession) as Box<dyn faro_platform::SessionState>,
+            |s| Box::new(s),
+        )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn session_state(_: Option<&SessionKind>) -> Box<dyn faro_platform::SessionState> {
+    Box::new(unavailable::NoSession)
 }
 
 #[cfg(test)]

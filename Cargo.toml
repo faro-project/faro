@@ -95,6 +95,10 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # Async / server
 tokio = { version = "1", features = ["full"] }
+# D-Bus for the Linux client (faro-platform-linux): logind, systemd,
+# polkit and the desktop portals, on the tokio runtime. zbus 5: its
+# blocking API runs on a tokio runtime of its own.
+zbus = { version = "5.19", default-features = false, features = ["tokio", "blocking-api", "p2p"] }
 axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "set-header", "limit", "fs"] }

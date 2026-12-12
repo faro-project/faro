@@ -90,7 +90,8 @@ pub trait Approver: Send + Sync + 'static {
 }
 
 /// The approver the binary uses: Authorization Services on macOS (see
-/// `faro_platform_macos::authorization`), nothing elsewhere.
+/// `faro_platform_macos::authorization`), polkit on Linux
+/// (`faro_platform_linux::polkit`), nothing elsewhere.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemApprover;
 
@@ -131,7 +132,42 @@ impl Approver for SystemApprover {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    /// Linux: polkit's `org.faro-project.enroll` (LINUX.md §10.3), asked
+    /// about the process on the other end of the enroll connection, which
+    /// the listener wrote into `authorization` from the kernel's peer
+    /// credentials (`faro_platform_linux::polkit::encode_subject`).
+    #[cfg(target_os = "linux")]
+    fn approve(
+        &self,
+        authorization: &[u8; AUTHORIZATION_LEN],
+        _prompt: &str,
+        subject: &ApprovalSubject<'_>,
+    ) -> Result<(), ApprovalError> {
+        use faro_platform_linux::polkit::{check_enroll, decode_subject, PolkitError};
+        let Some(who) = decode_subject(authorization) else {
+            return Err(ApprovalError::Failed(
+                "the enroll connection's process is unknown".into(),
+            ));
+        };
+        let host = Url::parse(subject.url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| subject.url.to_owned());
+        // A little under the server's own timeout, so the dialog is
+        // cancelled rather than left open.
+        let timeout = APPROVAL_TIMEOUT.saturating_sub(Duration::from_secs(5));
+        match check_enroll(who, &host, timeout) {
+            Ok(()) => Ok(()),
+            Err(PolkitError::NotAuthorized) => Err(ApprovalError::NotApproved),
+            Err(PolkitError::Unavailable(why)) => Err(ApprovalError::Unavailable(format!(
+                "{why}. Without a polkit agent in the session, an administrator can run \
+                 `sudo faro-service enroll '<link>'` instead"
+            ))),
+            Err(PolkitError::Failed(why)) => Err(ApprovalError::Failed(why)),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn approve(
         &self,
         _authorization: &[u8; AUTHORIZATION_LEN],
@@ -764,6 +800,28 @@ mod listener {
         }
     }
 
+    /// Overwrite an `Enroll` request's `authorization` with the peer's
+    /// polkit subject (zeros if the kernel gave no pid, which the approver
+    /// refuses).
+    #[cfg(target_os = "linux")]
+    fn bind_polkit_subject(
+        mut req: faro_ipc::EnrollRequest,
+        peer: Option<&PeerInfo>,
+    ) -> faro_ipc::EnrollRequest {
+        use faro_platform_linux::polkit::{encode_subject, start_time, Subject};
+        if let faro_ipc::EnrollRequest::Enroll { authorization, .. } = &mut req {
+            *authorization = match peer.and_then(|p| Some((p.pid?, p.uid))) {
+                Some((pid, uid)) => encode_subject(&Subject {
+                    pid,
+                    uid,
+                    start_time: start_time(pid),
+                }),
+                None => [0; faro_ipc::AUTHORIZATION_LEN],
+            };
+        }
+        req
+    }
+
     async fn serve(
         mut conn: EnrollServerConnection<ServerStream>,
         service: &EnrollService,
@@ -785,6 +843,10 @@ mod listener {
         };
         #[cfg(unix)]
         let _ = ctx;
+        // Linux: the approval is for the process the kernel says is on the
+        // other end, whatever the request carried (LINUX.md §10.3).
+        #[cfg(target_os = "linux")]
+        let req = bind_polkit_subject(req, conn.peer());
         #[cfg(unix)]
         let resp = if have_slot {
             service.handle(req).await
