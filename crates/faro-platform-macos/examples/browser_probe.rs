@@ -9,7 +9,8 @@
 //!   --repeat N         read N times (default 15)
 //!   --interval SECS    seconds between reads (default 2)
 //!   --pid PID          read this process instead of the frontmost app
-//!   --as BROWSER       with --pid: safari, chrome, edge, brave or arc
+//!   --as BROWSER       with --pid: safari, chrome, edge, brave, arc or firefox
+//!                      (any Firefox-family browser)
 //!                      (default safari)
 //! ```
 //!
@@ -67,6 +68,7 @@ mod probe {
                         "edge" => Browser::Edge,
                         "brave" => Browser::Brave,
                         "arc" => Browser::Arc,
+                        "firefox" => Browser::Firefox,
                         other => return Err(format!("unknown browser {other:?}")),
                     }
                 }

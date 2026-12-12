@@ -6,6 +6,8 @@
 //! * the service checks the agent that connects to its socket against
 //!   `ipc.agent_requirement` and the hardened runtime
 //!   (`faro-service`'s `source::codesign`);
+//! * the service checks its own program files against the signature they
+//!   were shipped with ([`StaticCode`], `crate::integrity`);
 //! * the agent checks who owns a window hidden from capture
 //!   ([`crate::hidden_windows`]): whether it is one of macOS's own
 //!   programs, and who signed it.
@@ -20,10 +22,11 @@
 //! exactly once.
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::ptr::{self, NonNull};
 
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+    CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
 };
 
 use crate::cf;
@@ -56,6 +59,13 @@ const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
 const K_SEC_CS_REQUIREMENT_INFORMATION: u32 = 1 << 2;
 /// `kSecCSDynamicInformation`.
 const K_SEC_CS_DYNAMIC_INFORMATION: u32 = 1 << 3;
+
+/// `kSecCSCheckAllArchitectures`: every slice of a universal binary.
+const K_SEC_CS_CHECK_ALL_ARCHITECTURES: u32 = 1 << 0;
+/// `kSecCSCheckNestedCode`: code inside the bundle too.
+const K_SEC_CS_CHECK_NESTED_CODE: u32 = 1 << 3;
+/// `kSecCSNoNetworkAccess`: never reach out (revocation, timestamps).
+const K_SEC_CS_NO_NETWORK_ACCESS: u32 = 1 << 29;
 
 /// Code-signing flags (`<kern/cs_blobs.h>`). The same bits are used in a
 /// signature's static flags (`kSecCodeInfoFlags`) and the kernel's
@@ -103,8 +113,20 @@ extern "C" {
     fn SecCodeCopySelf(flags: u32, code: *mut Ref) -> OSStatus;
     fn SecRequirementCreateWithString(text: Ref, flags: u32, requirement: *mut Ref) -> OSStatus;
     fn SecCodeCheckValidity(code: Ref, flags: u32, requirement: Ref) -> OSStatus;
+    fn SecStaticCodeCreateWithPath(path: *const CFURL, flags: u32, code: *mut Ref) -> OSStatus;
+    fn SecStaticCodeCheckValidity(code: Ref, flags: u32, requirement: Ref) -> OSStatus;
     fn SecCodeCopySigningInformation(code: Ref, flags: u32, information: *mut Ref) -> OSStatus;
     fn SecCertificateCopySubjectSummary(certificate: Ref) -> Ref;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFURLCreateFromFileSystemRepresentation(
+        allocator: *const c_void,
+        buffer: *const u8,
+        buf_len: isize,
+        is_directory: u8,
+    ) -> *const CFURL;
 }
 
 extern "C" {
@@ -374,6 +396,71 @@ impl Guest {
     }
 }
 
+/// A program or app bundle on disk (`SecStaticCodeRef`), not a running
+/// process.
+pub struct StaticCode(CFRetained<CFType>);
+
+impl std::fmt::Debug for StaticCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StaticCode")
+    }
+}
+
+impl StaticCode {
+    /// The code at `path`: a Mach-O file, or an app bundle (a directory).
+    /// Fails if it does not exist or Security.framework can't make sense
+    /// of it; whether it is signed, and signed right, is
+    /// [`StaticCode::check`].
+    pub fn at_path(path: &Path) -> Result<StaticCode, SecError> {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        let len = isize::try_from(bytes.len()).map_err(|_| SecError::Alloc)?;
+        // SAFETY: `bytes` is valid for `len` bytes; a null allocator is the
+        // default one. The result is a +1 reference or null.
+        let url = unsafe {
+            CFURLCreateFromFileSystemRepresentation(
+                ptr::null(),
+                bytes.as_ptr(),
+                len,
+                u8::from(path.is_dir()),
+            )
+        };
+        // SAFETY: a +1 CFURL the caller owns, or null.
+        let url = NonNull::new(url.cast_mut())
+            .map(|p| unsafe { CFRetained::from_raw(p) })
+            .ok_or(SecError::Alloc)?;
+        let mut code: Ref = ptr::null();
+        // SAFETY: `url` is a valid CFURL and `code` a valid out-pointer that
+        // receives a +1 reference on success.
+        let status = unsafe { SecStaticCodeCreateWithPath(&*url, 0, &mut code) };
+        // SAFETY: on success `code` is a +1 reference we now own.
+        match (status, unsafe { owned(code) }) {
+            (0, Some(c)) => Ok(StaticCode(c)),
+            (0, None) => Err(SecError::Alloc),
+            (s, _) => Err(SecError::Status(s)),
+        }
+    }
+
+    /// Whether the files still match the signature sealed into them (every
+    /// architecture, nested code, and the bundle's resource files, which
+    /// are hashed again, so this reads the whole bundle) and, if given,
+    /// satisfy `requirement`. Never uses the network. A changed byte, an
+    /// added or removed sealed file, a missing signature or a signature by
+    /// someone else all fail.
+    pub fn check(&self, requirement: Option<&Requirement>) -> Result<(), SecError> {
+        let req = requirement.map_or(ptr::null(), |r| as_ref(&r.0));
+        let flags = K_SEC_CS_CHECK_ALL_ARCHITECTURES
+            | K_SEC_CS_CHECK_NESTED_CODE
+            | K_SEC_CS_NO_NETWORK_ACCESS;
+        // SAFETY: `self.0` is a valid SecStaticCode and `req` null or a
+        // valid SecRequirement.
+        match unsafe { SecStaticCodeCheckValidity(as_ref(&self.0), flags, req) } {
+            0 => Ok(()),
+            s => Err(SecError::Status(s)),
+        }
+    }
+}
+
 /// The kernel's code-signing status of `pid` (`csops(CS_OPS_STATUS)`), or
 /// `None` if it can't be read.
 pub fn kernel_status(pid: i32) -> Option<u32> {
@@ -423,6 +510,21 @@ mod tests {
             // Linker-signed: no hardened runtime.
             assert!(info.injection_risk().unwrap().contains("hardened runtime"));
         }
+    }
+
+    #[test]
+    fn a_static_check_reads_this_test_binary() {
+        let exe = std::env::current_exe().unwrap();
+        let code = StaticCode::at_path(&exe).unwrap();
+        let team = Requirement::parse(
+            "anchor apple generic and certificate leaf[subject.OU] = \"ZZZZZZZZZZ\"",
+        )
+        .unwrap();
+        assert!(code.check(Some(&team)).is_err());
+        // Linker-signed on Apple silicon; an Intel binary may be unsigned.
+        #[cfg(target_arch = "aarch64")]
+        code.check(None).unwrap();
+        assert!(StaticCode::at_path(Path::new("/nonexistent/faro-test")).is_err());
     }
 
     #[test]

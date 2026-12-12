@@ -18,6 +18,7 @@
 //! | [`enroll_server`] | enrolling from the agent: the enroll socket, an administrator's approval |
 //! | [`source`] | the capture side: the agent over IPC, or an in-process platform |
 //! | [`model`] | the image classifier: the packaged model, its checks, `model-check` |
+//! | [`program_files`] | the installed service's check of its own program files: who may write them, and (macOS) their signature |
 //! | [`thresholds`] | `[dev_thresholds]`: lower detection thresholds, in `dev` builds only |
 //! | [`runtime`] | `run`: scheduler, detection, events, reports, uploads, heartbeats; `goodbye` |
 //! | [`status_view`] | `status`: the state directory and the running service's [`runtime::status`] report, as text or JSON |
@@ -68,6 +69,7 @@ pub mod enroll_server;
 pub mod linux;
 pub mod logging;
 pub mod model;
+pub mod program_files;
 pub mod runtime;
 pub mod source;
 pub mod state;

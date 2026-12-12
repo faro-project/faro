@@ -37,6 +37,10 @@ pub struct StatusView {
     /// (the running service's choice at its start is in
     /// `service.detection.thresholds`).
     pub thresholds: ThresholdsReport,
+    /// What the check of Faro's own program files does on this computer
+    /// (`program_files`); `None` where there is none.
+    #[serde(default)]
+    pub program_files: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +79,7 @@ pub fn gather(config: &Config, now_ms: i64) -> Result<StatusView, GatherError> {
         service: None,
         service_error: None,
         thresholds: crate::thresholds::build_use(config.dev_thresholds.as_ref()).report(),
+        program_files: crate::program_files::status_text(config),
     };
     let e = match dir.enrollment() {
         Ok(e) => e,
@@ -414,6 +419,9 @@ impl StatusView {
             (None, None) => "none".to_owned(),
         };
         let _ = writeln!(o, "Domain list:  {domains}");
+        if let Some(p) = &self.program_files {
+            let _ = writeln!(o, "Programs:     {p}");
+        }
 
         let u = &r.updates;
         let updates = if !u.enabled {
@@ -587,6 +595,7 @@ mod tests {
             service: Some(report),
             service_error: None,
             thresholds: ThresholdsReport::default(),
+            program_files: None,
         }
     }
 
