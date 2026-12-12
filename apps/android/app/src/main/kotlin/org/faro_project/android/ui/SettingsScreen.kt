@@ -30,6 +30,7 @@ class SettingsActions(
     val stay: () -> Unit = {},
     val licences: () -> Unit = {},
     val notices: () -> Unit = {},
+    val report: () -> Unit = {},
 )
 
 /** Faro's settings: Leave Faro, and what Faro is made of (iOS SettingsView and LicencesView). */
@@ -62,6 +63,12 @@ fun SettingsScreen(
         Prose(stringResource(R.string.about_body))
         FaroCard {
             Fact(stringResource(R.string.fact_version), version)
+        }
+
+        Eyebrow(stringResource(R.string.settings_report_heading))
+        FaroCard {
+            Prose(stringResource(R.string.settings_report_intro), small = true)
+            FaroButton(stringResource(R.string.settings_report_button), actions.report, kind = ButtonKind.SECONDARY)
         }
 
         Eyebrow(stringResource(R.string.leave_heading))

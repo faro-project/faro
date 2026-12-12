@@ -212,7 +212,7 @@ The instance's view is unchanged: ciphertext, signed headers with urgency, and h
 
 ### Problem report from the phone
 
-Not built. **Settings → Report a problem** lists what a report holds, shows it in full on request, and only then writes a zip and opens the system share sheet. Faro sends nothing itself. The same design serves the iPhone: [PARITY.md §6](PARITY.md#6-the-problem-report-on-phones) says what it contains, what it never contains, and how it leaves the phone. The Android parts are RPT-1 to RPT-4 (§16): a log file the core writes (Android's core logs only to Logcat today), the screen, and a `FileProvider` for the share.
+Built, and not yet run on a phone (PARITY.md §6.6 is what a person confirms). **Settings → Report a problem** lists what a report holds, shows it in full on request, and only then writes a zip and opens the system share sheet. Faro sends nothing itself. The same design serves the iPhone: [PARITY.md §6](PARITY.md#6-the-problem-report-on-phones) says what it contains, what it never contains, and how it leaves the phone. The Android parts are RPT-1 to RPT-4 (§16): the core's own log file and report builder (`FaroAndroid::problem_report`), and the app's `ReportActivity`, which gathers `permissions.txt` and `system.txt`, keeps a short record of tamper signals for `tamper.txt`, and shares through a `FileProvider` (the cache's `reports/` folder only). It adds the `ACCESS_NETWORK_STATE` permission, which Android needs to say whether the phone is on Wi-Fi, mobile data or a VPN. The file is deleted when the member returns from the share sheet and at the next start if it is more than an hour old.
 
 ### Reach out from the phone
 

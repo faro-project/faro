@@ -54,6 +54,7 @@ class FaroDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     private fun report(app: Context, signal: AndroidTamper) {
+        TamperLog.record(app, signal)
         try {
             FaroCore.get(app).reportTamperNow(signal)
         } catch (e: Exception) {

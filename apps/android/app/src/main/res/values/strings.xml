@@ -181,6 +181,23 @@
     <string name="notice_eyebrow">Never out of sight</string>
     <string name="notice_ok">OK</string>
 
+    <!-- Report a problem -->
+    <string name="settings_report_heading">Report a problem</string>
+    <string name="settings_report_intro">Make a file that helps the people who build Faro fix what went wrong. You read everything in it first, and nothing is sent unless you send it.</string>
+    <string name="settings_report_button">Report a problem</string>
+    <string name="report_title">Report a problem</string>
+    <string name="report_eyebrow">You decide what leaves this phone</string>
+    <string name="report_building">Getting the report ready…</string>
+    <string name="report_intro">This is everything the report holds. Nothing is saved yet. Faro has taken out web addresses, email addresses, names, and the names of your apps and sites, and it never includes keys or screenshots.</string>
+    <string name="report_everything">Everything in the report</string>
+    <string name="report_show_everything">Show everything</string>
+    <string name="report_hide_everything">Hide everything</string>
+    <string name="report_share">Save and share</string>
+    <string name="report_share_note">This saves %1$s for a moment and opens Android\'s share sheet. You choose where it goes, such as an email to the person helping you. Faro never sends it, and deletes the file when you come back.</string>
+    <string name="report_share_title">Send the report to</string>
+    <string name="report_share_failed">Faro couldn\'t share the file. Nothing was sent. Try again.</string>
+    <string name="report_failed_title">Faro couldn\'t make the report</string>
+
     <!-- Leave Faro -->
     <string name="leave_heading">Leave Faro</string>
     <string name="leave_intro">You can leave at any time. Your allies are told first: they get a message that Faro was removed from this phone. Then Faro turns its device protection off, and you can uninstall the app.</string>

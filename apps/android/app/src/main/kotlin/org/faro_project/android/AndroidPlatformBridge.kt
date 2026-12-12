@@ -119,7 +119,7 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
         val adb = Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         tamper.level("usb", adb, AndroidTamper.UsbDebuggingOn)
 
-        return tamper.drain()
+        return tamper.drain().also { signals -> signals.forEach { TamperLog.record(context, it) } }
     }
 
     private fun prefs() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

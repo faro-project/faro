@@ -81,7 +81,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | to build: RPT-1 to RPT-3, RPT-5 | to build: RPT-1 to RPT-4 |
+| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | to build: RPT-1 to RPT-3, RPT-5 | built, not run on a phone (RPT-4; section 6.6 is still to confirm) |
 | Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
 | Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
@@ -140,7 +140,7 @@ Feature names only. The design, with what differs on each platform, is the table
 
 One design for both phones. It matches what the computer's report does ([DEVELOPMENT.md "Problem reports"](DEVELOPMENT.md#problem-reports), `crates/faro-service/src/diagnose/`) and what [BETA.md §5](BETA.md#5-reporting-problems) tells members.
 
-**Status: decided 2026-12-12, not built.** Nothing of it is built. BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
+**Status: decided 2026-12-12. Android is written (RPT-4) and not yet run on a phone; the iPhone's is not built.** BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
 
 ### 6.1 What the member does
 
