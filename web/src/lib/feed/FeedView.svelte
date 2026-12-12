@@ -18,7 +18,9 @@
 	import { touchesFeed } from '../live-hint.ts';
 	import { onLive } from '../live.ts';
 	import type { User } from '../types.ts';
+	import { reachOutError } from '../reach-out-api.ts';
 	import Icon from '../ui/Icon.svelte';
+	import Info from '../ui/Info.svelte';
 	import UnlockKeys from '../ui/UnlockKeys.svelte';
 	import { bodyTitle, describeBody, describeEntry, reportSummary } from './describe.ts';
 	import { entryKey, FAILURE_TEXT, hasContent, thumbnailUrl } from './feed.ts';
@@ -56,6 +58,25 @@
 	/** A member id, or everyone listed. */
 	let person = $state('all');
 	let expanded = $state<Record<string, boolean>>({});
+	/** Show items the viewer resolved (hidden by default; allies never see it). */
+	let showResolved = $state(false);
+	/** Explanations being written, by row key. */
+	let drafts = $state<Record<string, string>>({});
+	let noteBusy = $state<Record<string, boolean>>({});
+	let noteError = $state<Record<string, string>>({});
+
+	async function address(r: Row<MemberFeed>, change: { resolved?: boolean; text?: string | null }) {
+		noteBusy[r.key] = true;
+		noteError[r.key] = '';
+		try {
+			await r.feed.address(r.e, change);
+			if (change.text !== undefined) delete drafts[r.key];
+		} catch (err) {
+			noteError[r.key] = reachOutError(err);
+		} finally {
+			noteBusy[r.key] = false;
+		}
+	}
 
 	let secret = $derived(keyring.keys?.userId === viewer.id ? keyring.keys.encSecret : null);
 
@@ -149,9 +170,12 @@
 	/** Nothing to show until everyone listed has answered (or failed to). */
 	let settled = $derived(visible.every((f) => f.items !== null || f.error));
 
-	let shown = $derived(onlyRows(rows, only));
-	let urgentCount = $derived(rows.filter((r) => isUrgent(r.e)).length);
-	let reportCount = $derived(rows.filter((r) => isReport(r.e)).length);
+	/** What the viewer resolved is left out unless asked for. */
+	let resolvedCount = $derived(rows.filter((r) => r.feed.resolved(r.e)).length);
+	let open = $derived(showResolved ? rows : rows.filter((r) => !r.feed.resolved(r.e)));
+	let shown = $derived(onlyRows(open, only));
+	let urgentCount = $derived(open.filter((r) => isUrgent(r.e)).length);
+	let reportCount = $derived(open.filter((r) => isReport(r.e)).length);
 
 	function dayLabel(ms: number): string {
 		const shift = dayDiff(ms, Date.now());
@@ -358,9 +382,17 @@
 			</button>
 		</div>
 	</div>
-	<button class="secondary small" type="button" onclick={refresh} disabled={loading}>
-		{loading ? 'Refreshing…' : 'Refresh'}
-	</button>
+	<div class="filters">
+		{#if resolvedCount || showResolved}
+			<label class="check small">
+				<input type="checkbox" bind:checked={showResolved} />
+				Show resolved{resolvedCount ? ` (${resolvedCount})` : ''}
+			</label>
+		{/if}
+		<button class="secondary small" type="button" onclick={refresh} disabled={loading}>
+			{loading ? 'Refreshing…' : 'Refresh'}
+		</button>
+	</div>
 </div>
 
 {#each visible as f (f.memberId)}{@render notices(f)}{/each}
@@ -378,7 +410,9 @@
 			o.kind === 'event' &&
 			bodyTitle(o.body, f.device(e.device_id), f.platform(e.device_id))) ||
 		d.title}
-	<li class="tone-{d.tone}">
+	{@const done = f.resolved(e)}
+	{@const x = f.explanations[k]}
+	<li class="tone-{d.tone}" class:resolved={done}>
 		<div class="entry">
 			<span class="dot" aria-hidden="true"></span>
 			<div class="body">
@@ -393,6 +427,7 @@
 						>
 							Server
 						</span>{/if}
+					{#if done}<span class="chip good">Resolved</span>{/if}
 					{#if v.status === 'failed'}<span class="chip off">Not verified</span>
 					{:else if v.status === 'unconfirmed'}<span
 							class="chip pending"
@@ -465,6 +500,95 @@
 						<p class="muted small">{FAILURE_TEXT.unreadable}</p>
 					{/snippet}
 				</svelte:boundary>
+
+				{#if x}
+					<div class="explanation small">
+						<p class="ex-head">
+							<strong>{f.own ? 'Your explanation' : `${f.source.name} explained`}</strong>
+							{#if x.status === 'ok' && (x.trust === 'own' || x.trust === 'checked')}
+								<Info icon="check" tone="ok" label="Signed by {f.own ? 'you' : f.source.name}">
+									Signed by {f.own ? 'you' : f.source.name}{x.trust === 'checked'
+										? ', whose keys you checked with a safety code'
+										: ''}. The server can't read or change it.
+								</Info>
+							{/if}
+						</p>
+						{#if x.status === 'ok'}
+							<p class="ex-text">{x.text}</p>
+						{:else if x.status === 'locked'}
+							<p class="locked"><Icon name="lock" /> Encrypted</p>
+						{:else if x.status === 'unreadable'}
+							<p class="muted">It wasn't sealed to you, so it can't be shown.</p>
+						{:else if x.status === 'unchecked'}
+							<p class="muted">It can't be checked yet, so it isn't shown.</p>
+						{:else}
+							<p class="unverified"><Icon name="alert" /> Not verified: {x.reason}.</p>
+						{/if}
+					</div>
+				{/if}
+
+				{#if f.own && v.status !== 'failed'}
+					{#if drafts[r.key] !== undefined}
+						<form
+							class="explain"
+							onsubmit={(ev) => {
+								ev.preventDefault();
+								void address(r, { resolved: true, text: drafts[r.key].trim() });
+							}}
+						>
+							<label class="small" for="ex-{r.key}">
+								What was this? Your allies will read it, and only they can.
+							</label>
+							<textarea id="ex-{r.key}" rows="2" maxlength="500" bind:value={drafts[r.key]}
+							></textarea>
+							<div class="actions">
+								<button
+									class="small"
+									type="submit"
+									disabled={noteBusy[r.key] || !drafts[r.key].trim() || !secret}
+								>
+									{noteBusy[r.key] ? 'Sending…' : 'Send and resolve'}
+								</button>
+								<button class="secondary small" type="button" onclick={() => delete drafts[r.key]}>
+									Cancel
+								</button>
+							</div>
+						</form>
+					{:else}
+						<div class="note-actions">
+							<button
+								class="link small"
+								type="button"
+								disabled={noteBusy[r.key]}
+								onclick={() => address(r, { resolved: !done })}
+							>
+								{done ? 'Reopen' : 'Resolve'}
+							</button>
+							{#if secret}
+								<button
+									class="link small"
+									type="button"
+									onclick={() => (drafts[r.key] = x?.status === 'ok' ? x.text : '')}
+								>
+									{x ? 'Edit explanation' : 'Explain…'}
+								</button>
+							{/if}
+							{#if x}
+								<button
+									class="link small"
+									type="button"
+									disabled={noteBusy[r.key]}
+									onclick={() => address(r, { text: null })}
+								>
+									Remove explanation
+								</button>
+							{/if}
+						</div>
+					{/if}
+					{#if noteError[r.key]}<p class="field-error small" role="alert">
+							{noteError[r.key]}
+						</p>{/if}
+				{/if}
 			</div>
 		</div>
 	</li>
@@ -476,11 +600,13 @@
 	{#if !visible.every((f) => f.error)}
 		<div class="empty">
 			<p>
-				{only === 'urgent'
-					? 'Nothing urgent in this time range.'
-					: only === 'reports'
-						? 'No daily reports in this time range.'
-						: 'Nothing in this time range.'}
+				{resolvedCount && !showResolved && rows.length
+					? 'Everything here is resolved.'
+					: only === 'urgent'
+						? 'Nothing urgent in this time range.'
+						: only === 'reports'
+							? 'No daily reports in this time range.'
+							: 'Nothing in this time range.'}
 			</p>
 			<p class="small">
 				Everyday screen checks that found nothing don't show up here; they are counted in daily
@@ -535,6 +661,57 @@
 <style>
 	.unlock-wrap {
 		margin-bottom: 1.5rem;
+	}
+
+	li.resolved .body > :not(.note-actions):not(.explanation) {
+		opacity: 0.7;
+	}
+
+	.explanation {
+		margin-top: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		border-left: 3px solid var(--border-strong);
+		background: var(--surface-2, transparent);
+		border-radius: var(--radius-sm);
+	}
+
+	.explanation p {
+		margin: 0;
+	}
+
+	.ex-head {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+
+	.ex-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.note-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.9rem;
+		margin-top: 0.4rem;
+	}
+
+	.explain {
+		display: grid;
+		gap: 0.4rem;
+		margin-top: 0.5rem;
+		max-width: 36rem;
+	}
+
+	.explain textarea {
+		width: 100%;
+	}
+
+	.check {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
 	}
 
 	.toolbar {

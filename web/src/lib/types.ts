@@ -10,6 +10,7 @@ import type {
 	Signed
 } from './crypto/proto.ts';
 import type { EncryptedItem } from './crypto/seal.ts';
+import type { SealedGroupMessage } from './crypto/group.ts';
 import type { EventHeader, ReportHeader } from './crypto/event.ts';
 
 export type { AccountPublicKeys, EncryptedItem, ManifestRef, RecipientManifest, Signed };
@@ -691,6 +692,17 @@ export interface FeedResponse {
 	device_names?: Record<string, Signed<DeviceName>>;
 	/** Which block list each device has (BLOCKING.md §6.3); absent until there is a list. */
 	block_lists?: BlockListStatus;
+	/** The member's notes on items in `items`, by `entryKey`. Absent from older instances. */
+	notes?: Record<string, FeedNote>;
+}
+
+/** A member's note on one of their feed items (`PUT /v1/me/feed-notes`). */
+export interface FeedNote {
+	/** When the member marked it resolved. Only the member is told. */
+	resolved_at_ms?: number;
+	/** Signed by the member, sealed to them and their allies; checked by the reader. */
+	explanation?: SealedGroupMessage;
+	explained_at_ms?: number;
 }
 
 /** `GET /v1/ally/feed` `block_lists`: the lag warning's source. */

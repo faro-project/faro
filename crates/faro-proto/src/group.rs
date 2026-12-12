@@ -80,15 +80,20 @@ pub enum GroupMessageKind {
     CheckIn,
     /// A private reply to a check-in, to its author alone.
     CheckInReply,
+    /// A member explaining an item in their own activity ("that flag was a
+    /// medical site for class"), to their allies. Outside any group; its
+    /// `parent_id` is the item's feed key ([`is_feed_item_key`]).
+    Explanation,
 }
 
 impl GroupMessageKind {
-    pub const ALL: [GroupMessageKind; 5] = [
+    pub const ALL: [GroupMessageKind; 6] = [
         GroupMessageKind::ReachOut,
         GroupMessageKind::ProposalNote,
         GroupMessageKind::JoinRequestNote,
         GroupMessageKind::CheckIn,
         GroupMessageKind::CheckInReply,
+        GroupMessageKind::Explanation,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -98,7 +103,16 @@ impl GroupMessageKind {
             GroupMessageKind::JoinRequestNote => "join_request_note",
             GroupMessageKind::CheckIn => "check_in",
             GroupMessageKind::CheckInReply => "check_in_reply",
+            GroupMessageKind::Explanation => "explanation",
         }
+    }
+
+    /// Kinds sent outside any group.
+    pub fn outside_groups(self) -> bool {
+        matches!(
+            self,
+            GroupMessageKind::ReachOut | GroupMessageKind::Explanation
+        )
     }
 
     /// Whether this kind may be sealed to the whole group (epoch mode).
@@ -142,7 +156,8 @@ pub struct MessageRecipient {
 ///   ([`EncryptedItem::body_hash`]), or 32 zero bytes when there is none.
 /// * `epoch` is set exactly for a whole-group message (module docs): then
 ///   `recipients` is empty and the kind is a reach out or a check-in.
-/// * `parent_id` names the check-in a reply answers, and only a reply has one.
+/// * `parent_id` names the check-in a reply answers, or the feed item an
+///   explanation explains ([`is_feed_item_key`]); nothing else has one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupMessage {
     pub instance_id: InstanceId,
@@ -181,8 +196,10 @@ pub enum GroupMessageError {
     EpochKind,
     #[error("a whole-group message names its group and has no recipients")]
     EpochRecipients,
-    #[error("a reply names the check-in it answers, and nothing else does")]
+    #[error("a reply names the check-in it answers, an explanation the item it explains, and nothing else has a parent")]
     Parent,
+    #[error("an explanation is outside any group")]
+    Explanation,
     #[error("the body does not match the signed message")]
     BodyMismatch,
     #[error("unsupported body: {0}")]
@@ -194,6 +211,34 @@ pub enum GroupMessageError {
 /// 32 lowercase hex characters: an id in the instance's own form.
 pub fn is_hex_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The longest feed item key.
+pub const MAX_FEED_ITEM_KEY: usize = 160;
+
+/// A feed item's key, as readers name it: `e:{device_id}:{seq}` for an
+/// event, `r:{report_id}` for a daily report, `a:{alert_id}` for a server
+/// alert. What an explanation's `parent_id` names.
+pub fn is_feed_item_key(s: &str) -> bool {
+    let ok_chars = |r: &str| {
+        !r.is_empty()
+            && r.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    if s.len() > MAX_FEED_ITEM_KEY {
+        return false;
+    }
+    if let Some(rest) = s.strip_prefix("e:") {
+        return match rest.rsplit_once(':') {
+            Some((dev, seq)) => {
+                ok_chars(dev) && !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit())
+            }
+            None => false,
+        };
+    }
+    s.strip_prefix("r:")
+        .or_else(|| s.strip_prefix("a:"))
+        .is_some_and(ok_chars)
 }
 
 impl GroupMessage {
@@ -212,19 +257,22 @@ impl GroupMessage {
         }
         match &self.group_id {
             Some(g) if !is_hex_id(g) => return Err(GroupMessageError::MalformedId(g.clone())),
-            None if self.kind != GroupMessageKind::ReachOut => {
+            None if !self.kind.outside_groups() => {
                 return Err(GroupMessageError::NoGroup(self.kind.as_str()))
+            }
+            Some(_) if self.kind == GroupMessageKind::Explanation => {
+                return Err(GroupMessageError::Explanation)
             }
             _ => {}
         }
         match (&self.parent_id, self.kind) {
             (Some(p), GroupMessageKind::CheckInReply) if is_hex_id(p) && *p != self.item_id => {}
-            (Some(p), GroupMessageKind::CheckInReply) => {
+            (Some(p), GroupMessageKind::Explanation) if is_feed_item_key(p) => {}
+            (Some(p), GroupMessageKind::CheckInReply | GroupMessageKind::Explanation) => {
                 return Err(GroupMessageError::MalformedId(p.clone()))
             }
-            (None, GroupMessageKind::CheckInReply) | (Some(_), _) => {
-                return Err(GroupMessageError::Parent)
-            }
+            (None, GroupMessageKind::CheckInReply | GroupMessageKind::Explanation)
+            | (Some(_), _) => return Err(GroupMessageError::Parent),
             (None, _) => {}
         }
         if let Some(epoch) = self.epoch {
@@ -604,6 +652,33 @@ mod tests {
         let mut m = msg(&["usr_a"]);
         m.parent_id = Some(GROUP.into());
         assert_eq!(m.validate(), Err(GroupMessageError::Parent));
+        // An explanation is outside any group and names the item it explains.
+        let mut m = msg(&["usr_a", "usr_b"]);
+        m.kind = GroupMessageKind::Explanation;
+        m.group_id = None;
+        assert_eq!(m.validate(), Err(GroupMessageError::Parent));
+        for good in ["e:dev_1:42", "r:abc123", "a:0f0f"] {
+            m.parent_id = Some(good.into());
+            assert_eq!(m.validate(), Ok(()), "{good}");
+        }
+        for bad in [
+            "x:1",
+            "e:dev_1",
+            "e:dev 1:2",
+            "e:dev:2a",
+            "r:",
+            "a:a/b",
+            &"r:a".repeat(80),
+        ] {
+            m.parent_id = Some(bad.into());
+            assert!(
+                matches!(m.validate(), Err(GroupMessageError::MalformedId(_))),
+                "{bad}"
+            );
+        }
+        m.parent_id = Some("r:abc".into());
+        m.group_id = Some(GROUP.into());
+        assert_eq!(m.validate(), Err(GroupMessageError::Explanation));
         // Epoch and parent are signed, and a message without them signs as before.
         let base = msg(&["usr_a"]);
         let mut e = base.clone();

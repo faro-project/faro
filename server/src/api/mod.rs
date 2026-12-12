@@ -10,6 +10,7 @@ pub mod devices;
 pub mod endorsements;
 pub mod events;
 pub mod feed;
+pub mod feed_notes;
 pub mod group_listing;
 pub mod group_posts;
 pub mod group_roster;

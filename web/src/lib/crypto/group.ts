@@ -27,14 +27,37 @@ export const MAX_CHECK_IN_CIPHERTEXT = 8192;
 export const EPOCH_WRAPPED_KEY_LEN = 24 + 32 + 16;
 
 export type GroupMessageKind =
-	'reach_out' | 'proposal_note' | 'join_request_note' | 'check_in' | 'check_in_reply';
+	| 'reach_out'
+	| 'proposal_note'
+	| 'join_request_note'
+	| 'check_in'
+	| 'check_in_reply'
+	| 'explanation';
 const KINDS: GroupMessageKind[] = [
 	'reach_out',
 	'proposal_note',
 	'join_request_note',
 	'check_in',
-	'check_in_reply'
+	'check_in_reply',
+	'explanation'
 ];
+
+/** Kinds sent outside any group. */
+function outsideGroups(kind: GroupMessageKind): boolean {
+	return kind === 'reach_out' || kind === 'explanation';
+}
+
+/**
+ * A feed item's key, as `entryKey` makes it: `e:{device_id}:{seq}`,
+ * `r:{report_id}` or `a:{alert_id}`. What an explanation's `parent_id` names.
+ */
+export function isFeedItemKey(s: unknown): s is string {
+	return (
+		typeof s === 'string' &&
+		s.length <= 160 &&
+		/^(e:[A-Za-z0-9_-]+:[0-9]+|r:[A-Za-z0-9_-]+|a:[A-Za-z0-9_-]+)$/.test(s)
+	);
+}
 
 /** Whether a kind may be sealed to the whole group (epoch mode). */
 export function mayGoToGroup(kind: GroupMessageKind): boolean {
@@ -100,12 +123,15 @@ export function validateGroupMessage(m: GroupMessage): string | null {
 	if (!isHexId(m.item_id)) return 'malformed item id';
 	if (!KINDS.includes(m.kind)) return 'unknown kind';
 	if (m.group_id != null && !isHexId(m.group_id)) return 'malformed group id';
-	if (m.group_id == null && m.kind !== 'reach_out') return 'a note must name its group';
+	if (m.group_id == null && !outsideGroups(m.kind)) return 'a note must name its group';
+	if (m.group_id != null && m.kind === 'explanation') return 'an explanation is outside any group';
 	if (!Number.isSafeInteger(m.issued_at_ms)) return 'malformed time';
 	if (m.kind === 'check_in_reply') {
 		if (!isHexId(m.parent_id) || m.parent_id === m.item_id) return 'a reply names its check-in';
+	} else if (m.kind === 'explanation') {
+		if (!isFeedItemKey(m.parent_id)) return 'an explanation names the item it explains';
 	} else if (m.parent_id != null) {
-		return 'only a reply has a parent';
+		return 'only a reply or an explanation has a parent';
 	}
 	if (!Array.isArray(m.recipients)) return 'no recipients';
 	if (m.epoch != null) {

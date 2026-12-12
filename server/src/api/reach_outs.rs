@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 pub struct RecipientsQuery {
     /// `reach_out` (default), `proposal_note`, `join_request_note`,
-    /// `check_in` or `check_in_reply`.
+    /// `check_in`, `check_in_reply` or `explanation`.
     #[serde(rename = "for")]
     pub for_kind: Option<String>,
     /// Reach outs and check-ins: `allies` (default), `facilitators`,
@@ -107,7 +107,7 @@ pub async fn recipients(
         Some(k) => GroupMessageKind::parse(k).ok_or_else(|| {
             AppError::bad_request(
                 "invalid_kind",
-                "for is reach_out, proposal_note, join_request_note, check_in or check_in_reply",
+                "for is reach_out, proposal_note, join_request_note, check_in, check_in_reply or explanation",
             )
         })?,
     };
@@ -145,6 +145,10 @@ pub async fn recipients(
                 ));
             }
             messages::resolve_audience(&mut tx, &state, me, Audience::People, gid, &named).await?
+        }
+        // An explanation of an item in your own activity, to your allies.
+        GroupMessageKind::Explanation => {
+            messages::resolve_audience(&mut tx, &state, me, Audience::Allies, None, &[]).await?
         }
     };
     let recipients = messages::recipient_keys(&mut tx, me, &people).await?;

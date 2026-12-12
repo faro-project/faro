@@ -123,6 +123,34 @@ pub struct FeedResponse {
     /// already sees in plaintext.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_lists: Option<BlockListStatus>,
+    /// The member's notes on items in `items` (item key, as `entryKey` in
+    /// the web app, to note): their signed explanation, which every reader
+    /// gets, and, for the member alone, when they marked it resolved.
+    /// Absent from older instances.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, FeedNote>,
+}
+
+/// A member's note on one feed item ([`crate::api::feed_notes`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedNote {
+    /// When the member marked it resolved. Only the member is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at_ms: Option<i64>,
+    /// Signed by the member, sealed to them and their allies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<faro_proto::group::SealedGroupMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explained_at_ms: Option<i64>,
+}
+
+/// The key a reader files a feed item under (`entryKey` in the web app).
+pub fn item_key(item: &FeedItem) -> String {
+    match item {
+        FeedItem::Event { device_id, seq, .. } => format!("e:{}:{seq}", device_id.as_str()),
+        FeedItem::Report { report_id, .. } => format!("r:{report_id}"),
+        FeedItem::Alert { alert_id, .. } => format!("a:{alert_id}"),
+    }
 }
 
 /// The member's latest block list version and what each device reports.
@@ -300,7 +328,21 @@ pub async fn get_feed(
                 .collect(),
         }),
     };
+    let own = s.user.id == member;
+    let keys: std::collections::HashSet<String> = items.iter().map(|e| item_key(&e.item)).collect();
+    let mut notes = BTreeMap::new();
+    for n in crate::db::repo::feed_notes::for_items(&mut *conn, &member, &keys).await? {
+        let note = FeedNote {
+            resolved_at_ms: n.resolved_at_ms.filter(|_| own),
+            explanation: n.explanation,
+            explained_at_ms: n.explained_at_ms,
+        };
+        if note.resolved_at_ms.is_some() || note.explanation.is_some() {
+            notes.insert(n.item_key, note);
+        }
+    }
     Ok(Json(FeedResponse {
+        notes,
         block_lists,
         member_id: member,
         device_platforms,
