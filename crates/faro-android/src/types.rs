@@ -32,6 +32,25 @@ pub trait AndroidPlatform: Send + Sync {
     /// `SystemClock.elapsedRealtime()` and `Settings.Global.BOOT_COUNT`.
     /// Must not throw; unreadable is `boot_id: None`.
     fn boot_clock(&self) -> BootReading;
+    /// Wrap a secret (the device key or the inbox key) with the Android
+    /// Keystore's key for it, making that key the first time (docs/ANDROID.md
+    /// §10). `None` if the Keystore can't do it now: nothing is written then.
+    fn wrap_secret(&self, plain: Vec<u8>) -> Option<Vec<u8>>;
+    /// Open what [`Self::wrap_secret`] made. Never makes a key.
+    fn unwrap_secret(&self, wrapped: Vec<u8>) -> SecretOpened;
+}
+
+/// What opening a wrapped secret came to.
+#[derive(uniffi::Enum)]
+pub enum SecretOpened {
+    Opened {
+        plain: Vec<u8>,
+    },
+    /// The Keystore key is gone for good (a reset, a restore, an
+    /// invalidated key): the phone has lost its keys.
+    KeyGone,
+    /// The Keystore failed just now: try again later, change nothing.
+    Failed,
 }
 
 /// One reading of Android's boot clock.

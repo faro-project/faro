@@ -84,7 +84,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | to build: RPT-1 to RPT-3, RPT-5 | built, not run on a phone (RPT-4; section 6.6 is still to confirm) |
 | Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
-| Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
+| Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | built, not run on a phone: AND-6 (Keystore wraps the files) |
 
 ---
 

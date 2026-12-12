@@ -35,6 +35,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 pub const DEVICE_KEY_FILE: &str = "device.key";
@@ -62,6 +63,36 @@ pub const BLOCK_STATE_FILE: &str = "blocking.json";
 /// The system DNS settings to restore (runtime/dns).
 pub const DNS_STATE_FILE: &str = "dns.json";
 
+/// The secret files a [`SecretWrap`] protects: the device key and the inbox
+/// key. Every other state file is read and written as it is.
+pub const WRAPPED_SECRETS: [&str; 2] = [DEVICE_KEY_FILE, INBOX_KEY_FILE];
+
+/// What a wrapped secret file starts with, so it is told apart from a plain
+/// one written before wrapping existed (which is then wrapped on its first
+/// read).
+const WRAPPED_MAGIC: &[u8] = b"FARO-WRAPPED-1\n";
+
+/// Why a [`SecretWrap`] couldn't do what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WrapError {
+    /// The key that wrapped the file is gone for good (a reset, a restore
+    /// onto another phone, a key the system invalidated). The secret can't
+    /// be had again.
+    KeyGone,
+    /// The wrapping failed now (the key store is busy or broken). Nothing
+    /// is lost, and nothing may be written in the clear instead.
+    Failed(String),
+}
+
+/// A key held outside the state directory (Android's Keystore) that wraps
+/// the secret files in [`WRAPPED_SECRETS`] at the one place they are read
+/// and written (docs/ANDROID.md §10). Without one, they are plain files with
+/// mode 0600, as on a computer.
+pub trait SecretWrap: Send + Sync + std::fmt::Debug {
+    fn wrap(&self, plain: &[u8]) -> Result<Vec<u8>, WrapError>;
+    fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, WrapError>;
+}
+
 /// Largest state file read back (they are all tiny).
 const MAX_STATE_FILE: u64 = 1024 * 1024;
 /// Largest [`BLOCK_STATE_FILE`] read back: a list at every limit, with the
@@ -78,6 +109,13 @@ pub enum StateError {
     },
     #[error("state directory {path} is unsafe: {reason}")]
     Unsafe { path: PathBuf, reason: String },
+    /// The key that protects a secret file is gone, so the file can't be
+    /// opened and never will be. The device has lost its keys.
+    #[error("the key that protects {path} is gone")]
+    KeyUnavailable { path: PathBuf },
+    /// The key store failed just now. Try again; nothing was changed.
+    #[error("state file {path} can't be wrapped or opened now: {reason}")]
+    Wrap { path: PathBuf, reason: String },
     #[error("state file {path} is corrupt: {reason}")]
     Corrupt { path: PathBuf, reason: String },
     #[error("this device is not enrolled yet (run `faro-service enroll`)")]
@@ -102,6 +140,7 @@ pub use faro_client::Enrollment;
 #[derive(Debug, Clone)]
 pub struct StateDir {
     path: PathBuf,
+    wrap: Option<Arc<dyn SecretWrap>>,
 }
 
 impl StateDir {
@@ -112,6 +151,17 @@ impl StateDir {
     /// warning) rather than refused, since an installer or a `cp -r` may have
     /// widened them.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StateError> {
+        Self::open_with(path, None)
+    }
+
+    /// [`Self::open`], with the secret files in [`WRAPPED_SECRETS`] wrapped
+    /// by `wrap`. A plain file left from before is wrapped the first time it
+    /// is read: wrapped, opened again and compared, and only then does it
+    /// replace the plain one.
+    pub fn open_with(
+        path: impl Into<PathBuf>,
+        wrap: Option<Arc<dyn SecretWrap>>,
+    ) -> Result<Self, StateError> {
         let path = path.into();
         if !path.is_absolute() {
             return Err(StateError::Unsafe {
@@ -131,7 +181,7 @@ impl StateDir {
             Err(e) => return Err(io_err(&path)(e)),
         }
         secure_dir(&path)?;
-        Ok(StateDir { path })
+        Ok(StateDir { path, wrap })
     }
 
     pub fn path(&self) -> &Path {
@@ -142,8 +192,44 @@ impl StateDir {
         self.path.join(name)
     }
 
-    /// Atomically write `bytes` to `name` with mode 0600.
+    /// The wrapper for `name`, if it is one of the wrapped secrets.
+    fn wrap_for(&self, name: &str) -> Option<&Arc<dyn SecretWrap>> {
+        self.wrap
+            .as_ref()
+            .filter(|_| WRAPPED_SECRETS.contains(&name))
+    }
+
+    fn wrap_error(&self, name: &str, e: WrapError) -> StateError {
+        let path = self.file(name);
+        match e {
+            WrapError::KeyGone => StateError::KeyUnavailable { path },
+            WrapError::Failed(reason) => StateError::Wrap { path, reason },
+        }
+    }
+
+    /// Atomically write `bytes` to `name` with mode 0600. A wrapped secret
+    /// is wrapped and opened again to check it before anything is replaced;
+    /// if that fails it is an error and the old file stays: a secret is
+    /// never written in the clear instead.
     pub fn write_secret(&self, name: &str, bytes: &[u8]) -> Result<(), StateError> {
+        let Some(w) = self.wrap_for(name) else {
+            return self.write_raw(name, bytes);
+        };
+        let wrapped = w.wrap(bytes).map_err(|e| self.wrap_error(name, e))?;
+        let back = w.unwrap(&wrapped).map_err(|e| self.wrap_error(name, e))?;
+        if back.as_slice() != bytes {
+            return Err(StateError::Wrap {
+                path: self.file(name),
+                reason: "the wrapped copy did not open to the same bytes".into(),
+            });
+        }
+        let mut out = Zeroizing::new(Vec::with_capacity(WRAPPED_MAGIC.len() + wrapped.len()));
+        out.extend_from_slice(WRAPPED_MAGIC);
+        out.extend_from_slice(&wrapped);
+        self.write_raw(name, &out)
+    }
+
+    fn write_raw(&self, name: &str, bytes: &[u8]) -> Result<(), StateError> {
         let target = self.file(name);
         let suffix: [u8; 8] = faro_crypto::random_bytes();
         let tmp = self.file(&format!(".{name}.tmp-{}", hex::encode(suffix)));
@@ -196,8 +282,26 @@ impl StateDir {
             });
         }
         tighten_file(&path, &meta)?;
-        let bytes = fs::read(&path).map_err(io_err(&path))?;
-        Ok(Some(Zeroizing::new(bytes)))
+        let bytes = Zeroizing::new(fs::read(&path).map_err(io_err(&path))?);
+        let Some(w) = self.wrap_for(name) else {
+            if WRAPPED_SECRETS.contains(&name) && bytes.starts_with(WRAPPED_MAGIC) {
+                // Wrapped by a build that had a key store; this one has none.
+                return Err(StateError::KeyUnavailable { path });
+            }
+            return Ok(Some(bytes));
+        };
+        match bytes.strip_prefix(WRAPPED_MAGIC) {
+            Some(wrapped) => w
+                .unwrap(wrapped)
+                .map(Some)
+                .map_err(|e| self.wrap_error(name, e)),
+            None => {
+                // A plain file from before wrapping: wrap it now, which checks
+                // the wrapped copy before it replaces this one.
+                self.write_secret(name, &bytes)?;
+                Ok(Some(bytes))
+            }
+        }
     }
 
     pub fn exists(&self, name: &str) -> bool {
@@ -456,6 +560,136 @@ mod tests {
     fn mode(p: &Path) -> u32 {
         use std::os::unix::fs::MetadataExt;
         fs::metadata(p).unwrap().mode() & 0o7777
+    }
+
+    /// A key store for tests: "wraps" by XOR, and can lose its key or fail.
+    #[derive(Debug, Default)]
+    struct TestWrap {
+        gone: std::sync::atomic::AtomicBool,
+        broken: std::sync::atomic::AtomicBool,
+    }
+
+    impl TestWrap {
+        fn state(&self) -> Result<(), WrapError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.gone.load(SeqCst) {
+                return Err(WrapError::KeyGone);
+            }
+            if self.broken.load(SeqCst) {
+                return Err(WrapError::Failed("the key store is busy".into()));
+            }
+            Ok(())
+        }
+    }
+
+    impl SecretWrap for TestWrap {
+        fn wrap(&self, plain: &[u8]) -> Result<Vec<u8>, WrapError> {
+            self.state()?;
+            Ok(plain.iter().map(|b| b ^ 0x5a).collect())
+        }
+        fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, WrapError> {
+            self.state()?;
+            Ok(Zeroizing::new(wrapped.iter().map(|b| b ^ 0x5a).collect()))
+        }
+    }
+
+    fn wrapped_dir() -> (tempfile::TempDir, Arc<TestWrap>, StateDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let wrap = Arc::new(TestWrap::default());
+        let dir = StateDir::open_with(tmp.path().join("state"), Some(wrap.clone())).unwrap();
+        (tmp, wrap, dir)
+    }
+
+    #[test]
+    fn wrapped_secrets_are_not_on_disk_in_the_clear() {
+        let (_tmp, _wrap, dir) = wrapped_dir();
+        let seed = [7u8; 32];
+        dir.write_secret(DEVICE_KEY_FILE, &seed).unwrap();
+        let on_disk = fs::read(dir.file(DEVICE_KEY_FILE)).unwrap();
+        assert!(on_disk.starts_with(WRAPPED_MAGIC));
+        assert!(
+            !on_disk.windows(32).any(|w| w == seed),
+            "the seed is in the file"
+        );
+        assert_eq!(
+            dir.read_secret(DEVICE_KEY_FILE)
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            seed
+        );
+        // Other files are as they were.
+        dir.write_secret("x", b"hello").unwrap();
+        assert_eq!(fs::read(dir.file("x")).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn a_plain_secret_is_wrapped_on_its_first_read() {
+        let (tmp, wrap, dir) = wrapped_dir();
+        let seed = [9u8; 32];
+        // What an earlier build wrote: no wrapper.
+        let plain_dir = StateDir::open(tmp.path().join("state")).unwrap();
+        plain_dir.write_secret(INBOX_KEY_FILE, &seed).unwrap();
+        assert_eq!(fs::read(dir.file(INBOX_KEY_FILE)).unwrap(), seed);
+        // A wrapper that is broken now leaves the plain file alone and fails.
+        wrap.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            dir.read_secret(INBOX_KEY_FILE),
+            Err(StateError::Wrap { .. })
+        ));
+        assert_eq!(fs::read(dir.file(INBOX_KEY_FILE)).unwrap(), seed);
+        wrap.broken
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        // Working again: read as it was, and replaced by the wrapped copy.
+        assert_eq!(
+            dir.read_secret(INBOX_KEY_FILE).unwrap().unwrap().as_slice(),
+            seed
+        );
+        let on_disk = fs::read(dir.file(INBOX_KEY_FILE)).unwrap();
+        assert!(on_disk.starts_with(WRAPPED_MAGIC));
+        assert!(!on_disk.windows(32).any(|w| w == seed));
+    }
+
+    #[test]
+    fn a_failing_wrapper_never_writes_a_secret_in_the_clear() {
+        let (_tmp, wrap, dir) = wrapped_dir();
+        dir.write_secret(DEVICE_KEY_FILE, &[1u8; 32]).unwrap();
+        let before = fs::read(dir.file(DEVICE_KEY_FILE)).unwrap();
+        wrap.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            dir.write_secret(DEVICE_KEY_FILE, &[2u8; 32]),
+            Err(StateError::Wrap { .. })
+        ));
+        assert_eq!(fs::read(dir.file(DEVICE_KEY_FILE)).unwrap(), before);
+        // And with no file yet: still none.
+        assert!(dir.write_secret(INBOX_KEY_FILE, &[3u8; 32]).is_err());
+        assert!(!dir.exists(INBOX_KEY_FILE));
+    }
+
+    #[test]
+    fn a_lost_key_is_told_apart_from_a_failing_one() {
+        let (_tmp, wrap, dir) = wrapped_dir();
+        dir.write_secret(DEVICE_KEY_FILE, &[1u8; 32]).unwrap();
+        wrap.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            dir.read_secret(DEVICE_KEY_FILE),
+            Err(StateError::KeyUnavailable { .. })
+        ));
+        assert!(matches!(
+            load_device_key(&dir),
+            Err(StateError::KeyUnavailable { .. })
+        ));
+    }
+
+    #[test]
+    fn a_dir_with_no_wrapper_refuses_a_wrapped_file_instead_of_misreading_it() {
+        let (tmp, _wrap, dir) = wrapped_dir();
+        dir.write_secret(DEVICE_KEY_FILE, &[1u8; 32]).unwrap();
+        let plain = StateDir::open(tmp.path().join("state")).unwrap();
+        assert!(matches!(
+            plain.read_secret(DEVICE_KEY_FILE),
+            Err(StateError::KeyUnavailable { .. })
+        ));
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 use faro_android::{
     AndroidOptions, AndroidPlatform, AndroidTamper, BootReading, BrowserTab, CaptureError,
-    CapturedFrame, FaroAndroid, ForegroundApp, PermissionState,
+    CapturedFrame, FaroAndroid, ForegroundApp, PermissionState, SecretOpened,
 };
 use faro_detect::{ImageScores, ScriptedClassifier};
 use faro_proto::keys::ManifestRef;
@@ -64,6 +64,10 @@ pub struct PhoneState {
     /// since boot. Tests move it by hand.
     pub boot_id: Option<String>,
     pub boot_ms: u64,
+    /// The Keystore key that wraps the phone's keys is gone (a reset, a
+    /// restore), or the Keystore fails just now.
+    pub keystore_gone: bool,
+    pub keystore_failing: bool,
 }
 
 /// A phone for [`FaroAndroid`], scripted through [`PhoneState`].
@@ -90,6 +94,8 @@ impl FakePhone {
             captured: 0,
             boot_id: Some("1".into()),
             boot_ms: 3_600_000,
+            keystore_gone: false,
+            keystore_failing: false,
         })))
     }
 
@@ -147,6 +153,25 @@ impl AndroidPlatform for FakePhone {
     }
     fn show_notice(&self, text: String) {
         lock(&self.0).notices.push(text);
+    }
+    fn wrap_secret(&self, plain: Vec<u8>) -> Option<Vec<u8>> {
+        if lock(&self.0).keystore_failing {
+            return None;
+        }
+        // Not a cipher, but a transform the file can't be read through.
+        Some(plain.iter().map(|b| b ^ 0xa5).collect())
+    }
+    fn unwrap_secret(&self, wrapped: Vec<u8>) -> SecretOpened {
+        let s = lock(&self.0);
+        if s.keystore_gone {
+            SecretOpened::KeyGone
+        } else if s.keystore_failing {
+            SecretOpened::Failed
+        } else {
+            SecretOpened::Opened {
+                plain: wrapped.iter().map(|b| b ^ 0xa5).collect(),
+            }
+        }
     }
     fn boot_clock(&self) -> BootReading {
         let s = lock(&self.0);

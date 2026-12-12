@@ -194,6 +194,7 @@ pub struct ServiceBuilder {
     spawn_agent: Option<AgentSpawn>,
     updates: UpdateOverrides,
     boot_clock: Option<Arc<dyn BootClock>>,
+    secret_wrap: Option<Arc<dyn state::SecretWrap>>,
     block_tick: Duration,
     dns: Option<DnsSetup>,
 }
@@ -214,6 +215,7 @@ impl ServiceBuilder {
             spawn_agent: None,
             updates: UpdateOverrides::default(),
             boot_clock: None,
+            secret_wrap: None,
             block_tick: BLOCK_TICK,
             dns: None,
         }
@@ -309,6 +311,14 @@ impl ServiceBuilder {
         self
     }
 
+    /// Wraps the device and inbox keys at rest ([`state::SecretWrap`]).
+    /// Android's is the Keystore (AND-6); the others keep files with the
+    /// owner-only mode.
+    pub fn secret_wrap(mut self, wrap: Arc<dyn state::SecretWrap>) -> Self {
+        self.secret_wrap = Some(wrap);
+        self
+    }
+
     /// How often the block list's delay clock ticks (default
     /// [`BLOCK_TICK`], a minute). Tests use a short one.
     pub fn block_tick(mut self, tick: Duration) -> Self {
@@ -330,7 +340,7 @@ impl ServiceBuilder {
 
     pub fn build(self) -> Result<Service, ServiceError> {
         self.config.validate()?;
-        let dir = StateDir::open(&self.config.state_dir)?;
+        let dir = StateDir::open_with(&self.config.state_dir, self.secret_wrap.clone())?;
         // Before reading the chain head: nothing else may append to it.
         let lock = dir.try_lock()?;
         let enrollment = Arc::new(dir.enrollment()?);

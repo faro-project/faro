@@ -2,7 +2,9 @@
 //! embedded in the app process.
 
 use crate::error::{enroll_err, service_err, state_err};
-use crate::platform::{map_tamper, mono_clock, KotlinBootClock, MonoClock, Shared, ACCESSIBILITY};
+use crate::platform::{
+    map_tamper, mono_clock, KotlinBootClock, KotlinSecretWrap, MonoClock, Shared, ACCESSIBILITY,
+};
 use crate::status::{android_status, Seen};
 use crate::types::{
     AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, BlockFilter, EnrollPreview,
@@ -70,6 +72,10 @@ struct RetiredMark {
     /// the instance retiring the phone.
     #[serde(default)]
     left: bool,
+    /// The Keystore key that wrapped the phone's keys was gone
+    /// ([`forget_lost_keys`]).
+    #[serde(default)]
+    keys_lost: bool,
 }
 
 /// How long [`FaroAndroid::leave`] waits for the instance to acknowledge
@@ -615,7 +621,7 @@ impl FaroAndroid {
                 });
             }
         };
-        if !forget_enrollment_as(&i.dir, i.opts.clock.wall_ms(), None, true) {
+        if !forget_enrollment_as(&i.dir, i.opts.clock.wall_ms(), None, Cleared::Left) {
             tracing::error!("left, but the enrollment couldn't be cleared");
         }
         i.retired.store(false, Ordering::SeqCst);
@@ -670,7 +676,14 @@ impl FaroAndroid {
                 "the data directory must be an absolute path".into(),
             ));
         }
-        let dir = StateDir::open(data_dir.join("faro")).map_err(state_err)?;
+        // The device key and the inbox key are wrapped by the Android Keystore, through Kotlin
+        // (AND-6). Plain ones from before are wrapped when first read, just below.
+        let dir = StateDir::open_with(
+            data_dir.join("faro"),
+            Some(Arc::new(KotlinSecretWrap(platform.clone()))),
+        )
+        .map_err(state_err)?;
+        forget_lost_keys(&dir, opts.clock.wall_ms());
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("faro-rt")
@@ -760,11 +773,52 @@ fn is_retired(e: &EnrollError) -> bool {
 /// this does nothing and returns false; the runtime stops on the same
 /// refusal and clears it then.
 fn forget_enrollment(dir: &StateDir, now_ms: i64, held: Option<&StateLock>) -> bool {
-    forget_enrollment_as(dir, now_ms, held, false)
+    forget_enrollment_as(dir, now_ms, held, Cleared::Retired)
 }
 
-/// [`forget_enrollment`], marked as `left` on purpose or retired.
-fn forget_enrollment_as(dir: &StateDir, now_ms: i64, held: Option<&StateLock>, left: bool) -> bool {
+/// Why an enrollment was cleared ([`RetiredMark`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cleared {
+    /// The instance retired the phone.
+    Retired,
+    /// The member left on purpose.
+    Left,
+    /// The Keystore key that protected the phone's keys is gone.
+    KeysLost,
+}
+
+/// An enrolled phone whose device key or inbox key can't be opened any more,
+/// because the Keystore key that wrapped it is gone (a factory reset, a
+/// restore onto another phone, an invalidated key), has lost its keys:
+/// nothing in the state directory can be used again. Clear it, as for a
+/// retired phone, so the status says so and the phone enrolls again. Allies
+/// see a missed check-in and then a new phone (ANDROID.md §10). A Keystore
+/// that merely fails now clears nothing. Also wraps plain keys left by an
+/// earlier build, since reading them does.
+fn forget_lost_keys(dir: &StateDir, now_ms: i64) {
+    if dir.enrollment().is_err() {
+        return;
+    }
+    for name in state::WRAPPED_SECRETS {
+        match dir.read_secret(name) {
+            Err(StateError::KeyUnavailable { .. }) => {
+                tracing::error!("the Keystore key for this phone's keys is gone");
+                forget_enrollment_as(dir, now_ms, None, Cleared::KeysLost);
+                return;
+            }
+            Err(e) => tracing::warn!(error = %e, "cannot check this phone's keys now"),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// [`forget_enrollment`], marked as `left` on purpose, retired or keys lost.
+fn forget_enrollment_as(
+    dir: &StateDir,
+    now_ms: i64,
+    held: Option<&StateLock>,
+    why: Cleared,
+) -> bool {
     let _taken = match held {
         Some(_) => None,
         None => match dir.try_lock() {
@@ -804,12 +858,17 @@ fn forget_enrollment_as(dir: &StateDir, now_ms: i64, held: Option<&StateLock>, l
         RETIRED_FILE,
         &RetiredMark {
             cleared_at_ms: now_ms,
-            left,
+            left: why == Cleared::Left,
+            keys_lost: why == Cleared::KeysLost,
         },
     ) {
         tracing::warn!(error = %e, "cannot write {RETIRED_FILE}");
     }
-    tracing::info!(left, "the enrollment is cleared");
+    tracing::info!(
+        left = why == Cleared::Left,
+        keys_lost = why == Cleared::KeysLost,
+        "the enrollment is cleared"
+    );
     true
 }
 
@@ -1050,6 +1109,8 @@ impl Inner {
             // The delay runs on Kotlin's boot clock: without it every
             // reading is a possible restart and a loosening waits longer.
             .boot_clock(Arc::new(KotlinBootClock(self.shared.platform().clone())))
+            // The runtime opens the state folder itself: it must unwrap the same keys.
+            .secret_wrap(Arc::new(KotlinSecretWrap(self.shared.platform().clone())))
             .tick_interval(self.opts.tick);
         if let Some(c) = &self.opts.classifier {
             b = b.classifier(c());
@@ -1094,6 +1155,7 @@ impl Inner {
                 .ok()
                 .flatten();
             return android_status(match mark {
+                Some(m) if m.keys_lost => &Seen::KeysLost,
                 Some(m) if m.left => &Seen::Left,
                 Some(_) => &Seen::Removed,
                 None => &Seen::NotEnrolled,

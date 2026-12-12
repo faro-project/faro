@@ -32,7 +32,7 @@
 
 use crate::types::{
     AndroidPlatform, AndroidTamper, CaptureError, PermissionState as AndroidPermission,
-    SessionEvent, VisibleWindow,
+    SecretOpened, SessionEvent, VisibleWindow,
 };
 use faro_platform::{
     AgentPlatform, AppInfo, BootClock, BootClockReading, BrowserContext, ForegroundInfo, Frame,
@@ -40,10 +40,11 @@ use faro_platform::{
     TamperSignal, TamperSignals, MAX_FRAME_SIDE,
 };
 use faro_service::source::HIDDEN_FROM_CAPTURE;
+use faro_service::state::{SecretWrap, WrapError};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The boot clock the unblock delay runs on, read in Kotlin
 /// (`SystemClock.elapsedRealtime()` for time, `Settings.Global.BOOT_COUNT`
@@ -57,6 +58,34 @@ impl BootClock for KotlinBootClock {
         BootClockReading {
             boot_id: r.boot_id,
             boot_ms: r.boot_ms,
+        }
+    }
+}
+
+/// The Android Keystore's wrapping of the device key and the inbox key,
+/// asked of Kotlin where the state directory reads and writes them.
+pub struct KotlinSecretWrap(pub Arc<dyn AndroidPlatform>);
+
+impl std::fmt::Debug for KotlinSecretWrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KotlinSecretWrap")
+    }
+}
+
+impl SecretWrap for KotlinSecretWrap {
+    fn wrap(&self, plain: &[u8]) -> Result<Vec<u8>, WrapError> {
+        self.0
+            .wrap_secret(plain.to_vec())
+            .ok_or_else(|| WrapError::Failed("the Android Keystore could not wrap it".into()))
+    }
+
+    fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, WrapError> {
+        match self.0.unwrap_secret(wrapped.to_vec()) {
+            SecretOpened::Opened { plain } => Ok(Zeroizing::new(plain)),
+            SecretOpened::KeyGone => Err(WrapError::KeyGone),
+            SecretOpened::Failed => Err(WrapError::Failed(
+                "the Android Keystore could not open it".into(),
+            )),
         }
     }
 }
@@ -542,6 +571,12 @@ mod tests {
                 boot_id: Some("7".into()),
                 boot_ms: 42,
             }
+        }
+        fn wrap_secret(&self, plain: Vec<u8>) -> Option<Vec<u8>> {
+            Some(plain)
+        }
+        fn unwrap_secret(&self, wrapped: Vec<u8>) -> SecretOpened {
+            SecretOpened::Opened { plain: wrapped }
         }
     }
 

@@ -13,6 +13,7 @@ import org.faro_project.core.CaptureException
 import org.faro_project.core.CapturedFrame
 import org.faro_project.core.ForegroundApp
 import org.faro_project.core.PermissionState
+import org.faro_project.core.SecretOpened
 import org.faro_project.core.VisibleWindow
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -137,6 +138,16 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
 
     override fun showNotice(text: String) {
         NoticeStore.show(context, text)
+    }
+
+    private val keystore = KeystoreWrap(context)
+
+    override fun wrapSecret(plain: ByteArray): ByteArray? = keystore.wrap(plain)
+
+    override fun unwrapSecret(wrapped: ByteArray): SecretOpened = when (val r = keystore.unwrap(wrapped)) {
+        is KeystoreWrap.Opened.Plain -> SecretOpened.Opened(r.bytes)
+        KeystoreWrap.Opened.KeyGone -> SecretOpened.KeyGone
+        KeystoreWrap.Opened.Failed -> SecretOpened.Failed
     }
 
     // Never throws: Rust calls this from a worker and has no way to recover from an exception.
