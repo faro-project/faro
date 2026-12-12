@@ -366,6 +366,8 @@ The zip holds one folder of plain-text files, so you can open any of them before
 | `logs/faro-service.log`, `logs/faro-agent.log` | the last 2000 lines of the service's log and of **your** account's agent log ([Faro's logs](#faros-logs)) |
 | `logs/update-install.log` | if Faro has updated itself, what the installer said |
 
+**On an iPhone**, open Faro and choose **Settings → Report a problem**. Faro lists what the report would hold and writes nothing yet. **Show everything** lets you read every file. **Save and share** makes the zip and opens the share sheet, so you choose where it goes. Faro never sends it itself, and the file is deleted when you leave the screen. It holds Faro's status and versions, which permissions are on, the phone's model and free space, the kinds and times of any alerts, and the last lines of Faro's own log. Send it to **[TO FILL IN: where to send problem reports]**. *(Not yet tried on a real iPhone.)*
+
 **Taken out of every file:** web addresses, email addresses, the names and addresses of other computers and websites (your Faro instance's address stays), window titles and app names, and the names of this computer, the name you gave it in Faro and the accounts on it. **Never in it:** keys, passwords, what Faro recorded or reported (events, reports, screenshots or thumbnails), and other accounts' logs. Your instance's own name stays in the report, because it is the instance's public name.
 
 - To save it somewhere else than the Desktop: `sudo /Library/Faro/bin/faro-service diagnose --output ~/Documents`.
