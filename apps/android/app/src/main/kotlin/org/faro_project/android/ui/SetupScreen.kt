@@ -46,5 +46,12 @@ fun SetupScreen(step: SetupStep?, actions: SetupStepActions) {
             Prose(stringResource(R.string.setup_battery_body))
             FaroButton(stringResource(R.string.setup_battery_button), actions.primary)
         }
+        SetupStep.VPN -> StepPage(stringResource(R.string.setup_vpn_title), index) {
+            Prose(stringResource(R.string.setup_vpn_body))
+            Notice(NoticeKind.INFO, stringResource(R.string.setup_vpn_notice))
+            FaroButton(stringResource(R.string.setup_vpn_button), actions.primary)
+            Prose(stringResource(R.string.setup_vpn_always_on), muted = true, small = true)
+            FaroButton(stringResource(R.string.setup_vpn_settings), actions.secondary, kind = ButtonKind.SECONDARY)
+        }
     }
 }

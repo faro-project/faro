@@ -3,6 +3,8 @@ package org.faro_project.android
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.PowerManager
@@ -26,12 +28,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class FaroAccessibilityService : AccessibilityService() {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "faro-capture").apply { isDaemon = true } }
+    // Block screen decisions have their own thread: a capture can hold `executor` for seconds.
+    private val decider = Executors.newSingleThreadExecutor { r -> Thread(r, "faro-block").apply { isDaemon = true } }
     private val labels = HashMap<String, String?>()
 
     /** The class of the screen each app last brought to the front (to tell a credential prompt apart). */
     private val screens = object : LinkedHashMap<String, String>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 32
     }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var blockScreen: BlockScreen? = null
+    private val checkBrowser = Runnable { decideOnBrowser() }
 
     @Volatile private var trackedPackage: String? = null
     @Volatile private var lastInteractionAt = SystemClock.elapsedRealtime()
@@ -41,6 +49,7 @@ class FaroAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         lastInteractionAt = SystemClock.elapsedRealtime()
         instance = this
+        blockScreen = BlockScreen(this) { goneBack() }
         // Start the monitor when the member switches this service on, if the system lets us.
         MonitorService.start(applicationContext)
     }
@@ -52,7 +61,11 @@ class FaroAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        main.removeCallbacks(checkBrowser)
+        blockScreen?.destroy()
+        blockScreen = null
         executor.shutdownNow()
+        decider.shutdownNow()
         super.onDestroy()
     }
 
@@ -66,6 +79,14 @@ class FaroAccessibilityService : AccessibilityService() {
                 pkg?.let { trackedPackage = it }
                 val cls = event.className?.toString()
                 if (pkg != null && cls != null) synchronized(screens) { screens[pkg] = cls }
+                // Another app came to the front: the block screen is for the browser tab only.
+                if (pkg != null && pkg != packageName && !BrowserAddressBars.isBrowser(pkg)) main.post { blockScreen?.hide() }
+                if (pkg != null && BrowserAddressBars.isBrowser(pkg)) scheduleBrowserCheck()
+            }
+            // The address changed, or the page did: look again, but not on every scroll frame.
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val pkg = event.packageName?.toString()
+                if (pkg != null && BrowserAddressBars.isBrowser(pkg)) scheduleBrowserCheck()
             }
             // Something the person did (not the screen changing by itself).
             AccessibilityEvent.TYPE_VIEW_CLICKED,
@@ -73,6 +94,60 @@ class FaroAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START,
             -> lastInteractionAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    /** Looks at the front browser tab once things have been quiet for [BROWSER_DEBOUNCE_MS]. */
+    private fun scheduleBrowserCheck() {
+        main.removeCallbacks(checkBrowser)
+        main.postDelayed(checkBrowser, BROWSER_DEBOUNCE_MS)
+    }
+
+    /** Asks the core whether the front tab's host is blocked, and shows or hides the block screen. */
+    private fun decideOnBrowser() {
+        decider.execute {
+            val screen = blockScreen ?: return@execute
+            val host = try {
+                browserTab()?.origin?.let(BlockScreen::hostOf)
+            } catch (_: RuntimeException) {
+                null
+            }
+            // Only a decision for a host it can read: an unreadable address never blocks, and never unblocks.
+            val blocked = host?.let { h ->
+                try {
+                    FaroCore.get(this).blockedHost(h)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            main.post {
+                when {
+                    host == null -> Unit
+                    blocked == true -> if (!screen.isShowing || screen.host != host) {
+                        screen.show(host)
+                        shown()
+                    }
+                    else -> screen.hide()
+                }
+            }
+        }
+    }
+
+    private fun shown() {
+        decider.execute {
+            try {
+                FaroCore.get(this).blockScreenShown()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun goneBack() {
+        decider.execute {
+            try {
+                FaroCore.get(this).blockScreenWentBack()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -319,6 +394,7 @@ class FaroAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "FaroA11y"
         private const val MIN_INTERVAL_MS = 340L
+        private const val BROWSER_DEBOUNCE_MS = 300L
         private const val CAPTURE_TIMEOUT_MS = 5_000L
         private const val MAX_NODES = 300
         private const val MAX_DEPTH = 8

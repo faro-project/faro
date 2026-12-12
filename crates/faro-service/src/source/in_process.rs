@@ -19,13 +19,19 @@
 //! ScreenCaptureKit for up to its timeout), so they run on Tokio's blocking
 //! pool, one at a time.
 
-use super::{BoxFuture, FrameSource, SourceCommand, SourceEvent, SourceIo, HIDDEN_FROM_CAPTURE};
+use super::{
+    BlockScreenHost, BoxFuture, FrameSource, SourceCommand, SourceEvent, SourceIo,
+    HIDDEN_FROM_CAPTURE,
+};
 use faro_platform::{AgentPlatform, AppInfo, BrowserContext, PermissionState, PlatformError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Shows a notice (`title`, `body`) to the person at the screen.
 pub type NoticeFn = dyn Fn(&str, &str) + Send + Sync;
+
+/// Takes the service's block screen host when the source starts.
+pub type BlockScreenFn = dyn Fn(Arc<dyn BlockScreenHost>) + Send + Sync;
 
 /// See the module docs.
 pub struct InProcessFrameSource {
@@ -34,6 +40,7 @@ pub struct InProcessFrameSource {
     label: String,
     capture_permission: &'static str,
     notice: Option<Arc<NoticeFn>>,
+    block_screen: Option<Arc<BlockScreenFn>>,
 }
 
 impl InProcessFrameSource {
@@ -46,6 +53,7 @@ impl InProcessFrameSource {
             label: "in-process".into(),
             capture_permission: crate::runtime::SCREEN_RECORDING,
             notice: None,
+            block_screen: None,
         }
     }
 
@@ -60,6 +68,18 @@ impl InProcessFrameSource {
     /// with `show`, called on Tokio's blocking pool.
     pub fn with_notice(mut self, show: impl Fn(&str, &str) + Send + Sync + 'static) -> Self {
         self.notice = Some(Arc::new(show));
+        self
+    }
+
+    /// Hand the service's block screen host (the block list's decision and
+    /// counters, and layer 1's feed into the bypass check) to `take` when
+    /// the source starts. The platform's own accessibility service asks it
+    /// whether a host is blocked.
+    pub fn with_block_screen(
+        mut self,
+        take: impl Fn(Arc<dyn BlockScreenHost>) + Send + Sync + 'static,
+    ) -> Self {
+        self.block_screen = Some(Arc::new(take));
         self
     }
 
@@ -119,8 +139,12 @@ impl FrameSource for InProcessFrameSource {
             let SourceIo {
                 mut commands,
                 events,
+                block_screen,
                 ..
             } = io;
+            if let (Some(take), Some(host)) = (&self.block_screen, block_screen) {
+                take(host);
+            }
             let platform = self.platform;
             let notice = self.notice;
             // One session that is always at the screen; it has no OS

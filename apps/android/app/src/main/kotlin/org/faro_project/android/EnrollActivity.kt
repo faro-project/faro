@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,7 +23,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Enrolls this phone: a `faro://enroll?...` link (tapped, or pasted with an address and code), the
  * instance's name for the member to confirm, the screen lock, the device's fingerprint to compare in
- * the web app, then waiting for approval. QR scanning is not here yet (see README.md).
+ * the web app, then waiting for approval. A QR code the web app shows can be scanned instead of pasting the link.
  *
  * The Rust core does the work (`preview_enrollment`, `enroll`, `poll_approval`); these calls use the
  * network, so they run on a worker thread.
@@ -38,10 +39,35 @@ class EnrollActivity : ComponentActivity() {
     private var link: String? = null
     private var preview: EnrollPreview? = null
 
+    /** The camera permission is asked for only when the member taps Scan the QR code. */
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        ui = if (granted) {
+            EnrollUi.Scanning
+        } else {
+            EnrollUi.Input(error = getString(R.string.enroll_scan_denied))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val actions = EnrollActions(
+            scan = { if (ui is EnrollUi.Input) cameraPermission.launch(android.Manifest.permission.CAMERA) },
+            // Only a faro://enroll link enrolls: the same preview as a pasted link, which asks the
+            // member to confirm the instance before anything is sent.
+            scanned = { text ->
+                runOnUiThread {
+                    if (ui is EnrollUi.Scanning) {
+                        val link = EnrollLink.fromQr(text)
+                        if (link != null) preview(link) else ui = EnrollUi.Input(error = getString(R.string.enroll_scan_not_faro))
+                    }
+                }
+            },
+            scanFailed = {
+                runOnUiThread {
+                    if (ui is EnrollUi.Scanning) ui = EnrollUi.Input(error = getString(R.string.enroll_scan_no_camera))
+                }
+            },
             link = { v -> (ui as? EnrollUi.Input)?.let { ui = it.copy(link = v, error = null) } },
             code = { v -> (ui as? EnrollUi.Input)?.let { ui = it.copy(code = v, error = null) } },
             submit = { submit() },

@@ -23,6 +23,8 @@ object FaroCore {
         // them before the core opens; the core treats either missing or changed from here on as tamper.
         val modelPackaged = PackagedAssets.MODEL.install(app, dir)
         val domainsPackaged = PackagedAssets.DOMAINS.install(app, dir)
+        // A problem report left in the cache by a share that never came back is removed at every start.
+        ReportFiles.cleanup(app)
         return FaroAndroid(dir.absolutePath, platform, modelPackaged, domainsPackaged).also { instance = it }
     }
 }

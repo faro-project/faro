@@ -27,7 +27,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | Enroll with a `faro://enroll` link (opened or pasted) | built | built | to build (LINUX.md) | built | built |
 | Enroll by typing the instance address and the code | built (menu **Enroll this computer…**) | built (tray menu) | to build (LINUX.md) | built by pasting the link; typing the address and code is not confirmed | built |
-| Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | to build: AND-5 |
+| Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | built, not run on a phone: AND-5 (`QrScanner.kt`) |
 | Device approval: the device shows its key fingerprint and the member key's fingerprint or safety code, for the member to compare in the web app | built | built | to build (LINUX.md) | built | built (both fingerprints; the safety code is not shown) |
 
 ### 2.2 Watching
@@ -52,7 +52,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | A window hidden from capture | built | built | no: no Linux desktop is known to let an app keep a window out of a capture (LINUX.md §8, spike L18). Instead: nothing | no: no captures. Instead: nothing | built (`FLAG_SECURE`) |
 | No agent in an account or session | built | built | to build (LINUX.md): code written for T2 to T4: an agent per logind session, the service's peer check (type-checked for Linux, never run; LINUX.md §19 status) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
 | Clock changed | built | built | to build (LINUX.md): code written for T5: a `timerfd` cancelled when the clock is set (type-checked for Linux, never run; LINUX.md §19 status) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
-| Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | to build: AND-4 |
+| Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | built, not run on a phone: AND-4 (`filter_off` with its cause; `filter_bypassed` from the block screen) |
 | Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md): code written for T21: `faro-uninstall` and the package's removal script send the goodbye (shell scripts, never run; LINUX.md §19 status) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
 | Binary integrity check | built (who may write, and the code signature; never run on a Mac: DSK-1. The receipt check, DSK-1b, is to build) | built (program-file ACLs only) | to build (LINUX.md): code written for T5: who can change the program files and the unit, checked every minute (type-checked for Linux, never run; LINUX.md §19 status) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
 | Model and domain-list integrity | built | built | to build (LINUX.md) | no model. The domain list arrives over the signed channel | built (`integrity_failure`) |
@@ -61,11 +61,11 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | to build: AND-2 |
-| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
-| The shared block list from the web app | built | built | to build (LINUX.md) | built in Rust (IOS-2: the inbox key published, the list fetched after each heartbeat, checked against the pinned member key and the checkpoint, applied, `block_list_applied` in heartbeats; tests against the real instance); the tunnel's union with the phone's choices and the **From your web list** section are written in Swift, not compiled or run on a device (IOS-4) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
-| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | built in Rust and in Swift, not yet compiled or run on a device: IOS-1, IOS-3 (the old Swift state machine is gone) | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
-| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md): code written for T1: `CLOCK_BOOTTIME` and `boot_id` (type-checked for Linux, never run; LINUX.md §19 status) | the web list's waits: built in Rust (`mach_continuous_time` and `kern.bootsessionuuid`, `faro_platform::apple_boot_clock`, shared with the Mac), not confirmed readable in the tunnel (IOS-2). The phone's own choices: no, the wall clock with the clock-skew checks (BLOCKING.md §7, section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
+| DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | built, not run on a phone: AND-2 (a DNS-only VPN over the same `faro-dnsfilter`) |
+| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | built, not run on a phone: AND-3 (an accessibility overlay, with the same reach out button) |
+| The shared block list from the web app | built | built | to build (LINUX.md) | built in Rust (IOS-2: the inbox key published, the list fetched after each heartbeat, checked against the pinned member key and the checkpoint, applied, `block_list_applied` in heartbeats; tests against the real instance); the tunnel's union with the phone's choices and the **From your web list** section are written in Swift, not compiled or run on a device (IOS-4) | the runtime fetches and applies it, and `faro-android`'s test drives a real instance through it; Kotlin can read the filter (AND-1). Nothing enforces it until AND-2 |
+| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | built in Rust and in Swift, not yet compiled or run on a device: IOS-1, IOS-3 (the old Swift state machine is gone) | the runtime runs it, on Kotlin's boot clock (AND-1, built; not run on a phone) |
+| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md): code written for T1: `CLOCK_BOOTTIME` and `boot_id` (type-checked for Linux, never run; LINUX.md §19 status) | the web list's waits: built in Rust (`mach_continuous_time` and `kern.bootsessionuuid`, `faro_platform::apple_boot_clock`, shared with the Mac), not confirmed readable in the tunnel (IOS-2). The phone's own choices: no, the wall clock with the clock-skew checks (BLOCKING.md §7, section 9) | built, not run on a phone: AND-1 (`SystemClock.elapsedRealtime`, `BOOT_COUNT`) |
 | Apps blocked (Screen Time) | no: BLOCKING.md §3 (websites only). Instead: nothing | no: same | no: same | built | no: same |
 
 ### 2.5 Reaching allies, and notices
@@ -81,10 +81,10 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md): code written for T22: `sudo faro-service diagnose` (type-checked for Linux, never run; LINUX.md §19 status) | built in code, not yet on a device: RPT-3, RPT-5 (the Swift is not compiled yet; §6.6) | to build: RPT-1 to RPT-4 |
+| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md): code written for T22: `sudo faro-service diagnose` (type-checked for Linux, never run; LINUX.md §19 status) | built in code, not yet on a device: RPT-3, RPT-5 (the Swift is not compiled yet; §6.6) | built, not run on a phone (RPT-4; section 6.6 is still to confirm) |
 | Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md): code written for T19: signed packages, installed with apt, dnf or pacman (type-checked for Linux, never run; LINUX.md §19 status) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
-| Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
+| Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | built, not run on a phone: AND-6 (Keystore wraps the files) |
 
 ---
 
@@ -140,7 +140,7 @@ Feature names only. The design, with what differs on each platform, is the table
 
 One design for both phones. It matches what the computer's report does ([DEVELOPMENT.md "Problem reports"](DEVELOPMENT.md#problem-reports), `crates/faro-service/src/diagnose/`) and what [BETA.md §5](BETA.md#5-reporting-problems) tells members.
 
-**Status: decided 2026-12-12, not built.** Nothing of it is built. BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
+**Status: decided 2026-12-12. Android is written (RPT-4) and not yet run on a phone; the iPhone's is not built.** BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
 
 ### 6.1 What the member does
 

@@ -79,7 +79,11 @@ class MonitorService : Service() {
                 core.pollApproval()
                 status = core.status()
             }
-            if (status.enrolled && status.active) core.start()
+            if (status.enrolled && status.active) {
+                core.start()
+                // The DNS filter, once the member has agreed to the VPN (setup asks for it).
+                if (Permissions.hasVpnConsent(this)) FaroVpnService.start(this)
+            }
             if (status.problem == "left") {
                 // The member left Faro: nothing more to run or show.
                 stopSelf()

@@ -68,6 +68,9 @@ pub struct GoodbyeOptions {
     /// Talk to this base URL instead of the enrolled one (tests; the pinned
     /// identity is still enforced).
     pub base_url: Option<Url>,
+    /// Opens the keys the state folder wraps (Android's Keystore, AND-6);
+    /// without it a wrapped key is refused.
+    pub secret_wrap: Option<Arc<dyn crate::state::SecretWrap>>,
 }
 
 impl GoodbyeOptions {
@@ -78,6 +81,7 @@ impl GoodbyeOptions {
             lock_wait: Duration::from_secs(30),
             clock: None,
             base_url: None,
+            secret_wrap: None,
         }
     }
 }
@@ -137,7 +141,7 @@ pub async fn say_goodbye(
     config: &Config,
     opts: GoodbyeOptions,
 ) -> Result<GoodbyeOutcome, GoodbyeError> {
-    let dir = StateDir::open(&config.state_dir)?;
+    let dir = StateDir::open_with(&config.state_dir, opts.secret_wrap.clone())?;
     let _lock = lock_within(&dir, opts.lock_wait).await?;
     let enrollment = match dir.enrollment() {
         Ok(e) => Arc::new(e),

@@ -27,6 +27,18 @@ class FrameMathTest {
     }
 }
 
+class EnrollQrTest {
+    @Test fun onlyAnEnrollLinkIsAccepted() {
+        val link = "faro://enroll?i=https%3A%2F%2Ffaro.example&c=7Q2K-M9XD"
+        assertEquals(link, EnrollLink.fromQr(link))
+        assertEquals(link, EnrollLink.fromQr("  $link\n"))
+        assertEquals(null, EnrollLink.fromQr("https://faro.example/enroll"))
+        assertEquals(null, EnrollLink.fromQr("faro://other?x=1"))
+        assertEquals(null, EnrollLink.fromQr("faro://enroll?i=a b"))
+        assertEquals(null, EnrollLink.fromQr(""))
+    }
+}
+
 class BrowserAddressBarsTest {
     @Test fun knownBrowsers() {
         assertEquals(listOf("com.android.chrome:id/url_bar"), BrowserAddressBars.viewIds("com.android.chrome"))
@@ -113,5 +125,51 @@ class EnrollLinkTest {
     @Test fun missingPieces() {
         assertEquals(EnrollLink.Built.NeedLink, EnrollLink.build("  ", "x"))
         assertEquals(EnrollLink.Built.NeedCode, EnrollLink.build("faro.example.org", " "))
+    }
+}
+
+class VpnWatchTest {
+    private val quiet = VpnWatch.Snapshot(
+        expected = true, tunnelUp = true, revoked = false, otherVpnActive = false,
+        alwaysOnSeen = false, alwaysOn = false, privateDnsProvider = false, graceOver = true,
+    )
+
+    @Test fun aRunningTunnelSaysNothing() {
+        assertEquals(emptySet<VpnWatch.Cause>(), VpnWatch.decide(quiet))
+    }
+
+    @Test fun nothingIsExpectedBeforeTheTunnelHasRun() {
+        assertEquals(emptySet<VpnWatch.Cause>(), VpnWatch.decide(quiet.copy(expected = false, tunnelUp = false)))
+    }
+
+    @Test fun aTunnelThatIsNotUpYetGetsItsGraceUnlessTheSystemTookIt() {
+        val down = quiet.copy(tunnelUp = false, graceOver = false)
+        assertEquals(emptySet<VpnWatch.Cause>(), VpnWatch.decide(down))
+        assertEquals(setOf(VpnWatch.Cause.VPN_DISCONNECTED), VpnWatch.decide(down.copy(graceOver = true)))
+        assertEquals(setOf(VpnWatch.Cause.VPN_DISCONNECTED), VpnWatch.decide(down.copy(revoked = true)))
+    }
+
+    @Test fun anotherVpnInItsPlaceIsNamed() {
+        val down = quiet.copy(tunnelUp = false, revoked = true, otherVpnActive = true)
+        assertEquals(setOf(VpnWatch.Cause.OTHER_VPN), VpnWatch.decide(down))
+    }
+
+    @Test fun alwaysOnTurnedOffOnlyCountsOnceItWasSeenOn() {
+        assertEquals(emptySet<VpnWatch.Cause>(), VpnWatch.decide(quiet.copy(alwaysOnSeen = false, alwaysOn = false)))
+        assertEquals(setOf(VpnWatch.Cause.ALWAYS_ON_OFF), VpnWatch.decide(quiet.copy(alwaysOnSeen = true, alwaysOn = false)))
+        assertEquals(emptySet<VpnWatch.Cause>(), VpnWatch.decide(quiet.copy(alwaysOnSeen = true, alwaysOn = true)))
+    }
+
+    @Test fun aPrivateDnsProviderIsEncryptedDns() {
+        assertEquals(setOf(VpnWatch.Cause.ENCRYPTED_DNS), VpnWatch.decide(quiet.copy(privateDnsProvider = true)))
+    }
+}
+
+class BlockScreenHostTest {
+    @Test fun theHostComesFromTheReducedOrigin() {
+        assertEquals("example.com", BlockScreen.hostOf("https://Example.com/"))
+        assertEquals("example.com", BlockScreen.hostOf("http://example.com:8080/"))
+        assertNull(BlockScreen.hostOf("example.com"))
+        assertNull(BlockScreen.hostOf("https:///"))
     }
 }

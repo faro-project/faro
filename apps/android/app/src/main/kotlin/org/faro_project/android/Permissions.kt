@@ -3,6 +3,7 @@ package org.faro_project.android
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.net.VpnService
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
@@ -19,7 +20,11 @@ object Permissions {
         accessibility = isAccessibilityEnabled(context),
         deviceAdmin = isAdminActive(context),
         batteryExempt = isBatteryExempt(context),
+        vpn = hasVpnConsent(context),
     )
+
+    /** The member has agreed to Faro's VPN (`VpnService.prepare` has nothing left to ask). */
+    fun hasVpnConsent(context: Context): Boolean = VpnService.prepare(context) == null
 
     fun isAdminActive(context: Context): Boolean =
         context.getSystemService(DevicePolicyManager::class.java).isAdminActive(adminComponent(context))

@@ -13,6 +13,9 @@ import org.faro_project.android.ui.LeaveUi
 import org.faro_project.android.ui.NoticeScreen
 import org.faro_project.android.ui.ProtectionRow
 import org.faro_project.android.ui.ReachOutUi
+import org.faro_project.android.ui.ReportActions
+import org.faro_project.android.ui.ReportScreen
+import org.faro_project.android.ui.ReportUi
 import org.faro_project.android.ui.SettingsActions
 import org.faro_project.android.ui.SettingsScreen
 import org.faro_project.android.ui.SetupScreen
@@ -174,4 +177,20 @@ class ScreensTest {
             listOf("Faro is on this phone. It reports to 2 allies: Sam and Alex. You can change them in the web app at any time."),
         ) {}
     }
+
+    @Test
+    fun reportReady() = both {
+        ReportScreen(
+            ReportUi.Ready(
+                summary = "README.txt  412 B  what this is\nstatus.txt  300 B  what Faro shows\npermissions.txt  380 B  settings Faro depends on\nTaken out: 2 addresses, 1 name",
+                fullText = "== permissions.txt ==\naccessibility service: on, connected\nVPN: none\n",
+                fileName = "faro-report-20261212-101500Z.zip",
+                showAll = true,
+            ),
+            ReportActions(),
+        )
+    }
+
+    @Test
+    fun reportBuilding() = both { ReportScreen(ReportUi.Building, ReportActions()) }
 }

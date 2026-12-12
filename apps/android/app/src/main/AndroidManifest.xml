@@ -2,8 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- So a problem report can say whether the phone is on Wi-Fi, mobile data or a VPN. Nothing else about the network. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- To confirm with the phone's screen lock before enrolling it (BiometricPrompt). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Asked for only when the member taps "Scan the QR code" while adding this phone. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -59,6 +64,23 @@
             android:label="@string/settings_title" />
 
         <activity
+            android:name=".ReportActivity"
+            android:exported="false"
+            android:label="@string/report_title" />
+
+        <!-- Hands a problem report to the share sheet: one file from reports/ in the cache, with a read
+             grant for that file only. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/report_file_paths" />
+        </provider>
+
+        <activity
             android:name=".NoticeActivity"
             android:exported="false"
             android:launchMode="singleTop"
@@ -72,6 +94,17 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="@string/fgs_special_use_explanation" />
+        </service>
+
+        <!-- Website blocking, layer 1: a DNS-only VPN. Only its own DNS address and the known
+             encrypted-DNS resolvers are routed into it, so no other traffic enters it. -->
+        <service
+            android:name=".FaroVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
         </service>
 
         <service

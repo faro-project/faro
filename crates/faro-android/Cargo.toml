@@ -46,6 +46,7 @@ faro-crypto.workspace = true
 faro-core.workspace = true
 faro-client.workspace = true
 faro-detect.workspace = true
+faro-dnsfilter.workspace = true
 faro-ipc.workspace = true
 faro-platform.workspace = true
 faro-service = { path = "../faro-service", version = "0.6.1-beta.1", default-features = false }

@@ -297,6 +297,14 @@ impl BlockScreenHost for LayerTwo {
         }
     }
 
+    fn layer1_blocked(&self, name: &str) {
+        LayerTwo::layer1_blocked(self, name);
+    }
+
+    fn set_layer1_running(&self, running: bool) {
+        LayerTwo::set_layer1_running(self, running);
+    }
+
     fn went_back(&self) {
         if let Ok(mut i) = self.inner.lock() {
             i.buckets.went_back(self.clock.wall_ms());

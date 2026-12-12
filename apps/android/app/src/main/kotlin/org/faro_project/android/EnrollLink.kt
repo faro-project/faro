@@ -24,5 +24,14 @@ object EnrollLink {
         return Built.Link("faro://enroll?i=${enc(instance)}&c=${enc(code.uppercase())}")
     }
 
+    /**
+     * What a scanned QR code may enroll with: only a `faro://enroll` link, and nothing else the code
+     * happens to say (a web address, text). Returns the link, or null.
+     */
+    fun fromQr(text: String): String? {
+        val t = text.trim()
+        return t.takeIf { it.startsWith("faro://enroll", ignoreCase = true) && it.none(Char::isWhitespace) }
+    }
+
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 }

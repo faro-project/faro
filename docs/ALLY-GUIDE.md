@@ -370,6 +370,8 @@ An iPhone's alerts use the phone's name, such as **iPhone-X**. They are the ones
 | **Faro was removed from *iPhone-X*** | The member chose **Leave Faro** on the phone, so Faro was removed from it. This one is urgent. | "Did you remove Faro from your phone?" |
 | ***iPhone-X* hasn't checked in for 3 hours** | The phone has been silent for longer than the instance allows. The alert says how long, and what the phone last reported. A phone that is switched off or out of signal looks like this. | Ask what happened, as you would for a computer ([missed check-ins](#missed-check-ins)). |
 
+**An Android phone** blocks websites the same way (a VPN that only checks website names), and its alerts read like these, with the phone's name. **Faro's web filter is off on *Phone-X*** says why: the VPN was switched off, another VPN took over, Always-on VPN was turned off for Faro, or the phone's Private DNS is set to a provider's name, which Faro can't see into. It is urgent, and you can ask the same question: "Faro's web filter stopped on your phone. Do you know why?" **A site you blocked opened anyway** means a blocked site reached the screen without Faro's filter having blocked its lookup, for example through a browser's own secure DNS.
+
 Some things are only context and don't come as alerts. An example is a VPN that is connected while Faro is on, or a phone that looks jailbroken. They appear in the daily report.
 
 Blocked lookups and blocked app counts don't come as separate alerts. They are in the daily report.

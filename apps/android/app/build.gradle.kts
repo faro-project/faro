@@ -298,6 +298,12 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(libs.compose.ui.tooling.preview)
+    // Scanning the enrollment QR code (AND-5): CameraX's preview and frames, ZXing's decoder.
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing.core)
     // UniFFI's Kotlin bindings use JNA; on Android it is the AAR (it carries libjnidispatch.so).
     implementation(libs.jna.get().let { "${it.module}:${it.versionConstraint.requiredVersion}@aar" })
     testImplementation(libs.junit)

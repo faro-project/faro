@@ -49,6 +49,9 @@
     <string name="protection_battery">Battery saving</string>
     <string name="protection_battery_on">Off for Faro. Android won\'t stop it to save battery.</string>
     <string name="protection_battery_off">On for Faro. Android may stop it, and your allies are told if it does.</string>
+    <string name="protection_vpn">Web filter</string>
+    <string name="protection_vpn_on">On. The websites you chose to block are blocked.</string>
+    <string name="protection_vpn_off">Off. The websites you chose to block aren\'t blocked, and your allies are told.</string>
 
     <!-- Reach out (status screen) -->
     <string name="reach_out_heading">Struggling?</string>
@@ -77,11 +80,13 @@
     <string name="fix_accessibility">Open Accessibility settings</string>
     <string name="fix_device_admin">Turn on device protection</string>
     <string name="fix_battery">Stop battery saving for Faro</string>
+    <string name="fix_vpn">Turn on the web filter</string>
 
     <string name="problem_notifications">Notifications are off for Faro, so the notice that this phone is monitored can\'t be shown. Your allies aren\'t told, but turn them on.</string>
     <string name="problem_accessibility">Accessibility is off for Faro, so Faro can\'t see the screen, and your allies are told. Open Accessibility settings, choose Faro and switch it on.</string>
     <string name="problem_device_admin">Device protection is off, so Faro could be uninstalled without a warning to your allies first, and your allies are told. Turn it on.</string>
     <string name="problem_battery">Battery saving is on for Faro, so Android may stop it. Your allies are told if it does. Choose Allow for Faro.</string>
+    <string name="problem_vpn">The web filter is off, so the websites you chose to block aren\'t blocked on this phone. Your allies are told if it goes off. Allow Faro\'s VPN.</string>
 
     <!-- Settings and About -->
     <string name="settings_title">Settings</string>
@@ -102,6 +107,14 @@
     <string name="enroll_code_label">Code (only with an address)</string>
     <string name="enroll_code_hint">7Q2K-M9XD</string>
     <string name="enroll_continue">Continue</string>
+    <string name="enroll_scan">Scan the QR code</string>
+    <string name="enroll_scan_title">Scan the QR code</string>
+    <string name="enroll_scan_body">Hold this phone so the QR code the web app shows is in the picture.</string>
+    <string name="enroll_scan_privacy">Faro only looks for the code. It doesn\'t keep or save what the camera sees.</string>
+    <string name="enroll_scan_cancel">Type or paste the link instead</string>
+    <string name="enroll_scan_denied">Faro can\'t use the camera without your permission. You can paste the link instead.</string>
+    <string name="enroll_scan_no_camera">The camera isn\'t available. You can paste the link instead.</string>
+    <string name="enroll_scan_not_faro">That code isn\'t a Faro enrollment code. Scan the one the web app shows, or paste the link.</string>
     <string name="enroll_need_link">Paste the link first.</string>
     <string name="enroll_need_code">With an address, also type the code the web app shows next to it.</string>
     <string name="enroll_checking">Asking the instance who it is…</string>
@@ -165,6 +178,12 @@
     <string name="setup_battery_title">Stop battery saving for Faro</string>
     <string name="setup_battery_body">Android can stop apps that run all the time to save battery. Faro has to keep running. Choose Allow on the next screen.</string>
     <string name="setup_battery_button">Stop battery saving for Faro</string>
+    <string name="setup_vpn_title">Turn on the web filter</string>
+    <string name="setup_vpn_body">Faro blocks the websites you choose in the web app. To do that it sets up a VPN on this phone. It is not a VPN in the usual sense: it only sees the names of the sites your phone looks up, never what you do on them, and no other traffic goes through it.</string>
+    <string name="setup_vpn_notice">Android asks you to allow the VPN. Choose OK.</string>
+    <string name="setup_vpn_button">Allow the VPN</string>
+    <string name="setup_vpn_always_on">Then, in the VPN settings, open Faro\'s settings and turn on Always-on VPN, so Android starts it again after a restart. Don\'t turn on \"Block connections without VPN\". Your allies are told if the filter goes off.</string>
+    <string name="setup_vpn_settings">Open the VPN settings</string>
     <string name="setup_done_title">Faro is set up</string>
     <string name="setup_done_notice">Everything Faro needs is on.</string>
     <string name="setup_done_body">You can close this. The Faro notice stays at the top of the screen while it runs.</string>
@@ -180,6 +199,30 @@
     <string name="notice_title">Notice from Faro</string>
     <string name="notice_eyebrow">Never out of sight</string>
     <string name="notice_ok">OK</string>
+
+    <!-- Report a problem -->
+    <string name="settings_report_heading">Report a problem</string>
+    <string name="settings_report_intro">Make a file that helps the people who build Faro fix what went wrong. You read everything in it first, and nothing is sent unless you send it.</string>
+    <string name="settings_report_button">Report a problem</string>
+    <string name="report_title">Report a problem</string>
+    <string name="report_eyebrow">You decide what leaves this phone</string>
+    <string name="report_building">Getting the report ready…</string>
+    <string name="report_intro">This is everything the report holds. Nothing is saved yet. Faro has taken out web addresses, email addresses, names, and the names of your apps and sites, and it never includes keys or screenshots.</string>
+    <string name="report_everything">Everything in the report</string>
+    <string name="report_show_everything">Show everything</string>
+    <string name="report_hide_everything">Hide everything</string>
+    <string name="report_share">Save and share</string>
+    <string name="report_share_note">This saves %1$s for a moment and opens Android\'s share sheet. You choose where it goes, such as an email to the person helping you. Faro never sends it, and deletes the file when you come back.</string>
+    <string name="report_share_title">Send the report to</string>
+    <string name="report_share_failed">Faro couldn\'t share the file. Nothing was sent. Try again.</string>
+    <string name="report_failed_title">Faro couldn\'t make the report</string>
+
+    <!-- The block screen over a blocked website -->
+    <string name="block_title">Blocked by Faro</string>
+    <string name="block_body">You chose to block %1$s.</string>
+    <string name="block_hint">You set this up for yourself in the Faro web app. Going back takes you to the page you were on before.</string>
+    <string name="block_go_back">Go back</string>
+    <string name="block_reach_out">Reach out to my allies…</string>
 
     <!-- Leave Faro -->
     <string name="leave_heading">Leave Faro</string>

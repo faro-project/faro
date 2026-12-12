@@ -273,6 +273,14 @@ pub trait BlockScreenHost: Send + Sync {
     fn shown(&self);
     /// The person used **Go back**.
     fn went_back(&self);
+    /// Layer 1 blocked a lookup of `name` (lowercased, no trailing dot):
+    /// the bypass check (BLOCKING.md §11) needs it. Only for a host whose
+    /// DNS filter lives outside the service's own resolver (Android's VPN,
+    /// in the app); the default hears nothing.
+    fn layer1_blocked(&self, _name: &str) {}
+    /// Whether that DNS filter is running now. Bypasses are only checked
+    /// while it is.
+    fn set_layer1_running(&self, _running: bool) {}
 }
 
 /// The channels a running source uses.

@@ -27,11 +27,12 @@ person must check first.
 Nothing in the app can stop, pause or hide monitoring. No screenshot, title or address is written to
 disk or logged.
 
-Not done yet, each a numbered task in `docs/ANDROID.md` section 16: blocking websites (AND-1 to
-AND-4), QR scanning for enrollment (AND-5; for now paste the link), Android Keystore wrapping of the
-device key (AND-6; keys are files in `noBackupFilesDir/faro`), the update path and a release signing
-setup (AND-7 to AND-9), the monthly notice (AND-10) and a problem report made on the phone (RPT-4 in
-`docs/PARITY.md`).
+Built since, and not yet run on a phone (each a numbered task in `docs/ANDROID.md` section 16):
+blocking websites with a DNS-only VPN and a block screen over blocked sites (AND-1 to AND-4), QR
+enrollment (AND-5), Keystore wrapping of the device key and the inbox key (AND-6), and a problem
+report made on the phone (RPT-4 in `docs/PARITY.md`).
+
+Not done yet: the update path and a release signing setup (AND-7 to AND-9).
 
 ## Prerequisites
 
