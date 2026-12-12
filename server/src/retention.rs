@@ -745,6 +745,8 @@ async fn purge_groups(
     use crate::db::repo::group_messages;
     s.other += group_messages::prune(&mut *conn, alert_cut).await?;
     s.other += group_messages::sweep_unused(&mut *conn, now - 3600 * 1000).await?;
+    // A member's notes go with the item they are about.
+    s.other += crate::db::repo::feed_notes::sweep(&mut *conn).await?;
     // An epoch key goes once no stored item uses it (§18).
     s.other += crate::db::repo::group_posts::prune_epoch_keys(&mut *conn).await?;
     Ok(())

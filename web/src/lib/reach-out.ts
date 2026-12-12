@@ -373,7 +373,9 @@ export function composeMessage(
 	kind: GroupMessageKind,
 	groupId: string | null,
 	text: string | null,
-	now = Date.now()
+	now = Date.now(),
+	/** A reply's check-in, or the feed item an explanation explains. */
+	parentId?: string
 ): SealedGroupMessage {
 	if (recipients.checked !== true || recipients.group_id !== groupId) {
 		throw new RecipientError('The recipients were not checked for this message.');
@@ -390,7 +392,8 @@ export function composeMessage(
 			kind,
 			author_id: keys.userId,
 			issued_at_ms: now,
-			recipients: to.map((p) => ({ user_id: p.user_id, enc_pubkey: p.keys!.enc_pubkey }))
+			recipients: to.map((p) => ({ user_id: p.user_id, enc_pubkey: p.keys!.enc_pubkey })),
+			...(parentId ? { parent_id: parentId } : {})
 		},
 		text
 	);

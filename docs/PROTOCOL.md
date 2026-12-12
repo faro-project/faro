@@ -801,15 +801,15 @@ Reach outs, the notes on alliance proposals and join requests, check-ins and rep
 | Field | Type | Notes |
 |---|---|---|
 | `instance_id` | string | |
-| `group_id` | string or null | 32 lowercase hex. `null` only for a reach out outside any group; notes always name their group |
+| `group_id` | string or null | 32 lowercase hex. `null` only for a reach out outside any group, and always for an explanation; notes always name their group |
 | `item_id` | string | 32 lowercase hex, chosen at random by the author's browser. The instance files the message under it |
-| `kind` | string | `reach_out`, `proposal_note`, `join_request_note`, `check_in` or `check_in_reply`. A check-in names its group like a note does |
+| `kind` | string | `reach_out`, `proposal_note`, `join_request_note`, `check_in`, `check_in_reply` or `explanation`. A check-in names its group like a note does. An explanation is a member's note on an item in their own activity, to their allies (§11.6) |
 | `author_id` | string | |
 | `issued_at_ms` | i64 | Within 5 minutes of the instance's clock on upload |
 | `recipients` | list | `{user_id, enc_pubkey}`: 1 to 32 entries, sorted strictly ascending by `user_id`, never the author. A proposal note and a reply have exactly one. **Empty** in whole-group mode (`epoch` set) |
 | `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the body, or 32 zero bytes when there is none. The format allows a message with no body for **every** kind (`SealedGroupMessage::validate` accepts no body exactly when `body_hash` is zero, whatever the kind, and the web app's reader does the same); the web app writes one only for a signed, content-free reach out |
 | `epoch` | u64, optional | **Whole-group mode:** the group epoch (§10.3) whose key seals the body. Only a `reach_out` or a `check_in`, with a group, no recipients, and an epoch of at least 1. Omitted from the JSON otherwise |
-| `parent_id` | string, optional | 32 lowercase hex: the check-in a `check_in_reply` answers. Required for a reply, and for nothing else; not the reply's own id. Omitted from the JSON otherwise |
+| `parent_id` | string, optional | For a `check_in_reply`, 32 lowercase hex: the check-in it answers, not the reply's own id. For an `explanation`, the feed item's key (§11.6). Required for those two, and for nothing else. Omitted from the JSON otherwise |
 
 `signing_bytes = Canonical("faro/group-message/v1").str(instance_id).str(group_id or "").str(item_id).str(kind).str(author_id).i64(issued_at_ms).u64(len(recipients))`, then `.str(user_id).fixed(enc_pubkey)` for each recipient in order, then `.fixed(body_hash)`, then, **only when present**, `.str("epoch").u64(epoch)` and then `.str("parent").str(parent_id)`. A message without them signs exactly the bytes it always did (the vectors for reach outs and notes are unchanged), and the tags keep the optional parts apart. The empty string is never a valid group id, so "no group" can't collide with one.
 
@@ -861,6 +861,15 @@ A member can also reach out from a phone or computer running Faro, with one tap 
 | `403 account_disabled`, `409 account_deleting` | An admin disabled the account, or it is being deleted. |
 
 Devices send it **once per tap and never retry it**: a retry after a lost answer would alert everyone twice. To choose other people or write a message, the apps open the web app at `{instance}/?reach-out`, which opens its Reach out dialog once the member is signed in (`faro_client::reach_out`).
+
+### 11.6 Notes on your own activity
+
+A member can address an item in their own activity with `PUT /v1/me/feed-notes` `{item_key, resolved?, explanation?, remove_explanation?}`. `item_key` is the reader's key for the item: `e:{device_id}:{seq}` for an event, `r:{report_id}` for a daily report, `a:{alert_id}` for a server alert (at most 160 characters of `A-Za-z0-9_-` after the prefix, and digits for `seq`). The item must be the caller's own, or the answer is `404`.
+
+- **Resolved** is the member's alone: the feed tells only them (`resolved_at_ms`), so allies never learn what was dismissed. The web app hides resolved items until "Show resolved" is ticked.
+- **Explanation**: a `GroupMessage` of kind `explanation` (§11.1), outside any group, with `parent_id` the item's key, so the instance can't move it to another item. It is sealed to allies of the member (`GET /v1/me/message-recipients?for=explanation`), checked on upload like any message, and stored with the item. Every reader of the feed gets it in `notes` and shows it only if it verifies under the member's key (the one they compared by safety code), names this member and this item, and opens with their own key: an ally added later can't read one sealed before.
+
+`GET /v1/ally/feed` carries `notes`: item key to `{resolved_at_ms?, explanation?, explained_at_ms?}`, for items on the page. Notes go when their item does (retention).
 
 ## 12. Block lists
 

@@ -9,13 +9,16 @@
 // Items that fail are marked and their details not shown; gaps in a
 // computer's history are listed above the feed.
 import { untrack } from 'svelte';
-import { describeError } from '../api.ts';
+import { api, describeError } from '../api.ts';
 import type { AccountPublicKeys } from '../crypto/account.ts';
 import type { DeviceEndorsement, DeviceName, Signed } from '../crypto/proto.ts';
 import { instance } from '../instance.svelte.ts';
 import { keyring } from '../keys/keyring.svelte.ts';
 import { endorsements as personEndorsements } from '../keys/endorsements.svelte.ts';
-import type { BlockListStatus, ChainLink, FeedEntry, Platform, User } from '../types.ts';
+import { composeMessage } from '../reach-out.ts';
+import { loadCheckedRecipients } from '../reach-out-api.ts';
+import type { BlockListStatus, ChainLink, FeedEntry, FeedNote, Platform, User } from '../types.ts';
+import { readExplanation, type Explained } from './notes.ts';
 import { lagWarnings } from './block-settings.ts';
 import { isIosBody, platformOf, type NameOf } from './describe.ts';
 import {
@@ -80,6 +83,8 @@ export class MemberFeed {
 	#servedNames = $state<Record<string, Signed<DeviceName>>>({});
 	#loadedSince = $state(0);
 	#blockLists = $state<BlockListStatus | undefined>(undefined);
+	/** The member's notes, by `entryKey` (`notes.ts`). */
+	#notes = $state<Record<string, FeedNote>>({});
 	#chains = $state<Record<string, Chain>>({});
 	#viewer: () => User;
 	#secret: () => Uint8Array | null;
@@ -108,6 +113,7 @@ export class MemberFeed {
 			this.#endorsements = r.endorsements;
 			this.#servedNames = r.names;
 			this.#blockLists = r.blockLists;
+			this.#notes = r.notes;
 			this.#loadedSince = sinceMs;
 			// A history that failed to load is fetched again.
 			for (const [d, c] of Object.entries(this.#chains))
@@ -322,6 +328,72 @@ export class MemberFeed {
 		}
 		return out;
 	});
+
+	// ---- Notes (notes.ts) ----------------------------------------------------
+
+	/** The viewer's own item, which they can resolve and explain. */
+	get own(): boolean {
+		return this.source.viewing === 'member' && this.memberId === this.#viewer().id;
+	}
+
+	/** The member marked it resolved (only ever told to the member). */
+	resolved(e: FeedEntry): boolean {
+		return this.#notes[entryKey(e)]?.resolved_at_ms != null;
+	}
+
+	/** Each explanation, checked against the member key and opened. */
+	explanations = $derived.by(() => {
+		const out: Record<string, Explained> = {};
+		const inst = instance.info?.instance_id ?? null;
+		const me = this.#viewer().id;
+		const secret = this.#secret();
+		for (const [k, n] of Object.entries(this.#notes)) {
+			if (!n.explanation) continue;
+			out[k] = readExplanation(
+				n.explanation,
+				k,
+				this.memberId,
+				inst,
+				this.memberKey,
+				me,
+				secret,
+				n.explained_at_ms
+			);
+		}
+		return out;
+	});
+
+	/**
+	 * Resolve or reopen one of the viewer's own items, and attach (`text`) or
+	 * remove (`text: null`) its explanation. Throws what the request threw.
+	 */
+	async address(e: FeedEntry, change: { resolved?: boolean; text?: string | null }) {
+		if (!this.own) throw new Error('Only your own activity can be addressed.');
+		const k = entryKey(e);
+		const body: Record<string, unknown> = { item_key: k };
+		if (change.resolved !== undefined) body.resolved = change.resolved;
+		if (change.text === null) body.remove_explanation = true;
+		else if (change.text !== undefined) {
+			const keys = keyring.keys;
+			if (!keys || keys.userId !== this.memberId) throw new Error('Unlock your keys first.');
+			const to = await loadCheckedRecipients(keys, 'explanation');
+			body.explanation = composeMessage(keys, to, 'explanation', null, change.text, Date.now(), k);
+		}
+		await api.put<void>('/v1/me/feed-notes', body);
+		const now = Date.now();
+		const prev = this.#notes[k] ?? {};
+		const next: FeedNote = { ...prev };
+		if (change.resolved === true) next.resolved_at_ms = now;
+		if (change.resolved === false) delete next.resolved_at_ms;
+		if (change.text === null) {
+			delete next.explanation;
+			delete next.explained_at_ms;
+		} else if (body.explanation) {
+			next.explanation = body.explanation as FeedNote['explanation'];
+			next.explained_at_ms = now;
+		}
+		this.#notes = { ...this.#notes, [k]: next };
+	}
 
 	/** Computers behind the member's latest block list (BLOCKING.md §6.3). */
 	lagging = $derived(lagWarnings(this.#blockLists));
