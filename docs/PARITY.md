@@ -50,11 +50,11 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Capture permission revoked or never granted | built (Screen Recording) | no: Windows has no such permission. Instead: capture failing | to build (LINUX.md) | built as `screen_time_revoked` | built (`accessibility_service`) |
 | Captures keep failing | built | built | to build (LINUX.md) | no: no captures. Instead: filter off | built |
 | A window hidden from capture | built | built | no: no Linux desktop is known to let an app keep a window out of a capture (LINUX.md §8, spike L18). Instead: nothing | no: no captures. Instead: nothing | built (`FLAG_SECURE`) |
-| No agent in an account or session | built | built | to build (LINUX.md) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
-| Clock changed | built | built | to build (LINUX.md) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
+| No agent in an account or session | built | built | to build (LINUX.md): code written for T2 to T4: an agent per logind session, the service's peer check (type-checked for Linux, never run; LINUX.md §19 status) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
+| Clock changed | built | built | to build (LINUX.md): code written for T5: a `timerfd` cancelled when the clock is set (type-checked for Linux, never run; LINUX.md §19 status) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
 | Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | to build: AND-4 |
-| Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
-| Binary integrity check | to build: DSK-1 | built (program-file ACLs only) | to build (LINUX.md) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
+| Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md): code written for T21: `faro-uninstall` and the package's removal script send the goodbye (shell scripts, never run; LINUX.md §19 status) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
+| Binary integrity check | to build: DSK-1 | built (program-file ACLs only) | to build (LINUX.md): code written for T5: who can change the program files and the unit, checked every minute (type-checked for Linux, never run; LINUX.md §19 status) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
 | Model and domain-list integrity | built | built | to build (LINUX.md) | no model. The domain list arrives over the signed channel | built (`integrity_failure`) |
 
 ### 2.4 Blocking
@@ -65,7 +65,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
 | The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
 | The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
-| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
+| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md): code written for T1: `CLOCK_BOOTTIME` and `boot_id` (type-checked for Linux, never run; LINUX.md §19 status) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
 | Apps blocked (Screen Time) | no: BLOCKING.md §3 (websites only). Instead: nothing | no: same | no: same | built | no: same |
 
 ### 2.5 Reaching allies, and notices
@@ -81,8 +81,8 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | to build: RPT-1 to RPT-3, RPT-5 | to build: RPT-1 to RPT-4 |
-| Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
+| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md): code written for T22: `sudo faro-service diagnose` (type-checked for Linux, never run; LINUX.md §19 status) | to build: RPT-1 to RPT-3, RPT-5 | to build: RPT-1 to RPT-4 |
+| Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md): code written for T19: signed packages, installed with apt, dnf or pacman (type-checked for Linux, never run; LINUX.md §19 status) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
 | Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
 
