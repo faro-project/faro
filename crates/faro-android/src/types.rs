@@ -28,6 +28,46 @@ pub trait AndroidPlatform: Send + Sync {
     fn poll_tamper(&self) -> Vec<AndroidTamper>;
     /// Show the monitoring notice (ARCHITECTURE.md §12).
     fn show_notice(&self, text: String);
+    /// The boot clock the unblock delay runs on (BLOCKING.md §7 "Clock"):
+    /// `SystemClock.elapsedRealtime()` and `Settings.Global.BOOT_COUNT`.
+    /// Must not throw; unreadable is `boot_id: None`.
+    fn boot_clock(&self) -> BootReading;
+}
+
+/// One reading of Android's boot clock.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BootReading {
+    /// Which boot `boot_ms` counts from (the boot count), or `None` when
+    /// the phone won't say: the delay clock then counts every reading as a
+    /// possible restart and credits less.
+    pub boot_id: Option<String>,
+    /// Milliseconds since boot, deep sleep included. Nobody can set it.
+    pub boot_ms: u64,
+}
+
+/// The website block list in force on this phone: what the DNS filter and
+/// the block screen enforce (docs/BLOCKING.md §10). It never holds a
+/// loosening that is still waiting out its delay. Read-only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct BlockFilter {
+    /// Sites blocked, with their subdomains.
+    pub sites: Vec<String>,
+    /// Categories blocked (`adult`, `gambling`, ...).
+    pub categories: Vec<String>,
+    /// Sites allowed, with their subdomains.
+    pub allowed: Vec<String>,
+    /// The instance's own host name, which is always allowed.
+    pub instance_host: Option<String>,
+    /// The list version it comes from; `None` before the first list, when
+    /// nothing is blocked.
+    pub list_version: Option<u64>,
+}
+
+/// Told when [`BlockFilter`] changes (a list arrived, a tightening applied,
+/// a waiting loosening came due). Called on one of Rust's worker threads.
+#[uniffi::export(with_foreign)]
+pub trait FilterListener: Send + Sync {
+    fn filter_changed(&self, filter: BlockFilter);
 }
 
 /// A screenshot. Holds unblurred pixels: Rust moves `rgba` into a zeroizing

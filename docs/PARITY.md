@@ -63,9 +63,9 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | to build: AND-2 |
 | Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
-| The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
-| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
-| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
+| The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it, and `faro-android`'s test drives a real instance through it; Kotlin can read the filter (AND-1). Nothing enforces it until AND-2 |
+| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on Kotlin's boot clock (AND-1, built; not run on a phone) |
+| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | built, not run on a phone: AND-1 (`SystemClock.elapsedRealtime`, `BOOT_COUNT`) |
 | Apps blocked (Screen Time) | no: BLOCKING.md §3 (websites only). Instead: nothing | no: same | no: same | built | no: same |
 
 ### 2.5 Reaching allies, and notices

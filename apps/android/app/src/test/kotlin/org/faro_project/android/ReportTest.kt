@@ -51,6 +51,18 @@ class ReportFactsTest {
     }
 }
 
+class BootClockTest {
+    @Test fun theBootIdIsTheBootCount() {
+        assertEquals("boot-12", BootClock.bootId(12))
+        assertEquals("boot-0", BootClock.bootId(0))
+    }
+
+    @Test fun anUnreadableBootCountIsNoId() {
+        assertEquals(null, BootClock.bootId(null))
+        assertEquals(null, BootClock.bootId(-1))
+    }
+}
+
 class ReportFilesTest {
     @Test fun onlyAPlainReportNameIsUsed() {
         assertEquals("faro-report-20261212-101500Z.zip", ReportFiles.safeName("faro-report-20261212-101500Z.zip"))

@@ -2,11 +2,12 @@
 //! embedded in the app process.
 
 use crate::error::{enroll_err, service_err, state_err};
-use crate::platform::{map_tamper, mono_clock, MonoClock, Shared, ACCESSIBILITY};
+use crate::platform::{map_tamper, mono_clock, KotlinBootClock, MonoClock, Shared, ACCESSIBILITY};
 use crate::status::{android_status, Seen};
 use crate::types::{
-    AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, EnrollPreview, EnrolledDevice,
-    FaroAndroidError, LeaveOutcome, ProblemReport, ReachOutResult, ReportFacts, SessionEvent,
+    AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, BlockFilter, EnrollPreview,
+    EnrolledDevice, FaroAndroidError, FilterListener, LeaveOutcome, ProblemReport, ReachOutResult,
+    ReportFacts, SessionEvent,
 };
 use faro_client::reach_out::{web_reach_out_url, ReachOutOutcome};
 use faro_core::clock::{Clock, SystemClock};
@@ -22,8 +23,9 @@ use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, Ins
 use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, EnrollLink};
 use faro_service::state::{self, StateDir, StateError, StateLock, ENDORSEMENT_FILE, LOCK_FILE};
 use faro_service::{
-    say_goodbye, Config, GoodbyeError, GoodbyeOptions, GoodbyeOutcome, InProcessFrameSource, Phase,
-    Service, ServiceError, ServiceHandle, ServiceSignals, ServiceStatus,
+    say_goodbye, Config, EffectiveFilter, GoodbyeError, GoodbyeOptions, GoodbyeOutcome,
+    InProcessFrameSource, Phase, Service, ServiceError, ServiceHandle, ServiceSignals,
+    ServiceStatus,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,6 +212,10 @@ struct Inner {
     /// runtime meanwhile.
     leaving: AtomicBool,
     run: Mutex<Run>,
+    /// The block list in force, as the runtime last published it.
+    filter: Mutex<BlockFilter>,
+    /// Told when [`Inner::filter`] changes (the app's DNS filter and block screen).
+    filter_listener: Mutex<Option<Arc<dyn FilterListener>>>,
 }
 
 impl Drop for Inner {
@@ -487,6 +493,21 @@ impl FaroAndroid {
         self.inner.status()
     }
 
+    /// The website block list in force now (BLOCKING.md §10): what the DNS
+    /// filter and the block screen enforce. A tightening is in it at once;
+    /// a loosening is not until its delay has passed. Empty (nothing
+    /// blocked) until the runtime has started and a list has arrived.
+    pub fn block_filter(&self) -> BlockFilter {
+        lock(&self.inner.filter).clone()
+    }
+
+    /// Be told when [`Self::block_filter`] changes, on a Rust worker
+    /// thread. One listener at a time; `None` removes it. Call
+    /// `block_filter` after setting it to catch what came before.
+    pub fn set_filter_listener(&self, listener: Option<Arc<dyn FilterListener>>) {
+        *lock(&self.inner.filter_listener) = listener;
+    }
+
     /// Build a problem report (PARITY.md §5) from what the app gathered
     /// and what the core knows: its own status and its own log. Everything is redacted here; only the instance's host
     /// name is kept. Nothing is written or sent: the app shows it and the
@@ -669,6 +690,8 @@ impl FaroAndroid {
                 retired: Arc::new(AtomicBool::new(false)),
                 leaving: AtomicBool::new(false),
                 run: Mutex::default(),
+                filter: Mutex::default(),
+                filter_listener: Mutex::default(),
             }),
         }))
     }
@@ -684,6 +707,23 @@ impl FaroAndroid {
             .handle
             .as_ref()
             .map(ServiceHandle::status)
+    }
+}
+
+/// What Kotlin sees of the runtime's filter. Both lists are sorted, so two
+/// equal filters compare equal.
+fn block_filter_of(f: &EffectiveFilter) -> BlockFilter {
+    let sorted = |v: &[String]| {
+        let mut v = v.to_vec();
+        v.sort();
+        v
+    };
+    BlockFilter {
+        sites: sorted(&f.config.block),
+        categories: f.config.categories.iter().map(|c| c.to_string()).collect(),
+        allowed: sorted(&f.config.allow),
+        instance_host: f.config.instance_host.clone(),
+        list_version: f.list_version,
     }
 }
 
@@ -923,8 +963,9 @@ impl Inner {
 
     fn build_into(this: &Arc<Inner>, run: &mut Run) -> Result<(), FaroAndroidError> {
         match this.build() {
-            Ok((handle, signals)) => {
+            Ok((handle, signals, filter)) => {
                 Inner::watch_retirement(this, handle.subscribe());
+                Inner::watch_filter(this, filter);
                 run.handle = Some(handle);
                 run.signals = Some(signals);
                 run.started_ms = this.opts.clock.wall_ms();
@@ -940,7 +981,45 @@ impl Inner {
         }
     }
 
-    fn build(&self) -> Result<(ServiceHandle, ServiceSignals), FaroAndroidError> {
+    /// Keeps [`Inner::filter`] equal to the runtime's filter and tells the
+    /// listener of each change, until the runtime ends.
+    fn watch_filter(this: &Arc<Inner>, mut rx: tokio::sync::watch::Receiver<EffectiveFilter>) {
+        let weak = Arc::downgrade(this);
+        this.rt().spawn(async move {
+            loop {
+                let next = block_filter_of(&rx.borrow_and_update());
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let changed = {
+                    let mut now = lock(&inner.filter);
+                    let changed = *now != next;
+                    *now = next.clone();
+                    changed
+                };
+                let listener = lock(&inner.filter_listener).clone();
+                drop(inner);
+                if let (true, Some(l)) = (changed, listener) {
+                    // Kotlin's code runs off the async workers.
+                    let _ = tokio::task::spawn_blocking(move || l.filter_changed(next)).await;
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn build(
+        &self,
+    ) -> Result<
+        (
+            ServiceHandle,
+            ServiceSignals,
+            tokio::sync::watch::Receiver<EffectiveFilter>,
+        ),
+        FaroAndroidError,
+    > {
         let mut cfg = Config {
             state_dir: self.dir.path().to_owned(),
             ..Config::default()
@@ -968,6 +1047,9 @@ impl Inner {
         let mut b = Service::builder(cfg)
             .clock(self.opts.clock.clone())
             .boxed_frame_source(Box::new(source))
+            // The delay runs on Kotlin's boot clock: without it every
+            // reading is a possible restart and a loosening waits longer.
+            .boot_clock(Arc::new(KotlinBootClock(self.shared.platform().clone())))
             .tick_interval(self.opts.tick);
         if let Some(c) = &self.opts.classifier {
             b = b.classifier(c());
@@ -984,6 +1066,7 @@ impl Inner {
         b = b.domains_manifest(manifest);
         let service = b.build().map_err(service_err)?;
         let signals = service.signals();
+        let filter = service.filter();
         if domains_missing {
             tracing::error!("the packaged domain list is missing");
             signals.tamper(TamperSignal::IntegrityFailure {
@@ -991,7 +1074,7 @@ impl Inner {
             });
         }
         let _enter = self.rt().enter();
-        Ok((service.spawn(), signals))
+        Ok((service.spawn(), signals, filter))
     }
 
     fn stop(&self) {

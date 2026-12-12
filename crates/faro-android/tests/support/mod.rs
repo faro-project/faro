@@ -10,8 +10,8 @@
 #![allow(dead_code)] // Not every test binary uses every helper.
 
 use faro_android::{
-    AndroidOptions, AndroidPlatform, AndroidTamper, BrowserTab, CaptureError, CapturedFrame,
-    FaroAndroid, ForegroundApp, PermissionState,
+    AndroidOptions, AndroidPlatform, AndroidTamper, BootReading, BrowserTab, CaptureError,
+    CapturedFrame, FaroAndroid, ForegroundApp, PermissionState,
 };
 use faro_detect::{ImageScores, ScriptedClassifier};
 use faro_proto::keys::ManifestRef;
@@ -60,6 +60,10 @@ pub struct PhoneState {
     pub notices: Vec<String>,
     /// Captures taken.
     pub captured: u32,
+    /// The boot clock the delay runs on: the boot count and milliseconds
+    /// since boot. Tests move it by hand.
+    pub boot_id: Option<String>,
+    pub boot_ms: u64,
 }
 
 /// A phone for [`FaroAndroid`], scripted through [`PhoneState`].
@@ -84,6 +88,8 @@ impl FakePhone {
             tamper: Vec::new(),
             notices: Vec::new(),
             captured: 0,
+            boot_id: Some("1".into()),
+            boot_ms: 3_600_000,
         })))
     }
 
@@ -141,6 +147,13 @@ impl AndroidPlatform for FakePhone {
     }
     fn show_notice(&self, text: String) {
         lock(&self.0).notices.push(text);
+    }
+    fn boot_clock(&self) -> BootReading {
+        let s = lock(&self.0);
+        BootReading {
+            boot_id: s.boot_id.clone(),
+            boot_ms: s.boot_ms,
+        }
     }
 }
 

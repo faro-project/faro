@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import org.faro_project.core.AndroidPlatform
 import org.faro_project.core.AndroidTamper
+import org.faro_project.core.BootReading
 import org.faro_project.core.BrowserTab
 import org.faro_project.core.CaptureException
 import org.faro_project.core.CapturedFrame
@@ -137,6 +138,9 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
     override fun showNotice(text: String) {
         NoticeStore.show(context, text)
     }
+
+    // Never throws: Rust calls this from a worker and has no way to recover from an exception.
+    override fun bootClock(): BootReading = BootClock.read(context)
 
     private companion object {
         const val ZERO_AFTER_MS = 2_000L

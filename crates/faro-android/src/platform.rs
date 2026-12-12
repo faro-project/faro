@@ -35,15 +35,31 @@ use crate::types::{
     SessionEvent, VisibleWindow,
 };
 use faro_platform::{
-    AgentPlatform, AppInfo, BrowserContext, ForegroundInfo, Frame, PermissionState, PixelFormat,
-    PlatformError, ScreenCapture, SessionChange, SessionState, TamperSignal, TamperSignals,
-    MAX_FRAME_SIDE,
+    AgentPlatform, AppInfo, BootClock, BootClockReading, BrowserContext, ForegroundInfo, Frame,
+    PermissionState, PixelFormat, PlatformError, ScreenCapture, SessionChange, SessionState,
+    TamperSignal, TamperSignals, MAX_FRAME_SIDE,
 };
 use faro_service::source::HIDDEN_FROM_CAPTURE;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 use zeroize::Zeroize;
+
+/// The boot clock the unblock delay runs on, read in Kotlin
+/// (`SystemClock.elapsedRealtime()` for time, `Settings.Global.BOOT_COUNT`
+/// for the boot id), so a restart of the app is not a restart of the
+/// phone and the member can't set it (BLOCKING.md §7 "Clock").
+pub struct KotlinBootClock(pub Arc<dyn AndroidPlatform>);
+
+impl BootClock for KotlinBootClock {
+    fn read(&self) -> BootClockReading {
+        let r = self.0.boot_clock();
+        BootClockReading {
+            boot_id: r.boot_id,
+            boot_ms: r.boot_ms,
+        }
+    }
+}
 
 /// The permission Android captures need, as `permission_revoked` names it.
 pub const ACCESSIBILITY: &str = "accessibility_service";
@@ -521,6 +537,12 @@ mod tests {
             std::mem::take(&mut *lock(&self.tamper))
         }
         fn show_notice(&self, _text: String) {}
+        fn boot_clock(&self) -> crate::types::BootReading {
+            crate::types::BootReading {
+                boot_id: Some("7".into()),
+                boot_ms: 42,
+            }
+        }
     }
 
     struct Rig {
