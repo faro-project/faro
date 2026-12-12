@@ -3,7 +3,7 @@
 	import '@fontsource-variable/fira-code';
 	import '../app.css';
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import icon from '$brand/faro-icon.svg';
@@ -17,6 +17,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import BrandMark from '#lib/ui/BrandMark.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Modal from '#lib/ui/Modal.svelte';
 	import SupportContact from '#lib/ui/SupportContact.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -35,6 +36,12 @@
 	// list, or to sign in again); never in a browser.
 	let redirectTo = $derived(ready ? platform.redirect(page.url) : null);
 	$effect(() => {
+		// Also when the page changes under the same redirect: signing out
+		// goes to /signin, which redirects to where the core's news had
+		// already sent the window, and that first trip was cancelled. With
+		// only `redirectTo` to watch, nothing would run again and the page
+		// stayed on "Loading…".
+		void page.url.href;
 		if (redirectTo) void goto(redirectTo, { replaceState: true });
 	});
 
@@ -149,20 +156,38 @@
 		);
 	});
 
+	// On a narrow screen the pages and the account sit behind a menu button.
+	let menuOpen = $state(false);
+	afterNavigate(() => (menuOpen = false));
+
+	// Signing out asks first: it is one tap away and ends the session.
+	let askSignOut = $state(false);
+	let signingOut = $state(false);
 	async function signOut() {
 		signOutError = '';
+		signingOut = true;
 		try {
 			await session.signOut();
 			await goto(resolve('/signin'));
 		} catch {
 			signOutError = 'Could not sign out. Try again.';
+		} finally {
+			signingOut = false;
+			askSignOut = false;
+			menuOpen = false;
 		}
+	}
+
+	function escape(e: KeyboardEvent) {
+		if (e.key === 'Escape') menuOpen = false;
 	}
 </script>
 
 <svelte:head>
 	<link rel="icon" href={icon} type="image/svg+xml" />
 </svelte:head>
+
+<svelte:window onkeydown={escape} />
 
 <a class="skip" href="#main">Skip to content</a>
 
@@ -189,32 +214,88 @@
 						type="button"
 						onclick={() => keyring.lock()}
 						title={`Forget your unlocked keys in ${place.tab}`}
+						aria-label="Lock your keys"
 					>
-						<Icon name="lock" /> Lock
+						<Icon name="lock" /> <span class="wide">Lock</span>
 					</button>
 				{/if}
-				<a class="who" href={resolve('/settings')} title="{session.user.email} · settings">
+				<a class="who wide" href={resolve('/settings')} title="{session.user.email} · settings">
 					{session.user.display_name}
 				</a>
-				<button class="link" type="button" onclick={signOut}>Sign out</button>
+				<button
+					class="icon-button wide"
+					type="button"
+					title="Sign out"
+					aria-label="Sign out"
+					onclick={() => (askSignOut = true)}
+				>
+					<Icon name="sign-out" />
+				</button>
+				<button
+					class="icon-button menu-button"
+					type="button"
+					aria-label={menuOpen ? 'Close the menu' : 'Menu'}
+					aria-expanded={menuOpen}
+					aria-controls="site-menu"
+					onclick={() => (menuOpen = !menuOpen)}
+				>
+					<Icon name={menuOpen ? 'close' : 'menu'} />
+				</button>
 			{:else if session.loaded && !onSignInPage}
 				<a class="button primary small" href={resolve('/signin')}>Sign in</a>
 			{/if}
 		</div>
 	</div>
-	{#if nav.length > 1}
-		<nav class="main-nav" aria-label="Main">
-			{#each nav as item (item.label)}
-				<a
-					href="{resolve(item.path)}{item.hash ?? ''}"
-					aria-current={current(item) ? 'page' : undefined}
-				>
-					{item.label}
+	{#if session.user}
+		<nav
+			id="site-menu"
+			class="main-nav"
+			class:open={menuOpen}
+			class:single={nav.length <= 1}
+			aria-label="Main"
+		>
+			{#if nav.length > 1}
+				{#each nav as item (item.label)}
+					<a
+						href="{resolve(item.path)}{item.hash ?? ''}"
+						aria-current={current(item) ? 'page' : undefined}
+					>
+						{item.label}
+					</a>
+				{/each}
+			{/if}
+			<!-- The account, on a narrow screen: the bar has no room for it. -->
+			<div class="menu-account">
+				<a href={resolve('/settings')}>
+					<span class="name">{session.user.display_name}</span>
+					<span class="what">Settings</span>
 				</a>
-			{/each}
+				<button class="link" type="button" onclick={() => (askSignOut = true)}>
+					<Icon name="sign-out" /> Sign out
+				</button>
+			</div>
 		</nav>
 	{/if}
 </header>
+
+{#if askSignOut}
+	<Modal title="Sign out?" onclose={() => (askSignOut = false)}>
+		<p>
+			{#if platform.isApp}
+				To come back to this account you will need a new sign-in link by email.
+			{:else}
+				You will need to sign in again to come back.
+			{/if}
+			Your unlocked keys are forgotten in {place.tab}.
+		</p>
+		<div class="actions">
+			<button class="primary" type="button" onclick={signOut} disabled={signingOut}>
+				{signingOut ? 'Signing out…' : 'Sign out'}
+			</button>
+			<button class="secondary" type="button" onclick={() => (askSignOut = false)}> Cancel </button>
+		</div>
+	</Modal>
+{/if}
 
 <main id="main" class:narrow>
 	{#if signOutError}
@@ -409,6 +490,40 @@
 		color: var(--accent);
 	}
 
+	/* A button that is only an icon: a 44px target around a quiet glyph. */
+	.icon-button {
+		display: grid;
+		place-items: center;
+		width: 2.75rem;
+		height: 2.75rem;
+		min-height: 0;
+		margin: 0 -0.6rem;
+		padding: 0;
+		border: none;
+		border-radius: 50%;
+		background: none;
+		color: var(--muted);
+		font-size: 1.15rem;
+		cursor: pointer;
+	}
+
+	.icon-button:hover,
+	.icon-button[aria-expanded='true'] {
+		color: var(--text);
+		background: var(--surface-2);
+	}
+
+	/* The menu button and the account's rows in the menu are for narrow
+	   screens only (below). */
+	.menu-button,
+	.menu-account {
+		display: none;
+	}
+
+	.main-nav.single {
+		display: none;
+	}
+
 	.main-nav {
 		display: flex;
 		gap: 0.15rem;
@@ -514,11 +629,98 @@
 		main {
 			padding-top: 1.5rem;
 		}
+	}
 
-		/* The nav scrolls sideways here; fade its edge so that reads. */
-		.main-nav {
-			mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
-			padding-right: 2.5rem;
+	/* Narrow: the bar keeps the brand, the instance, Lock and a menu button.
+	   The pages, Settings and Sign out are a list that the button opens. */
+	@media (max-width: 640px) {
+		.wide {
+			display: none;
+		}
+
+		.menu-button {
+			display: grid;
+		}
+
+		.bar {
+			gap: 0.75rem;
+		}
+
+		.main-nav,
+		.main-nav.single {
+			display: none;
+		}
+
+		.main-nav.open {
+			display: flex;
+			flex-direction: column;
+			gap: 0;
+			margin-top: 0;
+			padding-top: 0.25rem;
+			padding-bottom: 0.75rem;
+			max-height: calc(100dvh - 3.4rem);
+			overflow-y: auto;
+			border-top: 1px solid var(--border);
+		}
+
+		.main-nav.open a,
+		.main-nav.open .menu-account :global(button) {
+			display: flex;
+			align-items: center;
+			gap: 0.6rem;
+			min-height: 2.9rem;
+			margin: 0;
+			padding: 0.5rem 0.25rem;
+			font-size: 0.95rem;
+			text-align: left;
+		}
+
+		.main-nav.open a:first-child {
+			margin-left: 0;
+		}
+
+		.main-nav.open a[aria-current='page']::after {
+			left: -16px;
+			right: auto;
+			top: 0.6rem;
+			bottom: 0.6rem;
+			width: 3px;
+			height: auto;
+			border-radius: 0 2px 2px 0;
+		}
+
+		.menu-account {
+			display: block;
+			margin-top: 0.5rem;
+			padding-top: 0.5rem;
+			border-top: 1px solid var(--border);
+		}
+
+		.menu-account a {
+			justify-content: space-between;
+			color: var(--text);
+		}
+
+		.menu-account .name {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.menu-account .what {
+			flex: none;
+			color: var(--muted);
+			font-size: 0.82rem;
+		}
+
+		.menu-account :global(button.link) {
+			width: 100%;
+			justify-content: flex-start;
+			font-family: var(--mono);
+			font-weight: 500;
+			color: var(--muted);
+			text-decoration: none;
 		}
 	}
 </style>
