@@ -22,6 +22,25 @@
 	let open = $derived(pinned || hovered);
 	let root = $state<HTMLElement>();
 	let button = $state<HTMLButtonElement>();
+	let note = $state<HTMLElement>();
+
+	// The note opens under the icon, lined up with it. Near the right edge
+	// of a narrow screen that would run off the page and make it scroll
+	// sideways, so it is moved left until it fits (and never past the left
+	// edge).
+	const EDGE = 12;
+	const START = -8;
+	let left = $state(START);
+	function place() {
+		if (!root || !note) return;
+		const from = root.getBoundingClientRect().left;
+		const page = document.documentElement.clientWidth;
+		const over = from + START + note.offsetWidth - (page - EDGE);
+		left = Math.max(EDGE - from, over > 0 ? START - over : START);
+	}
+	$effect(() => {
+		if (open && note) place();
+	});
 
 	function key(e: KeyboardEvent) {
 		if (open && e.key === 'Escape') {
@@ -35,7 +54,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={key} onclick={away} />
+<svelte:window onkeydown={key} onclick={away} onresize={() => open && place()} />
 
 <span class="info" bind:this={root}>
 	<button
@@ -51,7 +70,11 @@
 	>
 		<Icon name={icon} />
 	</button>
-	{#if open}<span class="note" {id} role="note">{@render children()}</span>{/if}
+	{#if open}
+		<span class="note" {id} role="note" bind:this={note} style:left="{left}px">
+			{@render children()}
+		</span>
+	{/if}
 </span>
 
 <style>
@@ -109,11 +132,11 @@
 	.note {
 		position: absolute;
 		top: calc(100% + 0.4rem);
-		left: -0.5rem;
+		/* `left` is set in the script, so the note stays on the screen. */
 		z-index: 30;
 		display: block;
 		width: max-content;
-		max-width: min(22rem, calc(100vw - 2rem));
+		max-width: min(22rem, calc(100vw - 24px));
 		padding: 0.65rem 0.8rem;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
