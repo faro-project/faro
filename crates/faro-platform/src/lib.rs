@@ -17,6 +17,7 @@ pub mod frame;
 pub mod hidden_windows;
 pub mod logfile;
 pub mod redact;
+pub mod report;
 pub mod session;
 pub mod synthetic;
 pub mod ui;
