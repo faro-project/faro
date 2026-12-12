@@ -38,12 +38,18 @@ final class AppModel: ObservableObject {
     @Published private(set) var reachingOut = false
     /// How the last Reach out ended, shown under the button.
     @Published private(set) var reachOutOutcome: ReachOutOutcome?
+    /// The member's web block list on this phone (docs/IOS.md §9, "The web
+    /// list joins the Choices"), as the core last stepped it.
+    @Published private(set) var webList: WebListStatus?
 
     let notices = NoticeTapHandler()
     private var group: AppGroup?
     private var core: FaroCore?
     private var progressStore: SetupProgressStore?
     private var choicesStore: ChoicesStore?
+    /// Whether the web list was synced with `force` since launch (the inbox
+    /// key published again and the list fetched, as a computer does at start).
+    private var webListSynced = false
 
     init() {
         let group = AppGroup.container() ?? AppModel.fallbackGroup()
@@ -175,7 +181,8 @@ final class AppModel: ObservableObject {
 
         let jailbroken = DeviceContext.jailbreakSuspected()
         let screenTimeOn = progress.screenTimeDone ? ScreenTime.isAuthorized : nil
-        let info: RecipientsInfo? = await Task.detached {
+        let forceWebList = !webListSynced
+        let (info, webSynced) = await Task.detached { () -> (RecipientsInfo?, Bool) in
             TamperLink.drain(ledger, into: core)
             // The report's protection timeline, as the app sees it now.
             if let filterOn { try? core.recordProtectionSample(screenTimeOn: screenTimeOn, filterOn: filterOn) }
@@ -189,9 +196,15 @@ final class AppModel: ObservableObject {
                     nowMs: now)
             }
             _ = try? core.heartbeat(state: .active)
+            // The web block list after the heartbeat, which named its latest
+            // version. The first time since launch with `force`: the inbox
+            // key is published again and the list fetched whatever the
+            // heartbeat said. Its events go out with the upload below.
+            let webSynced = (try? core.syncWebList(force: forceWebList)) != nil
             _ = try? core.uploadPending()
-            return try? core.allies()
+            return (try? core.allies(), webSynced)
         }.value
+        if webSynced { webListSynced = true }
         if let info { await useRecipients(info) }
         await refreshStatus()
     }
@@ -386,7 +399,8 @@ final class AppModel: ObservableObject {
         await run {
             try await TunnelInstaller.install(
                 instanceName: self.status?.instanceName ?? "",
-                settings: try? self.choicesStore?.read(nowMs: Self.nowMs()).settings)
+                settings: try? self.choicesStore?.read(nowMs: Self.nowMs()).settings,
+                web: await self.refreshWebList())
             try self.progressStore?.update { $0.tunnelDone = true }
             self.flow.apply(.tunnelInstalled)
             await self.scheduleNotice()
@@ -435,8 +449,27 @@ final class AppModel: ObservableObject {
         settings = snapshot.settings
         pending = snapshot.waiting
         migrationNotice = store.migrationNotice()
-        await TunnelInstaller.updateProviderConfiguration(snapshot.settings)
+        let web = await refreshWebList()
+        await TunnelInstaller.updateProviderConfiguration(snapshot.settings, web: web)
         await sendSettingsEvents()
+    }
+
+    /// Steps the web block list (an unblock whose wait is over takes effect
+    /// here too, and its events are recorded), reads it for the screens,
+    /// and returns the list in force for the VPN configuration's copy;
+    /// `nil` when it can't be read, and the copy there stands.
+    @discardableResult
+    func refreshWebList() async -> TunnelConfig.WebPart? {
+        guard let s = status, s.enrolled, !s.leaving, let core = try? openCore() else {
+            webList = nil
+            return nil
+        }
+        let (list, filter) = await Task.detached { () -> (WebListStatus?, WebFilter?) in
+            let list = (try? core.webListTick()) ?? (try? core.webListStatus())
+            return (list, try? core.webFilter())
+        }.value
+        webList = list
+        return filter.map { TunnelConfig.WebPart(json: $0.configJson, version: $0.listVersion) }
     }
 
     /// Turns the settings events in the app group into `settings_change`
@@ -567,9 +600,19 @@ final class AppModel: ObservableObject {
             tamper: ProblemReportText.tamper(TamperLedger(group: group).read()),
             blocking: ProblemReportText.blocking(
                 delayHours: settings?.loosenDelayHours ?? FaroSettings.defaultLoosenDelayHours,
-                waiting: pending),
+                waiting: pending,
+                web: webList.map(Self.facts)),
             privatePeople: [])
         return try await Task.detached { try core.problemReport(facts: facts) }.value
+    }
+
+    /// The web block list as the report counts it: never a site.
+    private static func facts(_ w: WebListStatus) -> ProblemReportText.WebListFacts {
+        ProblemReportText.WebListFacts(
+            listVersion: w.listVersion, latestVersion: w.latestVersion, sites: Int(w.sites),
+            categories: w.categories.count, allowed: Int(w.allowed), delayHours: Int(w.delayHours),
+            waitingRemainingMs: w.waiting.map(\.remainingMs), clockPaused: w.clockPaused,
+            inboxKeyPublished: w.inboxKeyPublished, warning: w.warning)
     }
 
     /// The VPN configuration in the words the report uses.

@@ -34,6 +34,18 @@ public enum IosSettingKey {
     public static let optionalCategories = ["gambling", "violence", "proxy_vpn"]
 }
 
+/// The keys of the member's web block list's changes
+/// (`faro_proto::block::setting`), which the iPhone applies with the same
+/// rules as a computer (docs/IOS.md §9, "The web list joins the Choices";
+/// docs/BLOCKING.md §7). Values are as `IosSettingKey`'s: a site in `old` or
+/// `new`, `blocked` or `allowed` for a category, whole hours for the delay.
+public enum WebSettingKey {
+    public static let site = "block.site"
+    public static let allowed = "block.allowed"
+    public static let categoryPrefix = "block.category."
+    public static let delayHours = "block.delay_hours"
+}
+
 extension FaroSettings {
     /// The App Store rating as the member sees it: a valid rating, or `nil`
     /// for no limit (also what 1000, "all", means).

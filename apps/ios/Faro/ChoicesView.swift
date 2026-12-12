@@ -8,8 +8,14 @@ import SwiftUI
 /// Blocking more takes effect at once. Blocking less waits for the delay the
 /// member set, allies are told when it is asked for and again when it takes
 /// effect, and it can be cancelled until then.
+///
+/// Above the phone's own choices, read only, is the member's web list
+/// ("From your web list"): the list they keep in the web app for every
+/// device, which the filter enforces with these. It is changed there,
+/// never here, and its unblocks wait its own delay.
 struct ChoicesView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openURL) private var openURL
     @State private var draft = FaroSettings.default
     @State private var selection = FamilyActivitySelection()
     @State private var loadedFrom: FaroSettings?
@@ -26,12 +32,13 @@ struct ChoicesView: View {
                     .listRowInsets(EdgeInsets())
             }
             if let m = model.migrationNotice { migrationSection(m) }
+            if let web = model.webList { webListSection(web) }
             if !model.pending.isEmpty { waitingSection }
 
             Section {
                 Toggle(isOn: binding(for: "gambling")) { Text("Gambling sites").font(.mono(15, .medium)) }
             } header: {
-                Eyebrow("Websites")
+                Eyebrow("Websites on this iPhone")
             } footer: {
                 Text("Adult sites are always blocked. This adds gambling sites, in Safari and in every app.")
             }
@@ -137,6 +144,48 @@ struct ChoicesView: View {
         .onChange(of: selection) { _, new in applyPicker(new) }
         .task { await model.refreshChoices(); reload(force: false) }
         .onChange(of: model.settings) { _, _ in reload(force: false) }
+    }
+
+    // MARK: The web list (docs/IOS.md §9, "The web list joins the Choices")
+
+    /// The web list in force and its waiting unblocks. Nothing to change
+    /// here: the link opens the web app's Blocking page.
+    private func webListSection(_ web: WebListStatus) -> some View {
+        Section {
+            Text(WebListText.summary(
+                version: web.listVersion, sites: Int(web.sites), categories: web.categories,
+                allowed: Int(web.allowed)))
+                .font(.mono(14))
+            if web.listVersion != nil {
+                Text(WebListText.delay(hours: Int(web.delayHours)))
+                    .font(.mono(12, relativeTo: .footnote)).foregroundStyle(Theme.muted)
+            }
+            ForEach(web.waiting, id: \.id) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(item.changes.enumerated()), id: \.offset) { Text(summary($0.element)) }
+                    Text(WebListText.waiting(remainingMs: item.remainingMs, paused: web.clockPaused, now: Date()))
+                        .font(.mono(12, relativeTo: .footnote)).foregroundStyle(Theme.warn)
+                }
+            }
+            if let warning = web.warning {
+                Notice(kind: .warn, text: WebListText.warning(warning))
+            }
+            if let url = web.webPageUrl.flatMap({ URL(string: $0) }) {
+                Button {
+                    openURL(url)
+                } label: {
+                    Label(WebListText.openWebApp, systemImage: "arrow.up.right")
+                        .labelStyle(TrailingIconLabelStyle())
+                }
+                .font(.mono(14, .medium))
+                .foregroundStyle(Theme.accent)
+            }
+        } header: {
+            Eyebrow(WebListText.sectionTitle)
+        } footer: {
+            Text(WebListText.footer)
+        }
+        .faroRows()
     }
 
     // MARK: Waiting

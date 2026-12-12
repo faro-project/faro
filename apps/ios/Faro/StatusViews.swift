@@ -53,6 +53,17 @@ struct StatusView: View {
                             Text("\(model.pending.count) change\(model.pending.count == 1 ? "" : "s") waiting to take effect")
                                 .font(.mono(12, relativeTo: .footnote)).foregroundStyle(Theme.warn)
                         }
+                        if let web = model.webList,
+                           let line = WebListText.statusLine(
+                               listVersion: web.listVersion, waiting: web.waiting.count, paused: web.clockPaused) {
+                            Text(line)
+                                .font(.mono(12, relativeTo: .footnote))
+                                .foregroundStyle(web.waiting.isEmpty ? Theme.muted : Theme.warn)
+                        }
+                        if let warning = model.webList?.warning {
+                            Text(WebListText.warning(warning))
+                                .font(.mono(12, relativeTo: .footnote)).foregroundStyle(Theme.warn)
+                        }
                     }
                 }
             } header: {

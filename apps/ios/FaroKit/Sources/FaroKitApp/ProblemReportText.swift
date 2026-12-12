@@ -107,12 +107,64 @@ public enum ProblemReportText {
         return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
     }
 
+    /// The member's web block list as `blocking.txt` gives it
+    /// (`FaroCore.webListStatus`): versions, counts and how long each
+    /// waiting unblock has left. Never a site or a category.
+    public struct WebListFacts: Sendable, Equatable {
+        public var listVersion: UInt64?
+        public var latestVersion: UInt64?
+        public var sites: Int
+        public var categories: Int
+        public var allowed: Int
+        public var delayHours: Int
+        /// How long each waiting unblock has left, in ms.
+        public var waitingRemainingMs: [UInt64]
+        public var clockPaused: Bool
+        public var inboxKeyPublished: Bool
+        /// Why the last list was refused, or the inbox key not taken. Holds
+        /// no site.
+        public var warning: String?
+
+        public init(
+            listVersion: UInt64?, latestVersion: UInt64?, sites: Int, categories: Int, allowed: Int,
+            delayHours: Int, waitingRemainingMs: [UInt64], clockPaused: Bool, inboxKeyPublished: Bool,
+            warning: String?
+        ) {
+            self.listVersion = listVersion
+            self.latestVersion = latestVersion
+            self.sites = sites
+            self.categories = categories
+            self.allowed = allowed
+            self.delayHours = delayHours
+            self.waitingRemainingMs = waitingRemainingMs
+            self.clockPaused = clockPaused
+            self.inboxKeyPublished = inboxKeyPublished
+            self.warning = warning
+        }
+    }
+
     /// `blocking.txt`: this phone's own delay and the changes waiting, by
-    /// count and due time. Never a site, an app or a category.
-    public static func blocking(delayHours: Int, waiting: [PendingChange]) -> String {
+    /// count and due time, then the web block list's state if there is one
+    /// to tell. Never a site, an app or a category.
+    public static func blocking(delayHours: Int, waiting: [PendingChange], web: WebListFacts? = nil) -> String {
         var lines = ["this phone's unblock delay: \(delayHours) hours", "unblocks waiting: \(waiting.count)"]
         for c in waiting.sorted(by: { $0.takesEffectAtMs < $1.takesEffectAtMs }) {
             lines.append("  due \(time(c.takesEffectAtMs))")
+        }
+        if let web {
+            func version(_ v: UInt64?, _ none: String) -> String { v.map { "version \($0)" } ?? none }
+            lines.append("web block list in force: \(version(web.listVersion, "none"))")
+            lines.append("web block list the instance names: \(version(web.latestVersion, "none"))")
+            lines.append(
+                "web block list: \(web.sites) sites, \(web.categories) categories, \(web.allowed) allowed sites")
+            lines.append("web block list's unblock delay: \(web.delayHours) hours")
+            lines.append("web block list unblocks waiting: \(web.waitingRemainingMs.count)"
+                + (web.clockPaused ? " (paused until the instance is reached)" : ""))
+            for ms in web.waitingRemainingMs.sorted() {
+                lines.append("  \(ms / 60_000) minutes left")
+            }
+            lines.append("inbox key published: \(web.inboxKeyPublished ? "yes" : "no")")
+            if let w = web.warning { lines.append("web block list warning: \(w)") }
         }
         return lines.joined(separator: "\n") + "\n"
     }

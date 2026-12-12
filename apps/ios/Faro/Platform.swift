@@ -48,7 +48,9 @@ enum TunnelInstaller {
     /// Demand for every interface (docs/IOS.md §7.1), which triggers iOS's
     /// "Allow Faro to add VPN configurations" prompt the first time, and
     /// starts the tunnel.
-    static func install(instanceName: String, settings: FaroSettings? = nil) async throws {
+    static func install(
+        instanceName: String, settings: FaroSettings? = nil, web: TunnelConfig.WebPart? = nil
+    ) async throws {
         let managers = try await NETunnelProviderManager.loadAllFromPreferences()
         let manager = managers.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?
             .providerBundleIdentifier == providerBundleID }) ?? NETunnelProviderManager()
@@ -58,8 +60,9 @@ enum TunnelInstaller {
         // Shown in Settings → VPN. The tunnel carries DNS only; there is no server.
         proto.serverAddress = "Faro"
         proto.disconnectOnSleep = false
-        // The member's choices, which the tunnel can read before the first unlock.
-        proto.providerConfiguration = TunnelConfig.providerConfiguration(for: settings ?? .default)
+        // The member's choices and the web block list in force, which the
+        // tunnel can read before the first unlock.
+        proto.providerConfiguration = TunnelConfig.providerConfiguration(for: settings ?? .default, web: web)
         manager.protocolConfiguration = proto
         manager.localizedDescription = "Faro"
         manager.onDemandRules = [NEOnDemandRuleConnect()]
@@ -72,24 +75,27 @@ enum TunnelInstaller {
         try manager.connection.startVPNTunnel()
     }
 
-    /// Copies the member's choices into the VPN configuration's
-    /// `providerConfiguration` (docs/IOS.md §7, §9), which the tunnel can
-    /// read before the first unlock. Does nothing if the configuration
-    /// isn't installed yet; `install` writes it then. A running tunnel keeps
-    /// going: it reads `filter.json` for changes.
-    static func updateProviderConfiguration(_ settings: FaroSettings) async {
+    /// Copies the member's choices, and the web block list in force, into
+    /// the VPN configuration's `providerConfiguration` (docs/IOS.md §7, §9),
+    /// which the tunnel can read before the first unlock. Does nothing if
+    /// the configuration isn't installed yet; `install` writes it then. A
+    /// running tunnel keeps going: it reads `filter.json` and the core's
+    /// database for changes.
+    static func updateProviderConfiguration(_ settings: FaroSettings, web: TunnelConfig.WebPart?) async {
         guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences(),
               let m = managers.first(where: {
                   ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundleID
               }),
               let proto = m.protocolConfiguration as? NETunnelProviderProtocol
         else { return }
-        let wanted = TunnelConfig.providerConfiguration(for: settings)
-        let have = proto.providerConfiguration
-        if (have?[TunnelConfig.filterKey] as? String) == (wanted[TunnelConfig.filterKey] as? String),
-           (have?[TunnelConfig.generationKey] as? Int) == (wanted[TunnelConfig.generationKey] as? Int) {
-            return
+        // Without a list read from the core, the copy there is kept.
+        let web = web ?? TunnelConfig.webListVersion(proto.providerConfiguration).flatMap { version in
+            (proto.providerConfiguration?[TunnelConfig.webFilterKey] as? String).map {
+                TunnelConfig.WebPart(json: $0, version: version)
+            }
         }
+        let wanted = TunnelConfig.providerConfiguration(for: settings, web: web)
+        if TunnelConfig.sameChoices(proto.providerConfiguration, wanted) { return }
         proto.providerConfiguration = wanted
         m.protocolConfiguration = proto
         try? await m.saveToPreferences()

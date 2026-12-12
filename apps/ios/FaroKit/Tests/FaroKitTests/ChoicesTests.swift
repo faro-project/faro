@@ -211,6 +211,44 @@ final class TunnelConfigTests: XCTestCase {
         XCTAssertEqual(TunnelConfig.choose(provider: ["filter": "{}"], fileJSON: nil, fileGeneration: nil), "{}")
     }
 
+    func testTheWebListCopyIsAPropertyListWithItsVersion() throws {
+        let web = TunnelConfig.WebPart(json: "{\"block\":[\"web.example\"]}", version: 7)
+        let cfg = TunnelConfig.providerConfiguration(for: .default, web: web)
+        XCTAssertTrue(PropertyListSerialization.propertyList(cfg, isValidFor: .binary))
+        XCTAssertEqual(cfg[TunnelConfig.webFilterKey] as? String, web.json)
+        XCTAssertEqual(TunnelConfig.webListVersion(cfg), 7)
+        // Without a list: no copy, as before.
+        let none = TunnelConfig.providerConfiguration(for: .default)
+        XCTAssertNil(none[TunnelConfig.webFilterKey])
+        XCTAssertNil(TunnelConfig.webListVersion(none))
+    }
+
+    func testTheTunnelTakesTheWebListFromTheCoreWhenItCanReadIt() {
+        let provider: [String: Any] = ["webFilter": "{\"block\":[\"old.example\"]}", "webListVersion": 3]
+        let core = TunnelConfig.WebPart(json: "{\"block\":[\"new.example\"]}", version: 4)
+        XCTAssertEqual(TunnelConfig.chooseWeb(provider: provider, core: core), core.json)
+        // Before the first unlock: the copy.
+        XCTAssertEqual(TunnelConfig.chooseWeb(provider: provider, core: nil), "{\"block\":[\"old.example\"]}")
+        XCTAssertNil(TunnelConfig.chooseWeb(provider: nil, core: nil))
+        // A core with no list says so, whatever the copy holds.
+        let empty = TunnelConfig.WebPart(json: "{}", version: nil)
+        XCTAssertEqual(TunnelConfig.chooseWeb(provider: provider, core: empty), "{}")
+    }
+
+    func testTheCopyIsSavedAgainOnlyWhenTheChoicesChanged() {
+        var s = FaroSettings.default
+        s.generation = 2
+        let web = TunnelConfig.WebPart(json: "{}", version: 1)
+        let a = TunnelConfig.providerConfiguration(for: s, web: web)
+        XCTAssertTrue(TunnelConfig.sameChoices(a, TunnelConfig.providerConfiguration(for: s, web: web)))
+        XCTAssertFalse(TunnelConfig.sameChoices(a, TunnelConfig.providerConfiguration(for: s)))
+        XCTAssertFalse(TunnelConfig.sameChoices(
+            a, TunnelConfig.providerConfiguration(for: s, web: .init(json: "{}", version: 2))))
+        s.generation = 3
+        XCTAssertFalse(TunnelConfig.sameChoices(a, TunnelConfig.providerConfiguration(for: s, web: web)))
+        XCTAssertFalse(TunnelConfig.sameChoices(nil, a))
+    }
+
     func testPlanCarriesTheShieldTokensSorted() {
         var s = FaroSettings.default
         s.shieldApps = ["b", "a", "a"]

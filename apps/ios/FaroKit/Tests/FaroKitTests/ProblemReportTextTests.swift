@@ -44,6 +44,35 @@ final class ProblemReportTextTests: XCTestCase {
             "this phone's unblock delay: 24 hours\nunblocks waiting: 1\n  due 2026-12-12T15:54:16Z\n")
     }
 
+    func testBlockingCountsTheWebListWithoutNamingASite() {
+        let web = ProblemReportText.WebListFacts(
+            listVersion: 3, latestVersion: 4, sites: 12, categories: 1, allowed: 2, delayHours: 48,
+            waitingRemainingMs: [7_200_000, 60_000], clockPaused: true, inboxKeyPublished: true,
+            warning: "block list rollback: have version 3, got version 2")
+        let text = ProblemReportText.blocking(delayHours: 24, waiting: [], web: web)
+        XCTAssertEqual(
+            text,
+            """
+            this phone's unblock delay: 24 hours
+            unblocks waiting: 0
+            web block list in force: version 3
+            web block list the instance names: version 4
+            web block list: 12 sites, 1 categories, 2 allowed sites
+            web block list's unblock delay: 48 hours
+            web block list unblocks waiting: 2 (paused until the instance is reached)
+              1 minutes left
+              120 minutes left
+            inbox key published: yes
+            web block list warning: block list rollback: have version 3, got version 2
+
+            """)
+        let none = ProblemReportText.WebListFacts(
+            listVersion: nil, latestVersion: nil, sites: 0, categories: 0, allowed: 0, delayHours: 0,
+            waitingRemainingMs: [], clockPaused: false, inboxKeyPublished: false, warning: nil)
+        XCTAssertTrue(ProblemReportText.blocking(delayHours: 24, waiting: [], web: none)
+            .contains("web block list in force: none\n"))
+    }
+
     func testSystemNeverHoldsAName() {
         let text = ProblemReportText.system(
             osVersion: "26.1", model: "iPhone17,1", freeBytes: 12_300_000_000, lowPower: true, network: "Wi-Fi")

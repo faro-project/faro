@@ -35,6 +35,15 @@ public enum TunnelHeartbeatState: Equatable {
 public protocol TunnelWork: AnyObject {
     func refreshFromCore()
     func heartbeat(_ state: TunnelHeartbeatState)
+    /// Bring the member's web block list up to date after a heartbeat
+    /// (docs/IOS.md §9, "The web list joins the Choices"): fetch the version
+    /// the heartbeat named, check it and apply it, record the events, and
+    /// hand the filter the list in force if it changed.
+    func syncWebList()
+    /// The web list's minute step, with no network: credit the time waited,
+    /// apply an unblock whose wait is over, record the events, and hand the
+    /// filter the list in force if it changed.
+    func webListTick()
     /// Record what the watchers queued in the ledger as `tamper` events.
     func recordQueuedTamper()
     func flushBursts()
@@ -63,10 +72,12 @@ public enum TunnelRounds {
         case .start:
             work.refreshFromCore()
             work.heartbeat(.active)
+            work.syncWebList()
             work.recordQueuedTamper()
             work.checkIntegrity()
         case .wake:
             work.heartbeat(.active)
+            work.syncWebList()
             work.recordQueuedTamper()
         case .sleep:
             work.heartbeat(.sleeping)
@@ -75,11 +86,13 @@ public enum TunnelRounds {
             if switchedOff { work.recordQueuedTamper() }
             work.flushReports(filterOn: false)
         case .minute:
+            work.webListTick()
             work.recordQueuedTamper()
             work.flushBursts()
             work.checkIntegrity()
         case .heartbeat:
             work.heartbeat(.active)
+            work.syncWebList()
         case .flush(let dohDropped):
             work.refreshFromCore()
             work.flushReports(filterOn: true)
