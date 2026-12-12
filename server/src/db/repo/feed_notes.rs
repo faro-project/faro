@@ -213,10 +213,86 @@ pub async fn for_items<'e>(
     Ok(out)
 }
 
+/// Mark an item of `member`'s resolved for `viewer`, an ally of theirs, or
+/// take the mark away.
+pub async fn set_viewer_resolved(
+    conn: &mut sqlx::AnyConnection,
+    viewer: &UserId,
+    member: &UserId,
+    key: &str,
+    item: &ItemRef,
+    resolved: bool,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    if !resolved {
+        sqlx::query(
+            "DELETE FROM feed_resolved WHERE viewer_id = $1 AND member_id = $2 AND item_key = $3",
+        )
+        .bind(viewer.as_str())
+        .bind(member.as_str())
+        .bind(key)
+        .execute(&mut *conn)
+        .await?;
+        return Ok(());
+    }
+    let (t, dev, seq, rid) = item.columns();
+    sqlx::query(
+        "INSERT INTO feed_resolved
+           (viewer_id, member_id, item_key, item_type, device_id, seq, ref_id, resolved_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (viewer_id, member_id, item_key) DO NOTHING",
+    )
+    .bind(viewer.as_str())
+    .bind(member.as_str())
+    .bind(key)
+    .bind(t)
+    .bind(dev.map(str::to_owned))
+    .bind(seq)
+    .bind(rid.map(str::to_owned))
+    .bind(now_ms)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// What `viewer` marked resolved in `member`'s activity: item key and when.
+pub async fn viewer_resolved<'e>(
+    e: impl Executor<'e, Database = Any>,
+    viewer: &UserId,
+    member: &UserId,
+) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT item_key, resolved_at FROM feed_resolved WHERE viewer_id = $1 AND member_id = $2",
+    )
+    .bind(viewer.as_str())
+    .bind(member.as_str())
+    .fetch_all(e)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("item_key")?, r.try_get("resolved_at")?)))
+        .collect()
+}
+
 /// Notes whose item is gone (retention deleted it), or that say nothing.
-pub async fn sweep<'e>(e: impl Executor<'e, Database = Any>) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query(
-        "DELETE FROM feed_notes
+pub async fn sweep(conn: &mut sqlx::AnyConnection) -> Result<u64, sqlx::Error> {
+    let marks = sqlx::query(
+        "DELETE FROM feed_resolved
+         WHERE (item_type = 'e' AND NOT EXISTS (
+                    SELECT 1 FROM events v WHERE v.member_id = feed_resolved.member_id
+                      AND v.device_id = feed_resolved.device_id AND v.seq = feed_resolved.seq))
+            OR (item_type = 'r' AND NOT EXISTS (
+                    SELECT 1 FROM reports v WHERE v.member_id = feed_resolved.member_id
+                      AND v.id = feed_resolved.ref_id))
+            OR (item_type = 'a' AND NOT EXISTS (
+                    SELECT 1 FROM alerts v WHERE v.member_id = feed_resolved.member_id
+                      AND v.id = feed_resolved.ref_id))",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(marks
+        + sqlx::query(
+            "DELETE FROM feed_notes
          WHERE (resolved_at IS NULL AND message_json IS NULL)
             OR (item_type = 'e' AND NOT EXISTS (
                     SELECT 1 FROM events v WHERE v.member_id = feed_notes.member_id
@@ -227,8 +303,8 @@ pub async fn sweep<'e>(e: impl Executor<'e, Database = Any>) -> Result<u64, sqlx
             OR (item_type = 'a' AND NOT EXISTS (
                     SELECT 1 FROM alerts v WHERE v.member_id = feed_notes.member_id
                       AND v.id = feed_notes.ref_id))",
-    )
-    .execute(e)
-    .await?
-    .rows_affected())
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected())
 }

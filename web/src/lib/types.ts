@@ -696,7 +696,10 @@ export interface FeedResponse {
 	notes?: Record<string, FeedNote>;
 }
 
-/** A member's note on one of their feed items (`PUT /v1/me/feed-notes`). */
+/**
+ * Notes on a feed item (`PUT /v1/me/feed-notes`): the member's explanation,
+ * and whether the reader marked it resolved for themself.
+ */
 export interface FeedNote {
 	/** When the member marked it resolved. Only the member is told. */
 	resolved_at_ms?: number;

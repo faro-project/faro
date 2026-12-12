@@ -636,6 +636,10 @@
 		margin: -0.75rem 0 1rem;
 	}
 
+	.explain {
+		margin-bottom: 1.75rem;
+	}
+
 	.explain p:first-child {
 		margin-top: 0;
 	}

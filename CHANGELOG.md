@@ -4,16 +4,16 @@ What changed in each version, for the people who use and run Faro. The format fo
 
 ## 0.6.1-beta.1 (in preparation)
 
-The same protocol version as `0.6.0-beta.1`, which was never published. The server adds two database migrations (`0028`, a time zone for each person; `0029`, notes on Activity items) and applies them by itself on start, so a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database keeps everything in it. **Set the instance's time zone** (`FARO_INSTANCE_TIME_ZONE`, or **Admin → Settings**): until you do, it is UTC.
+The same protocol version as `0.6.0-beta.1`, which was never published. The server adds three database migrations (`0028`, a time zone for each person; `0029`, notes on Activity items; `0030`, an ally's own resolved marks) and applies them by itself on start, so a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database keeps everything in it. **Set the instance's time zone** (`FARO_INSTANCE_TIME_ZONE`, or **Admin → Settings**): until you do, it is UTC.
 
 ### Added
 
 - **Time zones.** An instance has a time zone, and each person can pick their own in **Settings**. Their computers end each daily report at midnight in it, with daylight saving, and the web shows dates and times in it, so a browser that hides its zone (LibreWolf says UTC) no longer shows times hours off or splits days at the wrong midnight.
-- **Resolve and explain.** A member can mark an item in their own Activity resolved, which hides it until **Show resolved** is ticked; only they are ever told. They can also explain an item ("a medical site for class"): the explanation is signed with their key and sealed to them and their allies, who see it under the item once it checks out. Sending one also resolves the item.
+- **Resolve and explain.** A member can mark an item in their own Activity resolved, which hides it until **Show resolved** is ticked; only they are ever told. They can also explain an item ("a medical site for class"): the explanation is signed with their key and sealed to them and their allies, who see it under the item once it checks out. Sending one also resolves the item. An ally can resolve items in the activity of people they support the same way, for themself alone: neither that person nor their other allies are told.
 
 ### Changed
 
-- **Calmer pages.** Longer explanations on Home, Blocking, Computers, Allies and Settings sit behind a small "i" that opens on hover or click. A signature shows as a check mark, with who signed it behind the mark.
+- **Calmer pages.** Longer explanations on Home, Blocking, Computers, Allies and Settings sit behind a small "i" that opens on hover or click. A signature shows as a check mark, with who signed it behind the mark. The "i" sits level with the text beside it and highlights as a circle, the Resolve and Explain controls on each Activity row are small and quiet, and cards no longer run into the heading after them.
 - **One row for a day's reports.** Everything shows each person's daily reports of a day as one row that opens to show each computer's; the Reports filter still lists them one by one.
 - **On Windows, the tray icon opens a panel in Faro's look** instead of a plain menu, with the same items. The monitoring notice and Faro's other windows, including the administrator's approval, use the same look. The panel's first line carries the version, for example "This computer is monitored by Faro (0.6.1-beta.1)", on macOS too. The Mac's menu and windows are otherwise unchanged.
 

@@ -58,7 +58,7 @@
 	/** A member id, or everyone listed. */
 	let person = $state('all');
 	let expanded = $state<Record<string, boolean>>({});
-	/** Show items the viewer resolved (hidden by default; allies never see it). */
+	/** Show items the viewer resolved (hidden by default; nobody else is told). */
 	let showResolved = $state(false);
 	/** Explanations being written, by row key. */
 	let drafts = $state<Record<string, string>>({});
@@ -527,8 +527,8 @@
 					</div>
 				{/if}
 
-				{#if f.own && v.status !== 'failed'}
-					{#if drafts[r.key] !== undefined}
+				{#if v.status !== 'failed'}
+					{#if f.own && drafts[r.key] !== undefined}
 						<form
 							class="explain"
 							onsubmit={(ev) => {
@@ -543,7 +543,7 @@
 							></textarea>
 							<div class="actions">
 								<button
-									class="small"
+									class="primary small"
 									type="submit"
 									disabled={noteBusy[r.key] || !drafts[r.key].trim() || !secret}
 								>
@@ -564,7 +564,7 @@
 							>
 								{done ? 'Reopen' : 'Resolve'}
 							</button>
-							{#if secret}
+							{#if f.own && secret}
 								<button
 									class="link small"
 									type="button"
@@ -573,7 +573,7 @@
 									{x ? 'Edit explanation' : 'Explain…'}
 								</button>
 							{/if}
-							{#if x}
+							{#if f.own && x}
 								<button
 									class="link small"
 									type="button"
@@ -693,8 +693,24 @@
 	.note-actions {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.9rem;
-		margin-top: 0.4rem;
+		gap: 0.35rem;
+		margin: 0.45rem 0 0 -0.5rem;
+	}
+
+	/* Quiet until pointed at: every row has them. */
+	.note-actions button {
+		padding: 0.15rem 0.5rem;
+		border-radius: var(--radius-sm);
+		color: var(--muted);
+		font-family: var(--mono);
+		font-size: 0.76rem;
+		text-decoration: none;
+	}
+
+	.note-actions button:hover:not(:disabled),
+	.note-actions button:focus-visible {
+		background: var(--surface-2);
+		color: var(--accent);
 	}
 
 	.explain {
@@ -706,6 +722,14 @@
 
 	.explain textarea {
 		width: 100%;
+	}
+
+	/* A question in the page's own voice, not a form heading. */
+	.explain label {
+		font-family: var(--font);
+		font-weight: 400;
+		letter-spacing: 0;
+		color: var(--muted);
 	}
 
 	.check {

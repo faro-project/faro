@@ -152,6 +152,24 @@ async fn notes_are_refused_unless_they_are_the_members_own_and_match() {
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     let r = put_note(&t, &jo.session, json!({ "item_key": k0, "resolved": true })).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Someone who isn't an ally can't mark the member's items, and an ally
+    // can't explain them.
+    let (kay, kay_s) = t.sign_in("kay@example.org").await;
+    let _ = kay;
+    let r = put_note(
+        &t,
+        &kay_s,
+        json!({ "member_id": sam.as_str(), "item_key": k0, "resolved": true }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = put_note(
+        &t,
+        &jo.session,
+        json!({ "member_id": sam.as_str(), "item_key": k0, "remove_explanation": true }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
 
     // An explanation about another item, or sealed to someone who isn't an ally.
     let other = format!("a:{}", "0".repeat(32));
@@ -169,4 +187,35 @@ async fn notes_are_refused_unless_they_are_the_members_own_and_match() {
     let r = put_note(&t, &sam_s, json!({ "item_key": k0, "explanation": ex })).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
     assert!(notes(&t, &sam_s, &sam).await[&k0].is_null());
+}
+
+#[tokio::test]
+async fn an_ally_resolves_a_members_item_for_themself_alone() {
+    let t = TestApp::new().await;
+    let (sam, sam_s, sam_k, mut dev) = t.active_device().await;
+    let jo = t.link_ally(&sam, &sam_k, &sam_s, "jo@example.org").await;
+    let ana = t.link_ally(&sam, &sam_k, &sam_s, "ana@example.org").await;
+    let e0 = dev.next_event(EventKind::Capture, Urgency::Normal);
+    t.post_events(&dev, std::slice::from_ref(&e0)).await;
+    let k0 = format!("e:{}:{}", dev.id.as_str(), e0.header.seq);
+
+    let mark = |on: bool| json!({ "member_id": sam.as_str(), "item_key": k0, "resolved": on });
+    let r = put_note(&t, &jo.session, mark(true)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    // Twice is the same as once.
+    let r = put_note(&t, &jo.session, mark(true)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+
+    // Only the ally who marked it is told: not the member, not another ally.
+    assert!(notes(&t, &jo.session, &sam).await[&k0]["resolved_at_ms"].is_i64());
+    assert!(notes(&t, &sam_s, &sam).await[&k0].is_null());
+    assert!(notes(&t, &ana.session, &sam).await[&k0].is_null());
+
+    // The member's own mark is separate from the ally's.
+    let r = put_note(&t, &sam_s, json!({ "item_key": k0, "resolved": true })).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    let r = put_note(&t, &jo.session, mark(false)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert!(notes(&t, &jo.session, &sam).await[&k0].is_null());
+    assert!(notes(&t, &sam_s, &sam).await[&k0]["resolved_at_ms"].is_i64());
 }

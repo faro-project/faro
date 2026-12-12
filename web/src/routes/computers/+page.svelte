@@ -452,7 +452,6 @@
 		{#if session.hasKeys && !deleting}
 			<p class="blocking-link">
 				<a href={resolve('/blocking')}>Block websites on your computers</a>
-				<span class="muted">choose what is blocked, and see which computer has which list</span>
 			</p>
 		{/if}
 
@@ -908,11 +907,6 @@
 	.blocking-link {
 		margin: -0.5rem 0 1.5rem;
 		font-size: 0.88rem;
-	}
-
-	.blocking-link .muted {
-		margin-left: 0.5rem;
-		font-size: 0.8rem;
 	}
 
 	.lag {

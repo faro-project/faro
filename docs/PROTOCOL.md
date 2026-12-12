@@ -867,9 +867,10 @@ Devices send it **once per tap and never retry it**: a retry after a lost answer
 A member can address an item in their own activity with `PUT /v1/me/feed-notes` `{item_key, resolved?, explanation?, remove_explanation?}`. `item_key` is the reader's key for the item: `e:{device_id}:{seq}` for an event, `r:{report_id}` for a daily report, `a:{alert_id}` for a server alert (at most 160 characters of `A-Za-z0-9_-` after the prefix, and digits for `seq`). The item must be the caller's own, or the answer is `404`.
 
 - **Resolved** is the member's alone: the feed tells only them (`resolved_at_ms`), so allies never learn what was dismissed. The web app hides resolved items until "Show resolved" is ticked.
+- **An ally's own mark.** With `member_id` naming someone the caller is an ally of, the same request marks one of that person's items resolved for the caller alone (`resolved` only; an explanation is `400 invalid_note`, and someone who isn't an ally gets `404`). The feed tells only that ally: the member and their other allies never learn it.
 - **Explanation**: a `GroupMessage` of kind `explanation` (§11.1), outside any group, with `parent_id` the item's key, so the instance can't move it to another item. It is sealed to allies of the member (`GET /v1/me/message-recipients?for=explanation`), checked on upload like any message, and stored with the item. Every reader of the feed gets it in `notes` and shows it only if it verifies under the member's key (the one they compared by safety code), names this member and this item, and opens with their own key: an ally added later can't read one sealed before.
 
-`GET /v1/ally/feed` carries `notes`: item key to `{resolved_at_ms?, explanation?, explained_at_ms?}`, for items on the page. Notes go when their item does (retention).
+`GET /v1/ally/feed` carries `notes`: item key to `{resolved_at_ms?, explanation?, explained_at_ms?}`, for items on the page; `resolved_at_ms` is the reader's own mark. Notes go when their item does (retention).
 
 ## 12. Block lists
 

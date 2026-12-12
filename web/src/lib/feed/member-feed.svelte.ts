@@ -336,7 +336,7 @@ export class MemberFeed {
 		return this.source.viewing === 'member' && this.memberId === this.#viewer().id;
 	}
 
-	/** The member marked it resolved (only ever told to the member). */
+	/** The viewer marked it resolved (only ever told to them). */
 	resolved(e: FeedEntry): boolean {
 		return this.#notes[entryKey(e)]?.resolved_at_ms != null;
 	}
@@ -364,13 +364,16 @@ export class MemberFeed {
 	});
 
 	/**
-	 * Resolve or reopen one of the viewer's own items, and attach (`text`) or
-	 * remove (`text: null`) its explanation. Throws what the request threw.
+	 * Resolve or reopen an item for the viewer alone, and, on one of their
+	 * own, attach (`text`) or remove (`text: null`) its explanation. Throws
+	 * what the request threw.
 	 */
 	async address(e: FeedEntry, change: { resolved?: boolean; text?: string | null }) {
-		if (!this.own) throw new Error('Only your own activity can be addressed.');
+		if (!this.own && change.text !== undefined)
+			throw new Error('Only your own activity can be explained.');
 		const k = entryKey(e);
 		const body: Record<string, unknown> = { item_key: k };
+		if (!this.own) body.member_id = this.memberId;
 		if (change.resolved !== undefined) body.resolved = change.resolved;
 		if (change.text === null) body.remove_explanation = true;
 		else if (change.text !== undefined) {

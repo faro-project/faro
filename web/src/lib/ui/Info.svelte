@@ -57,23 +57,36 @@
 <style>
 	.info {
 		position: relative;
-		display: inline-flex;
+		display: inline-block;
+		/* Centred on the lowercase letters of the text it follows. */
 		vertical-align: middle;
+		margin-top: -0.2em;
+		line-height: 0;
 	}
 
+	/* A circle just bigger than the icon, whatever buttons look like
+	   elsewhere (their minimum height made this a tall pill). */
 	.i {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		padding: 0.15rem;
-		margin: -0.15rem 0;
+		display: grid;
+		place-items: center;
+		width: 1.35rem;
+		height: 1.35rem;
+		min-height: 0;
+		padding: 0;
 		border: none;
-		border-radius: 999px;
+		border-radius: 50%;
 		background: none;
 		color: var(--muted);
 		font-size: 1rem;
-		line-height: 1;
+		line-height: 0;
 		cursor: pointer;
+		transition:
+			color 0.12s,
+			background-color 0.12s;
+	}
+
+	.i :global(svg) {
+		display: block;
 	}
 
 	.i:hover,

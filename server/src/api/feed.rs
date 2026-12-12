@@ -125,7 +125,7 @@ pub struct FeedResponse {
     pub block_lists: Option<BlockListStatus>,
     /// The member's notes on items in `items` (item key, as `entryKey` in
     /// the web app, to note): their signed explanation, which every reader
-    /// gets, and, for the member alone, when they marked it resolved.
+    /// gets, and when the reader themself marked it resolved.
     /// Absent from older instances.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notes: BTreeMap<String, FeedNote>,
@@ -134,7 +134,8 @@ pub struct FeedResponse {
 /// A member's note on one feed item ([`crate::api::feed_notes`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedNote {
-    /// When the member marked it resolved. Only the member is told.
+    /// When the reader marked it resolved: the member on their own item, an
+    /// ally on one of theirs. Only whoever marked it is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at_ms: Option<i64>,
     /// Signed by the member, sealed to them and their allies.
@@ -339,6 +340,23 @@ pub async fn get_feed(
         };
         if note.resolved_at_ms.is_some() || note.explanation.is_some() {
             notes.insert(n.item_key, note);
+        }
+    }
+    if !own {
+        // An ally's own marks on this person's items.
+        let marks =
+            crate::db::repo::feed_notes::viewer_resolved(&mut *conn, &s.user.id, &member).await?;
+        for (key, at) in marks {
+            if keys.contains(&key) {
+                notes
+                    .entry(key)
+                    .or_insert(FeedNote {
+                        resolved_at_ms: None,
+                        explanation: None,
+                        explained_at_ms: None,
+                    })
+                    .resolved_at_ms = Some(at);
+            }
         }
     }
     Ok(Json(FeedResponse {

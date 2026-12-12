@@ -260,7 +260,7 @@
 						{/each}
 					</ul>
 				{/if}
-				<a class="button secondary" href={resolve('/supporting')}>Open</a>
+				<a class="button secondary small" href={resolve('/supporting')}>Open Supporting</a>
 			</section>
 		{/if}
 
