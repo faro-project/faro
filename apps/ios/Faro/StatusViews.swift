@@ -289,12 +289,20 @@ struct NoticeView: View {
     }
 }
 
-/// Faro's settings. For now, one: Leave Faro (docs/IOS.md §12).
+/// Faro's settings: Report a problem (docs/PARITY.md §6) and Leave Faro
+/// (docs/IOS.md §12).
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         List {
+            Section {
+                NavigationLink { ReportView() } label: { Text("Report a problem").font(.mono(15, .medium)) }
+            } footer: {
+                Text("Shows what a report would hold before anything is written. You choose whether to share it.")
+            }
+            .faroRows()
+
             Section {
                 Button("Leave Faro", role: .destructive) { model.beginLeave() }
                     .font(.mono(15, .medium))

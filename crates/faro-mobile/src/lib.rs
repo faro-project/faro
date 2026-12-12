@@ -14,6 +14,7 @@
 //! | [`store`] | the one database in the app group container |
 //! | [`dnsfilter`] | [`DnsFilter`]: the packet tunnel's DNS filter (`faro-dnsfilter`) |
 //! | [`logging`] | the core's own rotating log file, one per process (the problem report reads it) |
+//! | [`problem`] | [`FaroCore::problem_report`]: the problem report the member can share |
 //! | [`reports`] | summaries without double counting, burst flags, the daily report |
 //! | [`domains`] | the domain bundle from the signed update channel |
 //! | [`types`] | the records and enums Swift sees |
@@ -55,6 +56,7 @@ pub mod domains;
 pub mod error;
 pub mod keys;
 pub mod logging;
+pub mod problem;
 pub mod reports;
 pub mod store;
 pub mod types;
@@ -63,4 +65,5 @@ pub use crate::core::FaroCore;
 pub use dnsfilter::{DnsFilter, DnsFilterStatus, DnsStep, TunnelNetwork, UpstreamServer};
 pub use error::FaroError;
 pub use keys::{KeyStore, KeyStoreError, MemoryKeyStore};
+pub use problem::{ProblemReport, ReportFacts};
 pub use types::*;

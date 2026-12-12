@@ -525,6 +525,55 @@ final class AppModel: ObservableObject {
         await uploadNow()
     }
 
+    // MARK: Report a problem (docs/PARITY.md §6)
+
+    /// Gathers what only the app can read, hands it to the core, and gets
+    /// back the report built and redacted. Nothing is written or sent.
+    func problemReport() async throws -> ProblemReport {
+        guard let group else { throw SetupError("Faro can't find a place to keep its files.") }
+        let core = try openCore()
+        let nowMs = Self.nowMs()
+        let markers = Markers(group: group)
+        let permissions = ProblemReportText.permissions(
+            ProblemReportText.Permissions(
+                screenTime: ScreenTime.isAuthorized,
+                vpn: vpnWords,
+                onDemand: onDemandOn,
+                notifications: notificationsOn,
+                tunnelAliveMs: markers.read(MarkerName.tunnelAlive),
+                tunnelRestingMs: markers.read(MarkerName.tunnelResting),
+                monitorAliveMs: markers.read(MarkerName.monitorAlive)),
+            nowMs: nowMs)
+        let system = ProblemReportText.system(
+            osVersion: DeviceFacts.osVersion, model: DeviceFacts.modelIdentifier,
+            freeBytes: DeviceFacts.freeBytes, lowPower: DeviceFacts.lowPowerMode,
+            network: await DeviceFacts.networkKind())
+        let facts = ReportFacts(
+            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            status: ProblemReportText.status(
+                setupStep: flow.step.rawValue, eventsQueued: eventsQueued,
+                choicesWaiting: pending.count, leaving: leave != nil),
+            permissions: permissions,
+            system: system,
+            tamper: ProblemReportText.tamper(TamperLedger(group: group).read()),
+            blocking: ProblemReportText.blocking(
+                delayHours: settings?.loosenDelayHours ?? FaroSettings.defaultLoosenDelayHours,
+                waiting: pending),
+            privatePeople: [])
+        return try await Task.detached { try core.problemReport(facts: facts) }.value
+    }
+
+    /// The VPN configuration in the words the report uses.
+    private var vpnWords: String {
+        switch vpnStatus {
+        case .connected: return "connected"
+        case .connecting, .reasserting: return "starting"
+        case .disconnecting: return "stopping"
+        case .invalid, nil: return "not set up"
+        default: return "off"
+        }
+    }
+
     // MARK: Helpers
 
 

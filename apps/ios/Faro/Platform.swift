@@ -4,6 +4,7 @@ import FaroKitApp
 import Foundation
 import Network
 import NetworkExtension
+import UIKit
 import UserNotifications
 
 // The three iOS permissions setup asks for, each behind a small type so the
@@ -195,6 +196,61 @@ enum DeviceContext {
                 try? FileManager.default.removeItem(atPath: probe)
                 return true
             })
+    }
+}
+
+// MARK: What the problem report reads from the system (docs/PARITY.md §6.2)
+
+enum DeviceFacts {
+    /// The model identifier (`iPhone17,1`), never the phone's name.
+    static var modelIdentifier: String {
+        var info = utsname()
+        uname(&info)
+        return Mirror(reflecting: info.machine).children.reduce(into: "") { id, element in
+            if let v = element.value as? Int8, v != 0 { id.append(Character(UnicodeScalar(UInt8(bitPattern: v)))) }
+        }
+    }
+
+    static var osVersion: String { UIDevice.current.systemVersion }
+
+    static var freeBytes: Int64? {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+    }
+
+    static var lowPowerMode: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
+
+    /// "Wi-Fi", "mobile", "other" or "none": the kind of the current
+    /// network, never its name. Waits for the first answer, at most two seconds.
+    static func networkKind() async -> String {
+        await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
+            let monitor = NWPathMonitor()
+            let queue = DispatchQueue(label: "org.faro-project.ios.report-network")
+            let lock = NSLock()
+            var answered = false
+            func answer(_ kind: String) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !answered else { return }
+                answered = true
+                monitor.cancel()
+                continuation.resume(returning: kind)
+            }
+            monitor.pathUpdateHandler = { path in
+                if path.status != .satisfied {
+                    answer("none")
+                } else if path.usesInterfaceType(.wifi) {
+                    answer("Wi-Fi")
+                } else if path.usesInterfaceType(.cellular) {
+                    answer("mobile")
+                } else {
+                    answer("other")
+                }
+            }
+            monitor.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 2) { answer("unknown") }
+        }
     }
 }
 

@@ -81,7 +81,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | to build: RPT-1 to RPT-3, RPT-5 | to build: RPT-1 to RPT-4 |
+| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | built in code, not yet on a device: RPT-3, RPT-5 (the Swift is not compiled yet; §6.6) | to build: RPT-1 to RPT-4 |
 | Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
 | Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
