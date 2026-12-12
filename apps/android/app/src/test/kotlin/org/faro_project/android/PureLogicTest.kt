@@ -27,6 +27,18 @@ class FrameMathTest {
     }
 }
 
+class EnrollQrTest {
+    @Test fun onlyAnEnrollLinkIsAccepted() {
+        val link = "faro://enroll?i=https%3A%2F%2Ffaro.example&c=7Q2K-M9XD"
+        assertEquals(link, EnrollLink.fromQr(link))
+        assertEquals(link, EnrollLink.fromQr("  $link\n"))
+        assertEquals(null, EnrollLink.fromQr("https://faro.example/enroll"))
+        assertEquals(null, EnrollLink.fromQr("faro://other?x=1"))
+        assertEquals(null, EnrollLink.fromQr("faro://enroll?i=a b"))
+        assertEquals(null, EnrollLink.fromQr(""))
+    }
+}
+
 class BrowserAddressBarsTest {
     @Test fun knownBrowsers() {
         assertEquals(listOf("com.android.chrome:id/url_bar"), BrowserAddressBars.viewIds("com.android.chrome"))

@@ -27,7 +27,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | Enroll with a `faro://enroll` link (opened or pasted) | built | built | to build (LINUX.md) | built | built |
 | Enroll by typing the instance address and the code | built (menu **Enroll this computer…**) | built (tray menu) | to build (LINUX.md) | built by pasting the link; typing the address and code is not confirmed | built |
-| Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | to build: AND-5 |
+| Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | built, not run on a phone: AND-5 (`QrScanner.kt`) |
 | Device approval: the device shows its key fingerprint and the member key's fingerprint or safety code, for the member to compare in the web app | built | built | to build (LINUX.md) | built | built (both fingerprints; the safety code is not shown) |
 
 ### 2.2 Watching

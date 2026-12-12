@@ -28,7 +28,7 @@ Nothing in the app can stop, pause or hide monitoring. No screenshot, title or a
 disk or logged.
 
 Not done yet, each a numbered task in `docs/ANDROID.md` section 16: blocking websites (AND-1 to
-AND-4), QR scanning for enrollment (AND-5; for now paste the link), Android Keystore wrapping of the
+AND-4), Android Keystore wrapping of the
 device key (AND-6; keys are files in `noBackupFilesDir/faro`), the update path and a release signing
 setup (AND-7 to AND-9), the monthly notice (AND-10) and a problem report made on the phone (RPT-4 in
 `docs/PARITY.md`).

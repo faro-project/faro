@@ -102,6 +102,14 @@
     <string name="enroll_code_label">Code (only with an address)</string>
     <string name="enroll_code_hint">7Q2K-M9XD</string>
     <string name="enroll_continue">Continue</string>
+    <string name="enroll_scan">Scan the QR code</string>
+    <string name="enroll_scan_title">Scan the QR code</string>
+    <string name="enroll_scan_body">Hold this phone so the QR code the web app shows is in the picture.</string>
+    <string name="enroll_scan_privacy">Faro only looks for the code. It doesn\'t keep or save what the camera sees.</string>
+    <string name="enroll_scan_cancel">Type or paste the link instead</string>
+    <string name="enroll_scan_denied">Faro can\'t use the camera without your permission. You can paste the link instead.</string>
+    <string name="enroll_scan_no_camera">The camera isn\'t available. You can paste the link instead.</string>
+    <string name="enroll_scan_not_faro">That code isn\'t a Faro enrollment code. Scan the one the web app shows, or paste the link.</string>
     <string name="enroll_need_link">Paste the link first.</string>
     <string name="enroll_need_code">With an address, also type the code the web app shows next to it.</string>
     <string name="enroll_checking">Asking the instance who it is…</string>
