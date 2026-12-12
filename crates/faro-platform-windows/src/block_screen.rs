@@ -45,10 +45,14 @@
 //! resize border `GetWindowRect` includes). [`Placement::WholeScreen`]
 //! (spike K6's fallback) covers the monitor the browser is on instead.
 //!
-//! The agent is not per-monitor DPI aware, so coordinates are in the units
-//! Windows gives a system-DPI-aware process; the browser frame and the block
-//! screen are read and set in the same units, so they match. Sizes are
-//! scaled by the system DPI.
+//! Everything here is in physical pixels. `DWMWA_EXTENDED_FRAME_BOUNDS` is
+//! never scaled for DPI, whatever the caller's DPI awareness, while a window
+//! made by a thread that isn't DPI aware (the agent isn't) is placed in
+//! scaled units: at 150% such a block screen came out half as big again as
+//! the browser and ran off the screen. So the window's thread is per-monitor
+//! DPI aware (v2) for its whole life ([`crate::capture::PhysicalPixels`]),
+//! the frame and the window are in the same units, and the card is sized for
+//! the DPI of the monitor the window is on, measured again on every show.
 //!
 //! # Go back
 //!
@@ -68,20 +72,21 @@ use windows::Win32::Foundation::{GetLastError, COLORREF, HWND, LPARAM, LRESULT, 
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetDeviceCaps,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     GetMonitorInfoW, GetSysColor, GetSysColorBrush, GetTextFaceW, InvalidateRect,
     MonitorFromWindow, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
     DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE,
     FF_MODERN, FIXED_PITCH, FONT_WEIGHT, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, HGDIOBJ,
-    LOGPIXELSY, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY, SYS_COLOR_INDEX, TRANSPARENT, VARIABLE_PITCH,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    SYS_COLOR_INDEX, TRANSPARENT, VARIABLE_PITCH,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LEFT, VK_MENU,
@@ -267,6 +272,14 @@ struct Metrics {
 }
 
 impl Metrics {
+    /// For `dpi` dots per inch (96 is 100%); 100% when it is unknown (0).
+    fn for_dpi(dpi: u32) -> Metrics {
+        let dpi = i32::try_from(dpi).unwrap_or(0);
+        Metrics {
+            scale: if dpi > 0 { dpi * 100 / 96 } else { 100 },
+        }
+    }
+
     fn px(&self, v: i32) -> i32 {
         (v * self.scale + 50) / 100
     }
@@ -462,19 +475,6 @@ fn mono_face() -> String {
     found.unwrap_or("Consolas").to_owned()
 }
 
-fn system_metrics() -> Metrics {
-    // SAFETY: the screen's DC, released at once.
-    let dpi = unsafe {
-        let dc = GetDC(None);
-        let dpi = GetDeviceCaps(Some(dc), LOGPIXELSY);
-        ReleaseDC(None, dc);
-        dpi
-    };
-    Metrics {
-        scale: if dpi > 0 { dpi * 100 / 96 } else { 100 },
-    }
-}
-
 /// What the window procedure keeps, on the window's thread only.
 struct Window {
     shared: Arc<Shared>,
@@ -483,16 +483,22 @@ struct Window {
     host: RefCell<String>,
     browser: Cell<isize>,
     pid: Cell<u32>,
-    metrics: Metrics,
-    fonts: Fonts,
-    icon: Option<HICON>,
+    /// For the DPI of the monitor the window was last shown on.
+    metrics: Cell<Metrics>,
+    fonts: RefCell<Fonts>,
+    icon: Cell<Option<HICON>>,
     colours: Cell<Colours>,
 }
 
 const CLASS: PCWSTR = w!("FaroBlockScreen");
 
 fn run(shared: Arc<Shared>, ready: mpsc::Sender<std::result::Result<(), String>>) {
-    let metrics = system_metrics();
+    // Before the window is made: a window keeps the awareness of the thread
+    // that made it (see "Placement").
+    let _physical = crate::capture::PhysicalPixels::enter();
+    // SAFETY: no arguments. Replaced on the first show by the DPI of the
+    // monitor the window is on.
+    let metrics = Metrics::for_dpi(unsafe { GetDpiForSystem() });
     // The window owns this reference; `WM_NCDESTROY` takes it back.
     let data = Box::into_raw(Box::new(Window {
         shared: shared.clone(),
@@ -501,9 +507,9 @@ fn run(shared: Arc<Shared>, ready: mpsc::Sender<std::result::Result<(), String>>
         host: RefCell::new(String::new()),
         browser: Cell::new(0),
         pid: Cell::new(0),
-        metrics,
-        fonts: Fonts::new(metrics),
-        icon: crate::ui::icon::faro_icon(metrics.px(ICON)),
+        metrics: Cell::new(metrics),
+        fonts: RefCell::new(Fonts::new(metrics)),
+        icon: Cell::new(crate::ui::icon::faro_icon(metrics.px(ICON))),
         colours: Cell::new(Colours::now()),
     }));
     // SAFETY: plain Win32 calls; every pointer passed outlives its call and
@@ -655,7 +661,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let p = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut Window;
             if !p.is_null() {
                 let win = unsafe { Box::from_raw(p) };
-                if let Some(icon) = win.icon {
+                if let Some(icon) = win.icon.get() {
                     // SAFETY: made by `CreateIconFromResourceEx`, destroyed once.
                     let _ = unsafe { DestroyIcon(icon) };
                 }
@@ -900,13 +906,32 @@ impl Window {
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     )
                 };
-                if changed {
+                // SAFETY: our own window. Its DPI is that of the monitor it
+                // is now on.
+                let rescaled = self.rescale(Metrics::for_dpi(unsafe { GetDpiForWindow(hwnd) }));
+                if changed || rescaled {
                     self.repaint(hwnd);
                 } else {
                     self.place_buttons(hwnd);
                 }
             }
         }
+    }
+
+    /// Make the fonts and the icon again for `m`, if it is new. Whether it
+    /// was.
+    fn rescale(&self, m: Metrics) -> bool {
+        if m == self.metrics.get() {
+            return false;
+        }
+        self.metrics.set(m);
+        *self.fonts.borrow_mut() = Fonts::new(m);
+        if let Some(old) = self.icon.replace(crate::ui::icon::faro_icon(m.px(ICON))) {
+            // SAFETY: made by `CreateIconFromResourceEx`, destroyed once,
+            // and no longer drawn.
+            let _ = unsafe { DestroyIcon(old) };
+        }
+        true
     }
 
     fn repaint(&self, hwnd: HWND) {
@@ -928,15 +953,16 @@ impl Window {
         // SAFETY: our own window, a valid out-buffer.
         let _ = unsafe { GetClientRect(hwnd, &mut client) };
         let host = self.host.borrow();
+        let fonts = self.fonts.borrow();
         let measure = DcMeasure {
             dc,
-            fonts: &self.fonts,
+            fonts: &fonts,
             host: &host,
         };
         Layout::new(
             client.right - client.left,
             client.bottom - client.top,
-            self.metrics,
+            self.metrics.get(),
             &measure,
         )
     }
@@ -970,7 +996,8 @@ impl Window {
 
     fn paint(&self, hwnd: HWND) {
         let c = self.colours.get();
-        let m = self.metrics;
+        let m = self.metrics.get();
+        let fonts = self.fonts.borrow();
         let mut ps = PAINTSTRUCT::default();
         // SAFETY: the standard paint sequence on our own window, drawn into
         // a bitmap of the client's size and copied in one go; every object
@@ -994,7 +1021,7 @@ impl Window {
             };
             round_rect(mem, body, m.px(RADIUS), c.surface, c.border);
 
-            if let Some(icon) = self.icon {
+            if let Some(icon) = self.icon.get() {
                 let _ = DrawIconEx(
                     mem,
                     l.icon.left,
@@ -1012,7 +1039,7 @@ impl Window {
             let mut r = l.eyebrow;
             draw_text(
                 mem,
-                self.fonts.eyebrow,
+                fonts.eyebrow,
                 EYEBROW,
                 &mut r,
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
@@ -1020,10 +1047,10 @@ impl Window {
             SetTextColor(mem, c.text);
             let mut r = l.headline;
             let words = headline(&self.host.borrow());
-            draw_text(mem, self.fonts.headline, &words, &mut r, WRAP);
+            draw_text(mem, fonts.headline, &words, &mut r, WRAP);
             SetTextColor(mem, c.muted);
             let mut r = l.body;
-            draw_text(mem, self.fonts.body, BODY, &mut r, WRAP);
+            draw_text(mem, fonts.body, BODY, &mut r, WRAP);
 
             let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
             SelectObject(mem, old_bmp);
@@ -1037,7 +1064,8 @@ impl Window {
     /// the web app's primary and secondary buttons; darker while pressed.
     fn draw_button(&self, item: &DRAWITEMSTRUCT) {
         let c = self.colours.get();
-        let m = self.metrics;
+        let m = self.metrics.get();
+        let fonts = self.fonts.borrow();
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
         let primary = item.CtlID as usize == ID_GO_BACK;
         let (fill_c, border_c, text_c) = match (primary, pressed) {
@@ -1060,7 +1088,7 @@ impl Window {
         let mut t = r;
         draw_text(
             dc,
-            self.fonts.button,
+            fonts.button,
             label,
             &mut t,
             DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
@@ -1335,5 +1363,36 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(s.take_went_back(), 0);
         assert_eq!(s.take_reach_out(), 0);
+    }
+
+    /// The window covers the frame it was given, read back the way the
+    /// agent reads the browser's. The test process isn't DPI aware, like
+    /// the agent: at 150% the window used to come out half as big again.
+    #[test]
+    fn the_window_lands_exactly_on_the_frame() {
+        let Ok(mut s) = WinBlockScreen::new(Placement::FollowWindow) else {
+            return;
+        };
+        let frame = ScreenRect::new(100.0, 120.0, 800.0, 600.0);
+        let w = BrowserWindow {
+            pid: std::process::id(),
+            handle: 0,
+            frame,
+        };
+        s.show("example.com", &w).unwrap();
+        let hwnd = HWND(s.shared.hwnd.load(Ordering::SeqCst) as *mut c_void);
+        let mut got = None;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            got = visible_frame(hwnd);
+            if got == Some(frame) {
+                break;
+            }
+        }
+        s.hide();
+        // No desktop composition (some CI sessions): nothing to compare.
+        if let Some(got) = got {
+            assert_eq!(got, frame);
+        }
     }
 }
