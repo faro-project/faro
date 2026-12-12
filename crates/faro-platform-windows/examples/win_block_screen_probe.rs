@@ -5,8 +5,8 @@
 //! cargo run -p faro-platform-windows --example win_block_screen_probe -- [X Y WIDTH HEIGHT] [--seconds N]
 //! ```
 //!
-//! Covers the given rectangle (default 200,150 900x600) as if a browser
-//! window were there, and prints a line each time **Go back** or
+//! Covers the given rectangle, in physical pixels (default 200,150 900x600),
+//! as if a browser window were there, and prints a line each time **Go back** or
 //! **Reach out** is pressed. No browser is touched (Go back has no window
 //! to send Alt+Left to), nothing is sent to any service, and the host shown
 //! is `example.com`. Exits after N seconds (default 15).
