@@ -357,7 +357,10 @@ mod tests {
         let t0 = Instant::now();
         assert!(recent.is_new("faro-ally://signin?token=a", t0));
         // The same link at once, from the other source.
-        assert!(!recent.is_new("faro-ally://signin?token=a", t0 + Duration::from_millis(300)));
+        assert!(!recent.is_new(
+            "faro-ally://signin?token=a",
+            t0 + Duration::from_millis(300)
+        ));
         // Another link is new, and replaces the one remembered.
         assert!(recent.is_new("faro-ally://signin?token=b", t0 + Duration::from_secs(1)));
         assert!(recent.is_new("faro-ally://signin?token=a", t0 + Duration::from_secs(2)));

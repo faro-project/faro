@@ -406,7 +406,9 @@ fn a_zip_reads_back_with_its_checksums() {
     );
 }
 
-#[cfg(unix)]
+/// Linux has its own rule (`xdg-user-dirs`, else the home): the test
+/// after this one.
+#[cfg(all(unix, not(target_os = "linux")))]
 #[test]
 fn the_desktop_must_be_the_member_s_own_folder() {
     use std::os::unix::fs::MetadataExt;
@@ -432,6 +434,46 @@ fn the_desktop_must_be_the_member_s_own_folder() {
         .unwrap_err()
         .to_string()
         .contains("doesn't belong"));
+}
+
+/// On Linux the Desktop is the folder `xdg-user-dirs` names, if the
+/// account owns it; else the account's home; never a link, and never
+/// another account's folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_linux_desktop_is_the_named_folder_or_the_home() {
+    use std::os::unix::fs::MetadataExt;
+    let home = tempfile::tempdir().unwrap();
+    let uid = std::fs::metadata(home.path()).unwrap().uid();
+    let m = Member {
+        name: "alex".into(),
+        uid,
+        gid: 20,
+        home: home.path().to_path_buf(),
+    };
+    // No settings file: the home.
+    assert_eq!(desktop(&m).unwrap(), home.path());
+    // The settings name a folder that isn't there: still the home.
+    std::fs::create_dir(home.path().join(".config")).unwrap();
+    std::fs::write(
+        home.path().join(".config/user-dirs.dirs"),
+        "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n",
+    )
+    .unwrap();
+    assert_eq!(desktop(&m).unwrap(), home.path());
+    // A link in its place is not followed.
+    std::os::unix::fs::symlink("/", home.path().join("Desktop")).unwrap();
+    assert_eq!(desktop(&m).unwrap(), home.path());
+    // The real folder is used.
+    std::fs::remove_file(home.path().join("Desktop")).unwrap();
+    std::fs::create_dir(home.path().join("Desktop")).unwrap();
+    assert_eq!(desktop(&m).unwrap(), home.path().join("Desktop"));
+    // Someone else's home and Desktop: neither.
+    let other = Member { uid: uid + 1, ..m };
+    assert!(desktop(&other)
+        .unwrap_err()
+        .to_string()
+        .contains("no Desktop folder or home it owns"));
 }
 
 /// #255: the Desktop checked before the "Write it?" prompt is swapped for

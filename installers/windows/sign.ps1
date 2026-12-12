@@ -77,11 +77,12 @@ if ($mode -notin @('signpath', 'trusted-signing', 'none')) {
 }
 if ($Provider) { Write-Output $mode; exit 0 }
 
-$paths = foreach ($f in $Files) {
+# An array even for one file: under strict mode a single string has no Count.
+$paths = @(foreach ($f in $Files) {
     foreach ($one in ($f -split ',')) {
         if ($one -ne '') { (Resolve-Path -LiteralPath $one).Path }
     }
-}
+})
 
 if ($mode -eq 'none') {
     $msg = "UNSIGNED BUILD: FARO_WINDOWS_SIGNING is not set, so $($paths.Count) file(s) were NOT signed: " +
