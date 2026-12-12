@@ -27,6 +27,9 @@
 #                  (a .dmg for Apple Silicon Macs, an installer for 64-bit
 #                  Windows), for the draft release. A real release builds
 #                  none until they are signed (docs/ALLY-APP.md §13)
+#   ally-android   dry runs only: a development APK of Faro Ally (arm64 and
+#                  x86_64), signed with a throwaway key made in the job, for
+#                  the draft release
 #   layout         targets.json with every artifact (the model and the
 #                  domain list as data bundles, PROTOCOL.md §8.1), signed with the targets
 #                  key, and a timestamp signed with the timestamp key, then
@@ -672,6 +675,77 @@ jobs:
         shell: bash
         run: rm -rf dist apps/ally/src-tauri/target/release/bundle
 
+  # A development APK of Faro Ally (apps/ally/src-tauri/gen/android), for a
+  # dry run's draft release only: an optimized build for arm64 phones and
+  # x86_64 emulators, with no push relay and no update check. Gradle leaves
+  # a release APK unsigned, and Android installs nothing unsigned, so it is
+  # signed with a throwaway key made in this job: it installs beside nothing
+  # and updates nothing. A real release has none yet: nothing signs it
+  # (docs/ALLY-APP.md §13). Not a `release-*` artifact, so `layout` never
+  # lists it.
+  ally-android:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "::warning title=DEVELOPMENT FARO ALLY APK::Dry run. Faro Ally's APK is a development build signed with a throwaway key. Never give it to anyone as a release."
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Build the pages
+        working-directory: web
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Platform 36: Tauri's Android libraries ask to be compiled against it
+      # (apps/ally/src-tauri/gen/android/app/build.gradle.kts).
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0 ndk;30.0.16248370"
+      - name: Point the build at the NDK and the build tools
+        run: |
+          echo "NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, x86_64-linux-android
+      - name: Build Faro Ally
+        working-directory: apps/ally
+        run: |
+          npm ci
+          npm run tauri android build -- --apk --target aarch64 --target x86_64
+      - name: Sign and name it
+        run: |
+          shopt -s nullglob
+          apks=(apps/ally/src-tauri/gen/android/app/build/outputs/apk/universal/release/*-unsigned.apk)
+          (( ${#apks[@]} == 1 )) || { echo "::error::Expected one unsigned release APK, found ${#apks[@]}"; exit 1; }
+          pass="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/throwaway.jks" -storepass "$pass" -keypass "$pass" \
+            -alias throwaway -keyalg RSA -keysize 3072 -validity 30 -dname "CN=Faro Ally dry run, O=Throwaway"
+          mkdir -p dist
+          to="dist/Faro-Ally-$VERSION-android-dev.apk"
+          apksigner sign --ks "$RUNNER_TEMP/throwaway.jks" --ks-pass "pass:$pass" --out "$to" "${apks[0]}"
+          apksigner verify "$to"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-ally-android
+          path: dist/Faro-Ally-*.apk
+          if-no-files-found: error
+          retention-days: 1
+      - if: always()
+        run: rm -rf dist "$RUNNER_TEMP/throwaway.jks"
+
   layout:
     needs: [prepare, macos-pkg, windows-msi, blocklist, server]
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
@@ -904,7 +978,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/layout"
 
   publish:
-    needs: [prepare, server, layout, publish-layout, android-apk, ally]
+    needs: [prepare, server, layout, publish-layout, android-apk, ally, ally-android]
     # A release after its layout is live; a dry run after its layout is
     # verified. A dry run also waits for the Android and Faro Ally
     # development builds, and makes the draft with whichever of them built:
@@ -1015,10 +1089,10 @@ jobs:
               for f in "$dist"/Faro-Ally-*; do
                 names+="${names:+, }\`$(basename "$f")\`"
               done
-              echo "- **Faro Ally** (development builds, unsigned; macOS and Windows will warn before opening them): $names. The Mac build is for Apple Silicon only. No push and no update check. They are not on the update channel."
+              echo "- **Faro Ally** (development builds: the Mac and Windows ones are unsigned, so macOS and Windows will warn before opening them, and the Android one is signed with a throwaway key): $names. The Mac build is for Apple Silicon only. The Android build is for Android 7 or later, on arm64 phones and x86_64 emulators. No push and no update check. They are not on the update channel."
             fi
             if [[ "$DRY_RUN" == true ]]; then
-              echo "- **Not here:** no Linux client and no Faro Ally for Linux or Android exist yet, and the iPhone apps can only be installed through Xcode or TestFlight."
+              echo "- **Not here:** no Linux client and no Faro Ally for Linux exist yet, and the iPhone apps can only be installed through Xcode or TestFlight."
             fi
             echo "- **Instances:** the container image \`$IMAGE:$VERSION\`, or the \`faro-server\` binaries for Linux (glibc 2.41 or newer, as in Debian 13), each with its third-party licences (\`-third-party.txt\`). See SELF-HOSTING.md."
             echo
