@@ -59,6 +59,8 @@ pub mod session;
 #[cfg(windows)]
 pub mod tamper;
 #[cfg(windows)]
+pub(crate) mod theme;
+#[cfg(windows)]
 pub mod ui;
 
 #[cfg(windows)]

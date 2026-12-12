@@ -6,8 +6,13 @@
 //! draws them (`faro_platform_macos::ui`, `faro_platform_windows::ui`, which
 //! re-export everything here).
 
-/// The menu's first line and the icon's tooltip.
-pub const MONITORED: &str = "This computer is monitored by Faro";
+/// The menu's first line and the icon's tooltip, with the version running,
+/// so a person can tell an ally or an administrator which one they have.
+pub const MONITORED: &str = concat!(
+    "This computer is monitored by Faro (",
+    env!("CARGO_PKG_VERSION"),
+    ")"
+);
 
 /// Shown by "Show the monitoring notice…" until the service has sent its
 /// own notice, which names the instance and counts the allies.

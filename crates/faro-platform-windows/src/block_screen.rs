@@ -65,26 +65,20 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-use faro_platform::block_screen::{headline, Palette, Rgb, BODY, EYEBROW, GO_BACK, REACH_OUT};
+use crate::theme::{draw_text, fill, font, mono_face, round_rect, Colours, Metrics, WRAP};
+use faro_platform::block_screen::{headline, BODY, EYEBROW, GO_BACK, REACH_OUT};
 use faro_platform::{BlockScreen, BrowserWindow, Placement, PlatformError, Result, ScreenRect};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    GetMonitorInfoW, GetSysColor, GetSysColorBrush, GetTextFaceW, InvalidateRect,
-    MonitorFromWindow, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
-    DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE,
-    FF_MODERN, FIXED_PITCH, FONT_WEIGHT, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
-    SYS_COLOR_INDEX, TRANSPARENT, VARIABLE_PITCH,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EndPaint, GetDC, GetMonitorInfoW, GetSysColorBrush, InvalidateRect, MonitorFromWindow,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, COLOR_WINDOW, DT_CALCRECT, DT_CENTER,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
+    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -95,13 +89,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
     GetClientRect, GetMessageW, GetWindowLongPtrW, LoadCursorW, MoveWindow, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, BS_OWNERDRAW, CREATESTRUCTW,
-    DI_NORMAL, GWLP_USERDATA, HICON, HMENU, HWND_TOPMOST, IDC_HAND, MSG, SPI_GETHIGHCONTRAST,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE,
+    SetWindowPos, ShowWindow, TranslateMessage, BS_OWNERDRAW, CREATESTRUCTW, DI_NORMAL,
+    GWLP_USERDATA, HICON, HMENU, HWND_TOPMOST, IDC_HAND, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// Wakes the window: look in the command slot.
@@ -117,10 +110,6 @@ const HTCLIENT: usize = 1;
 /// Longest host shown, so a hostile name can't fill the screen (a DNS name
 /// is at most 253 bytes).
 const MAX_HOST_CHARS: usize = 253;
-
-/// The monospaced faces, in the order they are wanted: Faro's own, then
-/// what Windows ships.
-const MONO_FACES: [&str; 3] = ["Fira Code", "Cascadia Mono", "Consolas"];
 
 // The layout, in pixels at 96 DPI (scaled by `Metrics::px`). The card
 // follows the web app's: small radii, hairline borders, and a beam of Faro
@@ -264,133 +253,6 @@ impl BlockScreen for WinBlockScreen {
     }
 }
 
-/// Sizes in this window's pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Metrics {
-    /// Pixels per 96-DPI pixel, in hundredths.
-    scale: i32,
-}
-
-impl Metrics {
-    /// For `dpi` dots per inch (96 is 100%); 100% when it is unknown (0).
-    fn for_dpi(dpi: u32) -> Metrics {
-        let dpi = i32::try_from(dpi).unwrap_or(0);
-        Metrics {
-            scale: if dpi > 0 { dpi * 100 / 96 } else { 100 },
-        }
-    }
-
-    fn px(&self, v: i32) -> i32 {
-        (v * self.scale + 50) / 100
-    }
-}
-
-/// The colours to paint with.
-#[derive(Debug, Clone, Copy)]
-struct Colours {
-    bg: COLORREF,
-    surface: COLORREF,
-    border: COLORREF,
-    border_strong: COLORREF,
-    text: COLORREF,
-    muted: COLORREF,
-    accent: COLORREF,
-    accent_hover: COLORREF,
-    accent_text: COLORREF,
-    surface_hover: COLORREF,
-    brand: COLORREF,
-}
-
-fn rgb(c: Rgb) -> COLORREF {
-    COLORREF(u32::from(c.0) | (u32::from(c.1) << 8) | (u32::from(c.2) << 16))
-}
-
-fn sys(i: SYS_COLOR_INDEX) -> COLORREF {
-    // SAFETY: a plain read of a system colour.
-    COLORREF(unsafe { GetSysColor(i) })
-}
-
-impl Colours {
-    fn of(p: Palette) -> Colours {
-        Colours {
-            bg: rgb(p.bg),
-            surface: rgb(p.surface),
-            border: rgb(p.border),
-            border_strong: rgb(p.border_strong),
-            text: rgb(p.text),
-            muted: rgb(p.muted),
-            accent: rgb(p.accent),
-            accent_hover: rgb(p.accent_hover),
-            accent_text: rgb(p.accent_text),
-            surface_hover: rgb(p.surface_hover),
-            brand: rgb(p.brand),
-        }
-    }
-
-    /// The system's, for a high-contrast theme: the person chose them.
-    fn system() -> Colours {
-        Colours {
-            bg: sys(COLOR_WINDOW),
-            surface: sys(COLOR_WINDOW),
-            border: sys(COLOR_WINDOWTEXT),
-            border_strong: sys(COLOR_WINDOWTEXT),
-            text: sys(COLOR_WINDOWTEXT),
-            muted: sys(COLOR_WINDOWTEXT),
-            accent: sys(COLOR_HIGHLIGHT),
-            accent_hover: sys(COLOR_HIGHLIGHT),
-            accent_text: sys(COLOR_HIGHLIGHTTEXT),
-            surface_hover: sys(COLOR_BTNFACE),
-            brand: sys(COLOR_HIGHLIGHT),
-        }
-    }
-
-    /// For how Windows is set now.
-    fn now() -> Colours {
-        if high_contrast() {
-            Colours::system()
-        } else {
-            Colours::of(Palette::for_dark(dark_apps()))
-        }
-    }
-}
-
-fn high_contrast() -> bool {
-    let mut hc = HIGHCONTRASTW {
-        cbSize: size_of::<HIGHCONTRASTW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `hc` is a valid out-buffer with `cbSize` set.
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_GETHIGHCONTRAST,
-            hc.cbSize,
-            Some((&mut hc as *mut HIGHCONTRASTW).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    ok.is_ok() && hc.dwFlags.contains(HCF_HIGHCONTRASTON)
-}
-
-/// Whether Windows is set to dark apps (Settings > Personalization >
-/// Colours). Light when it can't be read, as Windows itself defaults.
-fn dark_apps() -> bool {
-    let mut value: u32 = 1;
-    let mut size = size_of::<u32>() as u32;
-    // SAFETY: a DWORD out-buffer of the size passed.
-    let r = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&mut value as *mut u32).cast()),
-            Some(&mut size),
-        )
-    };
-    r.is_ok() && value == 0
-}
-
 /// The fonts, made for one DPI.
 struct Fonts {
     eyebrow: HFONT,
@@ -419,60 +281,6 @@ impl Drop for Fonts {
             let _ = unsafe { DeleteObject(HGDIOBJ(f.0)) };
         }
     }
-}
-
-fn font(px: i32, weight: FONT_WEIGHT, face: &str, mono: bool) -> HFONT {
-    let face = wide(face);
-    let pitch = if mono {
-        u32::from(FIXED_PITCH.0) | u32::from(FF_MODERN.0)
-    } else {
-        u32::from(VARIABLE_PITCH.0) | u32::from(FF_DONTCARE.0)
-    };
-    // SAFETY: plain GDI call; `face` outlives it.
-    unsafe {
-        CreateFontW(
-            -px,
-            0,
-            0,
-            0,
-            weight.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            pitch,
-            PCWSTR(face.as_ptr()),
-        )
-    }
-}
-
-/// The first of [`MONO_FACES`] that is installed. GDI quietly substitutes a
-/// missing face, so each is made and asked what it really is.
-fn mono_face() -> String {
-    let mut found = None;
-    // SAFETY: the screen's DC, released below; each font is deselected and
-    // deleted before the next.
-    unsafe {
-        let dc = GetDC(None);
-        for face in MONO_FACES {
-            let f = font(13, FW_NORMAL, face, true);
-            let old = SelectObject(dc, HGDIOBJ(f.0));
-            let mut buf = [0u16; 64];
-            let n = usize::try_from(GetTextFaceW(dc, Some(&mut buf))).unwrap_or(0);
-            SelectObject(dc, old);
-            let _ = DeleteObject(HGDIOBJ(f.0));
-            let got = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
-            if got.trim_end_matches('\0').eq_ignore_ascii_case(face) {
-                found = Some(face);
-                break;
-            }
-        }
-        ReleaseDC(None, dc);
-    }
-    found.unwrap_or("Consolas").to_owned()
 }
 
 /// What the window procedure keeps, on the window's thread only.
@@ -792,44 +600,6 @@ impl Measure for DcMeasure<'_> {
 }
 
 /// Wrapped like an edit control, so a long host without spaces breaks too.
-const WRAP: DRAW_TEXT_FORMAT =
-    DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_WORDBREAK.0 | DT_EDITCONTROL.0 | DT_NOPREFIX.0);
-
-fn draw_text(dc: HDC, font: HFONT, text: &str, r: &mut RECT, format: DRAW_TEXT_FORMAT) {
-    let mut t: Vec<u16> = text.encode_utf16().collect();
-    // SAFETY: a font of ours selected into a DC of ours, and restored.
-    unsafe {
-        let old = SelectObject(dc, HGDIOBJ(font.0));
-        DrawTextW(dc, &mut t, r, format);
-        SelectObject(dc, old);
-    }
-}
-
-/// A filled rounded rectangle with a one-pixel border.
-fn round_rect(dc: HDC, r: RECT, radius: i32, fill: COLORREF, border: COLORREF) {
-    // SAFETY: a pen and a brush made here, selected, restored and deleted.
-    unsafe {
-        let pen = CreatePen(PS_SOLID, 1, border);
-        let brush = CreateSolidBrush(fill);
-        let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
-        let old_brush = SelectObject(dc, HGDIOBJ(brush.0));
-        let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, 2 * radius, 2 * radius);
-        SelectObject(dc, old_pen);
-        SelectObject(dc, old_brush);
-        let _ = DeleteObject(HGDIOBJ(pen.0));
-        let _ = DeleteObject(HGDIOBJ(brush.0));
-    }
-}
-
-fn fill(dc: HDC, r: &RECT, colour: COLORREF) {
-    // SAFETY: a brush made here and deleted.
-    unsafe {
-        let brush = CreateSolidBrush(colour);
-        FillRect(dc, r, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
-    }
-}
-
 impl Window {
     fn create_buttons(&self, parent: HWND) {
         for (id, label, slot) in [
@@ -1311,11 +1081,6 @@ mod tests {
             },
         );
         assert_eq!(l.card.right - l.card.left, m.px(CARD_MAX_WIDTH));
-    }
-
-    #[test]
-    fn colours_are_in_windows_order() {
-        assert_eq!(rgb(Rgb(0x11, 0x22, 0x33)), COLORREF(0x0033_2211));
     }
 
     #[test]
