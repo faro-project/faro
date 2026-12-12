@@ -24,7 +24,7 @@ use faro_service::{
     say_goodbye, Config, GoodbyeError, GoodbyeOptions, GoodbyeOutcome, InProcessFrameSource, Phase,
     Service, ServiceError, ServiceHandle, ServiceSignals, ServiceStatus,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -257,7 +257,7 @@ impl FaroAndroid {
         model_packaged: bool,
         domains_packaged: bool,
     ) -> Result<Arc<Self>, FaroAndroidError> {
-        crate::logging::init();
+        crate::logging::init(Path::new(&data_dir));
         let opts = AndroidOptions {
             model_packaged,
             domains_packaged,

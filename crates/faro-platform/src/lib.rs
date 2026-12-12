@@ -11,6 +11,7 @@
 
 pub mod block_screen;
 pub mod browser_url;
+pub mod corelog;
 pub mod display_health;
 pub mod dns;
 pub mod frame;
