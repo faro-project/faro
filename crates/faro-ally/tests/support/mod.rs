@@ -274,6 +274,8 @@ pub struct FakeBiometrics {
     pub asked: AtomicUsize,
     /// What the questions said.
     pub reasons: Mutex<Vec<String>>,
+    /// The accounts whose device key was discarded.
+    pub discarded: Mutex<Vec<String>>,
 }
 
 impl FakeBiometrics {
@@ -287,6 +289,7 @@ impl FakeBiometrics {
             answer: Mutex::new(Ok(())),
             asked: AtomicUsize::new(0),
             reasons: Mutex::new(Vec::new()),
+            discarded: Mutex::new(Vec::new()),
         })
     }
 
@@ -314,7 +317,7 @@ impl Biometrics for FakeBiometrics {
         *self.device.lock().unwrap()
     }
 
-    fn seal(&self, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError> {
+    fn seal(&self, _account: &str, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError> {
         let mut body: Vec<u8> = secret.to_vec();
         for (b, k) in body.iter_mut().zip(self.stream(context, secret.len())) {
             *b ^= k;
@@ -326,6 +329,7 @@ impl Biometrics for FakeBiometrics {
 
     fn open(
         &self,
+        _account: &str,
         sealed: &[u8],
         context: &[u8],
         reason: &str,
@@ -341,6 +345,10 @@ impl Biometrics for FakeBiometrics {
             *b ^= k;
         }
         Ok(zeroize::Zeroizing::new(body))
+    }
+
+    fn discard(&self, account: &str) {
+        self.discarded.lock().unwrap().push(account.to_owned());
     }
 }
 

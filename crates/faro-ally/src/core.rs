@@ -70,6 +70,10 @@ struct Inner {
     server_now: BTreeMap<String, i64>,
     stores: BTreeMap<String, Store>,
     pending_link: Option<HeldLink>,
+    /// Made once per run and put in the links of this run's notifications
+    /// (`faro-ally://open`). A link without it, or with another run's,
+    /// always asks the person.
+    open_nonce: String,
 }
 
 /// A link waiting for the pages.
@@ -168,6 +172,12 @@ const BIO_SECRET_LEN: usize = 32;
 const BIO_REASON: &str = "unlock your keys";
 
 fn secret_err(e: crate::secrets::SecretError) -> CoreError {
+    if e.is_locked() {
+        return CoreError::new(
+            "keyring_locked",
+            "Your computer's keyring is locked. Unlock it, then try again.",
+        );
+    }
     CoreError::storage(e)
 }
 
@@ -182,15 +192,40 @@ impl Core {
     /// Open the core on its data directory, reading `accounts.json`.
     pub fn open(opts: CoreOptions) -> CoreResult<Core> {
         let path = opts.data_dir.join("accounts.json");
-        let file = match std::fs::read(&path) {
+        // Whether `accounts.json` must be written at once: the place the
+        // secrets are kept was just chosen.
+        let mut dirty = false;
+        let mut file = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<AccountsFile>(&bytes)
                 .map_err(|e| CoreError::storage(format!("accounts.json: {e}")))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AccountsFile {
-                v: 1,
-                ..AccountsFile::default()
-            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A first start, or a reinstall that lost the app's data.
+                // Whatever the secret store holds belongs to no account
+                // this app knows: on Apple devices the keychain outlives
+                // the app, so sessions and sealed keys of an earlier
+                // install are still there. A failed sweep isn't fatal; the
+                // items are only unreachable.
+                let settled = opts.secrets.settle(None).map_err(secret_err)?;
+                dirty = settled.is_some();
+                if opts.secrets.clear().is_err() {
+                    tracing::warn!("the secret store couldn't be cleared on a first start");
+                }
+                AccountsFile {
+                    v: 1,
+                    secrets: settled,
+                    ..AccountsFile::default()
+                }
+            }
             Err(e) => return Err(CoreError::storage(e)),
         };
+        // Where the secrets are kept is chosen once and recorded. A store
+        // that chooses (Linux) is told what was recorded and answers with
+        // it; one that doesn't answers with what it was given.
+        if !dirty {
+            let settled = opts.secrets.settle(file.secrets).map_err(secret_err)?;
+            dirty = settled != file.secrets;
+            file.secrets = settled;
+        }
         // The relay this build was made for: https, or loopback in a
         // development build. A bad one means no push, not no app.
         let relay = opts.relay_url.as_deref().and_then(|r| {
@@ -207,9 +242,15 @@ impl Core {
                 server_now: BTreeMap::new(),
                 stores: BTreeMap::new(),
                 pending_link: None,
+                open_nonce: random_hex::<16>()?,
             })),
         };
         core.forget_old_bio_copies();
+        if dirty {
+            // A failed save only means the choice is made again next time,
+            // from what is there then.
+            let _ = core.save(&core.lock());
+        }
         Ok(core)
     }
 
@@ -339,6 +380,29 @@ impl Core {
             .get(&token_key(&r.id))
             .map_err(secret_err)?
             .ok_or_else(CoreError::not_signed_in)
+    }
+
+    // -- where the secrets are kept ------------------------------------------
+
+    /// Where the session tokens are kept, and whether a keyring has appeared
+    /// that they could be moved to.
+    pub fn secrets_status(&self) -> SecretsStatus {
+        SecretsStatus {
+            place: self.opts.secrets.place(),
+            keyring_offered: self.opts.secrets.keyring_offered(),
+        }
+    }
+
+    /// Move the secrets from the file to the keyring that now runs, and
+    /// delete the file. Errors: `keyring_locked`, `storage`.
+    pub fn secrets_move_to_keyring(&self) -> CoreResult<SecretsStatus> {
+        self.opts.secrets.move_to_keyring().map_err(secret_err)?;
+        let place = self.opts.secrets.place();
+        let mut inner = self.lock();
+        inner.file.secrets = Some(place);
+        self.save(&inner)?;
+        drop(inner);
+        Ok(self.secrets_status())
     }
 
     // -- the app and its accounts -------------------------------------------
@@ -557,7 +621,7 @@ impl Core {
             // Signed out, here or from somewhere else: the sealed copies
             // of the keys go too.
             if std::mem::take(&mut r.bio) {
-                let _ = self.opts.secrets.delete(&bio_key(account));
+                self.drop_bio_copy(account);
             }
         }
         self.save(&inner)
@@ -577,7 +641,7 @@ impl Core {
         let r = self.record(account)?;
         self.end_session(&r).await?;
         if r.bio {
-            let _ = self.opts.secrets.delete(&bio_key(account));
+            self.drop_bio_copy(account);
         }
         {
             let mut inner = self.lock();
@@ -848,7 +912,7 @@ impl Core {
             if !same_person {
                 // Someone else's keys are not this person's to unlock.
                 if std::mem::take(&mut r.bio) {
-                    let _ = self.opts.secrets.delete(&bio_key(&r.id));
+                    self.drop_bio_copy(&r.id);
                 }
                 r.push = None;
                 r.notified.clear();
@@ -905,6 +969,11 @@ impl Core {
                 });
                 self.emit(Event::LinkReceived);
             }
+            Ok(Link::Open {
+                instance,
+                member,
+                nonce,
+            }) => self.open_link(&instance, &member, nonce.as_deref()),
             Err(e) => {
                 tracing::info!(error = %e, "ignored a link");
                 // Never the link itself: it may carry a token.
@@ -914,6 +983,61 @@ impl Core {
                 )));
             }
         }
+    }
+
+    /// A click on a notification, or a link from anywhere pretending to be
+    /// one. Nothing is added for it: the instance must be an account that is
+    /// signed in, and the member one that account's last poll named. What
+    /// doesn't match is dropped with a log line that says nothing about it.
+    fn open_link(&self, instance: &Url, member: &str, nonce: Option<&str>) {
+        let held = {
+            let inner = self.lock();
+            let known = inner
+                .file
+                .accounts
+                .iter()
+                .find(|r| r.instance_url == instance.as_str() && r.signed_in && r.problem.is_none())
+                .and_then(|r| {
+                    let m = inner
+                        .summaries
+                        .get(&r.id)?
+                        .members
+                        .iter()
+                        .find(|m| m.member_id == member)?;
+                    Some((r, m))
+                });
+            let Some((r, m)) = known else {
+                tracing::info!("ignored a link to an instance or member the app doesn't know");
+                return;
+            };
+            // This run's own notification, for the account that is open.
+            let fresh = nonce == Some(inner.open_nonce.as_str())
+                && inner.file.active.as_deref() == Some(r.id.as_str());
+            HeldLink {
+                link: PendingLink::Open {
+                    account: r.id.clone(),
+                    instance_url: display_url(&r.instance_url),
+                    instance_name: r.instance_name.clone(),
+                    member_id: m.member_id.clone(),
+                    member_name: m.display_name.clone(),
+                    confirm: !fresh,
+                },
+                offered: false,
+                at_ms: self.now(),
+            }
+        };
+        self.lock().pending_link = Some(held);
+        self.emit(Event::LinkReceived);
+    }
+
+    /// The link a notification for `member` carries.
+    fn open_link_for(&self, nonce: &str, r: &Record, member: &str) -> String {
+        let mut url = Url::parse(&format!("{}://open", link::SCHEME)).expect("a fixed URL");
+        url.query_pairs_mut()
+            .append_pair("i", &display_url(&r.instance_url))
+            .append_pair("member", member)
+            .append_pair("n", nonce);
+        url.into()
     }
 
     /// The link the app was opened with, once.
@@ -1209,6 +1333,7 @@ impl Core {
         let mut notes = Vec::new();
         {
             let mut inner = self.lock();
+            let nonce = inner.open_nonce.clone();
             let Some(rec) = inner
                 .file
                 .accounts
@@ -1250,6 +1375,7 @@ impl Core {
                 notes.push(Notification {
                     account: rec.id.clone(),
                     member_id: m.member_id.clone(),
+                    link: self.open_link_for(&nonce, rec, &m.member_id),
                     title: if many {
                         format!("Faro Ally: {}", rec.instance_name)
                     } else {
@@ -1405,7 +1531,7 @@ impl Core {
                 .ok_or_else(Self::invalid_key)?,
         );
         let sealed = bio
-            .seal(&bytes, &Self::bio_context(&r, &user))
+            .seal(account, &bytes, &Self::bio_context(&r, &user))
             .map_err(|e| match e {
                 BioError::Unavailable => Self::bio_unavailable(),
                 e => CoreError::new(
@@ -1459,7 +1585,7 @@ impl Core {
             self.bio_forget(account)?;
             return Err(not_enabled());
         };
-        match bio.open(&sealed, &Self::bio_context(&r, &user), BIO_REASON) {
+        match bio.open(account, &sealed, &Self::bio_context(&r, &user), BIO_REASON) {
             Ok(secret) => Ok(BioSecret {
                 secret: faro_proto::encoding::b64_encode(&secret),
             }),
@@ -1491,8 +1617,20 @@ impl Core {
             .secrets
             .delete(&bio_key(account))
             .map_err(secret_err)?;
+        if let Some(bio) = &self.opts.biometrics {
+            bio.discard(account);
+        }
         self.update(account, |r| r.bio = false)?;
         Ok(())
+    }
+
+    /// Delete an account's sealed copy and the device key behind it, where
+    /// the caller can't do anything about a failure.
+    fn drop_bio_copy(&self, account: &str) {
+        let _ = self.opts.secrets.delete(&bio_key(account));
+        if let Some(bio) = &self.opts.biometrics {
+            bio.discard(account);
+        }
     }
 
     // -- push ----------------------------------------------------------------

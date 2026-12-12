@@ -36,6 +36,8 @@
     "allow-bio-status",
     "allow-bio-enable",
     "allow-bio-unlock",
-    "allow-bio-disable"
+    "allow-bio-disable",
+    "allow-secrets-status",
+    "allow-secrets-move-to-keyring"
   ]
 }

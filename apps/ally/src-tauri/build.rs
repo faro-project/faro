@@ -39,6 +39,8 @@ const COMMANDS: &[&str] = &[
     "bio_enable",
     "bio_unlock",
     "bio_disable",
+    "secrets_status",
+    "secrets_move_to_keyring",
 ];
 
 /// The oldest systems the app runs on (tauri.conf.json, gen/apple/project.yml
