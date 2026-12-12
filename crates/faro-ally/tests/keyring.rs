@@ -6,7 +6,6 @@ mod support;
 
 use faro_ally::{
     AppInfo, Core, CoreOptions, FileSecrets, Keyring, KeyringError, PlacedSecrets, SecretPlace,
-    SecretStore,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
