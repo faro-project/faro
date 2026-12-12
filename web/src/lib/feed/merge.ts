@@ -46,3 +46,42 @@ export function onlyRows<F extends Listed>(rows: Row<F>[], only: Only): Row<F>[]
 	if (only === 'reports') return rows.filter((r) => isReport(r.e));
 	return rows;
 }
+
+/** A row of the list, or one person's daily reports of one day together. */
+export type Item<F extends Listed> =
+	{ kind: 'row'; row: Row<F> } | { kind: 'reports'; key: string; feed: F; rows: Row<F>[] };
+
+/**
+ * One day's rows (`day` names it), with each person's daily reports, when
+ * there are two or more, as one item where the newest of them was. Each
+ * computer and phone sends one a day, so without this a few devices fill
+ * the list. A report `alone` picks (one that failed its checks, say) keeps
+ * its own row.
+ */
+export function bundleReports<F extends Listed>(
+	rows: Row<F>[],
+	day: string,
+	alone: (r: Row<F>) => boolean = () => false
+): Item<F>[] {
+	const bundled = (r: Row<F>) => isReport(r.e) && !alone(r);
+	const count = new Map<string, number>();
+	for (const r of rows)
+		if (bundled(r)) count.set(r.feed.memberId, (count.get(r.feed.memberId) ?? 0) + 1);
+	const bundles = new Map<string, Extract<Item<F>, { kind: 'reports' }>>();
+	const out: Item<F>[] = [];
+	for (const r of rows) {
+		const m = r.feed.memberId;
+		if (!bundled(r) || (count.get(m) ?? 0) < 2) {
+			out.push({ kind: 'row', row: r });
+			continue;
+		}
+		let b = bundles.get(m);
+		if (!b) {
+			b = { kind: 'reports', key: `reports|${day}|${m}`, feed: r.feed, rows: [] };
+			bundles.set(m, b);
+			out.push(b);
+		}
+		b.rows.push(r);
+	}
+	return out;
+}

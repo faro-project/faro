@@ -20,6 +20,7 @@
 	import { loadRoster } from '../roster-api.ts';
 	import type { User } from '../types.ts';
 	import Icon from './Icon.svelte';
+	import Info from './Info.svelte';
 	import UnlockKeys from './UnlockKeys.svelte';
 
 	let {
@@ -138,18 +139,21 @@
 	{/if}
 	<p class="muted small signed">
 		{#if result.verified === 'verified'}
-			<Icon name="check" /> Signed by {view.author.display_name}, whose keys you checked with a
-			safety code.
+			<Info icon="check" tone="ok" label="Signed by {view.author.display_name}">
+				Signed by {view.author.display_name}, whose keys you checked with a safety code.
+			</Info>
 		{:else if result.verified === 'changed'}
 			<span class="warn">
 				Signed with keys that aren't the ones you checked with {view.author.display_name}. They
 				replaced their keys; compare safety codes again to be sure.
 			</span>
 		{:else if view.author.user_id === user.id}
-			Signed by you.
+			<Info icon="check" label="Signed by you">Signed by you.</Info>
 		{:else}
-			Signed with {view.author.display_name}'s keys. Not yet verified: comparing safety codes in
-			person confirms it's theirs.
+			<Info label="Signed, not yet verified">
+				Signed with {view.author.display_name}'s keys. Not yet verified: comparing safety codes in
+				person confirms it's theirs.
+			</Info>
 		{/if}
 	</p>
 {/if}

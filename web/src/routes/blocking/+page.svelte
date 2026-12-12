@@ -49,6 +49,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
 
 	let snap = $state.raw<Snapshot | null>(null);
@@ -274,12 +275,14 @@
 		</div>
 
 		{#if !keyring.for(user.id)}
-			<h2>Unlock your keys</h2>
-			<p class="muted">
-				Your list is signed with your keys and encrypted to your computers in {place.here}. This
-				server can't read it, and neither can your allies. If you have no keys yet, you make them
-				here.
-			</p>
+			<h2>
+				Unlock your keys
+				<Info label="Why your keys are needed">
+					Your list is signed with your keys and encrypted to your computers in {place.here}. This
+					server can't read it, and neither can your allies. If you have no keys yet, you make them
+					here.
+				</Info>
+			</h2>
 			<UnlockKeys {user} />
 		{:else}
 			<section class="card explain" aria-label="How blocking works">
@@ -288,13 +291,13 @@
 						Blocking more works within a few minutes. Unblocking waits {savedHours}
 						hour{savedHours === 1 ? '' : 's'}, and your allies are told when you ask.
 					</strong>
-				</p>
-				<p class="muted">
-					A site you block is blocked with everything under it: <code>example.com</code> also blocks
-					<code>www.example.com</code>. Each computer applies the list itself, in two layers: it
-					refuses to look the name up, and it covers the page in the browser with a screen that says
-					Faro blocked it. Your allies see when you change the list, never the list: for a site you
-					unblock they see its name.
+					<Info label="How blocking works">
+						A site you block is blocked with everything under it: <code>example.com</code> also
+						blocks <code>www.example.com</code>. Each computer applies the list itself, in two
+						layers: it refuses to look the name up, and it covers the page in the browser with a
+						screen that says Faro blocked it. Your allies see when you change the list, never the
+						list: for a site you unblock they see its name.
+					</Info>
 				</p>
 			</section>
 
@@ -377,11 +380,13 @@
 
 				{#if waiting.length}
 					<section class="section" aria-labelledby="waiting">
-						<h2 id="waiting">Waiting to unblock</h2>
-						<p class="muted small">
-							Read from what your computers themselves reported. Keeping a site blocked saves a new
-							list that puts it back.
-						</p>
+						<h2 id="waiting">
+							Waiting to unblock
+							<Info label="About this list">
+								Read from what your computers themselves reported. Keeping a site blocked saves a
+								new list that puts it back.
+							</Info>
+						</h2>
 						<ul class="rows">
 							{#each waiting as w (w.id)}
 								<li>
@@ -436,7 +441,13 @@
 					{/if}
 
 					<fieldset>
-						<legend>Kinds of website</legend>
+						<legend>
+							Kinds of website
+							<Info label="Where these lists come from">
+								Faro's list of sites in each kind is built into every computer, so it can be checked
+								and never leaves it.
+							</Info>
+						</legend>
 						{#each OFFERED_CATEGORIES as c (c.name)}
 							<label class="check">
 								<input
@@ -453,10 +464,6 @@
 								Also blocked, kept as they are: {otherCategories.join(', ')}.
 							</p>
 						{/if}
-						<p class="hint">
-							Faro's list of sites in each kind is built into every computer, so it can be checked
-							and never leaves it.
-						</p>
 					</fieldset>
 
 					<div class="field">
@@ -607,15 +614,17 @@
 								Discard changes
 							</button>
 						{/if}
+						<Info label="What saving does">
+							Saving signs the list with your keys and seals it to you and to {sealedTo === 0
+								? 'no computer yet'
+								: sealedTo === 1
+									? 'one computer'
+									: `${sealedTo} computers`}.
+						</Info>
 					</div>
-					<p class="muted small">
-						Saving signs the list with your keys and seals it to you and to {sealedTo === 0
-							? 'no computer yet'
-							: sealedTo === 1
-								? 'one computer'
-								: `${sealedTo} computers`}.
-						{#if devices.length === 0}Add a computer to have it applied.{/if}
-					</p>
+					{#if devices.length === 0}
+						<p class="muted small">Add a computer to have it applied.</p>
+					{/if}
 				</form>
 			{/if}
 		{/if}

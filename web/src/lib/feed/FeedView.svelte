@@ -13,7 +13,7 @@
 	// the feed, under the person they concern.
 	import { place } from '#place';
 	import { onDestroy, untrack } from 'svelte';
-	import { count, dateTime } from '../format.ts';
+	import { count, dateTime, plural } from '../format.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { touchesFeed } from '../live-hint.ts';
 	import { onLive } from '../live.ts';
@@ -23,7 +23,16 @@
 	import { bodyTitle, describeBody, describeEntry, reportSummary } from './describe.ts';
 	import { entryKey, FAILURE_TEXT, hasContent, thumbnailUrl } from './feed.ts';
 	import { MemberFeed, type FeedSource } from './member-feed.svelte.ts';
-	import { isReport, isUrgent, mergeFeeds, onlyRows, type Only, type Row } from './merge.ts';
+	import {
+		bundleReports,
+		isReport,
+		isUrgent,
+		mergeFeeds,
+		onlyRows,
+		type Item,
+		type Only,
+		type Row
+	} from './merge.ts';
 	import ReportView from './ReportView.svelte';
 
 	let {
@@ -155,13 +164,22 @@
 	}
 
 	let groups = $derived.by(() => {
-		const out: { label: string; rows: Row<MemberFeed>[] }[] = [];
+		const days: { label: string; rows: Row<MemberFeed>[] }[] = [];
 		for (const r of shown) {
 			const label = dayLabel(r.e.received_at_ms);
-			if (out.at(-1)?.label === label) out.at(-1)!.rows.push(r);
-			else out.push({ label, rows: [r] });
+			if (days.at(-1)?.label === label) days.at(-1)!.rows.push(r);
+			else days.push({ label, rows: [r] });
 		}
-		return out;
+		// Everything shows each person's daily reports of a day as one row;
+		// Reports lists them one by one. One that failed its checks stays on
+		// its own, so a problem is never folded away.
+		return days.map(({ label, rows }) => ({
+			label,
+			items:
+				only === 'all'
+					? bundleReports(rows, label, (r) => r.feed.verdict(r.e).status === 'failed')
+					: rows.map((row): Item<MemberFeed> => ({ kind: 'row', row }))
+		}));
 	});
 
 	function time(ms: number) {
@@ -354,6 +372,111 @@
 
 {#each visible as f (f.memberId)}{@render notices(f)}{/each}
 
+{#snippet entry(r: Row<MemberFeed>)}
+	{@const f = r.feed}
+	{@const e = r.e}
+	{@const k = entryKey(e)}
+	{@const d = describeEntry(e, f.nameOf, f.device(e.device_id), f.platform(e.device_id))}
+	{@const o = f.opened[k]}
+	{@const v = f.verdict(e)}
+	{@const title =
+		(typeof o === 'object' &&
+			v.status !== 'failed' &&
+			o.kind === 'event' &&
+			bodyTitle(o.body, f.device(e.device_id), f.platform(e.device_id))) ||
+		d.title}
+	<li class="tone-{d.tone}">
+		<div class="entry">
+			<span class="dot" aria-hidden="true"></span>
+			<div class="body">
+				<div class="row-title">
+					<strong>{title}</strong>
+					{#if e.type !== 'report' && e.urgency === 'urgent'}<span class="chip urgent">
+							Urgent
+						</span>{/if}
+					{#if e.type === 'alert'}<span
+							class="chip"
+							title="Raised by the server from what it can see"
+						>
+							Server
+						</span>{/if}
+					{#if v.status === 'failed'}<span class="chip off">Not verified</span>
+					{:else if v.status === 'unconfirmed'}<span
+							class="chip pending"
+							title="Signed by a computer approved with a key you haven't compared by safety code"
+						>
+							Unconfirmed
+						</span>{/if}
+				</div>
+				<div class="row-meta">
+					{#if multi}<span class="who">{f.source.name}</span> ·
+					{/if}<span class="time" title={dateTime(e.received_at_ms)}>
+						{time(e.received_at_ms)}
+					</span>
+					{#if e.type === 'event' || e.type === 'report'}
+						· {f.device(e.device_id)}{/if}
+					{#if d.text && e.type === 'alert'}
+						· {d.text}{/if}
+				</div>
+				{#if v.status === 'failed'}
+					<p class="small unverified">
+						<Icon name="alert" /> Not verified: {v.reason}. It may not have come from {f.device(
+							e.device_id
+						)} at all.
+					</p>
+				{/if}
+
+				<!-- Content comes from a device: if it doesn't render, only this item fails. -->
+				<svelte:boundary>
+					{#if hasContent(e)}
+						{#if v.status === 'failed'}
+							<p class="muted small">Details not shown, because this item failed its checks.</p>
+						{:else if !secret}
+							<p class="locked small"><Icon name="lock" /> Details encrypted</p>
+						{:else if o === 'loading' || o === undefined}
+							<p class="muted small">Decrypting…</p>
+						{:else if typeof o === 'string'}
+							<p class="muted small">{FAILURE_TEXT[o]}</p>
+						{:else if o.kind === 'event'}
+							<ul class="details small">
+								{#each describeBody(o.body, f.device(e.device_id), Date.now(), f.platform(e.device_id)) as line, i (i)}<li>
+										{line}
+									</li>{/each}
+							</ul>
+							{#if o.body.type === 'flag' && o.body.thumbnail}
+								{@const url = thumbnailUrl(o.body.thumbnail)}
+								{#if url}
+									<img
+										class="thumb"
+										src={url}
+										alt="Blurred thumbnail of the screen"
+										width={o.body.thumbnail.width}
+										height={o.body.thumbnail.height}
+									/>
+								{/if}
+							{/if}
+						{:else}
+							<p class="small">{reportSummary(o.report)}</p>
+							<button
+								class="link small"
+								type="button"
+								onclick={() => (expanded[r.key] = !expanded[r.key])}
+								aria-expanded={!!expanded[r.key]}
+							>
+								{expanded[r.key] ? 'Hide the report' : 'Show the report'}
+							</button>
+							{#if expanded[r.key]}<ReportView report={o.report} />{/if}
+						{/if}
+					{/if}
+					{#snippet failed()}
+						<p class="muted small">{FAILURE_TEXT.unreadable}</p>
+					{/snippet}
+				</svelte:boundary>
+			</div>
+		</div>
+	</li>
+{/snippet}
+
 {#if !settled && !rows.length}
 	<p class="muted" role="status">Loading…</p>
 {:else if shown.length === 0}
@@ -376,111 +499,41 @@
 	{#each groups as g (g.label)}
 		<h3 class="day">{g.label}</h3>
 		<ul class="rows feed">
-			{#each g.rows as r (r.key)}
-				{@const f = r.feed}
-				{@const e = r.e}
-				{@const k = entryKey(e)}
-				{@const d = describeEntry(e, f.nameOf, f.device(e.device_id), f.platform(e.device_id))}
-				{@const o = f.opened[k]}
-				{@const v = f.verdict(e)}
-				{@const title =
-					(typeof o === 'object' &&
-						v.status !== 'failed' &&
-						o.kind === 'event' &&
-						bodyTitle(o.body, f.device(e.device_id), f.platform(e.device_id))) ||
-					d.title}
-				<li class="tone-{d.tone}">
-					<div class="entry">
-						<span class="dot" aria-hidden="true"></span>
-						<div class="body">
-							<div class="row-title">
-								<strong>{title}</strong>
-								{#if e.type !== 'report' && e.urgency === 'urgent'}<span class="chip urgent">
-										Urgent
-									</span>{/if}
-								{#if e.type === 'alert'}<span
-										class="chip"
-										title="Raised by the server from what it can see"
-									>
-										Server
-									</span>{/if}
-								{#if v.status === 'failed'}<span class="chip off">Not verified</span>
-								{:else if v.status === 'unconfirmed'}<span
-										class="chip pending"
-										title="Signed by a computer approved with a key you haven't compared by safety code"
-									>
-										Unconfirmed
-									</span>{/if}
+			{#each g.items as it (it.kind === 'row' ? it.row.key : it.key)}
+				{#if it.kind === 'row'}
+					{@render entry(it.row)}
+				{:else}
+					{@const f = it.feed}
+					{@const open = !!expanded[it.key]}
+					<li class="tone-info bundle">
+						<div class="entry">
+							<span class="dot" aria-hidden="true"></span>
+							<div class="body">
+								<div class="row-title">
+									<strong>Daily reports</strong>
+								</div>
+								<div class="row-meta">
+									{#if multi}<span class="who">{f.source.name}</span> ·
+									{/if}{plural(it.rows.length, 'device')}:
+									{it.rows.map((r) => f.device(r.e.device_id)).join(', ')}
+								</div>
+								<button
+									class="link small"
+									type="button"
+									onclick={() => (expanded[it.key] = !open)}
+									aria-expanded={open}
+								>
+									{open ? 'Hide them' : 'Show each one'}
+								</button>
 							</div>
-							<div class="row-meta">
-								{#if multi}<span class="who">{f.source.name}</span> ·
-								{/if}<span class="time" title={dateTime(e.received_at_ms)}>
-									{time(e.received_at_ms)}
-								</span>
-								{#if e.type === 'event' || e.type === 'report'}
-									· {f.device(e.device_id)}{/if}
-								{#if d.text && e.type === 'alert'}
-									· {d.text}{/if}
-							</div>
-							{#if v.status === 'failed'}
-								<p class="small unverified">
-									<Icon name="alert" /> Not verified: {v.reason}. It may not have come from {f.device(
-										e.device_id
-									)} at all.
-								</p>
-							{/if}
-
-							<!-- Content comes from a device: if it doesn't render, only this item fails. -->
-							<svelte:boundary>
-								{#if hasContent(e)}
-									{#if v.status === 'failed'}
-										<p class="muted small">
-											Details not shown, because this item failed its checks.
-										</p>
-									{:else if !secret}
-										<p class="locked small"><Icon name="lock" /> Details encrypted</p>
-									{:else if o === 'loading' || o === undefined}
-										<p class="muted small">Decrypting…</p>
-									{:else if typeof o === 'string'}
-										<p class="muted small">{FAILURE_TEXT[o]}</p>
-									{:else if o.kind === 'event'}
-										<ul class="details small">
-											{#each describeBody(o.body, f.device(e.device_id), Date.now(), f.platform(e.device_id)) as line, i (i)}<li>
-													{line}
-												</li>{/each}
-										</ul>
-										{#if o.body.type === 'flag' && o.body.thumbnail}
-											{@const url = thumbnailUrl(o.body.thumbnail)}
-											{#if url}
-												<img
-													class="thumb"
-													src={url}
-													alt="Blurred thumbnail of the screen"
-													width={o.body.thumbnail.width}
-													height={o.body.thumbnail.height}
-												/>
-											{/if}
-										{/if}
-									{:else}
-										<p class="small">{reportSummary(o.report)}</p>
-										<button
-											class="link small"
-											type="button"
-											onclick={() => (expanded[r.key] = !expanded[r.key])}
-											aria-expanded={!!expanded[r.key]}
-										>
-											{expanded[r.key] ? 'Hide the report' : 'Show the report'}
-										</button>
-										{#if expanded[r.key]}<ReportView report={o.report} />{/if}
-									{/if}
-								{/if}
-								{#snippet failed()}
-									<p class="muted small">{FAILURE_TEXT.unreadable}</p>
-								{/snippet}
-							</svelte:boundary>
 						</div>
-					</div>
-				</li>
+						{#if open}
+							<ul class="rows feed nested">
+								{#each it.rows as r (r.key)}{@render entry(r)}{/each}
+							</ul>
+						{/if}
+					</li>
+				{/if}
 			{/each}
 		</ul>
 	{/each}
@@ -583,6 +636,12 @@
 
 	.tone-good .dot {
 		background: var(--ok);
+	}
+
+	/* A person's daily reports of a day, opened: their rows, indented. */
+	.nested {
+		margin: 0.6rem 0 0 1.4rem;
+		box-shadow: none;
 	}
 
 	.tone-info .dot {

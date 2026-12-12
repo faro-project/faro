@@ -51,6 +51,7 @@
 	import type { DeviceSummary, EnrollCode, Platform } from '#lib/types.ts';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import QrCode from '#lib/ui/QrCode.svelte';
 	import RecipientList from '#lib/ui/RecipientList.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
@@ -488,8 +489,12 @@
 							{#if review?.id === d.device_id && !deleting}
 								<div class="approve">
 									{#if !keyring.for(user.id)}
-										<h3>Unlock your keys to approve {d.name}</h3>
-										<p class="muted">Approving signs this computer's key with your keys.</p>
+										<h3>
+											Unlock your keys to approve {d.name}
+											<Info label="Why your keys are needed">
+												Approving signs this computer's key with your keys.
+											</Info>
+										</h3>
 										<UnlockKeys {user} />
 									{:else}
 										{#if keyChanged(review, d.sign_pubkey)}
@@ -570,12 +575,14 @@
 			{#if adding && !deleting}
 				<div class="card">
 					{#if !keyring.for(user.id)}
-						<h3>Unlock your keys</h3>
-						<p class="muted">
-							The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
-								? 'iPhone'
-								: 'computer'} can check it is joining your account. It is read from your unlocked keys.
-						</p>
+						<h3>
+							Unlock your keys
+							<Info label="Why your keys are needed">
+								The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
+									? 'iPhone'
+									: 'computer'} can check it is joining your account. It is read from your unlocked keys.
+							</Info>
+						</h3>
 						<UnlockKeys {user} />
 					{:else}
 						{#if adding === 'iphone'}
@@ -605,11 +612,14 @@
 										{#if linkState.error}<div class="notice error" role="alert">
 												<p>{linkState.error}</p>
 											</div>{/if}
-										<p>In Faro on the iPhone, scan this code with the camera on the link screen:</p>
-										<QrCode text={link} label="QR code for the iPhone enrollment link" />
-										<p class="muted small">
-											The code is made in {place.here}. The link is never sent anywhere to make it.
+										<p>
+											In Faro on the iPhone, scan this code with the camera on the link screen:
+											<Info label="About this code">
+												The code is made in {place.here}. The link is never sent anywhere to make
+												it.
+											</Info>
 										</p>
+										<QrCode text={link} label="QR code for the iPhone enrollment link" />
 										<p>Or copy the link and paste it into Faro on the iPhone:</p>
 										<pre class="command"><code>{link}</code></pre>
 										<div class="actions inline">
@@ -702,11 +712,14 @@
 										</div>
 										{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
 										<p class="muted small">
-											Using another device? Copy the link and send it to the computer. There, choose
-											<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on a
-											Mac, the tray icon in the notification area on Windows) and paste it. An administrator
-											of the computer approves: on a Mac with their name and password, on Windows in the
-											administrator prompt.
+											Using another device?
+											<Info label="Enrolling from another device">
+												Copy the link and send it to the computer. There, choose
+												<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on
+												a Mac, the tray icon in the notification area on Windows) and paste it. An administrator
+												of the computer approves: on a Mac with their name and password, on Windows in
+												the administrator prompt.
+											</Info>
 										</p>
 										<details>
 											<summary>Or use a terminal</summary>

@@ -10,6 +10,7 @@
 	import DisplayName from '#lib/ui/DisplayName.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import KeysSettings from '#lib/ui/KeysSettings.svelte';
 	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 	import ProposalBlocks from '#lib/ui/groups/ProposalBlocks.svelte';
@@ -109,11 +110,13 @@
 
 		{#if user.roles.member}
 			<form class="card" onsubmit={saveRetention} novalidate>
-				<h2>How long your history is kept</h2>
-				<p class="muted">
-					You can keep things for less time than this instance does, never longer. Your allies are
-					told when you shorten a window. A change applies to what arrives from now on.
-				</p>
+				<h2>
+					How long your history is kept
+					<Info label="About keeping history">
+						You can keep things for less time than this instance does, never longer. Your allies are
+						told when you shorten a window. A change applies to what arrives from now on.
+					</Info>
+				</h2>
 				{#if retention}
 					{#each WINDOWS as w (w.key)}
 						<div class="field days">
@@ -162,21 +165,25 @@
 		{/if}
 
 		<section class="card">
-			<h2>Group proposals</h2>
-			<p class="muted">
-				People in your groups can ask you to be allies. If someone's proposals aren't welcome, you
-				can stop them from sending any, in any group. They aren't told.
-			</p>
+			<h2>
+				Group proposals
+				<Info label="About group proposals">
+					People in your groups can ask you to be allies. If someone's proposals aren't welcome, you
+					can stop them from sending any, in any group. They aren't told.
+				</Info>
+			</h2>
 			<ProposalBlocks />
 		</section>
 
 		<section class="card">
-			<h2>Reach outs</h2>
-			<p class="muted">
-				When someone reaches out to you, you're told right away, after your quiet hours. For each
-				person you can let their reach outs through quiet hours, move them to the digest, or switch
-				them off.
-			</p>
+			<h2>
+				Reach outs
+				<Info label="About reach outs">
+					When someone reaches out to you, you're told right away, after your quiet hours. For each
+					person you can let their reach outs through quiet hours, move them to the digest, or
+					switch them off.
+				</Info>
+			</h2>
 			<ReachOutSettings />
 		</section>
 
