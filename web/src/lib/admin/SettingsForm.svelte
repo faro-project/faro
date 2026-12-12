@@ -16,6 +16,7 @@
 		UpdatesInfo
 	} from '#lib/types.ts';
 	import Icon from '#lib/ui/Icon.svelte';
+	import TimeZoneSelect from '#lib/ui/TimeZoneSelect.svelte';
 
 	let {
 		settings,
@@ -55,6 +56,7 @@
 	let alertDays = $state(seed.retention.alert_days);
 	let graceHours = $state(secsToHours(seed.liveness.grace_secs));
 	let channel = $state(seed.updates.channel);
+	let zone = $state(seed.time_zone ?? 'UTC');
 	/** Whether the mirror has a release to serve; null until known. */
 	let updatesAvailable = $state<boolean | null>(null);
 	let busy = $state(false);
@@ -167,6 +169,7 @@
 			patch.liveness_grace_secs = graceSecs;
 		}
 		if (showUpdates && channel !== baseline.updates.channel) patch.update_channel = channel;
+		if (zone !== (baseline.time_zone ?? 'UTC')) patch.time_zone = zone;
 		return patch;
 	}
 
@@ -188,6 +191,7 @@
 			domains = next.registration.allowed_email_domains.join(', ');
 			graceHours = secsToHours(next.liveness.grace_secs);
 			channel = next.updates.channel;
+			zone = next.time_zone ?? 'UTC';
 			saved = true;
 			onsaved(next);
 		} catch (err) {
@@ -287,6 +291,20 @@
 				Each value must be a whole number from {MIN_DAYS} to {MAX_DAYS}.
 			</span>
 		{/if}
+	</fieldset>
+
+	<fieldset>
+		<legend>Time zone</legend>
+		<div class="field">
+			<label for="instance-tz">
+				Instance time zone
+				<span class="hint">
+					Daily reports run from midnight to midnight in this zone, and the web shows times in it,
+					for everyone who hasn't picked their own zone in Settings.
+				</span>
+			</label>
+			<TimeZoneSelect id="instance-tz" bind:value={zone} />
+		</div>
 	</fieldset>
 
 	{#if showLiveness}

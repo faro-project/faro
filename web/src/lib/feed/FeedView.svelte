@@ -13,7 +13,7 @@
 	// the feed, under the person they concern.
 	import { place } from '#place';
 	import { onDestroy, untrack } from 'svelte';
-	import { count, dateTime, plural } from '../format.ts';
+	import { count, dateTime, dayDiff, plural, time, weekdayDate } from '../format.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { touchesFeed } from '../live-hint.ts';
 	import { onLive } from '../live.ts';
@@ -154,13 +154,10 @@
 	let reportCount = $derived(rows.filter((r) => isReport(r.e)).length);
 
 	function dayLabel(ms: number): string {
-		const d = new Date(ms);
-		const today = new Date();
-		const y = new Date();
-		y.setDate(today.getDate() - 1);
-		if (d.toDateString() === today.toDateString()) return 'Today';
-		if (d.toDateString() === y.toDateString()) return 'Yesterday';
-		return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+		const shift = dayDiff(ms, Date.now());
+		if (shift === 0) return 'Today';
+		if (shift === -1) return 'Yesterday';
+		return weekdayDate(ms);
 	}
 
 	let groups = $derived.by(() => {
@@ -181,10 +178,6 @@
 					: rows.map((row): Item<MemberFeed> => ({ kind: 'row', row }))
 		}));
 	});
-
-	function time(ms: number) {
-		return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-	}
 </script>
 
 {#snippet notices(f: MemberFeed)}

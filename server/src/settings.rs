@@ -30,10 +30,17 @@ pub struct InstanceSettings {
     /// Groups (GROUPS.md §13). Not in the config file: console only.
     #[serde(default)]
     pub groups: GroupSettings,
+    /// The instance's time zone ([`crate::config::InstanceConfig::time_zone`]).
+    #[serde(default = "utc")]
+    pub time_zone: String,
     /// Longer windows that still apply to older data after an admin
     /// shortened retention (see [`RetentionBefore`]).
     #[serde(default)]
     pub retention_before: RetentionBefore,
+}
+
+fn utc() -> String {
+    "UTC".to_owned()
 }
 
 /// A window an admin shortened: data received **before** `since` keeps the
@@ -255,6 +262,7 @@ pub struct StoredSettings {
     pub groups_max_per_user: Option<u32>,
     /// Longer windows still applying to data received before a shortening.
     pub retention_before: Option<RetentionBefore>,
+    pub time_zone: Option<String>,
 }
 
 /// `PATCH /admin/api/settings` body: any subset of fields.
@@ -267,6 +275,7 @@ pub struct SettingsPatch {
     pub liveness_grace_secs: Option<u64>,
     pub update_channel: Option<String>,
     pub groups: Option<GroupSettingsPatch>,
+    pub time_zone: Option<String>,
 }
 
 impl SettingsPatch {
@@ -349,6 +358,9 @@ impl StoredSettings {
         if let Some(c) = &p.update_channel {
             self.update_channel = Some(c.clone());
         }
+        if let Some(z) = &p.time_zone {
+            self.time_zone = Some(z.trim().to_owned());
+        }
         if let Some(g) = &p.groups {
             if let Some(v) = g.enabled {
                 self.groups_enabled = Some(v);
@@ -378,7 +390,7 @@ impl StoredSettings {
     /// (open mode needs domains), as are the retention windows with
     /// `retention_before`, which says which of them were shortened.
     #[allow(clippy::type_complexity)]
-    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 9] {
+    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 10] {
         [
             ("registration", |t, f| {
                 t.registration_mode = f.registration_mode;
@@ -411,6 +423,9 @@ impl StoredSettings {
             }),
             ("groups per person", |t, f| {
                 t.groups_max_per_user = f.groups_max_per_user;
+            }),
+            ("time zone", |t, f| {
+                t.time_zone.clone_from(&f.time_zone);
             }),
         ]
     }
@@ -458,6 +473,7 @@ impl InstanceSettings {
             },
             groups: GroupSettings::default(),
             retention_before: RetentionBefore::default(),
+            time_zone: c.instance.time_zone.clone(),
         }
     }
 
@@ -486,6 +502,9 @@ impl InstanceSettings {
         }
         if let Some(ch) = &stored.update_channel {
             c.updates.channel = ch.clone();
+        }
+        if let Some(z) = &stored.time_zone {
+            c.instance.time_zone = z.clone();
         }
         c.validate()?;
         let r = &c.retention;

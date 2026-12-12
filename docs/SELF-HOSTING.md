@@ -169,6 +169,7 @@ Change these lines (in `nano`, save with Ctrl+O, Enter, and exit with Ctrl+X):
 
 - `FARO_PUBLIC_URL`: `https://` plus your domain, for example `https://faro.yourchurch.org`.
 - `FARO_INSTANCE_NAME`: the name members will see, for example `Grace Church Faro`.
+- `FARO_INSTANCE_TIME_ZONE`: your time zone, for example `America/Chicago` ([the list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)). Daily reports run from midnight to midnight in it, and the web shows times in it. Each person can pick their own in Settings, and you can change this one later under Admin → Settings.
 - `FARO_TLS_ACME_DOMAIN`: your domain again, **without** `https://`, for example `faro.yourchurch.org`.
 - `FARO_TLS_ACME_CONTACT`: your email address (Let's Encrypt writes to it if a certificate has trouble renewing).
 - The `FARO_SMTP_…` lines: your email provider's details ([section 7](#7-email-smtp)). You can leave them for now and add them later, but sign-in and invitations won't work until you do.

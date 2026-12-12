@@ -1177,6 +1177,7 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
                 next_in_secs: 300,
                 acked_through: None,
                 block_list_version: Some(5),
+                report_time_zone: Some("America/Chicago".into()),
             },
         ),
         api(

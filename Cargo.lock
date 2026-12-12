@@ -1531,6 +1531,7 @@ dependencies = [
  "hostname",
  "httpdate",
  "image",
+ "jiff",
  "libc",
  "msi",
  "rand 0.8.8",

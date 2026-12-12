@@ -1,4 +1,5 @@
-// Quiet hours in the browser's time zone (#250).
+// Quiet hours in the person's time zone (#250): the one their Faro settings
+// name, else the browser's.
 //
 // The instance keeps quiet hours as minutes after midnight in an IANA time
 // zone (`time_zone`, for example `America/Chicago`), which it applies with its
@@ -17,17 +18,28 @@
 // elsewhere) shifts the times. Hours saved in a named zone other than the
 // browser's are shifted by the difference between the two zones now.
 
+import { timeZone } from './format.ts';
 import type { QuietHours } from './types.ts';
 
 const DAY = 1440;
 
-/** The browser's offset east of UTC, in minutes, at `ms`. */
+/**
+ * The offset east of UTC, in minutes, at `ms`, of the zone the person lives
+ * by ([`browserZone`]).
+ */
 export function offsetAt(ms: number): number {
-	return -new Date(ms).getTimezoneOffset();
+	const z = timeZone();
+	const named = z === undefined ? undefined : zoneOffsetAt(z, ms);
+	return named ?? -new Date(ms).getTimezoneOffset();
 }
 
-/** The browser's IANA time zone name, if it says one. */
+/**
+ * The IANA time zone the person lives by: the one their Faro settings name
+ * (`format.ts` `timeZone`), else the browser's, if it says one.
+ */
 export function browserZone(): string | undefined {
+	const z = timeZone();
+	if (z) return z;
 	try {
 		return new Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
 	} catch {

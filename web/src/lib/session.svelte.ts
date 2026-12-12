@@ -8,6 +8,7 @@
 
 import { platform } from '#platform';
 import { api, ApiError } from './api.ts';
+import { setTimeZone } from './format.ts';
 import { endorsements } from './keys/endorsements.svelte.ts';
 import { keyring } from './keys/keyring.svelte.ts';
 import type { DeletionCancelled, Me, PendingDeletion, User } from './types.ts';
@@ -25,6 +26,15 @@ class Session {
 	deletion = $state<PendingDeletion | null>(null);
 	/** When this session signed in (from `/v1/me`; 0 until known). */
 	startedAt = $state(0);
+	/**
+	 * The zone times are shown in (`time_zone` in `/v1/me`); '' until known.
+	 * The layout redraws the page when it changes.
+	 */
+	timeZone = $state('');
+	/** The zone the person picked, or null to follow the instance's. */
+	ownTimeZone = $state<string | null>(null);
+	/** The instance's zone. */
+	instanceTimeZone = $state('UTC');
 
 	private pending: Promise<User | null> | null = null;
 	/** Bumped by sign-in and sign-out, so an older answer can't undo them. */
@@ -43,6 +53,7 @@ class Session {
 					this.nameIsDefault = me.name_is_default;
 					this.deletion = me.deletion;
 					this.startedAt = me.session_started_at_ms;
+					this.zones(me);
 				}
 			} catch (e) {
 				if (!(e instanceof ApiError && e.status === 401)) throw e;
@@ -58,6 +69,16 @@ class Session {
 			return this.user;
 		})();
 		return this.pending;
+	}
+
+	/** Take the time zones from a `/v1/me` answer. */
+	zones(me: Pick<Me, 'time_zone' | 'own_time_zone' | 'instance_time_zone'>) {
+		// Older servers don't send them: keep the browser's zone.
+		if (!me.time_zone) return;
+		setTimeZone(me.time_zone);
+		this.ownTimeZone = me.own_time_zone ?? null;
+		this.instanceTimeZone = me.instance_time_zone ?? 'UTC';
+		this.timeZone = me.time_zone;
 	}
 
 	/** After a sign-in or account creation answered with the user. */
@@ -97,6 +118,9 @@ class Session {
 		this.hasKeys = false;
 		this.nameIsDefault = false;
 		this.deletion = null;
+		setTimeZone(undefined);
+		this.timeZone = '';
+		this.ownTimeZone = null;
 	}
 
 	/** Cancel this account's pending deletion; the same people are told. */
