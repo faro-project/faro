@@ -5,7 +5,13 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- Nothing of the app goes into a backup or onto a new phone: the
+         sessions and sealed keys are useless there, and the app's secrets
+         file must not be carried off (ALLY-APP.md §9.6). -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.faro_ally_app"
