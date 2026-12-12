@@ -202,10 +202,29 @@ pub enum AndroidTamper {
     /// A `FLAG_SECURE` window of `app` (its package) is in front. Rust
     /// debounces it like a capture refused for it.
     SecureWindow { app: String },
+    /// The DNS-only VPN is off (BLOCKING.md §10): `filter_off`, urgent. The
+    /// website filter isn't running, so the sites the member chose to block
+    /// aren't blocked. Kotlin raises it once the VPN has been down past its
+    /// grace (a reconnect, a network change), and again if it stays down.
+    FilterOff { cause: FilterOffReason },
     /// Context only (the daily report).
     BatteryOptimizationOn,
     /// Context only (the daily report).
     UsbDebuggingOn,
+}
+
+/// How the DNS-only VPN came to be off, as far as Kotlin can tell.
+/// Mirrors `faro_proto::body::FilterOffCause` for what Android can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum FilterOffReason {
+    /// The VPN stopped: the member turned it off, or the system did.
+    VpnDisconnected,
+    /// Another VPN took over (Android lets only one run).
+    OtherVpn,
+    /// Always-on VPN was turned off for Faro.
+    OnDemandOff,
+    /// Private DNS (DNS over TLS) is on, which the filter can't see into.
+    EncryptedDns,
 }
 
 /// A change in the phone's session, as Kotlin learns it from broadcasts.

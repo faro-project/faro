@@ -37,6 +37,7 @@ The constraints that shape this design. Several rows are behaviours that vary by
 | Doze, App Standby, battery savers and the makers' own background killers (Xiaomi, Samsung, OnePlus, Huawei and others) can stop background work and sometimes kill a foreground service. | Faro asks to be exempt from battery optimisation, and reports when it isn't (context, §8). The heartbeat doesn't depend on the member opening the app. How well this works on each maker's phones is spike S1. |
 | A foreground service must show a persistent notification the member can see. | This fits §12 of ARCHITECTURE.md ("never invisible"). The notification has no stop, pause or hide action (§4). |
 | More than one person can use a phone (multiple users, work profiles, and Private Space on Android 15). Each has its own app installs and its own accessibility settings. | Faro covers the user it is installed in. The documented limits are in §13. Whether capture reaches into a Private Space or a work profile is spike S6. |
+| `VpnService` lets one app at a time take the phone's DNS through a tunnel the member allowed once (a system dialog), with no permission to hold afterwards. Always-on VPN restarts it after a reboot, and Private DNS (DNS over TLS) set to a provider name goes around any DNS filter. Another VPN replaces Faro's. | The web filter is a DNS-only VPN (AND-2, BLOCKING.md §10): it routes only the DNS address and the encrypted-DNS resolvers' addresses into the tunnel, so no other traffic goes through Faro. Faro asks for Always-on VPN at setup and reports the VPN being switched off, replaced, or Always-on turned off, and Private DNS naming a provider (AND-4, §8). Spike K7 confirms Private DNS and "Block connections without VPN" on real phones. |
 | Google has announced that, in the coming years, apps installed on certified devices must come from a **registered developer**, including apps installed outside Play, with roll-out by region starting in 2026. | Something to confirm before the beta, not a fact this document can rely on. It could require the project to register, and it could change how a sideloaded APK is installed. Spike S8. |
 
 ---
@@ -53,7 +54,7 @@ The constraints that shape this design. Several rows are behaviours that vary by
 
 ### Non-goals
 
-- **Blocking apps.** Websites only, when AND-1 to AND-4 are built ([BLOCKING.md §3](BLOCKING.md#3-goals-and-non-goals)). Until then Android Faro watches and blocks nothing.
+- **Blocking apps.** Websites only, with AND-1 to AND-4 ([BLOCKING.md §3](BLOCKING.md#3-goals-and-non-goals)), built and not yet run on a phone. Until a person has confirmed them (§16), treat Android Faro as watching.
 - **Device Owner or MDM mode** (§5.2). It would stop uninstalling, but only by giving whoever sets it up control of the device. Same stalkerware reasoning as in IOS.md §5.
 - **The Google Play Store for the first release** (§11).
 - **Minors.** Faro is for adults (ARCHITECTURE.md §12).
@@ -181,6 +182,10 @@ The same table as [ARCHITECTURE.md §3.7](ARCHITECTURE.md#37-tamper-detection), 
 | Uninstalled without Device Admin, force-stopped, or the phone was factory reset | Instance (no heartbeat) | missed check-in | urgent after the grace period | "Phone-X hasn't checked in for 3h". Nothing more is known |
 | Chain gap, invalid signature, upload stall, clock change | Instance, core | as on desktop | urgent | As on desktop |
 | Leaving Faro on purpose (Settings → Leave Faro) | App | `goodbye` | urgent | "Faro was removed from Phone-X" |
+| The web filter's VPN is switched off, or the system took it for another VPN (`onRevoke()`, and a check of the active network after a grace of 90 seconds) | App: `VpnWatch`, through `poll_tamper` | `FilterOff { cause: vpn_disconnected }`, or `other_vpn` when another VPN is the active network (`AndroidTamper::FilterOff`) | urgent | "Faro's web filter stopped on Phone-X", with the cause |
+| Always-on VPN is turned off for Faro, after it was seen on | App: `VpnWatch` | `FilterOff { cause: on_demand_off }` | urgent | The same, with the cause |
+| Private DNS is set to a provider's name, which the filter can't see into | App: `VpnWatch` | `FilterOff { cause: encrypted_dns }` | urgent | The same, with the cause |
+| A blocked site reached the screen without a blocked lookup for it (the block screen saw it, the filter didn't) | Runtime, from the block screen and the DNS filter (`attach_dns`) | `FilterBypassed` | urgent | "A site you blocked opened anyway" |
 | Battery optimisation is on for Faro (Faro can be stopped in the background) | App | context (`BatteryOptimizationOn`) | none | Listed in the report |
 | USB debugging is on | App | context (`UsbDebuggingOn`) | none | Listed in the report |
 
@@ -349,17 +354,17 @@ Each is sized for one agent in one session, and each leaves its own doc rows rig
 - *Depends on:* #313, #316, #319, #326. *Files:* `crates/faro-android/src/{android,platform,types}.rs`, `apps/android/.../AndroidPlatformBridge.kt`, a new `BootClock.kt`. *Model:* Opus (the delay clock is a security rule).
 - *A person confirms:* on a real phone, ask for an unblock, then reboot, set the clock back and forward, and turn airplane mode on: it keeps waiting and applies no sooner than the delay. That `BOOT_COUNT` changes on a reboot and is readable on each maker's phone.
 
-**AND-2: The DNS-only VPN.** *Decided 2026-12-12; #322 items 1 and 2.*
+**AND-2: The DNS-only VPN.** *Decided 2026-12-12; #322 items 1 and 2. **Built 2026-12-12, not run on a phone:** `crates/faro-android/src/dnsfilter.rs` (`DnsFilter`, `DnsStep`, `tunnel_network()`, `FaroAndroid::attach_dns` and `report_dns`), `FaroVpnService.kt` with protected sockets, a VPN step in setup, the VpnService row in §2. The packet logic is tested on built DNS packets; the VPN itself needs a phone.*
 - *Do:* a UniFFI wrapper over `faro-dnsfilter`'s packet `Session` in `faro-android` (`new`, `handle_packet`, `handle_answer`, `upstream_failed`, `set_upstreams`; the iPhone's is in iOS-only `faro-mobile`), and `FaroVpnService` as in BLOCKING.md §10, with `protect()`ed sockets and **Always-on VPN** asked for at setup. Add the VpnService row to §2 here.
 - *Depends on:* AND-1. *Files:* `crates/faro-android/src/dnsfilter.rs` (new), `crates/faro-android/Cargo.toml`, `apps/android/.../FaroVpnService.kt` (new), `SetupSteps.kt`, `AndroidManifest.xml`. *Model:* Opus.
 - *A person confirms:* BLOCKING.md spike K7 (Private DNS in automatic and strict mode, and "Block connections without VPN" with only DNS routed). That a listed site fails in Chrome and in Firefox, an unlisted one works, and the VPN comes back after a reboot. On a Pixel, a Samsung and a Xiaomi phone.
 
-**AND-3: The block screen.** *Decided 2026-12-12; #322 item 3.*
+**AND-3: The block screen.** *Decided 2026-12-12; #322 item 3. **Built 2026-12-12, not run on a phone:** `BlockScreen.kt`, the address-bar check in `FaroAccessibilityService.kt`, and `FaroAndroid::blocked_host`, `block_screen_shown`, `block_screen_went_back` over the runtime's own `block_screen` hook (`InProcessFrameSource::with_block_screen`, so it is wired on Android now). Drawn with plain views: the overlay is a service window, outside Compose.*
 - *Do:* the accessibility service reads the address bar of the browsers in `BrowserAddressBars.kt` on `TYPE_WINDOW_CONTENT_CHANGED` (debounced), and covers a blocked host with a `TYPE_ACCESSIBILITY_OVERLAY` window with the words "Blocked by Faro. You chose to block example.com." **Go back** is `GLOBAL_ACTION_BACK`. The screen is in Faro's look and also offers **Reach out to my allies…**, which asks before sending, as the computers' block screen does since #391. It tells the runtime what it blocked, for the bypass check ([BLOCKING.md §11](BLOCKING.md#11-how-the-layers-watch-each-other); whether the runtime's `block_screen` hook is wired on Android is not confirmed).
 - *Depends on:* AND-1 (the filter), AND-2 (for the bypass check). *Files:* `FaroAccessibilityService.kt`, `BrowserAddressBars.kt`, a new `BlockScreen.kt`, `ui/Components.kt`, `ScreensTest.kt`. *Model:* Sonnet.
 - *A person confirms:* the overlay shows over each browser in the table and not over allowed pages; it doesn't flicker on scroll; **Go back** works; reach out asks first and sends once; split-screen and landscape; TalkBack reads it.
 
-**AND-4: The blocking tamper rows.** *Decided 2026-12-12; #322 item 5.*
+**AND-4: The blocking tamper rows.** *Decided 2026-12-12; #322 item 5. **Built 2026-12-12, not run on a phone:** `AndroidTamper::FilterOff { cause }` with `FilterOffReason`, `VpnWatch.kt` (the rules, tested on the JVM), the rows in §8 and the ally guide's wording.*
 - *Do:* the four rows in BLOCKING.md §10: the VPN revoked or replaced (`onRevoke()`, and a one-minute check of the active network), Always-on VPN turned off, Private DNS set to a provider name (following K7), and the accessibility switch. They report `FilterOff` with its cause. Add the rows to §8 here and the wording to the ally guide.
 - *Depends on:* AND-2. *Files:* `FaroAccessibilityService.kt`, `FaroVpnService.kt`, `crates/faro-android/src/types.rs`, `docs/ALLY-GUIDE.md`. *Model:* Opus.
 - *A person confirms:* switching the VPN off, turning Always-on off, and setting Private DNS each raise one alert on the instance, with the right cause, once.

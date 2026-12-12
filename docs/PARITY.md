@@ -52,7 +52,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | A window hidden from capture | built | built | no: no Linux desktop is known to let an app keep a window out of a capture (LINUX.md §8, spike L18). Instead: nothing | no: no captures. Instead: nothing | built (`FLAG_SECURE`) |
 | No agent in an account or session | built | built | to build (LINUX.md) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
 | Clock changed | built | built | to build (LINUX.md) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
-| Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | to build: AND-4 |
+| Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | built, not run on a phone: AND-4 (`filter_off` with its cause; `filter_bypassed` from the block screen) |
 | Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
 | Binary integrity check | to build: DSK-1 | built (program-file ACLs only) | to build (LINUX.md) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
 | Model and domain-list integrity | built | built | to build (LINUX.md) | no model. The domain list arrives over the signed channel | built (`integrity_failure`) |
@@ -61,8 +61,8 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | to build: AND-2 |
-| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
+| DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | built, not run on a phone: AND-2 (a DNS-only VPN over the same `faro-dnsfilter`) |
+| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | built, not run on a phone: AND-3 (an accessibility overlay, with the same reach out button) |
 | The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it, and `faro-android`'s test drives a real instance through it; Kotlin can read the filter (AND-1). Nothing enforces it until AND-2 |
 | The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on Kotlin's boot clock (AND-1, built; not run on a phone) |
 | The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | built, not run on a phone: AND-1 (`SystemClock.elapsedRealtime`, `BOOT_COUNT`) |

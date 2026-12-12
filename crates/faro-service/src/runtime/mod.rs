@@ -1281,6 +1281,28 @@ impl ServiceSignals {
     pub fn tamper(&self, signal: TamperSignal) -> bool {
         self.control.try_send(Control::Tamper(signal)).is_ok()
     }
+
+    /// Events from a DNS filter that runs outside the service (Android's
+    /// VPN: bursts and `blocked_summary` buckets, see
+    /// [`dns::dns_event_bodies`]), committed in order. Returns how many the
+    /// core took, from the front; the caller keeps the rest and offers them
+    /// again. `0` if the queue is full, the service is gone or the core
+    /// didn't answer in time.
+    pub async fn dns_events(&self, bodies: Vec<faro_proto::body::EventBody>) -> usize {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .control
+            .try_send(Control::DnsEvents(bodies, tx))
+            .is_err()
+        {
+            return 0;
+        }
+        tokio::time::timeout(Duration::from_secs(30), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(0)
+    }
 }
 
 /// Controls a service started with [`Service::spawn`].

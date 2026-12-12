@@ -1,6 +1,7 @@
 //! [`FaroAndroid`]: enrollment, approval, and faro-service's runtime
 //! embedded in the app process.
 
+use crate::dnsfilter::{DnsFilter, HostSlot};
 use crate::error::{enroll_err, service_err, state_err};
 use crate::platform::{
     map_tamper, mono_clock, KotlinBootClock, KotlinSecretWrap, MonoClock, Shared, ACCESSIBILITY,
@@ -23,6 +24,7 @@ use faro_proto::SignPublicKey;
 use faro_service::client::{ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
 use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, EnrollLink};
+use faro_service::runtime::dns::dns_event_bodies;
 use faro_service::state::{self, StateDir, StateError, StateLock, ENDORSEMENT_FILE, LOCK_FILE};
 use faro_service::{
     say_goodbye, Config, EffectiveFilter, GoodbyeError, GoodbyeOptions, GoodbyeOutcome,
@@ -222,6 +224,9 @@ struct Inner {
     filter: Mutex<BlockFilter>,
     /// Told when [`Inner::filter`] changes (the app's DNS filter and block screen).
     filter_listener: Mutex<Option<Arc<dyn FilterListener>>>,
+    /// The runtime's block screen host while it runs, and what the DNS filter
+    /// last said about itself (`attach_dns`).
+    host: Arc<HostSlot>,
 }
 
 impl Drop for Inner {
@@ -514,6 +519,67 @@ impl FaroAndroid {
         *lock(&self.inner.filter_listener) = listener;
     }
 
+    /// Connect the VPN's DNS filter to the block screen's bypass check
+    /// (BLOCKING.md §11): the lookups it blocks, and whether it runs, are
+    /// told to layer 2, which raises `filter_bypassed` when a blocked site
+    /// reaches the screen anyway. Call it once, right after making the
+    /// filter; it holds on to the runtime's host as it comes and goes.
+    pub fn attach_dns(&self, filter: Arc<DnsFilter>) {
+        filter.attach(self.inner.host.clone());
+    }
+
+    /// Record what the DNS filter has seen (bursts of blocked lookups, and
+    /// the counts of blocked sites per ten minutes) as events, in the
+    /// chain. Call it about once a minute from the VPN service. The filter
+    /// forgets what the core took and keeps the rest, so nothing is lost
+    /// while the runtime is stopped or its queue is full. Blocks; call it
+    /// off the main thread. Returns how many events were recorded.
+    pub fn report_dns(&self, filter: Arc<DnsFilter>, now_ms: i64) -> u32 {
+        let Some(signals) = lock(&self.inner.run).signals.clone() else {
+            return 0;
+        };
+        let (bursts, closed) = filter.pending_events(now_ms);
+        if bursts.is_empty() && closed.is_empty() {
+            return 0;
+        }
+        let nb = bursts.len();
+        let bodies = dns_event_bodies(bursts, closed.clone());
+        let taken = self.inner.block_on(signals.dns_events(bodies)).unwrap_or(0);
+        // Bursts come first, then the buckets, oldest first; the core takes
+        // from the front.
+        let bursts_taken = taken.min(nb);
+        filter.discard_bursts(bursts_taken);
+        filter.put_back(closed.into_iter().skip(taken - bursts_taken));
+        u32::try_from(taken).unwrap_or(u32::MAX)
+    }
+
+    /// Whether `host` (the front browser tab's, without a scheme or port)
+    /// is on the block list, so the accessibility service should draw the
+    /// block screen over it (BLOCKING.md §9). Quick; false while the
+    /// runtime isn't running or has no list. Adult content is blocked here
+    /// only when the instance's list says so, the same as in the DNS
+    /// filter.
+    pub fn blocked_host(&self, host: String) -> bool {
+        self.inner
+            .host
+            .get()
+            .is_some_and(|h| h.decide(&host).is_some())
+    }
+
+    /// The block screen was drawn: counted for the daily report.
+    pub fn block_screen_shown(&self) {
+        if let Some(h) = self.inner.host.get() {
+            h.shown();
+        }
+    }
+
+    /// The member used Go back on the block screen: counted likewise.
+    pub fn block_screen_went_back(&self) {
+        if let Some(h) = self.inner.host.get() {
+            h.went_back();
+        }
+    }
+
     /// Build a problem report (PARITY.md §5) from what the app gathered
     /// and what the core knows: its own status and its own log. Everything is redacted here; only the instance's host
     /// name is kept. Nothing is written or sent: the app shows it and the
@@ -654,6 +720,7 @@ impl FaroAndroid {
         opts.deliver_within = GOODBYE_DELIVER;
         opts.lock_wait = GOODBYE_LOCK_WAIT;
         opts.clock = Some(i.opts.clock.clone());
+        opts.secret_wrap = Some(Arc::new(KotlinSecretWrap(i.shared.platform().clone())));
         let client = i.opts.client.clone();
         let goodbye = async move {
             if let Some(s) = stopping {
@@ -705,6 +772,7 @@ impl FaroAndroid {
                 run: Mutex::default(),
                 filter: Mutex::default(),
                 filter_listener: Mutex::default(),
+                host: Arc::default(),
             }),
         }))
     }
@@ -933,6 +1001,7 @@ impl Inner {
     /// enrollment is cleared after the runtime has let go of the state.
     fn shut_down(&self, run: &mut Run, h: ServiceHandle) {
         run.signals = None;
+        self.host.set(None);
         let retired = self.retired.clone();
         let (dir, clock) = (self.dir.clone(), self.opts.clock.clone());
         let prev = run.stopping.take();
@@ -1102,7 +1171,11 @@ impl Inner {
         let source = InProcessFrameSource::new(self.shared.agent_platform(), self.opts.poll_every)
             .with_label(SESSION)
             .with_capture_permission(ACCESSIBILITY)
-            .with_notice(move |title, body| platform.show_notice(format!("{title}\n\n{body}")));
+            .with_notice(move |title, body| platform.show_notice(format!("{title}\n\n{body}")))
+            .with_block_screen({
+                let slot = self.host.clone();
+                move |host| slot.set(Some(host))
+            });
         let mut b = Service::builder(cfg)
             .clock(self.opts.clock.clone())
             .boxed_frame_source(Box::new(source))

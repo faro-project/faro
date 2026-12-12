@@ -22,6 +22,7 @@ object TamperLog {
         is AndroidTamper.SecureWindow -> "a window that blocks screenshots"
         AndroidTamper.BatteryOptimizationOn -> "battery saving on for Faro"
         AndroidTamper.UsbDebuggingOn -> "USB debugging on"
+        is AndroidTamper.FilterOff -> "web filter off (${signal.cause.name.lowercase()})"
     }
 
     @Synchronized

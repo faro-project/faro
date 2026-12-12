@@ -121,6 +121,12 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
         val adb = Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         tamper.level("usb", adb, AndroidTamper.UsbDebuggingOn)
 
+        // The VPN (BLOCKING.md §10): each cause is one signal until it clears.
+        val vpn = VpnWatch.decide(VpnWatch.snapshot(context))
+        for (cause in VpnWatch.Cause.values()) {
+            tamper.level("vpn:${cause.key}", cause in vpn, AndroidTamper.FilterOff(cause.reason))
+        }
+
         return tamper.drain().also { signals -> signals.forEach { TamperLog.record(context, it) } }
     }
 

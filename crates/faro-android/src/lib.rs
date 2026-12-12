@@ -12,6 +12,7 @@
 //! | Module | Role |
 //! |---|---|
 //! | [`android`] | [`FaroAndroid`]: enrollment, approval, the runtime, status, urgent signals |
+//! | [`dnsfilter`] | [`DnsFilter`]: the DNS-only VPN's filter, and the tunnel's addresses |
 //! | [`platform`] | the adapter from [`AndroidPlatform`] to faro-platform's traits: frame checks, the secure-window debounce, address reduction |
 //! | [`status`] | the status screen's words |
 //! | [`types`] | what Kotlin sees |
@@ -47,6 +48,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod android;
+pub mod dnsfilter;
 mod error;
 pub mod logging;
 pub mod platform;
@@ -54,4 +56,7 @@ pub mod status;
 pub mod types;
 
 pub use android::{AndroidOptions, FaroAndroid, MIN_SERVER_VERSION};
+pub use dnsfilter::{
+    tunnel_network, DnsFilter, DnsFilterStatus, DnsStep, TunnelNetwork, UpstreamServer,
+};
 pub use types::*;

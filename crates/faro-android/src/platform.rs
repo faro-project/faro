@@ -31,14 +31,15 @@
 //! titles to give, and Faro reads none.
 
 use crate::types::{
-    AndroidPlatform, AndroidTamper, CaptureError, PermissionState as AndroidPermission,
-    SecretOpened, SessionEvent, VisibleWindow,
+    AndroidPlatform, AndroidTamper, CaptureError, FilterOffReason,
+    PermissionState as AndroidPermission, SecretOpened, SessionEvent, VisibleWindow,
 };
 use faro_platform::{
     AgentPlatform, AppInfo, BootClock, BootClockReading, BrowserContext, ForegroundInfo, Frame,
     PermissionState, PixelFormat, PlatformError, ScreenCapture, SessionChange, SessionState,
     TamperSignal, TamperSignals, MAX_FRAME_SIDE,
 };
+use faro_proto::body::FilterOffCause;
 use faro_service::source::HIDDEN_FROM_CAPTURE;
 use faro_service::state::{SecretWrap, WrapError};
 use std::collections::HashMap;
@@ -207,6 +208,14 @@ pub fn map_tamper(t: &AndroidTamper) -> Option<TamperSignal> {
         AndroidTamper::DeviceAdminInactive { never_granted } => TamperSignal::PermissionRevoked {
             permission: DEVICE_ADMIN.into(),
             never_granted: *never_granted,
+        },
+        AndroidTamper::FilterOff { cause } => TamperSignal::FilterOff {
+            cause: match cause {
+                FilterOffReason::VpnDisconnected => FilterOffCause::VpnDisconnected,
+                FilterOffReason::OtherVpn => FilterOffCause::OtherVpn,
+                FilterOffReason::OnDemandOff => FilterOffCause::OnDemandOff,
+                FilterOffReason::EncryptedDns => FilterOffCause::EncryptedDns,
+            },
         },
         AndroidTamper::BatteryOptimizationOn => TamperSignal::BatteryOptimizationOn,
         AndroidTamper::UsbDebuggingOn => TamperSignal::UsbDebuggingOn,
@@ -944,6 +953,18 @@ mod tests {
             AndroidTamper::DeviceAdminInactive {
                 never_granted: true,
             },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::VpnDisconnected,
+            },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::OtherVpn,
+            },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::OnDemandOff,
+            },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::EncryptedDns,
+            },
             AndroidTamper::BatteryOptimizationOn,
             AndroidTamper::UsbDebuggingOn,
         ];
@@ -963,12 +984,24 @@ mod tests {
                     permission: "device_admin".into(),
                     never_granted: true
                 },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::VpnDisconnected
+                },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::OtherVpn
+                },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::OnDemandOff
+                },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::EncryptedDns
+                },
                 TamperSignal::BatteryOptimizationOn,
                 TamperSignal::UsbDebuggingOn,
             ]
         );
-        assert!(got[..3].iter().all(|s| !s.is_context_only()));
-        assert!(got[3].is_context_only() && got[4].is_context_only());
+        assert!(got[..7].iter().all(|s| !s.is_context_only()));
+        assert!(got[7].is_context_only() && got[8].is_context_only());
         assert!(r.p.tamper.poll().is_empty(), "drained");
     }
 

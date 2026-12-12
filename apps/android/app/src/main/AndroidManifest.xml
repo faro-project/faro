@@ -96,6 +96,17 @@
                 android:value="@string/fgs_special_use_explanation" />
         </service>
 
+        <!-- Website blocking, layer 1: a DNS-only VPN. Only its own DNS address and the known
+             encrypted-DNS resolvers are routed into it, so no other traffic enters it. -->
+        <service
+            android:name=".FaroVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".FaroAccessibilityService"
             android:exported="true"

@@ -44,7 +44,7 @@ class EnrollActions(
 )
 
 /** The steps a person sees from the link to the end of setup (enrolling shows as confirming). */
-const val ONBOARDING_STEPS = 7
+const val ONBOARDING_STEPS = 8
 
 @Composable
 fun StepLabel(index: Int) = stringResource(R.string.step_label, index + 1, ONBOARDING_STEPS)

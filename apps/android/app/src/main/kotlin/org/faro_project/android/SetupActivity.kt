@@ -34,6 +34,7 @@ class SetupActivity : ComponentActivity() {
                     SetupStep.ACCESSIBILITY -> SetupActions.openAccessibility(this)
                     SetupStep.DEVICE_ADMIN -> SetupActions.requestAdmin(this)
                     SetupStep.BATTERY -> SetupActions.requestBattery(this)
+                    SetupStep.VPN -> SetupActions.requestVpn(this)
                     null -> Unit
                 }
             },
@@ -41,6 +42,7 @@ class SetupActivity : ComponentActivity() {
                 when (step) {
                     SetupStep.NOTIFICATIONS -> SetupActions.openNotificationSettings(this)
                     SetupStep.ACCESSIBILITY -> SetupActions.openAppInfo(this)
+                    SetupStep.VPN -> SetupActions.openVpnSettings(this)
                     else -> Unit
                 }
             },

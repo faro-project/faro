@@ -151,6 +151,11 @@ class StatusActivity : ComponentActivity() {
             p.batteryExempt,
             getString(if (p.batteryExempt) R.string.protection_battery_on else R.string.protection_battery_off),
         ),
+        ProtectionRow(
+            getString(R.string.protection_vpn),
+            p.vpn,
+            getString(if (p.vpn) R.string.protection_vpn_on else R.string.protection_vpn_off),
+        ),
     )
 
     private fun sendReachOut() {
