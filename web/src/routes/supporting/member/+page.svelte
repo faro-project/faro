@@ -14,6 +14,7 @@
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 
 	let memberId = $state('');
@@ -163,10 +164,12 @@
 					{/if}
 				{:else if tab === 'notifications'}
 					<section class="card">
-						<h2>Email notifications about {member.display_name}</h2>
-						<p class="muted">
-							Emails never contain details, only that something happened. Open Faro to read them.
-						</p>
+						<h2>
+							Email notifications about {member.display_name}
+							<Info label="What emails contain">
+								Emails never contain details, only that something happened. Open Faro to read them.
+							</Info>
+						</h2>
 						<NotificationPrefs memberId={member.member_id} about={member.display_name} />
 					</section>
 				{:else}
