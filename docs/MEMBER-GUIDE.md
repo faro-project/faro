@@ -371,6 +371,7 @@ The zip holds one folder of plain-text files, so you can open any of them before
 - To save it somewhere else than the Desktop: `sudo /Library/Faro/bin/faro-service diagnose --output ~/Documents`.
 - To read it all in Terminal without saving anything: `sudo /Library/Faro/bin/faro-service diagnose --print`.
 - Fewer or more log lines: `--lines 500`.
+- On an Android phone: open Faro, then **Settings → Report a problem**. Faro shows what the report holds, and **Show everything** lets you read all of it. **Save and share** then saves the zip for a moment and opens Android's share sheet, where you choose where it goes. Faro never sends it itself and deletes the file when you come back. The report has `permissions.txt` (which of Faro's permissions are on, such as the accessibility service, battery saving and USB debugging) and `system.txt` (the versions of Faro and Android and the phone's model), and the same things are taken out. This is built but hasn't been tried on a phone yet.
 - On Windows: run `& "C:\Program Files\Faro\faro-service.exe" diagnose` in a terminal opened as administrator, and approve the administrator prompt. Faro lists the report's contents before it writes anything, as on a Mac. The file is saved on your Desktop as `faro-report-….zip`, or use `--output <folder>` to save it elsewhere. The tray menu's **Report a problem…** explains this and copies the command.
 
 ## What the beta can't do yet

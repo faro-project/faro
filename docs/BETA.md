@@ -377,6 +377,8 @@ It lists what it will put in the report and writes nothing until you agree: **s*
 
 On Windows, run `& "C:\Program Files\Faro\faro-service.exe" diagnose` in a terminal opened as administrator, and approve the administrator prompt. Faro lists what is in the report before it writes anything: **s** reads all of it, **y** writes it, **n** stops. The file is saved on your Desktop as `faro-report-….zip`; `--output <folder>` saves it elsewhere. The tray menu's **Report a problem…** explains this and copies the command. The report holds the same kind of content as on a Mac, with private details removed: status, versions, the service state, sessions and agents, and recent service and agent logs.
 
+**On an Android phone**, open Faro, then **Settings → Report a problem**. Faro gets the report ready and shows what it holds. Tap **Show everything** to read all of it. Nothing is saved yet. **Save and share** saves the zip for a moment and opens Android's share sheet, where you choose where it goes (an email to the person helping you, for example). Faro never sends it itself, and deletes the file when you come back to the app. It leaves out web addresses, email addresses, names, and the names of your apps and sites, and it never holds keys or screenshots. This is built but hasn't been tried on a phone yet.
+
 Send the zip to **[TO FILL IN: where to send problem reports]**, with a few words on what went wrong and when.
 
 **Operators:** for a problem with the instance itself, send the output of `faro-server doctor` and the relevant log lines ([Troubleshooting](SELF-HOSTING.md#13-troubleshooting)). Never send `faro.env`, `identity.key`, backup files, setup tokens or sign-in links.
