@@ -824,6 +824,12 @@ async fn midnight_rollover_seals_the_day_and_starts_the_next() {
     const MIN: i64 = 60_000;
 
     let w = World::new().await;
+    // The instance names a zone this build doesn't know, so the device
+    // keeps the fixed offset chosen below: no real zone has a midnight a
+    // chosen number of seconds away.
+    let mut settings = w.t.state.settings();
+    settings.time_zone = "Test/Fixed_Offset".to_owned();
+    w.t.state.set_settings(settings);
     let mut dev = w.enroll_device().await;
     // Choose the report UTC offset so local midnight is about 75 s of
     // device time away (well inside the harness's drive budget).
