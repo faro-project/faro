@@ -4,7 +4,11 @@
 //!   remove_explanation?}`: mark one of the caller's own items resolved
 //!   (or not), and attach, replace or remove an explanation.
 //!
-//! Resolved is for the member alone: allies never learn it. An explanation
+//! With `member_id`, someone the caller is an ally of, it marks one of that
+//! person's items resolved for the caller alone (`resolved` only): an ally
+//! tidying their own list. Nobody else is told.
+//!
+//! Resolved is for whoever marked it alone: nobody else ever learns it. An explanation
 //! is a message of kind `explanation`, signed with the member's account key
 //! and sealed to them and to allies of theirs (any subset: people without
 //! keys can't be sealed to), whose `parent_id` is the item's key, so it
@@ -13,6 +17,7 @@
 
 use super::ApiJson;
 use crate::auth::session::SessionUser;
+use crate::db::repo::allies;
 use crate::db::repo::feed_notes::{self, ItemRef};
 use crate::db::repo::group_messages::Audience;
 use crate::error::{AppError, AppResult};
@@ -21,12 +26,16 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use faro_proto::group::{GroupMessageKind, SealedGroupMessage};
+use faro_proto::UserId;
 use serde::Deserialize;
 
 /// `PUT /v1/me/feed-notes` body. Fields left out are left as they are.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutFeedNote {
+    /// Whose item it is; left out: the caller's own.
+    #[serde(default)]
+    pub member_id: Option<String>,
     pub item_key: String,
     #[serde(default)]
     pub resolved: Option<bool>,
@@ -53,6 +62,29 @@ pub async fn put(
         ));
     }
     let now = state.now_ms();
+    if let Some(member) = req.member_id.as_deref().filter(|m| *m != me.as_str()) {
+        // Someone else's item: only the caller's own resolved mark.
+        let member = UserId::new(member.to_owned());
+        if !member.is_well_formed() || !allies::is_active(state.db().pool(), &member, me).await? {
+            return Err(AppError::NotFound);
+        }
+        if req.explanation.is_some() || req.remove_explanation {
+            return Err(AppError::bad_request(
+                "invalid_note",
+                "only the person an item is about can explain it",
+            ));
+        }
+        let mut tx = state.db().begin_write().await?;
+        if !feed_notes::item_exists(&mut *tx, &member, &item).await? {
+            return Err(AppError::NotFound);
+        }
+        if let Some(r) = req.resolved {
+            feed_notes::set_viewer_resolved(&mut tx, me, &member, &req.item_key, &item, r, now)
+                .await?;
+        }
+        tx.commit().await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let mut tx = state.db().begin_write().await?;
     if !feed_notes::item_exists(&mut *tx, me, &item).await? {
         return Err(AppError::NotFound);

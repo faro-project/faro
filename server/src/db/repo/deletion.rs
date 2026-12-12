@@ -77,6 +77,8 @@ pub const USER_COLUMNS: &[(&str, &str, Clears)] = &[
     ("group_epoch_keys", "user_id", Clears::Rows),
     ("group_messages", "author_id", Clears::Rows),
     ("feed_notes", "member_id", Clears::Rows),
+    ("feed_resolved", "viewer_id", Clears::Rows),
+    ("feed_resolved", "member_id", Clears::Rows),
     ("group_message_recipients", "recipient_id", Clears::Rows),
     ("reach_outs", "sender_id", Clears::Rows),
     ("reach_out_recipients", "recipient_id", Clears::Rows),
@@ -190,6 +192,9 @@ pub const PURGE_BY_ID: &[&str] = &[
     "DELETE FROM group_messages WHERE author_id = $1",
     // Their notes on their own activity (resolved marks and explanations).
     "DELETE FROM feed_notes WHERE member_id = $1",
+    // What they marked resolved in other people's activity, and what
+    // their allies marked in theirs.
+    "DELETE FROM feed_resolved WHERE viewer_id = $1 OR member_id = $1",
     "DELETE FROM quiet_hours_bypass WHERE user_id = $1 OR sender_id = $1",
     "DELETE FROM reach_out_prefs WHERE user_id = $1 OR sender_id = $1",
     // Check-ins and replies (§18): their copies of others' posts, then
