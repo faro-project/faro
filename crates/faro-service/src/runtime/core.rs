@@ -54,6 +54,9 @@
 //! timeline records which account was at the screen.
 
 use super::journal::{ReportDays, ReportJournal, SavedTimeline, DAY_MS};
+use super::monthly_notice::{
+    monthly_notice, Allies, Notices, AT_SCREEN_IDLE_SECS, NOTICES_FILE, NOTICE_CHECK_MS,
+};
 use super::net::OutboxHandle;
 use super::status::{ErrorSource, StatusTx};
 use super::supervisor::Supervisor;
@@ -344,10 +347,11 @@ struct Stall {
     reported: bool,
 }
 
-/// The login notice shown in every account's session (§12). The device
-/// knows the instance and its own name, and how many allies the member's
-/// manifest lists, but not their names (the manifest carries ids and keys
-/// only), so it says what it can say truthfully.
+/// The login notice shown in every account's session (§12). It says how
+/// many allies the member's manifest lists and never who they are:
+/// everyone who signs in to the computer sees it (IOS.md §19). The
+/// manifest does carry their names (format 4), for the web app and the
+/// iPhone's own notice.
 pub fn login_notice(
     instance_name: &str,
     device_name: &str,
@@ -566,6 +570,9 @@ pub struct Core {
     lock_disbelieved: bool,
     /// When the timeline is next saved (monotonic).
     next_timeline_save: u64,
+    /// When each account last got the monthly notice (§12).
+    notices: Notices,
+    next_notice_check: u64,
     last_tick_mono: Option<u64>,
     /// Finished report periods whose sealing failed, with their end.
     unsealed: Vec<(ReportJournal, i64)>,
@@ -630,6 +637,15 @@ impl Core {
                 }
             }
         };
+        let notices = match p.state_dir.read_json::<Notices>(NOTICES_FILE) {
+            Ok(v) => v.unwrap_or_default(),
+            Err(e) => {
+                // Unreadable: start again from enrollment. At worst one
+                // notice comes early.
+                tracing::warn!(error = %e, "stored notice times unreadable");
+                Notices::default()
+            }
+        };
         Core {
             clock: p.clock,
             enrollment: p.enrollment,
@@ -678,6 +694,8 @@ impl Core {
             locked_active_ms: 0,
             lock_disbelieved: false,
             next_timeline_save: 0,
+            notices,
+            next_notice_check: 0,
             last_tick_mono: None,
             unsealed: Vec::new(),
             next_report_retry: 0,
@@ -1517,6 +1535,56 @@ impl Core {
         }
     }
 
+    /// Show the monthly notice (§12) in the session at the screen, if its
+    /// account is due one and someone is there to read it.
+    async fn monthly_notice(&mut self, wall: i64) {
+        let Some((session, account)) = self
+            .target
+            .as_ref()
+            .map(|t| (t.session.clone(), t.account.clone()))
+        else {
+            return;
+        };
+        if self.sleeping
+            || self.session.locked
+            || self.session.display_asleep
+            || self.session.idle_secs >= AT_SCREEN_IDLE_SECS
+            || !self
+                .notices
+                .due(&account, self.enrollment.enrolled_at_ms, wall)
+        {
+            return;
+        }
+        let allies = match self.recipients().await {
+            Some(s) => Allies::Count(s.allies().len()),
+            None => Allies::Unknown,
+        };
+        let (title, body) = monthly_notice(
+            &self.enrollment.instance_name,
+            &self.enrollment.instance_url,
+            &self.enrollment.device_name,
+            allies,
+        );
+        if self
+            .source_tx
+            .try_send(SourceCommand::ShowNotice {
+                session: Some(session),
+                title,
+                body,
+            })
+            .is_err()
+        {
+            // Try again at the next check.
+            tracing::warn!("cannot queue the monthly notice");
+            return;
+        }
+        self.notices.shown(&account, wall);
+        if let Err(e) = self.state_dir.write_json(NOTICES_FILE, &self.notices) {
+            // Not saved: the account may get it again after a restart.
+            tracing::warn!(error = %e, "cannot save the notice times");
+        }
+    }
+
     fn update_session_status(&self) {
         let missing: Vec<String> = self
             .absence
@@ -1696,6 +1764,10 @@ impl Core {
         }
         if wall >= self.journal.end_ms() {
             self.rollover(wall).await;
+        }
+        if mono >= self.next_notice_check {
+            self.next_notice_check = mono.saturating_add(NOTICE_CHECK_MS);
+            self.monthly_notice(wall).await;
         }
         if self
             .capture_in_flight

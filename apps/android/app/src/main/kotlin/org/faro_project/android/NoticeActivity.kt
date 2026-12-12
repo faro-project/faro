@@ -12,7 +12,7 @@ import org.faro_project.android.ui.FaroTheme
 import org.faro_project.android.ui.NoticeScreen
 
 /**
- * A full-screen notice from Faro (`show_notice`), such as the monthly list of the member's allies. A
+ * A full-screen notice from Faro (`show_notice`), such as the sign-in notice and the monthly reminder. A
  * window with an OK button, not only a notification, so Focus modes can't silently drop it. It stays
  * pending until the member taps OK.
  */

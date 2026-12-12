@@ -29,6 +29,7 @@ mod goodbye;
 pub mod journal;
 #[cfg(not(target_os = "android"))]
 mod live;
+pub mod monthly_notice;
 mod net;
 pub mod screen;
 pub mod spawn;
