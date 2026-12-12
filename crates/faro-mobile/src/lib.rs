@@ -13,6 +13,7 @@
 //! | [`keys`] | the [`KeyStore`] the platform implements (the Keychain), and [`MemoryKeyStore`] |
 //! | [`store`] | the one database in the app group container |
 //! | [`dnsfilter`] | [`DnsFilter`]: the packet tunnel's DNS filter (`faro-dnsfilter`) |
+//! | [`logging`] | the core's own rotating log file, one per process (the problem report reads it) |
 //! | [`reports`] | summaries without double counting, burst flags, the daily report |
 //! | [`domains`] | the domain bundle from the signed update channel |
 //! | [`types`] | the records and enums Swift sees |
@@ -53,6 +54,7 @@ pub mod dnsfilter;
 pub mod domains;
 pub mod error;
 pub mod keys;
+pub mod logging;
 pub mod reports;
 pub mod store;
 pub mod types;

@@ -82,6 +82,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     // MARK: Lifecycle
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        // The core's log file is one per process (`CoreLink.process`).
+        CoreLink.process = "tunnel"
         queue.async { [self] in
             let filter: DnsFilter
             do {
