@@ -8,7 +8,7 @@ Faro is an accountability tool, not a surveillance tool. A person chooses to ins
 
 There is no central Faro service. A church, a college, a small group or one person runs their own **Faro instance**. The instance operator can't read anyone's reports, with one limit: members and allies use the instance's web app, so they trust its operator not to change that page ([ARCHITECTURE.md §5.3](docs/ARCHITECTURE.md#53-trusting-the-instance-operator)).
 
-> **Status: closed beta, in preparation (0.6.0-beta.1).** The instance, the web app and the Mac, Windows and iPhone clients are built, for a few pilot instances to try first. **Nothing is published to install yet:** the project has no signed release and no update root of trust, and no signed Windows installer. The Android app is still being built. [STATUS.md](docs/STATUS.md) says what is built, what is partly built and what is only planned, dated.
+> **Status: closed beta, in preparation (0.6.1-beta.1).** The instance, the web app and the Mac, Windows and iPhone clients are built, for a few pilot instances to try first. **Nothing is published to install yet:** the project has no signed release and no update root of trust, and no signed Windows installer. The Android app is still being built. [STATUS.md](docs/STATUS.md) says what is built, what is partly built and what is only planned, dated.
 
 ## How it's private by construction
 

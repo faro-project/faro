@@ -2,7 +2,26 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.6.0-beta.1 (in preparation)
+## 0.6.1-beta.1 (in preparation)
+
+The same protocol version as `0.6.0-beta.1`, which was never published. The server adds two database migrations (`0028`, a time zone for each person; `0029`, notes on Activity items) and applies them by itself on start, so a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database keeps everything in it. **Set the instance's time zone** (`FARO_INSTANCE_TIME_ZONE`, or **Admin → Settings**): until you do, it is UTC.
+
+### Added
+
+- **Time zones.** An instance has a time zone, and each person can pick their own in **Settings**. Their computers end each daily report at midnight in it, with daylight saving, and the web shows dates and times in it, so a browser that hides its zone (LibreWolf says UTC) no longer shows times hours off or splits days at the wrong midnight.
+- **Resolve and explain.** A member can mark an item in their own Activity resolved, which hides it until **Show resolved** is ticked; only they are ever told. They can also explain an item ("a medical site for class"): the explanation is signed with their key and sealed to them and their allies, who see it under the item once it checks out. Sending one also resolves the item.
+
+### Changed
+
+- **Calmer pages.** Longer explanations on Home, Blocking, Computers, Allies and Settings sit behind a small "i" that opens on hover or click. A signature shows as a check mark, with who signed it behind the mark.
+- **One row for a day's reports.** Everything shows each person's daily reports of a day as one row that opens to show each computer's; the Reports filter still lists them one by one.
+- **On Windows, the tray icon opens a panel in Faro's look** instead of a plain menu, with the same items. The monitoring notice and Faro's other windows, including the administrator's approval, use the same look. The panel's first line carries the version, for example "This computer is monitored by Faro (0.6.1-beta.1)", on macOS too. The Mac's menu and windows are otherwise unchanged.
+
+### Fixed
+
+- **A reach out refreshes the sender's own pages at once,** as it already did for the people it went to.
+
+## 0.6.0-beta.1 (not published)
 
 The same protocol version as `0.5.0-beta.1`, which was never published. The server adds one database migration (`0027`, a column for signed computer names) and applies it by itself on start, so a `0.4.0-beta.1` or `0.5.0-beta.1` database keeps everything in it. **An instance behind nginx needs the WebSocket lines** now in [SELF-HOSTING.md](docs/SELF-HOSTING.md) for live updates; without them everything still works, at the old pace.
 
