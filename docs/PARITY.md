@@ -54,7 +54,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Clock changed | built | built | to build (LINUX.md) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
 | Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | to build: AND-4 |
 | Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
-| Binary integrity check | to build: DSK-1 | built (program-file ACLs only) | to build (LINUX.md) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
+| Binary integrity check | built (who may write, and the code signature; never run on a Mac: DSK-1. The receipt check, DSK-1b, is to build) | built (program-file ACLs only) | to build (LINUX.md) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
 | Model and domain-list integrity | built | built | to build (LINUX.md) | no model. The domain list arrives over the signed channel | built (`integrity_failure`) |
 
 ### 2.4 Blocking
@@ -207,6 +207,8 @@ For each piece: what the code does today, the design, and where the work is. Tas
 3. **What should be there (the receipt), optional.** `pkgutil --files org.faro-project.pkg` lists what the package installed. A file under `/Library/Faro/bin` or inside the agent app that the receipt doesn't list is reported as `program files: <path> is not in the package`. This needs a spike first: how an update (the update job installs a package) leaves the receipt is not confirmed, and a false alarm here is an urgent alert. It is task DSK-1b and can wait.
 
 **What it is for, and what it is not.** Faro assumes an ally holds the administrator password. Checks 1 and 2 catch a program file that was made writable, replaced, or edited. A member who is an administrator can also stop the service and says so in no signal. Allies then see a missed check-in. This is the same as on Windows.
+
+**Built (DSK-1, checks 1 and 2).** `crates/faro-platform-macos/src/integrity.rs` does the looking; the schedule and the reporting are in `crates/faro-service/src/program_files.rs`, which Windows uses too. A signature failure is reported only when two looks a minute apart find it (an update installs over these files). `faro-service status` has a "Programs" line saying what is checked. The requirement is `ipc.agent_requirement` with the agent's identifier replaced by each program's own (`org.faro-project.service` for the service), because the text names only the agent's. Check 3 is not built.
 
 **Where.** A new `crates/faro-platform-macos/src/integrity.rs`; the reporting loop in `crates/faro-service/src/cli.rs` is pulled out of the Windows-only module so both systems share it; ARCHITECTURE.md §3.7 row "Binary or model integrity failure" and STATUS.md change when it lands.
 

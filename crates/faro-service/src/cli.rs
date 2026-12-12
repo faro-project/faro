@@ -723,6 +723,10 @@ async fn cmd_run_until(
         return Ok(());
     }
     let socket = config.ipc.socket_path.clone();
+    // macOS: what the program files' signatures must satisfy (a build with
+    // no signer, a development one, has none).
+    #[cfg(target_os = "macos")]
+    let signer = config.ipc.effective_agent_requirement();
     let mut b = Service::builder(config);
     if let Some(p) = spawn_agent {
         b = b.spawn_agent(AgentSpawn::new(p, socket));
@@ -740,8 +744,30 @@ async fn cmd_run_until(
     if let Some(tx) = signals {
         let _ = tx.send(service.signals());
     }
+    // macOS: the installed service watches its own program files (Windows
+    // does it in `service_main`).
+    #[cfg(target_os = "macos")]
+    let _program_files = start_program_files_watch(signer, service.signals());
     service.run(shutdown).await?;
     Ok(())
+}
+
+/// macOS: the installed, root service looks at its own program files
+/// every minute (`program_files`). Anything else (a development run, a
+/// test) does not.
+#[cfg(target_os = "macos")]
+fn start_program_files_watch(
+    signer: Option<String>,
+    signals: crate::ServiceSignals,
+) -> AbortOnDrop {
+    if !faro_platform_macos::integrity::installed() {
+        return AbortOnDrop(None);
+    }
+    if signer.is_none() {
+        tracing::info!("program signatures are not checked: this build has no signer requirement");
+    }
+    let watch = crate::program_files::Watch::new(crate::program_files::MacInspector::new(signer));
+    AbortOnDrop(Some(tokio::spawn(watch.run_forever(signals))))
 }
 
 /// Windows: start the launcher of the per-session agents, if this is the
@@ -833,13 +859,8 @@ mod windows {
     use faro_platform_windows::layout;
     use faro_platform_windows::scm::{self, ServiceContext, ServiceControl};
     use faro_platform_windows::ui::approval::{confirm_approval, exit, ApprovalRequest};
-    use std::collections::BTreeSet;
     use std::sync::Mutex;
     use tokio::sync::mpsc;
-
-    /// How often Faro's program files are checked for write access by
-    /// other accounts.
-    const INTEGRITY_EVERY: Duration = Duration::from_secs(60);
 
     /// `status`, `enroll`, `goodbye` and `diagnose` read or write the
     /// service's state directory, which only administrators can open. From
@@ -1119,9 +1140,9 @@ mod windows {
             );
             tokio::pin!(run);
             status.running();
-            let mut integrity = tokio::time::interval(INTEGRITY_EVERY);
+            let mut integrity = tokio::time::interval(crate::program_files::EVERY);
             integrity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut reported: BTreeSet<String> = BTreeSet::new();
+            let mut program_files = crate::program_files::Watch::new(ProgramFiles);
             let result = loop {
                 tokio::select! {
                     r = &mut run => break r,
@@ -1157,7 +1178,7 @@ mod windows {
                     },
                     _ = integrity.tick() => {
                         if let Some(s) = &signals {
-                            check_program_files(s, &mut reported).await;
+                            program_files.look(s).await;
                         }
                     }
                 }
@@ -1177,23 +1198,18 @@ mod windows {
     }
 
     /// Tamper (§3.7): Faro's program files must not be writable by anyone
-    /// but SYSTEM, Administrators and TrustedInstaller. Each offending
-    /// path is reported once per process as an `IntegrityFailure`.
-    async fn check_program_files(signals: &crate::ServiceSignals, reported: &mut BTreeSet<String>) {
-        let found = tokio::task::spawn_blocking(writable_program_files)
-            .await
-            .unwrap_or_default();
-        for rel in found {
-            if !reported.contains(&rel) {
-                tracing::error!(path = %rel, "a Faro program file can be changed by other accounts");
-                // Remembered once the core has taken it (it keeps it until
-                // it commits); a full channel means it is offered again.
-                if signals.tamper(faro_proto::body::TamperSignal::IntegrityFailure {
-                    component: format!("program files: {rel} can be changed by other accounts"),
-                }) {
-                    reported.insert(rel);
-                }
-            }
+    /// but SYSTEM, Administrators and TrustedInstaller
+    /// (`crate::program_files` reports what this finds). Nothing here
+    /// checks the files' contents.
+    struct ProgramFiles;
+
+    impl crate::program_files::Inspector for ProgramFiles {
+        fn writable(&self) -> Vec<String> {
+            writable_program_files()
+        }
+
+        fn signatures(&self) -> Option<Vec<String>> {
+            None
         }
     }
 
