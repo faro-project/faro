@@ -326,7 +326,8 @@ pub async fn create(
         .ok_or_else(|| AppError::internal("reach out vanished"))?;
     let view = outgoing_view(&mut tx, row).await?;
     tx.commit().await?;
-    state.live().inbox(&people);
+    // The sender too: their own list shows it, in every window and app.
+    state.live().inbox(people.iter().chain([me]));
     tracing::info!(
         audience = audience.as_str(),
         recipients = people.len(),
@@ -360,7 +361,9 @@ pub async fn from_device(
     let id = messages::send_reach_out(&mut tx, &state, me, Audience::Allies, None, &people, None)
         .await?;
     tx.commit().await?;
-    state.live().inbox(&people);
+    // The member too: a reach out from a computer or phone shows in their
+    // own list on the web and in Faro Ally.
+    state.live().inbox(people.iter().chain([me]));
     tracing::info!(recipients = people.len(), "reach out sent from a device");
     Ok((
         StatusCode::CREATED,
