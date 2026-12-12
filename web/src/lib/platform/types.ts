@@ -48,7 +48,7 @@ export interface PageUrl {
 export type ReturnTo = 'delete-account' | 'admin-people' | 'replace-key';
 
 /** The device's fingerprint or face check. */
-export type BioMethod = 'touch_id' | 'face_id' | 'optic_id';
+export type BioMethod = 'touch_id' | 'face_id' | 'optic_id' | 'windows_hello' | 'android_biometric';
 
 export interface BioStatus {
 	/**
@@ -80,6 +80,29 @@ export interface Biometric {
 	unlock(): Promise<Uint8Array<ArrayBuffer>>;
 	/** Delete the copy. */
 	disable(): Promise<BioStatus>;
+}
+
+/**
+ * Where the app keeps its secrets (docs/ALLY-APP.md §9.6): the system's
+ * keychain, Credential Manager or keyring, or a file only the user can read.
+ */
+export type SecretPlace =
+	'keychain' | 'credential_manager' | 'keyring' | 'file' | 'keystore' | 'memory';
+
+export interface SecretsStatus {
+	place: SecretPlace;
+	/** On Linux: the secrets are in a file and a keyring is running now. */
+	keyring_offered: boolean;
+}
+
+/** The app's secret store, on the platforms where there is a choice. */
+export interface Secrets {
+	status(): Promise<SecretsStatus>;
+	/**
+	 * Move the secrets from the file to the keyring. Fails with
+	 * `keyring_locked` if the keyring was not unlocked.
+	 */
+	moveToKeyring(): Promise<SecretsStatus>;
 }
 
 /** Pages that only the instance's own website has, never the app. */
@@ -124,6 +147,8 @@ export interface Platform {
 	 * keeps keys in memory only and has nowhere safe to keep a copy.
 	 */
 	readonly biometric: Biometric | null;
+	/** Where the app keeps its secrets. Null in a browser. */
+	readonly secrets: Secrets | null;
 	/**
 	 * Start handing live hints to `emit` (live.ts); returns what stops it. A
 	 * browser opens `/v1/live` itself; the app's core keeps the connection

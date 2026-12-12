@@ -67,5 +67,6 @@ test("the check is called by the system's name for it", () => {
 	assert.equal(bioName('touch_id'), 'Touch ID');
 	assert.equal(bioName('face_id'), 'Face ID');
 	assert.equal(bioName('optic_id'), 'Optic ID');
+	assert.equal(bioName('windows_hello'), 'Windows Hello');
 	assert.equal(bioName(null), 'your fingerprint or face');
 });

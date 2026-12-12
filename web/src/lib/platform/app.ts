@@ -28,6 +28,8 @@ import type {
 	AppInfo,
 	Biometric,
 	BioStatus,
+	Secrets,
+	SecretsStatus,
 	InstanceProbe,
 	PendingLink,
 	PageUrl,
@@ -293,6 +295,11 @@ const biometric: Biometric = {
 	disable: () => call<BioStatus>('bio_disable', { account: keyAccount() })
 };
 
+const secrets: Secrets = {
+	status: () => call<SecretsStatus>('secrets_status'),
+	moveToKeyring: () => call<SecretsStatus>('secrets_move_to_keyring')
+};
+
 export const platform: Platform = {
 	isApp: true,
 	ready: () => (started ??= start()),
@@ -339,6 +346,7 @@ export const platform: Platform = {
 		return a ? { name: a.instance_name, href: appHref('/app') } : null;
 	},
 	biometric,
+	secrets,
 	// The core keeps the connection (on a computer; a phone is told by push)
 	// and sends every account's hints: only the shown account's are this
 	// window's.
