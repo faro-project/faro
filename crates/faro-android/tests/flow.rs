@@ -687,3 +687,95 @@ async fn leaving_says_goodbye_and_clears_the_enrollment() {
     );
     assert!(!core.status().enrolled);
 }
+
+/// PARITY.md §5 (RPT-4): the report is built from what the app gathered
+/// and the core's own log, with the phone's name, people's names and every
+/// host but the instance's taken out. Nothing is written by building it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_problem_report_is_redacted_and_names_only_the_instance() {
+    let w = World::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = approved(&w, dir.path(), FakePhone::new(), None).await;
+
+    // A log line, as the core would have written it on a phone.
+    let mut log = faro_platform::corelog::open(dir.path()).unwrap();
+    std::io::Write::write_all(
+        &mut log,
+        format!(
+            "2026-12-12T10:00:00Z  INFO faro_service: heartbeat ok device={DEVICE_NAME}\n\
+             2026-12-12T10:00:01Z  WARN faro_service: upload failed host=tracker.example.net\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    drop(log);
+
+    let before: Vec<_> = walk(dir.path());
+    let c = core.clone();
+    let report = blocking(move || {
+        c.problem_report(faro_android::ReportFacts {
+            app_version: "0.6.1-beta.1".into(),
+            status: format!("Monitoring is on\nThis phone: {DEVICE_NAME}\nMember: Sam Rivera"),
+            permissions: "accessibility: on\ndevice admin: on".into(),
+            system: "Android 16 (API 36)\nmodel: Pixel 7".into(),
+            tamper: String::new(),
+            private_people: vec!["Sam Rivera".into()],
+        })
+    })
+    .await
+    .expect("a report");
+    assert_eq!(walk(dir.path()), before, "building a report writes nothing");
+
+    assert!(report.file_name.starts_with("faro-report-") && report.file_name.ends_with(".zip"));
+    let text = &report.full_text;
+    assert!(text.contains("heartbeat ok"), "{text}");
+    assert!(text.contains("accessibility: on"));
+    assert!(text.contains("Pixel 7"));
+    assert!(text.contains("core: "), "the core's own status is in it");
+    for private in [DEVICE_NAME, "Rivera", "tracker.example.net"] {
+        assert!(
+            !text.contains(private),
+            "{private} is still in the report:\n{text}"
+        );
+    }
+    assert!(report.summary.contains("logs/faro-core.log"));
+
+    // The zip holds the same files.
+    let files = faro_platform::zipw::read_stored(&report.zip).expect("a readable zip");
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    for name in [
+        "README.txt",
+        "status.txt",
+        "permissions.txt",
+        "system.txt",
+        "tamper.txt",
+    ] {
+        assert!(
+            names.iter().any(|n| n.ends_with(name)),
+            "{name} missing from {names:?}"
+        );
+    }
+    for (name, bytes) in &files {
+        let s = String::from_utf8_lossy(bytes);
+        assert!(!s.contains(DEVICE_NAME) && !s.contains("Rivera"), "{name}");
+    }
+}
+
+fn walk(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u64)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                // Sizes change under a running core (its outbox, its lock);
+                // which files exist is what must not change.
+                out.push((p, 0));
+            }
+        }
+    }
+    out.sort();
+    out
+}

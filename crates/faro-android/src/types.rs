@@ -267,6 +267,53 @@ pub struct AndroidStatus {
     pub problem: Option<String>,
 }
 
+/// What the app gathers for a problem report (PARITY.md §5): text the
+/// core cannot see. Each becomes one file. None may hold a site, an app's
+/// name or a window title; the core redacts them all the same.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ReportFacts {
+    /// The app's version name.
+    pub app_version: String,
+    /// What the status screen shows now.
+    pub status: String,
+    /// The permissions and settings Faro depends on, and whether each is
+    /// as it should be.
+    pub permissions: String,
+    /// Android's version, the phone's model, free storage, battery saver,
+    /// the kind of network.
+    pub system: String,
+    /// The kind and time of each tamper signal the app raised lately
+    /// (a permission turned off, the device admin removed); empty if none.
+    pub tamper: String,
+    /// Names to remove wherever they appear: the member's, as the app
+    /// knows it. The core adds the phone's name itself.
+    pub private_people: Vec<String>,
+}
+
+/// A problem report, built and redacted but not written anywhere. The app
+/// shows `summary` (and `full_text` on request) and writes `zip` to its
+/// cache only when the member chooses to share it.
+#[derive(Clone, uniffi::Record)]
+pub struct ProblemReport {
+    /// The zip's file name (`faro-report-….zip`).
+    pub file_name: String,
+    /// Each file, its size and what it is, and what was taken out.
+    pub summary: String,
+    /// Everything in the report, file after file.
+    pub full_text: String,
+    /// The zip itself.
+    pub zip: Vec<u8>,
+}
+
+impl fmt::Debug for ProblemReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProblemReport")
+            .field("file_name", &self.file_name)
+            .field("zip_len", &self.zip.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Why a call failed. Kotlin sees `FaroAndroidException.<Variant>` with the
 /// message; the variant is what the app acts on.
 #[derive(Debug, thiserror::Error, uniffi::Error)]

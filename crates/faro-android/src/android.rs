@@ -6,13 +6,14 @@ use crate::platform::{map_tamper, mono_clock, MonoClock, Shared, ACCESSIBILITY};
 use crate::status::{android_status, Seen};
 use crate::types::{
     AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, EnrollPreview, EnrolledDevice,
-    FaroAndroidError, LeaveOutcome, ReachOutResult, SessionEvent,
+    FaroAndroidError, LeaveOutcome, ProblemReport, ReachOutResult, ReportFacts, SessionEvent,
 };
 use faro_client::reach_out::{web_reach_out_url, ReachOutOutcome};
 use faro_core::clock::{Clock, SystemClock};
 use faro_core::Outbox;
 use faro_detect::Classifier;
 use faro_ipc::MemberStatus;
+use faro_platform::report;
 use faro_proto::api::Platform;
 use faro_proto::body::{GoodbyeReason, TamperSignal};
 use faro_proto::SignPublicKey;
@@ -484,6 +485,66 @@ impl FaroAndroid {
     /// The status screen's and the notification's state.
     pub fn status(&self) -> AndroidStatus {
         self.inner.status()
+    }
+
+    /// Build a problem report (PARITY.md §5) from what the app gathered
+    /// and what the core knows: its own status and its own log. Everything is redacted here; only the instance's host
+    /// name is kept. Nothing is written or sent: the app shows it and the
+    /// member decides. Works enrolled or not.
+    pub fn problem_report(&self, facts: ReportFacts) -> Result<ProblemReport, FaroAndroidError> {
+        let i = &self.inner;
+        let enrollment = i.dir.enrollment().ok();
+        let host = enrollment.as_ref().and_then(|e| {
+            url::Url::parse(&e.instance_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+        });
+        let device = enrollment.as_ref().map(|e| e.device_name.clone());
+        let hosts: Vec<&str> = device.iter().map(String::as_str).collect();
+        let people: Vec<&str> = facts.private_people.iter().map(String::as_str).collect();
+        let log = crate::logging::read_log(&i.data_dir, report::MAX_FILE_BYTES as u64);
+        // The core's view first, then the screen's: they should agree, and
+        // a report where they don't says so.
+        let s = i.status();
+        let status = format!(
+            "core: {}\n  enrolled: {}\n  active: {}\n  paused: {}\n  problem: {}\n\nscreen:\n{}\n",
+            s.headline,
+            s.enrolled,
+            s.active,
+            s.paused_until_ms.is_some(),
+            s.problem.as_deref().unwrap_or("none"),
+            facts.status
+        );
+        let tamper = if facts.tamper.trim().is_empty() {
+            "none\n".to_owned()
+        } else {
+            facts.tamper.clone()
+        };
+        let report = report::build(
+            report::Phone::Android,
+            &report::Facts {
+                app_version: &facts.app_version,
+                instance_host: host.as_deref(),
+                private_hosts: &hosts,
+                private_people: &people,
+                status: &status,
+                permissions: &facts.permissions,
+                system: &facts.system,
+                tamper: &tamper,
+                blocking: None,
+                core_log: log.as_deref(),
+            },
+            i.opts.clock.wall_ms(),
+        );
+        let zip = report
+            .zip()
+            .map_err(|e| FaroAndroidError::Storage(format!("couldn't build the report: {e}")))?;
+        Ok(ProblemReport {
+            file_name: report.zip_name(),
+            summary: report.summary(),
+            full_text: report.full_text(),
+            zip,
+        })
     }
 
     /// An urgent signal Kotlin learns by callback (device admin
