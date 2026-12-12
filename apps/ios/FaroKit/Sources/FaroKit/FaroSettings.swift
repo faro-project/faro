@@ -4,7 +4,7 @@ import Foundation
 /// hold, written to the app group so the monitor extension can re-apply it
 /// without the core (docs/IOS.md §6.2, §6.3). Plain data, no secrets: it is
 /// the member's own choices. This is the settings in force. A loosening the
-/// member asked for waits in `PendingState` until its time comes.
+/// member asked for waits in the pending file (`ChoicesStore`) until its time comes.
 public struct FaroSettings: Codable, Equatable, Sendable {
     /// The file format. A reader that sees a higher number than it knows
     /// leaves the store alone rather than guessing.

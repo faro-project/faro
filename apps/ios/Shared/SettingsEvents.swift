@@ -16,7 +16,7 @@ enum SettingsEventSender {
     /// good is dropped, because it would block the ones behind it.
     @discardableResult
     static func send(group: AppGroup, core: FaroCore, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Int {
-        let store = ChoicesStore(group: group)
+        let store = ChoicesStore(group: group, engine: RustLoosening())
         guard let events = try? store.claimEvents(nowMs: nowMs), !events.isEmpty else { return 0 }
         var sent = Set<String>()
         var retry = Set<String>()
@@ -40,15 +40,15 @@ enum SettingsEventSender {
         return sent.count
     }
 
-    private static func pending(_ e: SettingsEventRequest) -> PendingLoosening? {
-        guard e.kind != .tightened else { return nil }
-        // An unblock asked for is urgent (docs/BLOCKING.md §18 P1, a
-        // proposal): a loosening that now waits, or one applied at once with
-        // no delay. The core decides the urgency (`settings_change_urgency`).
-        let announces = e.kind == .loosenRequested || (e.kind == .loosenApplied && e.delaySecs == 0)
+    /// An unblock asked for is urgent (docs/BLOCKING.md §18 P1, a proposal):
+    /// a loosening that now waits, or one applied at once with no delay.
+    /// The state machine says which (`announcesRequest`); the core decides
+    /// the urgency (`settings_change_urgency`).
+    private static func pending(_ e: SettingsEvent) -> PendingLoosening? {
+        guard let p = e.pending else { return nil }
         return PendingLoosening(
-            requestedAtMs: e.requestedAtMs, takesEffectAtMs: e.takesEffectAtMs,
-            cancelledAtMs: e.cancelledAtMs, delaySecs: e.delaySecs.map { UInt64(max($0, 0)) },
-            announcesRequest: announces)
+            requestedAtMs: p.requestedAtMs, takesEffectAtMs: p.takesEffectAtMs,
+            cancelledAtMs: p.cancelledAtMs, delaySecs: p.delaySecs,
+            announcesRequest: p.announcesRequest)
     }
 }

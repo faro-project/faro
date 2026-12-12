@@ -507,7 +507,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         // A loosening whose time has come is applied here too (docs/IOS.md
         // §9), whichever of the app, the monitor and the tunnel runs first.
         if let group {
-            _ = try? ChoicesStore(group: group).applyDue(nowMs: Self.nowMs())
+            _ = try? ChoicesStore(group: group, engine: RustLoosening()).applyDue(nowMs: Self.nowMs())
         }
         let config = memberChoices()
         // Unread (no core yet, or the database can't be opened yet): keep

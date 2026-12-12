@@ -140,10 +140,10 @@ final class TamperTests: TemporaryRootTestCase {
         book.sawOff(.settingsCleared, nowMs: 0)
         XCTAssertEqual(book.claim(nowMs: 1_000).map(\.request), [.settingsCleared])
         XCTAssertTrue(book.claim(nowMs: 2_000).isEmpty, "another process is recording it")
-        XCTAssertEqual(book.claim(nowMs: 1_000 + PendingState.claimLeaseMs).count, 1, "the lease lapsed")
+        XCTAssertEqual(book.claim(nowMs: 1_000 + ChoicesStore.claimLeaseMs).count, 1, "the lease lapsed")
         let id = book.pending[0].id
         book.release([id])
-        XCTAssertEqual(book.claim(nowMs: 1_000 + PendingState.claimLeaseMs + 1).count, 1, "released")
+        XCTAssertEqual(book.claim(nowMs: 1_000 + ChoicesStore.claimLeaseMs + 1).count, 1, "released")
         book.complete([id])
         XCTAssertTrue(book.pending.isEmpty)
     }

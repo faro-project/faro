@@ -26,7 +26,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var leave: LeaveFlow?
     /// The settings in force, and the loosenings waiting to take effect.
     @Published private(set) var settings: FaroSettings?
-    @Published private(set) var pending: [PendingChange] = []
+    @Published private(set) var pending: [WaitingChange] = []
+    /// What the first start's migration of an old pending file couldn't keep
+    /// (docs/IOS.md §9): cancelled, so the member has to ask again.
+    @Published private(set) var migrationNotice: LooseningMigration?
     @Published var choicesError: String?
     /// Whether events (a loosening asked for or cancelled, say) still wait
     /// in the outbox, so the allies have not been told yet.
@@ -47,7 +50,7 @@ final class AppModel: ObservableObject {
         self.group = group
         if let group {
             progressStore = SetupProgressStore(group: group)
-            choicesStore = ChoicesStore(group: group)
+            choicesStore = ChoicesStore(group: group, engine: RustLoosening())
         }
         notices.onNotice = { [weak self] in self?.showingNotice = true }
     }
@@ -383,7 +386,7 @@ final class AppModel: ObservableObject {
         await run {
             try await TunnelInstaller.install(
                 instanceName: self.status?.instanceName ?? "",
-                settings: try? self.choicesStore?.read().settings)
+                settings: try? self.choicesStore?.read(nowMs: Self.nowMs()).settings)
             try self.progressStore?.update { $0.tunnelDone = true }
             self.flow.apply(.tunnelInstalled)
             await self.scheduleNotice()
@@ -428,9 +431,10 @@ final class AppModel: ObservableObject {
         if let changed = try? store.applyDue(nowMs: Self.nowMs()), screenTimeOn {
             ScreenTimeEnforcer.apply(changed)
         }
-        guard let snapshot = try? store.read() else { return }
+        guard let snapshot = try? store.read(nowMs: Self.nowMs()) else { return }
         settings = snapshot.settings
-        pending = snapshot.pending.items.sorted { $0.takesEffectAtMs < $1.takesEffectAtMs }
+        pending = snapshot.waiting
+        migrationNotice = store.migrationNotice()
         await TunnelInstaller.updateProviderConfiguration(snapshot.settings)
         await sendSettingsEvents()
     }
@@ -491,13 +495,13 @@ final class AppModel: ObservableObject {
     }
 
     /// The member saved their choices. Tightening applies at once; loosening
-    /// waits for the delay (`PendingState.submit`).
+    /// waits for the delay (the core's `faro_core::loosening`).
     @discardableResult
     func saveChoices(_ draft: FaroSettings) async -> SubmitResult? {
         guard let store = choicesStore else { return nil }
         do {
             let result = try store.submit(draft, nowMs: Self.nowMs())
-            if screenTimeOn, let s = try? store.read().settings { ScreenTimeEnforcer.apply(s) }
+            if screenTimeOn, let s = try? store.read(nowMs: Self.nowMs()).settings { ScreenTimeEnforcer.apply(s) }
             choicesError = nil
             await refreshChoices()
             // The loosening's request goes out now, not with the next
@@ -510,6 +514,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func dismissMigrationNotice() {
+        choicesStore?.clearMigrationNotice()
+        migrationNotice = nil
+    }
+
     func cancelPending(_ id: String) async {
         guard let store = choicesStore else { return }
         switch try? store.cancel(id, nowMs: Self.nowMs()) {
@@ -520,7 +529,7 @@ final class AppModel: ObservableObject {
         default:
             choicesError = nil
         }
-        if screenTimeOn, let s = try? store.read().settings { ScreenTimeEnforcer.apply(s) }
+        if screenTimeOn, let s = try? store.read(nowMs: Self.nowMs()).settings { ScreenTimeEnforcer.apply(s) }
         await refreshChoices()
         await uploadNow()
     }

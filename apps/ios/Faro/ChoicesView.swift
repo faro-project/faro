@@ -25,6 +25,7 @@ struct ChoicesView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
             }
+            if let m = model.migrationNotice { migrationSection(m) }
             if !model.pending.isEmpty { waitingSection }
 
             Section {
@@ -106,10 +107,10 @@ struct ChoicesView: View {
                     Text("Nothing to save.").font(.mono(13, relativeTo: .footnote)).foregroundStyle(Theme.muted)
                 } else {
                     ForEach(Array(diff.tightening.enumerated()), id: \.offset) {
-                        Label($0.element.summary, systemImage: "lock.fill").labelStyle(ChangeLabelStyle(tone: Theme.ok))
+                        Label(summary($0.element), systemImage: "lock.fill").labelStyle(ChangeLabelStyle(tone: Theme.ok))
                     }
                     ForEach(Array(diff.loosening.enumerated()), id: \.offset) {
-                        Label($0.element.summary, systemImage: "clock").labelStyle(ChangeLabelStyle(tone: Theme.warn))
+                        Label(summary($0.element), systemImage: "clock").labelStyle(ChangeLabelStyle(tone: Theme.warn))
                     }
                     if !diff.loosening.isEmpty {
                         Text("The ones with a clock wait \(delayText(effectiveDelay)) before they take effect.")
@@ -140,6 +141,17 @@ struct ChoicesView: View {
 
     // MARK: Waiting
 
+    /// Waiting changes the new build couldn't carry over were cancelled
+    /// (allies were told); they have to be asked for again (docs/IOS.md §9).
+    private func migrationSection(_ m: LooseningMigration) -> some View {
+        Section {
+            Notice(kind: .warn, text: "After an update, \(m.cancelled + m.lost) change\(m.cancelled + m.lost == 1 ? "" : "s") that were waiting to take effect couldn't be kept. They were cancelled, so those things are still blocked. Ask for them again if you still want them.")
+            Button("Dismiss") { model.dismissMigrationNotice() }
+                .buttonStyle(.faroLink)
+        }
+        .faroRows()
+    }
+
     private var waitingSection: some View {
         Section {
             ForEach(model.pending) { item in
@@ -167,8 +179,12 @@ struct ChoicesView: View {
     // MARK: Draft
 
     private var effective: FaroSettings { model.settings ?? .default }
-    private var diff: ChoiceDiff { ChoiceDiff.between(effective, draft) }
-    private var changes: [SettingChange] { diff.tightening + diff.loosening }
+    /// What saving would do, by the core's rules (nothing is saved).
+    private var diff: DiffPreview {
+        (try? iosDiff(settingsJson: effective.jsonText, draftJson: draft.jsonText))
+            ?? DiffPreview(tightening: [], loosening: [])
+    }
+    private var changes: [SettingChangeRecord] { diff.tightening + diff.loosening }
     private var effectiveDelay: Int { effective.loosenDelayHours }
 
     private func binding(for category: String) -> Binding<Bool> {
@@ -239,13 +255,17 @@ struct ChoicesView: View {
 
     private func delayText(_ hours: Int) -> String { ChoiceText.delay(hours) }
 
+    private func summary(_ c: SettingChangeRecord) -> String {
+        SettingChange(key: c.key, old: c.oldValue, new: c.newValue).summary
+    }
+
     private func savedText(_ r: SubmitResult) -> String {
         var parts: [String] = []
         let told = model.eventsQueued ? "your allies will be told as soon as Faro can reach the instance" : "your allies were told"
-        if !r.appliedNow.isEmpty { parts.append("Blocking more is on now.") }
-        if !r.loosenedNow.isEmpty { parts.append("Blocking less took effect now, and \(told).") }
+        if r.appliedNow > 0 { parts.append("Blocking more is on now.") }
+        if r.loosenedNow > 0 { parts.append("Blocking less took effect now, and \(told).") }
         if !r.waiting.isEmpty { parts.append("Blocking less is waiting, and \(told).") }
-        if !r.superseded.isEmpty { parts.append("An earlier change that was waiting was cancelled.") }
+        if r.superseded > 0 { parts.append("An earlier change that was waiting was cancelled.") }
         return parts.joined(separator: " ")
     }
 }
