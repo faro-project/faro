@@ -114,7 +114,7 @@ public struct PendingTamper: Codable, Equatable, Sendable {
     public var request: TamperRequest
     public var atMs: Int64
     /// When a process took it to record it. A claim older than
-    /// `PendingState.claimLeaseMs` lapses, so a process that died mid-way
+    /// `ChoicesStore.claimLeaseMs` lapses, so a process that died mid-way
     /// doesn't hold it forever (the settings events' pattern).
     public var claimedAtMs: Int64?
 }
@@ -219,11 +219,11 @@ public struct TamperBook: Codable, Equatable, Sendable {
 
     /// Takes the requests no other process is recording, oldest first,
     /// marking them claimed (the lease of the settings events,
-    /// `PendingState.claimLeaseMs`).
+    /// `ChoicesStore.claimLeaseMs`).
     public mutating func claim(nowMs: Int64) -> [PendingTamper] {
         var out: [PendingTamper] = []
         for i in pending.indices {
-            if let at = pending[i].claimedAtMs, nowMs - at < PendingState.claimLeaseMs, nowMs >= at { continue }
+            if let at = pending[i].claimedAtMs, nowMs - at < ChoicesStore.claimLeaseMs, nowMs >= at { continue }
             pending[i].claimedAtMs = nowMs
             out.append(pending[i])
         }

@@ -357,7 +357,7 @@ The alerts an iPhone can send, and what to say about each, are in the [ally guid
 - **A restore starts Faro over.** The app's files are kept out of iPhone backups. If you restore a phone or set up a new one from a backup, Faro finds its enrollment without its keys and starts again: enroll the phone again, and your allies see a new phone. Whether iOS honours the exclusion for this folder hasn't been confirmed on a real phone.
 - **Offline removal is invisible at once.** If a member turns off Screen Time access and deletes the app without a connection, the alert never leaves the phone. Allies get a missed check-in instead.
 - **Expected alerts while you test.** Turning off the VPN, Connect On Demand or Screen Time to test them sends the alerts in the ally guide. Tell your allies first, so these don't come as a surprise.
-- **Problem reports from an iPhone.** The report in [section 5](#5-reporting-problems) is made on a Mac or PC. [TO FILL IN: say how an iPhone member sends a problem report.]
+- **Problem reports from an iPhone.** Use **Settings → Report a problem** in the app ([section 5](#5-reporting-problems)). The screen is built but hasn't been tried on a real iPhone yet.
 - **Before the pilot.** [TO FILL IN: confirm that the eight device checks listed in [IOS.md §17](IOS.md#17-spikes-what-to-confirm-on-a-device-first) (Apple features the design depends on and that Apple's documentation doesn't settle) have been answered on real iPhones.]
 
 ---
@@ -376,6 +376,9 @@ It lists what it will put in the report and writes nothing until you agree: **s*
 - Read it before you send it, if you like: it is a folder of plain-text files.
 
 On Windows, run `& "C:\Program Files\Faro\faro-service.exe" diagnose` in a terminal opened as administrator, and approve the administrator prompt. Faro lists what is in the report before it writes anything: **s** reads all of it, **y** writes it, **n** stops. The file is saved on your Desktop as `faro-report-….zip`; `--output <folder>` saves it elsewhere. The tray menu's **Report a problem…** explains this and copies the command. The report holds the same kind of content as on a Mac, with private details removed: status, versions, the service state, sessions and agents, and recent service and agent logs.
+
+
+**On an iPhone,** no computer or password is needed: open Faro, then **Settings → Report a problem**. Faro lists the files the report will hold and what was taken out, and writes nothing yet. **Show everything** prints every file in full so you can read it. **Save and share** then writes the zip and opens the iPhone's share sheet, where you choose where it goes (a mail app, Messages, Files). Faro never sends it itself, and deletes the file when you leave the screen. The report holds the same kind of content as on a computer (status, versions, which permissions are on, the phone's model and free space, the kinds and times of any alerts, and the last lines of Faro's own log), with names, web addresses and sites taken out. It never holds keys, your choices, or the list of what is blocked. *(Written before the screen was tried on a real iPhone: check that the share sheet opens and that the file is gone afterwards.)*
 
 Send the zip to **[TO FILL IN: where to send problem reports]**, with a few words on what went wrong and when.
 

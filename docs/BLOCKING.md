@@ -1,6 +1,6 @@
 # Faro: blocking websites on computers and Android
 
-**Status:** Built on the Mac and Windows clients and in the closed beta, as of 2026-11-29 (the `blocking` epic, #309, is merged). The design below is still the reference, and where it and the code differ, the code is right. **Not built:** blocking on Android ([#322](https://github.com/faro-project/faro/issues/322), §10) and the iPhone taking the shared list ([#323](https://github.com/faro-project/faro/issues/323), §15 phase C). **Never run on a real computer with effect:** [STATUS.md](STATUS.md) and [BETA.md §4.4](BETA.md#44-not-yet-tested-on-real-macs) say which parts are only tested with fakes. Draft v0.1 was written 2026-11-28.
+**Status:** Built on the Mac and Windows clients and in the closed beta, as of 2026-11-29 (the `blocking` epic, #309, is merged). The design below is still the reference, and where it and the code differ, the code is right. **Not built:** blocking on Android ([#322](https://github.com/faro-project/faro/issues/322), §10). The iPhone taking the shared list ([#323](https://github.com/faro-project/faro/issues/323), §15 phase C) is built in its Rust core and tested there, and written in Swift but not compiled or run on a device yet. **Never run on a real computer with effect:** [STATUS.md](STATUS.md) and [BETA.md §4.4](BETA.md#44-not-yet-tested-on-real-macs) say which parts are only tested with fakes. Draft v0.1 was written 2026-11-28.
 **Changes a v1 non-goal:** content **blocking** ([ARCHITECTURE.md §1](ARCHITECTURE.md#non-goals-for-v1)) on the Mac, Windows and Android clients, and the "watch, don't block" decision in [ANDROID.md](ANDROID.md) (§1, §17, §18). Computers and Android phones would **watch and block**: capture and classification are unchanged.
 **Builds on:** the iPhone's blocking ([IOS.md](IOS.md) §7 and §9): `faro-dnsfilter`, the loosening delay and the `settings_change` pending fields ([PROTOCOL.md §3.4](PROTOCOL.md#34-iphone-additions)). It also depends on the member-signed recipient manifest (§5.1) as the pattern for a signed, versioned document, and on the domain category bundle ([DEVELOPMENT.md](DEVELOPMENT.md#the-domain-category-bundle)).
 
@@ -21,7 +21,7 @@ Nothing about browsing leaves the device except the encrypted report to allies, 
 
 ## 2. What exists, and what is missing
 
-*This table is the starting point of the design: it describes the code before the blocking epic. The "Computers" column is now built; [STATUS.md](STATUS.md) says what is built today.*
+*This table is the starting point of the design: it describes the code before the blocking epic. The "Computers" column is now built; [STATUS.md](STATUS.md) says what is built today. The iPhone column has changed too (phase C, [IOS.md §9](IOS.md#the-web-list-joins-the-choices)): its loosening delay runs on `faro_core::loosening` through `faro-mobile`, and it has an inbox key and takes the web list through the same `faro_client::block` and `faro_core::blocklist` code as a computer, joined to its own choices in the tunnel's filter. Its Swift is not yet compiled or run on a device.*
 
 | Piece | iPhone | Computers | Android |
 |---|---|---|---|
@@ -150,7 +150,7 @@ The device compares the new list with what it enforces now:
   - **The cost:** a device that restarts while offline waits longer than the delay, never shorter. The waited times are saved at least every minute, and anything uncertain (an unreadable boot id, a boot clock that went backwards) counts as a restart.
   - **The known limit** (#334): the readings can't tell a boot clock that silently ran slow, or a boot id repeated across a reboot, from a device that was off for longer. If that happens while the member also sets the wall clock, an unblock can apply early by at most what the boot clock lost. Real boot clocks don't run slow or go back unseen, and real boot ids don't repeat (on Windows every service start already counts as a restart), so this is a limit of the model, not a practical way around the delay. It is pinned by a test in `faro_core::loosening::delay_clock`.
   - `takes_effect_at` in the request event is the wall-clock estimate when it was asked for. The event that applies it carries the time it really applied.
-  - The iPhone keeps the wall clock until Phase C (IOS.md §9), where setting the clock back keeps a change waiting and setting it forward is for the clock-skew checks (ARCHITECTURE.md §3.6) to catch.
+  - The iPhone's own choices keep the wall clock (IOS.md §9), where setting the clock back keeps a change waiting and setting it forward is for the clock-skew checks (ARCHITECTURE.md §3.6) to catch. Its copy of the web list waits on the boot clock as a computer does (`faro_platform::apple_boot_clock`, IOS-2); whether the tunnel can read the boot id is not confirmed on a device.
 - **Several devices.** Each device runs its own delay from when it received the list, so a Mac and a phone may unblock a few minutes apart. Each announces it under its own name.
 
 This is the iPhone's state machine (`PendingState` and `ChoiceDiff`, about 250 lines of pure Swift). It moves to Rust as **`faro_core::loosening`**, generic over a list of `(key, old, new)` settings with a tighten/loosen rule per key, with property tests for the clock and cancel cases. Computers and Android use it from the start. The iPhone moves onto it in Phase C.
@@ -416,7 +416,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 | **0: Spikes** | K1 to K8 (§16), on a real Mac, a Windows 11 PC and two Android phones | Every spike answered, this doc at v0.2 |
 | **A: Computers** | §6 to §9, §11 to §13: the list, layer 1 and layer 2 on Mac and Windows, the alerts | Beta on the pilot instances (BETA.md) |
 | **B: Android** | §10 | Android beta |
-| **C: iPhone joins** | The iPhone takes the web list for sites and categories (alongside its own Screen Time choices) and moves its loosening onto `faro_core::loosening` | One list for every device |
+| **C: iPhone joins** | The iPhone takes the web list for sites and categories (alongside its own Screen Time choices) and moves its loosening onto `faro_core::loosening`. Built in Rust and tested against the real instance (IOS-1, IOS-2); the Swift is written, not compiled or run on a device (IOS-3, IOS-4; [IOS.md §16](IOS.md#16-rollout)) | One list for every device |
 | **D: Linux** (design, 2026-12-09) | §10a, with the Linux client ([LINUX.md §19](LINUX.md#19-phases-and-tasks)): layer 1 (NetworkManager, systemd-resolved or `resolv.conf`; nftables) in its wave 1, built and tested in CI without a desktop; layer 2 in its wave 2, after spikes K9, K10 and LINUX.md's L6, L7 and L9 | Blocking on the Linux pilots' computers |
 
 ---

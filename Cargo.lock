@@ -1464,6 +1464,7 @@ dependencies = [
  "faro-crypto",
  "faro-detect",
  "faro-dnsfilter",
+ "faro-platform",
  "faro-proto",
  "faro-server",
  "faro-update",
@@ -1477,6 +1478,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uniffi",
  "url",
  "zeroize",
@@ -1488,6 +1490,7 @@ version = "0.6.1-beta.1"
 dependencies = [
  "crc32fast",
  "faro-proto",
+ "libc",
  "serde",
  "tempfile",
  "thiserror",

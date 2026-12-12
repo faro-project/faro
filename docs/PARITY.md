@@ -63,9 +63,9 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | to build: AND-2 |
 | Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
-| The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
-| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
-| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md): code written for T1: `CLOCK_BOOTTIME` and `boot_id` (type-checked for Linux, never run; LINUX.md §19 status) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
+| The shared block list from the web app | built | built | to build (LINUX.md) | built in Rust (IOS-2: the inbox key published, the list fetched after each heartbeat, checked against the pinned member key and the checkpoint, applied, `block_list_applied` in heartbeats; tests against the real instance); the tunnel's union with the phone's choices and the **From your web list** section are written in Swift, not compiled or run on a device (IOS-4) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
+| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | built in Rust and in Swift, not yet compiled or run on a device: IOS-1, IOS-3 (the old Swift state machine is gone) | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
+| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md): code written for T1: `CLOCK_BOOTTIME` and `boot_id` (type-checked for Linux, never run; LINUX.md §19 status) | the web list's waits: built in Rust (`mach_continuous_time` and `kern.bootsessionuuid`, `faro_platform::apple_boot_clock`, shared with the Mac), not confirmed readable in the tunnel (IOS-2). The phone's own choices: no, the wall clock with the clock-skew checks (BLOCKING.md §7, section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
 | Apps blocked (Screen Time) | no: BLOCKING.md §3 (websites only). Instead: nothing | no: same | no: same | built | no: same |
 
 ### 2.5 Reaching allies, and notices
@@ -81,7 +81,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md): code written for T22: `sudo faro-service diagnose` (type-checked for Linux, never run; LINUX.md §19 status) | to build: RPT-1 to RPT-3, RPT-5 | to build: RPT-1 to RPT-4 |
+| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md): code written for T22: `sudo faro-service diagnose` (type-checked for Linux, never run; LINUX.md §19 status) | built in code, not yet on a device: RPT-3, RPT-5 (the Swift is not compiled yet; §6.6) | to build: RPT-1 to RPT-4 |
 | Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md): code written for T19: signed packages, installed with apt, dnf or pacman (type-checked for Linux, never run; LINUX.md §19 status) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
 | Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
@@ -311,7 +311,7 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 | IOS-2 | The inbox key and the web list in `faro-mobile` | #316 | Opus | IOS.md §16 |
 | IOS-3 | The Choices on the shared loosening, with migration | IOS-1. Xcode | Opus | IOS.md §16 |
 | IOS-4 | The tunnel takes the union; the Choices screen shows the web list | IOS-2, IOS-3. Xcode | Sonnet | IOS.md §16 |
-| IOS-5 | Docs: IOS.md §9, PROTOCOL.md, BLOCKING.md §2 | IOS-3, IOS-4 | Haiku | IOS.md §16 |
+| IOS-5 | Docs: IOS.md §9 and §13, PROTOCOL.md, BLOCKING.md §2 and §15 | IOS-3, IOS-4 | Haiku | IOS.md §16 |
 | RPT-1 to RPT-6 | The phone problem report | see 8.1 | see 8.1 | here |
 | DSK-1 to DSK-6 | Mac and Windows | see 8.2 | see 8.2 | here |
 
@@ -329,7 +329,7 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 
 **Still open.**
 
-- **The iPhone's delay clock.** BLOCKING.md §7 leaves it on the wall clock until Phase C. IOS-1 keeps that. Using a boot clock on the iPhone is not designed and is not confirmed to be readable from the tunnel.
+- **The iPhone's delay clock.** The web list's waits run on the boot clock, as on a Mac (IOS-2); whether the tunnel can read the boot id (`kern.bootsessionuuid`) is not confirmed, and if it can't, the wait is credited only through the instance's times (slower, never sooner). The phone's own choices stay on the wall clock (IOS-1); moving them is not designed.
 - **Where problem reports are sent.** `[TO FILL IN]` in BETA.md §5, for computers and phones.
 
 Lines of [STATUS.md](STATUS.md) that need changing when these land (not edited here): the Android row, "Binary integrity check", "Monthly on-device notice", "Capturing from more than one session on a Mac", the iPhone and Android blocking rows under "Planned".

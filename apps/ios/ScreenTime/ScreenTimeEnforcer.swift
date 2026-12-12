@@ -78,23 +78,18 @@ enum ScreenTimeEnforcer {
         var nowIntact: Bool
     }
 
-    /// Re-applies the settings file in the app group, after applying any
-    /// loosening whose time has come (docs/IOS.md §9; the app, the monitor
-    /// and the tunnel each do this, whichever runs first), and checks the
-    /// store first. It is judged against the settings in force before a
-    /// loosening applied, so a loosening isn't mistaken for the store being
-    /// cleared; one the tunnel applied earlier (it can't write the store)
-    /// leaves a store stricter than the file, which `StoreCheck` takes as
-    /// intact. With no file (setup hasn't run), a file from a newer Faro or
+    /// Re-applies the settings file in the app group and checks the store
+    /// first. A loosening whose time has come is applied by the app or the
+    /// tunnel (docs/IOS.md §9), not here: the monitor can't link the core.
+    /// What they applied leaves a store stricter than the file, which
+    /// `StoreCheck` takes as intact. With no file (setup hasn't run), a file from a newer Faro or
     /// a damaged one, it leaves the store alone and returns nil rather than
     /// guess.
     @discardableResult
     static func reapplySavedSettings(group: AppGroup? = AppGroup.container()) -> Finding? {
         guard let group else { return nil }
-        let inForce = try? SettingsStore(group: group).load()
-        _ = try? ChoicesStore(group: group).applyDue(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         guard let settings = try? SettingsStore(group: group).load() else { return nil }
-        let before = StoreCheck.intact(snapshot(), plan: ScreenTimePlan(inForce ?? settings))
+        let before = StoreCheck.intact(snapshot(), plan: ScreenTimePlan(settings))
         let plan = ScreenTimePlan(settings)
         apply(settings)
         return Finding(wasIntact: before, nowIntact: StoreCheck.intact(snapshot(), plan: plan))

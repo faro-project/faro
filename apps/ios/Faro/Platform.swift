@@ -4,6 +4,7 @@ import FaroKitApp
 import Foundation
 import Network
 import NetworkExtension
+import UIKit
 import UserNotifications
 
 // The three iOS permissions setup asks for, each behind a small type so the
@@ -47,7 +48,9 @@ enum TunnelInstaller {
     /// Demand for every interface (docs/IOS.md §7.1), which triggers iOS's
     /// "Allow Faro to add VPN configurations" prompt the first time, and
     /// starts the tunnel.
-    static func install(instanceName: String, settings: FaroSettings? = nil) async throws {
+    static func install(
+        instanceName: String, settings: FaroSettings? = nil, web: TunnelConfig.WebPart? = nil
+    ) async throws {
         let managers = try await NETunnelProviderManager.loadAllFromPreferences()
         let manager = managers.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?
             .providerBundleIdentifier == providerBundleID }) ?? NETunnelProviderManager()
@@ -57,8 +60,9 @@ enum TunnelInstaller {
         // Shown in Settings → VPN. The tunnel carries DNS only; there is no server.
         proto.serverAddress = "Faro"
         proto.disconnectOnSleep = false
-        // The member's choices, which the tunnel can read before the first unlock.
-        proto.providerConfiguration = TunnelConfig.providerConfiguration(for: settings ?? .default)
+        // The member's choices and the web block list in force, which the
+        // tunnel can read before the first unlock.
+        proto.providerConfiguration = TunnelConfig.providerConfiguration(for: settings ?? .default, web: web)
         manager.protocolConfiguration = proto
         manager.localizedDescription = "Faro"
         manager.onDemandRules = [NEOnDemandRuleConnect()]
@@ -71,24 +75,27 @@ enum TunnelInstaller {
         try manager.connection.startVPNTunnel()
     }
 
-    /// Copies the member's choices into the VPN configuration's
-    /// `providerConfiguration` (docs/IOS.md §7, §9), which the tunnel can
-    /// read before the first unlock. Does nothing if the configuration
-    /// isn't installed yet; `install` writes it then. A running tunnel keeps
-    /// going: it reads `filter.json` for changes.
-    static func updateProviderConfiguration(_ settings: FaroSettings) async {
+    /// Copies the member's choices, and the web block list in force, into
+    /// the VPN configuration's `providerConfiguration` (docs/IOS.md §7, §9),
+    /// which the tunnel can read before the first unlock. Does nothing if
+    /// the configuration isn't installed yet; `install` writes it then. A
+    /// running tunnel keeps going: it reads `filter.json` and the core's
+    /// database for changes.
+    static func updateProviderConfiguration(_ settings: FaroSettings, web: TunnelConfig.WebPart?) async {
         guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences(),
               let m = managers.first(where: {
                   ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundleID
               }),
               let proto = m.protocolConfiguration as? NETunnelProviderProtocol
         else { return }
-        let wanted = TunnelConfig.providerConfiguration(for: settings)
-        let have = proto.providerConfiguration
-        if (have?[TunnelConfig.filterKey] as? String) == (wanted[TunnelConfig.filterKey] as? String),
-           (have?[TunnelConfig.generationKey] as? Int) == (wanted[TunnelConfig.generationKey] as? Int) {
-            return
+        // Without a list read from the core, the copy there is kept.
+        let web = web ?? TunnelConfig.webListVersion(proto.providerConfiguration).flatMap { version in
+            (proto.providerConfiguration?[TunnelConfig.webFilterKey] as? String).map {
+                TunnelConfig.WebPart(json: $0, version: version)
+            }
         }
+        let wanted = TunnelConfig.providerConfiguration(for: settings, web: web)
+        if TunnelConfig.sameChoices(proto.providerConfiguration, wanted) { return }
         proto.providerConfiguration = wanted
         m.protocolConfiguration = proto
         try? await m.saveToPreferences()
@@ -195,6 +202,61 @@ enum DeviceContext {
                 try? FileManager.default.removeItem(atPath: probe)
                 return true
             })
+    }
+}
+
+// MARK: What the problem report reads from the system (docs/PARITY.md §6.2)
+
+enum DeviceFacts {
+    /// The model identifier (`iPhone17,1`), never the phone's name.
+    static var modelIdentifier: String {
+        var info = utsname()
+        uname(&info)
+        return Mirror(reflecting: info.machine).children.reduce(into: "") { id, element in
+            if let v = element.value as? Int8, v != 0 { id.append(Character(UnicodeScalar(UInt8(bitPattern: v)))) }
+        }
+    }
+
+    static var osVersion: String { UIDevice.current.systemVersion }
+
+    static var freeBytes: Int64? {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+    }
+
+    static var lowPowerMode: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
+
+    /// "Wi-Fi", "mobile", "other" or "none": the kind of the current
+    /// network, never its name. Waits for the first answer, at most two seconds.
+    static func networkKind() async -> String {
+        await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
+            let monitor = NWPathMonitor()
+            let queue = DispatchQueue(label: "org.faro-project.ios.report-network")
+            let lock = NSLock()
+            var answered = false
+            func answer(_ kind: String) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !answered else { return }
+                answered = true
+                monitor.cancel()
+                continuation.resume(returning: kind)
+            }
+            monitor.pathUpdateHandler = { path in
+                if path.status != .satisfied {
+                    answer("none")
+                } else if path.usesInterfaceType(.wifi) {
+                    answer("Wi-Fi")
+                } else if path.usesInterfaceType(.cellular) {
+                    answer("mobile")
+                } else {
+                    answer("other")
+                }
+            }
+            monitor.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 2) { answer("unknown") }
+        }
     }
 }
 
