@@ -1377,6 +1377,7 @@ dependencies = [
 name = "faro-platform"
 version = "0.6.1-beta.1"
 dependencies = [
+ "crc32fast",
  "faro-proto",
  "serde",
  "tempfile",
