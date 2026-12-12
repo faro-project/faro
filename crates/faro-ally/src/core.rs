@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use url::Url;
 use zeroize::Zeroizing;
 
+mod live;
+
 /// A sign-in link works for this long after it was asked for (the
 /// instance's `MAGIC_LINK_TTL_MS`).
 const SIGN_IN_TTL_MS: i64 = 15 * 60 * 1000;

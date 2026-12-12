@@ -10,6 +10,9 @@
 	//    list (`min_manifest`). That list is checked against the highest one
 	//    this browser has signed or seen (no rollback to a list that still
 	//    names a removed ally) and shown, names and key ids, before approving.
+	//    It also signs the computer's name (PROTOCOL.md §5, `DeviceName`), so
+	//    allies' feeds can name it; computers approved before that are named
+	//    on the next visit (`device-names.ts`).
 	// 3. Removing an active computer stops its monitoring, so the server
 	//    alerts the member's allies (urgent, can't be switched off).
 
@@ -29,6 +32,7 @@
 	} from '#lib/crypto/proto.ts';
 	import { ago, date, dateTime } from '#lib/format.ts';
 	import { reissueIfNeeded } from '#lib/blocking-api.ts';
+	import { namePath, needsSignedName, signName, type Namer } from '#lib/device-names.ts';
 	import { buildEnrollLink } from '#lib/enroll-link.ts';
 	import { platform } from '#platform';
 	import { anyBehind, lagText } from '#lib/feed/block-settings.ts';
@@ -47,6 +51,7 @@
 	import type { DeviceSummary, EnrollCode, Platform } from '#lib/types.ts';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import QrCode from '#lib/ui/QrCode.svelte';
 	import RecipientList from '#lib/ui/RecipientList.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
@@ -105,6 +110,45 @@
 			loadedFor = u.id;
 			void load();
 		}
+	});
+
+	/** Who signs device names here, once the keys are open. */
+	function namer(): Namer | null {
+		const keys = keyring.for(session.user?.id);
+		const inst = instance.info;
+		if (!keys || !inst) return null;
+		return {
+			instanceId: inst.instance_id,
+			memberId: keys.userId,
+			signSeed: keys.signSeed,
+			signPk: keys.signPk
+		};
+	}
+
+	/** Sign and store `d`'s name. Best effort: allies fall back to other names. */
+	async function nameDevice(d: DeviceSummary, n: Namer): Promise<boolean> {
+		try {
+			await api.put(namePath(d.device_id), signName(d, n, Date.now()));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	// Computers approved before names were signed, or whose name was signed
+	// with keys since replaced, are named for allies once per visit.
+	let namesTried = false;
+	$effect(() => {
+		const n = namer();
+		if (namesTried || !n || !devices || deleting) return;
+		const unnamed = devices.filter((d) => needsSignedName(d, n));
+		namesTried = true;
+		if (unnamed.length === 0) return;
+		void (async () => {
+			let any = false;
+			for (const d of unnamed) any = (await nameDevice(d, n)) || any;
+			if (any) await load();
+		})();
 	});
 
 	// A computer approved before it had a list key, or before blocking was on
@@ -291,6 +335,8 @@
 				}
 				throw e;
 			}
+			const n = namer();
+			if (n) await nameDevice(d, n);
 			const listNote = await reissueList(keys.userId, inst.instance_id, d, body);
 			done = `${d.name} is approved. It starts monitoring within a minute.${listNote}`;
 			review = null;
@@ -406,7 +452,6 @@
 		{#if session.hasKeys && !deleting}
 			<p class="blocking-link">
 				<a href={resolve('/blocking')}>Block websites on your computers</a>
-				<span class="muted">choose what is blocked, and see which computer has which list</span>
 			</p>
 		{/if}
 
@@ -443,8 +488,12 @@
 							{#if review?.id === d.device_id && !deleting}
 								<div class="approve">
 									{#if !keyring.for(user.id)}
-										<h3>Unlock your keys to approve {d.name}</h3>
-										<p class="muted">Approving signs this computer's key with your keys.</p>
+										<h3>
+											Unlock your keys to approve {d.name}
+											<Info label="Why your keys are needed">
+												Approving signs this computer's key with your keys.
+											</Info>
+										</h3>
 										<UnlockKeys {user} />
 									{:else}
 										{#if keyChanged(review, d.sign_pubkey)}
@@ -525,12 +574,14 @@
 			{#if adding && !deleting}
 				<div class="card">
 					{#if !keyring.for(user.id)}
-						<h3>Unlock your keys</h3>
-						<p class="muted">
-							The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
-								? 'iPhone'
-								: 'computer'} can check it is joining your account. It is read from your unlocked keys.
-						</p>
+						<h3>
+							Unlock your keys
+							<Info label="Why your keys are needed">
+								The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
+									? 'iPhone'
+									: 'computer'} can check it is joining your account. It is read from your unlocked keys.
+							</Info>
+						</h3>
 						<UnlockKeys {user} />
 					{:else}
 						{#if adding === 'iphone'}
@@ -560,11 +611,14 @@
 										{#if linkState.error}<div class="notice error" role="alert">
 												<p>{linkState.error}</p>
 											</div>{/if}
-										<p>In Faro on the iPhone, scan this code with the camera on the link screen:</p>
-										<QrCode text={link} label="QR code for the iPhone enrollment link" />
-										<p class="muted small">
-											The code is made in {place.here}. The link is never sent anywhere to make it.
+										<p>
+											In Faro on the iPhone, scan this code with the camera on the link screen:
+											<Info label="About this code">
+												The code is made in {place.here}. The link is never sent anywhere to make
+												it.
+											</Info>
 										</p>
+										<QrCode text={link} label="QR code for the iPhone enrollment link" />
 										<p>Or copy the link and paste it into Faro on the iPhone:</p>
 										<pre class="command"><code>{link}</code></pre>
 										<div class="actions inline">
@@ -657,11 +711,14 @@
 										</div>
 										{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
 										<p class="muted small">
-											Using another device? Copy the link and send it to the computer. There, choose
-											<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on a
-											Mac, the tray icon in the notification area on Windows) and paste it. An administrator
-											of the computer approves: on a Mac with their name and password, on Windows in the
-											administrator prompt.
+											Using another device?
+											<Info label="Enrolling from another device">
+												Copy the link and send it to the computer. There, choose
+												<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on
+												a Mac, the tray icon in the notification area on Windows) and paste it. An administrator
+												of the computer approves: on a Mac with their name and password, on Windows in
+												the administrator prompt.
+											</Info>
 										</p>
 										<details>
 											<summary>Or use a terminal</summary>
@@ -850,11 +907,6 @@
 	.blocking-link {
 		margin: -0.5rem 0 1.5rem;
 		font-size: 0.88rem;
-	}
-
-	.blocking-link .muted {
-		margin-left: 0.5rem;
-		font-size: 0.8rem;
 	}
 
 	.lag {

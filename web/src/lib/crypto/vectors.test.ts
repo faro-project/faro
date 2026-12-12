@@ -32,6 +32,7 @@ import {
 	checkManifest,
 	checkManifestKeys,
 	deviceEndorsementSigningBytes,
+	deviceNameSigningBytes,
 	eventBodyAad,
 	keyRewrapSigningBytes,
 	MANIFEST_FORMAT,
@@ -311,6 +312,7 @@ test('device endorsements and bindings match Rust', () => {
 	const pk = unb64(K.member_sign_pubkey);
 	for (const [name, bytes] of [
 		['device_endorsement', deviceEndorsementSigningBytes],
+		['device_name', deviceNameSigningBytes],
 		['member_binding', memberBindingSigningBytes]
 	] as const) {
 		const s = V[name].signed;

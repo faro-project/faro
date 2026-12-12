@@ -283,14 +283,24 @@ impl Default for DeviceLimitsConfig {
 pub struct InstanceConfig {
     /// Shown to clients at enrollment ("Enroll in *Grace Church Faro*?").
     pub name: String,
+    /// The instance's time zone, an IANA name (`America/New_York`): members'
+    /// computers start each daily report at its midnight, and the web app
+    /// shows times in it, unless a person picks their own zone in Settings.
+    pub time_zone: String,
 }
 
 impl Default for InstanceConfig {
     fn default() -> Self {
         InstanceConfig {
             name: "Faro".to_owned(),
+            time_zone: "UTC".to_owned(),
         }
     }
+}
+
+/// Whether `name` is a time zone this server knows (its bundled database).
+pub fn known_time_zone(name: &str) -> bool {
+    name.len() <= 64 && jiff::tz::TimeZone::get(name).is_ok()
 }
 
 /// Built-in HTTPS (§4.2 "Built-in ACME when given a domain").
@@ -548,6 +558,7 @@ impl Config {
                 "DEV" => self.dev = parse_bool(k, &val)?,
                 "DEV_ALLOW_HTTPS" => self.dev_allow_https = parse_bool(k, &val)?,
                 "INSTANCE_NAME" => self.instance.name = val.trim().to_owned(),
+                "INSTANCE_TIME_ZONE" => self.instance.time_zone = val.trim().to_owned(),
                 "SMTP_HOST" => self.smtp.host = non_empty(&val),
                 "SMTP_PORT" => self.smtp.port = Some(parse_num(k, &val)?),
                 "SMTP_USERNAME" => self.smtp.username = non_empty(&val),
@@ -646,6 +657,14 @@ impl Config {
             return invalid("instance.name must be 1-80 printable characters".into());
         }
         self.instance.name = name.to_owned();
+        let zone = self.instance.time_zone.trim().to_owned();
+        if !known_time_zone(&zone) {
+            return invalid(format!(
+                "instance.time_zone {zone:?} is not a known time zone (use a name such as \
+                 America/New_York or UTC)"
+            ));
+        }
+        self.instance.time_zone = zone;
 
         let mut domains = Vec::new();
         for d in &self.registration.allowed_email_domains {

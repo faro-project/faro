@@ -42,7 +42,8 @@ tracing-subscriber.workspace = true
 clap.workspace = true
 
 tokio.workspace = true
-axum.workspace = true
+# `ws`: live hints (crate::live).
+axum = { workspace = true, features = ["ws"] }
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["timeout"] }
 # The listener serves connections itself, with a timer, so it can bound
@@ -80,4 +81,5 @@ tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
+tokio-tungstenite = "0.29"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }

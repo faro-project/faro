@@ -17,7 +17,7 @@ import type {
 	ServerAlertKind,
 	TamperSignal
 } from '../types.ts';
-import { date } from '../format.ts';
+import { date, dateTime, dayDiff, time } from '../format.ts';
 import { describeBlockSetting, unblockTitle } from './block-settings.ts';
 import { describeIosSetting, type Tense } from './ios-settings.ts';
 
@@ -568,14 +568,8 @@ export function hostsByCategory(
 
 /** "today at 21:04", "tomorrow at 21:04", or a date and time. */
 export function whenText(ms: number, now: number): string {
-	const d = new Date(ms);
-	const t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-	const n = new Date(now);
-	const dayShift = Math.round(
-		(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() -
-			new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime()) /
-			86400_000
-	);
+	const t = time(ms);
+	const dayShift = dayDiff(ms, now);
 	if (dayShift === 0) return `today at ${t}`;
 	if (dayShift === 1) return `tomorrow at ${t}`;
 	if (dayShift === -1) return `yesterday at ${t}`;
@@ -695,7 +689,7 @@ export function describeBody(
 		case 'paused':
 			return [
 				b.reason ? `Reason given: ${b.reason}` : 'No reason given.',
-				...(b.until_ms ? [`Until ${new Date(b.until_ms).toLocaleString()}.`] : [])
+				...(b.until_ms ? [`Until ${dateTime(b.until_ms)}.`] : [])
 			];
 		case 'resumed':
 			return ['Monitoring is running again.'];

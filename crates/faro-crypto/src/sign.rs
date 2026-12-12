@@ -4,7 +4,8 @@ use crate::CryptoError;
 use ed25519_dalek::Signer;
 use faro_proto::api::{Heartbeat, SignedHeartbeat};
 use faro_proto::keys::{
-    DeviceEndorsement, KeyRewrap, MemberEncKeyBinding, PersonEndorsement, RecipientManifest, Signed,
+    DeviceEndorsement, DeviceName, KeyRewrap, MemberEncKeyBinding, PersonEndorsement,
+    RecipientManifest, Signed,
 };
 use faro_proto::report::ReportHeader;
 use faro_proto::roster::{RosterEntry, RosterSnapshot};
@@ -27,6 +28,7 @@ impl_signed_bytes!(
     EventHeader,
     PersonEndorsement,
     DeviceEndorsement,
+    DeviceName,
     KeyRewrap,
     MemberEncKeyBinding,
     RecipientManifest,

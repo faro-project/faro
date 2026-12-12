@@ -236,6 +236,37 @@ pub async fn touch_login<'e>(
 }
 
 /// Change an account's display name (already normalized).
+/// The person's own time zone, if they picked one (else the instance's
+/// applies: [`crate::AppState::time_zone_of`]).
+pub async fn time_zone<'e>(
+    e: impl Executor<'e, Database = Any>,
+    id: &UserId,
+) -> Result<Option<String>, sqlx::Error> {
+    let row = sqlx::query("SELECT time_zone FROM users WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_optional(e)
+        .await?;
+    Ok(match row {
+        Some(r) => r.try_get("time_zone")?,
+        None => None,
+    })
+}
+
+/// Set (or with `None` clear) the person's own time zone. The caller checks
+/// the name ([`crate::config::known_time_zone`]).
+pub async fn set_time_zone<'e>(
+    e: impl Executor<'e, Database = Any>,
+    id: &UserId,
+    zone: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE users SET time_zone = $1 WHERE id = $2")
+        .bind(zone)
+        .bind(id.as_str())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_display_name<'e>(
     e: impl Executor<'e, Database = Any>,
     id: &UserId,

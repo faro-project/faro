@@ -45,7 +45,7 @@ use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use faro_proto::api::{ChainLink, FeedItem, Platform, ServerAlertKind};
-use faro_proto::keys::{DeviceEndorsement, Signed};
+use faro_proto::keys::{DeviceEndorsement, DeviceName, Signed};
 use faro_proto::report::ReportHeader;
 use faro_proto::{DeviceId, EventHeader, Signature, UserId};
 use serde::{Deserialize, Serialize};
@@ -110,12 +110,48 @@ pub struct FeedResponse {
     /// none (never endorsed) is left out. Absent from older instances.
     #[serde(default)]
     pub device_endorsements: BTreeMap<String, Signed<DeviceEndorsement>>,
+    /// The member-signed name of each device in `items` that has one
+    /// (`device_id` to `Signed<DeviceName>`, PROTOCOL.md §5), as the member
+    /// uploaded it: what a reader without the member's device list (an ally)
+    /// names the device by, once it verifies under the member's key. Absent
+    /// from older instances.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_names: BTreeMap<String, Signed<DeviceName>>,
     /// Which block list each of the member's devices has applied
     /// (BLOCKING.md 6.3), for the lag warning. Absent until the member has
     /// a list, and from older instances. The versions are what the instance
     /// already sees in plaintext.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_lists: Option<BlockListStatus>,
+    /// The member's notes on items in `items` (item key, as `entryKey` in
+    /// the web app, to note): their signed explanation, which every reader
+    /// gets, and when the reader themself marked it resolved.
+    /// Absent from older instances.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, FeedNote>,
+}
+
+/// A member's note on one feed item ([`crate::api::feed_notes`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedNote {
+    /// When the reader marked it resolved: the member on their own item, an
+    /// ally on one of theirs. Only whoever marked it is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at_ms: Option<i64>,
+    /// Signed by the member, sealed to them and their allies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<faro_proto::group::SealedGroupMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explained_at_ms: Option<i64>,
+}
+
+/// The key a reader files a feed item under (`entryKey` in the web app).
+pub fn item_key(item: &FeedItem) -> String {
+    match item {
+        FeedItem::Event { device_id, seq, .. } => format!("e:{}:{seq}", device_id.as_str()),
+        FeedItem::Report { report_id, .. } => format!("r:{report_id}"),
+        FeedItem::Alert { alert_id, .. } => format!("a:{alert_id}"),
+    }
 }
 
 /// The member's latest block list version and what each device reports.
@@ -243,6 +279,7 @@ pub async fn get_feed(
     }
     let mut device_platforms = BTreeMap::new();
     let mut device_endorsements = BTreeMap::new();
+    let mut device_names = BTreeMap::new();
     let wanted: std::collections::HashSet<&str> = items
         .iter()
         .filter_map(|e| match &e.item {
@@ -262,6 +299,13 @@ pub async fn get_feed(
             if wanted.contains(id.as_str()) {
                 if let Some(e) = parse_stored::<Signed<DeviceEndorsement>>(&json) {
                     device_endorsements.insert(id.as_str().to_owned(), e);
+                }
+            }
+        }
+        for (id, json) in devices::name_sigs_for_owner(&mut *conn, &member).await? {
+            if wanted.contains(id.as_str()) {
+                if let Some(n) = parse_stored::<Signed<DeviceName>>(&json) {
+                    device_names.insert(id.as_str().to_owned(), n);
                 }
             }
         }
@@ -285,11 +329,43 @@ pub async fn get_feed(
                 .collect(),
         }),
     };
+    let own = s.user.id == member;
+    let keys: std::collections::HashSet<String> = items.iter().map(|e| item_key(&e.item)).collect();
+    let mut notes = BTreeMap::new();
+    for n in crate::db::repo::feed_notes::for_items(&mut *conn, &member, &keys).await? {
+        let note = FeedNote {
+            resolved_at_ms: n.resolved_at_ms.filter(|_| own),
+            explanation: n.explanation,
+            explained_at_ms: n.explained_at_ms,
+        };
+        if note.resolved_at_ms.is_some() || note.explanation.is_some() {
+            notes.insert(n.item_key, note);
+        }
+    }
+    if !own {
+        // An ally's own marks on this person's items.
+        let marks =
+            crate::db::repo::feed_notes::viewer_resolved(&mut *conn, &s.user.id, &member).await?;
+        for (key, at) in marks {
+            if keys.contains(&key) {
+                notes
+                    .entry(key)
+                    .or_insert(FeedNote {
+                        resolved_at_ms: None,
+                        explanation: None,
+                        explained_at_ms: None,
+                    })
+                    .resolved_at_ms = Some(at);
+            }
+        }
+    }
     Ok(Json(FeedResponse {
+        notes,
         block_lists,
         member_id: member,
         device_platforms,
         device_endorsements,
+        device_names,
         items,
         next_cursor,
         has_more,

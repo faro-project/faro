@@ -16,6 +16,7 @@
 	import ReachOut from '#lib/ui/ReachOut.svelte';
 	import ReachOuts from '#lib/ui/ReachOuts.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import WebOnlyLink from '#lib/ui/WebOnlyLink.svelte';
 
 	let reachOutVersion = $state(0);
@@ -167,8 +168,11 @@
 			<div>
 				<h2 id="h-reach">Struggling?</h2>
 				<p class="muted small">
-					Reach out to your allies. They're told right away, without any details. To reach a group's
-					facilitators or people, use the Struggling? card on that group's page.
+					Reach out to your allies.
+					<Info label="About reaching out">
+						They're told right away, without any details. To reach a group's facilitators or people,
+						use the Struggling? card on that group's page.
+					</Info>
 				</p>
 			</div>
 			<ReachOut user={u} openNow={reachOutNow} onsent={() => reachOutVersion++} />
@@ -256,7 +260,7 @@
 						{/each}
 					</ul>
 				{/if}
-				<a class="button secondary" href={resolve('/supporting')}>Open</a>
+				<a class="button secondary small" href={resolve('/supporting')}>Open Supporting</a>
 			</section>
 		{/if}
 

@@ -1,6 +1,7 @@
 import type { AccountPublicKeys } from './crypto/account.ts';
 import type {
 	DeviceEndorsement,
+	DeviceName,
 	DeviceInboxKey,
 	ManifestRef,
 	MemberEncKeyBinding,
@@ -9,6 +10,7 @@ import type {
 	Signed
 } from './crypto/proto.ts';
 import type { EncryptedItem } from './crypto/seal.ts';
+import type { SealedGroupMessage } from './crypto/group.ts';
 import type { EventHeader, ReportHeader } from './crypto/event.ts';
 
 export type { AccountPublicKeys, EncryptedItem, ManifestRef, RecipientManifest, Signed };
@@ -59,6 +61,16 @@ export interface Me {
 	deletion: PendingDeletion | null;
 	/** The display name is still the one signing in gave the account. */
 	name_is_default: boolean;
+	/**
+	 * The IANA zone the person lives by: their own, else the instance's.
+	 * Their devices' report days end at its midnight, and the web shows
+	 * times in it.
+	 */
+	time_zone: string;
+	/** The zone the person picked, if any; null follows the instance's. */
+	own_time_zone: string | null;
+	/** The instance's zone, set by its administrator. */
+	instance_time_zone: string;
 }
 
 // ---- Account deletion ------------------------------------------------------
@@ -127,6 +139,8 @@ export interface InstanceSettings {
 	};
 	/** Groups (docs/GROUPS.md §13). */
 	groups: GroupSettings;
+	/** IANA zone: report days for people who haven't picked their own. */
+	time_zone: string;
 }
 
 /** `GET /v1/updates`: what the instance's update mirror offers. */
@@ -148,6 +162,7 @@ export interface SettingsPatch {
 	liveness_grace_secs?: number;
 	update_channel?: string;
 	groups?: Partial<GroupSettings>;
+	time_zone?: string;
 }
 
 /** `GET /admin/api/overview`: configuration and aggregate counts only. */
@@ -483,6 +498,12 @@ export interface DeviceSummary {
 	block_list_applied?: number;
 	/** The member's latest block list version; absent when there is none. */
 	block_list_version?: number;
+	/**
+	 * The member-signed name, once one was stored (PROTOCOL.md §5). Not
+	 * trusted: the Computers page signs again when it doesn't verify under
+	 * the member's key or names something else.
+	 */
+	signed_name?: Signed<DeviceName>;
 }
 
 /** `POST /v1/me/enroll-codes` */
@@ -574,6 +595,11 @@ export interface InviteAccepted {
 	state: LinkState;
 }
 
+/** `POST /v1/invites/{token}/join`: a signed-in account redeems a member invitation. */
+export interface InviteJoined {
+	user: User;
+}
+
 // ---- Feed ----------------------------------------------------------------
 
 export type Urgency = 'none' | 'normal' | 'urgent';
@@ -662,8 +688,24 @@ export interface FeedResponse {
 	device_platforms?: Record<string, Platform>;
 	/** The member-signed endorsement of each device in `items`. */
 	device_endorsements?: Record<string, Signed<DeviceEndorsement>>;
+	/** The member-signed name of each device in `items` that has one (PROTOCOL.md §5). */
+	device_names?: Record<string, Signed<DeviceName>>;
 	/** Which block list each device has (BLOCKING.md §6.3); absent until there is a list. */
 	block_lists?: BlockListStatus;
+	/** The member's notes on items in `items`, by `entryKey`. Absent from older instances. */
+	notes?: Record<string, FeedNote>;
+}
+
+/**
+ * Notes on a feed item (`PUT /v1/me/feed-notes`): the member's explanation,
+ * and whether the reader marked it resolved for themself.
+ */
+export interface FeedNote {
+	/** When the member marked it resolved. Only the member is told. */
+	resolved_at_ms?: number;
+	/** Signed by the member, sealed to them and their allies; checked by the reader. */
+	explanation?: SealedGroupMessage;
+	explained_at_ms?: number;
 }
 
 /** `GET /v1/ally/feed` `block_lists`: the lag warning's source. */

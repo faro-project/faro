@@ -1,8 +1,8 @@
 // Paging through `GET /v1/ally/feed`, apart from `feed.ts` so it can be
 // tested without the API client: `get` is the request.
 
-import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
-import type { BlockListStatus, FeedEntry, FeedResponse, Platform } from '../types.ts';
+import type { DeviceEndorsement, DeviceName, Signed } from '../crypto/proto.ts';
+import type { BlockListStatus, FeedEntry, FeedNote, FeedResponse, Platform } from '../types.ts';
 
 export const PAGE = 500;
 /** Pages fetched for one view at most (5,000 items). */
@@ -20,8 +20,12 @@ export interface Loaded {
 	platforms: Record<string, Platform>;
 	/** The member-signed endorsement of each device in `items`. */
 	endorsements: Record<string, Signed<DeviceEndorsement>>;
+	/** The member-signed name of each device in `items` that has one; not yet checked. */
+	names: Record<string, Signed<DeviceName>>;
 	/** Which block list each device has, for the lag warning; absent until there is a list. */
 	blockLists?: BlockListStatus;
+	/** The member's notes on items in `items`, by `entryKey`; explanations not yet checked. */
+	notes: Record<string, FeedNote>;
 }
 
 /**
@@ -39,6 +43,8 @@ export async function pageFeed(
 	const items: FeedEntry[] = [];
 	const platforms: Record<string, Platform> = {};
 	const endorsements: Record<string, Signed<DeviceEndorsement>> = {};
+	const names: Record<string, Signed<DeviceName>> = {};
+	const notes: Record<string, FeedNote> = {};
 	let blockLists: BlockListStatus | undefined;
 	let cursor: string | null = null;
 	for (let page = 0; page < MAX_PAGES; page++) {
@@ -53,11 +59,13 @@ export async function pageFeed(
 		items.push(...r.items);
 		Object.assign(platforms, r.device_platforms);
 		Object.assign(endorsements, r.device_endorsements);
+		Object.assign(names, r.device_names);
+		Object.assign(notes, r.notes);
 		// The status is the same on every page; keep the first (the newest).
 		blockLists ??= r.block_lists;
 		if (!r.has_more || !r.next_cursor)
-			return { items, truncated: false, platforms, endorsements, blockLists };
+			return { items, truncated: false, platforms, endorsements, names, blockLists, notes };
 		cursor = r.next_cursor;
 	}
-	return { items, truncated: true, platforms, endorsements, blockLists };
+	return { items, truncated: true, platforms, endorsements, names, blockLists, notes };
 }

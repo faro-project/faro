@@ -84,6 +84,70 @@ pub struct SavedState {
     pub account: Option<String>,
 }
 
+/// Where report days start: midnight in the member's time zone, as their
+/// instance names it, or at a fixed UTC offset (the config file's) until
+/// the instance has named one.
+#[derive(Debug, Clone)]
+pub enum ReportDays {
+    Offset(i32),
+    Zone(String, jiff::tz::TimeZone),
+}
+
+/// A report period shorter than this, as when the zone changes late in a
+/// day, is joined to the next day instead.
+pub const MIN_PERIOD_MS: i64 = 3_600_000;
+
+impl ReportDays {
+    /// The zone named `name`, if the bundled database knows it.
+    pub fn zone(name: &str) -> Option<ReportDays> {
+        if name.len() > 64 {
+            return None;
+        }
+        jiff::tz::TimeZone::get(name)
+            .ok()
+            .map(|tz| ReportDays::Zone(name.to_owned(), tz))
+    }
+
+    /// The zone's name, if this is one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            ReportDays::Zone(n, _) => Some(n),
+            ReportDays::Offset(_) => None,
+        }
+    }
+
+    /// The first midnight after `t` (strictly later).
+    pub fn next_midnight(&self, t: i64) -> i64 {
+        match self {
+            ReportDays::Offset(off) => day_start(t, *off).saturating_add(DAY_MS),
+            ReportDays::Zone(_, tz) => {
+                zone_next_midnight(t, tz).unwrap_or_else(|| day_start(t, 0).saturating_add(DAY_MS))
+            }
+        }
+    }
+
+    /// The end of the period that starts at `start`: the next midnight, or
+    /// the one after if that is under [`MIN_PERIOD_MS`] away.
+    pub fn period_end(&self, start: i64) -> i64 {
+        let end = self.next_midnight(start);
+        if end.saturating_sub(start) < MIN_PERIOD_MS {
+            self.next_midnight(end)
+        } else {
+            end
+        }
+    }
+}
+
+fn zone_next_midnight(t: i64, tz: &jiff::tz::TimeZone) -> Option<i64> {
+    let now = jiff::Timestamp::from_millisecond(t)
+        .ok()?
+        .to_zoned(tz.clone());
+    // The start of the next day (where a DST change skips midnight, the
+    // first moment that exists).
+    let next = now.date().tomorrow().ok()?.to_zoned(tz.clone()).ok()?;
+    Some(next.timestamp().as_millisecond())
+}
+
 /// Start of the report day containing `wall_ms`, for a fixed UTC offset.
 pub fn day_start(wall_ms: i64, utc_offset_minutes: i32) -> i64 {
     let off = i64::from(utc_offset_minutes) * 60_000;
@@ -122,12 +186,19 @@ impl ReportJournal {
     /// From `now_ms` to the end of its report day.
     pub fn for_day_of(
         now_ms: i64,
-        utc_offset_minutes: i32,
+        days: &ReportDays,
         state: ActivityState,
         opts: ReportOptions,
     ) -> Self {
-        let end = day_start(now_ms, utc_offset_minutes).saturating_add(DAY_MS);
-        Self::new(now_ms, end, state, opts)
+        Self::new(now_ms, days.next_midnight(now_ms), state, opts)
+    }
+
+    /// Move the end of the period (the report day changed: the member's
+    /// time zone). Never before `now_ms` plus [`MIN_PERIOD_MS`] nor before
+    /// the start, so nothing recorded falls outside it.
+    pub fn set_end(&mut self, end_ms: i64, now_ms: i64) {
+        let floor = now_ms.max(self.start_ms).saturating_add(MIN_PERIOD_MS);
+        self.end_ms = end_ms.max(floor);
     }
 
     /// The journal for `saved`'s period with its timeline back, and `off`
@@ -343,8 +414,57 @@ mod tests {
         let five_h = 5 * 3600 * 1000;
         assert_eq!(day_start(DAY_MS + five_h, -300), DAY_MS + five_h);
         assert_eq!(day_start(DAY_MS + five_h - 1, -300), five_h);
-        let j = ReportJournal::for_day_of(DAY_MS + 10, 0, ActivityState::Active, opts(false));
+        let utc = ReportDays::Offset(0);
+        let j = ReportJournal::for_day_of(DAY_MS + 10, &utc, ActivityState::Active, opts(false));
         assert_eq!((j.start_ms(), j.end_ms()), (DAY_MS + 10, 2 * DAY_MS));
+    }
+
+    /// Unix ms of a UTC date and time.
+    fn utc_ms(s: &str) -> i64 {
+        s.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+    }
+
+    #[test]
+    fn report_days_follow_a_named_zone_through_daylight_saving() {
+        let ny = ReportDays::zone("America/New_York").unwrap();
+        assert_eq!(ny.name(), Some("America/New_York"));
+        // Winter: midnight in New York is 05:00 UTC.
+        assert_eq!(
+            ny.next_midnight(utc_ms("2026-12-11T15:00:00Z")),
+            utc_ms("2026-12-12T05:00:00Z")
+        );
+        // The night clocks go forward (8 March 2026): that day is 23 hours,
+        // and the next midnight is 04:00 UTC.
+        let d = utc_ms("2026-03-08T05:00:00Z");
+        assert_eq!(ny.next_midnight(d), utc_ms("2026-03-09T04:00:00Z"));
+        assert_eq!(ny.period_end(d) - d, 23 * 3_600_000);
+        // Exactly at midnight, the next one is a day later.
+        assert_eq!(
+            ny.next_midnight(utc_ms("2026-12-12T05:00:00Z")),
+            utc_ms("2026-12-13T05:00:00Z")
+        );
+        assert!(ReportDays::zone("Mars/Olympus_Mons").is_none());
+        assert!(ReportDays::zone(&"x".repeat(100)).is_none());
+    }
+
+    #[test]
+    fn a_period_under_an_hour_joins_the_next_day() {
+        let ny = ReportDays::zone("America/New_York").unwrap();
+        // 23:30 in New York: midnight is half an hour away.
+        let late = utc_ms("2026-12-12T04:30:00Z");
+        assert_eq!(ny.period_end(late), utc_ms("2026-12-13T05:00:00Z"));
+        let early = utc_ms("2026-12-12T03:00:00Z");
+        assert_eq!(ny.period_end(early), utc_ms("2026-12-12T05:00:00Z"));
+    }
+
+    #[test]
+    fn moving_the_end_never_leaves_now_or_the_start_behind() {
+        let mut j = ReportJournal::new(1000, 5_000_000, ActivityState::Active, opts(false));
+        j.set_end(9_000_000, 2000);
+        assert_eq!(j.end_ms(), 9_000_000);
+        // An end before now is held an hour past it.
+        j.set_end(1500, 2000);
+        assert_eq!(j.end_ms(), 2000 + MIN_PERIOD_MS);
     }
 
     #[test]

@@ -72,9 +72,11 @@
 		const r = session.user?.roles;
 		if (!r) return [];
 		const items: NavItem[] = [{ path: '/', label: 'Home', match: /^\/$/ }];
+		// Activity lists your own and the people you support, so it is for both roles.
+		if (r.member || r.ally)
+			items.push({ path: '/activity', label: 'Activity', match: /^\/activity/ });
 		if (r.member) {
 			items.push(
-				{ path: '/activity', label: 'Activity', match: /^\/activity/ },
 				{ path: '/computers', label: 'Computers', match: /^\/computers/ },
 				{ path: '/allies', label: 'Allies', match: /^\/allies/ }
 			);
@@ -268,7 +270,10 @@
 	{:else if !ready || redirectTo}
 		<p class="muted" role="status">Loading…</p>
 	{:else}
-		{@render children()}
+		<!-- Times are formatted in the person's zone: redraw when it changes. -->
+		{#key session.timeZone}
+			{@render children()}
+		{/key}
 	{/if}
 </main>
 

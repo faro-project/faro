@@ -149,6 +149,20 @@ pub enum Event {
     SigninFailed(CoreError),
     LinkReceived,
     Notify(Notification),
+    Live(LiveHint),
+}
+
+/// Something changed on an account's instance (`live-hint` in the window):
+/// its pages reload what it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveHint {
+    pub account: String,
+    /// `feed` (one member's activity), `inbox` (reach-outs to this person),
+    /// or `resync` (anything may have changed).
+    pub kind: String,
+    /// The member whose feed changed, with `feed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
 }
 
 /// Where the core's events go. The shell forwards them to the window and

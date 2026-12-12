@@ -20,6 +20,7 @@ import {
 	MAX_ALLOWED_SITES,
 	MAX_BLOCK_DELAY_SECS,
 	MAX_BLOCK_SITES,
+	MIN_BLOCK_DELAY_SECS,
 	nextBlockList,
 	normalizeHost,
 	sealBlockList,
@@ -89,11 +90,15 @@ export const OFFERED_CATEGORIES: { name: string; label: string; recommended?: bo
 	{ name: 'gambling', label: 'Gambling websites' }
 ];
 
-/** What the page edits, from a list; nothing blocked and a 24 hour delay without one. */
+/**
+ * What the page edits, from a list; nothing blocked and a 24 hour delay
+ * without one. A list saved with less than the minimum wait (0 was allowed
+ * once) reads as the minimum, which is what its devices wait.
+ */
 export function choiceOf(list: BlockList | null): BlockChoice {
 	return list
 		? {
-				delay_secs: list.delay_secs,
+				delay_secs: Math.max(MIN_BLOCK_DELAY_SECS, list.delay_secs),
 				categories: [...list.categories],
 				sites: [...list.sites],
 				allowed: [...list.allowed]
@@ -117,10 +122,10 @@ export function choiceProblem(c: BlockChoice): string | null {
 	if (
 		!Number.isInteger(c.delay_secs) ||
 		c.delay_secs % 3600 !== 0 ||
-		c.delay_secs < 0 ||
+		c.delay_secs < MIN_BLOCK_DELAY_SECS ||
 		c.delay_secs > MAX_BLOCK_DELAY_SECS
 	) {
-		return 'The wait must be a whole number of hours from 0 to 72.';
+		return 'The wait must be a whole number of hours from 24 to 72.';
 	}
 	if (new Set(c.sites).size > MAX_BLOCK_SITES)
 		return `You can block at most ${MAX_BLOCK_SITES} sites.`;
@@ -355,7 +360,8 @@ export function keepBlocked(choice: BlockChoice, w: Waiting): BlockChoice {
 		c.categories = [...new Set([...c.categories, name])];
 	} else if (w.key === BLOCK_SETTING.delayHours && w.old !== undefined) {
 		const secs = Math.round(Number(w.old) * 3600);
-		if (Number.isFinite(secs)) c.delay_secs = Math.min(MAX_BLOCK_DELAY_SECS, Math.max(0, secs));
+		if (Number.isFinite(secs))
+			c.delay_secs = Math.min(MAX_BLOCK_DELAY_SECS, Math.max(MIN_BLOCK_DELAY_SECS, secs));
 	}
 	return c;
 }

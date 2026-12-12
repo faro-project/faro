@@ -25,7 +25,7 @@
 //! once rather than queued. Behind a proxy every connection comes from the
 //! proxy, so only the total applies there.
 
-use crate::conn_limit::{Gate, WriteStallGuard};
+use crate::conn_limit::{Gate, Held, WriteStallGuard};
 use crate::router;
 use crate::state::AppState;
 use crate::tls::{HandshakeLimits, TlsListener, TlsMode};
@@ -33,7 +33,6 @@ use crate::workers::{self, UptimeRun};
 use axum::extract::ConnectInfo;
 use axum::serve::Listener;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -179,7 +178,11 @@ async fn serve<L>(
     http.timer(TokioTimer::new())
         .header_read_timeout(limits.header_timeout)
         .keep_alive(true);
-    let graceful = GracefulShutdown::new();
+    // Each connection holds a receiver; at shutdown a send asks them to
+    // finish, and `closed()` resolves once every one has. (hyper-util's
+    // `GracefulShutdown` does the same, but cannot watch an upgradeable
+    // connection.)
+    let (stop, stopping) = tokio::sync::watch::channel(());
     tokio::pin!(shutdown);
     loop {
         let (io, peer) = tokio::select! {
@@ -191,25 +194,44 @@ async fn serve<L>(
             drop(io);
             continue;
         };
+        let permit = Held(Arc::new(permit));
         // Rate limiting reads the peer from ConnectInfo, as with
-        // `into_make_service_with_connect_info`.
+        // `into_make_service_with_connect_info`. The permit rides along so
+        // a WebSocket, which outlives this connection's HTTP side, still
+        // counts against the limits while it is open.
+        let held = permit.clone();
         let svc = app.clone().map_request(
             move |mut req: axum::extract::Request<hyper::body::Incoming>| {
                 req.extensions_mut().insert(ConnectInfo(peer));
+                req.extensions_mut().insert(held.clone());
                 req.map(axum::body::Body::new)
             },
         );
         let io = TokioIo::new(WriteStallGuard::new(io, limits.write_stall));
-        let conn = graceful.watch(http.serve_connection(io, TowerToHyperService::new(svc)));
+        // `with_upgrades`: a WebSocket (`GET /v1/live`) takes the connection over.
+        let conn = http
+            .serve_connection(io, TowerToHyperService::new(svc))
+            .with_upgrades();
+        let mut stopping = stopping.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(e) = conn.await {
+            tokio::pin!(conn);
+            let ended = tokio::select! {
+                r = conn.as_mut() => r,
+                _ = stopping.changed() => {
+                    conn.as_mut().graceful_shutdown();
+                    conn.await
+                }
+            };
+            if let Err(e) = ended {
                 tracing::debug!(error = %e, "connection ended with an error");
             }
         });
     }
     drop(listener);
-    if tokio::time::timeout(DRAIN_TIMEOUT, graceful.shutdown())
+    drop(stopping);
+    let _ = stop.send(());
+    if tokio::time::timeout(DRAIN_TIMEOUT, stop.closed())
         .await
         .is_err()
     {

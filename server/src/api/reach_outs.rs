@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 pub struct RecipientsQuery {
     /// `reach_out` (default), `proposal_note`, `join_request_note`,
-    /// `check_in` or `check_in_reply`.
+    /// `check_in`, `check_in_reply` or `explanation`.
     #[serde(rename = "for")]
     pub for_kind: Option<String>,
     /// Reach outs and check-ins: `allies` (default), `facilitators`,
@@ -107,7 +107,7 @@ pub async fn recipients(
         Some(k) => GroupMessageKind::parse(k).ok_or_else(|| {
             AppError::bad_request(
                 "invalid_kind",
-                "for is reach_out, proposal_note, join_request_note, check_in or check_in_reply",
+                "for is reach_out, proposal_note, join_request_note, check_in, check_in_reply or explanation",
             )
         })?,
     };
@@ -145,6 +145,10 @@ pub async fn recipients(
                 ));
             }
             messages::resolve_audience(&mut tx, &state, me, Audience::People, gid, &named).await?
+        }
+        // An explanation of an item in your own activity, to your allies.
+        GroupMessageKind::Explanation => {
+            messages::resolve_audience(&mut tx, &state, me, Audience::Allies, None, &[]).await?
         }
     };
     let recipients = messages::recipient_keys(&mut tx, me, &people).await?;
@@ -326,6 +330,8 @@ pub async fn create(
         .ok_or_else(|| AppError::internal("reach out vanished"))?;
     let view = outgoing_view(&mut tx, row).await?;
     tx.commit().await?;
+    // The sender too: their own list shows it, in every window and app.
+    state.live().inbox(people.iter().chain([me]));
     tracing::info!(
         audience = audience.as_str(),
         recipients = people.len(),
@@ -359,6 +365,9 @@ pub async fn from_device(
     let id = messages::send_reach_out(&mut tx, &state, me, Audience::Allies, None, &people, None)
         .await?;
     tx.commit().await?;
+    // The member too: a reach out from a computer or phone shows in their
+    // own list on the web and in Faro Ally.
+    state.live().inbox(people.iter().chain([me]));
     tracing::info!(recipients = people.len(), "reach out sent from a device");
     Ok((
         StatusCode::CREATED,
@@ -414,8 +423,12 @@ pub async fn answer(
     if first {
         crate::groups::tell_reach_out_answered(&mut tx, &id, &row.sender_id, me, now).await?;
     }
+    let sender = row.sender_id.clone();
     let view = incoming_view(&mut tx, me, row).await?;
     tx.commit().await?;
+    if first {
+        state.live().inbox([&sender]);
+    }
     Ok(Json(view))
 }
 

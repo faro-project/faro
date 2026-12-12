@@ -34,9 +34,9 @@
 
 use crate::api::{
     account, admin, allies, auth, block_lists, branding, devices, endorsements, events, feed,
-    group_listing, group_posts, group_roster, group_sharing, groups, heartbeat, invites,
-    key_transfers, keys, manifests, prefs, privacy, proposals, push, reach_outs, reports, sessions,
-    setup, summary, well_known,
+    feed_notes, group_listing, group_posts, group_roster, group_sharing, groups, heartbeat,
+    invites, key_transfers, keys, live, manifests, prefs, privacy, proposals, push, reach_outs,
+    reports, sessions, setup, summary, well_known,
 };
 use crate::error::AppError;
 use crate::ratelimit;
@@ -138,6 +138,7 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route("/v1/me/enroll-codes", post(devices::create_enroll_code))
         .route("/v1/me/devices", get(devices::list_my_devices))
         .route("/v1/me/devices/{id}", delete(devices::remove_device))
+        .route("/v1/me/devices/{id}/name", put(devices::put_device_name))
         .route(
             "/v1/devices/enroll",
             post(devices::enroll.layer(limited.clone())),
@@ -175,6 +176,13 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             "/v1/invites/{token}/accept",
             post(invites::accept.layer(limited.clone())),
         )
+        .route(
+            "/v1/invites/{token}/join",
+            post(invites::join.layer(limited.clone())),
+        )
+        // Live hints (WebSockets; crate::live).
+        .route("/v1/live", get(live::person))
+        .route("/v1/devices/self/live", get(live::device))
         .route("/v1/me/allies", get(allies::list_my_allies))
         .route("/v1/me/allies/{ally_id}", delete(allies::remove))
         .route("/v1/me/allies/{ally_id}/approve", post(allies::approve))
@@ -267,6 +275,7 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route("/v1/reach-outs/{id}/answer", post(reach_outs::answer))
         .route("/v1/group-messages/{id}", get(reach_outs::get_message))
         .route("/v1/me/reach-out-settings", get(reach_outs::settings))
+        .route("/v1/me/feed-notes", put(feed_notes::put))
         .route(
             "/v1/me/quiet-hours-bypass/{user_id}",
             put(reach_outs::put_bypass).delete(reach_outs::delete_bypass),

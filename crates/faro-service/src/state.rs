@@ -49,6 +49,9 @@ pub const PERMISSIONS_FILE: &str = "permissions.json";
 /// The current report period's activity timeline, so a crash or power cut
 /// does not lose it (runtime/journal.rs `SavedTimeline`).
 pub const TIMELINE_FILE: &str = "timeline.json";
+/// The member's time zone as their instance last named it (an IANA name, as
+/// a JSON string): report days start at its midnight across restarts.
+pub const REPORT_ZONE_FILE: &str = "report-zone.json";
 
 /// The inbox key's secret ([`DEVICE_KEY_FILE`]'s neighbour).
 pub const INBOX_KEY_FILE: &str = "inbox.key";

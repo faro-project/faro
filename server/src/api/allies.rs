@@ -257,6 +257,11 @@ pub async fn approve(
     )
     .await?;
     tx.commit().await?;
+    state.live().publish(crate::live::Hint::Manifest {
+        member: member.clone(),
+    });
+    state.live().links([member, &ally]);
+    state.live().feed(member);
     tracing::info!(member = %member, ally = %ally, version = manifest.version, "ally approved");
     crate::notify::send_notice(
         &state,
@@ -397,6 +402,12 @@ pub async fn remove(
     };
     end_link(&mut tx, member, &ally, EndReason::RemovedByMember, now).await?;
     tx.commit().await?;
+    if version.is_some() {
+        state.live().publish(crate::live::Hint::Manifest {
+            member: member.clone(),
+        });
+    }
+    state.live().links([member, &ally]);
     tracing::info!(member = %member, ally = %ally, ?version, "ally removed by member");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -462,6 +473,7 @@ pub async fn leave(
     let mut tx = state.db().begin_write().await?;
     let prev = end_link(&mut tx, &member, ally, EndReason::Left, now).await?;
     tx.commit().await?;
+    state.live().links([&member, ally]);
     tracing::info!(member = %member, ally = %ally, "ally left");
     if prev == LinkState::Active {
         crate::notify::send_notice(

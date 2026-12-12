@@ -99,7 +99,7 @@ These come from ARCHITECTURE.md §3.5, §4.3, §5 and §12, and invariant 7 from
 ## Dependency notes
 
 - **The crypto stack is pinned to the `rand_core` 0.6 generation:** `ed25519-dalek` 2, `crypto_box` 0.9 (sealed boxes), `chacha20poly1305` 0.10 and `argon2` 0.5. Newer major versions exist (dalek 3, `rand_core` 0.10, `crypto_box` 0.10 is still a pre-release), but mixing generations means duplicated RNG traits and awkward glue. Upgrade the whole set together in one PR, and keep the libsodium interop properties (sealed boxes; Argon2id with `p = 1`) covered by tests.
-- **Internal workspace dependencies carry `version = "0.4.0-beta.1"`** (the workspace version) next to `path`. `cargo-deny`'s wildcard ban requires it. A requirement without a pre-release suffix doesn't match a pre-release crate, so when the workspace version changes, change these with it: the root `Cargo.toml`, `faro-server` in `crates/faro-service/Cargo.toml` and `crates/faro-mobile/Cargo.toml`, and `faro-service` and `faro-server` in `crates/faro-android/Cargo.toml`. Change the apps' versions too: `versionName` in `apps/android/app/build.gradle.kts`, and `MARKETING_VERSION` in `apps/ios/project.yml` (without the pre-release suffix). `release/check-versions.sh` (in CI's `release-scripts` job) fails on any of them that differs.
+- **Internal workspace dependencies carry `version = "0.6.1-beta.1"`** (the workspace version) next to `path`. `cargo-deny`'s wildcard ban requires it. A requirement without a pre-release suffix doesn't match a pre-release crate, so when the workspace version changes, change these with it: the root `Cargo.toml`, `faro-server` in `crates/faro-service/Cargo.toml` and `crates/faro-mobile/Cargo.toml`, and `faro-service` and `faro-server` in `crates/faro-android/Cargo.toml`. Change the apps' versions too: `versionName` in `apps/android/app/build.gradle.kts`, and `MARKETING_VERSION` in `apps/ios/project.yml` (without the pre-release suffix). `release/check-versions.sh` (in CI's `release-scripts` job) fails on any of them that differs.
 - **UniFFI** (`faro-mobile` for Swift, `faro-android` for Kotlin) is MPL-2.0, which `deny.toml` allows for unmodified dependencies only: use it from crates.io as it is, never patched or vendored with changes. It is pinned at 0.29 and used in proc-macro mode (no UDL, no build script). The `uniffi-bindgen` that generates the Swift and Kotlin bindings must be the same version, so upgrade the two together.
 - **HTTP and TLS on every client** is `reqwest` 0.12 on rustls with the ring provider and the OS trust store (`rustls-tls-native-roots`), in `faro-client`. No OpenSSL or native-tls. All of it builds for `aarch64-apple-ios` and Android as well as the desktop targets. `rustls-native-certs` 0.8 reads the Security framework's store on macOS only: on iOS and Android it looks in the Linux locations (`openssl-probe`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), finds nothing, and reqwest doesn't complain about an empty store, so every `https://` instance fails with `UnknownIssuer`. So, in `crates/faro-client/src/tls.rs`'s one builder: on Android `faro-client` reads the system's CA directories itself (`/apex/com.android.conscrypt/cacerts`, else `/system/etc/security/cacerts`); on iOS it hands reqwest a rustls configuration whose verifier is `rustls-platform-verifier`, which asks `SecTrust` (system roots, roots the user trusted through a configuration profile, Apple's policy; no init needed on iOS). macOS, Windows and Linux keep `rustls-native-certs`. A failed certificate check is still a transport error, retried like one, but `ClientError::is_certificate` tells it apart and its message says the certificate couldn't be verified. Both phone cores map errors through `ClientError::failure`, so a certificate failure is `Certificate` on iOS and Android alike. The `tls` tests `trusts_a_public_host` and `refuses_a_public_self_signed_host` need the network and are ignored; run them on the platform you are checking ("TLS on the iPhone" below for the Simulator).
 - **Versions are semver, and a pre-release sorts below its release:** `0.1.0-beta.1 < 0.1.0`. The updater never installs a lower version than the one running, so the workspace version must never be ahead of the release being built. `MIN_CLIENT_VERSION` in `server/src/api/well_known.rs` must not be above it either. The macOS app bundle gets the version without its suffix (`0.1.0`), because bundle versions must be plain integers.
@@ -169,13 +169,13 @@ npm run vectors     # rewrite the vectors' from_web part after changing web/src/
 | `/` | everyone | Landing page; signed in, a dashboard with next steps |
 | `/setup` | the first admin | Setup token, admin account, test email, registration and retention |
 | `/signin`, `/auth/verify` | everyone | Email sign-in; sign-in emails link to `/auth/verify` |
-| `/invite` | invitees | Member invitations hand over to sign-in; ally invitations make (or unlock) the account's keys and accept |
+| `/invite` | invitees | Member invitations hand over to sign-in, or join from a session for the invited address; ally invitations make (or unlock) the account's keys and accept |
 | `/keys` | everyone | Make the account's keys (a recovery code, and a passphrase or a passkey), unlock them, and manage them: change the passphrase, passkeys, the fingerprint or face copy, how long they stay unlocked, send them to another device, replace lost ones. A member's first recipient list is signed from **Allies** |
 | `/keys/send` | everyone | The page a QR code or link from another device opens, to send that device the keys (PROTOCOL.md §4.4) |
 | `/computers` | members | Enrollment codes and links (with `m`), approving and removing computers |
 | `/allies` | members | Inviting allies, safety codes, approving and removing them, re-signing after one leaves |
 | `/blocking` | members | The website block list, its categories, the unblock delay, and which computers have the latest version (BLOCKING.md §6) |
-| `/activity` | members | Their own feed, decrypted with their key: what their allies see |
+| `/activity` | members, allies | One list: their own feed (what their allies see) and the feeds of everyone they support, newest first, with a person picker beside the time range and Everything / Urgent / Reports. Each person's items are checked on their own (`feed/member-feed.svelte.ts`) |
 | `/supporting`, `/supporting/member?id=` | allies | The members they support, each member's feed, notification settings, safety code, leaving |
 | `/groups`, `/groups/view?id=` | everyone | Their groups, the directory of listed groups and join requests; one group's people, meetings, reach out, check-ins, sharing and (for facilitators) management (GROUPS.md) |
 | `/group-invite` | invitees | Read and answer a group invitation |
@@ -493,7 +493,7 @@ faro-agent open-url <link>
 ```
 
 - **What may load into the agent.** The service starts the agent with extension points (window hooks, AppInit DLLs, legacy IMEs) disabled and image loads restricted, and the agent narrows its DLL search as it starts (`faro_platform_windows::harden`), so a global hook, an AppInit DLL or a legacy IME no longer loads into it. There is no signature policy (it would block graphics drivers; see the module docs), so nothing in the agent may call `CoCreateInstance` for a class the member could re-register, or `ShellExecute`: the UI Automation client comes straight from `System32\UIAutomationCore.dll`, links and folders open through `explorer.exe`, and the UAC prompt runs in `faro-agent request-approval`.
-- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `win_capture_probe`, `win_browser_probe`, `win_hidden_window_probe`, `win_sessions_probe` or `win_session_ui` (prefixed, so they don't share output names with the macOS crate's examples).
+- **Probes.** `cargo run -p faro-platform-windows --example <name>` runs `win_capture_probe`, `win_browser_probe`, `win_hidden_window_probe`, `win_block_screen_probe` (draws the block screen over a rectangle, to check it by eye), `win_sessions_probe` or `win_session_ui` (prefixed, so they don't share output names with the macOS crate's examples).
 - **Capture cost.** Spike results on one 2400×1600 monitor: DXGI takes about 17 ms, and under 16 ms of CPU, per warm capture; the first capture takes about 400 ms. The D3D driver adds about 70–80 MiB of working set (GDI alone adds about 27 MiB), which is significant against the 150 MB budget in ARCHITECTURE.md §3.4.
 
 ## The Windows installer
@@ -750,6 +750,7 @@ It builds everything from `main`, but:
 
 - the package is the unsigned development package (`--dev`, with a warning in the run): never install it on anyone;
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
+- it also builds four development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `android-apk`, `ally` and `ally-android` jobs). If one of them fails, the run fails and the draft is made without it. There is no Linux client and no Faro Ally for Linux to build, and an iPhone app can't be a download;
 - it publishes no layout and no image. It makes a **draft** GitHub Release named `dry-run-<version>-<run>` with the artifacts, `SHA256SUMS` and `update-layout.tar.gz` (the verified layout and its throwaway root, `dry-run-root.json`). It deletes the previous dry-run draft. Never publish it. Its artifacts (which anyone can download from a public repository) are kept for a day at most, and `publish` deletes them once the draft has them.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
@@ -761,8 +762,8 @@ To try changes to `release.yml` or `release/` before merging them, run a dry run
 3. Tag the commit on `main` and push the tag:
 
    ```sh
-   git tag -s v0.4.0-beta.1 -m "Faro 0.4.0-beta.1" <commit>
-   git push origin v0.4.0-beta.1
+   git tag -s v0.6.1-beta.1 -m "Faro 0.6.1-beta.1" <commit>
+   git push origin v0.6.1-beta.1
    ```
 
 The workflow then:

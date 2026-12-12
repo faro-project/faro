@@ -272,7 +272,7 @@ pub async fn accept(
 ) -> AppResult<(StatusCode, Json<InviteAccepted>)> {
     s.require_not_being_deleted()?;
     let inv = live_invite(&state, &token).await?;
-    // Member invites are redeemed by signing in, not here.
+    // Member invites are redeemed by signing in, or by [`join`].
     if inv.kind != InviteKind::Ally {
         return Err(AppError::NotFound);
     }
@@ -310,6 +310,45 @@ pub async fn accept(
             state: allies::LinkState::Pending.as_str().to_owned(),
         }),
     ))
+}
+
+/// `POST /v1/invites/{token}/join` answer: the account, now a member.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteJoined {
+    pub user: users::User,
+}
+
+/// `POST /v1/invites/{token}/join` with `{}`: someone already signed in
+/// with the invited address redeems an admin's member invitation. Signing
+/// in redeems it too (see [`crate::api::auth`]), but an account that has a
+/// session already, such as an ally's, has no reason to sign in again.
+/// Needs no keys, like that sign-in.
+pub async fn join(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    s: SessionUser,
+    ApiJson(_): ApiJson<AcceptInvite>,
+) -> AppResult<Json<InviteJoined>> {
+    s.require_not_being_deleted()?;
+    let inv = live_invite(&state, &token).await?;
+    if inv.kind != InviteKind::Member {
+        return Err(AppError::NotFound);
+    }
+    if s.user.email != inv.email {
+        return Err(AppError::Forbidden("invite_email_mismatch"));
+    }
+    let now = state.now_ms();
+    let mut tx = state.db().begin_write().await?;
+    // Every live member invite for the address, as a sign-in would.
+    if invites::consume_member_invites(&mut tx, &s.user.email, &s.user.id, now).await? == 0 {
+        return Err(AppError::NotFound);
+    }
+    users::grant_member(&mut *tx, &s.user.id).await?;
+    tx.commit().await?;
+    tracing::info!(user = %s.user.id, "member invitation redeemed by a signed-in account");
+    let mut user = s.user;
+    user.roles.member = true;
+    Ok(Json(InviteJoined { user }))
 }
 
 // ---- Accepting to be someone's ally ------------------------------------------

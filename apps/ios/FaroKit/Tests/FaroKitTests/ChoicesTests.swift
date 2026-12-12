@@ -39,6 +39,7 @@ final class ChoicesTests: XCTestCase {
 
     func testBlockingLessIsLoosening() {
         var old = FaroSettings.default
+        old.loosenDelayHours = 48
         old.blockedCategories = ["gambling"]
         old.extraBlockedDomains = ["a.example"]
         old.shieldApps = ["t1", "t2"]
@@ -46,7 +47,7 @@ final class ChoicesTests: XCTestCase {
         var new = FaroSettings.default
         new.shieldApps = ["t1"]
         new.denyExplicitContent = false
-        new.loosenDelayHours = 0
+        new.loosenDelayHours = 24
         let d = ChoiceDiff.between(old, new)
         XCTAssertTrue(d.tightening.isEmpty)
         XCTAssertEqual(Set(d.loosening.map(\.key)), [
@@ -76,21 +77,22 @@ final class ChoicesTests: XCTestCase {
     }
 
     func testShorteningTheDelayIsALoosening() {
-        let d = ChoiceDiff.between(base(delay: 24), base(delay: 12))
+        let d = ChoiceDiff.between(base(delay: 48), base(delay: 24))
         XCTAssertEqual(d.loosening.map(\.key), ["ios.delay_hours"])
-        XCTAssertEqual(d.loosening.first?.old, "24")
-        XCTAssertEqual(d.loosening.first?.new, "12")
+        XCTAssertEqual(d.loosening.first?.old, "48")
+        XCTAssertEqual(d.loosening.first?.new, "24")
         XCTAssertTrue(ChoiceDiff.between(base(delay: 24), base(delay: 72)).loosening.isEmpty)
-        // Out of range values are held to 0...72.
+        // Out of range values are held to 24...72: nothing waits less than a day.
         XCTAssertTrue(ChoiceDiff.between(base(delay: 72), base(delay: 500)).isEmpty)
-        XCTAssertEqual(base(delay: -3).loosenDelaySecs, 0)
+        XCTAssertTrue(ChoiceDiff.between(base(delay: 24), base(delay: 0)).isEmpty)
+        XCTAssertEqual(base(delay: -3).loosenDelaySecs, 24 * 3600)
         XCTAssertEqual(base(delay: 500).loosenDelaySecs, 72 * 3600)
     }
 
     /// One rule for a delay wherever it is read: the saved settings, a
     /// change applied, and a change compared.
-    func testADelayIsHeldToZeroToSeventyTwoHours() {
-        for (hours, held) in [(-3, 0), (0, 0), (24, 24), (72, 72), (73, 72), (500, 72)] {
+    func testADelayIsHeldToTwentyFourToSeventyTwoHours() {
+        for (hours, held) in [(-3, 24), (0, 24), (23, 24), (24, 24), (72, 72), (73, 72), (500, 72)] {
             XCTAssertEqual(FaroSettings.clampDelayHours(hours), held, "\(hours)")
             XCTAssertEqual(base(delay: hours).loosenDelaySecs, Int64(held) * 3600, "\(hours)")
             var applied = base(delay: 24)
@@ -192,36 +194,36 @@ final class ChoicesTests: XCTestCase {
         XCTAssertEqual(p.events.map(\.kind), [.tightened, .loosenRequested])
     }
 
-    func testZeroDelayLoosensAtOnceButStaysLoud() {
+    /// Settings saved when 0 was allowed still wait the minimum day.
+    func testASavedZeroDelayWaitsADay() {
         var s = base(delay: 0)
         var p = PendingState()
         var draft = s
         draft.blockedCategories = []
         let r = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        XCTAssertEqual(s.blockedCategories, [])
-        XCTAssertEqual(r.loosenedNow.count, 1)
-        XCTAssertTrue(p.items.isEmpty)
-        XCTAssertEqual(p.events.map(\.kind), [.loosenApplied])
-        XCTAssertEqual(p.events[0].requestedAtMs, t0)
-        XCTAssertEqual(p.events[0].takesEffectAtMs, t0)
-        XCTAssertEqual(p.events[0].delaySecs, 0)
+        XCTAssertEqual(s.blockedCategories, ["gambling"])
+        XCTAssertTrue(r.loosenedNow.isEmpty)
+        XCTAssertEqual(p.items.count, 1)
+        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 24 * hour)
+        XCTAssertEqual(p.items[0].delaySecs, 24 * 3600)
+        XCTAssertEqual(p.events.map(\.kind), [.loosenRequested])
     }
 
     func testShorteningTheDelayWaitsOutTheOldDelay() {
-        var s = base(delay: 24)
+        var s = base(delay: 48)
         var p = PendingState()
         var draft = s
-        draft.loosenDelayHours = 0
+        draft.loosenDelayHours = 24
         _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        XCTAssertEqual(s.loosenDelayHours, 24)
-        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 24 * hour)
-        // Until it applies, a loosening still waits the full day.
+        XCTAssertEqual(s.loosenDelayHours, 48)
+        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 48 * hour)
+        // Until it applies, a loosening still waits the full two days.
         var draft2 = s
         draft2.blockedCategories = []
         _ = p.submit(draft2, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertEqual(p.items.last?.takesEffectAtMs, t0 + 25 * hour)
-        _ = p.applyDue(to: &s, nowMs: t0 + 24 * hour, newID: id)
-        XCTAssertEqual(s.loosenDelayHours, 0)
+        XCTAssertEqual(p.items.last?.takesEffectAtMs, t0 + 49 * hour)
+        _ = p.applyDue(to: &s, nowMs: t0 + 48 * hour, newID: id)
+        XCTAssertEqual(s.loosenDelayHours, 24)
     }
 
     func testAskingAgainForTheSameLooseningDoesNothing() {
@@ -486,12 +488,12 @@ final class ChoicesStoreTests: TemporaryRootTestCase {
     }
 
     func testTwoProcessesNeverApplyTheSameLooseningTwice() throws {
-        let s = try store(settings: FaroSettings(blockedCategories: ["gambling"], loosenDelayHours: 1))
-        _ = try s.submit(FaroSettings(blockedCategories: [], loosenDelayHours: 1), nowMs: t0)
+        let s = try store(settings: FaroSettings(blockedCategories: ["gambling"], loosenDelayHours: 24))
+        _ = try s.submit(FaroSettings(blockedCategories: [], loosenDelayHours: 24), nowMs: t0)
         let group = AppGroup(root: root)
         let results = Results()
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
-            let applied = (try? ChoicesStore(group: group).applyDue(nowMs: t0 + 2 * hour)) ?? nil
+            let applied = (try? ChoicesStore(group: group).applyDue(nowMs: t0 + 25 * hour)) ?? nil
             results.add(applied != nil)
         }
         XCTAssertEqual(results.trueCount, 1)

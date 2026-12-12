@@ -309,7 +309,27 @@ export const platform: Platform = {
 		const a = shownAccount();
 		return a ? { name: a.instance_name, href: appHref('/app') } : null;
 	},
-	biometric
+	biometric,
+	// The core keeps the connection (on a computer; a phone is told by push)
+	// and sends every account's hints: only the shown account's are this
+	// window's.
+	live(emit) {
+		let unlisten: (() => void) | null = null;
+		let stopped = false;
+		void on('live-hint', (h) => {
+			if (h.account !== store.account) return;
+			if (h.kind === 'feed') {
+				emit(h.member_id ? { kind: 'feed', memberId: h.member_id } : { kind: 'resync' });
+			} else emit({ kind: h.kind });
+		}).then((u) => {
+			if (stopped) u();
+			else unlisten = u;
+		});
+		return () => {
+			stopped = true;
+			unlisten?.();
+		};
+	}
 };
 
 /** The app's own commands, for its accounts pages. */

@@ -967,6 +967,40 @@ async fn device_reach_out(t: &TestApp, dev: &TestDevice) -> Resp {
         .await
 }
 
+/// Who an inbox hint went to, among the hints received so far.
+fn inbox_hints(rx: &mut tokio::sync::broadcast::Receiver<faro_server::live::Hint>) -> Vec<UserId> {
+    let mut out = Vec::new();
+    while let Ok(h) = rx.try_recv() {
+        if let faro_server::live::Hint::Inbox { user } = h {
+            out.push(user);
+        }
+    }
+    out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    out
+}
+
+/// A reach out refreshes the lists of everyone it reaches and of the
+/// person who sent it, in every window and app they have open, whether it
+/// was sent from the web or from a computer or phone.
+#[tokio::test]
+async fn a_reach_out_refreshes_the_senders_own_lists_too() {
+    let w = world().await;
+    let t = &w.t;
+    let mut expect = vec![w.sam.id.clone(), w.jo.id.clone(), w.kim.id.clone()];
+    expect.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+
+    let mut rx = t.state.live().subscribe();
+    let phone = sams_device(t, &w.sam).await;
+    let _ = inbox_hints(&mut rx);
+    let r = device_reach_out(t, &phone).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(inbox_hints(&mut rx), expect);
+
+    let r = reach_out(t, &w.sam.s, json!({})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(inbox_hints(&mut rx), expect);
+}
+
 #[tokio::test]
 async fn a_device_reaches_out_to_its_members_allies_with_one_tap() {
     let w = world().await;

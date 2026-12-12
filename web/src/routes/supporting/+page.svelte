@@ -92,7 +92,7 @@
 			{/if}
 
 			<section class="section" aria-labelledby="active">
-				<h2 id="active">Supporting</h2>
+				<h2 id="active" class:visually-hidden={!pending.length}>Supporting</h2>
 				{#if active.length === 0}
 					<div class="empty">
 						<p>

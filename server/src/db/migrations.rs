@@ -149,6 +149,26 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "account_keys",
                     include_str!("../../migrations/0026_account_keys.sql"),
                 ),
+                (
+                    27,
+                    "device_names",
+                    include_str!("../../migrations/0027_device_names.sql"),
+                ),
+                (
+                    28,
+                    "time_zones",
+                    include_str!("../../migrations/0028_time_zones.sql"),
+                ),
+                (
+                    29,
+                    "feed_notes",
+                    include_str!("../../migrations/0029_feed_notes.sql"),
+                ),
+                (
+                    30,
+                    "feed_resolved",
+                    include_str!("../../migrations/0030_feed_resolved.sql"),
+                ),
             ]
         }
     }

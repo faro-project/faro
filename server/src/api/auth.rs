@@ -490,6 +490,13 @@ pub struct MeResponse {
     /// The display name is still the address's local part, the one signing
     /// in started with ([`name_is_default`]).
     pub name_is_default: bool,
+    /// The time zone the web app shows times in and the person's computers
+    /// start daily reports by: their own, else the instance's.
+    pub time_zone: String,
+    /// The zone the person picked, if any (else they follow the instance's,
+    /// [`Self::instance_time_zone`]).
+    pub own_time_zone: Option<String>,
+    pub instance_time_zone: String,
 }
 
 /// `PATCH /v1/me` body: the fields a person may change about themself.
@@ -497,6 +504,8 @@ pub struct MeResponse {
 #[serde(deny_unknown_fields)]
 pub struct UpdateMe {
     pub display_name: Option<String>,
+    /// An IANA zone name, or `""` to follow the instance's again.
+    pub time_zone: Option<String>,
 }
 
 /// `PATCH /v1/me`: change your own display name (1–64 printable
@@ -516,16 +525,54 @@ pub async fn update_me(
         })?;
         users::set_display_name(state.db().pool(), &s.user.id, &name).await?;
     }
+    if let Some(zone) = &req.time_zone {
+        let zone = zone.trim();
+        if !zone.is_empty() && !crate::config::known_time_zone(zone) {
+            return Err(AppError::bad_request(
+                "invalid_time_zone",
+                "time_zone must be a known time zone name, such as America/New_York",
+            ));
+        }
+        users::set_time_zone(
+            state.db().pool(),
+            &s.user.id,
+            (!zone.is_empty()).then_some(zone),
+        )
+        .await?;
+        // The person's computers check in at once (a block list hint makes
+        // them), and start their next report day by the new zone.
+        state.live().publish(crate::live::Hint::BlockList {
+            member: s.user.id.clone(),
+        });
+    }
     let user = users::by_id(state.db().pool(), &s.user.id)
         .await?
         .ok_or(AppError::Unauthorized)?;
-    let has_keys = account_keys::has_keys(state.db().pool(), &user.id).await?;
+    me_response(&state, user, s.session_started_at_ms).await
+}
+
+async fn me_response(
+    state: &AppState,
+    user: users::User,
+    session_started_at_ms: i64,
+) -> AppResult<Json<MeResponse>> {
+    let pool = state.db().pool();
+    let has_keys = account_keys::has_keys(pool, &user.id).await?;
+    let own_time_zone = users::time_zone(pool, &user.id)
+        .await?
+        .filter(|z| crate::config::known_time_zone(z));
+    let instance_time_zone = state.settings().time_zone;
     Ok(Json(MeResponse {
         name_is_default: name_is_default(&user.display_name, &user.email),
         deletion: user.deletion,
+        time_zone: own_time_zone
+            .clone()
+            .unwrap_or_else(|| instance_time_zone.clone()),
+        own_time_zone,
+        instance_time_zone,
         user,
         has_keys,
-        session_started_at_ms: s.session_started_at_ms,
+        session_started_at_ms,
     }))
 }
 
@@ -534,12 +581,5 @@ pub async fn me(
     State(state): State<AppState>,
     s: session::SessionUser,
 ) -> AppResult<Json<MeResponse>> {
-    let has_keys = account_keys::has_keys(state.db().pool(), &s.user.id).await?;
-    Ok(Json(MeResponse {
-        name_is_default: name_is_default(&s.user.display_name, &s.user.email),
-        deletion: s.user.deletion,
-        user: s.user,
-        has_keys,
-        session_started_at_ms: s.session_started_at_ms,
-    }))
+    me_response(&state, s.user, s.session_started_at_ms).await
 }

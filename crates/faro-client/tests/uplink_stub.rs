@@ -46,6 +46,7 @@ async fn heartbeat(State(stub): State<Stub>) -> Response {
         next_in_secs: 300,
         acked_through: *stub.heartbeat_acked.lock().unwrap(),
         block_list_version: None,
+        report_time_zone: None,
     })
     .into_response()
 }

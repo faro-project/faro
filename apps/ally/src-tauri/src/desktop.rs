@@ -1,5 +1,5 @@
-//! What only a computer has: desktop notifications, the poll while the app
-//! runs, and on a Mac a window that hides instead of quitting.
+//! What only a computer has: desktop notifications, the poll and live hints
+//! while the app runs, and on a Mac a window that hides instead of quitting.
 //!
 //! There is no tray or menu-bar item. The app is an ordinary one: it is in
 //! the Dock or the taskbar while it runs, and the counts are in its window.
@@ -39,6 +39,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             }
         });
     }
+
+    // Live hints: a poll at once when something changes.
+    let core = app.state::<Core>().inner().clone();
+    tauri::async_runtime::spawn(async move { core.live_run().await });
 
     // The poll, for as long as the app runs (ALLY-APP.md §11).
     let core = app.state::<Core>().inner().clone();

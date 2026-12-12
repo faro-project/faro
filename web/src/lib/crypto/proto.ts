@@ -69,6 +69,19 @@ export interface DeviceEndorsement {
 }
 
 /**
+ * `faro_proto::keys::DeviceName` (PROTOCOL.md §5): what the member calls one
+ * of their devices, signed with their account key, so an ally's feed can
+ * name it without trusting the instance.
+ */
+export interface DeviceName {
+	instance_id: string;
+	member_id: string;
+	device_id: string;
+	name: string;
+	named_at_ms: number;
+}
+
+/**
  * `faro_proto::keys::PersonEndorsement` (PROTOCOL.md §5.2): "on this
  * instance, account `signer_id` compared the safety code with `subject_id`,
  * whose signing key is `subject_sign_pubkey`, and it matched". Signed with
@@ -231,6 +244,29 @@ export function deviceEndorsementSigningBytes(e: DeviceEndorsement): Bytes {
 		.u64(e.min_manifest.version)
 		.fixed(hashFromString(e.min_manifest.hash))
 		.finish();
+}
+
+export function deviceNameSigningBytes(n: DeviceName): Bytes {
+	return new Canonical('faro/device-name/v1')
+		.str(n.instance_id)
+		.str(n.member_id)
+		.str(n.device_id)
+		.str(n.name)
+		.i64(n.named_at_ms)
+		.finish();
+}
+
+/** `MAX_DEVICE_NAME_CHARS`: the longest device name, in code points. */
+export const MAX_DEVICE_NAME_CHARS = 64;
+
+/**
+ * `DeviceName::name_is_valid`: 1 to 64 code points, no control characters
+ * and no surrounding spaces. Only such a name is signed or shown.
+ */
+export function validDeviceName(name: unknown): name is string {
+	if (typeof name !== 'string') return false;
+	const n = [...name].length;
+	return n >= 1 && n <= MAX_DEVICE_NAME_CHARS && !/\p{Cc}/u.test(name) && name.trim() === name;
 }
 
 /** `PersonEndorsement::validate`: well-formed ids, and a subject who isn't the signer. */
@@ -486,6 +522,11 @@ export const MAX_ALLOWED_SITES = 2000;
 export const MAX_BLOCK_CATEGORIES = 64;
 /** The longest unblock delay: 72 hours. */
 export const MAX_BLOCK_DELAY_SECS = 72 * 3600;
+/**
+ * The shortest unblock delay: 24 hours. Nothing shorter is signed; a list
+ * saved earlier with less stays valid, and devices wait this long anyway.
+ */
+export const MIN_BLOCK_DELAY_SECS = 24 * 3600;
 /** The delay the web app offers first: 24 hours. */
 export const DEFAULT_BLOCK_DELAY_SECS = 24 * 3600;
 /** Most envelopes on a sealed list (the member and their devices). */
@@ -508,7 +549,10 @@ export interface BlockList {
 	/** `b3:<hex>` of version `version - 1`; `NO_PREV_BLOCK_LIST` at 1. */
 	prev_hash: string;
 	issued_at_ms: number;
-	/** 0 to `MAX_BLOCK_DELAY_SECS`. */
+	/**
+	 * 0 to `MAX_BLOCK_DELAY_SECS`; devices hold anything under
+	 * `MIN_BLOCK_DELAY_SECS` to that, and the web app signs nothing shorter.
+	 */
 	delay_secs: number;
 	categories: string[];
 	sites: string[];

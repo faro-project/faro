@@ -33,8 +33,11 @@ import {
 } from '../crypto/event.ts';
 import {
 	deviceEndorsementSigningBytes,
+	deviceNameSigningBytes,
+	validDeviceName,
 	verifySigned,
 	type DeviceEndorsement,
+	type DeviceName,
 	type Signed
 } from '../crypto/proto.ts';
 import type { ChainLink, DailyReport, FeedEntry } from '../types.ts';
@@ -107,6 +110,28 @@ export function deviceKeys(
 				out.set(id, 'the approval names a malformed key');
 			}
 		}
+	}
+	return out;
+}
+
+/**
+ * The device names the member signed (PROTOCOL.md §5, `DeviceName`), from
+ * the ones the instance served: only those that verify under the member
+ * key, name this instance, member and device, and are names a reader may
+ * show. Anything else is left out, and the device is named another way.
+ */
+export function signedDeviceNames(
+	key: MemberKey,
+	instanceId: string,
+	memberId: string,
+	names: Record<string, Signed<DeviceName>>
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [id, n] of Object.entries(names)) {
+		if (!n || typeof n !== 'object') continue;
+		if (n.instance_id !== instanceId || n.member_id !== memberId || n.device_id !== id) continue;
+		if (!validDeviceName(n.name)) continue;
+		if (verifySigned(key.pk, n, deviceNameSigningBytes)) out[id] = n.name;
 	}
 	return out;
 }

@@ -166,7 +166,8 @@ export default defineConfig({
 	server: {
 		fs: { allow: [searchForWorkspaceRoot(process.cwd()), BRAND] },
 		proxy: {
-			'/v1': API,
+			// `ws`: live hints (`/v1/live`) are a WebSocket.
+			'/v1': { target: API, ws: true },
 			'/admin/api': API,
 			'/.well-known': API
 		}

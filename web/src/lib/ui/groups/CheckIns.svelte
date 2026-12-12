@@ -46,6 +46,7 @@
 	import type { GroupView, Page, RosterEntry, User } from '../../types.ts';
 	import UnlockKeys from '../UnlockKeys.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 
 	let {
 		group,
@@ -488,15 +489,18 @@
 						{/if}
 						<p class="muted small signed">
 							{#if p.author.user_id === user.id}
-								Signed by you.
+								<Info icon="check" label="Signed by you">Signed by you.</Info>
 							{:else if r.verified === 'verified'}
-								<Icon name="check" /> Signed by {p.author.display_name}, whose keys you checked with
-								a safety code.
+								<Info icon="check" tone="ok" label="Signed by {p.author.display_name}">
+									Signed by {p.author.display_name}, whose keys you checked with a safety code.
+								</Info>
 							{:else if r.verified === 'changed'}
 								Signed with keys that aren't the ones you checked with {p.author.display_name}. They
 								replaced their keys; compare safety codes again to be sure.
 							{:else}
-								Signed with {p.author.display_name}'s keys. Not yet verified.
+								<Info label="Signed, not yet verified">
+									Signed with {p.author.display_name}'s keys. Not yet verified.
+								</Info>
 							{/if}
 						</p>
 					{/if}

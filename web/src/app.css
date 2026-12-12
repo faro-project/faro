@@ -768,6 +768,17 @@ summary::-webkit-details-marker {
 	margin-top: 0;
 }
 
+/* A card's padding is its bottom edge: the last thing in it adds none. */
+.card > :last-child {
+	margin-bottom: 0;
+}
+
+/* A card followed by a plain section keeps its distance. */
+.card + .section,
+.card + .empty {
+	margin-top: 1.75rem;
+}
+
 @media (max-width: 480px) {
 	.card {
 		padding: 1rem;

@@ -2,7 +2,54 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.4.0-beta.1 (in preparation)
+## 0.6.1-beta.1 (in preparation)
+
+The same protocol version as `0.6.0-beta.1`, which was never published. The server adds three database migrations (`0028`, a time zone for each person; `0029`, notes on Activity items; `0030`, an ally's own resolved marks) and applies them by itself on start, so a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database keeps everything in it. **Set the instance's time zone** (`FARO_INSTANCE_TIME_ZONE`, or **Admin → Settings**): until you do, it is UTC.
+
+### Added
+
+- **Time zones.** An instance has a time zone, and each person can pick their own in **Settings**. Their computers end each daily report at midnight in it, with daylight saving, and the web shows dates and times in it, so a browser that hides its zone (LibreWolf says UTC) no longer shows times hours off or splits days at the wrong midnight.
+- **Resolve and explain.** A member can mark an item in their own Activity resolved, which hides it until **Show resolved** is ticked; only they are ever told. They can also explain an item ("a medical site for class"): the explanation is signed with their key and sealed to them and their allies, who see it under the item once it checks out. Sending one also resolves the item. An ally can resolve items in the activity of people they support the same way, for themself alone: neither that person nor their other allies are told.
+
+### Changed
+
+- **Calmer pages.** Longer explanations on Home, Blocking, Computers, Allies and Settings sit behind a small "i" that opens on hover or click. A signature shows as a check mark, with who signed it behind the mark. The "i" sits level with the text beside it and highlights as a circle, the Resolve and Explain controls on each Activity row are small and quiet, and cards no longer run into the heading after them.
+- **One row for a day's reports.** Everything shows each person's daily reports of a day as one row that opens to show each computer's; the Reports filter still lists them one by one.
+- **On Windows, the tray icon opens a panel in Faro's look** instead of a plain menu, with the same items. The monitoring notice and Faro's other windows, including the administrator's approval, use the same look. The panel's first line carries the version, for example "This computer is monitored by Faro (0.6.1-beta.1)", on macOS too. The Mac's menu and windows are otherwise unchanged.
+
+### Fixed
+
+- **A reach out refreshes the sender's own pages at once,** as it already did for the people it went to.
+
+## 0.6.0-beta.1 (not published)
+
+The same protocol version as `0.5.0-beta.1`, which was never published. The server adds one database migration (`0027`, a column for signed computer names) and applies it by itself on start, so a `0.4.0-beta.1` or `0.5.0-beta.1` database keeps everything in it. **An instance behind nginx needs the WebSocket lines** now in [SELF-HOSTING.md](docs/SELF-HOSTING.md) for live updates; without them everything still works, at the old pace.
+
+### Added
+
+- **Live updates.** The instance tells open pages, Faro Ally and members' computers the moment something they read changes, over a WebSocket ([PROTOCOL.md §9](docs/PROTOCOL.md#9-live-hints)). A saved block list reaches computers in seconds instead of at their next 5-minute check-in, and Activity and reach outs refresh as things happen. The message says only what changed, never what; the client fetches and checks it as before, and the old polling stays as a fallback. Not yet in the Android and iPhone apps, or in Faro Ally on a phone. Email is unchanged: urgent items at once, the rest in the hourly digest.
+- **One Activity list** for a person and everyone they support as an ally, newest first, with a **Person** filter beside the time range and Everything / Urgent / Reports. Allies who aren't members see Activity too. Each person's items are still checked against that person's own keys.
+- **Computer names allies can trust.** When a member approves a computer, their browser signs its name with their key, and computers approved earlier get theirs signed the next time the member opens **Computers**. Allies see the name instead of "A computer" once it checks out against the member's key, so the instance can't relabel a computer.
+- **Reach out from the block screen.** The desktop block screen has a **Reach out to my allies…** button that opens the same question as the menu; nothing is sent unless the person confirms.
+
+### Changed
+
+- **The shortest wait before unblocking a website is 24 hours** (it was 0), and the longest is still 72. Computers, Android and the iPhone treat a saved setting under 24 hours as 24, so a list saved with no wait no longer unblocks at once. A computer's very first block list still applies at once.
+- **The block screen** on Windows and macOS uses Faro's look (the card, the amber edge, light and dark), and its words make room for something heavier going on. On macOS it has not yet been looked at on a real Mac.
+
+## 0.5.0-beta.1 (not published)
+
+The same protocol and the same database as `0.4.0-beta.1`, which was never published. Moving from a `0.4.0-beta.1` development build to this one needs nothing; moving from anything earlier is as described under `0.4.0-beta.1` below.
+
+### Changed
+
+- **A release dry run also builds the Android app and Faro Ally,** so its draft has something for every platform that has a build: a debug APK of the Android app, and unsigned Faro Ally builds for Apple Silicon Macs and 64-bit Windows. They are development builds for testing, not releases: nothing signs them yet, and they aren't on the update channel. There is still no Linux client, and no Faro Ally for Linux.
+- **Faro Ally builds for Android,** from the same Tauri project as the other platforms (`apps/ally/src-tauri/gen/android`), for Android 7 or later. A release dry run's draft has a development APK for arm64 phones and x86_64 emulators, signed with a throwaway key. A development build was run in an emulator against a local instance: adding the instance, signing in with a pasted link, the pages, and the session lasting past a restart all work, and Android hands `faro-ally://` links to the app. There is no push on Android yet: that needs a Firebase project and an FCM plugin.
+- **The key ceremony can be run on Arch Linux** as well as on a Mac ([KEY-CEREMONY.md](docs/KEY-CEREMONY.md)). Nobody has run the Arch steps on a real computer yet, and the runbook says so.
+- **The server image** is built with Rust 1.100.1 and Node 26.
+- **Dependencies:** serde 1.0.230, because 1.0.229 was withdrawn by its authors.
+
+## 0.4.0-beta.1 (not published)
 
 **An instance running an earlier version cannot be upgraded to this one.** This version speaks protocol version 2, which changes how keys work, and version 1 keys and version 2 keys can't be converted. An instance whose database has any account in it and was last run by an earlier version refuses to start, with a message that says so and changes nothing. Start this version with a new, empty database. Nobody's keys, allies, reports or settings carry over; everyone signs up again. No release has been published, so there is nothing to upgrade from outside testing. See [PROTOCOL.md §15.11](docs/PROTOCOL.md#1511-moving-to-version-2).
 

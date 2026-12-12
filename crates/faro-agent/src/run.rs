@@ -926,6 +926,11 @@ impl Runtime {
         for _ in 0..self.screen.draw.take_went_back() {
             send(conn, timeout, &AgentMsg::BlockScreenWentBack).await?;
         }
+        // Pressed twice before the question shows: one question.
+        if self.screen.draw.take_reach_out() > 0 {
+            tracing::info!("the person chose to reach out from the block screen");
+            self.notices.ask_reach_out();
+        }
         Ok(())
     }
 }

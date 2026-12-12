@@ -4,7 +4,10 @@
 	// Looks the invitation up (GET /v1/invites/{token}) to say who sent it.
 	//
 	// * A member invitation is accepted by signing in with the invited
-	//   address, so this page hands over to /signin.
+	//   address, so this page hands over to /signin. Someone already signed
+	//   in with that address (an ally, say) joins here instead
+	//   (`POST /v1/invites/{token}/join`): /signin would only say they are
+	//   signed in, and nothing would redeem it.
 	// * An ally invitation needs a session for the invited address, then the
 	//   account's keys (docs/PROTOCOL.md §4.3): <UnlockKeys> makes them on a
 	//   first invitation and opens them after that. `POST
@@ -27,7 +30,7 @@
 		savePendingInvite
 	} from '#lib/keys/pending-invite.ts';
 	import { session } from '#lib/session.svelte.ts';
-	import type { InviteAccepted, InviteInfo, SupportedMember } from '#lib/types.ts';
+	import type { InviteAccepted, InviteInfo, InviteJoined, SupportedMember } from '#lib/types.ts';
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
@@ -142,6 +145,21 @@
 		}
 	}
 
+	/** Redeem a member invitation from the session already open. */
+	async function join() {
+		busy = true;
+		acceptError = '';
+		try {
+			await api.post<InviteJoined>(`/v1/invites/${seg(token)}/join`, {});
+			done = true;
+			await session.refresh().catch(() => {});
+		} catch (err) {
+			acceptError = acceptMessage(err);
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function switchAccount() {
 		await session.signOut().catch(() => {});
 	}
@@ -163,24 +181,54 @@
 	<p class="muted" role="status">Opening the invitation…</p>
 {:else if view === 'ok' && info}
 	<h1>
-		{info.kind === 'ally' && done
-			? 'Invitation accepted'
-			: `You're invited to ${info.instance_name}`}
+		{done ? 'Invitation accepted' : `You're invited to ${info.instance_name}`}
 	</h1>
-	{#if info.kind === 'member'}
+	{#if info.kind === 'member' && done}
+		<section class="card">
+			<p>You're now a member of {info.instance_name}.</p>
+			<div class="actions">
+				<a class="button primary" href={resolve('/')}>Continue</a>
+			</div>
+		</section>
+	{:else if info.kind === 'member'}
 		<section class="card">
 			<p>
 				<strong>{info.inviter_display_name}</strong> invited you to join {info.instance_name}, a
 				Faro accountability instance.
 			</p>
-			<p>
-				To accept, sign in with <strong>{info.email}</strong>. Faro emails you a sign-in link;
-				there's no password. Your account is created the first time you sign in.
-			</p>
-			<p class="muted">The invitation is valid until {date(info.expires_at_ms)}.</p>
-			<div class="actions">
-				<a class="button primary" href={signinHref}>Sign in with {info.email}</a>
-			</div>
+			{#if !session.loaded}
+				<p class="muted" role="status">Checking your sign-in…</p>
+			{:else if rightAccount}
+				<p>You're signed in as <strong>{info.email}</strong>.</p>
+				<p class="muted">The invitation is valid until {date(info.expires_at_ms)}.</p>
+				{#if acceptError}<div class="notice error" role="alert"><p>{acceptError}</p></div>{/if}
+				<div class="actions">
+					<button class="primary" type="button" onclick={join} disabled={busy}>
+						{busy ? 'Joining…' : `Join ${info.instance_name}`}
+					</button>
+				</div>
+			{:else if session.user}
+				<div class="notice warn">
+					<p>
+						You're signed in as <strong>{session.user.email}</strong>, but this invitation is for
+						<strong>{info.email}</strong>.
+					</p>
+				</div>
+				<div class="actions">
+					<button class="secondary" type="button" onclick={switchAccount}>
+						Sign out and switch
+					</button>
+				</div>
+			{:else}
+				<p>
+					To accept, sign in with <strong>{info.email}</strong>. Faro emails you a sign-in link;
+					there's no password. Your account is created the first time you sign in.
+				</p>
+				<p class="muted">The invitation is valid until {date(info.expires_at_ms)}.</p>
+				<div class="actions">
+					<a class="button primary" href={signinHref}>Sign in with {info.email}</a>
+				</div>
+			{/if}
 		</section>
 	{:else if accepted}
 		<section class="card">

@@ -261,6 +261,7 @@ async fn heartbeat(
         next_in_secs: 300,
         acked_through: acked,
         block_list_version: None,
+        report_time_zone: None,
     })
     .into_response()
 }

@@ -322,6 +322,12 @@ pub struct HeartbeatResponse {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_list_version: Option<u64>,
+    /// The time zone the member lives by, an IANA name (`America/New_York`):
+    /// the device starts each daily report at its midnight. Left out by
+    /// instances that predate it; then the device keeps its configured UTC
+    /// offset. Devices that predate it ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_time_zone: Option<String>,
 }
 
 /// `PUT /v1/devices/self/inbox-key` path: a device publishes its

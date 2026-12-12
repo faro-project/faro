@@ -14,8 +14,8 @@ final class ChoiceTextTests: XCTestCase {
         XCTAssertEqual(Set(d.loosening.map { $0.summary }), [
             "Stop blocking gambling sites", "Stop blocking a.example", "Remove the App Store age limit",
         ])
-        let delay = ChoiceDiff.between(FaroSettings(loosenDelayHours: 24), FaroSettings(loosenDelayHours: 6))
-        XCTAssertEqual(delay.loosening.first?.summary, "Wait 6 hours before loosening")
+        let delay = ChoiceDiff.between(FaroSettings(loosenDelayHours: 48), FaroSettings(loosenDelayHours: 30))
+        XCTAssertEqual(delay.loosening.first?.summary, "Wait 30 hours before loosening")
     }
 
     func testTheDelayReadsInTheSingularAndWithoutAWait() {
@@ -26,7 +26,8 @@ final class ChoiceTextTests: XCTestCase {
             ChoiceDiff.between(FaroSettings(loosenDelayHours: from), FaroSettings(loosenDelayHours: to))
                 .loosening.first?.summary
         }
-        XCTAssertEqual(summary(24, 1), "Wait 1 hour before loosening")
-        XCTAssertEqual(summary(24, 0), "No wait before loosening")
+        // A wait under a day is held to one.
+        XCTAssertEqual(summary(48, 1), "Wait 24 hours before loosening")
+        XCTAssertNil(summary(24, 0))
     }
 }

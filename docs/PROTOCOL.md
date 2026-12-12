@@ -53,6 +53,7 @@ Tags in use:
 | `faro/update-envelope/v1` | Update metadata signing input (§8) |
 | `faro/person-endorsement/v1` | Signer's record that they compared codes with a person (§5.2) |
 | `faro/device-endorsement/v2` | Member-signed device key, with the `min_manifest` anchor (§5) |
+| `faro/device-name/v1` | Member-signed name of one of their devices (§5) |
 | `faro/member-enc-key/v1` | An account's encryption key binding (§4.3, §5) |
 | `faro/recipient-manifest/v4` | Member-signed, versioned recipient list (§5.1) |
 | `faro/key-id/v1` | Key identifier |
@@ -186,7 +187,7 @@ A reader that doesn't know a key shows it as `key: old → new`.
 
 The instance knows every recipient's public key and sealed boxes are anonymous, so a valid seal proves nothing about who wrote an item. The web app therefore checks every event and report in `GET /v1/ally/feed` against the device's signature before it shows it, the same way for the member and for allies (`web/src/lib/feed/verify.ts`, `open.ts`; the encodings are `web/src/lib/crypto/event.ts`, checked against the `event_chain` and `report_header` test vectors).
 
-**What the instance serves.** Each `event` and `report` item carries `header` (the `EventHeader` or `ReportHeader` as the device signed it) and `sig`. The response carries `device_endorsements`: `device_id` to the member-signed `Signed<DeviceEndorsement>` of each device in the page. `GET /v1/ally/chain?member_id=&device_id=&from_seq=&limit=` (at most 1000 per page, the same access as the feed) serves one device's stored headers in ascending `seq` as `{received_at_ms, header, sig}`, including the urgency `none` events the feed leaves out, with `has_more`. All of these fields are additive: older readers ignore them.
+**What the instance serves.** Each `event` and `report` item carries `header` (the `EventHeader` or `ReportHeader` as the device signed it) and `sig`. The response carries `device_endorsements`: `device_id` to the member-signed `Signed<DeviceEndorsement>` of each device in the page, and `device_names`: `device_id` to the member-signed `Signed<DeviceName>` (§5) of each device in the page that has one, which the member stores with `PUT /v1/me/devices/{id}/name` (the instance keeps only one newer than the last). A reader shows a device's name from it only if it verifies under the member key and names this instance, member and device; otherwise it names the device from a report it signed, or not at all. `GET /v1/ally/chain?member_id=&device_id=&from_seq=&limit=` (at most 1000 per page, the same access as the feed) serves one device's stored headers in ascending `seq` as `{received_at_ms, header, sig}`, including the urgency `none` events the feed leaves out, with `has_more`. All of these fields are additive: older readers ignore them.
 
 **The member key.** Everything is checked against the member's signing key, from a source the reader trusts:
 
@@ -410,6 +411,7 @@ The digits do nothing for a person who is led to scan a code that isn't their ow
 An account's Ed25519 signing key (§4.3) is the root of trust for what it signs. For a member, that is their key directory: the devices that report for them and the people they share with. The instance stores endorsements but cannot forge them.
 
 - `DeviceEndorsement {instance_id, member_id, device_id, device_sign_pubkey, endorsed_at_ms, min_manifest}`: the member vouches for a device key. `min_manifest` is a `ManifestRef {version, hash}` (§5.1): the manifest that was current when the member approved the device, which the device's first accepted manifest must match or exceed.
+- `DeviceName {instance_id, member_id, device_id, name, named_at_ms}`: what the member calls one of their devices (1 to 64 characters, no controls, no surrounding spaces). The member's web app signs it when the member approves the device, and for a device approved before names were signed, when the member next opens their computers page. A reader who has no device list of the member's (an ally) names the device from it, so the instance can't relabel one computer as another. It is a separate statement, not a field of `DeviceEndorsement`, because devices already check the endorsement's bytes: a new field would stop older devices from activating. Of several for a device, the newest `named_at_ms` wins.
 - `PersonEndorsement {instance_id, signer_id, subject_id, subject_sign_pubkey, endorsed_at_ms}`: the signer compared the safety code with the subject and it matched. It says that the signer verified the person who holds that signing key (§5.2). It is signed by the signer, and a member's approval of an ally is one.
 - `MemberEncKeyBinding {instance_id, member_id, member_enc_pubkey, endorsed_at_ms}`: an account binds its own encryption key to its signing key (§4.3). `member_id` is the account's id.
 
@@ -418,6 +420,7 @@ Each is signed with its signer's Ed25519 account key over its `signing_bytes` (s
 | Structure | `signing_bytes` |
 |---|---|
 | `DeviceEndorsement` | `Canonical("faro/device-endorsement/v2").str(instance_id).str(member_id).str(device_id).fixed(device_sign_pubkey).i64(endorsed_at_ms).u64(min_manifest.version).fixed(min_manifest.hash)` |
+| `DeviceName` | `Canonical("faro/device-name/v1").str(instance_id).str(member_id).str(device_id).str(name).i64(named_at_ms)` |
 | `PersonEndorsement` | `Canonical("faro/person-endorsement/v1").str(instance_id).str(signer_id).str(subject_id).fixed(subject_sign_pubkey).i64(endorsed_at_ms)` |
 | `MemberEncKeyBinding` | `Canonical("faro/member-enc-key/v1").str(instance_id).str(member_id).fixed(member_enc_pubkey).i64(endorsed_at_ms)` |
 
@@ -571,7 +574,7 @@ The instance uses these fields for liveness and to tell the device which `seq` i
 `last_seq` and `last_hash` are checked against what the instance holds:
 
 - **Upload stall.** If `last_seq` stays ahead of the highest event the instance has verified for longer than the liveness grace period, the device is alive but not uploading what it records. The instance raises one urgent `upload_stalled` alert per stall. Once the instance holds part of the device's chain, a heartbeat that leaves `last_seq` out or names a `seq` below the verified head counts as behind too, and an upload doesn't end that: only a heartbeat naming the head does. A device always names its own head, which is never below what it uploaded.
-- **Report cadence.** A device seals a daily report at local midnight, or when it next wakes, and uploads it at once. If a device keeps checking in but the instance stores no new report from it for a day plus the grace period, the instance raises one urgent `upload_stalled` alert with `reports_lapsed` in its detail. A device back from a missed check-in first gets a grace period to upload what it sealed while it was away, and the instance's own downtime never counts. A re-sent report the instance already holds doesn't count as a new one.
+- **Report cadence.** A device seals a daily report at midnight in its member's time zone (`report_time_zone`, §12.4), or when it next wakes, and uploads it at once. If a device keeps checking in but the instance stores no new report from it for a day plus the grace period, the instance raises one urgent `upload_stalled` alert with `reports_lapsed` in its detail. A device back from a missed check-in first gets a grace period to upload what it sealed while it was away, and the instance's own downtime never counts. A re-sent report the instance already holds doesn't count as a new one.
 - **Fork.** If `last_seq` names an event the instance holds but `last_hash` differs from that event's chain hash, the device's history differs from what it uploaded. The instance raises an urgent `chain_gap` alert. So `last_hash` must be the `chain_hash` of the event at `last_seq`.
 
 Both alerts are tamper-class: allies can move them to the digest but not turn them off.
@@ -652,9 +655,15 @@ There is no second layer like steps 5 and 6 for models: the metadata alone decid
 
 The mirror is configured with the same root of trust (`updates.root`) and runs the same verification before it stores anything. It serves exactly the bytes it verified. Artifacts are cached by BLAKE3. For each kind, platform and arch, an online mirror prefetches what its channel selects (models and blocklists included, the newest whatever its `min_client`) and fetches other listed artifacts on first request: at most two such fetches at a time (another request gets 503 `upstream_unavailable`), and an artifact whose fetch just failed, or that upstream lacked, gets the same answer for 10 minutes without asking upstream again. `kind = server` artifacts are never fetched or served. Each refresh or import also keeps the roots a client with an older root needs (when the mirror started from a newer root file than the client): the mirror's own root and every earlier one down to root 2, from upstream or the import directory. The mirror can't verify roots older than its own, so it keeps only a chain in which each root is self-signed and its root keys signed the next one, ending at its own root; the client verifies each root against the one it holds. Roots are served only from what the mirror holds, never fetched when a client asks.
 
-## 9. (Unused)
+## 9. Live hints
 
-This number is kept so that the section numbers below, which other documents cite, stay what they were. The table that was here recorded where the first protocol departed from the architecture sketch; ARCHITECTURE.md §3.6 now points to §3.1 instead of sketching a header, so there is nothing left to reconcile.
+A WebSocket on which the instance says, at once, that something a client reads has changed. A hint carries no content and is never trusted: the client makes the request it would have made on its next poll, with the same checks. Clients keep polling, so a lost hint or a closed connection costs only time. (This number was unused; the section numbers around it stay what they were.)
+
+- `GET /v1/live`, for a signed-in person: a browser with its session cookie, or Faro Ally with its bearer token. A browser's upgrade must come from the instance's own origin (`Sec-Fetch-Site: same-origin`, or else an `Origin` equal to the public URL's), or it is refused with `403 cross_site_request`. It hears `{"type":"feed","member_id":…}` when the feed of a member it may read changes (its own, as a member, and those of members it actively supports), and `{"type":"inbox"}` when a reach out arrives for it or one of its own is answered for the first time.
+- `GET /v1/devices/self/live`, for a device, with the signed headers of §6 on the upgrade request (an empty body). It hears `{"type":"block_list"}` when its member saves a block list (§12) and `{"type":"manifest"}` when the member's recipient manifest changes (§5.1), and sends a heartbeat or fetches the manifest at once.
+- Every connection first gets `{"type":"ready"}`: nothing published after it is missed. `{"type":"resync"}` means hints were dropped (the connection fell behind, or the person's alliances changed): fetch everything again. A client that connects again treats its next `ready` as a `resync`.
+- The instance pings every 25 seconds and closes each connection after 10 minutes, so a revoked session or a removed device stops hearing within that time; the client connects again. It reads nothing a client sends but pongs and a close. Text messages are JSON objects under 4 KiB; a client ignores a `type` it doesn't know.
+- An instance without live hints answers `404`, and one with too many open connections `503 live_full`: the client keeps polling and tries again later (devices after an hour for a `404`).
 
 ## 10. Group roster log
 
@@ -792,15 +801,15 @@ Reach outs, the notes on alliance proposals and join requests, check-ins and rep
 | Field | Type | Notes |
 |---|---|---|
 | `instance_id` | string | |
-| `group_id` | string or null | 32 lowercase hex. `null` only for a reach out outside any group; notes always name their group |
+| `group_id` | string or null | 32 lowercase hex. `null` only for a reach out outside any group, and always for an explanation; notes always name their group |
 | `item_id` | string | 32 lowercase hex, chosen at random by the author's browser. The instance files the message under it |
-| `kind` | string | `reach_out`, `proposal_note`, `join_request_note`, `check_in` or `check_in_reply`. A check-in names its group like a note does |
+| `kind` | string | `reach_out`, `proposal_note`, `join_request_note`, `check_in`, `check_in_reply` or `explanation`. A check-in names its group like a note does. An explanation is a member's note on an item in their own activity, to their allies (§11.6) |
 | `author_id` | string | |
 | `issued_at_ms` | i64 | Within 5 minutes of the instance's clock on upload |
 | `recipients` | list | `{user_id, enc_pubkey}`: 1 to 32 entries, sorted strictly ascending by `user_id`, never the author. A proposal note and a reply have exactly one. **Empty** in whole-group mode (`epoch` set) |
 | `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the body, or 32 zero bytes when there is none. The format allows a message with no body for **every** kind (`SealedGroupMessage::validate` accepts no body exactly when `body_hash` is zero, whatever the kind, and the web app's reader does the same); the web app writes one only for a signed, content-free reach out |
 | `epoch` | u64, optional | **Whole-group mode:** the group epoch (§10.3) whose key seals the body. Only a `reach_out` or a `check_in`, with a group, no recipients, and an epoch of at least 1. Omitted from the JSON otherwise |
-| `parent_id` | string, optional | 32 lowercase hex: the check-in a `check_in_reply` answers. Required for a reply, and for nothing else; not the reply's own id. Omitted from the JSON otherwise |
+| `parent_id` | string, optional | For a `check_in_reply`, 32 lowercase hex: the check-in it answers, not the reply's own id. For an `explanation`, the feed item's key (§11.6). Required for those two, and for nothing else. Omitted from the JSON otherwise |
 
 `signing_bytes = Canonical("faro/group-message/v1").str(instance_id).str(group_id or "").str(item_id).str(kind).str(author_id).i64(issued_at_ms).u64(len(recipients))`, then `.str(user_id).fixed(enc_pubkey)` for each recipient in order, then `.fixed(body_hash)`, then, **only when present**, `.str("epoch").u64(epoch)` and then `.str("parent").str(parent_id)`. A message without them signs exactly the bytes it always did (the vectors for reach outs and notes are unchanged), and the tags keep the optional parts apart. The empty string is never a valid group id, so "no group" can't collide with one.
 
@@ -852,6 +861,16 @@ A member can also reach out from a phone or computer running Faro, with one tap 
 | `403 account_disabled`, `409 account_deleting` | An admin disabled the account, or it is being deleted. |
 
 Devices send it **once per tap and never retry it**: a retry after a lost answer would alert everyone twice. To choose other people or write a message, the apps open the web app at `{instance}/?reach-out`, which opens its Reach out dialog once the member is signed in (`faro_client::reach_out`).
+
+### 11.6 Notes on your own activity
+
+A member can address an item in their own activity with `PUT /v1/me/feed-notes` `{item_key, resolved?, explanation?, remove_explanation?}`. `item_key` is the reader's key for the item: `e:{device_id}:{seq}` for an event, `r:{report_id}` for a daily report, `a:{alert_id}` for a server alert (at most 160 characters of `A-Za-z0-9_-` after the prefix, and digits for `seq`). The item must be the caller's own, or the answer is `404`.
+
+- **Resolved** is the member's alone: the feed tells only them (`resolved_at_ms`), so allies never learn what was dismissed. The web app hides resolved items until "Show resolved" is ticked.
+- **An ally's own mark.** With `member_id` naming someone the caller is an ally of, the same request marks one of that person's items resolved for the caller alone (`resolved` only; an explanation is `400 invalid_note`, and someone who isn't an ally gets `404`). The feed tells only that ally: the member and their other allies never learn it.
+- **Explanation**: a `GroupMessage` of kind `explanation` (§11.1), outside any group, with `parent_id` the item's key, so the instance can't move it to another item. It is sealed to allies of the member (`GET /v1/me/message-recipients?for=explanation`), checked on upload like any message, and stored with the item. Every reader of the feed gets it in `notes` and shows it only if it verifies under the member's key (the one they compared by safety code), names this member and this item, and opens with their own key: an ally added later can't read one sealed before.
+
+`GET /v1/ally/feed` carries `notes`: item key to `{resolved_at_ms?, explanation?, explained_at_ms?}`, for items on the page; `resolved_at_ms` is the reader's own mark. Notes go when their item does (retention).
 
 ## 12. Block lists
 
@@ -922,6 +941,7 @@ A reader (`open_block_list`, `openBlockList`) accepts a sealed list only if, in 
 
 The lag warning and how a device reaches the latest list are in [BLOCKING.md §6.3](BLOCKING.md#63-reaching-the-device).
 
+- `HeartbeatResponse.report_time_zone` (optional): the IANA zone the device's member lives by, their own (`PATCH /v1/me {time_zone}`) or else the instance's (`[instance] time_zone`, default `UTC`). The device ends each daily report at midnight in it, with daylight saving, instead of at its configured fixed offset, and keeps it in `report-zone.json` across restarts. When it changes, the current report ends at the next midnight in the new zone, at least an hour away. Setting a zone sends the member's devices a block-list hint so they check in at once. Devices that predate it ignore it and keep the fixed offset.
 - `HeartbeatResponse.block_list_version` (optional, left out when there is none): the latest version the instance holds for the device's member. A device holding a lower one fetches `GET /v1/devices/self/block-list`. Devices that predate it ignore it.
 - `Heartbeat.block_list_applied` (optional, signed): the version the device enforces. When present, `.str("block_list_applied").u64(version)` is appended to the heartbeat's signing bytes (§7), after `last_hash`; when absent nothing is, so every existing heartbeat signs the same bytes. The label keeps the optional part apart from anything before it. The web app compares it with the latest version and shows when a device lags ("New-Mac has block list 4; the latest is 5").
 

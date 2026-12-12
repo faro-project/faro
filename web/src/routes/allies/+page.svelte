@@ -44,6 +44,7 @@
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import Info from '#lib/ui/Info.svelte';
 	import PersonMark from '#lib/ui/PersonMark.svelte';
 	import RecipientList from '#lib/ui/RecipientList.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
@@ -342,11 +343,15 @@
 		<div class="page-head">
 			<h1>Your allies</h1>
 			<p>
-				Allies are people you trust to see your reports and alerts. Everything is encrypted to them
-				and to you only. The people who run this server can't read it, with one limit: you unlock it
-				in a page this server sends you (<a href={resolve('/privacy')}>
-					What this instance can see
-				</a> says more).
+				Allies are people you trust to see your reports and alerts.
+				<Info label="Who can read what">
+					Everything is encrypted to them and to you only. The people who run this server can't read
+					it, with one limit: you unlock it in a page this server sends you (<a
+						href={resolve('/privacy')}
+					>
+						What this instance can see
+					</a> says more).
+				</Info>
 			</p>
 		</div>
 
@@ -489,8 +494,11 @@
 										/>
 										{#if code}
 											<p class="muted small">
-												Matching codes prove that the keys you approve are really theirs, and not
-												ones the server swapped in.
+												Why compare?
+												<Info label="Why compare safety codes">
+													Matching codes prove that the keys you approve are really theirs, and not
+													ones the server swapped in.
+												</Info>
 											</p>
 											{#if base}
 												{@const list = approvalManifest(
@@ -593,11 +601,13 @@
 
 		{#if !deleting}
 			<form class="card section" onsubmit={invite} novalidate>
-				<h2>Invite an ally</h2>
-				<p class="muted">
-					They get an email invitation, valid for 7 days, and accept it by signing in with that
-					address. You approve them after comparing a safety code.
-				</p>
+				<h2>
+					Invite an ally
+					<Info label="How inviting works">
+						They get an email invitation, valid for 7 days, and accept it by signing in with that
+						address. You approve them after comparing a safety code.
+					</Info>
+				</h2>
 				<div class="invite-row">
 					<label class="visually-hidden" for="ally-email">Ally's email address</label>
 					<input
@@ -634,8 +644,10 @@
 						{/each}
 					</ul>
 					<p class="muted small">
-						Only {invited.length === 1 ? 'that address' : 'those addresses'} can accept, so sharing the
-						link another way is safe.
+						Sharing the link another way is safe.
+						<Info label="Why sharing the link is safe">
+							Only {invited.length === 1 ? 'that address' : 'those addresses'} can accept it.
+						</Info>
 					</p>
 				{/if}
 			</form>

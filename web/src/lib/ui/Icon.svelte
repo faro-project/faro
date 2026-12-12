@@ -1,6 +1,14 @@
 <script lang="ts" module>
 	export type IconName =
-		'check' | 'alert' | 'lock' | 'unlock' | 'arrow-left' | 'arrow-right' | 'copy' | 'shield-check';
+		| 'check'
+		| 'alert'
+		| 'lock'
+		| 'unlock'
+		| 'arrow-left'
+		| 'arrow-right'
+		| 'copy'
+		| 'shield-check'
+		| 'info';
 </script>
 
 <script lang="ts">
@@ -53,6 +61,9 @@
 	{:else if name === 'shield-check'}
 		<path d="M12 3 4.5 6v5.5c0 4.5 3.2 8.2 7.5 9.5 4.3-1.3 7.5-5 7.5-9.5V6L12 3Z" />
 		<path d="M8.75 12.25l2.25 2.25 4.25-4.5" />
+	{:else if name === 'info'}
+		<circle cx="12" cy="12" r="9" />
+		<path d="M12 11.25v5M12 7.9v.01" />
 	{/if}
 </svg>
 

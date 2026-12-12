@@ -33,6 +33,7 @@ struct Inner {
     settings: RwLock<InstanceSettings>,
     updates: Option<Arc<Mirror>>,
     push: RwLock<Option<Arc<dyn PushSender>>>,
+    live: crate::live::Live,
 }
 
 /// Everything needed to build an [`AppState`]; see [`crate::bootstrap`].
@@ -67,7 +68,13 @@ impl AppState {
             settings: RwLock::new(p.settings),
             updates: p.updates,
             push: RwLock::new(p.push),
+            live: crate::live::Live::new(crate::live::MAX_OPEN),
         }))
+    }
+
+    /// Live hints for open clients ([`crate::live`]).
+    pub fn live(&self) -> &crate::live::Live {
+        &self.0.live
     }
 
     pub fn config(&self) -> &Config {
@@ -117,6 +124,16 @@ impl AppState {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// The time zone `user` lives by: their own, else the instance's. A
+    /// stored name this server no longer knows falls back to the
+    /// instance's.
+    pub async fn time_zone_of(&self, user: &faro_proto::UserId) -> Result<String, sqlx::Error> {
+        let own = crate::db::repo::users::time_zone(self.db().pool(), user).await?;
+        Ok(own
+            .filter(|z| crate::config::known_time_zone(z))
+            .unwrap_or_else(|| self.settings().time_zone))
     }
 
     /// Replace the live settings (after they were persisted).

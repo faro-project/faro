@@ -1,83 +1,49 @@
 <script lang="ts">
-	// One member's feed: alerts, flagged moments, tamper signals and daily
-	// reports, newest first. The list is metadata from the server; with the
-	// viewer's key unlocked, each item's details are fetched and decrypted
-	// here. A member sees exactly what their allies see (§6, §12).
+	// A feed of alerts, flagged moments, tamper signals and daily reports,
+	// newest first: one member's, or several people's in one list (the
+	// viewer's own and those of the people they support). The list is
+	// metadata from the server; with the viewer's key unlocked, each item's
+	// details are fetched and decrypted here. A member sees exactly what
+	// their allies see (§6, §12).
 	//
-	// Nothing the server says is taken on trust: each item is checked
-	// against the member's key (the member's own, or the one an ally
-	// compared by safety code) and its device's signature and hash chain
-	// (`verify.ts`). Items that fail are marked and their details not shown;
-	// gaps in a computer's history are listed above the feed.
+	// Each person's items are loaded and checked on their own
+	// (`member-feed.svelte.ts`): against that member's key and their
+	// devices' signatures and hash chains. Items that fail are marked and
+	// their details not shown; gaps in a computer's history are listed above
+	// the feed, under the person they concern.
 	import { place } from '#place';
 	import { onDestroy, untrack } from 'svelte';
-	import { describeError } from '../api.ts';
-	import type { AccountPublicKeys } from '../crypto/account.ts';
-	import type { DeviceEndorsement, Signed } from '../crypto/proto.ts';
-	import { count, dateTime } from '../format.ts';
-	import { instance } from '../instance.svelte.ts';
+	import { count, dateTime, dayDiff, plural, time, weekdayDate } from '../format.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
-	import { endorsements as personEndorsements } from '../keys/endorsements.svelte.ts';
-	import type { BlockListStatus, ChainLink, FeedEntry, Platform, User } from '../types.ts';
+	import { touchesFeed } from '../live-hint.ts';
+	import { onLive } from '../live.ts';
+	import type { User } from '../types.ts';
+	import { reachOutError } from '../reach-out-api.ts';
 	import Icon from '../ui/Icon.svelte';
+	import Info from '../ui/Info.svelte';
 	import UnlockKeys from '../ui/UnlockKeys.svelte';
-	import { lagWarnings } from './block-settings.ts';
+	import { bodyTitle, describeBody, describeEntry, reportSummary } from './describe.ts';
+	import { entryKey, FAILURE_TEXT, hasContent, thumbnailUrl } from './feed.ts';
+	import { MemberFeed, type FeedSource } from './member-feed.svelte.ts';
 	import {
-		bodyTitle,
-		describeBody,
-		describeEntry,
-		isIosBody,
-		platformOf,
-		reportSummary,
-		type NameOf
-	} from './describe.ts';
-	import {
-		entryKey,
-		FAILURE_TEXT,
-		hasContent,
-		loadChain,
-		loadFeed,
-		openEntry,
-		thumbnailUrl,
-		type OpenFailure,
-		type Opened
-	} from './feed.ts';
+		bundleReports,
+		isReport,
+		isUrgent,
+		mergeFeeds,
+		onlyRows,
+		type Item,
+		type Only,
+		type Row
+	} from './merge.ts';
 	import ReportView from './ReportView.svelte';
-	import {
-		allyMemberKey,
-		chainRange,
-		checkChain,
-		checkEntry,
-		deviceKeys,
-		passed,
-		type ChainCheck,
-		type Gap,
-		type ItemCheck,
-		type MemberKey
-	} from './verify.ts';
 
 	let {
-		memberId,
 		viewer,
-		viewing,
-		memberKeys = null,
-		nameOf = () => undefined,
-		deviceNames = {},
-		devicePlatforms = {}
+		sources
 	}: {
-		memberId: string;
 		viewer: User;
-		/** Whose feed this is: the viewer's own (`member`), or a member they support (`ally`). */
-		viewing: 'member' | 'ally';
-		/**
-		 * For an ally: the member's keys as the server reports them. Trusted
-		 * only once the ally compared the safety code (docs/PROTOCOL.md §5.2).
-		 */
-		memberKeys?: AccountPublicKeys | null;
-		nameOf?: NameOf;
-		deviceNames?: Record<string, string>;
-		/** What each device is, where the page knows (the member's own device list). */
-		devicePlatforms?: Record<string, Platform>;
+		/** Whose feeds to list, in the order the person picker offers them. */
+		sources: FeedSource[];
 	} = $props();
 
 	const WINDOWS = [
@@ -88,302 +54,282 @@
 	];
 
 	let days = $state(7);
-	let only = $state<'all' | 'urgent' | 'reports'>('all');
-	let items = $state<FeedEntry[] | null>(null);
-	let truncated = $state(false);
-	let error = $state('');
-	let loading = $state(false);
-	let opened = $state<Record<string, Opened | OpenFailure | 'loading'>>({});
+	let only = $state<Only>('all');
+	/** A member id, or everyone listed. */
+	let person = $state('all');
 	let expanded = $state<Record<string, boolean>>({});
-	let learnedNames = $state<Record<string, string>>({});
-	let serverPlatforms = $state<Record<string, Platform>>({});
-	let learnedIos = $state<Record<string, true>>({});
-	let endorsements = $state<Record<string, Signed<DeviceEndorsement>>>({});
-	let loadedSince = $state(0);
-	let blockLists = $state<BlockListStatus | undefined>(undefined);
-	type Chain =
-		| { range: string; status: 'loading' | 'error' }
-		| { range: string; status: 'ok'; links: ChainLink[]; complete: boolean };
-	let chains = $state<Record<string, Chain>>({});
-	let loadedKey = '';
+	/** Show items the viewer resolved (hidden by default; nobody else is told). */
+	let showResolved = $state(false);
+	/** Explanations being written, by row key. */
+	let drafts = $state<Record<string, string>>({});
+	let noteBusy = $state<Record<string, boolean>>({});
+	let noteError = $state<Record<string, string>>({});
 
-	async function load() {
-		loading = true;
-		error = '';
+	async function address(r: Row<MemberFeed>, change: { resolved?: boolean; text?: string | null }) {
+		noteBusy[r.key] = true;
+		noteError[r.key] = '';
 		try {
-			const since = Date.now() - days * 86400_000;
-			const r = await loadFeed(memberId, since);
-			items = r.items;
-			truncated = r.truncated;
-			serverPlatforms = r.platforms;
-			endorsements = r.endorsements;
-			blockLists = r.blockLists;
-			loadedSince = since;
-			// A history that failed to load is fetched again.
-			for (const [d, c] of Object.entries(chains)) if (c.status === 'error') delete chains[d];
-		} catch (e) {
-			error = describeError(e);
+			await r.feed.address(r.e, change);
+			if (change.text !== undefined) delete drafts[r.key];
+		} catch (err) {
+			noteError[r.key] = reachOutError(err);
 		} finally {
-			loading = false;
+			noteBusy[r.key] = false;
 		}
 	}
-
-	$effect(() => {
-		const k = `${memberId}:${days}`;
-		if (k !== loadedKey) {
-			loadedKey = k;
-			chains = {};
-			void load();
-		}
-	});
-
-	const refresh = setInterval(() => {
-		if (document.visibilityState === 'visible' && !loading) void load();
-	}, 120_000);
-	onDestroy(() => clearInterval(refresh));
 
 	let secret = $derived(keyring.keys?.userId === viewer.id ? keyring.keys.encSecret : null);
 
-	// The viewer's own comparisons (an ally's checks start from them).
-	let loadError = $state('');
-	$effect(() => {
-		if (viewing === 'ally')
-			personEndorsements.load(viewer.id).catch((e) => (loadError = describeError(e)));
-	});
-	let comparisonsLoaded = $derived(viewing === 'member' || personEndorsements.list !== null);
+	const sinceMs = (d: number) => Date.now() - d * 86400_000;
 
-	// Lock clears what was decrypted.
-	$effect(() => {
-		if (!secret) opened = {};
-	});
+	let feeds = $state.raw<MemberFeed[]>([]);
 
-	// Decrypt everything shown, a few at a time.
+	// One feed per person listed: new ones are started and loaded, ones no
+	// longer listed are stopped, and the rest take what the page now knows.
 	$effect(() => {
-		const s = secret;
-		const inst = instance.info;
-		const list = items;
-		if (!s || !inst || !list) return;
-		const todo = untrack(() => list.filter((e) => hasContent(e) && !(entryKey(e) in opened)));
-		if (!todo.length) return;
+		const list = sources;
 		untrack(() => {
-			for (const e of todo) opened[entryKey(e)] = 'loading';
-		});
-		let i = 0;
-		const worker = async () => {
-			while (i < todo.length) {
-				const e = todo[i++];
-				const k = entryKey(e);
-				try {
-					const o = await openEntry(e, inst.instance_id, viewer.id, s);
-					opened[k] = o;
-					// Only what a computer signed names it.
-					if (!passed(untrack(() => checks[k]))) continue;
-					if (o.kind === 'report' && e.type === 'report') {
-						learnedNames[e.device_id] = o.report.device_name;
-						if (o.report.ios) learnedIos[e.device_id] = true;
-					}
-					if (o.kind === 'event' && e.device_id && isIosBody(o.body))
-						learnedIos[e.device_id] = true;
-				} catch (err) {
-					opened[k] = typeof err === 'string' ? (err as OpenFailure) : 'broken';
+			const next: MemberFeed[] = [];
+			for (const s of list) {
+				let f = feeds.find((x) => x.memberId === s.memberId);
+				if (f) {
+					f.source = s;
+				} else {
+					f = new MemberFeed(
+						s,
+						() => viewer,
+						() => secret
+					);
+					f.start();
+					void f.load(sinceMs(days), true);
 				}
+				next.push(f);
 			}
-		};
-		void Promise.all([worker(), worker(), worker(), worker()]);
-	});
-
-	/**
-	 * What a device is, if the page knows: from the member's device list, from
-	 * the feed (which tells an ally too), or from what an iPhone sent.
-	 */
-	function platform(id: string | null): Platform | undefined {
-		return (
-			platformOf(id, devicePlatforms, serverPlatforms) ??
-			(id && learnedIos[id] ? ('ios' as const) : undefined)
-		);
-	}
-
-	function device(id: string | null): string {
-		if (!id) return 'A computer';
-		return deviceNames[id] ?? learnedNames[id] ?? 'A computer';
-	}
-
-	// ---- Checking (verify.ts) ----------------------------------------------
-
-	/** The member key to check against, and where it came from. */
-	let memberKey = $derived.by((): MemberKey | null => {
-		const k = keyring.keys;
-		if (viewing === 'member') {
-			return k && k.userId === viewer.id ? { pk: k.signPk, trust: 'own' } : null;
-		}
-		// An ally checks against the key they compared, even when the
-		// instance now serves another (docs/PROTOCOL.md §5.2). Until their
-		// comparisons are known (and the keys that read them are open) nothing
-		// is checked against a key the instance merely reports.
-		const inst = instance.info?.instance_id;
-		if (!k || k.userId !== viewer.id || !inst || !comparisonsLoaded) return null;
-		return allyMemberKey(
-			memberKeys?.sign_pubkey ?? null,
-			personEndorsements.endorsedKey(inst, k, memberId)
-		);
-	});
-
-	let keys = $derived(
-		memberKey && instance.info
-			? deviceKeys(memberKey, instance.info.instance_id, memberId, endorsements)
-			: new Map<string, Uint8Array | string>()
-	);
-
-	let checks = $derived.by(() => {
-		const out: Record<string, ItemCheck> = {};
-		const inst = instance.info?.instance_id;
-		for (const e of items ?? []) {
-			out[entryKey(e)] = inst
-				? checkEntry(e, memberKey, keys, inst, memberId)
-				: { status: 'unchecked' as const };
-		}
-		return out;
-	});
-
-	const ok = (e: FeedEntry) => passed(checks[entryKey(e)]);
-
-	// Fetch each checked device's chain over the range the feed covers.
-	$effect(() => {
-		const list = items;
-		const ks = keys;
-		void checks;
-		if (!list || !memberKey) return;
-		untrack(() => {
-			for (const [dev, pk] of ks) {
-				if (typeof pk === 'string') continue;
-				const r = chainRange(list, dev, ok);
-				if (!r) continue;
-				const range = `${r.lo}-${r.hi}`;
-				if (chains[dev]?.range === range) continue;
-				chains[dev] = { range, status: 'loading' };
-				loadChain(memberId, dev, r.lo, r.hi)
-					.then((c) => {
-						if (chains[dev]?.range === range) chains[dev] = { range, status: 'ok', ...c };
-					})
-					.catch(() => {
-						if (chains[dev]?.range === range) chains[dev] = { range, status: 'error' };
-					});
-			}
+			for (const f of feeds) if (!next.includes(f)) f.stop();
+			feeds = next;
 		});
 	});
 
-	/** Every stored event above urgency `none` received after this must be listed. */
-	let listedAfter = $derived(
-		truncated && items?.length ? items[items.length - 1].received_at_ms : loadedSince
-	);
-
-	let chainChecks = $derived.by(() => {
-		const out: Record<string, ChainCheck> = {};
-		const inst = instance.info?.instance_id;
-		if (!items || !inst) return out;
-		for (const [dev, c] of Object.entries(chains)) {
-			const pk = keys.get(dev);
-			const r = chainRange(items, dev, ok);
-			if (c.status !== 'ok' || !(pk instanceof Uint8Array) || !r || c.range !== `${r.lo}-${r.hi}`)
-				continue;
-			out[dev] = checkChain({
-				instanceId: inst,
-				deviceId: dev,
-				devicePk: pk,
-				range: r,
-				links: c.links,
-				complete: c.complete,
-				entries: items,
-				listedAfterMs: listedAfter,
-				ok
-			});
-		}
-		return out;
+	// A new time range loads everyone again, histories and all.
+	let loadedDays = untrack(() => days);
+	$effect(() => {
+		const d = days;
+		untrack(() => {
+			if (d === loadedDays) return;
+			loadedDays = d;
+			for (const f of feeds) void f.load(sinceMs(d), true);
+		});
 	});
 
-	/** Computers behind the member's latest block list (BLOCKING.md §6.3). */
-	let lagging = $derived(lagWarnings(blockLists));
-
-	let chainsPending = $derived(Object.values(chains).some((c) => c.status === 'loading'));
-	let chainErrors = $derived(
-		Object.entries(chains)
-			.filter(([, c]) => c.status === 'error')
-			.map(([d]) => d)
-	);
-	let chainCapped = $derived(
-		Object.entries(chains)
-			.filter(([, c]) => c.status === 'ok' && !c.complete)
-			.map(([d]) => d)
-	);
-
-	/** An item's check, with what the chain and its content add. */
-	function verdict(e: FeedEntry): ItemCheck {
-		const k = entryKey(e);
-		const c = checks[k] ?? { status: 'unchecked' };
-		if (!passed(c)) return c;
-		if (e.type === 'event' && chainChecks[e.device_id]?.notInChain.has(e.seq)) {
-			return { status: 'failed', reason: 'it isn’t part of this computer’s history' };
-		}
-		if (opened[k] === 'tampered') return { status: 'failed', reason: 'its details were replaced' };
-		return c;
+	function refresh() {
+		for (const f of feeds) if (!f.loading) void f.load(sinceMs(days));
 	}
 
-	let failedCount = $derived((items ?? []).filter((e) => verdict(e).status === 'failed').length);
-	let gaps = $derived(Object.values(chainChecks).flatMap((c) => c.gaps));
-	let broken = $derived(
-		Object.entries(chainChecks)
-			.filter(([, c]) => c.broken)
-			.map(([d, c]) => ({ device: d, reason: c.broken! }))
-	);
-
-	function gapText(g: Gap): string {
-		const name = device(g.deviceId);
-		if (g.kind === 'withheld') {
-			const what = (g.eventKind ?? 'event').replaceAll('_', ' ');
-			return `The server holds a “${what}” event from ${name} (number ${g.from}) that it left out of this list.`;
-		}
-		const n = g.to - g.from + 1;
-		const which = n === 1 ? `number ${g.from}` : `numbers ${g.from} to ${g.to}`;
-		return `${n === 1 ? 'An event' : `${n} events`} from ${name} ${n === 1 ? 'is' : 'are'} missing (${which})${g.inReport ? ', which its daily report counts' : ''}.`;
-	}
-
-	let shown = $derived.by(() => {
-		if (!items) return [];
-		if (only === 'urgent')
-			return items.filter((e) => e.type !== 'report' && e.urgency === 'urgent');
-		if (only === 'reports') return items.filter((e) => e.type === 'report');
-		return items;
+	const timer = setInterval(() => {
+		if (document.visibilityState === 'visible') refresh();
+	}, 120_000);
+	onDestroy(() => {
+		clearInterval(timer);
+		for (const f of feeds) f.stop();
 	});
 
-	let urgentCount = $derived(
-		items?.filter((e) => e.type !== 'report' && e.urgency === 'urgent').length ?? 0
+	// A live hint reloads that person's feed at once; one that comes during
+	// a load, once more after it. The two-minute refresh above stays for when
+	// hints can't come.
+	const again = new Set<MemberFeed>();
+	onDestroy(
+		onLive((h) => {
+			for (const f of feeds) {
+				if (!touchesFeed(h, f.memberId)) continue;
+				if (f.loading) again.add(f);
+				else void f.load(sinceMs(days));
+			}
+		})
 	);
-	let reportCount = $derived(items?.filter((e) => e.type === 'report').length ?? 0);
+	$effect(() => {
+		for (const f of feeds) {
+			if (f.loading || !again.has(f)) continue;
+			again.delete(f);
+			untrack(() => void f.load(sinceMs(days)));
+		}
+	});
+
+	let multi = $derived(feeds.length > 1);
+	let loading = $derived(feeds.some((f) => f.loading));
+
+	// Someone no longer listed (an ally removed, say): back to everyone.
+	$effect(() => {
+		if (person !== 'all' && !feeds.some((f) => f.memberId === person)) person = 'all';
+	});
+
+	let visible = $derived(person === 'all' ? feeds : feeds.filter((f) => f.memberId === person));
+
+	/** Everyone's items in one list, newest first. */
+	let rows = $derived(mergeFeeds(feeds, person, entryKey));
+
+	/** Nothing to show until everyone listed has answered (or failed to). */
+	let settled = $derived(visible.every((f) => f.items !== null || f.error));
+
+	/** What the viewer resolved is left out unless asked for. */
+	let resolvedCount = $derived(rows.filter((r) => r.feed.resolved(r.e)).length);
+	let open = $derived(showResolved ? rows : rows.filter((r) => !r.feed.resolved(r.e)));
+	let shown = $derived(onlyRows(open, only));
+	let urgentCount = $derived(open.filter((r) => isUrgent(r.e)).length);
+	let reportCount = $derived(open.filter((r) => isReport(r.e)).length);
 
 	function dayLabel(ms: number): string {
-		const d = new Date(ms);
-		const today = new Date();
-		const y = new Date();
-		y.setDate(today.getDate() - 1);
-		if (d.toDateString() === today.toDateString()) return 'Today';
-		if (d.toDateString() === y.toDateString()) return 'Yesterday';
-		return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+		const shift = dayDiff(ms, Date.now());
+		if (shift === 0) return 'Today';
+		if (shift === -1) return 'Yesterday';
+		return weekdayDate(ms);
 	}
 
 	let groups = $derived.by(() => {
-		const out: { label: string; entries: FeedEntry[] }[] = [];
-		for (const e of shown) {
-			const label = dayLabel(e.received_at_ms);
-			if (out.at(-1)?.label === label) out.at(-1)!.entries.push(e);
-			else out.push({ label, entries: [e] });
+		const days: { label: string; rows: Row<MemberFeed>[] }[] = [];
+		for (const r of shown) {
+			const label = dayLabel(r.e.received_at_ms);
+			if (days.at(-1)?.label === label) days.at(-1)!.rows.push(r);
+			else days.push({ label, rows: [r] });
 		}
-		return out;
+		// Everything shows each person's daily reports of a day as one row;
+		// Reports lists them one by one. One that failed its checks stays on
+		// its own, so a problem is never folded away.
+		return days.map(({ label, rows }) => ({
+			label,
+			items:
+				only === 'all'
+					? bundleReports(rows, label, (r) => r.feed.verdict(r.e).status === 'failed')
+					: rows.map((row): Item<MemberFeed> => ({ kind: 'row', row }))
+		}));
 	});
-
-	function time(ms: number) {
-		return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-	}
 </script>
+
+{#snippet notices(f: MemberFeed)}
+	{@const own = f.source.viewing === 'member'}
+	{@const who = multi ? (own ? 'You' : f.source.name) : ''}
+	{#if f.error}
+		<div class="notice error" role="alert">
+			<p>
+				{#if who}<strong>{who}:</strong>
+				{/if}{f.error}
+			</p>
+		</div>
+	{:else if f.items}
+		{#if !own && !f.memberKey}
+			<div class="notice warn">
+				<p>
+					{#if who}<strong>{who}:</strong>
+					{/if}
+					{#if !secret}
+						Nothing here can be checked until you unlock your keys.
+					{:else if !f.comparisonsLoaded}
+						{f.loadError || 'Loading what you compared…'}
+					{:else}
+						Nothing here can be checked yet: this person hasn't set up their keys, so their
+						computers' signatures can't be confirmed.
+					{/if}
+				</p>
+			</div>
+		{:else if f.memberKey?.trust === 'unchecked'}
+			<div class="notice warn">
+				<p>
+					<strong>{who ? `${who}: not` : 'Not'} confirmed yet.</strong> These items are signed by
+					computers approved with the key the server reports for this person, but you haven't
+					compared safety codes, so the server could have made them up. Compare safety codes (the
+					<em>Safety code</em> tab{multi ? ' of this person, under Supporting' : ''}) to confirm
+					them.
+				</p>
+			</div>
+		{:else if f.memberKey?.trust === 'changed'}
+			<div class="notice error" role="alert">
+				<p>
+					<strong>{who || 'This person'} replaced their keys</strong> since you compared safety codes.
+					Items are checked against the keys you compared, so anything signed with the new one shows as
+					not verified until you compare the new code.
+				</p>
+			</div>
+		{/if}
+		{#if f.lagging.length}
+			<div class="notice warn">
+				{#each f.lagging as w (w)}<p>
+						{#if who}<strong>{who}:</strong>
+						{/if}{w}
+					</p>{/each}
+				<p class="muted small">
+					A computer takes up a new list within a few minutes of reaching its server. Until it does,
+					the older list is what it blocks.
+				</p>
+			</div>
+		{/if}
+		{#if f.failedCount || f.gaps.length || f.broken.length || f.chainErrors.length}
+			<div class="notice error" role="alert">
+				{#if who}<p><strong>{who}</strong></p>{/if}
+				{#if f.failedCount}
+					<p>
+						<strong>
+							{f.failedCount === 1 ? 'One item' : `${f.failedCount} items`} failed {f.failedCount ===
+							1
+								? 'its'
+								: 'their'} checks.
+						</strong>
+						{f.failedCount === 1 ? "It isn't" : "They aren't"} what this person's computers signed, so
+						the server may have made {f.failedCount === 1 ? 'it' : 'them'} up or changed {f.failedCount ===
+						1
+							? 'it'
+							: 'them'}. {f.failedCount === 1 ? 'It is' : 'They are'} marked below, without details.
+					</p>
+				{/if}
+				{#if f.gaps.length || f.broken.length}
+					<p><strong>The history the server provided has gaps:</strong></p>
+					<ul class="gaps">
+						{#each f.broken as b (b.device)}<li>
+								{f.device(b.device)}'s history doesn't add up: {b.reason}.
+							</li>{/each}
+						{#each f.gaps as g (`${g.deviceId}:${g.kind}:${g.from}`)}<li>{f.gapText(g)}</li>{/each}
+					</ul>
+					<p class="small">
+						A computer can lose events it couldn't send (the server then also raises a “chain gap”
+						alert), or the server may be holding something back. Talk with {own
+							? 'your allies'
+							: 'this person'} about it.
+					</p>
+				{/if}
+				{#if f.chainErrors.length}
+					<p class="small">
+						The history of {f.chainErrors.map((d) => f.device(d)).join(', ')} couldn't be loaded, so gaps
+						there aren't checked. Refresh to try again.
+					</p>
+				{/if}
+			</div>
+		{:else if f.chainsPending}
+			<p class="muted small" role="status">
+				Checking {who ? `${who === 'You' ? 'your' : `${who}'s`}` : 'each'} computers' history…
+			</p>
+		{:else if f.memberKey && (f.memberKey.trust === 'own' || f.memberKey.trust === 'checked') && f.items.length}
+			<p class="muted small checked">
+				<Icon name="check" />
+				{#if who}<strong>{who}:</strong>{/if} Every event and report {multi ? '' : 'below '}is
+				signed by one of {own ? 'your' : 'their'} computers, and their history has no gaps.
+			</p>
+		{/if}
+		{#if f.chainCapped.length}
+			<p class="muted small">
+				Only part of the history of {f.chainCapped.map((d) => f.device(d)).join(', ')} was checked. Choose
+				a shorter range to check all of it.
+			</p>
+		{/if}
+		{#if f.truncated && f.items.length}
+			<div class="notice warn">
+				<p>
+					Showing the most recent {count(f.items.length)} items{who
+						? ` for ${who === 'You' ? 'you' : who}`
+						: ''}, back to {dateTime(f.items[f.items.length - 1].received_at_ms)}. Older items in
+					this range aren't shown.
+				</p>
+			</div>
+		{/if}
+	{/if}
+{/snippet}
 
 {#if !secret}
 	<div class="unlock-wrap">
@@ -398,6 +344,13 @@
 
 <div class="toolbar">
 	<div class="filters">
+		{#if multi}
+			<label class="visually-hidden" for="feed-person">Person</label>
+			<select id="feed-person" bind:value={person}>
+				<option value="all">Everyone</option>
+				{#each feeds as f (f.memberId)}<option value={f.memberId}>{f.source.name}</option>{/each}
+			</select>
+		{/if}
 		<label class="visually-hidden" for="feed-window">Time range</label>
 		<select id="feed-window" bind:value={days}>
 			{#each WINDOWS as w (w.days)}<option value={w.days}>{w.label}</option>{/each}
@@ -429,238 +382,277 @@
 			</button>
 		</div>
 	</div>
-	<button class="secondary small" type="button" onclick={load} disabled={loading}>
-		{loading ? 'Refreshing…' : 'Refresh'}
-	</button>
+	<div class="filters">
+		{#if resolvedCount || showResolved}
+			<label class="check small">
+				<input type="checkbox" bind:checked={showResolved} />
+				Show resolved{resolvedCount ? ` (${resolvedCount})` : ''}
+			</label>
+		{/if}
+		<button class="secondary small" type="button" onclick={refresh} disabled={loading}>
+			{loading ? 'Refreshing…' : 'Refresh'}
+		</button>
+	</div>
 </div>
 
-{#if items && !error}
-	{#if viewing === 'ally' && !memberKey}
-		<div class="notice warn">
-			<p>
-				{#if !secret}
-					Nothing here can be checked until you unlock your keys.
-				{:else if !comparisonsLoaded}
-					{loadError || 'Loading what you compared…'}
-				{:else}
-					Nothing here can be checked yet: this person hasn't set up their keys, so their computers'
-					signatures can't be confirmed.
-				{/if}
-			</p>
-		</div>
-	{:else if memberKey?.trust === 'unchecked'}
-		<div class="notice warn">
-			<p>
-				<strong>Not confirmed yet.</strong> These items are signed by computers approved with the
-				key the server reports for this person, but you haven't compared safety codes, so the server
-				could have made them up. Compare safety codes (the <em>Safety code</em> tab) to confirm them.
-			</p>
-		</div>
-	{:else if memberKey?.trust === 'changed'}
-		<div class="notice error" role="alert">
-			<p>
-				<strong>This person replaced their keys</strong> since you compared safety codes. Items are checked
-				against the keys you compared, so anything signed with the new one shows as not verified until
-				you compare the new code.
-			</p>
-		</div>
-	{/if}
-	{#if lagging.length}
-		<div class="notice warn">
-			{#each lagging as w (w)}<p>{w}</p>{/each}
-			<p class="muted small">
-				A computer takes up a new list within a few minutes of reaching its server. Until it does,
-				the older list is what it blocks.
-			</p>
-		</div>
-	{/if}
-	{#if failedCount || gaps.length || broken.length || chainErrors.length}
-		<div class="notice error" role="alert">
-			{#if failedCount}
-				<p>
-					<strong>
-						{failedCount === 1 ? 'One item' : `${failedCount} items`} failed {failedCount === 1
-							? 'its'
-							: 'their'} checks.
-					</strong>
-					{failedCount === 1 ? "It isn't" : "They aren't"} what this person's computers signed, so the
-					server may have made {failedCount === 1 ? 'it' : 'them'} up or changed {failedCount === 1
-						? 'it'
-						: 'them'}. {failedCount === 1 ? 'It is' : 'They are'} marked below, without details.
-				</p>
-			{/if}
-			{#if gaps.length || broken.length}
-				<p><strong>The history the server provided has gaps:</strong></p>
-				<ul class="gaps">
-					{#each broken as b (b.device)}<li>
-							{device(b.device)}'s history doesn't add up: {b.reason}.
-						</li>{/each}
-					{#each gaps as g (`${g.deviceId}:${g.kind}:${g.from}`)}<li>{gapText(g)}</li>{/each}
-				</ul>
-				<p class="small">
-					A computer can lose events it couldn't send (the server then also raises a “chain gap”
-					alert), or the server may be holding something back. Talk with {viewing === 'member'
-						? 'your allies'
-						: 'this person'} about it.
-				</p>
-			{/if}
-			{#if chainErrors.length}
-				<p class="small">
-					The history of {chainErrors.map((d) => device(d)).join(', ')} couldn't be loaded, so gaps there
-					aren't checked. Refresh to try again.
-				</p>
-			{/if}
-		</div>
-	{:else if chainsPending}
-		<p class="muted small" role="status">Checking each computer's history…</p>
-	{:else if memberKey && (memberKey.trust === 'own' || memberKey.trust === 'checked') && items.length}
-		<p class="muted small checked">
-			<Icon name="check" /> Every event and report below is signed by one of {viewing === 'member'
-				? 'your'
-				: 'their'} computers, and their history has no gaps.
-		</p>
-	{/if}
-	{#if chainCapped.length}
-		<p class="muted small">
-			Only part of the history of {chainCapped.map((d) => device(d)).join(', ')} was checked. Choose a
-			shorter range to check all of it.
-		</p>
-	{/if}
-{/if}
+{#each visible as f (f.memberId)}{@render notices(f)}{/each}
 
-{#if error}
-	<div class="notice error" role="alert"><p>{error}</p></div>
-{:else if !items}
+{#snippet entry(r: Row<MemberFeed>)}
+	{@const f = r.feed}
+	{@const e = r.e}
+	{@const k = entryKey(e)}
+	{@const d = describeEntry(e, f.nameOf, f.device(e.device_id), f.platform(e.device_id))}
+	{@const o = f.opened[k]}
+	{@const v = f.verdict(e)}
+	{@const title =
+		(typeof o === 'object' &&
+			v.status !== 'failed' &&
+			o.kind === 'event' &&
+			bodyTitle(o.body, f.device(e.device_id), f.platform(e.device_id))) ||
+		d.title}
+	{@const done = f.resolved(e)}
+	{@const x = f.explanations[k]}
+	<li class="tone-{d.tone}" class:resolved={done}>
+		<div class="entry">
+			<span class="dot" aria-hidden="true"></span>
+			<div class="body">
+				<div class="row-title">
+					<strong>{title}</strong>
+					{#if e.type !== 'report' && e.urgency === 'urgent'}<span class="chip urgent">
+							Urgent
+						</span>{/if}
+					{#if e.type === 'alert'}<span
+							class="chip"
+							title="Raised by the server from what it can see"
+						>
+							Server
+						</span>{/if}
+					{#if done}<span class="chip good">Resolved</span>{/if}
+					{#if v.status === 'failed'}<span class="chip off">Not verified</span>
+					{:else if v.status === 'unconfirmed'}<span
+							class="chip pending"
+							title="Signed by a computer approved with a key you haven't compared by safety code"
+						>
+							Unconfirmed
+						</span>{/if}
+				</div>
+				<div class="row-meta">
+					{#if multi}<span class="who">{f.source.name}</span> ·
+					{/if}<span class="time" title={dateTime(e.received_at_ms)}>
+						{time(e.received_at_ms)}
+					</span>
+					{#if e.type === 'event' || e.type === 'report'}
+						· {f.device(e.device_id)}{/if}
+					{#if d.text && e.type === 'alert'}
+						· {d.text}{/if}
+				</div>
+				{#if v.status === 'failed'}
+					<p class="small unverified">
+						<Icon name="alert" /> Not verified: {v.reason}. It may not have come from {f.device(
+							e.device_id
+						)} at all.
+					</p>
+				{/if}
+
+				<!-- Content comes from a device: if it doesn't render, only this item fails. -->
+				<svelte:boundary>
+					{#if hasContent(e)}
+						{#if v.status === 'failed'}
+							<p class="muted small">Details not shown, because this item failed its checks.</p>
+						{:else if !secret}
+							<p class="locked small"><Icon name="lock" /> Details encrypted</p>
+						{:else if o === 'loading' || o === undefined}
+							<p class="muted small">Decrypting…</p>
+						{:else if typeof o === 'string'}
+							<p class="muted small">{FAILURE_TEXT[o]}</p>
+						{:else if o.kind === 'event'}
+							<ul class="details small">
+								{#each describeBody(o.body, f.device(e.device_id), Date.now(), f.platform(e.device_id)) as line, i (i)}<li>
+										{line}
+									</li>{/each}
+							</ul>
+							{#if o.body.type === 'flag' && o.body.thumbnail}
+								{@const url = thumbnailUrl(o.body.thumbnail)}
+								{#if url}
+									<img
+										class="thumb"
+										src={url}
+										alt="Blurred thumbnail of the screen"
+										width={o.body.thumbnail.width}
+										height={o.body.thumbnail.height}
+									/>
+								{/if}
+							{/if}
+						{:else}
+							<p class="small">{reportSummary(o.report)}</p>
+							<button
+								class="link small"
+								type="button"
+								onclick={() => (expanded[r.key] = !expanded[r.key])}
+								aria-expanded={!!expanded[r.key]}
+							>
+								{expanded[r.key] ? 'Hide the report' : 'Show the report'}
+							</button>
+							{#if expanded[r.key]}<ReportView report={o.report} />{/if}
+						{/if}
+					{/if}
+					{#snippet failed()}
+						<p class="muted small">{FAILURE_TEXT.unreadable}</p>
+					{/snippet}
+				</svelte:boundary>
+
+				{#if x}
+					<div class="explanation small">
+						<p class="ex-head">
+							<strong>{f.own ? 'Your explanation' : `${f.source.name} explained`}</strong>
+							{#if x.status === 'ok' && (x.trust === 'own' || x.trust === 'checked')}
+								<Info icon="check" tone="ok" label="Signed by {f.own ? 'you' : f.source.name}">
+									Signed by {f.own ? 'you' : f.source.name}{x.trust === 'checked'
+										? ', whose keys you checked with a safety code'
+										: ''}. The server can't read or change it.
+								</Info>
+							{/if}
+						</p>
+						{#if x.status === 'ok'}
+							<p class="ex-text">{x.text}</p>
+						{:else if x.status === 'locked'}
+							<p class="locked"><Icon name="lock" /> Encrypted</p>
+						{:else if x.status === 'unreadable'}
+							<p class="muted">It wasn't sealed to you, so it can't be shown.</p>
+						{:else if x.status === 'unchecked'}
+							<p class="muted">It can't be checked yet, so it isn't shown.</p>
+						{:else}
+							<p class="unverified"><Icon name="alert" /> Not verified: {x.reason}.</p>
+						{/if}
+					</div>
+				{/if}
+
+				{#if v.status !== 'failed'}
+					{#if f.own && drafts[r.key] !== undefined}
+						<form
+							class="explain"
+							onsubmit={(ev) => {
+								ev.preventDefault();
+								void address(r, { resolved: true, text: drafts[r.key].trim() });
+							}}
+						>
+							<label class="small" for="ex-{r.key}">
+								What was this? Your allies will read it, and only they can.
+							</label>
+							<textarea id="ex-{r.key}" rows="2" maxlength="500" bind:value={drafts[r.key]}
+							></textarea>
+							<div class="actions">
+								<button
+									class="primary small"
+									type="submit"
+									disabled={noteBusy[r.key] || !drafts[r.key].trim() || !secret}
+								>
+									{noteBusy[r.key] ? 'Sending…' : 'Send and resolve'}
+								</button>
+								<button class="secondary small" type="button" onclick={() => delete drafts[r.key]}>
+									Cancel
+								</button>
+							</div>
+						</form>
+					{:else}
+						<div class="note-actions">
+							<button
+								class="link small"
+								type="button"
+								disabled={noteBusy[r.key]}
+								onclick={() => address(r, { resolved: !done })}
+							>
+								{done ? 'Reopen' : 'Resolve'}
+							</button>
+							{#if f.own && secret}
+								<button
+									class="link small"
+									type="button"
+									onclick={() => (drafts[r.key] = x?.status === 'ok' ? x.text : '')}
+								>
+									{x ? 'Edit explanation' : 'Explain…'}
+								</button>
+							{/if}
+							{#if f.own && x}
+								<button
+									class="link small"
+									type="button"
+									disabled={noteBusy[r.key]}
+									onclick={() => address(r, { text: null })}
+								>
+									Remove explanation
+								</button>
+							{/if}
+						</div>
+					{/if}
+					{#if noteError[r.key]}<p class="field-error small" role="alert">
+							{noteError[r.key]}
+						</p>{/if}
+				{/if}
+			</div>
+		</div>
+	</li>
+{/snippet}
+
+{#if !settled && !rows.length}
 	<p class="muted" role="status">Loading…</p>
 {:else if shown.length === 0}
-	<div class="empty">
-		<p>
-			{only === 'urgent'
-				? 'Nothing urgent in this time range.'
-				: only === 'reports'
-					? 'No daily reports in this time range.'
-					: 'Nothing in this time range.'}
-		</p>
-		<p class="small">
-			Everyday screen checks that found nothing don't show up here; they are counted in daily
-			reports.
-		</p>
-	</div>
-{:else}
-	{#if truncated && items?.length}
-		<div class="notice warn">
+	{#if !visible.every((f) => f.error)}
+		<div class="empty">
 			<p>
-				Showing the most recent {count(items.length)} items, back to {dateTime(
-					items[items.length - 1].received_at_ms
-				)}. Older items in this range aren't shown.
+				{resolvedCount && !showResolved && rows.length
+					? 'Everything here is resolved.'
+					: only === 'urgent'
+						? 'Nothing urgent in this time range.'
+						: only === 'reports'
+							? 'No daily reports in this time range.'
+							: 'Nothing in this time range.'}
+			</p>
+			<p class="small">
+				Everyday screen checks that found nothing don't show up here; they are counted in daily
+				reports.
 			</p>
 		</div>
 	{/if}
+{:else}
 	{#each groups as g (g.label)}
 		<h3 class="day">{g.label}</h3>
 		<ul class="rows feed">
-			{#each g.entries as e (entryKey(e))}
-				{@const k = entryKey(e)}
-				{@const d = describeEntry(e, nameOf, device(e.device_id), platform(e.device_id))}
-				{@const o = opened[k]}
-				{@const v = verdict(e)}
-				{@const title =
-					(typeof o === 'object' &&
-						v.status !== 'failed' &&
-						o.kind === 'event' &&
-						bodyTitle(o.body, device(e.device_id), platform(e.device_id))) ||
-					d.title}
-				<li class="tone-{d.tone}">
-					<div class="entry">
-						<span class="dot" aria-hidden="true"></span>
-						<div class="body">
-							<div class="row-title">
-								<strong>{title}</strong>
-								{#if e.type !== 'report' && e.urgency === 'urgent'}<span class="chip urgent">
-										Urgent
-									</span>{/if}
-								{#if e.type === 'alert'}<span
-										class="chip"
-										title="Raised by the server from what it can see"
-									>
-										Server
-									</span>{/if}
-								{#if v.status === 'failed'}<span class="chip off">Not verified</span>
-								{:else if v.status === 'unconfirmed'}<span
-										class="chip pending"
-										title="Signed by a computer approved with a key you haven't compared by safety code"
-									>
-										Unconfirmed
-									</span>{/if}
+			{#each g.items as it (it.kind === 'row' ? it.row.key : it.key)}
+				{#if it.kind === 'row'}
+					{@render entry(it.row)}
+				{:else}
+					{@const f = it.feed}
+					{@const open = !!expanded[it.key]}
+					<li class="tone-info bundle">
+						<div class="entry">
+							<span class="dot" aria-hidden="true"></span>
+							<div class="body">
+								<div class="row-title">
+									<strong>Daily reports</strong>
+								</div>
+								<div class="row-meta">
+									{#if multi}<span class="who">{f.source.name}</span> ·
+									{/if}{plural(it.rows.length, 'device')}:
+									{it.rows.map((r) => f.device(r.e.device_id)).join(', ')}
+								</div>
+								<button
+									class="link small"
+									type="button"
+									onclick={() => (expanded[it.key] = !open)}
+									aria-expanded={open}
+								>
+									{open ? 'Hide them' : 'Show each one'}
+								</button>
 							</div>
-							<div class="row-meta">
-								<span class="time" title={dateTime(e.received_at_ms)}>
-									{time(e.received_at_ms)}
-								</span>
-								{#if e.type === 'event' || e.type === 'report'}
-									· {device(e.device_id)}{/if}
-								{#if d.text && e.type === 'alert'}
-									· {d.text}{/if}
-							</div>
-							{#if v.status === 'failed'}
-								<p class="small unverified">
-									<Icon name="alert" /> Not verified: {v.reason}. It may not have come from {device(
-										e.device_id
-									)} at all.
-								</p>
-							{/if}
-
-							<!-- Content comes from a device: if it doesn't render, only this item fails. -->
-							<svelte:boundary>
-								{#if hasContent(e)}
-									{#if v.status === 'failed'}
-										<p class="muted small">
-											Details not shown, because this item failed its checks.
-										</p>
-									{:else if !secret}
-										<p class="locked small"><Icon name="lock" /> Details encrypted</p>
-									{:else if o === 'loading' || o === undefined}
-										<p class="muted small">Decrypting…</p>
-									{:else if typeof o === 'string'}
-										<p class="muted small">{FAILURE_TEXT[o]}</p>
-									{:else if o.kind === 'event'}
-										<ul class="details small">
-											{#each describeBody(o.body, device(e.device_id), Date.now(), platform(e.device_id)) as line, i (i)}<li>
-													{line}
-												</li>{/each}
-										</ul>
-										{#if o.body.type === 'flag' && o.body.thumbnail}
-											{@const url = thumbnailUrl(o.body.thumbnail)}
-											{#if url}
-												<img
-													class="thumb"
-													src={url}
-													alt="Blurred thumbnail of the screen"
-													width={o.body.thumbnail.width}
-													height={o.body.thumbnail.height}
-												/>
-											{/if}
-										{/if}
-									{:else}
-										<p class="small">{reportSummary(o.report)}</p>
-										<button
-											class="link small"
-											type="button"
-											onclick={() => (expanded[k] = !expanded[k])}
-											aria-expanded={!!expanded[k]}
-										>
-											{expanded[k] ? 'Hide the report' : 'Show the report'}
-										</button>
-										{#if expanded[k]}<ReportView report={o.report} />{/if}
-									{/if}
-								{/if}
-								{#snippet failed()}
-									<p class="muted small">{FAILURE_TEXT.unreadable}</p>
-								{/snippet}
-							</svelte:boundary>
 						</div>
-					</div>
-				</li>
+						{#if open}
+							<ul class="rows feed nested">
+								{#each it.rows as r (r.key)}{@render entry(r)}{/each}
+							</ul>
+						{/if}
+					</li>
+				{/if}
 			{/each}
 		</ul>
 	{/each}
@@ -669,6 +661,81 @@
 <style>
 	.unlock-wrap {
 		margin-bottom: 1.5rem;
+	}
+
+	li.resolved .body > :not(.note-actions):not(.explanation) {
+		opacity: 0.7;
+	}
+
+	.explanation {
+		margin-top: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		border-left: 3px solid var(--border-strong);
+		background: var(--surface-2, transparent);
+		border-radius: var(--radius-sm);
+	}
+
+	.explanation p {
+		margin: 0;
+	}
+
+	.ex-head {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+
+	.ex-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.note-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+		margin: 0.45rem 0 0 -0.5rem;
+	}
+
+	/* Quiet until pointed at: every row has them. */
+	.note-actions button {
+		padding: 0.15rem 0.5rem;
+		border-radius: var(--radius-sm);
+		color: var(--muted);
+		font-family: var(--mono);
+		font-size: 0.76rem;
+		text-decoration: none;
+	}
+
+	.note-actions button:hover:not(:disabled),
+	.note-actions button:focus-visible {
+		background: var(--surface-2);
+		color: var(--accent);
+	}
+
+	.explain {
+		display: grid;
+		gap: 0.4rem;
+		margin-top: 0.5rem;
+		max-width: 36rem;
+	}
+
+	.explain textarea {
+		width: 100%;
+	}
+
+	/* A question in the page's own voice, not a form heading. */
+	.explain label {
+		font-family: var(--font);
+		font-weight: 400;
+		letter-spacing: 0;
+		color: var(--muted);
+	}
+
+	.check {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
 	}
 
 	.toolbar {
@@ -742,6 +809,11 @@
 		background: var(--border-strong);
 	}
 
+	.who {
+		font-weight: 600;
+		color: var(--text);
+	}
+
 	.time {
 		font-family: var(--mono);
 		font-size: 0.78rem;
@@ -758,6 +830,12 @@
 
 	.tone-good .dot {
 		background: var(--ok);
+	}
+
+	/* A person's daily reports of a day, opened: their rows, indented. */
+	.nested {
+		margin: 0.6rem 0 0 1.4rem;
+		box-shadow: none;
 	}
 
 	.tone-info .dot {

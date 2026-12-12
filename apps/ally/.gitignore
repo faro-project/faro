@@ -4,4 +4,6 @@
 /src-tauri/gen/schemas
 # The Xcode project (src-tauri/gen/apple) is checked in: its entitlements
 # and Info.plist are part of the app. Its own .gitignore leaves out what a
-# build writes.
+# build writes. The Android project (src-tauri/gen/android) is checked in
+# too, for its SDK levels and manifest; its .gitignore files leave out the
+# build and what the Tauri CLI writes into it on each build.

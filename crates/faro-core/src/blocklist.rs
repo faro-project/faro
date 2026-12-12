@@ -73,10 +73,19 @@ pub fn schema() -> Schema {
     )
 }
 
+/// The shortest delay a list gets, in hours
+/// ([`faro_proto::block::MIN_BLOCK_DELAY_SECS`]).
+pub const MIN_DELAY_HOURS: u32 = faro_proto::block::MIN_BLOCK_DELAY_SECS / 3600;
+
 /// The delay in whole hours: `delay_secs` rounded **up**, so it is never
-/// shorter than the member chose, and at most [`MAX_DELAY_HOURS`].
+/// shorter than the member chose, and held to [`MIN_DELAY_HOURS`] to
+/// [`MAX_DELAY_HOURS`]. A list saved with a shorter wait (0 was allowed
+/// once) waits the minimum. A device with no list has no delay, so its
+/// first list still applies at once.
 pub fn delay_hours(delay_secs: u32) -> u32 {
-    delay_secs.div_ceil(3600).min(MAX_DELAY_HOURS)
+    delay_secs
+        .div_ceil(3600)
+        .clamp(MIN_DELAY_HOURS, MAX_DELAY_HOURS)
 }
 
 /// The choices a list asks for.

@@ -13,7 +13,7 @@ A member chooses websites to block **for themselves**, in the web app. The list 
 1. **A DNS filter on the device.** The privileged service (on a computer) or a DNS-only VPN (on Android) answers every lookup, and blocked names get `NXDOMAIN`. It reuses `faro-dnsfilter`, the iPhone's engine, so the matching, alias checks and privacy rules are the same code.
 2. **A block screen over the browser.** The agent (on a computer) or the accessibility service (on Android) already reads the address bar of the browser in front. When that shows a blocked site, it covers the page with **"Blocked by Faro. You chose to block example.com."**
 
-Blocking more takes effect at once. **Unblocking waits**, 24 hours by default (the member chooses 0 to 72 hours), and allies get an **urgent** alert when an unblock is asked for, so there is time to talk before it takes effect. They are told again when it takes effect or is cancelled. This is the iPhone's loosening delay (IOS.md §9), moved into shared Rust so every platform runs one implementation.
+Blocking more takes effect at once. **Unblocking waits**, 24 hours by default (the member chooses 24 to 72 hours), and allies get an **urgent** alert when an unblock is asked for, so there is time to talk before it takes effect. They are told again when it takes effect or is cancelled. This is the iPhone's loosening delay (IOS.md §9), moved into shared Rust so every platform runs one implementation.
 
 Nothing about browsing leaves the device except the encrypted report to allies, as on the iPhone.
 
@@ -78,7 +78,7 @@ These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPM
 | **Sites** | Domains. A domain also blocks its subdomains (`example.com` blocks `www.example.com`). Entered as a name or a pasted link; the web app keeps the host only, lower-cased, as IDNA A-labels. At most 2,000 | None |
 | **Categories** | From the signed domain bundle: `adult`, `gambling` (the categories the bundle lists with hosts) | None on existing devices; the web app offers `adult` first and recommends it (§18, P3) |
 | **Allowed sites** | Domains that a category would block but the member needs (a work site the bundle gets wrong) | None |
-| **Unblock delay** | 0 to 72 hours | 24 hours |
+| **Unblock delay** | 24 to 72 hours | 24 hours |
 
 `faro-dnsfilter`'s `Filter::new` already takes exactly this shape (`FilterConfig { categories, block, allow, instance_host }`), and its order of checks applies unchanged: the always-blocked names (DoH bootstrap names), the instance host, the block list, the allow list, then the categories.
 
@@ -125,7 +125,7 @@ The browser signs it, then seals the signed bytes as one item (`seal_item`, PROT
 
 ### 6.3 Reaching the device
 
-- `HeartbeatResponse` gains `block_list_version` (additive). A device that sees a higher version than it holds fetches `GET /v1/devices/self/block-list`. A tightening reaches a computer within about 5 minutes (the heartbeat interval), sooner on the manifest refresh.
+- `HeartbeatResponse` gains `block_list_version` (additive). A device that sees a higher version than it holds fetches `GET /v1/devices/self/block-list`. A computer also keeps a live connection open ([PROTOCOL.md §9](PROTOCOL.md#9-live-hints)), on which the instance says when the member saves a list, and sends its heartbeat at once: a saved list reaches a connected computer in seconds. Without one (an instance that predates it, a proxy that doesn't pass WebSockets, or an Android phone, which doesn't keep one open) it arrives with the next heartbeat, within about 5 minutes.
 - The device opens the item with its inbox key, verifies the member signature against the member key pinned at enrollment, and refuses a version lower than or equal to its checkpoint. It stores the signed list and its checkpoint atomically, as `accept_manifest` does for the manifest (`crates/faro-core/src/outbox.rs`).
 - Every heartbeat carries the version the device has applied (`block_list_applied`, additive and signed). The web app shows **"New-Mac has block list 4; the latest is 5"** when a device lags, to the member and to allies.
 
@@ -142,7 +142,7 @@ The browser signs it, then seals the signed bytes as one item (`seal_item`, PROT
 The device compares the new list with what it enforces now:
 
 - **Tightenings apply at once.** A normal-urgency `settings_change`.
-- **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. A delay of 0 applies at once and is still announced.
+- **Loosenings become pending**, with `requested_at` (when the device received it), `takes_effect_at` (`requested_at` plus the delay **in force before this list**) and `delay_secs`. The device sends an **urgent** `settings_change` now and a normal one when it applies. The delay is at least 24 hours (`MIN_BLOCK_DELAY_SECS`): the web app signs nothing shorter, and a device holds a list saved with less (0 was allowed before) to 24 hours. A device with no list has no delay, so its first list applies at once.
 - **Cancelling is re-adding.** If a later list restores something that is waiting (the site is back), the waiting change is cancelled and announced with `cancelled_at`. A list that arrives after the time is too late: the change has already applied.
 - **Clock.** On a computer and on Android the delay is measured as time waited, not against the wall clock, so setting the clock either way changes nothing. Each waiting change keeps how long it has waited (`waited_ms`) and applies when that reaches its delay.
   - **Within one boot**, waiting time comes from the system's boot clock, which can't be set and keeps counting during sleep: `mach_continuous_time` on a Mac, `QueryInterruptTime` on Windows, `SystemClock.elapsedRealtime` on Android. A service restart within the same boot loses nothing. The boot is told apart by `kern.bootsessionuuid` on a Mac and `Settings.Global.BOOT_COUNT` on Android. Windows has no documented boot id that doesn't move with the wall clock, so there every service start counts as a restart.
@@ -162,7 +162,7 @@ This is the iPhone's state machine (`PendingState` and `ChoiceDiff`, about 250 l
 | `block.site` | `old` is the domain when it was unblocked, `new` when it was blocked |
 | `block.allowed` | `new` is the domain when it was allowed, `old` when it no longer is |
 | `block.category.<name>` | `blocked` or `allowed` |
-| `block.delay_hours` | `0` to `72` |
+| `block.delay_hours` | `24` to `72`, or `0` for a device with no list yet (older devices may also report `1` to `23`) |
 
 ---
 
@@ -213,7 +213,7 @@ Faro doesn't write browser policies (Chrome's `DnsOverHttpsMode` and the like): 
 
 - **Deciding.** The agent already sends the front browser's `scheme://host/` to the service (`AgentMsg::Browser`). The service runs it through the same `Filter`. For a blocked host it sends a new `ServiceMsg::Blocked { host, category }` to that agent, and `Unblocked` when the front tab moves on. Nothing is sent for an allowed host. Decisions stay in the service, so the agent never holds the list.
 - **Faster when it matters.** While a browser is in front, the agent reads its address bar every 500 ms instead of every 2 s, and on the accessibility or UI Automation "value changed" events where the browser sends them (spike K5).
-- **Drawing.** A borderless window over the browser window's frame (`AXPosition`/`AXSize` of the focused window on a Mac, `DwmGetWindowAttribute` on Windows), one level above it, opaque. It reads **"Blocked by Faro. You chose to block example.com."** with one button, **Go back**, which sends the browser's own Back shortcut (`⌘[`, `Alt+←`). It moves and resizes with the window, and goes when the tab's host is no longer blocked. It is an ordinary shareable window, so the hidden-window check (ARCHITECTURE.md §3.7) doesn't report it, and captures see the block screen, not the page.
+- **Drawing.** A borderless window over the browser window's frame (`AXPosition`/`AXSize` of the focused window on a Mac, `DwmGetWindowAttribute` on Windows), one level above it, opaque, in Faro's look (the web app's colours, light or dark with the system; a card with a beam of Faro amber along its top). It reads **"Blocked by Faro"**, **"You chose to block example.com."**, and "If this was habit, going back is all it takes. If something heavier is going on, you don't have to carry it alone." Its two buttons: **Go back**, which sends the browser's own Back shortcut (`⌘[`, `Alt+←`), and **Reach out to my allies…**, because a blocked site can be a sign of something heavier. It asks the same question as the status menu's item (GROUPS.md §8.3) and sends nothing unless the person confirms. It moves and resizes with the window, and goes when the tab's host is no longer blocked. It is an ordinary shareable window, so the hidden-window check (ARCHITECTURE.md §3.7) doesn't report it, and captures see the block screen, not the page.
 - **The first custom windows.** Every notice today is a stock alert, so this is new UI code in `faro-platform-macos` (AppKit through objc2) and `faro-platform-windows` (Win32), behind a small `BlockScreen` trait in `faro-platform`.
 - **Counted.** `block_screen_summary`: how many times it was shown and how many times **Go back** was used, per 10-minute bucket, counts only. It is the computer's `shield_summary`.
 
@@ -224,6 +224,7 @@ Faro doesn't write browser policies (Chrome's `DnsOverHttpsMode` and the like): 
 - With no block list yet, nothing is blocked, so the `adult` default of `Filter` (§7) does not reach a browser of a member who never turned blocking on. The always-blocked encrypted-DNS and Private Relay names are about lookups, not pages the member chose, so layer 2 ignores them.
 - The agent reads the address bar every 500 ms (`AgentConfig::browser_poll_interval`; `None` is the K5 switch) with a light probe that never drains tamper signals, and the block screen goes at once, without waiting for `Unblocked`, when the tab, the app or the window changes. The "value changed" events of K5 are not built: they need a real check on each browser first.
 - The window is a non-activating panel on a Mac and a `WS_EX_NOACTIVATE` popup on Windows, at the floating (Mac) or topmost (Windows) level, which is "one level above" the browser's window while it is shown. `Placement::WholeScreen` (K6's fallback) covers the display instead (`--block-screen-whole-screen` in `dev` builds).
+- **Reach out to my allies…** is not counted and tells the service nothing by itself: the agent opens the status menu's reach-out question (`NoticeSink::ask_reach_out`), above the block screen, and only a confirmed reach out is sent, as from the menu. The question takes the focus from the browser, so the block screen goes until the browser is in front again. Pressed twice before the question shows, it asks once; while a reach out is on its way it does nothing. The words and colours are in `faro_platform::block_screen` (`EYEBROW`, `headline`, `BODY`, `Palette`), so both platforms agree; Windows uses the system's colours in a high-contrast theme.
 - **Go back** with nothing to go back to (a new tab, the first page) does nothing, and the block screen stays; the browser's own window shortcuts (⌘W, Ctrl+W) are not covered. Counting: shown once each time it goes from hidden to shown (so switching away and back counts again); went back once per press.
 - The bypass check (`runtime::bypass`) raises nothing until layer 1 says it is running (`LayerTwo::set_layer1_running`), nor in the 2 minutes after that or a list change, and not for the same host within an hour. The core also folds repeated `filter_bypassed` signals within a minute into one.
 

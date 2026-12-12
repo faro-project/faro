@@ -53,12 +53,14 @@
 //! account's short name inside the encrypted body (§3.6), and the report
 //! timeline records which account was at the screen.
 
-use super::journal::{ReportJournal, SavedTimeline, DAY_MS};
+use super::journal::{ReportDays, ReportJournal, SavedTimeline, DAY_MS};
 use super::net::OutboxHandle;
 use super::status::{ErrorSource, StatusTx};
 use super::supervisor::Supervisor;
 use crate::source::{CaptureTarget, SessionStatus, SourceCommand, SourceEvent};
-use crate::state::{Enrollment, StateDir, PERMISSIONS_FILE, SETTINGS_FILE, TIMELINE_FILE};
+use crate::state::{
+    Enrollment, StateDir, PERMISSIONS_FILE, REPORT_ZONE_FILE, SETTINGS_FILE, TIMELINE_FILE,
+};
 use crate::update::artifacts::Swaps;
 use faro_core::clock::{Clock, ClockGuard, SystemClock};
 use faro_core::scheduler::interval_bounds_ms;
@@ -414,6 +416,9 @@ pub enum Control {
         local_wall_ms: i64,
         server_time_ms: i64,
     },
+    /// The instance named the member's time zone (an IANA name): report
+    /// days start at its midnight ([`Core::set_report_zone`]).
+    ReportZone(String),
     /// A tamper signal from a task outside the core (an update package
     /// that failed its signature check).
     Tamper(TamperSignal),
@@ -529,7 +534,9 @@ pub struct Core {
     activity: ActivityState,
     /// The account recorded with `activity` on the timeline.
     activity_account: Option<String>,
-    utc_offset_minutes: i32,
+    /// Where report days start: the member's time zone once the instance
+    /// names it, else the config file's UTC offset.
+    days: ReportDays,
     guard: ClockGuard,
     supervisor: Supervisor,
     /// Each capture target's attempts, by session id.
@@ -600,12 +607,17 @@ fn url_host(b: &BrowserContext) -> Option<String> {
 impl Core {
     pub fn new(p: CoreParts) -> Self {
         let now = p.clock.wall_ms();
-        let journal = ReportJournal::for_day_of(
-            now,
-            p.utc_offset_minutes,
-            ActivityState::Off,
-            p.settings.report_options(),
-        );
+        let days = match p.state_dir.read_json::<String>(REPORT_ZONE_FILE) {
+            Ok(Some(name)) => ReportDays::zone(&name),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!(error = %e, "stored report time zone unreadable");
+                None
+            }
+        }
+        .unwrap_or(ReportDays::Offset(p.utc_offset_minutes));
+        let journal =
+            ReportJournal::for_day_of(now, &days, ActivityState::Off, p.settings.report_options());
         let seen_permissions = match p.state_dir.read_json(PERMISSIONS_FILE) {
             Ok(v) => v.unwrap_or_default(),
             Err(e) => {
@@ -650,7 +662,7 @@ impl Core {
             journal,
             activity: ActivityState::Off,
             activity_account: None,
-            utc_offset_minutes: p.utc_offset_minutes,
+            days,
             guard: ClockGuard::default(),
             supervisor: p.supervisor,
             capture_health: BTreeMap::new(),
@@ -1212,19 +1224,15 @@ impl Core {
 
     async fn rollover(&mut self, wall: i64) {
         let end = self.journal.end_ms();
-        let next = if wall < end.saturating_add(DAY_MS) {
-            ReportJournal::new(
-                end,
-                end.saturating_add(DAY_MS),
-                self.activity,
-                self.settings.report_options(),
-            )
+        let next_end = self.days.period_end(end);
+        let next = if wall < next_end {
+            ReportJournal::new(end, next_end, self.activity, self.settings.report_options())
         } else {
             // The wall clock jumped by more than a day (or the machine was
             // off): start from now.
             ReportJournal::for_day_of(
                 wall,
-                self.utc_offset_minutes,
+                &self.days,
                 self.activity,
                 self.settings.report_options(),
             )
@@ -1236,6 +1244,31 @@ impl Core {
         if !self.seal(&done, end).await {
             self.keep_unsealed(done, end);
         }
+    }
+
+    /// The instance named the member's time zone: from now on report days
+    /// start at its midnight. The day under way ends at the next one (or
+    /// the one after, if that is under an hour away), so no report is cut
+    /// short. Kept across restarts ([`REPORT_ZONE_FILE`]).
+    fn set_report_zone(&mut self, name: &str) {
+        if self.days.name() == Some(name) {
+            return;
+        }
+        let Some(days) = ReportDays::zone(name) else {
+            tracing::warn!(
+                zone = name,
+                "the instance named a time zone this build doesn't know"
+            );
+            return;
+        };
+        let now = self.clock.wall_ms();
+        self.journal.set_end(days.period_end(now), now);
+        self.days = days;
+        tracing::info!(zone = name, "report days follow the member's time zone");
+        if let Err(e) = self.state_dir.write_json(REPORT_ZONE_FILE, &name) {
+            tracing::warn!(error = %e, "cannot save the report time zone");
+        }
+        self.save_timeline();
     }
 
     /// Save the current period's timeline ([`TIMELINE_FILE`]), so a power
@@ -1266,8 +1299,13 @@ impl Core {
             }
         };
         let now = self.clock.wall_ms();
-        let (start, end) = (self.journal.start_ms(), self.journal.end_ms());
-        if saved.end_ms == end && saved.start_ms < start {
+        let start = self.journal.start_ms();
+        // The saved day is still under way: it continues, with its own end
+        // (which a time zone change may have moved off today's midnight).
+        if saved.end_ms > start
+            && saved.start_ms < start
+            && saved.end_ms <= start.saturating_add(2 * DAY_MS)
+        {
             tracing::info!("recovered today's report timeline from the last run");
             self.journal = ReportJournal::recovered(
                 &saved,
@@ -2635,6 +2673,7 @@ impl Core {
                     self.signal(sig).await;
                 }
             }
+            Control::ReportZone(name) => self.set_report_zone(&name),
             Control::Tamper(sig) => self.signal(sig).await,
             Control::BlockEvents(events, done) => {
                 let committed = self.block_events(events).await;

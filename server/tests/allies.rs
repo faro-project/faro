@@ -844,6 +844,71 @@ async fn invite_only_mode_admits_invited_addresses_only() {
     assert_eq!(me.body["user"]["roles"]["admin"], false);
 }
 
+/// An ally who is still signed in never signs in again, so a member
+/// invitation sent to them afterwards is redeemed from that session.
+#[tokio::test]
+async fn a_signed_in_ally_joins_as_a_member_from_the_invitation() {
+    let t = TestApp::with_config(|c| {
+        c.registration.mode = RegistrationMode::InviteOnly;
+        c.registration.allowed_email_domains.clear();
+    })
+    .await;
+    let (admin, admin_s) = t.setup_admin("admin@example.org").await;
+    let keys = t.create_member_keys(&admin, &admin_s).await;
+    let pat = t
+        .link_ally(&admin, &keys, &admin_s, "pat@elsewhere.net")
+        .await;
+    let me = t.get("/v1/me", Some(&pat.session)).await;
+    assert_eq!(me.body["user"]["roles"]["member"], false);
+
+    let r = t
+        .post(
+            "/admin/api/invites",
+            json!({"email": "pat@elsewhere.net"}),
+            Some(&admin_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let token = token_from_email(r.body["invite_url"].as_str().unwrap()).unwrap();
+    let join = format!("/v1/invites/{token}/join");
+
+    // It needs a session, for the invited address.
+    assert_eq!(
+        t.post(&join, json!({}), None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let ally_token = t.invite(&admin_s, "sam@elsewhere.net").await;
+    let (_sam, sam_s) = t.sign_in("sam@elsewhere.net").await;
+    let r = t.post(&join, json!({}), Some(&sam_s)).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.error_code(), "invite_email_mismatch");
+    // The ally route doesn't take it, nor this one an ally invitation.
+    assert_eq!(
+        t.accept(&token, &pat.session).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let r = t
+        .post(
+            &format!("/v1/invites/{ally_token}/join"),
+            json!({}),
+            Some(&sam_s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let r = t.post(&join, json!({}), Some(&pat.session)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["user"]["roles"]["member"], true);
+    assert_eq!(r.body["user"]["roles"]["ally"], true);
+    let me = t.get("/v1/me", Some(&pat.session)).await;
+    assert_eq!(me.body["user"]["roles"]["member"], true);
+    // Single use.
+    assert_eq!(
+        t.post(&join, json!({}), Some(&pat.session)).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
 #[tokio::test]
 async fn an_invitation_from_a_disabled_inviter_does_not_open_registration() {
     let t = TestApp::with_config(|c| {

@@ -19,8 +19,8 @@
 //! reaches the UI through a [`UiHandle`] (`Send + Sync + Copy`), which
 //! queues a closure and wakes the window with `PostMessageW`.
 //!
-//! Dialogs are modal (`DialogBoxIndirectParamW`), so while one is open the
-//! window's messages are still dispatched by the dialog's own loop: the
+//! Dialogs are modal (`DialogBoxIndirectParamW`, in Faro's look), so while
+//! one is open the window's messages are still dispatched by the dialog's own loop: the
 //! tray menu keeps working, and work queued meanwhile runs. As on macOS, a
 //! notice that arrives while one is open is shown again after it closes.
 //!
@@ -39,8 +39,11 @@
 //!
 //! # The status menu
 //!
-//! A click (left or right) opens the same menu as on macOS (issue #89):
-//! [`MONITORED`] (disabled), "Status: …" ([`UiHandle::set_status`]; the
+//! A click (left or right) opens a panel by the icon in Faro's look
+//! (`panel`: the web app's colours and fonts, an amber beam, the
+//! lighthouse) that works like a menu, with the same items as on macOS
+//! (issue #89): [`MONITORED`] with the version, as the header,
+//! "Status: …" ([`UiHandle::set_status`]; the
 //! words come from `faro_agent::status_menu`), which explains itself when
 //! clicked, the item that fixes the problem if there is one, "Open Faro",
 //! "Reach out to my allies…" (when [`SessionUi::on_reach_out`] was
@@ -123,7 +126,8 @@
 //!   normal operation).
 
 mod dialog;
-mod icon;
+pub(crate) mod icon;
+mod panel;
 mod window;
 
 pub mod approval;
@@ -384,6 +388,14 @@ impl UiHandle {
     /// opens a window by itself.
     pub fn set_status(&self, status: StatusMenu) {
         enqueue(Box::new(move |ui| ui.set_status(status)));
+    }
+
+    /// Ask "Reach out to your allies?" as the menu's item does, for the
+    /// block screen's button; nothing is sent unless the person confirms.
+    /// Doesn't block. Does nothing while a reach out is on its way or the
+    /// item is unavailable.
+    pub fn ask_reach_out(&self) {
+        enqueue(Box::new(|ui| ui.present_reach_out()));
     }
 
     /// Show what happened to the reach out the person confirmed, and make
