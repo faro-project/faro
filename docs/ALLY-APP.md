@@ -2,7 +2,7 @@
 
 **Status:** Design, v0.3 (2026-12-09). In development, not released; [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md) says what is built (§11) and splits the rest into work packages (§9).
 
-> **v0.3 (2026-12-09).** Faro Ally is to ship on macOS, Windows, Linux, iPhone and Android with the same features wherever the system allows (plan D9 to D12). v0.3 adds the design for what is missing on each: the table of platforms (§1.1), each platform's shell (§6.4), where secrets are kept (§9.6), Windows Hello and Android's biometric prompt (§9.3), why Linux has neither (§9.3, §9.4), a notification click opening the member's feed (§11, §12), packages and self-update on each computer (§13), and what a person must confirm on each kind of device (§17.1). **Everything v0.3 adds is design.** None of it is built, and nothing in it has been tried on a Windows PC, a Linux desktop, an iPhone or an Android phone. Where it says "decided", the maintainer decided it on 2026-12-09; "proposed" waits for sign-off (§19); "to confirm" is a spike (§17).
+> **v0.3 (2026-12-09).** Faro Ally is to ship on macOS, Windows, Linux, iPhone and Android with the same features wherever the system allows (plan D9 to D12). v0.3 adds the design for what is missing on each: the table of platforms (§1.1), each platform's shell (§6.4), where secrets are kept (§9.6), Windows Hello and Android's biometric prompt (§9.3), why Linux has neither (§9.3, §9.4), a notification click opening the member's feed (§11, §12), packages and self-update on each computer (§13), and what a person must confirm on each kind of device (§17.1). **Everything v0.3 adds is design.** Little of it is built: since it was written, the Android project was generated and run in an emulator (§6.4.3, plan §11 row 10). Nothing in it has been tried on a Windows PC, a Linux desktop, an iPhone or an Android phone. The maintainer decided the targets on 2026-12-09 and signed off v0.3's proposals (P9 to P21) on 2026-12-12 (§19); "to confirm" is a spike (§17).
 >
 > **v0.2 (2026-12-07).** The implementation plan, [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md), changes three things from this design. Where the two differ, the plan is newer. (1) **Phones are in scope:** Faro Ally also ships for iPhone and Android (D1). (2) **Push exists,** through an opt-in relay the project runs, off unless the operator and the ally both turn it on, and it carries no words (D2 to D4). (3) **The app has one account active per window** at a time, not several at once (D5). The rest of this document is as written in v0.1, so some sections (the phrases about a desktop-only app, polling only, and "several accounts" in one window) are older than the plan.
 **Replaces:** "Faro Ally desktop app" in [ARCHITECTURE.md §13](ARCHITECTURE.md#13-roadmap) Phase 2, and fills in mitigation (b) of [§5.3](ARCHITECTURE.md#53-trusting-the-instance-operator) and the multi-instance note in [§6](ARCHITECTURE.md#6-reports-and-the-ally-experience).
@@ -27,12 +27,12 @@ The web app stays, and stays complete. Nobody has to install Faro Ally to be an 
 
 ### 1.1 Five platforms
 
-Faro Ally ships on macOS, Windows, Linux, iPhone and Android, with the same features wherever the system allows (decided, plan D9). This table is the **target**, not what is built: the plan's §11 says what is built, and on most rows of the Windows, Linux and Android columns the answer today is nothing.
+Faro Ally ships on macOS, Windows, Linux, iPhone and Android, with the same features wherever the system allows (decided, plan D9). This table is the **target**, not what is built: the plan's §11 says what is built, and on most rows of the Windows and Linux columns the answer today is nothing. The Android app has run in an emulator only.
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
 | **Package** (§13.1) | `.dmg`, Developer ID, notarized | Installer for one user, Authenticode-signed (§6.4.1) | `.deb`, `.rpm`, and an Arch package (§6.4.2) | App Store, TestFlight first | Google Play, and a project-signed APK (§6.4.3) |
-| **Supported systems** | macOS 13 or later | Windows 10 22H2 and 11, x64 | Ubuntu 22.04+, Fedora 39+, Arch; GNOME and KDE, Wayland and X11; x86_64 (decided, D10; see O7) | iOS 16 or later | Android 11 (API 30) or later (proposed) |
+| **Supported systems** | macOS 13 or later | Windows 10 22H2 and 11, x64 | Ubuntu 22.04+, supported Fedora releases, Arch; GNOME and KDE, Wayland and X11; x86_64 (decided, D10 and O7) | iOS 16 or later | Android 11 (API 30) or later (decided; today's build still allows Android 7, API 24) |
 | **Web view** | WKWebView | WebView2 | WebKitGTK, the distribution's (`webkit2gtk-4.1`) | WKWebView | Android System WebView |
 | **Sign in by emailed link**, the button and a pasted link (§8, D6) | Available | Available | Available | Available | Available |
 | **Invitation links** (§12) | Available | Available | Available | Available | Available |
@@ -194,7 +194,7 @@ One Tauri project (`apps/ally/src-tauri`) builds all five. What differs is below
 
 #### 6.4.1 Windows
 
-**The installer (proposed, P9).** An NSIS installer made by Tauri's bundler, installing for the current user only (`bundle.windows.nsis.installMode: "currentUser"`): into the user's local app data, with no administrator prompt, x64 only. It registers `faro-ally://` for that user (§12), adds a Start menu shortcut that carries the app's AppUserModelID (`org.faro-project.ally`, which Windows needs to show the app's name on its notifications), and an uninstaller in Settings → Apps. Windows 11 has WebView2; on Windows 10 the installer fetches it with the small bootstrapper Tauri embeds.
+**The installer (decided, P9).** An NSIS installer made by Tauri's bundler, installing for the current user only (`bundle.windows.nsis.installMode: "currentUser"`): into the user's local app data, with no administrator prompt, x64 only. It registers `faro-ally://` for that user (§12), adds a Start menu shortcut that carries the app's AppUserModelID (`org.faro-project.ally`, which Windows needs to show the app's name on its notifications), and an uninstaller in Settings → Apps. Windows 11 has WebView2; on Windows 10 the installer fetches it with the small bootstrapper Tauri embeds.
 
 - *Rejected:* **an MSI.** The member's client is an MSI because it installs a service for the whole computer, which needs an administrator anyway. An ally installs an app for themself; Tauri's WiX build is meant for a machine-wide install (to confirm, W1), and per-user MSIs are awkward to update without one. *Rejected:* **MSIX.** A packaged app has an identity Windows can scope keys and data to, which would help Windows Hello (W7), but it needs the Store or a certificate the PC already trusts, and Tauri doesn't build it. Revisit if W7 goes badly. *Rejected:* **the offline WebView2 installer** inside ours: about 127 MB more, for Windows 10 PCs that are offline while installing.
 
@@ -206,13 +206,13 @@ One Tauri project (`apps/ally/src-tauri`) builds all five. What differs is below
 
 #### 6.4.2 Linux
 
-**Targets** (decided, D10): Ubuntu 22.04 and later, Fedora 39 and later, and Arch Linux; GNOME and KDE Plasma on Wayland first, then X11; x86_64.
+**Targets** (decided, D10): Ubuntu 22.04 and later, the Fedora releases the Fedora project still supports (decided 2026-12-12; it was "Fedora 39 and later"), and Arch Linux; GNOME and KDE Plasma on Wayland first, then X11; x86_64.
 
 **The web view.** Tauri 2 uses WebKitGTK's 4.1 API, which each target has as a package (`libwebkit2gtk-4.1-0` on Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch). The app uses the distribution's copy, so its security updates come from the distribution, and its version differs between people: the pages must work on the oldest WebKitGTK a supported release ships (L1 to L3).
 
-**The baseline, plainly.** Fedora 39 reached its end of life in November 2024 and gets no WebKitGTK updates, and Ubuntu 22.04's standard support ends in April 2027. The packages are built so that they install there, but the app's checks are only as sound as the web view running them, so the guide tells people to use a supported release (O7).
+**The baseline, plainly.** A Fedora release past its end of life gets no WebKitGTK updates, which is why the Fedora target is the supported releases (Fedora 39, the first floor named, reached its end in November 2024). Ubuntu 22.04's standard support ends in April 2027. The packages are built so that they install on older releases too, but the app's checks are only as sound as the web view running them, so the guide tells people to use a supported release (O7).
 
-**Packages** (proposed, P11).
+**Packages** (decided, P11).
 
 - **`.deb` and `.rpm`,** from Tauri's bundler, depending on the distribution's WebKitGTK, built in an Ubuntu 22.04 container on GitHub's `ubuntu-24.04` runner. The oldest base is what makes one build install everywhere (Tauri's own advice), and GitHub's `ubuntu-22.04` runner image is due to be removed by April 2027, so the container, not the runner, pins it.
 - **Arch:** a `PKGBUILD` in this repository (`faro-ally-bin`) that repacks the release's `.deb` and pins its SHA-256, published to the AUR by the project. CI runs `makepkg` and `namcap` in an Arch container.
@@ -236,29 +236,29 @@ One Tauri project (`apps/ally/src-tauri`) builds all five. What differs is below
 
 #### 6.4.3 Android
 
-**The project.** `tauri android init` writes a Gradle project to `apps/ally/src-tauri/gen/android`. It is checked in, as `gen/apple` is, because its manifest and Gradle files are edited after generation; regenerating it is a deliberate change, reviewed as a diff. CI builds it on `ubuntu-24.04`, as `android.yml` builds the member's app (plan WP26).
+**The project.** `tauri android init` wrote a Gradle project to `apps/ally/src-tauri/gen/android`. It is checked in, as `gen/apple` is, because its manifest and Gradle files are edited after generation; regenerating it is a deliberate change, reviewed as a diff. *Built (#386):* the project builds as a debug and a release APK for `aarch64` and `x86_64`, and a development build ran in an Android 16 emulator. Only a release dry run builds it in CI (`release.yml`, `ally-android`, with a throwaway signing key); a job in `ally.yml` on `ubuntu-24.04`, as `android.yml` builds the member's app, is still to add (plan WP26).
 
-**The application id** is `org.faro_project.ally`: Android ids can't contain a hyphen. Tauri takes the Android package from `identifier`, and the `-` in `org.faro-project.ally` breaks `tauri android init`, so `tauri.android.conf.json` (a platform file Tauri merges over `tauri.conf.json`) sets `identifier` to `org.faro_project.ally` for Android only. Underscores are escaped in JNI names, which Tauri's runtime handles (to confirm end to end, N1).
+**The application id** is `org.faro_project.ally`: Android ids can't contain a hyphen. Tauri takes the Android package from `identifier`. As built, `tauri android init` turned the `-` in `org.faro-project.ally` into an underscore itself, so there is no `tauri.android.conf.json`. Underscores are escaped in JNI names, which Tauri's runtime handles: the app starts and runs in the emulator (a real phone is N1).
 
-**Minimum and target.** `minSdk` 30 (Android 11), as the member's app, which also gives the biometric key API §9.3 uses (proposed, P13). `targetSdk` is what Play requires on the day of submission (for new apps, API 36 since August 2026; to confirm then).
+**Minimum and target.** `minSdk` 30 (Android 11), as the member's app, which also gives the biometric key API §9.3 uses (decided, P13). `targetSdk` is what Play requires on the day of submission (for new apps, API 36 since August 2026; to confirm then). *As built:* `minSdk` is still 24 (Android 7), `targetSdk` is 35 as in the member's app, it compiles against API 36 because Tauri's libraries ask for it, and the manifest doesn't turn backups off yet. Raising `minSdk` to 30 and turning backups off are part of WP26.
 
-**Separate from the member's app.** The member's app is `apps/android`, `org.faro_project.android`: Kotlin around its own Rust core (`crates/faro-android`), with an accessibility service and a device admin. Faro Ally shares nothing with it: not a process, a user id, storage, a Firebase app or (proposed) a signing key. Android's sandbox keeps either from reading the other's data. Someone who is both installs both, as on a computer (§5.1). They are named "Faro" and "Faro Ally" on the home screen.
+**Separate from the member's app.** The member's app is `apps/android`, `org.faro_project.android`: Kotlin around its own Rust core (`crates/faro-android`), with an accessibility service and a device admin. Faro Ally shares nothing with it: not a process, a user id, storage, a Firebase app or (decided) a signing key. Android's sandbox keeps either from reading the other's data. Someone who is both installs both, as on a computer (§5.1). They are named "Faro" and "Faro Ally" on the home screen.
 
 **Sign-in and links.** The one activity gets an intent filter for the `faro-ally` scheme (`VIEW`, `BROWSABLE`, `DEFAULT`) and `launchMode="singleTask"`, so a link reaches the running app instead of starting a second activity; the link that starts the app is read at start. The **Open Faro Ally** button on `/auth/verify`, in Chrome or in the Custom Tab a mail app opens, is a tap, which Chrome requires before it opens a custom scheme. A pasted link works anyway (D6). *Rejected:* verified App Links (`https`), which need each instance to serve a file vouching for the app (as passkeys would, O6).
 
 **The token and the biometric copy:** the Android Keystore, through a small Kotlin plugin (`apps/ally/plugins/keystore`), §9.6 and §9.3.
 
-**Push through FCM** (proposed, P14). The Kotlin half of `apps/ally/plugins/push`, with the iOS half's contract: one command, `token { prompt }` → `{ token, environment }` (`environment` is always `production` for FCM), called by the core through `PushTokens` and never by the pages.
+**Push through FCM** (decided, P14). The Kotlin half of `apps/ally/plugins/push`, with the iOS half's contract: one command, `token { prompt }` → `{ token, environment }` (`environment` is always `production` for FCM), called by the core through `PushTokens` and never by the pages.
 
 - **Permission.** With `prompt`, it asks for `POST_NOTIFICATIONS` (Android 13 and later), then for the FCM registration token. Without it, it answers only if permission is already given, as on iOS.
 - **Firebase stays quiet until push is on.** Auto-init is off (`firebase_messaging_auto_init_enabled` false in the manifest), so the app doesn't contact Firebase until the person turns push on, and calls `deleteToken()` when the last account turns it off. Firebase is initialised in code from options given at build time (`FARO_ALLY_FCM_*`, as `FARO_ALLY_RELAY_URL` is), not from a committed `google-services.json`. A build without them offers no push.
 - **The system shows the push.** The relay sends FCM *notification* messages today (`relay/src/fcm.rs`), so Android shows the relay's sentence without running any of the app's code, as iOS does. With the app in front, Android doesn't show it; the plugin's `onMessageReceived` then asks the core to poll, and the window shows the counts. `onNewToken` asks the core to re-register; the core already notices a changed address by its hash.
-- **Channels.** The app creates two notification channels at start, "Urgent alerts" and "Other news", so a person can silence one. The relay would name the channel in each send, and tag it with the send's `id` so a replayed send replaces the shown notification (proposed, P15; Android's `collapse_key` only collapses messages not yet delivered).
+- **Channels.** The app creates two notification channels at start, "Urgent alerts" and "Other news", so a person can silence one. The relay would name the channel in each send, and tag it with the send's `id` so a replayed send replaces the shown notification (decided, P15; Android's `collapse_key` only collapses messages not yet delivered).
 - **Without Google Play services** (some phones, de-Googled systems) there is no FCM token: push shows as unavailable, with that reason, and email works as always.
 - *Rejected:* **data messages,** where the app builds the notification itself: more of the app's code runs on every wake-up, and Android may hold back high-priority messages that show nothing. *Rejected for now:* **UnifiedPush,** where the phone names its own push server: the relay would then send to any address a phone gives it (O10).
 - **What the relay already has:** an FCM HTTP v1 sender, its service-account sign-in, the mapping of `UNREGISTERED` to "gone", and token checks for FCM; tested against a fake Google only. **What it lacks:** a real Firebase project, and P15.
 
-**Distribution** (proposed, P16). **Google Play** as an Android App Bundle (Play re-signs it with the app signing key Play holds: Play App Signing), and a **project-signed APK** on the GitHub Release, both `aarch64`. Two builds by a feature flag: `play` (no update check: Play updates it) and `direct` (checks the update channel and tells the person, §13.2). Not on F-Droid: Firebase isn't free software. Google's developer verification, as announced, makes an APK installable on certified phones only when its developer is verified and the app registered (enforced in four countries from September 2026, everywhere in 2027): so the APK needs that registration too (to confirm when the account is made). Whether Play and the APK share one signing key is O9.
+**Distribution** (decided, P16). **Google Play** as an Android App Bundle (Play re-signs it with the app signing key Play holds: Play App Signing), and a **project-signed APK** on the GitHub Release, both `aarch64`. Two builds by a feature flag: `play` (no update check: Play updates it) and `direct` (checks the update channel and tells the person, §13.2). Not on F-Droid: Firebase isn't free software. Google's developer verification, as announced, makes an APK installable on certified phones only when its developer is verified and the app registered (enforced in four countries from September 2026, everywhere in 2027): so the APK needs that registration too (to confirm when the account is made). Whether Play and the APK share one signing key is O9.
 
 **No background work.** No polling in the background (no `WorkManager`): a push is the only thing that reaches the app while it isn't open, as on the iPhone (plan §7).
 
@@ -407,7 +407,7 @@ Sealing uses only the public key, so turning it on asks nothing. Opening asks ev
 
 A keychain item with biometric access control would be the more usual design. On a Mac it needs a keychain access group, which only a signed build has, so an unsigned build is refused (`errSecMissingEntitlement`). An enclave key needs no entitlement, and the guarantee is the same one: the enclave releases nothing without the match.
 
-#### On Windows: Windows Hello (design, proposed P10)
+#### On Windows: Windows Hello (design, decided P10)
 
 **What is kept.** The same 32-byte seed, in an envelope the shell makes in Rust:
 
@@ -426,13 +426,13 @@ The box's key is HKDF-SHA256 with the Hello key's signature as input, the challe
 - Every signature asks Windows Hello: a face, a fingerprint **or the Hello PIN**. The app can't ask for the face or fingerprint alone; Windows always offers the PIN. So on Windows, "fingerprint or face" means Windows Hello, and anyone who knows the PC's Hello PIN, at the unlocked PC, can open the copy. The PIN belongs to that PC, and with a TPM the number of guesses is limited by the TPM. The app's words say "Windows Hello", not "fingerprint or face".
 - **Enrolling another finger or face doesn't make the key useless,** unlike Apple's `.biometryCurrentSet`. Removing Windows Hello, a PIN reset that deletes the Hello container, or clearing the TPM does: the key is then gone, opening fails with "not found", the app deletes the envelope and asks for the passphrase, or the recovery code if there is no passphrase (the same rule as on Apple devices).
 - **Turning it on asks.** Sealing needs a signature, and making the key shows Hello's prompt too: the person sees it once or twice when they turn it on (W4). The shell does this off the window's thread.
-- **Only with a TPM** (proposed; O13 asks whether to allow a PC without one). Without a TPM, Hello keeps the key in software, where someone with the disk could try PINs without a limit.
+- **Only with a TPM** (decided; O13 asks whether to allow a PC without one). Without a TPM, Hello keeps the key in software, where someone with the disk could try PINs without a limit.
 
 **Security.** *Software running as the person* can read the envelope from Credential Manager, as it can read the token (§9.6). Whether it can also ask the same Hello key to sign depends on whether Windows keeps the keys of programs that aren't packaged apart from each other, which is to confirm (W7). If it can, Windows shows its own Hello prompt, which may not name the program asking, and a person who answers it opens the copy for that program. On a Mac the prompt names the program. *Someone with the disk* has an envelope useless without that PC's TPM-held key and a Hello check. *An administrator* can't take a key out of the TPM, but can read the app's memory while the keys are unlocked, as on every platform.
 
 *Rejected:* **`UserConsentVerifier`,** Windows Hello's yes-or-no question. The answer arrives in the app's own code, so a patched app or other software skips it; the `Biometrics` contract needs hardware that releases a secret only after the check. *Rejected:* the Microsoft Passport key storage provider through NCrypt directly: undocumented for this use.
 
-#### On Android (design, proposed P13)
+#### On Android (design, decided P13)
 
 **What is kept.** The seed, in an envelope the Kotlin plugin (`apps/ally/plugins/keystore`) makes:
 
@@ -504,7 +504,7 @@ If the device can't keep its copy after the keys were stored, the keys are still
 
 - The form that makes keys always asks for a passphrase, and offers no **Use a passphrase instead**: there is nothing else to choose.
 - **Remove my passphrase…** is not offered.
-- Keys made without a passphrase on another device still open on Linux, with the recovery code, every time. Unlike on other devices, the unlock form then offers **Add a passphrase…** once the keys are open (proposed), because typing the recovery code at every unlock means keeping it at hand, where a spare shouldn't be.
+- Keys made without a passphrase on another device still open on Linux, with the recovery code, every time. Unlike on other devices, the unlock form then offers **Add a passphrase…** once the keys are open (decided), because typing the recovery code at every unlock means keeping it at hand, where a spare shouldn't be.
 
 The code: `web/src/lib/ui/MakeKeys.svelte`, `keepNewKeys` in `biometric.svelte.ts`, `hasPassphrase` in `web/src/lib/crypto/wrapped.ts`, and `ChangePassphrase.svelte`. The core needed no change except the commands above.
 
@@ -530,9 +530,9 @@ The core keeps three kinds of secret, each under its own key in a `SecretStore` 
 
 No released build has used the file on Windows, Linux or Android, so nothing needs moving.
 
-**Windows: Credential Manager** (proposed, P9). One generic credential per secret (`CredWriteW`, `CRED_TYPE_GENERIC`), named `org.faro-project.ally/<key>`, persisted `CRED_PERSIST_LOCAL_MACHINE` so it never roams with a roaming profile. A credential holds up to 2,560 bytes, far more than a token or an envelope. The person can see and delete them in Control Panel → Credential Manager. *Rejected:* a DPAPI-encrypted file (`CryptProtectData`): the same protection, since Credential Manager is DPAPI underneath, but a file format of our own, and in the roaming folder it would roam. *Rejected:* the file used today: readable from the disk by anyone who can read the disk.
+**Windows: Credential Manager** (decided, P9). One generic credential per secret (`CredWriteW`, `CRED_TYPE_GENERIC`), named `org.faro-project.ally/<key>`, persisted `CRED_PERSIST_LOCAL_MACHINE` so it never roams with a roaming profile. A credential holds up to 2,560 bytes, far more than a token or an envelope. The person can see and delete them in Control Panel → Credential Manager. *Rejected:* a DPAPI-encrypted file (`CryptProtectData`): the same protection, since Credential Manager is DPAPI underneath, but a file format of our own, and in the roaming folder it would roam. *Rejected:* the file used today: readable from the disk by anyone who can read the disk.
 
-**Linux: the Secret Service** (proposed, P12). The freedesktop Secret Service over D-Bus (GNOME Keyring; KWallet's interface on KDE), through a pure-Rust client chosen by `cargo deny` and size. One item per secret in the default collection, with the attributes `application = org.faro-project.ally` and `key = <key>`, labelled "Faro Ally". The fallback, stated:
+**Linux: the Secret Service** (decided, P12). The freedesktop Secret Service over D-Bus (GNOME Keyring; KWallet's interface on KDE), through a pure-Rust client chosen by `cargo deny` and size. One item per secret in the default collection, with the attributes `application = org.faro-project.ally` and `key = <key>`, labelled "Faro Ally". The fallback, stated:
 
 - **No Secret Service at all** (the name isn't on the session bus and can't be started, as on a minimal desktop): the app keeps its secrets in the file it uses today, `0600` in its data folder, and **says so**: on the sign-in screen before it keeps the first token ("No keyring is running, so Faro Ally keeps your sign-in in a file only your account can read"), and in Settings.
 - **A Secret Service that is locked,** whose unlock prompt the person dismisses: the app does **not** fall back to the file. The account shows as waiting for the keyring, and the app asks again when the person opens it.
@@ -540,7 +540,7 @@ No released build has used the file on Windows, Linux or Android, so nothing nee
 
 *Rejected:* keeping the session in memory only when no keyring runs (signing in by email at every start, which pushes people back to the web app); refusing to run without a keyring (shuts out minimal desktops); a passphrase of the app's own to encrypt the file (a third thing to remember).
 
-**Android: a file the Keystore encrypts** (proposed, P13). The Kotlin plugin keeps one AES-256-GCM key in the Android Keystore, alias `secrets`, that needs no check from the person, and encrypts the whole secrets file with it; the file is in the app's no-backup folder (`noBackupFilesDir`), and the manifest turns backups off for the app (`allowBackup="false"`, and data-extraction rules that exclude everything). The core reads the file once per run through the plugin (`CachedSecrets`, as on a Mac). *Rejected:* Jetpack's `EncryptedSharedPreferences`, which Google deprecated in 2025; the plain file used today, which the app's sandbox protects but a backup or a rooted copy of the storage could carry off.
+**Android: a file the Keystore encrypts** (decided, P13). The Kotlin plugin keeps one AES-256-GCM key in the Android Keystore, alias `secrets`, that needs no check from the person, and encrypts the whole secrets file with it; the file is in the app's no-backup folder (`noBackupFilesDir`), and the manifest turns backups off for the app (`allowBackup="false"`, and data-extraction rules that exclude everything). The core reads the file once per run through the plugin (`CachedSecrets`, as on a Mac). *Rejected:* Jetpack's `EncryptedSharedPreferences`, which Google deprecated in 2025; the plain file used today, which the app's sandbox protects but a backup or a rooted copy of the storage could carry off.
 
 **Security, plainly.** What each store gives against three people: someone running software as the ally (in their session), someone with the disk (a stolen powered-off computer, a backup, a copy of the phone's storage), and someone with root or administrator rights.
 
@@ -582,7 +582,7 @@ Email is unchanged and remains how allies are told. The app adds a desktop notif
 - **Live hints.** On a computer the core also keeps a WebSocket open for each signed-in account (`GET /v1/live`, [PROTOCOL.md §9](PROTOCOL.md#9-live-hints)). When a feed the person reads or their inbox changes, it polls at once (hints that come together make one poll), so an urgent item notifies within seconds, and sends the window a `live-hint` event so the open page reloads. The two-minute poll stays for when hints can't come.
 - **The words** are the email's: *"Urgent: new alert for Sam on Laptop-X. Open Faro Ally to view."* The instance's name is added when the person has more than one account. Nothing decrypted is ever in a notification, even when the keys are unlocked: notification centres keep and sync their text.
 - **What notifies.** Urgent items, and reach outs. Normal items show as a count in the window.
-- **Clicking** opens the member's feed, which asks for the passphrase if the account is locked. *Not built:* today a click only brings the app forward. The design (proposed, P17): each notification carries the link `faro-ally://open?i=<instance>&member=<id>&n=<nonce>` (§12), and a click hands it to the core like any link, so there is one path, whatever started it:
+- **Clicking** opens the member's feed, which asks for the passphrase if the account is locked. *Not built:* today a click only brings the app forward. The design (decided, P17): each notification carries the link `faro-ally://open?i=<instance>&member=<id>&n=<nonce>` (§12), and a click hands it to the core like any link, so there is one path, whatever started it:
   - **macOS:** the shell posts the notification itself through `UNUserNotificationCenter`, in the Swift library it already builds (`apps/ally/src-tauri/swift`), with the link in its user info; the delegate's "did receive" hands it to Rust. Tauri's notification plugin reports no click on a computer, so it stays only for asking permission, or goes.
   - **Windows:** a toast whose launch argument is the link, with protocol activation. A click starts the link through Windows' handler for `faro-ally://`, which reaches the running app through the single-instance plugin, or starts it; so a toast clicked in the notification centre after the app quit still opens the feed (W8).
   - **Linux:** a freedesktop notification with a `default` action; the shell listens for `ActionInvoked` while it runs. After the app quits, the notification may stay in the list, and clicking it does nothing (GNOME and KDE both, L6).
@@ -601,7 +601,7 @@ The app registers `faro-ally://`. The Faro client keeps `faro://`.
 |---|---|---|
 | `faro-ally://signin?i=<instance>#t=<token>` | The **Open Faro Ally** button on `/auth/verify` | Finishes a sign-in this app started (§8.1) |
 | `faro-ally://invite?i=<instance>#token=<token>` | An **Open in Faro Ally** link on the web invitation page | Opens the invitation in the app, adding the instance first (§7) |
-| `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]` | A click on a desktop notification (§11). Design, proposed P17 | Opens a member's feed. Emails keep their `https` links |
+| `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]` | A click on a desktop notification (§11). Design, decided P17 | Opens a member's feed. Emails keep their `https` links |
 
 Every link is parsed in the core by one strict parser, as `faro-client`'s `link.rs` parses `faro://enroll`, and fuzzed as the wire and IPC parsers are: `https` instance URLs only, no credentials in the URL, known parameters once each. Secrets ride in the fragment, as the sign-in link's do today. A link never does anything without a screen the person confirms, and a link naming an instance the app doesn't know always shows the instance's name and address first.
 
@@ -649,7 +649,7 @@ The app verifies updates itself with `faro-update`, against root 1 shipped insid
 - **The second layer.** Before installing, the app checks the package's own signature against the identity it was built with (the Team ID on a Mac, the signer requirement on Windows), and that the version inside the signed package equals the target's and is above its own. This is steps 5 and 6, and the code in `crates/faro-service/src/update` moves somewhere both can use.
 - **Never silent.** The app downloads and verifies, then asks to restart. It installs nothing while a window is in use without asking.
 
-*Not built:* the desktop app doesn't update itself yet. `faro-update` already knows the kind `ally` and skips kinds it doesn't know (plan WP5). What follows is the design (proposed, P18 and P19).
+*Not built:* the desktop app doesn't update itself yet. `faro-update` already knows the kind `ally` and skips kinds it doesn't know (plan WP5). What follows is the design (decided, P18 and P19).
 
 **The check, on every computer.** The core holds root 1 inside the app, compiled in at build time as the client's is (`FARO_UPDATE_ROOT`), and a trust state of its own (`update-trust.json` in its data folder). Once a day while running, and at start, it asks the update mirror of each instance it has an account on in turn (`GET /v1/updates` and the mirror's files, with no session: they are public; the transport's allowlist still refuses `/v1/updates` from the pages), walks root rotations, verifies the timestamp and the targets, and selects `kind: ally` for its platform and arch in the person's channel, never older than or equal to itself. It downloads the package with streaming verification against the signed length and BLAKE3, as `faro-service` does. Failed and rejected installs are recorded and not retried in a loop, by the client's rules (`crates/faro-service/src/update`). The second layer then depends on the platform.
 
@@ -668,7 +668,7 @@ The build says which of these it is (a build-time setting: `dmg`, `nsis`, `deb`,
 
 **Where the second layer lives.** The client's package checks (`pkgutil` and `spctl` on a `.pkg`, the MSI's facts, Authenticode through `faro-platform-windows`) and the new ones (a `.app` bundle, an NSIS `.exe`) move into one crate both use (plan WP20), so the app doesn't depend on the client's service or its capture code.
 
-**The platform names.** Linux has two package formats for one platform. `platform` is a free string and selection matches it exactly, so `linux-deb` and `linux-rpm` keep them apart with no change to `faro-update` (proposed, P19). *Rejected:* a new `format` field in `custom`: a change to the signed metadata's reading, for the same effect.
+**The platform names.** Linux has two package formats for one platform. `platform` is a free string and selection matches it exactly, so `linux-deb` and `linux-rpm` keep them apart with no change to `faro-update` (decided, P19). *Rejected:* a new `format` field in `custom`: a change to the signed metadata's reading, for the same effect.
 
 **A new kind of target needs a fix first.** `TargetKind` is a closed enum and `targets.json` is parsed whole. One entry with a kind a client doesn't know makes that client fail to read the file, and a client that can't read it can't update to one that can. No release has been published, so nothing installed has this problem yet. Before the first real release, clients and the mirror learn to skip a target whose kind they don't know (a change in `faro-update`, pinned by a test; built, plan WP5). Faro Ally's packages are then `kind: ally`, with the platforms `macos`, `windows`, `linux-deb`, `linux-rpm` and `android`.
 
@@ -835,7 +835,9 @@ Nobody writing the code can run it on a real Windows PC, Linux desktop, iPhone o
 
 ## 19. Decisions and open questions
 
-### Proposed (need the maintainer's sign-off)
+### Proposals
+
+P1 to P8 are v0.1's and still wait for the maintainer's sign-off. P9 to P21 have it.
 
 - **P1.** Faro Ally is a separate app from the Faro client (§5.1).
 - **P2.** It lives in this repository, as `apps/ally` and `crates/faro-ally` (§5.2).
@@ -846,7 +848,7 @@ Nobody writing the code can run it on a real Windows PC, Linux desktop, iPhone o
 - **P7.** Clients and mirrors learn to skip unknown target kinds before the first real release, and the app's updates are `kind: ally` (§13.2).
 - **P8.** Desktop notifications are for urgent items and reach outs, and say only what the email says (§11).
 
-Added with v0.3 (2026-12-09), for the five platforms:
+Added with v0.3 (2026-12-09), for the five platforms, and **signed off by the maintainer on 2026-12-12:**
 
 - **P9. Windows:** an NSIS installer for the current user, signed by the client's provider; the app's files in the local profile; tokens and envelopes in Credential Manager, persisted on this PC only (§6.4.1, §9.6).
 - **P10. Windows Hello** unlocks keys through a signature-derived key, only where the Hello key is in a TPM and its signature is deterministic (W4), with the app saying that the Hello PIN opens it too; keys with no passphrase are then available on Windows (§9.3, §9.4).
@@ -870,10 +872,10 @@ Added with v0.3 (2026-12-09), for the five platforms:
 - **O4. Phones.** *(Answered by the plan, D1 and D2: yes, with an opt-in relay. The text below is v0.1's question.)* Tauri builds for iOS and Android, so the shell would carry over. Without push, a phone app adds little over the web app and email. With push, the project runs a relay that learns which device belongs to which account on which instance, and when it is alerted. Is that acceptable for content-free wake-ups, and who runs it?
 - **O5. Asking the project for updates directly.** If every instance the app knows is unreachable or serves no updates, may the app fetch from `updates.faro-project.org`? It tells the project's host the ally's address and that they run Faro Ally.
 - **O6. Passkeys in the app.** A passkey belongs to the instance's domain, and an app can use it only if that domain vouches for the app. A self-hosted instance could serve the file that does. Decide with the passkey work, not here.
-- **O7. Linux releases past their end.** The decision says Fedora 39 and later, and Fedora 39 has had no updates, WebKitGTK included, since November 2024; Ubuntu 22.04's standard support ends in April 2027. Keep building for them (the packages install there) while the guide says "a supported release", or name the floor as "releases the distribution still supports" and test only those?
+- **O7. Linux releases past their end.** *(Decided 2026-12-12 for Fedora: the target is the releases the Fedora project still supports. Ubuntu stays "22.04 and later". The text below is the question as asked.)* The decision said Fedora 39 and later, and Fedora 39 has had no updates, WebKitGTK included, since November 2024; Ubuntu 22.04's standard support ends in April 2027. Keep building for them (the packages install there) while the guide says "a supported release", or name the floor as "releases the distribution still supports" and test only those?
 - **O8. A package repository for Linux.** A signed apt and dnf repository lets the system's updater update Faro Ally. It needs a repository signing key (a new key, kept like the release keys), hosting, and a page saying how to add it. Now, later, or never?
 - **O9. One Android signing key or two.** The same key for Play (uploaded to Play App Signing) and the APK lets a person move between the two without uninstalling, but Google then holds a copy of the key that signs the APK. Two keys keep them apart, and moving between them means uninstalling (and signing in again).
 - **O10. Push without Google Play services.** UnifiedPush would reach de-Googled phones, but the relay would send to any address a phone names, which turns it into a sender for anyone's URLs unless it keeps a list of allowed distributors. Later, or never?
 - **O11. Running on with the window closed, on Windows and Linux.** Today closing the window quits, so desktop notifications need the window open or minimised. A tray icon would keep it running, but GNOME shows none without an extension, and the design chose no tray (§11). Keep it?
 - **O12. Flatpak.** A Flatpak from a repository the project runs and signs would cover every distribution with the runtime's up-to-date WebKitGTK, at the cost of a second Linux package and the portals' differences (secrets, links, autostart). Later?
-- **O13. Windows Hello without a TPM.** Without a TPM, Hello keeps its key in software, where someone with the disk can try PINs without a limit. Offer it there anyway (with a warning), or not at all (P10's proposal)?
+- **O13. Windows Hello without a TPM.** *(Decided 2026-12-12 with P10: not offered without a TPM.)* Without a TPM, Hello keeps its key in software, where someone with the disk can try PINs without a limit. Offer it there anyway (with a warning), or not at all (P10)?

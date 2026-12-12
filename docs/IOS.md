@@ -196,7 +196,7 @@ It would add full-URL matching (`reddit.com/r/…`, not just `reddit.com`), whic
 
 ### The web list joins the Choices
 
-**Proposed, not built:** [#323](https://github.com/faro-project/faro/issues/323), [BLOCKING.md §15](BLOCKING.md#15-rollout) phase C. The rest of this section describes the phone as it is. Today a member with computers has two lists: the web one ([BLOCKING.md §6](BLOCKING.md#6-the-block-list-document)), which the iPhone ignores, and the Choices screen, which computers can't see. The unblock delay is Swift here (`PendingState`, `ChoiceDiff`, `SettingOp` in `FaroKit`) and Rust everywhere else (`faro_core::loosening`).
+**Decided 2026-12-12, not built:** [#323](https://github.com/faro-project/faro/issues/323), [BLOCKING.md §15](BLOCKING.md#15-rollout) phase C. The rest of this section describes the phone as it is. Today a member with computers has two lists: the web one ([BLOCKING.md §6](BLOCKING.md#6-the-block-list-document)), which the iPhone ignores, and the Choices screen, which computers can't see. The unblock delay is Swift here (`PendingState`, `ChoiceDiff`, `SettingOp` in `FaroKit`) and Rust everywhere else (`faro_core::loosening`).
 
 - **A union, not one list.** The phone makes an inbox key (its secret is one more `KeyStore` item in the Keychain, next to `DEVICE_KEY`), publishes it, and fetches and checks the web list through `faro-mobile`, with the code computers use (`faro_client::block`, `faro_core::blocklist`). The tunnel's filter takes the union: blocked sites are the web list's sites and the phone's chosen sites, categories are both lists' categories, and allowed sites are the web list's. The order of checks is the filter's own ([BLOCKING.md §5](BLOCKING.md#5-what-a-member-can-block)). The union reaches the tunnel the way the phone's choices do now (`filter.json` and the tunnel's `providerConfiguration`, each with a generation number).
 - **What stays on the phone.** Everything Screen Time holds: chosen apps, app categories, web domains and their categories (all opaque tokens the web app can't name), explicit media, protection from deletion, automatic time and the App Store rating.
@@ -288,7 +288,7 @@ The status screen has a **Struggling?** section at the top, shown once the phone
 
 ### Problem report
 
-**Proposed, not built.** **Settings → Report a problem** lists what a report holds, shows it in full on request, and only then writes a zip and opens the share sheet. Faro sends nothing itself. The same design serves Android: [PARITY.md §6](PARITY.md#6-the-problem-report-on-phones) says what it contains, what it never contains and how it leaves the phone. On the iPhone the report reads the app group's markers and counts (never the Choices lists or Screen Time selections) and a log file the app and the tunnel will write there (the core has none today). The iPhone parts are RPT-1 to RPT-3 and RPT-5. [BETA.md §4.6](BETA.md#46-on-an-iphone) has a `[TO FILL IN]` for it.
+**Decided 2026-12-12, not built.** **Settings → Report a problem** lists what a report holds, shows it in full on request, and only then writes a zip and opens the share sheet. Faro sends nothing itself. The same design serves Android: [PARITY.md §6](PARITY.md#6-the-problem-report-on-phones) says what it contains, what it never contains and how it leaves the phone. On the iPhone the report reads the app group's markers and counts (never the Choices lists or Screen Time selections) and a log file the app and the tunnel will write there (the core has none today). The iPhone parts are RPT-1 to RPT-3 and RPT-5. [BETA.md §4.6](BETA.md#46-on-an-iphone) has a `[TO FILL IN]` for it.
 
 ---
 
@@ -365,7 +365,7 @@ Small, and none of them gives the instance new visibility:
 
 ### Phase C tasks
 
-Proposed. Each is sized for one agent in one session. **Model:** Opus for blocking, keys and anything security-sensitive, Sonnet for screens and glue, Haiku for guides. Task IDs are used in [PARITY.md](PARITY.md#83-index-of-every-task). Issue [#323](https://github.com/faro-project/faro/issues/323) holds IOS-1 to IOS-4 as one issue: split it. Its rule stays: the work goes into the `blocking` integration branch, and the Swift parts need Xcode. The design is §9, "The web list joins the Choices".
+Decided 2026-12-12. Each is sized for one agent in one session. **Model:** Opus for blocking, keys and anything security-sensitive, Sonnet for screens and glue, Haiku for guides. Task IDs are used in [PARITY.md](PARITY.md#83-index-of-every-task). Issue [#323](https://github.com/faro-project/faro/issues/323) holds IOS-1 to IOS-4 as one issue, to be split. Its rule stays: the work goes into the `blocking` integration branch, and the Swift parts need Xcode. The design is §9, "The web list joins the Choices".
 
 **IOS-1: The shared loosening through `faro-mobile` (Rust only).**
 - *Do:* UniFFI functions over `faro_core::loosening` with the `ios.*` rules: submit a draft, apply what is due, cancel, claim and settle events, all pure over the saved state as a string. A function that imports the Swift `pending.json` and `settings.json` (§9, "Delays already waiting"). The ported Swift tests (`ChoicesTests`, `PendingChanges` cases) must pass in Rust, plus one that reads a fixture file the Swift code wrote.
@@ -446,9 +446,14 @@ These are facts the design depends on that Apple's documentation doesn't settle.
 - **Parity** means every feature on every platform the system allows, with the closest substitute elsewhere, in one table: [PARITY.md](PARITY.md). The iPhone's "no" cells there are the limits of §2 (no screen capture, no model, no app names or URLs), which stay.
 - **A pause control, member settings screens, false-positive marking, a browser extension and so incognito detection, and hardware-held keys on desktop** exist on no platform and are out of scope.
 
+### Decided 2026-12-12 (the maintainer)
+
+- **The phone's own delay and the web list's stay separate** (§9), because the web page doesn't set the phone's own choices.
+- **The web list joins the Choices as a union** (§9), the phone problem report and tasks IOS-1 to IOS-5 (§16) are signed off. None is built.
+- **The monthly notice on computers and Android keeps a count** ([PARITY.md §7.2](PARITY.md#72-the-monthly-notice-on-desktop-dsk-2)). The iPhone's screen still names the allies (§12): one person uses a phone.
+
 ### Open
 
-- **The phone's own delay and the web list's** (§9): should the phone's own delay follow the web list's, so a member has one delay, or stay separate? Proposed: separate, because the web page doesn't set the phone's own choices.
 - **A project-run, content-blind PIR service for the URL filter (§8):** acceptable as an exception to "no central service", or not?
 - **The Apple Developer organization** that will own the app and its VPN entitlement (ties to ARCHITECTURE.md §14 "Funding and stewardship").
 - **The iOS grace period:** the same as computers, or longer, once Phase A shows how long real phones sleep without a wake.

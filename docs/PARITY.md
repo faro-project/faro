@@ -1,7 +1,7 @@
 # Faro: the parity target
 
-**Status:** Target and proposal, 2026-12-09. This page says what every platform should do when epic [#383](https://github.com/faro-project/faro/issues/383) is done. It does **not** say what is built today: [STATUS.md](STATUS.md) records that, and the platform pages ([IOS.md](IOS.md), [ANDROID.md](ANDROID.md), [BLOCKING.md](BLOCKING.md)) say how each part works. The parts of this page that are decisions are marked **decided**. The rest is **proposed** until the maintainer signs it off (section 9 lists the questions).
-**Decided by the maintainer, 2026-12-09:** parity means every feature on every platform the operating system allows, with the closest substitute elsewhere, written down in one table (section 2). Linux targets Ubuntu 22.04 and later, Fedora 39 and later and Arch, with GNOME and KDE on Wayland first and X11 too.
+**Status:** Target, 2026-12-09; the proposals were signed off on 2026-12-12. This page says what every platform should do when epic [#383](https://github.com/faro-project/faro/issues/383) is done. It does **not** say what is built today: [STATUS.md](STATUS.md) records that, and the platform pages ([IOS.md](IOS.md), [ANDROID.md](ANDROID.md), [BLOCKING.md](BLOCKING.md)) say how each part works. The maintainer signed off this page's proposals on 2026-12-12; section 9 lists the answers and the two questions still open. Nothing here is built because of that: the tables say what is.
+**Decided by the maintainer, 2026-12-09:** parity means every feature on every platform the operating system allows, with the closest substitute elsewhere, written down in one table (section 2). Linux targets Ubuntu 22.04 and later, the Fedora releases the Fedora project still supports (decided 2026-12-12, replacing "Fedora 39 and later") and Arch, with GNOME and KDE on Wayland first and X11 too.
 **Not written here:** the Linux client ([LINUX.md](LINUX.md)) and Faro Ally's design ([ALLY-APP.md](ALLY-APP.md), [ALLY-APP-PLAN.md](ALLY-APP-PLAN.md)). Most Linux cells say "to build (LINUX.md)" and nothing more; what each Linux desktop can and can't do is the table in [LINUX.md §2](LINUX.md#2-what-the-client-can-and-cannot-do-on-each-desktop).
 
 ---
@@ -40,7 +40,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Context: browser address, host only | built: Safari, Chrome, Edge, Brave, Arc. Firefox, LibreWolf, Waterfox, Zen: to build: DSK-3 | built: Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen, Floorp | to build (LINUX.md) | no: the phone can't see URLs (IOS.md §2). Instead: blocked host names for adult and gambling | built: the Chromium family, the Firefox family, Samsung Internet, Opera, DuckDuckGo (`BrowserAddressBars.kt`) |
 | Capture from every account or session in use | to build: DSK-4 (today only the console session; #210) | built for the session at the screen. The change in DSK-4 covers Windows too | to build (LINUX.md) | no: one person per phone. Instead: nothing needed | no: Faro covers the Android user it is installed in (ANDROID.md §13). Instead: documented limit |
 | Daily reports, built on the device | built | built | to build (LINUX.md) | built (an iPhone section: protection timeline, blocked lookups, shield counts) | built |
-| Status shown to the person at the device | built (menu bar) | built (tray) | to build (LINUX.md) | built (status screen) | built (status screen and notification) |
+| Status shown to the person at the device | built (menu bar, with the system's own menu and alerts; Faro's look is DSK-6) | built (tray; the panel and dialogs are in Faro's look) | to build (LINUX.md) | built (status screen) | built (status screen and notification) |
 
 ### 2.3 Tamper signals
 
@@ -62,10 +62,10 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
 | DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | to build: AND-2 |
-| Block screen (layer 2) | built | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 |
+| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
 | The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
 | The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
-| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Open question 5 | to build: AND-1 (`SystemClock.elapsedRealtime`) |
+| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
 | Apps blocked (Screen Time) | no: BLOCKING.md §3 (websites only). Instead: nothing | no: same | no: same | built | no: same |
 
 ### 2.5 Reaching allies, and notices
@@ -74,7 +74,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | Reach out | built | built | to build (LINUX.md) | built | built |
 | Notice at sign-in | built (window) | built (dialog) | to build (LINUX.md) | no: one person per phone. Instead: the monthly notice, the VPN indicator | built (full-screen notice and notification) |
-| Monthly notice, naming the allies with their safety codes | to build: DSK-2 | to build: DSK-2 | to build (LINUX.md) | built (`MonthlyNotice.swift`) | to build: DSK-2 and AND-10 |
+| Monthly notice | to build: DSK-2 (how many allies and the instance, as at sign-in; decided 2026-12-12) | to build: DSK-2 (the same) | to build (LINUX.md): the same | built (`MonthlyNotice.swift`). Its screen names the allies with their safety codes: one person uses a phone | to build: DSK-2 and AND-10 (the shared runtime's text: a count) |
 | Leaving Faro, and what allies see | built (`faro-uninstall`: "Faro was uninstalled from X") | built (MSI: the same) | to build (LINUX.md) | built (**Leave Faro**: "Faro was removed from X") | built (**Leave Faro**, the same) |
 
 ### 2.6 Support, updates and keys
@@ -90,22 +90,22 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 
 ## 3. The target: Faro Ally
 
-Feature names only. The design, with what differs on each platform, is the table in [ALLY-APP.md §1.1](ALLY-APP.md#11-five-platforms), and what is built is the status table in [ALLY-APP-PLAN.md §11](ALLY-APP-PLAN.md). Where the two tables differ, ALLY-APP.md §1.1 is the one to follow. Every cell says "to build" or "in development", because nothing of Faro Ally is released. Where the plan says a platform's shell is not built, the cell says so.
+Feature names only. The design, with what differs on each platform, is the table in [ALLY-APP.md §1.1](ALLY-APP.md#11-five-platforms), and what is built is the status table in [ALLY-APP-PLAN.md §11](ALLY-APP-PLAN.md). Where the two tables differ, ALLY-APP.md §1.1 is the one to follow. Every cell says "to build" or "in development", because nothing of Faro Ally is released. Where the plan says a platform's shell is not built, the cell says so. The Android app is built and was run in an emulator only (plan §11, row 10): signing in with a pasted link and the signed-in pages worked there, and nothing was tried on a real phone.
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Sign-in by emailed link, or a pasted link; app sessions and **Where you're signed in** | in development | in development (never run) | to build (ALLY-APP.md) | in development (Simulator only) | to build (ALLY-APP.md): no shell yet |
-| Accounts, one active in a window at a time | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
-| Making and unlocking the account's keys: passphrase, recovery code | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
+| Sign-in by emailed link, or a pasted link; app sessions and **Where you're signed in** | in development | in development (never run) | to build (ALLY-APP.md) | in development (Simulator only) | in development (emulator only, with a pasted link) |
+| Accounts, one active in a window at a time | in development | in development | to build (ALLY-APP.md) | in development | in development (emulator only) |
+| Making and unlocking the account's keys: passphrase, recovery code | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
 | Unlocking keys with a fingerprint or face | in development (Touch ID, tried by hand on one Mac) | to build (ALLY-APP.md): Windows Hello, which also accepts the Hello PIN | no: out of scope, decided 2026-12-09. Instead: the passphrase or the recovery code | in development (Face ID and Touch ID; never run on a phone) | to build (ALLY-APP.md) |
-| Keys with no passphrase | in development | to build (ALLY-APP.md): it needs Windows Hello | no: it needs the unlock above (decided 2026-12-09). Instead: a passphrase is always asked for; keys made without one elsewhere open with the recovery code | in development | to build (ALLY-APP.md) |
-| Choosing how long keys stay unlocked | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
-| Sending keys to another device; replacing lost keys | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
-| The feed, reports, safety code, notifications settings | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
+| Keys with no passphrase | in development | to build (ALLY-APP.md): it needs Windows Hello | no: it needs the unlock above (decided 2026-12-09). Instead: a passphrase is always asked for; keys made without one elsewhere open with the recovery code | in development | to build (ALLY-APP.md): it needs the fingerprint or face unlock |
+| Choosing how long keys stay unlocked | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
+| Sending keys to another device; replacing lost keys | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
+| The feed, reports, safety code, notifications settings | in development | in development | to build (ALLY-APP.md) | in development | in development (emulator only) |
 | Alerts while the app runs, with quiet hours | in development | in development | to build (ALLY-APP.md) | not applicable: phones use push | not applicable: phones use push |
 | Push, off unless the operator and the ally turn it on | no: desktop polls. Instead: the poll | no: same | no: same | in development (no real APNs yet) | to build (ALLY-APP.md): no FCM plugin |
-| Invitations, groups, reach outs and check-ins | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
-| `faro-ally://` links | in development | in development | to build (ALLY-APP.md) | in development | to build (ALLY-APP.md) |
+| Invitations, groups, reach outs and check-ins | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
+| `faro-ally://` links | in development | in development | to build (ALLY-APP.md) | in development | in development (Android offers the link to the app; a link from outside the app was not tried) |
 | A click on an alert opens the member's feed | to build (ALLY-APP.md) | to build (ALLY-APP.md) | to build (ALLY-APP.md): while the app runs | no: a push carries no member. Instead: it opens the app | no: same. Instead: it opens the app |
 | Updates | to build (ALLY-APP.md): the app updates itself | to build (ALLY-APP.md): the app runs the new signed installer | to build (ALLY-APP.md): the app checks, verifies and downloads; the person's package manager installs | no: Apple allows the App Store only. Instead: the App Store | to build (ALLY-APP.md): Google Play; the project's APK checks and tells the person |
 
@@ -140,7 +140,7 @@ Feature names only. The design, with what differs on each platform, is the table
 
 One design for both phones. It matches what the computer's report does ([DEVELOPMENT.md "Problem reports"](DEVELOPMENT.md#problem-reports), `crates/faro-service/src/diagnose/`) and what [BETA.md §5](BETA.md#5-reporting-problems) tells members.
 
-**Status: proposed.** Nothing of it is built. BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
+**Status: decided 2026-12-12, not built.** Nothing of it is built. BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
 
 ### 6.1 What the member does
 
@@ -200,7 +200,7 @@ For each piece: what the code does today, the design, and where the work is. Tas
 
 **Today.** On Windows, the service checks every 60 seconds (`INTEGRITY_EVERY`, `crates/faro-service/src/cli.rs`) that nothing under `C:\Program Files\Faro` can be written by anyone but SYSTEM, Administrators and TrustedInstaller. It looks three folders deep and at most 500 entries, and reports each path once per process as `IntegrityFailure { component: "program files: <path> can be changed by other accounts" }`. It checks **who may write**. It does not read the files, so it does not notice a changed binary. The Windows installed service is the only caller: `is_system()` and an existing folder gate it. macOS has no check ([STATUS.md](STATUS.md) "Binary integrity check").
 
-**Design (proposed).** Three checks, each reporting the same `IntegrityFailure` and the same urgent tamper alert:
+**Design (decided 2026-12-12).** Three checks, each reporting the same `IntegrityFailure` and the same urgent tamper alert:
 
 1. **Who may write (the Windows rule).** Every 60 seconds, on the installed service only (root, `/Library/Faro` exists): the tree under `/Library/Faro` (including `Faro Agent.app`), the two launchd plists and every parent up to `/Library` must be owned by root, with no write bit for group or other, no extra access-control entry that lets another account write, and no symbolic link in the path. The wording is the Windows one: `program files: <path> can be changed by other accounts`.
 2. **What the files are (the macOS addition).** At start and every hour, a static code-signature check (`SecStaticCodeCheckValidity`) of `faro-service`, the agent app and the other signed programs against the same requirement that guards the agent connection (`ipc.agent_requirement`, `crates/faro-platform-macos/src/codesign.rs`). A signed program whose contents changed fails. Reported as `program files: <path> does not match its signature`. A build with no signer compiled in (a development build) is not checked this way, and the status says so rather than looking healthy.
@@ -216,14 +216,14 @@ For each piece: what the code does today, the design, and where the work is. Tas
 
 **What the desktop does.** Only the sign-in notice (`login_notice`, `crates/faro-service/src/runtime/core.rs`). It says how many allies, never their names. The comment there says the manifest carries "ids and keys only". That is out of date: format 4 carries names, and `Core::recipients()` already holds the verified list with `ManifestAlly::display_name()`. **Decided (IOS.md §19): the sign-in notice keeps the count**, because everyone who signs in sees it.
 
-**Design (proposed).** The service decides, in the runtime shared with Android:
+**Design (decided 2026-12-12).** The service decides, in the runtime shared with Android:
 
 - **When.** A session gets the monthly notice when 30 days have passed since it last got one (the first, 30 days after enrollment, since the sign-in notice covers day 0), and only while the person is at the screen: the agent's last input is recent and the screen is not locked. That makes the iPhone's "never in the small hours" rule unnecessary. It uses the wall clock, because a missed or early notice costs nothing. The time of the last notice for each account is kept in the protected state directory (`notices.json`, which a standard user can't edit), not in the member's home.
-- **What it says.** The instance's name and address, then each ally by the member-signed name and their safety code (`faro_proto::keys::safety_code`), as the iPhone's screen does. Names go through `display_name()` (sanitised), and "Ally N" stands in for an empty one. If the manifest was refused or can't be read, the notice says so and tells the member to check their allies in the web app, as the iPhone's does.
+- **What it says.** The instance's name and address and how many allies the member has, as the sign-in notice does, and that the web app lists them with their safety codes. It names no ally. If the manifest was refused or can't be read, the notice says so and tells the member to check their allies in the web app, as the iPhone's does.
 - **How it is shown.** The existing `ShowNotice` path: a window on macOS, a topmost dialog on Windows, `show_notice` on Android. The status menu's **Show the monitoring notice…** is the way to read it again (not confirmed that it shows the last notice, not only the sign-in one).
-- **Who sees it.** Every account's session, like the sign-in notice. That puts the allies' names in front of anyone using the computer. ARCHITECTURE.md §12 says the notice lists the allies by name and says everyone who uses the computer is told, so this follows it. It is open question 1, because a computer shared with someone who didn't choose Faro shows that person who the member's allies are.
+- **Who sees it.** Every account's session, like the sign-in notice. **Decided 2026-12-12: it keeps the sign-in notice's count,** because names would show anyone using a shared computer who the member's allies are. ARCHITECTURE.md §12 said the notice lists the allies by name, and is changed to match. The iPhone's screen keeps the names: one person uses a phone.
 
-**Android** uses the same runtime code, so DSK-2 serves both. AND-10 adds the phone's side (the full-screen notice already exists).
+**Android** uses the same runtime code, so DSK-2 serves both and Android's notice carries the count too. AND-10 adds the phone's side (the full-screen notice already exists).
 
 ### 7.3 Firefox-family addresses on macOS (DSK-3, issue #81)
 
@@ -239,7 +239,7 @@ For each piece: what the code does today, the design, and where the work is. Tas
 
 **Windows is the same code.** Both desktops have one agent per session, but the service captures from one session at a time. On a Windows client the session at the screen is the only one `Active` (WTS), so nothing visible is missed. A Windows session left running in the background (switched away from, or a disconnected Remote Desktop) has an agent and cannot be captured, since it has no screen to capture. So DSK-4's core change gives Windows the same rule, and only macOS has a gap you can reach today.
 
-**Design (proposed).** Two tasks. DSK-4a is the core change in ARCHITECTURE.md §3.1: a session id on `SourceCommand::CaptureNow`, `SourceEvent::Frames` and the capture-side events, and the IPC source forwarding every agent's state, not only the target's. DSK-4b is macOS's listing: a session counts as in use when its agent reports recent input, whether or not it is the console's; the console rule stays for `active` in heartbeats ("active while any session is"). Whether macOS lists a Screen Sharing session as not on the console, and whether ScreenCaptureKit captures in it, needs a second Mac (#210).
+**Design (decided 2026-12-12).** Two tasks. DSK-4a is the core change in ARCHITECTURE.md §3.1: a session id on `SourceCommand::CaptureNow`, `SourceEvent::Frames` and the capture-side events, and the IPC source forwarding every agent's state, not only the target's. DSK-4b is macOS's listing: a session counts as in use when its agent reports recent input, whether or not it is the console's; the console rule stays for `active` in heartbeats ("active while any session is"). Whether macOS lists a Screen Sharing session as not on the console, and whether ScreenCaptureKit captures in it, needs a second Mac (#210).
 
 ### 7.5 The boot id on Windows (DSK-5, optional)
 
@@ -248,6 +248,12 @@ For each piece: what the code does today, the design, and where the work is. Tas
 **What it costs.** The delay clock treats a restart as a possible reboot, so it credits the time the service was off only as far as the wall clock and the instance's time agree, and only once the instance is reached. A service that restarts while offline makes an unblock wait **longer**, never shorter (BLOCKING.md §7). The event headers' `mono_ms` is only comparable within one `boot_id`, so the service's own wall-against-monotonic clock check starts over at each restart. Only an administrator can restart the service, and restarts within a boot are rare (updates, a crash, the 10-second restart).
 
 **Verdict.** A small gap, and the safe direction. It is not worth a task now. The code lists why no better id exists: boot time moves with the wall clock; the `PrefetchParameters\BootId` counter is undocumented and Fast Startup may not count a boot; `SystemBootEnvironmentInformation` names the boot entry. DSK-5 is a spike to run only if the beta shows members waiting too long. It must not make a restart look like the same boot when it isn't.
+
+### 7.6 The Mac's menu and alerts in Faro's look (DSK-6)
+
+**Today.** On Windows the tray icon opens a panel drawn in Faro's design (the card, the colours, light or dark with the system), and the reach out, status, about, website approval and notice dialogs match it (#400). The block screen is in the same look on both systems (#391). The Mac still uses the system's menu and alerts for everything but the block screen. The first line of the menu and panel, "This computer is monitored by Faro (version)", is shared code and is the same on both.
+
+**Design (decided 2026-12-12: Windows first, the Mac later).** A panel from the menu-bar icon and alert panels in the same look, with the same wording and the same rule that nothing is sent without a confirmation. Not designed further here. It needs a Mac to look at, which nobody writing this had.
 
 ---
 
@@ -274,11 +280,12 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 |---|---|---|---|---|---|
 | DSK-1 | Binary integrity check on macOS: checks 1 and 2 of section 7.1; the shared reporting loop | none | `crates/faro-platform-macos/src/{integrity,lib}.rs` (new), `crates/faro-service/src/cli.rs`, ARCHITECTURE.md §3.7 | Opus | On a Mac with the signed package: no alert on a fresh install or after an update; `chmod g+w` on a program file raises the alert within a minute; editing a binary raises the signature alert; a development build says it isn't checked |
 | DSK-1b | The receipt check (check 3). Spike first: what an update leaves in the receipt | DSK-1 | the same | Opus | A real update on a Mac: no false alert |
-| DSK-2 | The monthly notice in the shared runtime (desktop and Android): schedule, `notices.json`, names and safety codes, the manifest-refused wording; fix the stale comment in `login_notice` | none | `crates/faro-service/src/runtime/core.rs`, a new `runtime/monthly_notice.rs`, `crates/faro-core/src/recipients.rs` (read only), tests | Sonnet | Set the last-notice time back by hand: the window appears once on a Mac and a Windows PC, in every account's session, with the right names and codes, and not while the screen is locked |
+| DSK-2 | The monthly notice in the shared runtime (desktop and Android): schedule, `notices.json`, the count of allies and the instance, the manifest-refused wording; fix the stale comment in `login_notice` | none | `crates/faro-service/src/runtime/core.rs`, a new `runtime/monthly_notice.rs`, `crates/faro-core/src/recipients.rs` (read only), tests | Sonnet | Set the last-notice time back by hand: the window appears once on a Mac and a Windows PC, in every account's session, with the right names and codes, and not while the screen is locked |
 | DSK-3 | Firefox-family addresses on macOS (#81), minus the private-window item | none | `crates/faro-platform-macos/src/browser.rs`, `examples/browser_probe.rs`, DEVELOPMENT.md, ARCHITECTURE.md §3.3 | Sonnet | The maintainer, with LibreWolf, Firefox, Zen and Waterfox: `browser_probe` prints the host; a real report names the site |
 | DSK-4a | The core keeps per-session state and captures from every session in use (ARCHITECTURE.md §3.1) | none | `crates/faro-service/src/runtime/core.rs`, `source/ipc.rs`, `crates/faro-ipc`, `faro-platform` | Opus | A Windows PC with Remote Desktop: the session at the screen still captures; a second Mac below |
 | DSK-4b | macOS lists a Screen Sharing session as in use | DSK-4a | `crates/faro-platform-macos/src/service.rs`, `session.rs` | Sonnet | Two Macs: log in over Screen Sharing as a second account while another is at the console; both are captured and flags name the right account |
 | DSK-5 | Windows boot id: spike only, if the beta shows members waiting too long | none | `crates/faro-platform-windows/src/boot_clock.rs`, `crates/faro-core/src/clock.rs` | Opus | A Windows PC through a service restart, a reboot, and Fast Startup |
+| DSK-6 | The Mac's status menu and alerts in Faro's look, as on Windows (section 7.6) | none | `crates/faro-platform-macos/src/` (the menu and alert code), `crates/faro-platform/src/ui.rs` | Sonnet | On a Mac, light and dark: the panel opens from the menu-bar icon; each dialog reads the same as on Windows; reach out still asks before sending |
 
 ### 8.3 Index of every task
 
@@ -300,18 +307,23 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 | IOS-4 | The tunnel takes the union; the Choices screen shows the web list | IOS-2, IOS-3. Xcode | Sonnet | IOS.md §16 |
 | IOS-5 | Docs: IOS.md §9, PROTOCOL.md, BLOCKING.md §2 | IOS-3, IOS-4 | Haiku | IOS.md §16 |
 | RPT-1 to RPT-6 | The phone problem report | see 8.1 | see 8.1 | here |
-| DSK-1 to DSK-5 | Mac and Windows | see 8.2 | see 8.2 | here |
+| DSK-1 to DSK-6 | Mac and Windows | see 8.2 | see 8.2 | here |
 
 ---
 
-## 9. Open questions for the maintainer
+## 9. The maintainer's answers, and what is still open
 
-1. **Should the monthly desktop notice name the allies in every account's session?** ARCHITECTURE.md §12 says it lists them by name, and section 7.2 follows it. The alternative is the sign-in notice's rule: a count, the instance, and "see your allies in the web app".
-2. **Android's QR scanner library.** Proposed: ZXing's `core` (Apache-2.0, no Google services) with CameraX. The alternative is ML Kit's bundled scanner. See AND-5.
-3. **#81's private-window item** is dropped (section 7.3). Agreed?
-4. **#322 is one issue for four tasks** (AND-1 to AND-4). Proposed: split it, so each is one session.
-5. **The iPhone's delay clock.** BLOCKING.md §7 leaves it on the wall clock until Phase C. IOS-1 keeps that. Using a boot clock on the iPhone is not designed and is not confirmed to be readable from the tunnel.
-6. **Where problem reports are sent.** `[TO FILL IN]` in BETA.md §5, for computers and phones.
-7. **The iPhone's own delay** and the web list's ([IOS.md §9](IOS.md#9-choosing-what-is-blocked)): one delay, or two? Proposed: two, because the web page doesn't set the phone's own choices.
+**Answered on 2026-12-12.** The maintainer agreed to this page's proposals, and gave two answers of their own (1 and the Fedora target at the top of this page).
+
+1. **The monthly notice on a computer keeps a count.** It says how many allies and which instance, as the sign-in notice does, and names no one (section 7.2). ARCHITECTURE.md §12 is changed to match.
+2. **Android's QR scanner library** is ZXing's `core` (Apache-2.0, no Google services) with CameraX, not ML Kit's bundled scanner. See AND-5.
+3. **#81's private-window item** is dropped (section 7.3).
+4. **#322 is split into four tasks** (AND-1 to AND-4), so each is one session.
+5. **The iPhone's own delay and the web list's** stay two delays ([IOS.md §9](IOS.md#9-choosing-what-is-blocked)), because the web page doesn't set the phone's own choices.
+
+**Still open.**
+
+- **The iPhone's delay clock.** BLOCKING.md §7 leaves it on the wall clock until Phase C. IOS-1 keeps that. Using a boot clock on the iPhone is not designed and is not confirmed to be readable from the tunnel.
+- **Where problem reports are sent.** `[TO FILL IN]` in BETA.md §5, for computers and phones.
 
 Lines of [STATUS.md](STATUS.md) that need changing when these land (not edited here): the Android row, "Binary integrity check", "Monthly on-device notice", "Capturing from more than one session on a Mac", the iPhone and Android blocking rows under "Planned".

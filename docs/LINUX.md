@@ -1,7 +1,7 @@
 # Faro: Linux client
 
-**Status:** Design, draft v0.1 (2026-12-09). Nothing in it is built, and nothing in it has run on a Linux desktop. It is for the maintainer to review before any code is written (epic #383). Each statement below is marked as **decided** (by the maintainer on 2026-12-09), **proposed** (by this document, awaiting sign-off, §21) or **to be confirmed** (a spike on a real desktop, §18). Facts about GNOME, KDE, wlroots and the portals that could not be checked against their own documentation are spikes, not statements.
-**Replaces:** the Linux rows of [ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-per-platform-details), and its "Linux doesn't self-update" (§3.8), if the proposals in §21 are signed off.
+**Status:** Design, v0.2 (2026-12-12). Nothing in it is built, and nothing in it has run on a Linux desktop (epic #383). The maintainer set the targets on 2026-12-09 and signed off this document's proposals, P1 to P14, on 2026-12-12 (§21). Each statement below is **decided** or **to be confirmed** (a spike on a real desktop, §18); the questions in §21 "Open" are still open. Facts about GNOME, KDE, wlroots and the portals that could not be checked against their own documentation are spikes, not statements.
+**Replaces:** the Linux rows of [ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-per-platform-details), and its "Linux doesn't self-update" (§3.8), now that the proposals in §21 are signed off (those pages are changed when the code lands).
 **Depends on:** the desktop service and agent (ARCHITECTURE.md §3.1 to §3.7), enrollment and member approval (§3.8, §7), the hash chain and heartbeats ([PROTOCOL.md](PROTOCOL.md)), urgency flags and tamper-class alerts (§5.4), the signed update channel ([KEY-CEREMONY.md](KEY-CEREMONY.md)), and website blocking ([BLOCKING.md §10a](BLOCKING.md#10a-on-linux)).
 **What exists today:** logind session parsing in the service (`crates/faro-service/src/source/sessions.rs`), `SO_PEERCRED` in `faro-ipc`, the `WaylandTokenLost` tamper signal with no producer, `Platform::Linux` in `faro-proto` and the web app, and an agent that refuses to run on Linux (`crates/faro-agent/src/main.rs`, `native_platform`). There is no `crates/faro-platform-linux` and no `installers/linux`.
 
@@ -13,7 +13,7 @@ Faro on Linux does what it does on a Mac or a Windows PC: a privileged service a
 
 Linux is harder than the other two in one way that shapes everything: **there is no single Linux desktop**. Capture, the window in front, idle and lock state, and drawing over another window each work differently on X11, on GNOME's Wayland session, on KDE's Wayland session and on wlroots compositors such as sway. So the agent has one backend per desktop behind the existing `faro-platform` traits, and the service and its packages are shared.
 
-Three choices carry most of the design (all **proposed**, §21):
+Three choices carry most of the design (all **decided**, §21):
 
 1. **The service starts every agent itself** and accepts a connection only from a process it started (§5). Linux has no code signing like Developer ID or Authenticode, so "the connecting program is ours" becomes "the connecting process is the one the service started, from its own root-owned file, with an environment the service chose, and nobody is debugging it".
 2. **Capture uses what each desktop offers to an ordinary program, with consent where the desktop asks for it** (§6): X11 directly, GNOME through the screen-cast portal with a restore token so the member consents once, KDE through KWin's screenshot interface for programs its desktop file names, wlroots through its capture protocol.
@@ -25,7 +25,7 @@ The honest limit, stated again in §16: on Linux the user's own session runs the
 
 ## 2. What the client can and cannot do on each desktop
 
-The targets are **decided**: Ubuntu 22.04 and later, Fedora 39 and later, and Arch Linux; GNOME and KDE on Wayland first, plus X11; wlroots compositors later (designed for here, scheduled last, §19). Every row below that isn't plain X11 depends on a spike.
+The targets are **decided**: Ubuntu 22.04 and later, the Fedora releases the Fedora project still supports (2026-12-12; it was "Fedora 39 and later"), and Arch Linux; GNOME and KDE on Wayland first, plus X11; wlroots compositors later (designed for here, scheduled last, §19). Every row below that isn't plain X11 depends on a spike.
 
 | | X11 (any desktop) | GNOME, Wayland | KDE Plasma, Wayland | wlroots (sway first), later |
 |---|---|---|---|---|
@@ -43,7 +43,7 @@ The targets are **decided**: Ubuntu 22.04 and later, Fedora 39 and later, and Ar
 | **A window kept out of captures** | No such mechanism | None known | To be confirmed (L18) | None known |
 | **What the user can fake without root** | Everything the agent reads: any X client can read, draw over and set properties on any window | The portal and PipeWire run as the user (§5.4) | KWin is trusted; the session bus and PipeWire run as the user | The compositor runs as the user |
 
-**X11 is shrinking.** KDE has said Plasma 6.8 removes the Plasma X11 session, and GNOME is removing its X11 session too (the exact GNOME release is to be confirmed). X11 still matters for Ubuntu 22.04 and 24.04, older Fedora releases, machines with drivers that fall back to Xorg, and other desktops (Xfce, Cinnamon, MATE), which the X11 backend covers without anything desktop-specific.
+**X11 is shrinking.** KDE has said Plasma 6.8 removes the Plasma X11 session, and GNOME is removing its X11 session too (the exact GNOME release is to be confirmed). X11 still matters for Ubuntu 22.04 and 24.04, machines with drivers that fall back to Xorg, and other desktops (Xfce, Cinnamon, MATE), which the X11 backend covers without anything desktop-specific.
 
 **An unknown desktop** (another Wayland compositor, a portal without screen cast) gets an agent that can't capture. That is reported (§8.3), never silent.
 
@@ -71,7 +71,7 @@ The targets are **decided**: Ubuntu 22.04 and later, Fedora 39 and later, and Ar
 
 ## 4. Principles (invariants)
 
-The invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep) hold unchanged. Linux adds these (**proposed**, they would join that list when the first Linux phase ships):
+The invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep) hold unchanged. Linux adds these (**decided**, they would join that list when the first Linux phase ships):
 
 1. **The service starts the agents.** No agent started by anything else (a systemd user unit, autostart, the user) is accepted (§5.2).
 2. **The agent's environment is the service's choice.** The service passes a short list of variables it has checked, never the user's whole environment, so `LD_PRELOAD`, `LD_LIBRARY_PATH`, `GTK_MODULES` and the like never reach the agent (§5.3).
@@ -84,7 +84,7 @@ The invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-k
 
 ### 5.1 The service
 
-A systemd **system** unit, `faro-service.service` (**proposed** contents):
+A systemd **system** unit, `faro-service.service` (**decided** contents):
 
 ```
 [Unit]
@@ -113,7 +113,7 @@ WantedBy=multi-user.target
 
 ### 5.2 Starting an agent in each graphical session
 
-**Chosen (proposed): the service starts the agents itself,** as the Windows service does (`crates/faro-service/src/source/win_agents.rs`). A new `source/linux_agents.rs` does the same on Linux:
+**Chosen (decided): the service starts the agents itself,** as the Windows service does (`crates/faro-service/src/source/win_agents.rs`). A new `source/linux_agents.rs` does the same on Linux:
 
 1. It lists sessions from logind over D-Bus (`org.freedesktop.login1`), not from `/run/systemd/sessions/`, whose files say "This is private data. Do not parse." The code that exists parses them and groups them by uid; it moves to D-Bus and keeps its rules (graphical, class `user`, not closing). It follows `SessionNew`, `SessionRemoved` and each session's `PropertiesChanged`.
 2. For each graphical session (type `x11` or `wayland`, class `user`), it reads the session's `Type`, `Desktop`, `Display`, `Remote` and `User`, and the display variables from the user's systemd manager environment (`WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY`, `XDG_CURRENT_DESKTOP`, `LANG`), which GNOME and KDE put there at login (L5). Each is checked: a Wayland socket must be in that user's `/run/user/<uid>`, an X display must have its socket in `/tmp/.X11-unix`, an `XAUTHORITY` must be a regular file the user owns.
@@ -136,7 +136,7 @@ The session id an agent sends in `Hello` becomes `logind:<session id>` (logind i
 
 The sockets stay as they are on a Mac: `/run/faro/agent.<uid>.sock` and `/run/faro/enroll.<uid>.sock`, in a root-owned directory, each owned by its account, mode 0600 (`faro_ipc::session_socket_path`). The kernel gives the peer's uid (`SO_PEERCRED`), which must be the socket's account, as today.
 
-Linux has no equivalent of Developer ID or Authenticode for a running process. IMA and EVM could sign files, but no target distribution turns them on by default and setting them up is far beyond an installer. So the code-signature hook (`source/codesign.rs`, which today rejects every peer on Linux when a requirement is set) gets a Linux policy instead, **`PeerPolicy::Spawned`** (proposed):
+Linux has no equivalent of Developer ID or Authenticode for a running process. IMA and EVM could sign files, but no target distribution turns them on by default and setting them up is far beyond an installer. So the code-signature hook (`source/codesign.rs`, which today rejects every peer on Linux when a requirement is set) gets a Linux policy instead, **`PeerPolicy::Spawned`** (decided):
 
 1. **It is a process the service started.** The peer's pid (from `SO_PEERCRED`, and from `SO_PEERPIDFD` where the kernel has it, Linux 6.5 and later; to be confirmed per distribution kernel) must be the pid the launcher recorded for that account's session. The launcher holds a pidfd for it, so the pid can't have been recycled while the agent lived. With `SO_PEERPIDFD` the comparison is between process handles, not numbers. This is the rule Windows already has on top of Authenticode ("the IPC source admits only the pid the launcher recorded for the session").
 2. **It runs the file the service chose.** `/proc/<pid>/exe` is `/usr/lib/faro/faro-agent`, the same device and inode as the installed file, which, and every directory above it, is owned by root and writable by nobody else. The service's integrity loop checks those modes (§8.1).
@@ -155,10 +155,10 @@ Linux has no equivalent of Developer ID or Authenticode for a running process. I
 
 On a Mac the capture API belongs to the operating system. On Linux, part of the capture path runs **as the member**: the session D-Bus daemon, the portal (`xdg-desktop-portal` and its GNOME or KDE backend), PipeWire, and on X11 the X server's other clients. A member without root can kill and replace any of them with a program of their own, or start the real program with a changed environment from their own systemd manager.
 
-What the agent does (proposed):
+What the agent does (decided):
 
 - **Checks who it talks to.** Before using the portal, the GNOME Shell extension's name or KWin's interface, it asks the bus daemon for the name owner's pid (`GetConnectionUnixProcessID`) and checks that its `/proc/<pid>/exe` is the system's program (`/usr/libexec/xdg-desktop-portal`, `/usr/bin/gnome-shell`, `/usr/bin/kwin_wayland`; the paths differ per distribution and come from a table the package carries). For PipeWire it reads the peer of its own socket. A mismatch is a tamper signal (§8.3).
-- **Can't check their environment or configuration.** The user's systemd manager starts PipeWire and the portal; the user can give them `LD_PRELOAD` through a drop-in, and the agent (an ordinary user process) can't see that. The service, as root, can read `/proc/<pid>/environ` of those processes and look for the loader's variables (proposed, task T18). It is a check, not a guarantee.
+- **Can't check their environment or configuration.** The user's systemd manager starts PipeWire and the portal; the user can give them `LD_PRELOAD` through a drop-in, and the agent (an ordinary user process) can't see that. The service, as root, can read `/proc/<pid>/environ` of those processes and look for the loader's variables (decided, task T18). It is a check, not a guarantee.
 - **On X11, nothing can be checked.** Any X client can read every window, draw over every window, set `_NET_ACTIVE_WINDOW` on the root window and send synthetic input. Faro on X11 is as trustworthy as the person at the keyboard lets it be. The report says which kind of session a capture came from (§8.4), so allies know.
 
 A **later** check, not part of the first phases, would close this gap for capture: the service reads the GPU's scan-out buffer through the kernel's DRM interface now and then and compares a hash of it with the agent's frame at the same moment (§20, spike L22). It is a tamper check, never the capture path (§4 principle 3).
@@ -180,13 +180,13 @@ All backends return `Vec<Frame>`, one per display, downscaled to a longest side 
 
 - **How:** `org.freedesktop.portal.ScreenCast` (version 4 or later): `CreateSession`, `SelectSources` with `types = MONITOR`, `multiple = true`, `cursor_mode = Hidden` and **`persist_mode = 2`** ("until explicitly revoked"), `Start`, then `OpenPipeWireRemote`. The portal's documentation says a restore token is returned by `Start` when persistence is granted, that it is **single use**, and that the next restore must use the new token `Start` returns. A token that can't be restored ("the monitor or window is gone, or permissions were withdrawn") is ignored and the member is asked again.
 - **GNOME versions:** restore tokens are reported to work from xdg-desktop-portal-gnome 42, which is what Ubuntu 22.04 ships (to be confirmed, L1).
-- **The stream stays open** (proposed). The agent keeps one PipeWire stream per monitor open, asking for a low frame rate (one frame a second or less) and memory buffers it can map, and reads the newest buffer when a capture is due. Opening a session for each capture would make GNOME's "screen is being shared" indicator appear at each capture, which tells the person at the screen the moment a capture happens and defeats the random schedule. With the stream open, the indicator is always on, which is also "never invisible" (ARCHITECTURE.md §12). The cost of an open stream is spike L20.
+- **The stream stays open** (decided). The agent keeps one PipeWire stream per monitor open, asking for a low frame rate (one frame a second or less) and memory buffers it can map, and reads the newest buffer when a capture is due. Opening a session for each capture would make GNOME's "screen is being shared" indicator appear at each capture, which tells the person at the screen the moment a capture happens and defeats the random schedule. With the stream open, the indicator is always on, which is also "never invisible" (ARCHITECTURE.md §12). The cost of an open stream is spike L20.
 - **The member can stop it** from GNOME's indicator. The agent then restores at once with the latest token; with persistence granted that should need no dialog (L1). The frames missed count as failed captures, so stopping it again and again ends in `capture_failing`.
 - **Not used:** Mutter's own `org.gnome.Mutter.ScreenCast` D-Bus interface, which needs no consent. Its own description calls it private, for GNOME's own components, with no compatibility promise between versions, and using it would go around the desktop's consent (§4 principle 3).
 
 ### 6.3 KDE Plasma on Wayland
 
-- **Chosen (proposed): KWin's `org.kde.KWin.ScreenShot2`,** whose full-screen captures KWin allows without a prompt for programs named in an installed desktop file with `X-KDE-DBUS-Restricted-Interfaces` (Spectacle uses it). Faro's desktop file (§13) names `/usr/lib/faro/faro-agent` with an absolute path. It returns one image per call with no open stream and no restore token. Which methods exist in Plasma 5.24 (Kubuntu 22.04), 5.27 and 6, and whether KWin accepts the agent started by the service, are spike L3. This is KDE's documented allowance for privileged programs, not a way around its consent.
+- **Chosen (decided): KWin's `org.kde.KWin.ScreenShot2`,** whose full-screen captures KWin allows without a prompt for programs named in an installed desktop file with `X-KDE-DBUS-Restricted-Interfaces` (Spectacle uses it). Faro's desktop file (§13) names `/usr/lib/faro/faro-agent` with an absolute path. It returns one image per call with no open stream and no restore token. Which methods exist in Plasma 5.24 (Kubuntu 22.04), 5.27 and 6, and whether KWin accepts the agent started by the service, are spike L3. This is KDE's documented allowance for privileged programs, not a way around its consent.
 - **Fallback:** the portal, as on GNOME, through `xdg-desktop-portal-kde`, which is reported to support restore since about Plasma 5.25 (L2). Plasma 5.24 may not keep the grant.
 
 ### 6.4 wlroots (later)
@@ -198,11 +198,11 @@ All backends return `Vec<Frame>`, one per display, downscaled to a longest side 
 
 - **First run on GNOME (or KDE's fallback):** the agent shows Faro's own window first ("Faro needs to see the screen. Your desktop will ask you to share it: choose every screen and allow it to remember."), then opens the portal dialog.
 - **Where the token lives:** in the **service's** state directory, per account (`/var/lib/faro/accounts/<uid>/screencast.json`), never in the user's home, where the member could read or delete it. The agent gets it over the IPC connection at start and gives the new one back after each `Start` (two new IPC messages, §15). Each restore makes a new token, so the stored one is always the latest.
-- **Losing it** (proposed rules, §8.2):
+- **Losing it** (decided rules, §8.2):
   - The token is refused and the dialog shows again after a grant: **`wayland_token_lost`** (urgent; it exists, with the words "Screen access was lost and needs approving again").
   - The member declines or closes the dialog, or it stays unanswered: captures fail, so `capture_failing` follows at the usual threshold. Declining is `permission_revoked` with `permission: "screen_cast"`, as Screen Recording is on a Mac (one cause, one signal).
   - Whether docking, a new monitor or a GNOME update refuses the token, which would make `wayland_token_lost` a false alarm, is spike L1. If it does, the rule becomes: report it only when the member hasn't approved again within 10 minutes of awake, unlocked time.
-- **Where the member revokes it:** the portal's permission store. Whether GNOME Settings or KDE's System Settings show it is part of L1 and L2. Revoking takes effect at the next restore, so the agent restores now and then on purpose (every few hours, between captures) to find out (proposed).
+- **Where the member revokes it:** the portal's permission store. Whether GNOME Settings or KDE's System Settings show it is part of L1 and L2. Revoking takes effect at the next restore, so the agent restores now and then on purpose (every few hours, between captures) to find out (decided).
 
 ### 6.6 Several monitors and HiDPI
 
@@ -226,21 +226,21 @@ All backends return `Vec<Frame>`, one per display, downscaled to a longest side 
 | Session | How | Notes |
 |---|---|---|
 | X11 | `_NET_ACTIVE_WINDOW` on the root window, then the window's `WM_CLASS`, `_NET_WM_NAME` and `_NET_WM_PID`; the app is the executable's name from `/proc/<pid>/exe` | Any client can set these (§5.4) |
-| GNOME, Wayland | **Faro's GNOME Shell extension** (proposed) exports the focused window's app id, title and pid on the session bus | GNOME's own `org.gnome.Shell.Introspect` is refused to ordinary callers since GNOME 41, and `Eval` needs unsafe mode. An extension is the only supported way (L6) |
+| GNOME, Wayland | **Faro's GNOME Shell extension** (decided) exports the focused window's app id, title and pid on the session bus | GNOME's own `org.gnome.Shell.Introspect` is refused to ordinary callers since GNOME 41, and `Eval` needs unsafe mode. An extension is the only supported way (L6) |
 | KDE, Wayland | A KWin script the agent loads over D-Bus (`org.kde.kwin.Scripting`) that calls the agent back when the active window changes (`resourceClass`, `caption`, `pid`) | The script API differs between Plasma 5 and 6 (L7) |
 | wlroots | `zwlr_foreign_toplevel_handle_v1`: `app_id`, `title` and the `activated` state | No pid; the app is the `app_id` |
 
 Titles are cut as on the other agents (1024 characters) and never logged at `info`.
 
-**The GNOME Shell extension** (proposed, `faro@faro-project.org`) is installed system-wide by the package (`/usr/share/gnome-shell/extensions/`). It does three things and nothing else: it tells the agent which window is in front, it shows Faro's status indicator in the top bar (§10.2), and it draws the block screen over a browser window (BLOCKING.md §10a). It never captures the screen. It is written twice, for GNOME 42 to 44 and for 45 and later (GNOME 45 moved extensions to ES modules), and each GNOME release needs a check, because GNOME turns off an extension that doesn't list its version.
+**The GNOME Shell extension** (decided, `faro@faro-project.org`) is installed system-wide by the package (`/usr/share/gnome-shell/extensions/`). It does three things and nothing else: it tells the agent which window is in front, it shows Faro's status indicator in the top bar (§10.2), and it draws the block screen over a browser window (BLOCKING.md §10a). It never captures the screen. It is written twice, for GNOME 42 to 44 and for 45 and later (GNOME 45 moved extensions to ES modules), and each GNOME release needs a check, because GNOME turns off an extension that doesn't list its version.
 
 - **Turned on by the agent,** as the user (`org.gnome.Shell.Extensions.EnableExtension`), at each start. A newly installed system extension is only seen after the next login on Wayland (to be confirmed, L6), so the first install asks the member to log out and in.
-- **Not locked on** (proposed). A dconf lock on `enabled-extensions` would also stop the member enabling any other extension. Turning Faro's off is reported instead: `permission_revoked` with `permission: "gnome_shell_extension"` (§8.2). Whether a lock is wanted anyway is open (§21).
+- **Not locked on** (decided). A dconf lock on `enabled-extensions` would also stop the member enabling any other extension. Turning Faro's off is reported instead: `permission_revoked` with `permission: "gnome_shell_extension"` (§8.2). Whether a lock is wanted anyway is open (§21).
 - **Checked:** the agent accepts the extension's D-Bus name only from the `gnome-shell` process (§5.4).
 
 ### 7.2 The browser's address
 
-There is no browser extension (decided, out of scope). Without one, the only general route on Linux is **AT-SPI**, the accessibility bus (proposed):
+There is no browser extension (decided, out of scope). Without one, the only general route on Linux is **AT-SPI**, the accessibility bus (decided):
 
 - The agent turns the session's accessibility on (`org.a11y.Status` `IsEnabled`; on GNOME that is the `toolkit-accessibility` setting), because Chromium and Firefox only build their accessibility trees when it is on. Chromium's own code reads that property, and falls back to GNOME's setting (to be confirmed per version, L9).
 - For a known browser in front, it reads the address field, or the document's `DocURL` attribute, and reduces it to `scheme://host/` (`faro_platform::browser_url::reduce_url`) before anything else sees it. Never logged.
@@ -302,11 +302,11 @@ No other variant is added: the rest reuse `permission_revoked`'s free `permissio
 
 ### 8.4 Which kind of session
 
-The `boot` event body already carries `os`. Proposed: the agent's `Hello` gains the session's type and desktop (`wayland`/`gnome`), the service puts them in the report's per-account timeline label, and the web app shows "GNOME on Wayland" or "X11" next to the account. That is an IPC change and a report body field (additive, read only by the web app); listed in §15.
+The `boot` event body already carries `os`. Decided: the agent's `Hello` gains the session's type and desktop (`wayland`/`gnome`), the service puts them in the report's per-account timeline label, and the web app shows "GNOME on Wayland" or "X11" next to the account. That is an IPC change and a report body field (additive, read only by the web app); listed in §15.
 
 ### 8.5 `BootClock`
 
-**Proposed:** `LinuxBootClock` reads `/proc/sys/kernel/random/boot_id` (a random id the kernel makes at each boot) and then `CLOCK_BOOTTIME`, which counts suspend and can't be set. This is the clock the unblock delay runs on (BLOCKING.md §7) and the one `faro_core::clock::SystemClock` and the agent already read on Linux (`faro-agent/src/identity.rs`). It replaces `UnreadableBootClock` in `runtime/blocking.rs`. Whether `CLOCK_BOOTTIME` counts both s2idle and deep suspend on real laptops, and what hibernation does to it, is spike L13.
+**Decided:** `LinuxBootClock` reads `/proc/sys/kernel/random/boot_id` (a random id the kernel makes at each boot) and then `CLOCK_BOOTTIME`, which counts suspend and can't be set. This is the clock the unblock delay runs on (BLOCKING.md §7) and the one `faro_core::clock::SystemClock` and the agent already read on Linux (`faro-agent/src/identity.rs`). It replaces `UnreadableBootClock` in `runtime/blocking.rs`. Whether `CLOCK_BOOTTIME` counts both s2idle and deep suspend on real laptops, and what hibernation does to it, is spike L13.
 
 ---
 
@@ -332,7 +332,7 @@ Events carry the account's short name as today (ARCHITECTURE.md §3.6).
 
 ### 10.1 Toolkit: GTK 4
 
-**Proposed: GTK 4 through `gtk4-rs`,** for the status window, the enrollment window, the sign-in notice, reach out and the settings notices.
+**Decided: GTK 4 through `gtk4-rs`,** for the status window, the enrollment window, the sign-in notice, reach out and the settings notices.
 
 - It is in the default repositories of every target (GTK 4.6 on Ubuntu 22.04, newer elsewhere), it is GNOME's own toolkit, and Plasma's Breeze theme styles it.
 - Its accessibility (AT-SPI) is built in, which the enrollment and notice windows need for screen readers.
@@ -342,7 +342,7 @@ Events carry the account's short name as today (ARCHITECTURE.md §3.6).
 
 ### 10.2 Tray or status menu
 
-GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedora and Arch don't. So (proposed):
+GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedora and Arch don't. So (decided):
 
 - **On GNOME:** Faro's GNOME Shell extension (§7.1) shows a top-bar indicator with the same lines and items as the Mac and Windows menus (`faro_platform::ui::StatusMenu`): the status line and what to do, the website blocking lines, "Open Faro", "Reach out to my allies…", "Show the monitoring notice…", "Report a problem…", "About Faro…". The agent publishes the menu on the session bus; the extension only draws it and sends back which item was chosen. On Ubuntu, the agent doesn't also publish a StatusNotifierItem, so there is one icon.
 - **Elsewhere** (KDE, Xfce, Cinnamon, sway with waybar): a **StatusNotifierItem** with a D-Bus menu, from the agent, through a small pure-Rust implementation (the `ksni` crate, to be confirmed in task T16b). GTK 4 has no tray API, which is why the tray isn't GTK.
@@ -353,7 +353,7 @@ GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedor
 
 - **The link:** `faro://enroll?…` is registered as `x-scheme-handler/faro` by Faro's desktop file, whose `Exec` is `/usr/lib/faro/faro-agent open-url %u`. That short-lived process hands the link to the agent already running in the session through the agent's session-bus name (`org.faro-project.Agent`), as `open-url` does on Windows. "Enroll this computer…" in the menu does the same without a link.
 - **The window:** the same steps as on a Mac (`faro_agent::enroll::run_flow`): instance and code, the instance name for the member to confirm, then approval.
-- **Approval (proposed):** a polkit action, **`org.faro-project.enroll`**, shipped in `/usr/share/polkit-1/actions/org.faro-project.policy` with `allow_active` set to `auth_admin` (an administrator's password, every time, never kept) and `allow_any` and `allow_inactive` set to `no`. The service implements `SystemApprover` on Linux by calling polkit's `CheckAuthorization` with the agent's process as the subject (its pidfd where the system's polkit takes one, else pid, start time and uid) and `AllowUserInteraction`. The session's polkit agent shows the password dialog: GNOME Shell itself, KDE's polkit agent, or on sway a polkit agent the member must have running (L10). The dialog's message names the instance's host on its own line, as on a Mac (`enroll_server::approval_prompt`), if polkit's message substitution from the call's details works on every target (L10). Ubuntu 22.04's polkit is older (0.105) than Fedora's and Arch's; the `.policy` format is the same, its rules for who counts as an administrator differ (to be confirmed, L10).
+- **Approval (decided):** a polkit action, **`org.faro-project.enroll`**, shipped in `/usr/share/polkit-1/actions/org.faro-project.policy` with `allow_active` set to `auth_admin` (an administrator's password, every time, never kept) and `allow_any` and `allow_inactive` set to `no`. The service implements `SystemApprover` on Linux by calling polkit's `CheckAuthorization` with the agent's process as the subject (its pidfd where the system's polkit takes one, else pid, start time and uid) and `AllowUserInteraction`. The session's polkit agent shows the password dialog: GNOME Shell itself, KDE's polkit agent, or on sway a polkit agent the member must have running (L10). The dialog's message names the instance's host on its own line, as on a Mac (`enroll_server::approval_prompt`), if polkit's message substitution from the call's details works on every target (L10). Ubuntu 22.04's polkit is older (0.105) than Fedora's and Arch's; the `.policy` format is the same, its rules for who counts as an administrator differ (to be confirmed, L10).
 - **Without a polkit agent:** the window says so and gives the command (`sudo faro-service enroll '<link>'`), which exists.
 - The `authorization` bytes in the IPC's `Enroll` request are unused on Linux (zeros): the approval is bound to the connection the service is answering.
 
@@ -367,7 +367,7 @@ GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedor
 
 ## 11. State, keys, logs and the problem report
 
-| What | Where (proposed) | Notes |
+| What | Where (decided) | Notes |
 |---|---|---|
 | State directory | `/var/lib/faro`, 0700 root | systemd's `StateDirectory`. The existing `StateDir` checks (owner, mode, no symbolic links) apply as on a Mac |
 | Device key | `/var/lib/faro/device.key`, 0600 root | A file, as on macOS and Windows today. TPM2 is out of scope (decided) |
@@ -384,7 +384,7 @@ GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedor
 
 ### 12.1 The choice
 
-| | A project repository (apt, dnf, pacman) | **Faro's own signed path (`faro-update`), proposed** |
+| | A project repository (apt, dnf, pacman) | **Faro's own signed path (`faro-update`), decided** |
 |---|---|---|
 | Who chooses the version | The project's repository, at the member's next `apt upgrade` | The instance's channel (`stable`, `stable-1`, a pin) |
 | Through the instance | No: the computer talks to the project's server | Yes: the instance mirrors and serves it; air-gapped instances work |
@@ -394,9 +394,9 @@ GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedor
 | When it installs | When the member runs updates, or `unattended-upgrades` (Ubuntu), `dnf-automatic` (Fedora, off by default), never on its own (Arch) | Every few hours, like the Mac and Windows services |
 | Work | Three repositories to host and sign | One more `Installer` and three package formats |
 
-**Proposed: Faro's own path,** with no repository for now. The rest of Faro already relies on it, the instance chooses the channel, it works for air-gapped instances, and it keeps Linux in step with the other computers. A repository would be a second channel that disagrees with the instance's pin, which ANDROID.md §11 already warns about for F-Droid.
+**Decided: Faro's own path,** with no repository for now. The rest of Faro already relies on it, the instance chooses the channel, it works for air-gapped instances, and it keeps Linux in step with the other computers. A repository would be a second channel that disagrees with the instance's pin, which ANDROID.md §11 already warns about for F-Droid.
 
-**How it installs** (`LinuxInstaller`, proposed):
+**How it installs** (`LinuxInstaller`, decided):
 
 1. The release lists three client targets per architecture, with the platforms `linux-deb`, `linux-rpm` and `linux-pacman` (the `platform` field is a free string matched exactly, so this needs no change to the signed format; `os_version()` returns `None`, so `min_os` isn't checked). The service picks its format from how it was installed (the package database that owns `/usr/lib/faro/faro-service`).
 2. Steps 1 to 4 of PROTOCOL.md §8.2 unchanged: root rotations, timestamp, targets, length and BLAKE3.
@@ -406,12 +406,12 @@ GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedor
 
 ### 12.2 The second layer: a project package key
 
-On a Mac the second layer is Apple's Developer ID; on Windows, Authenticode. Linux packages have their own signatures (rpm's header signature, pacman's detached `.sig`, and nothing widely checked for a single `.deb`), each verified by a different tool against a keyring root controls. **Proposed:** a **Linux package key**, an Ed25519 key of the project's, separate from the update roles and made in the key ceremony with its own entry and loss plan, signs a detached signature over each package file. Its public key is compiled into the client (like `FARO_TEAM_ID` on a Mac), never read from an update or the mirror. `check_package` verifies it, then reads the version from inside the package itself, without running anything from it: the `control` file of a `.deb` (an `ar` archive with a compressed tar), the header of an `.rpm`, the `.PKGINFO` of a pacman package. The version must equal the target's and be above the installed one; otherwise the package is rejected and reported as `integrity_failure`, as on a Mac (PROTOCOL.md §8.2 step 6). The signature file is a target of its own or travels inside the target (to settle in task T19). Faro Ally's Linux packages have no second layer in their own design ([ALLY-APP.md §13.2](ALLY-APP.md#132-updates)); if this key is signed off, they are signed with it too and the same check serves both.
+On a Mac the second layer is Apple's Developer ID; on Windows, Authenticode. Linux packages have their own signatures (rpm's header signature, pacman's detached `.sig`, and nothing widely checked for a single `.deb`), each verified by a different tool against a keyring root controls. **Decided:** a **Linux package key**, an Ed25519 key of the project's, separate from the update roles and made in the key ceremony with its own entry and loss plan, signs a detached signature over each package file. Its public key is compiled into the client (like `FARO_TEAM_ID` on a Mac), never read from an update or the mirror. `check_package` verifies it, then reads the version from inside the package itself, without running anything from it: the `control` file of a `.deb` (an `ar` archive with a compressed tar), the header of an `.rpm`, the `.PKGINFO` of a pacman package. The version must equal the target's and be above the installed one; otherwise the package is rejected and reported as `integrity_failure`, as on a Mac (PROTOCOL.md §8.2 step 6). The signature file is a target of its own or travels inside the target (to settle in task T19). Faro Ally's Linux packages have no second layer in their own design ([ALLY-APP.md §13.2](ALLY-APP.md#132-updates)); if this key is signed off, they are signed with it too and the same check serves both.
 
 ### 12.3 The version floor, and when updates stop
 
 - **The updater** never selects a version at or below the running one, and checks the version inside the package (§12.2). Unchanged.
-- **A root user can install an older package by hand** (`apt install ./old.deb`, `dnf downgrade`, `pacman -U`). Root can do the same on a Mac. **Proposed:** the service records the highest client version that has run in its state directory and, at start, reports a lower one as `integrity_failure` (`client version went down: 0.6.0 → 0.5.0`). Nothing else changes, and nothing in the protocol: a component string. This could serve the Mac and Windows too; it is proposed for Linux first.
+- **A root user can install an older package by hand** (`apt install ./old.deb`, `dnf downgrade`, `pacman -U`). Root can do the same on a Mac. **Decided:** the service records the highest client version that has run in its state directory and, at start, reports a lower one as `integrity_failure` (`client version went down: 0.6.0 → 0.5.0`). Nothing else changes, and nothing in the protocol: a component string. This could serve the Mac and Windows too; it is decided for Linux first.
 - **Updates that stop:** the "held back" rule is unchanged (an instance that offers nothing for 7 days past the metadata's expiry makes the check fail in the member's status). Linux adds its own ways for an install to fail: a package hold (`apt-mark hold`, dnf's `versionlock`, pacman's `IgnorePkg`; the tools refuse or skip), a dependency the distribution can't satisfy, a broken package database. Each counts as a failed install, and after three the status says the update is failing. **Telling allies** that a computer's update check is failing is not built on any platform yet and needs a protocol change ([STATUS.md](STATUS.md), "Planned"). When it is built, Linux needs nothing extra. Meanwhile allies see the client version in each `boot` event in the feed.
 
 ---
@@ -446,7 +446,7 @@ Identifiers follow the project's reverse-DNS rule: `org.faro-project.*` for the 
 
 ### 13.3 One build, three packages
 
-- **Built once** (proposed), in an `ubuntu:22.04` container on GitHub's `ubuntu-24.04` runner, so the binaries need only Ubuntu 22.04's glibc (2.35) and GTK 4.6 and run on newer Fedora and Arch. Built on the runner itself, they would need the runner's newer glibc and fail on 22.04.
+- **Built once** (decided), in an `ubuntu:22.04` container on GitHub's `ubuntu-24.04` runner, so the binaries need only Ubuntu 22.04's glibc (2.35) and GTK 4.6 and run on newer Fedora and Arch. Built on the runner itself, they would need the runner's newer glibc and fail on 22.04.
 - **Packaged three times** from the same files with **nFPM**, which writes `.deb`, `.rpm` and Arch packages from one description (its Arch support is to be confirmed in task T20), with each distribution's dependency names: systemd, polkit, GTK 4, PipeWire's client library, libxcb, and the kernel's nf_tables (BLOCKING.md §10a).
 - **Checked** by a `check-packages.sh` in CI (§17).
 
@@ -454,7 +454,7 @@ Identifiers follow the project's reverse-DNS rule: `org.faro-project.*` for the 
 
 - **After install or upgrade:** `systemctl daemon-reload`, then `enable --now faro-service` on first install, `try-restart` on upgrade. The service starts the agents itself (§5.2), so nothing runs as the user. The member is told to log out and in once on GNOME (§7.1).
 - **Before removal** (not before an upgrade: dpkg's `prerm` with `remove`, rpm's `%preun` with `$1 = 0`, pacman's `pre_remove`): `faro-uninstall --from-package`, which does what the Mac's `faro-uninstall` does: stop the service, `faro-service goodbye`, `faro-service restore-dns` (DNS settings back, the nftables table gone), stop every agent.
-- **If the goodbye can't be delivered** (proposed): with dpkg and rpm, the script fails, so the removal stops and nothing is removed. The message says to try again online, or to set `FARO_UNINSTALL_FORCE=1` to remove Faro anyway, which leaves allies with a missed check-in, like `faro-uninstall --force` on a Mac. pacman carries on after a failed `pre_remove` (to be confirmed, L19), so on Arch the result is the forced one.
+- **If the goodbye can't be delivered** (decided): with dpkg and rpm, the script fails, so the removal stops and nothing is removed. The message says to try again online, or to set `FARO_UNINSTALL_FORCE=1` to remove Faro anyway, which leaves allies with a missed check-in, like `faro-uninstall --force` on a Mac. pacman carries on after a failed `pre_remove` (to be confirmed, L19), so on Arch the result is the forced one.
 - **Purge** (`apt purge`, and on rpm and pacman whatever the removal leaves): the state directory, the configuration and each account's agent log.
 
 ### 13.5 What allies see when someone uninstalls with root
@@ -616,7 +616,7 @@ Each is sized for one agent in one session. Task numbers are names, not an order
 | T14a | The GNOME Shell extension, both formats: focus, the top-bar menu, the block screen surface, on the session bus | L6 | new `installers/linux/gnome-shell-extension/` | Sonnet |
 | T14b | The agent's side: enable the extension, check its name owner, the menu and focus clients, `permission_revoked` when it is off | T14a | `crates/faro-platform-linux/src/gnome.rs` | Opus |
 | T15 | AT-SPI: switch accessibility on, read the address per browser, reduce it, press Back; `permission_revoked` when it is switched off | L9 | `crates/faro-platform-linux/src/atspi.rs` | Sonnet |
-| T17 | The block screen: X11 window, layer-shell surface (KDE, wlroots), the GNOME extension's surface; Go back | T14b, T15, L6, L7 | `crates/faro-platform-linux/src/block_screen.rs` | Opus |
+| T17 | The block screen: X11 window, layer-shell surface (KDE, wlroots), the GNOME extension's surface; in Faro's look, with Go back and **Reach out to my allies…**, as on a Mac and Windows | T14b, T15, L6, L7 | `crates/faro-platform-linux/src/block_screen.rs` | Opus |
 | T18 | Linux tamper and context producers: §8.1's context signals, the session-service checks of §5.4 (name owners, the service reading their environment) | T4, T14b | `crates/faro-platform-linux/src/tamper.rs`, `crates/faro-service/src/source/` | Opus |
 | T25 | Web app: the Linux device card, the words of §8.2, W1's if signed off, the package links | T18 | `web/src/lib/feed/describe.ts`, `web/src/routes/computers/` | Sonnet |
 | T26 | W1 `UnsupportedDesktop`, if signed off: proto, IPC mirror, `agent_tamper` | Sign-off of W1 | `crates/faro-proto/src/body.rs`, `crates/faro-ipc/src/messages.rs`, `crates/faro-service/src/source/agent_tamper.rs` | Opus |
@@ -649,11 +649,11 @@ Each is sized for one agent in one session. Task numbers are names, not an order
 
 ### Decided (2026-12-09, by the maintainer)
 
-- **Targets:** Ubuntu 22.04 and later, Fedora 39 and later, Arch Linux. GNOME and KDE on Wayland first, plus X11. wlroots later: designed for, scheduled last.
+- **Targets:** Ubuntu 22.04 and later, the Fedora releases the Fedora project still supports (decided 2026-12-12, replacing "Fedora 39 and later", which reached its end of life in 2024), Arch Linux. GNOME and KDE on Wayland first, plus X11. wlroots later: designed for, scheduled last.
 - **Out of scope:** a pause control, member settings screens, false-positive marking, a browser extension, hardware-held device keys (TPM2), and Windows on ARM.
 - **Testing:** nobody writing the code can test on a real Linux desktop; CI is GitHub's `ubuntu-24.04`. So this document lists what must be confirmed by hand (§18).
 
-### Proposed (need the maintainer's sign-off)
+### Signed off (2026-12-12, by the maintainer)
 
 - **P1.** The service starts every agent itself, one per graphical logind session (`logind:<id>`), and accepts only the processes it started (`PeerPolicy::Spawned`) in place of a code signature. This replaces the global user unit in ARCHITECTURE.md §3.3 (§5.2, §5.3).
 - **P2.** Capture per desktop: X11 directly; GNOME through the portal with a restore token and the stream kept open; KDE through KWin's `ScreenShot2` for programs its desktop file names, with the portal as fallback; wlroots through its capture protocol, later (§6).
@@ -672,7 +672,6 @@ Each is sized for one agent in one session. Task numbers are names, not an order
 
 ### Open
 
-- **Fedora 39 reached end of life in 2024.** Should "Fedora 39 and later" read "Fedora releases the Fedora project still supports"? Supporting 39 itself costs nothing extra with the `ubuntu:22.04` build, but nobody would test it.
 - **Graphical sessions as root:** monitor them too (an agent running as root in root's session), or leave them out as today? GDM and SDDM refuse them by default.
 - **Lock the GNOME extension on** with a dconf lock, at the price of the member's other extensions?
 - **The DRM cross-check** (L22): worth building later, given that it needs per-driver work?

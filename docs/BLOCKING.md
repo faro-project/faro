@@ -251,7 +251,7 @@ Android gets both layers, as the iPhone's tunnel and the computer's block screen
 
 ## 10a. On Linux
 
-*Design, not built, and nothing here has run (2026-12-09). Numbered 10a so that the sections after it keep the numbers other documents cite. The rest of the Linux client (processes, capture, the GNOME Shell extension, AT-SPI, the spikes L1 to L22 and the tasks) is [LINUX.md](LINUX.md); its proposal P14 is this section.*
+*Design, not built, and nothing here has run (2026-12-09). Numbered 10a so that the sections after it keep the numbers other documents cite. The rest of the Linux client (processes, capture, the GNOME Shell extension, AT-SPI, the spikes L1 to L22 and the tasks) is [LINUX.md](LINUX.md); its P14, signed off on 2026-12-12, is this section.*
 
 Linux gets both layers, like a Mac and a Windows PC. The list, its delivery, the unblock delay, the resolver (§8.1), the keeper's rules (re-apply once, report the second change within 10 minutes, restore on stop, Leave and uninstall) and the bypass check are the shared code, unchanged. What differs is how the computer is pointed at the resolver, the firewall, and how the block screen is drawn. Linux's boot clock for the delay is `CLOCK_BOOTTIME` with the kernel's `boot_id` (LINUX.md §8.5).
 
