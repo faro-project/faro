@@ -263,7 +263,14 @@ fn collect_children(dir: &Path, skip: Option<&str>, out: &mut Vec<PathBuf>) -> s
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path)?;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            // Gone since `read_dir` saw it (an atomic write's temporary
+            // file, written by a service that is running): nothing left to
+            // check or protect.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         if is_reparse(&meta) {
             return Err(reparse_error(&path));
         }
@@ -272,7 +279,11 @@ fn collect_children(dir: &Path, skip: Option<&str>, out: &mut Vec<PathBuf>) -> s
         }
         out.push(path.clone());
         if meta.is_dir() {
-            collect_children(&path, None, out)?;
+            match std::fs::read_dir(&path) {
+                // The directory went away in the meantime, like a file above.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => collect_children(&path, None, out)?,
+            }
         }
     }
     Ok(())
