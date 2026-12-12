@@ -55,7 +55,7 @@ function base(): string {
 }
 
 /** A page only the app has. Its routes aren't in the browser's route types. */
-export function appHref(path: '/app' | '/app/add'): string {
+export function appHref(path: '/app' | '/app/add' | '/app/open'): string {
 	return `${base()}${path}`;
 }
 
@@ -101,8 +101,14 @@ export function updateAccount(a: AppAccount) {
  */
 export async function openAccount(
 	account: string,
-	to: '/' | '/invite' | '/settings' = '/',
-	opts: { seen?: boolean; before?: () => void; hash?: `#${string}` } = {}
+	to: '/' | '/invite' | '/settings' | '/supporting/member' = '/',
+	opts: {
+		seen?: boolean;
+		before?: () => void;
+		/** The query string, with its `?`: the member's feed is `?id=usr_…`. */
+		query?: `?${string}`;
+		hash?: `#${string}`;
+	} = {}
 ): Promise<never> {
 	switching = true;
 	keyring.lock();
@@ -122,13 +128,36 @@ export async function openAccount(
 		switching = false;
 		throw e;
 	}
-	location.assign(`${resolve(to)}${opts.hash ?? ''}`);
+	location.assign(`${resolve(to)}${opts.query ?? ''}${opts.hash ?? ''}`);
 	return new Promise<never>(() => {});
 }
 
-/** An invitation link the app was opened with: open its account at /invite. */
+/** A member's feed, in the account that has them (`/supporting/member?id=`). */
+export function openMember(account: string, memberId: string): Promise<never> {
+	return openAccount(account, '/supporting/member', {
+		seen: true,
+		query: `?id=${encodeURIComponent(memberId)}`
+	});
+}
+
+/**
+ * A link the app was opened with. An invitation opens its account at
+ * /invite. A click on a notification opens the member's feed: at once if it
+ * is this run's own notification for the account that is open, otherwise
+ * after the person says yes (/app/open), since opening another account's
+ * feed locks the keys of this one (ALLY-APP.md §12).
+ */
 async function takeLink() {
 	const link = await call<PendingLink | null>('take_pending_link');
+	if (link?.kind === 'open') {
+		if (!link.confirm) {
+			await openMember(link.account, link.member_id);
+			return;
+		}
+		const q = new URLSearchParams({ account: link.account, member: link.member_id });
+		location.assign(`${appHref('/app/open')}?${q}`);
+		return;
+	}
 	if (link?.kind !== 'invite') return;
 	if (link.account === null) {
 		// An instance the app doesn't have. The person adds it first, seeing

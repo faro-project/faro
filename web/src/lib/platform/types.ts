@@ -223,14 +223,32 @@ export interface AccountSummary {
 }
 
 /** A link the app was opened with that the pages must handle. */
-export type PendingLink = {
-	kind: 'invite';
-	/** Null if the link's instance isn't in the app yet: add it first. */
-	account: string | null;
-	/** Without a trailing slash. */
-	instance_url: string;
-	token: string;
-};
+export type PendingLink =
+	| {
+			kind: 'invite';
+			/** Null if the link's instance isn't in the app yet: add it first. */
+			account: string | null;
+			/** Without a trailing slash. */
+			instance_url: string;
+			token: string;
+	  }
+	| {
+			/** A click on a notification: open a member's feed. */
+			kind: 'open';
+			account: string;
+			/** Without a trailing slash. */
+			instance_url: string;
+			/** The instance's own name for itself: text. */
+			instance_name: string;
+			member_id: string;
+			/** The name the instance gives the member: text. */
+			member_name: string;
+			/**
+			 * Ask the person first. False only for this run's own notification, for the
+			 * account that is open.
+			 */
+			confirm: boolean;
+	  };
 
 /** How a command fails. */
 export interface CommandError {
