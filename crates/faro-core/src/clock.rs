@@ -671,6 +671,7 @@ mod tests {
             next_in_secs: 300,
             acked_through: None,
             block_list_version: None,
+            report_time_zone: None,
         };
         assert_eq!(
             g.check_server_time(1_000_000, &resp(1_000_000 + 599_000)),

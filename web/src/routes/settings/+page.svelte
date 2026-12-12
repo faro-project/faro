@@ -16,6 +16,7 @@
 	import ProposalBlocks from '#lib/ui/groups/ProposalBlocks.svelte';
 	import ReachOutSettings from '#lib/ui/ReachOutSettings.svelte';
 	import Sessions from '#lib/ui/Sessions.svelte';
+	import TimeZoneSettings from '#lib/ui/TimeZoneSettings.svelte';
 
 	let retention = $state<RetentionView | null>(null);
 	let days = $state<RetentionWindows>({ event_header_days: 0, blob_days: 0, alert_days: 0 });
@@ -104,6 +105,7 @@
 				<dt>Joined</dt>
 				<dd class="mono">{date(user.created_at_ms)}</dd>
 			</dl>
+			<TimeZoneSettings />
 		</section>
 
 		<KeysSettings {user} />

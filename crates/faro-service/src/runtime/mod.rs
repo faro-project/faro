@@ -1162,6 +1162,9 @@ async fn heartbeat_loop(
                     local_wall_ms: hb.clock.wall_ms(),
                     server_time_ms: resp.server_time_ms,
                 });
+                if let Some(zone) = resp.report_time_zone.clone() {
+                    let _ = control.try_send(Control::ReportZone(zone));
+                }
                 // Follow the instance's suggestion within sane bounds.
                 let suggested = Duration::from_secs(resp.next_in_secs.clamp(60, 900));
                 wait = suggested.min(every);

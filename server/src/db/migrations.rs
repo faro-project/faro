@@ -154,6 +154,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "device_names",
                     include_str!("../../migrations/0027_device_names.sql"),
                 ),
+                (
+                    28,
+                    "time_zones",
+                    include_str!("../../migrations/0028_time_zones.sql"),
+                ),
             ]
         }
     }

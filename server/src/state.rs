@@ -126,6 +126,16 @@ impl AppState {
             .clone()
     }
 
+    /// The time zone `user` lives by: their own, else the instance's. A
+    /// stored name this server no longer knows falls back to the
+    /// instance's.
+    pub async fn time_zone_of(&self, user: &faro_proto::UserId) -> Result<String, sqlx::Error> {
+        let own = crate::db::repo::users::time_zone(self.db().pool(), user).await?;
+        Ok(own
+            .filter(|z| crate::config::known_time_zone(z))
+            .unwrap_or_else(|| self.settings().time_zone))
+    }
+
     /// Replace the live settings (after they were persisted).
     pub fn set_settings(&self, s: InstanceSettings) {
         *self.0.settings.write().unwrap_or_else(|p| p.into_inner()) = s;

@@ -270,7 +270,10 @@
 	{:else if !ready || redirectTo}
 		<p class="muted" role="status">Loading…</p>
 	{:else}
-		{@render children()}
+		<!-- Times are formatted in the person's zone: redraw when it changes. -->
+		{#key session.timeZone}
+			{@render children()}
+		{/key}
 	{/if}
 </main>
 

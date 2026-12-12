@@ -60,6 +60,16 @@ export interface Me {
 	deletion: PendingDeletion | null;
 	/** The display name is still the one signing in gave the account. */
 	name_is_default: boolean;
+	/**
+	 * The IANA zone the person lives by: their own, else the instance's.
+	 * Their devices' report days end at its midnight, and the web shows
+	 * times in it.
+	 */
+	time_zone: string;
+	/** The zone the person picked, if any; null follows the instance's. */
+	own_time_zone: string | null;
+	/** The instance's zone, set by its administrator. */
+	instance_time_zone: string;
 }
 
 // ---- Account deletion ------------------------------------------------------
@@ -128,6 +138,8 @@ export interface InstanceSettings {
 	};
 	/** Groups (docs/GROUPS.md §13). */
 	groups: GroupSettings;
+	/** IANA zone: report days for people who haven't picked their own. */
+	time_zone: string;
 }
 
 /** `GET /v1/updates`: what the instance's update mirror offers. */
@@ -149,6 +161,7 @@ export interface SettingsPatch {
 	liveness_grace_secs?: number;
 	update_channel?: string;
 	groups?: Partial<GroupSettings>;
+	time_zone?: string;
 }
 
 /** `GET /admin/api/overview`: configuration and aggregate counts only. */

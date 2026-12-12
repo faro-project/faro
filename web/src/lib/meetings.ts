@@ -1,8 +1,11 @@
 // Group meetings in words (docs/GROUPS.md §8.4). A meeting is a weekday, a
 // time and a fixed UTC offset (the server has no time-zone database), so
-// wording is built here from those numbers, in English and without Intl, so
-// it reads the same everywhere. Kept free of the DOM so `npm test` covers it.
+// wording is built here from those numbers, in English, so it reads the same
+// everywhere. "Next meeting" times are in the person's Faro time zone
+// (`format.ts`). Kept free of the DOM so `npm test` covers it.
 
+import { dayDiff, wallClock } from './format.ts';
+import { offsetAt } from './quiet-hours.ts';
 import type { Meeting, MeetingInput } from './types.ts';
 
 export const WEEKDAYS = [
@@ -61,9 +64,9 @@ export const OFFSET_CHOICES: number[] = Array.from({ length: (14 + 12) * 4 + 1 }
 	return -12 * 60 + i * 15;
 });
 
-/** This browser's offset east of UTC now, snapped to what the form offers. */
+/** The person's offset east of UTC now (their Faro zone, else the browser's). */
 export function browserOffsetMin(now = new Date()): number {
-	return -now.getTimezoneOffset() || 0;
+	return offsetAt(now.getTime()) || 0;
 }
 
 /**
@@ -71,13 +74,12 @@ export function browserOffsetMin(now = new Date()): number {
  * 7:00 pm", "Tomorrow at …", "Tuesday 3 Dec at …" in the viewer's own time.
  */
 export function nextMeetingText(atMs: number, now = Date.now()): string {
-	const at = new Date(atMs);
-	const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-	const days = Math.round((startOfDay(at) - startOfDay(new Date(now))) / (24 * 3600 * 1000));
-	const time = formatMinute(at.getHours() * 60 + at.getMinutes());
+	const at = wallClock(atMs);
+	const days = dayDiff(atMs, now);
+	const time = formatMinute(at.minute);
 	if (days === 0) return `Today at ${time}`;
 	if (days === 1) return `Tomorrow at ${time}`;
-	const day = WEEKDAYS[(at.getDay() + 6) % 7];
+	const day = WEEKDAYS[at.weekday];
 	const months = [
 		'Jan',
 		'Feb',
@@ -92,7 +94,7 @@ export function nextMeetingText(atMs: number, now = Date.now()): string {
 		'Nov',
 		'Dec'
 	];
-	return `${day} ${at.getDate()} ${months[at.getMonth()]} at ${time}`;
+	return `${day} ${at.day} ${months[at.month]} at ${time}`;
 }
 
 /** A stored meeting as the form sends it (the server owns `anchor_ms`). */

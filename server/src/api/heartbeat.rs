@@ -168,11 +168,13 @@ pub async fn post(
         None
     };
 
+    let report_time_zone = Some(state.time_zone_of(&device.row().owner_user_id).await?);
     Ok(Json(HeartbeatResponse {
         server_time_ms: now,
         next_in_secs: HEARTBEAT_INTERVAL_SECS,
         acked_through: device.row().last_seq,
         block_list_version,
+        report_time_zone,
     }))
 }
 

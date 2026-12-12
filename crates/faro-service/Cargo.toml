@@ -59,6 +59,10 @@ crc32fast = "1"
 url = "2.5"
 httpdate = "1.0"
 hostname = "0.4"
+# Report days at midnight in the member's time zone, daylight saving
+# included (runtime/journal.rs ReportDays). The zone database is bundled, so
+# Windows and Android need no system copy.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # rustls (ring provider, like the rest of the workspace) with the OS trust
 # store, so instances using a locally installed CA work; no native-tls/OpenSSL.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

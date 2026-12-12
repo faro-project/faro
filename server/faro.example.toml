@@ -37,6 +37,10 @@ dev = false
 [instance]
 # Shown to members when they enroll a device.                                   FARO_INSTANCE_NAME
 name = "Grace Church Faro"
+# IANA time zone, for example "America/Chicago". Daily reports run from          FARO_INSTANCE_TIME_ZONE
+# midnight to midnight in it, and the web shows times in it, for everyone who
+# hasn't picked their own zone in Settings. Admins can change it in the web.
+time_zone = "UTC"
 
 [registration]
 # invite-only (default) | open | closed                                         FARO_REGISTRATION_MODE

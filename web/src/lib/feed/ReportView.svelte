@@ -3,7 +3,7 @@
 	// counts by rating, flagged moments with their blurred thumbnails, and a
 	// health summary. Built on the device; the server never saw any of it.
 	import type { ActivityState, DailyReport } from '../types.ts';
-	import { dateTime, date } from '../format.ts';
+	import { dateTime, date, time } from '../format.ts';
 	import {
 		categoryCounts,
 		categoryName,
@@ -33,10 +33,6 @@
 		report.counts.clean + report.counts.low + report.counts.medium + report.counts.high
 	);
 	let shownStates = $derived([...new Set(report.timeline.map((t) => t.state))]);
-
-	function time(ms: number) {
-		return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-	}
 
 	function momentText(f: DailyReport['flagged'][number]): string {
 		const parts = [f.reasons.map(describeReason).join('; ')];
