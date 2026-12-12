@@ -23,6 +23,7 @@ use e2e_support::*;
 use faro_crypto::CryptoError;
 use faro_platform::synthetic::Scene;
 use faro_platform::PermissionState;
+use faro_proto::api::DeviceState;
 use faro_proto::body::{EventBody, GoodbyeReason, Rating, TamperSignal};
 use faro_proto::{EventHeader, EventKind, Urgency};
 use faro_service::client::Retired;
@@ -700,10 +701,23 @@ async fn a_silent_device_raises_a_missed_checkin_after_the_grace_period() {
     let w = World::new().await;
     let mut dev = w.active_device(quiet_classifier()).await;
     dev.upload_all().await;
-    let sent = dev.status().heartbeats_sent;
-    dev.handle().heartbeat_now();
-    dev.wait("an active heartbeat", |s| s.heartbeats_sent > sent)
-        .await;
+    // The service hands its state to the heartbeat task asynchronously, so a
+    // heartbeat sent straight after start can still carry the initial
+    // `idle`. Send until one says `active`.
+    for _ in 0..100 {
+        let sent = dev.status().heartbeats_sent;
+        dev.handle().heartbeat_now();
+        dev.wait("a heartbeat", |s| s.heartbeats_sent > sent).await;
+        if dev.status().last_heartbeat_state == Some(DeviceState::Active) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        dev.status().last_heartbeat_state,
+        Some(DeviceState::Active),
+        "an active heartbeat"
+    );
     let r = w.t.get("/v1/me/devices", Some(&w.member_session)).await;
     let listed = r.body.as_array().expect("devices")[0].clone();
     assert_eq!(listed["status"], "active");
