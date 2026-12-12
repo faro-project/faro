@@ -4,7 +4,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT,
@@ -17,17 +17,15 @@ use windows::Win32::UI::Shell::{
     NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu,
-    CreateWindowExW, DefWindowProcW, DestroyMenu, GetSystemMetrics, KillTimer, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
-    TrackPopupMenu, ASFW_ANY, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
-    SM_SHUTTINGDOWN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_QUERYENDSESSION, WM_TIMER,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    GetSystemMetrics, KillTimer, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetTimer, ASFW_ANY, HICON, MSGFLT_ALLOW, SM_SHUTTINGDOWN, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_COPYDATA, WM_DESTROY, WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use super::{
-    dialog, icon, url, ReachOutResult, ReportProblem, SettingsNotice, StatusMenu, ABOUT,
+    dialog, icon, panel, url, ReachOutResult, ReportProblem, SettingsNotice, StatusMenu, ABOUT,
     DEFAULT_NOTICE_BODY, ENDSESSION_GRACE, ENROLL, MONITORED, OPEN_FARO, REPORT_PROBLEM,
     SHOW_NOTICE, SHOW_NOTICES,
 };
@@ -187,9 +185,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // point in wParam.
             let event = (lp.0 & 0xffff) as u32;
             if matches!(event, WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT) {
-                let x = (wp.0 & 0xffff) as u16 as i16 as i32;
-                let y = ((wp.0 >> 16) & 0xffff) as u16 as i16 as i32;
-                ui.show_menu(x, y);
+                ui.show_menu();
             }
             LRESULT(0)
         }
@@ -233,11 +229,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // SAFETY: forwarding the message as received.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
-}
-
-/// `&` starts a mnemonic in menu text; show it as itself.
-fn menu_text(s: &str) -> HSTRING {
-    HSTRING::from(s.replace('&', "&&"))
 }
 
 impl Ui {
@@ -297,68 +288,54 @@ impl Ui {
         self.icon_added.set(false);
     }
 
-    /// Build the menu from the current status, show it at `(x, y)` and run
-    /// the chosen command.
-    fn show_menu(&self, x: i32, y: i32) {
+    /// Build the status panel from the current status ([`panel`]), show it
+    /// by the icon and run the chosen command.
+    fn show_menu(&self) {
         let s = self.status.borrow().clone();
-        // SAFETY: the menu is created, used and destroyed here; every
-        // string outlives the call that copies it.
-        let chosen = unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                tracing::warn!("could not create the tray menu");
-                return;
-            };
-            let add = |id: u32, text: &str| {
-                let _ = AppendMenuW(menu, MF_STRING, id as usize, &menu_text(text));
-            };
-            let sep = || {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            };
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &menu_text(MONITORED));
-            sep();
-            add(ID_STATUS, &format!("Status: {}", s.line));
-            for (i, w) in s.web.iter().take(MAX_WEB_LINES as usize).enumerate() {
-                add(ID_WEB + i as u32, &w.line);
-            }
-            if let Some(f) = &s.fix {
-                add(ID_FIX, &f.label);
-            }
-            sep();
-            if s.web_app.is_some() {
-                add(ID_OPEN, OPEN_FARO);
-            }
-            if let (Some(r), Some(_)) = (&s.reach_out, self.on_reach_out.get()) {
-                let flags = if r.enabled && !self.reaching_out.get() {
-                    MF_STRING
-                } else {
-                    MF_STRING | MF_GRAYED
-                };
-                let _ = AppendMenuW(menu, flags, ID_REACH_OUT as usize, &menu_text(&r.label));
-            }
-            add(ID_NOTICE, SHOW_NOTICE);
-            if self.on_enroll.get().is_some() {
-                add(ID_ENROLL, ENROLL);
-            }
-            if s.report.is_some() {
-                add(ID_REPORT, REPORT_PROBLEM);
-            }
-            add(ID_ABOUT, ABOUT);
-            // Without this the menu doesn't close when the person clicks
-            // elsewhere (the documented TrackPopupMenu quirk).
-            let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-                x,
-                y,
-                None,
-                self.hwnd,
-                None,
-            );
-            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            let _ = DestroyMenu(menu);
-            cmd.0 as u32
+        let item = |id: u32, label: &str, enabled: bool| panel::Entry::Item {
+            id,
+            label: label.to_owned(),
+            enabled,
+            status: false,
+            problem: false,
         };
+        let mut entries = vec![panel::Entry::Item {
+            id: ID_STATUS,
+            label: format!("Status: {}", s.line),
+            enabled: true,
+            status: true,
+            problem: s.problem,
+        }];
+        for (i, w) in s.web.iter().take(MAX_WEB_LINES as usize).enumerate() {
+            entries.push(item(ID_WEB + i as u32, &w.line, true));
+        }
+        if let Some(f) = &s.fix {
+            entries.push(item(ID_FIX, &f.label, true));
+        }
+        entries.push(panel::Entry::Separator);
+        if s.web_app.is_some() {
+            entries.push(item(ID_OPEN, OPEN_FARO, true));
+        }
+        if let (Some(r), Some(_)) = (&s.reach_out, self.on_reach_out.get()) {
+            entries.push(item(
+                ID_REACH_OUT,
+                &r.label,
+                r.enabled && !self.reaching_out.get(),
+            ));
+        }
+        entries.push(item(ID_NOTICE, SHOW_NOTICE, true));
+        if self.on_enroll.get().is_some() {
+            entries.push(item(ID_ENROLL, ENROLL, true));
+        }
+        if s.report.is_some() {
+            entries.push(item(ID_REPORT, REPORT_PROBLEM, true));
+        }
+        entries.push(item(ID_ABOUT, ABOUT, true));
+        let spec = panel::Spec {
+            header: MONITORED.to_owned(),
+            entries,
+        };
+        let chosen = panel::show(spec, self.hwnd, TRAY_ID).unwrap_or(0);
         match chosen {
             ID_STATUS => self.present_status(),
             c if (ID_WEB..ID_WEB + MAX_WEB_LINES).contains(&c) => {
@@ -677,10 +654,5 @@ mod tests {
         ] {
             assert!(!openable(bad), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn menu_text_keeps_ampersands() {
-        assert_eq!(menu_text("A & B").to_string(), "A && B");
     }
 }

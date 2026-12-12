@@ -16,7 +16,7 @@
 //!   │ ShellExecuteExW("runas", faro-service.exe,
 //!   │   "approve-enroll --request <64 hex> --name <..> --url <..>")
 //!   │    ── UAC: consent (admin) or credentials (standard user) ──
-//!   │                        │ MessageBox: "Allow <name> (<url>)…" Yes/No
+//!   │                        │ dialog: "Allow <name> (<url>)…" Allow/Don't allow
 //!   │                        │ connect to the service's pipe ─▶ │ check the client:
 //!   │                        │ ApproveEnroll { request,         │  token, session, image
 //!   │                        │   binding = H(url, name, req) }
@@ -119,10 +119,7 @@ use windows::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
     SHELLEXECUTEINFOW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-    SW_HIDE,
-};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 /// The helper's program: the service binary.
 pub const HELPER_PROGRAM: &str = crate::layout::SERVICE_PROGRAM;
@@ -178,26 +175,19 @@ pub fn approval_message(subject: &ApprovalSubject) -> String {
     format!(
         "Allow \u{201c}{}\u{201d} ({}) to monitor this PC?\n\nFaro wants to enroll this \
          computer with this instance. Faro will then monitor every account on this computer. \
-         Choose Yes only if you expect this.",
+         Choose Allow only if you expect this.",
         clean(&subject.name),
         clean(&subject.url)
     )
 }
 
-/// Ask the (elevated) approver. `true` only for Yes; the default button is
-/// No. Blocks until answered.
+/// Ask the (elevated) approver, in a Faro dialog. `true` only for Allow;
+/// the default button (Enter) is Don't allow, and closing the window
+/// allows nothing. Blocks until answered.
 pub fn confirm_approval(subject: &ApprovalSubject) -> bool {
-    let text = HSTRING::from(approval_message(subject));
-    // SAFETY: both strings outlive the call; no owner window.
-    let r = unsafe {
-        MessageBoxW(
-            None,
-            PCWSTR(text.as_ptr()),
-            w!("Faro: allow enrollment?"),
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
-    r == IDYES
+    let message = approval_message(subject);
+    let (title, body) = message.split_once("\n\n").unwrap_or((&message, ""));
+    super::dialog::alert(title, body, true, &["Don\u{2019}t allow", "Allow"]) == Some(1)
 }
 
 impl ApprovalRequest {
