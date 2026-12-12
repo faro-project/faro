@@ -196,6 +196,8 @@ jobs:
         run: cargo test --locked -p faro-ally
       - name: Secret Service store
         run: |
+          # The inner bash expands these, not this one.
+          # shellcheck disable=SC2016
           dbus-run-session -- bash -ec '
             eval "$(echo -n | gnome-keyring-daemon --unlock --components=secrets)"
             cargo test --locked -p faro-ally --lib secret_service -- --ignored
@@ -212,7 +214,7 @@ jobs:
         run: |
           apt-get install -y ./apps/ally/src-tauri/target/release/bundle/deb/*.deb
           dpkg -l | grep -i faro
-          ls /usr/share/applications | grep -i faro
+          ls /usr/share/applications/*[Ff]aro*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ally-linux-packages-${{ github.sha }}
@@ -243,7 +245,7 @@ jobs:
         run: |
           useradd -m builder
           cp -r apps/ally/linux/arch /home/builder/pkg
-          cp ${RUNNER_TEMP}/packages/deb/*.deb /home/builder/pkg/
+          cp "${RUNNER_TEMP}"/packages/deb/*.deb /home/builder/pkg/
           chown -R builder:builder /home/builder/pkg
       - name: makepkg
         run: |
