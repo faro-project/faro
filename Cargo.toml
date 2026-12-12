@@ -10,6 +10,7 @@ members = [
     "crates/faro-platform",
     "crates/faro-platform-macos",
     "crates/faro-platform-windows",
+    "crates/faro-platform-linux",
     "crates/faro-update",
     "crates/faro-client",
     "crates/faro-mobile",
@@ -43,6 +44,7 @@ faro-ipc = { path = "crates/faro-ipc", version = "0.6.1-beta.1" }
 faro-platform = { path = "crates/faro-platform", version = "0.6.1-beta.1" }
 faro-platform-macos = { path = "crates/faro-platform-macos", version = "0.6.1-beta.1" }
 faro-platform-windows = { path = "crates/faro-platform-windows", version = "0.6.1-beta.1" }
+faro-platform-linux = { path = "crates/faro-platform-linux", version = "0.6.1-beta.1" }
 faro-update = { path = "crates/faro-update", version = "0.6.1-beta.1" }
 faro-client = { path = "crates/faro-client", version = "0.6.1-beta.1" }
 faro-android = { path = "crates/faro-android", version = "0.6.1-beta.1" }
@@ -93,6 +95,10 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # Async / server
 tokio = { version = "1", features = ["full"] }
+# D-Bus for the Linux client (faro-platform-linux): logind, systemd,
+# polkit and the desktop portals, on the tokio runtime. zbus 5: its
+# blocking API runs on a tokio runtime of its own.
+zbus = { version = "5.19", default-features = false, features = ["tokio", "blocking-api", "p2p"] }
 axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "set-header", "limit", "fs"] }

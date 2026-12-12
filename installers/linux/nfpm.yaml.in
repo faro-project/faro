@@ -1,0 +1,101 @@
+# nFPM description of the Faro package (LINUX.md §13). build-packages.sh
+# fills in the @...@ values and runs nFPM once per format, from the same
+# staged files (STAGE is its staging folder).
+#
+# The version is written per format (faro_platform_linux::pkgfile::
+# package_version_string): a pre-release joins with `~` for dpkg and rpm
+# and with `_` for pacman. version_schema `none` makes nFPM take it as
+# written; the updater reads it back from inside the package and refuses
+# a package whose version isn't the one the update metadata names.
+name: faro
+arch: @ARCH@
+platform: linux
+version: "@VERSION@"
+version_schema: none
+release: "1"
+section: admin
+priority: optional
+maintainer: "The Faro project <faro@faro-project.org>"
+description: |
+  Faro: accountability software that tells your allies what you choose.
+  Runs a service that watches the screen in your sessions, blurs what it
+  reports, and sends it end-to-end encrypted to your allies.
+vendor: The Faro project
+homepage: https://github.com/faro-project/faro
+license: "@LICENSE@"
+
+contents:
+  - src: "@STAGE@/usr/lib/faro/faro-service"
+    dst: /usr/lib/faro/faro-service
+    file_info: { mode: 0755, owner: root, group: root }
+  - src: "@STAGE@/usr/lib/faro/faro-agent"
+    dst: /usr/lib/faro/faro-agent
+    file_info: { mode: 0755, owner: root, group: root }
+  - src: "@STAGE@/usr/lib/faro/faro-uninstall"
+    dst: /usr/lib/faro/faro-uninstall
+    file_info: { mode: 0755, owner: root, group: root }
+  # For `faro-service status`, `enroll` and `diagnose` on the PATH.
+  - src: /usr/lib/faro/faro-service
+    dst: /usr/bin/faro-service
+    type: symlink
+  - src: "@STAGE@/usr/share/faro/"
+    dst: /usr/share/faro/
+    type: tree
+    file_info: { mode: 0644, owner: root, group: root }
+  - src: "@STAGE@/usr/lib/systemd/system/faro-service.service"
+    dst: /usr/lib/systemd/system/faro-service.service
+    file_info: { mode: 0644, owner: root, group: root }
+  - src: "@STAGE@/usr/share/polkit-1/actions/org.faro-project.policy"
+    dst: /usr/share/polkit-1/actions/org.faro-project.policy
+    file_info: { mode: 0644, owner: root, group: root }
+  # The configuration: kept on upgrade when the administrator changed it.
+  - src: "@STAGE@/etc/faro/service.toml"
+    dst: /etc/faro/service.toml
+    type: config|noreplace
+    file_info: { mode: 0644, owner: root, group: root }
+
+scripts:
+  postinstall: "@SCRIPTS@/postinstall"
+  preremove: "@SCRIPTS@/preremove"
+  postremove: "@SCRIPTS@/postremove"
+
+# The dependencies of LINUX.md §13.3, in each distribution's names. The
+# GTK 4 and PipeWire libraries are for the agent's windows and the portal
+# capture (tasks T16a and T11b); libxcb for X11 (T9). nf_tables is the
+# kernel's and needs no package.
+overrides:
+  deb:
+    depends:
+      - systemd
+      - polkitd | policykit-1
+      - libgtk-4-1
+      - libpipewire-0.3-0t64 | libpipewire-0.3-0
+      - libxcb1
+  rpm:
+    depends:
+      - systemd
+      - polkit
+      - gtk4
+      - pipewire-libs
+      - libxcb
+  archlinux:
+    depends:
+      - systemd
+      - polkit
+      - gtk4
+      - libpipewire
+      - libxcb
+
+archlinux:
+  packager: "The Faro project <faro@faro-project.org>"
+  scripts:
+    # pacman runs pre_upgrade and post_upgrade on an upgrade, not
+    # pre_remove: the goodbye is only for a removal.
+    postupgrade: "@SCRIPTS@/postupgrade"
+
+rpm:
+  summary: Faro accountability client
+  group: System Environment/Daemons
+  compression: zstd
+
+# deb: nFPM's default (gzip) members, which every dpkg reads.

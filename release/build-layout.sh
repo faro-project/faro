@@ -135,6 +135,18 @@ for spec in "${artifacts[@]+"${artifacts[@]}"}"; do
                 [[ "$file" == "Faro-$version-x64.msi" || "$file" == "Faro-$version-dev-x64.msi" ]] ||
                     die "--artifact $spec: a Windows client is Faro-${version}[-dev]-x64.msi"
                 ;;
+            linux-deb|linux-rpm|linux-pacman)
+                # The package in its signed envelope (installers/linux/
+                # build-packages.sh; faro_platform_linux::pkgfile), of the
+                # format the platform names.
+                [[ "$(head -c 8 "$path")" == FAROPKG1 ]] ||
+                    die "--artifact $spec: a Linux client is a signed envelope (*.signed from build-packages.sh)"
+                fmt="$(head -c 9 "$path" | tail -c 1)"
+                case "$platform/$fmt" in
+                    linux-deb/d|linux-rpm/r|linux-pacman/p) ;;
+                    *) die "--artifact $spec: the envelope holds another package format" ;;
+                esac
+                ;;
         esac
     fi
     name="$kind/$platform/$(basename "$path")"

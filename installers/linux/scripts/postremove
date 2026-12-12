@@ -1,0 +1,38 @@
+#!/bin/sh
+# After Faro is removed (LINUX.md §13.4). A purge (`apt purge`; every
+# removal with rpm and pacman, which have none) also removes the state
+# directory (the device key and the outbox), the configuration and each
+# account's agent log.
+#
+# How each package manager calls it:
+#   dpkg postrm:     remove | purge | upgrade <new> | disappear | abort-*
+#   rpm %postun:     0 for a removal, 1 or more for an upgrade
+#   pacman:          post_remove <old version> (removal only)
+set -e
+
+purge=0
+case "${1:-}" in
+    purge) purge=1 ;;
+    remove|disappear) ;;
+    upgrade|failed-upgrade|abort-*) exit 0 ;;
+    [0-9]) [ "$1" -eq 0 ] || exit 0; purge=1 ;;
+    *) purge=1 ;;
+esac
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+if [ "$purge" = 1 ]; then
+    rm -rf /var/lib/faro /etc/faro /run/faro
+    # Each account's agent log, without following a link a member put in
+    # their home: only a plain folder of that name is removed.
+    getent passwd | while IFS=: read -r _ _ uid _ _ home _; do
+        [ "$uid" -ge 1000 ] 2>/dev/null || continue
+        dir="$home/.local/state/faro"
+        if [ -d "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$home/.local/state" ] && [ ! -L "$home/.local" ]; then
+            find "$dir" -xdev -mindepth 1 -maxdepth 1 -type f -name 'faro-agent.log*' -delete 2>/dev/null || true
+            rmdir "$dir" 2>/dev/null || true
+        fi
+    done
+fi
+exit 0

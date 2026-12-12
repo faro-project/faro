@@ -662,28 +662,35 @@ pub fn platform_boot_clock() -> Arc<dyn BootClock> {
     Arc::new(faro_platform_windows::WinBootClock::new())
 }
 
+/// The boot clock of this platform: `CLOCK_BOOTTIME` and the kernel's
+/// boot id (LINUX.md §8.5).
+#[cfg(target_os = "linux")]
+pub fn platform_boot_clock() -> Arc<dyn BootClock> {
+    Arc::new(faro_platform_linux::LinuxBootClock::new())
+}
+
 /// The boot clock of this platform: none of its own ([`UnreadableBootClock`]).
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub fn platform_boot_clock() -> Arc<dyn BootClock> {
     Arc::new(UnreadableBootClock::default())
 }
 
-/// Where the service has no boot clock of its own (Linux; Android until
-/// #322 hands in Kotlin's): the boot id is unreadable, so the delay clock
+/// Where the service has no boot clock of its own (Android until #322
+/// hands in Kotlin's): the boot id is unreadable, so the delay clock
 /// treats every observation as a restart and credits only what the wall
 /// clock and the instance's time agree on.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 #[derive(Debug)]
 pub struct UnreadableBootClock(std::time::Instant);
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 impl Default for UnreadableBootClock {
     fn default() -> Self {
         UnreadableBootClock(std::time::Instant::now())
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 impl BootClock for UnreadableBootClock {
     fn read(&self) -> faro_platform::BootClockReading {
         faro_platform::BootClockReading {

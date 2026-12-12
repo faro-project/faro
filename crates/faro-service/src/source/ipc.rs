@@ -224,6 +224,12 @@ macro_rules! refused {
 pub enum PeerPolicy {
     /// The binary's code signature must satisfy this designated requirement.
     CodeRequirement(String),
+    /// Linux, which has no code signature for a running process: the peer
+    /// must be an agent the service started itself, running the installed
+    /// agent file, which only root can change, with nobody tracing it
+    /// (LINUX.md §5.3, `crate::linux::check_spawned_peer`).
+    #[cfg(target_os = "linux")]
+    Spawned,
     /// The uid check only: a non-root service (which has nothing a user
     /// could not already do), or a `dev` build.
     UidOnly,
@@ -350,12 +356,21 @@ pub fn peer_policy(code_requirement: Option<&str>) -> Result<PeerPolicy, String>
     if !sessions::is_privileged() || cfg!(feature = "dev") {
         return Ok(PeerPolicy::UidOnly);
     }
-    Err(
-        "a root service needs `ipc.agent_requirement` (the agent's code-signing \
-         requirement) to tell the real agent from any program the user runs; \
-         only builds with the `dev` feature accept agents by uid alone"
-            .into(),
-    )
+    // Linux: the service starts every agent itself (LINUX.md §5.2), and
+    // that is what stands in for a signature.
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PeerPolicy::Spawned)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(
+            "a root service needs `ipc.agent_requirement` (the agent's code-signing \
+             requirement) to tell the real agent from any program the user runs; \
+             only builds with the `dev` feature accept agents by uid alone"
+                .into(),
+        )
+    }
 }
 
 /// Check `peer` against `policy` (after its uid was checked).
@@ -367,6 +382,10 @@ pub(crate) fn check_policy(
         Ok(PeerPolicy::UidOnly) => Ok(()),
         Ok(PeerPolicy::CodeRequirement(r)) => codesign::verify_peer(peer, r)
             .map_err(|e| IpcError::peer_rejected(format!("pid {:?}: {e}", peer.pid))),
+        #[cfg(target_os = "linux")]
+        Ok(PeerPolicy::Spawned) => {
+            crate::linux::check_spawned_peer(peer).map_err(IpcError::peer_rejected)
+        }
         Err(why) => Err(IpcError::peer_rejected(why.clone())),
     }
 }
@@ -1155,6 +1174,16 @@ impl Run {
             self.cfg.check_windows_session,
         ) {
             refused!(session = ?hello.session, why, "refusing an agent connection");
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if matches!(self.policy, Ok(PeerPolicy::Spawned))
+            && !crate::linux::session_pid_allowed(
+                &hello.session,
+                arrival.conn.peer().and_then(|p| p.pid),
+            )
+        {
+            refused!(session = ?hello.session, "refusing an agent connection: not the agent the service started in this session");
             return Ok(());
         }
         if self.agents.contains_key(&hello.session) {
@@ -2839,6 +2868,9 @@ mod tests {
         let src = IpcFrameSource::new("/tmp/x.sock", []);
         if !sessions::is_privileged() || cfg!(feature = "dev") {
             assert_eq!(src.peer_policy(), Ok(PeerPolicy::UidOnly));
+        } else if cfg!(target_os = "linux") {
+            #[cfg(target_os = "linux")]
+            assert_eq!(src.peer_policy(), Ok(PeerPolicy::Spawned));
         } else {
             assert!(src.peer_policy().is_err());
         }

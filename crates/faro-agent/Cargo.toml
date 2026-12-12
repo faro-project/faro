@@ -37,6 +37,9 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 faro-platform-macos.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+faro-platform-linux.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 faro-platform-windows.workspace = true
 windows = { version = "0.62", features = [

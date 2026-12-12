@@ -2,7 +2,8 @@
 //!
 //! In production the capture side is the per-session **agent**, connected
 //! over `faro-ipc` ([`ipc::IpcFrameSource`]: Unix sockets, or named pipes
-//! on Windows, where [`win_agents`] also launches the agents). Tests, the
+//! on Windows, where [`win_agents`] also launches the agents, as
+//! `linux_agents` does on Linux). Tests, the
 //! headless E2E client and development builds can instead drive an
 //! [`AgentPlatform`](faro_platform::AgentPlatform) in-process
 //! ([`InProcessFrameSource`], e.g. over `faro_platform::synthetic::Script`).
@@ -37,6 +38,8 @@ pub mod codesign;
 mod in_process;
 #[cfg(all(any(unix, windows), not(target_os = "android")))]
 pub mod ipc;
+#[cfg(target_os = "linux")]
+pub mod linux_agents;
 #[cfg(all(any(unix, windows), not(target_os = "android")))]
 pub mod sessions;
 #[cfg(windows)]

@@ -163,7 +163,11 @@ fn packaged_update_root() -> Option<Vec<u8>> {
     let path = Some(std::path::Path::new(
         faro_platform_windows::layout::UPDATE_ROOT,
     ));
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    let path = Some(std::path::Path::new(
+        faro_platform_linux::layout::UPDATE_ROOT,
+    ));
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let path: Option<&std::path::Path> = None;
     let path = path?;
     match std::fs::read(path) {

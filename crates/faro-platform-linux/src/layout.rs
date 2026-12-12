@@ -1,0 +1,119 @@
+//! Where the packages put things (installers/linux, docs/LINUX.md §13.2)
+//! and the names the service, the agent, the packages and the docs agree
+//! on. The Linux counterpart of `faro_platform_macos::pkg_layout` and
+//! `faro_platform_windows::layout`. Compiled on every OS so tests and
+//! release tooling can read the constants.
+
+/// The programs' directory: root-owned, writable by nobody else, checked
+/// by the service's integrity loop with every directory above it.
+pub const PROGRAM_DIR: &str = "/usr/lib/faro";
+/// The privileged service binary.
+pub const SERVICE_PROGRAM: &str = "/usr/lib/faro/faro-service";
+/// The session agent binary, the only program the service starts in a
+/// session and accepts on an agent socket (LINUX.md §5.3).
+pub const AGENT_PROGRAM: &str = "/usr/lib/faro/faro-agent";
+/// The uninstaller the package's removal script runs (§13.4).
+pub const UNINSTALL_PROGRAM: &str = "/usr/lib/faro/faro-uninstall";
+/// A link to the service, for `status`, `enroll` and `diagnose`.
+pub const SERVICE_LINK: &str = "/usr/bin/faro-service";
+
+/// Read-only data the package installs.
+pub const DATA_DIR: &str = "/usr/share/faro";
+/// The project's update root of trust (§12).
+pub const UPDATE_ROOT: &str = "/usr/share/faro/update-root.json";
+/// The image model's manifest; the model file sits next to it.
+pub const MODEL_MANIFEST: &str = "/usr/share/faro/models/opennsfw/manifest.json";
+/// The domain category list's manifest; `domains.bin` sits next to it.
+pub const DOMAINS_MANIFEST: &str = "/usr/share/faro/domains/domains.manifest.json";
+/// Licences and attribution for third-party parts of the package.
+pub const NOTICES_DIR: &str = "/usr/share/faro/notices";
+/// The table of the system's own session programs the agent checks
+/// (the portal, GNOME Shell, KWin, PipeWire; §5.4).
+pub const SESSION_PROGRAMS: &str = "/usr/share/faro/sessions.toml";
+/// The KWin script (§7.1).
+pub const KWIN_SCRIPT_DIR: &str = "/usr/share/faro/kwin";
+/// The agent's PipeWire client configuration (§5.3).
+pub const PIPEWIRE_CLIENT_CONF: &str = "/usr/share/faro/pipewire/client.conf";
+/// The GNOME Shell extension (§7.1).
+pub const GNOME_EXTENSION_DIR: &str = "/usr/share/gnome-shell/extensions/faro@faro-project.org";
+/// The GNOME Shell extension's uuid.
+pub const GNOME_EXTENSION_UUID: &str = "faro@faro-project.org";
+/// The app-grid entry, the `faro:` handler and KWin's restricted-interface
+/// line.
+pub const DESKTOP_FILE: &str = "/usr/share/applications/org.faro-project.Faro.desktop";
+/// The polkit policy with the enrollment action.
+pub const POLKIT_POLICY: &str = "/usr/share/polkit-1/actions/org.faro-project.policy";
+/// The polkit action an administrator approves to enroll the computer
+/// (§10.3).
+pub const POLKIT_ENROLL_ACTION: &str = "org.faro-project.enroll";
+/// The service's systemd unit.
+pub const UNIT_FILE: &str = "/usr/lib/systemd/system/faro-service.service";
+/// The unit's name.
+pub const UNIT_NAME: &str = "faro-service.service";
+/// Where an administrator's drop-ins for the unit would go: any file in it
+/// is an `integrity_failure` (§8.1).
+pub const UNIT_DROPIN_DIRS: &[&str] = &[
+    "/etc/systemd/system/faro-service.service.d",
+    "/run/systemd/system/faro-service.service.d",
+    "/usr/lib/systemd/system/faro-service.service.d",
+];
+
+/// The service's configuration, kept on upgrade.
+pub const CONFIG_FILE: &str = "/etc/faro/service.toml";
+/// The service's state directory (`StateDirectory=faro`, 0700 root).
+pub const STATE_DIR: &str = "/var/lib/faro";
+/// Per-account state: `/var/lib/faro/accounts/<uid>/` (the screen-cast
+/// restore token, §6.5).
+pub const ACCOUNTS_DIR: &str = "/var/lib/faro/accounts";
+/// The sockets' directory (`RuntimeDirectory=faro`, 0755 root).
+pub const RUNTIME_DIR: &str = "/run/faro";
+/// The base agent socket; each account's is `agent.<uid>.sock` beside it.
+pub const AGENT_SOCKET: &str = "/run/faro/agent.sock";
+
+/// Each account's agent log, relative to the home directory (§11).
+pub const AGENT_LOG_IN_HOME: &str = ".local/state/faro/faro-agent.log";
+/// A log is rotated before it grows past this.
+pub const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Rotated files kept next to each log.
+pub const LOG_KEEP: u32 = 3;
+
+/// The URL scheme the agent handles (enrollment links from the web app).
+pub const URL_SCHEME: &str = "faro";
+/// The agent's well-known name on the session bus (`open-url`, §10.3).
+pub const AGENT_BUS_NAME: &str = "org.faro-project.Agent";
+/// The agent's D-Bus interface. Interface names can't hold a hyphen.
+pub const AGENT_INTERFACE: &str = "org.faro_project.Agent1";
+/// The GNOME Shell extension's D-Bus interface.
+pub const SHELL_INTERFACE: &str = "org.faro_project.Shell1";
+
+/// The agent log's rotation policy (owner-only, as on a Mac).
+pub fn agent_log_rotation() -> faro_platform::logfile::Rotation {
+    faro_platform::logfile::Rotation {
+        max_bytes: LOG_MAX_BYTES,
+        keep: LOG_KEEP,
+        mode: 0o600,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_live_in_the_program_directory() {
+        for p in [SERVICE_PROGRAM, AGENT_PROGRAM, UNINSTALL_PROGRAM] {
+            assert_eq!(
+                std::path::Path::new(p).parent(),
+                Some(std::path::Path::new(PROGRAM_DIR)),
+                "{p}"
+            );
+        }
+        for p in [UPDATE_ROOT, MODEL_MANIFEST, DOMAINS_MANIFEST, NOTICES_DIR] {
+            assert!(p.starts_with(DATA_DIR), "{p}");
+        }
+        assert!(AGENT_SOCKET.starts_with(RUNTIME_DIR));
+        assert!(ACCOUNTS_DIR.starts_with(STATE_DIR));
+        assert!(GNOME_EXTENSION_DIR.ends_with(GNOME_EXTENSION_UUID));
+        assert!(!AGENT_INTERFACE.contains('-') && !SHELL_INTERFACE.contains('-'));
+    }
+}

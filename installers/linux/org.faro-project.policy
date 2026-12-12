@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Faro's polkit actions (docs/LINUX.md §10.3). Installed to
+  /usr/share/polkit-1/actions/org.faro-project.policy.
+
+  org.faro-project.enroll: an administrator approves enrolling this
+  computer with an instance. The service asks polkit with the agent's
+  process as the subject; the session's polkit agent shows the dialog.
+  An administrator's password every time, never kept; never from an
+  inactive or remote session.
+-->
+<policyconfig>
+  <vendor>Faro</vendor>
+  <vendor_url>https://github.com/faro-project/faro</vendor_url>
+  <action id="org.faro-project.enroll">
+    <description>Enroll this computer with Faro</description>
+    <message>An administrator must approve monitoring this computer with Faro for the instance $(faro.instance).</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
