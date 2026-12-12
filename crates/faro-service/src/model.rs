@@ -54,7 +54,11 @@ pub fn packaged_manifest() -> Option<PathBuf> {
     {
         Some(PathBuf::from(faro_platform_windows::layout::MODEL_MANIFEST))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        Some(PathBuf::from(faro_platform_linux::layout::MODEL_MANIFEST))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         None
     }
@@ -63,11 +67,17 @@ pub fn packaged_manifest() -> Option<PathBuf> {
 /// Whether this process is the packaged service, which must have its model:
 /// built with ONNX Runtime and run from the installed location.
 pub fn model_required() -> bool {
-    #[cfg(all(any(target_os = "macos", windows), feature = "onnx"))]
+    #[cfg(all(
+        any(target_os = "macos", windows, target_os = "linux"),
+        feature = "onnx"
+    ))]
     {
         crate::update::artifacts::is_packaged_service()
     }
-    #[cfg(not(all(any(target_os = "macos", windows), feature = "onnx")))]
+    #[cfg(not(all(
+        any(target_os = "macos", windows, target_os = "linux"),
+        feature = "onnx"
+    )))]
     {
         false
     }

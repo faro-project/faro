@@ -36,6 +36,7 @@ class SettingsActivity : ComponentActivity() {
             leave = { leave = LeaveUi.Confirming },
             confirmLeave = { leaveNow() },
             stay = { leave = LeaveUi.Idle },
+            report = { startActivity(Intent(this, ReportActivity::class.java)) },
             licences = {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.about_licences_url))))

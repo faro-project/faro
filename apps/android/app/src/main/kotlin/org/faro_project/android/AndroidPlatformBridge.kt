@@ -7,11 +7,13 @@ import android.os.SystemClock
 import android.provider.Settings
 import org.faro_project.core.AndroidPlatform
 import org.faro_project.core.AndroidTamper
+import org.faro_project.core.BootReading
 import org.faro_project.core.BrowserTab
 import org.faro_project.core.CaptureException
 import org.faro_project.core.CapturedFrame
 import org.faro_project.core.ForegroundApp
 import org.faro_project.core.PermissionState
+import org.faro_project.core.SecretOpened
 import org.faro_project.core.VisibleWindow
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -119,7 +121,13 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
         val adb = Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         tamper.level("usb", adb, AndroidTamper.UsbDebuggingOn)
 
-        return tamper.drain()
+        // The VPN (BLOCKING.md §10): each cause is one signal until it clears.
+        val vpn = VpnWatch.decide(VpnWatch.snapshot(context))
+        for (cause in VpnWatch.Cause.values()) {
+            tamper.level("vpn:${cause.key}", cause in vpn, AndroidTamper.FilterOff(cause.reason))
+        }
+
+        return tamper.drain().also { signals -> signals.forEach { TamperLog.record(context, it) } }
     }
 
     private fun prefs() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -137,6 +145,19 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
     override fun showNotice(text: String) {
         NoticeStore.show(context, text)
     }
+
+    private val keystore = KeystoreWrap(context)
+
+    override fun wrapSecret(plain: ByteArray): ByteArray? = keystore.wrap(plain)
+
+    override fun unwrapSecret(wrapped: ByteArray): SecretOpened = when (val r = keystore.unwrap(wrapped)) {
+        is KeystoreWrap.Opened.Plain -> SecretOpened.Opened(r.bytes)
+        KeystoreWrap.Opened.KeyGone -> SecretOpened.KeyGone
+        KeystoreWrap.Opened.Failed -> SecretOpened.Failed
+    }
+
+    // Never throws: Rust calls this from a worker and has no way to recover from an exception.
+    override fun bootClock(): BootReading = BootClock.read(context)
 
     private companion object {
         const val ZERO_AFTER_MS = 2_000L

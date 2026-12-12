@@ -34,9 +34,9 @@
 //! (`log_privacy` checks the log calls); the redaction is what makes a
 //! report safe when someone turned on `debug` to chase a problem.
 //!
-//! [`PRIVATE_LOG_WORDS`]: faro_platform::logfile::PRIVATE_LOG_WORDS
+//! [`PRIVATE_LOG_WORDS`]: crate::logfile::PRIVATE_LOG_WORDS
 
-use faro_platform::logfile::is_private_log_name;
+use crate::logfile::is_private_log_name;
 
 /// What a removed URL becomes.
 pub const URL: &str = "[url]";
@@ -54,7 +54,7 @@ pub const VALUE: &str = "[redacted]";
 pub const LIBRARY_DEBUG: &str = "[another library's debug output, left out]";
 
 /// Field-name words that are private in a report, besides
-/// [`PRIVATE_LOG_WORDS`](faro_platform::logfile::PRIVATE_LOG_WORDS).
+/// [`PRIVATE_LOG_WORDS`](crate::logfile::PRIVATE_LOG_WORDS).
 /// (They are not in that list because `info!` calls use them for safe
 /// values, such as a model's `name`.)
 pub const EXTRA_PRIVATE_WORDS: &[&str] = &[

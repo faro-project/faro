@@ -25,6 +25,10 @@ pub enum Seen {
     /// The member left Faro on purpose (`leave`): the enrollment is
     /// cleared.
     Left,
+    /// The Keystore key that protected this phone's keys is gone (a reset,
+    /// a restore onto another phone): the keys can't be opened, so the
+    /// enrollment is cleared and the phone enrolls again.
+    KeysLost,
     /// Approved, but the runtime isn't running: `error` if starting it
     /// failed.
     NotRunning {
@@ -99,6 +103,19 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
             false,
             false,
             Some("left"),
+        ),
+        Seen::KeysLost => status(
+            "Faro lost this phone's keys",
+            Some(
+                "The key that protected them is gone, which happens after a reset or when a \
+                 phone's data is restored. Faro can't monitor this phone until you enroll it \
+                 again with a new code from the Computers page of your web app. Your allies see \
+                 that this phone stopped checking in, and then a new phone."
+                    .into(),
+            ),
+            false,
+            false,
+            Some("keys_lost"),
         ),
         Seen::NotRunning { error: Some(e) } => status(
             "Faro couldn't start",

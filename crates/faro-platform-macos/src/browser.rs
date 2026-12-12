@@ -3,7 +3,8 @@
 //!
 //! # Which browsers
 //!
-//! Safari, Chrome, Edge, Brave and Arc, identified by bundle id
+//! Safari, Chrome, Edge, Brave, Arc and the Firefox family (Firefox,
+//! LibreWolf, Waterfox and Zen), identified by bundle id
 //! ([`Browser::from_bundle_id`]), including their beta and preview builds.
 //! Any other browser, or a missing Accessibility permission, gives no
 //! browser context, as before.
@@ -36,6 +37,16 @@
 //!    two apart needs the page's own `AXURL`, which Chromium only exposes
 //!    once its web accessibility tree is on (see below), or the extension.
 //!
+//! In the Firefox family the address field is the text field whose DOM id
+//! is `urlbar-input` (the same id Windows reads through UI Automation). Its
+//! text omits `https://`, which [`reduce_address_text`] reads as `https`.
+//! Firefox may expose the browser's own interface as a web area too (its
+//! `AXURL` is a `chrome://` address); the walk goes into that one, and only
+//! that one, because a page can't have a `chrome://` address. Not
+//! confirmed on a real Mac (issue #81): whether Firefox builds its tree
+//! without being asked, and which of `AXIdentifier` and `AXDOMIdentifier`
+//! carries the id, so both are read. Run `browser_probe`.
+//!
 //! Chromium builds its web accessibility tree only once an assistive app
 //! asks for it, so in Chrome, Edge, Brave and Arc step 3 is often the one
 //! that answers. We don't set `AXEnhancedUserInterface` or
@@ -55,9 +66,10 @@
 //!
 //! # Private windows
 //!
-//! `incognito` is always `false`. Neither Safari nor the Chromium browsers
-//! mark a private window in a way Accessibility can read reliably: the only
-//! hints are localized labels and window styling. The browser extension
+//! `incognito` is always `false`. Neither Safari, the Chromium browsers nor
+//! Firefox mark a private window in a way Accessibility can read reliably:
+//! the only hints are localized labels and window styling. Private windows
+//! are not told apart, on purpose (PARITY.md section 4), as on Windows. The browser extension
 //! will report private windows; until then, ARCHITECTURE.md §3.3 notes the
 //! limit.
 
@@ -88,6 +100,9 @@ const MAX_PARENTS: usize = 64;
 /// Safari's address field.
 const SAFARI_ADDRESS_FIELD: &str = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD";
 
+/// The Firefox family's address field, as a DOM id.
+const FIREFOX_ADDRESS_FIELD: &str = "urlbar-input";
+
 /// A browser whose tab URL we read through Accessibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Browser {
@@ -96,6 +111,8 @@ pub enum Browser {
     Edge,
     Brave,
     Arc,
+    /// Firefox, LibreWolf, Waterfox and Zen: one engine, one address field.
+    Firefox,
 }
 
 /// Bundle ids, compared ignoring ASCII case.
@@ -114,6 +131,12 @@ const BUNDLE_IDS: &[(&str, Browser)] = &[
     ("com.brave.Browser.beta", Browser::Brave),
     ("com.brave.Browser.nightly", Browser::Brave),
     ("company.thebrowser.Browser", Browser::Arc),
+    ("org.mozilla.firefox", Browser::Firefox),
+    ("org.mozilla.firefoxdeveloperedition", Browser::Firefox),
+    ("org.mozilla.nightly", Browser::Firefox),
+    ("io.gitlab.librewolf-community.librewolf", Browser::Firefox),
+    ("net.waterfox.waterfox", Browser::Firefox),
+    ("app.zen-browser.zen", Browser::Firefox),
 ];
 
 impl Browser {
@@ -124,12 +147,6 @@ impl Browser {
             .iter()
             .find(|(known, _)| known.eq_ignore_ascii_case(id))
             .map(|&(_, b)| b)
-    }
-
-    /// Whether the browser is built on Chromium (its address field has no
-    /// stable identifier).
-    fn is_chromium(self) -> bool {
-        !matches!(self, Browser::Safari)
     }
 }
 
@@ -225,8 +242,18 @@ impl Ax {
             let node = self.node(&el)?;
             match node.role.as_deref() {
                 Some("AXWebArea") => {
-                    if let Some(url) = self.web_area_url(&el)?.as_deref().and_then(reduce_url) {
+                    let raw = self.web_area_url(&el)?;
+                    if let Some(url) = raw.as_deref().and_then(reduce_url) {
                         return Ok(Some(url));
+                    }
+                    // Firefox may expose its own interface as a web area. A
+                    // page can't have a `chrome://` address, so this one is
+                    // not page content.
+                    if browser == Browser::Firefox && is_browser_ui(raw.as_deref()) {
+                        if depth < MAX_DEPTH {
+                            queue.extend(node.children.into_iter().map(|c| (c, depth + 1)));
+                        }
+                        continue;
                     }
                     // Never enter a web area: its children are the page.
                     continue;
@@ -250,7 +277,10 @@ impl Ax {
     /// The reduced address in a text field, if it is the browser's address
     /// field and not being edited.
     fn address(&mut self, field: &AXUIElement, browser: Browser) -> Result<Option<String>, Stop> {
-        let values = self.copy_many(field, &["AXIdentifier", "AXFocused", "AXValue"])?;
+        let values = self.copy_many(
+            field,
+            &["AXIdentifier", "AXFocused", "AXValue", "AXDOMIdentifier"],
+        )?;
         let focused = values
             .get(1)
             .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
@@ -258,8 +288,11 @@ impl Ax {
         if focused {
             return Ok(None);
         }
-        if !browser.is_chromium() && string_at(&values, 0).as_deref() != Some(SAFARI_ADDRESS_FIELD)
-        {
+        if !is_address_field(
+            browser,
+            string_at(&values, 0).as_deref(),
+            string_at(&values, 3).as_deref(),
+        ) {
             return Ok(None);
         }
         Ok(string_at(&values, 2)
@@ -373,6 +406,27 @@ impl Ax {
     }
 }
 
+/// Whether a text field with these identifiers is `browser`'s address field.
+/// Chromium's has no identifier, so any unfocused field whose text looks
+/// like an address stands in for it.
+fn is_address_field(browser: Browser, identifier: Option<&str>, dom_id: Option<&str>) -> bool {
+    match browser {
+        Browser::Safari => identifier == Some(SAFARI_ADDRESS_FIELD),
+        Browser::Firefox => {
+            identifier == Some(FIREFOX_ADDRESS_FIELD) || dom_id == Some(FIREFOX_ADDRESS_FIELD)
+        }
+        _ => true,
+    }
+}
+
+/// Whether a web area's `AXURL` is Firefox's own interface.
+fn is_browser_ui(url: Option<&str>) -> bool {
+    url.is_some_and(|u| {
+        u.get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("chrome://"))
+    })
+}
+
 fn string_at(values: &[CFRetained<CFType>], i: usize) -> Option<String> {
     values
         .get(i)?
@@ -427,7 +481,17 @@ mod tests {
             (" com.microsoft.edgemac ", Some(Browser::Edge)),
             ("com.brave.Browser", Some(Browser::Brave)),
             ("company.thebrowser.Browser", Some(Browser::Arc)),
-            ("org.mozilla.firefox", None),
+            ("org.mozilla.firefox", Some(Browser::Firefox)),
+            (
+                "org.mozilla.firefoxdeveloperedition",
+                Some(Browser::Firefox),
+            ),
+            (
+                "io.gitlab.librewolf-community.librewolf",
+                Some(Browser::Firefox),
+            ),
+            ("net.waterfox.waterfox", Some(Browser::Firefox)),
+            ("app.zen-browser.zen", Some(Browser::Firefox)),
             ("org.torproject.torbrowser", None),
             ("com.vivaldi.Vivaldi", None),
             ("com.google.Chrome.app.abcdef", None),
@@ -437,8 +501,38 @@ mod tests {
         for (id, want) in cases {
             assert_eq!(Browser::from_bundle_id(id), want, "{id}");
         }
-        assert!(!Browser::Safari.is_chromium());
-        assert!(Browser::Arc.is_chromium());
+    }
+
+    #[test]
+    fn address_fields_by_browser() {
+        let urlbar = Some("urlbar-input");
+        assert!(is_address_field(Browser::Firefox, urlbar, None));
+        assert!(is_address_field(Browser::Firefox, None, urlbar));
+        assert!(!is_address_field(Browser::Firefox, None, None));
+        assert!(!is_address_field(
+            Browser::Firefox,
+            Some("search"),
+            Some("q")
+        ));
+        assert!(is_address_field(Browser::Chrome, None, None));
+        assert!(!is_address_field(Browser::Safari, urlbar, urlbar));
+        assert!(is_address_field(
+            Browser::Safari,
+            Some(SAFARI_ADDRESS_FIELD),
+            None
+        ));
+    }
+
+    #[test]
+    fn only_the_browsers_own_interface_is_entered() {
+        assert!(is_browser_ui(Some(
+            "chrome://browser/content/browser.xhtml"
+        )));
+        assert!(is_browser_ui(Some("CHROME://browser/")));
+        assert!(!is_browser_ui(Some("https://example.com/")));
+        assert!(!is_browser_ui(Some("about:blank")));
+        assert!(!is_browser_ui(Some("chrom")));
+        assert!(!is_browser_ui(None));
     }
 
     #[test]

@@ -28,6 +28,8 @@ faro-client.workspace = true
 faro-update.workspace = true
 # The packet tunnel's DNS filter engine (docs/IOS.md §7).
 faro-dnsfilter.workspace = true
+# The core's own log file and the problem report (docs/PARITY.md §5).
+faro-platform.workspace = true
 # Only the domain categorizer is used (`load_domains`); the `onnx` feature
 # stays off, so no ONNX Runtime is linked.
 faro-detect.workspace = true
@@ -39,6 +41,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 tokio = { workspace = true }
 zeroize.workspace = true
 hex.workspace = true
@@ -52,6 +55,6 @@ faro-update = { workspace = true, features = ["testing"] }
 axum.workspace = true
 # The tests run the real instance in-process and reuse its integration-test
 # harness (server/tests/common/mod.rs), as faro-service's end-to-end tests do.
-faro-server = { path = "../../server", version = "0.6.1-beta.1" }
+faro-server = { path = "../../server", version = "0.7.0-beta.1" }
 sqlx.workspace = true
 tower = { workspace = true, features = ["util"] }

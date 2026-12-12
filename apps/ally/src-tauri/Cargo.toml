@@ -4,7 +4,7 @@
 [package]
 name = "faro-ally-app"
 description = "Faro Ally: the app for allies"
-version = "0.6.1-beta.1"
+version = "0.7.0-beta.1"
 edition = "2021"
 rust-version = "1.85"
 license = "AGPL-3.0-or-later"
@@ -43,6 +43,18 @@ zeroize = "1"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-autostart = "2"
+
+# Windows Hello (src/hello.rs): the key that signs, the TPM check, and the
+# runtime that Windows' own interfaces need.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Security_Credentials",
+    "Security_Cryptography",
+    "Storage_Streams",
+    "Win32_System_TpmBaseServices",
+    "Win32_System_WinRT",
+] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 faro-ally-push = { path = "../plugins/push" }

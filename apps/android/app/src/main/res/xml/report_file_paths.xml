@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the problem report's folder in the cache can be handed to another app. -->
+<paths>
+    <cache-path name="reports" path="reports/" />
+</paths>

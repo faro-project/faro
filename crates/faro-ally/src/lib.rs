@@ -17,7 +17,9 @@
 //!   same instance, while it is pending.
 
 mod core;
+pub mod envelope;
 pub mod error;
+pub mod keyring;
 pub mod link;
 pub mod secrets;
 pub mod transport;
@@ -25,7 +27,14 @@ pub mod types;
 
 pub use crate::core::{Core, CoreOptions};
 pub use error::{CoreError, CoreResult};
+#[cfg(target_os = "linux")]
+pub use keyring::SecretServiceKeyring;
+pub use keyring::{Keyring, KeyringError, PlacedSecrets};
+#[cfg(windows)]
+pub use secrets::CredentialSecrets;
 #[cfg(target_vendor = "apple")]
 pub use secrets::KeychainSecrets;
-pub use secrets::{CachedSecrets, FileSecrets, MemorySecrets, SecretStore};
+pub use secrets::{
+    CachedSecrets, FileSecrets, MemorySecrets, SecretError, SecretPlace, SecretStore,
+};
 pub use types::*;

@@ -2,420 +2,51 @@ import XCTest
 @testable import FaroKit
 @testable import FaroKitApp
 
-/// The choice diff, the pending-change state machine and its clock edges
-/// (docs/IOS.md §9).
-final class ChoicesTests: XCTestCase {
-    private let hour: Int64 = 3600 * 1000
-    private let t0: Int64 = 1_800_000_000_000
-    private var counter = 0
+// The state machine itself (the choice diff, pending changes, the clock's
+// edges, the old file's migration) is tested where it lives, in Rust:
+// `crates/faro-mobile/tests/loosening.rs` and `faro-core`'s `loosening`
+// tests, which carry these cases over one for one. What is tested here is
+// what Swift keeps: the files, the lock and the hand-off to the engine.
 
-    private func id() -> String {
-        counter += 1
-        return "id\(counter)"
+/// An engine that returns what it is told and remembers what it was given.
+private final class FakeEngine: LooseningEngine, @unchecked Sendable {
+    var step = EngineStep(settingsJSON: "{}", pendingJSON: "{\"v\":2}", settingsChanged: false)
+    var old = false
+    var fail: Error?
+    private(set) var seen: [(settings: String, pending: String)] = []
+
+    func submit(settingsJSON: String, pendingJSON: String, draftJSON: String, nowMs: Int64) throws
+        -> (step: EngineStep, result: SubmitResult)
+    {
+        try record(settingsJSON, pendingJSON)
+        return (step, SubmitResult(appliedNow: 1))
     }
-
-    private func base(delay: Int = 24) -> FaroSettings {
-        FaroSettings(blockedCategories: ["gambling"], loosenDelayHours: delay)
+    func applyDue(settingsJSON: String, pendingJSON: String, nowMs: Int64) throws -> EngineStep {
+        try record(settingsJSON, pendingJSON)
+        return step
     }
-
-    // MARK: Which way a change goes
-
-    func testBlockingMoreIsTightening() {
-        var new = FaroSettings.default
-        new.blockedCategories = ["gambling"]
-        new.extraBlockedDomains = ["a.example"]
-        new.shieldApps = ["t1", "t2"]
-        new.maximumAppRating = 12
-        new.loosenDelayHours = 48
-        let d = ChoiceDiff.between(.default, new)
-        XCTAssertTrue(d.loosening.isEmpty)
-        XCTAssertEqual(Set(d.tightening.map(\.key)), [
-            "ios.category.gambling", "ios.site", "ios.apps", "ios.app_rating", "ios.delay_hours",
-        ])
-        let apps = d.tightening.first { $0.key == "ios.apps" }
-        XCTAssertEqual(apps?.old, "0")
-        XCTAssertEqual(apps?.new, "2")
+    func cancel(settingsJSON: String, pendingJSON: String, id: String, nowMs: Int64) throws
+        -> (step: EngineStep, result: CancelResult)
+    {
+        try record(settingsJSON, pendingJSON)
+        return (step, .cancelled)
     }
-
-    func testBlockingLessIsLoosening() {
-        var old = FaroSettings.default
-        old.loosenDelayHours = 48
-        old.blockedCategories = ["gambling"]
-        old.extraBlockedDomains = ["a.example"]
-        old.shieldApps = ["t1", "t2"]
-        old.maximumAppRating = 12
-        var new = FaroSettings.default
-        new.shieldApps = ["t1"]
-        new.denyExplicitContent = false
-        new.loosenDelayHours = 24
-        let d = ChoiceDiff.between(old, new)
-        XCTAssertTrue(d.tightening.isEmpty)
-        XCTAssertEqual(Set(d.loosening.map(\.key)), [
-            "ios.category.gambling", "ios.site", "ios.apps", "ios.app_rating", "ios.explicit_media", "ios.delay_hours",
-        ])
-        let site = d.loosening.first { $0.key == "ios.site" }
-        XCTAssertEqual(site?.old, "a.example")
-        XCTAssertNil(site?.new)
-        let rating = d.loosening.first { $0.key == "ios.app_rating" }
-        XCTAssertEqual(rating?.old, "12")
-        XCTAssertEqual(rating?.new, "off")
+    func waiting(pendingJSON: String, nowMs: Int64) throws -> [WaitingChange] {
+        [WaitingChange(id: "b", requestedAtMs: 0, takesEffectAtMs: 2, delaySecs: 1, changes: []),
+         WaitingChange(id: "a", requestedAtMs: 0, takesEffectAtMs: 1, delaySecs: 1, changes: [])]
     }
-
-    func testRatingDirections() {
-        func dir(_ a: Int?, _ b: Int?) -> String {
-            let d = ChoiceDiff.between(FaroSettings(maximumAppRating: a), FaroSettings(maximumAppRating: b))
-            return d.tightening.isEmpty ? (d.loosening.isEmpty ? "same" : "loosen") : "tighten"
-        }
-        XCTAssertEqual(dir(nil, 17), "tighten")
-        XCTAssertEqual(dir(17, 12), "tighten")
-        XCTAssertEqual(dir(12, 17), "loosen")
-        XCTAssertEqual(dir(4, nil), "loosen")
-        // "All" (1000) and off are the same thing.
-        XCTAssertEqual(dir(nil, 1000), "same")
-        // A number between ratings rounds up, as the plan does.
-        XCTAssertEqual(dir(10, 12), "same")
+    func isOldFormat(pendingJSON: String) -> Bool { old }
+    func claimEvents(pendingJSON: String, nowMs: Int64) throws
+        -> (pendingJSON: String, migration: LooseningMigration?, events: [SettingsEvent])
+    {
+        (step.pendingJSON, nil, [])
     }
+    func completeEvents(pendingJSON: String, ids: [String], nowMs: Int64) throws -> String { "{\"done\":true}" }
+    func releaseEvents(pendingJSON: String, ids: [String], nowMs: Int64) throws -> String { pendingJSON }
 
-    func testShorteningTheDelayIsALoosening() {
-        let d = ChoiceDiff.between(base(delay: 48), base(delay: 24))
-        XCTAssertEqual(d.loosening.map(\.key), ["ios.delay_hours"])
-        XCTAssertEqual(d.loosening.first?.old, "48")
-        XCTAssertEqual(d.loosening.first?.new, "24")
-        XCTAssertTrue(ChoiceDiff.between(base(delay: 24), base(delay: 72)).loosening.isEmpty)
-        // Out of range values are held to 24...72: nothing waits less than a day.
-        XCTAssertTrue(ChoiceDiff.between(base(delay: 72), base(delay: 500)).isEmpty)
-        XCTAssertTrue(ChoiceDiff.between(base(delay: 24), base(delay: 0)).isEmpty)
-        XCTAssertEqual(base(delay: -3).loosenDelaySecs, 24 * 3600)
-        XCTAssertEqual(base(delay: 500).loosenDelaySecs, 72 * 3600)
-    }
-
-    /// One rule for a delay wherever it is read: the saved settings, a
-    /// change applied, and a change compared.
-    func testADelayIsHeldToTwentyFourToSeventyTwoHours() {
-        for (hours, held) in [(-3, 24), (0, 24), (23, 24), (24, 24), (72, 72), (73, 72), (500, 72)] {
-            XCTAssertEqual(FaroSettings.clampDelayHours(hours), held, "\(hours)")
-            XCTAssertEqual(base(delay: hours).loosenDelaySecs, Int64(held) * 3600, "\(hours)")
-            var applied = base(delay: 24)
-            applied.apply(SettingOp(field: .delayHours, value: String(hours)))
-            XCTAssertEqual(applied.loosenDelayHours, held, "\(hours)")
-        }
-    }
-
-    func testSwappingAnAppIsBothAndTheCountsChain() {
-        var old = FaroSettings.default
-        old.shieldApps = ["a", "b"]
-        var new = FaroSettings.default
-        new.shieldApps = ["a", "c"]
-        let d = ChoiceDiff.between(old, new)
-        XCTAssertEqual(d.tightening.map { [$0.old, $0.new] }, [["2", "3"]])
-        XCTAssertEqual(d.loosening.map { [$0.old, $0.new] }, [["3", "2"]])
-    }
-
-    func testNothingChangedIsEmpty() {
-        XCTAssertTrue(ChoiceDiff.between(base(), base()).isEmpty)
-        // The generation and the allow list aren't choices.
-        var b = base()
-        b.generation = 9
-        b.allowedDomains = ["x.example"]
-        XCTAssertTrue(ChoiceDiff.between(base(), b).isEmpty)
-    }
-
-    func testChunksStayWithinWhatAnEventCarries() {
-        var new = FaroSettings.default
-        new.extraBlockedDomains = (0..<70).map { "site\($0).example" }
-        let d = ChoiceDiff.between(.default, new)
-        let chunks = ChoiceDiff.chunks(d.tightening)
-        XCTAssertEqual(chunks.map(\.count), [32, 32, 6])
-    }
-
-    func testEveryKeyFitsTheCoreLimits() {
-        // faro-mobile: keys of 1-64 of [A-Za-z0-9_.-], values at most 512 bytes.
-        var new = FaroSettings.default
-        new.blockedCategories = IosSettingKey.optionalCategories
-        new.extraBlockedDomains = ["a.example"]
-        new.shieldApps = ["x"]
-        new.shieldAppCategories = ["x"]
-        new.shieldWebDomains = ["x"]
-        new.shieldWebDomainCategories = ["x"]
-        for c in ChoiceDiff.between(.default, new).tightening {
-            XCTAssertLessThanOrEqual(c.key.count, 64)
-            XCTAssertTrue(c.key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_.-".contains($0)) })
-            XCTAssertTrue(c.key.hasPrefix("ios."))
-        }
-    }
-
-    // MARK: Submitting
-
-    func testTighteningAppliesAtOnceAndIsOneEvent() {
-        var s = FaroSettings.default
-        var p = PendingState()
-        var draft = s
-        draft.blockedCategories = ["gambling"]
-        let r = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        XCTAssertEqual(s.blockedCategories, ["gambling"])
-        XCTAssertEqual(s.generation, 1)
-        XCTAssertTrue(p.items.isEmpty)
-        XCTAssertEqual(r.appliedNow.count, 1)
-        XCTAssertEqual(p.events.map(\.kind), [.tightened])
-        XCTAssertNil(p.events[0].takesEffectAtMs)
-    }
-
-    func testLooseningWaitsForTheDelay() {
-        var s = base()
-        var p = PendingState()
-        var draft = s
-        draft.blockedCategories = []
-        let r = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        // Nothing changed yet, and the request is on the way out.
-        XCTAssertEqual(s.blockedCategories, ["gambling"])
-        XCTAssertEqual(s.generation, 0)
-        XCTAssertEqual(r.waiting.count, 1)
-        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 24 * hour)
-        XCTAssertEqual(p.items[0].delaySecs, 86400)
-        let e = p.events[0]
-        XCTAssertEqual(e.kind, .loosenRequested)
-        XCTAssertEqual(e.requestedAtMs, t0)
-        XCTAssertEqual(e.takesEffectAtMs, t0 + 24 * hour)
-        XCTAssertEqual(e.delaySecs, 86400)
-        XCTAssertEqual(e.changes.first?.key, "ios.category.gambling")
-        XCTAssertEqual(e.changes.first?.old, "blocked")
-        XCTAssertEqual(e.changes.first?.new, "allowed")
-    }
-
-    func testMixedSaveTightensNowAndWaitsOnTheRest() {
-        var s = base()
-        var p = PendingState()
-        var draft = s
-        draft.blockedCategories = []
-        draft.extraBlockedDomains = ["new.example"]
-        _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        XCTAssertEqual(s.extraBlockedDomains, ["new.example"])
-        XCTAssertEqual(s.blockedCategories, ["gambling"])
-        XCTAssertEqual(p.events.map(\.kind), [.tightened, .loosenRequested])
-    }
-
-    /// Settings saved when 0 was allowed still wait the minimum day.
-    func testASavedZeroDelayWaitsADay() {
-        var s = base(delay: 0)
-        var p = PendingState()
-        var draft = s
-        draft.blockedCategories = []
-        let r = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        XCTAssertEqual(s.blockedCategories, ["gambling"])
-        XCTAssertTrue(r.loosenedNow.isEmpty)
-        XCTAssertEqual(p.items.count, 1)
-        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 24 * hour)
-        XCTAssertEqual(p.items[0].delaySecs, 24 * 3600)
-        XCTAssertEqual(p.events.map(\.kind), [.loosenRequested])
-    }
-
-    func testShorteningTheDelayWaitsOutTheOldDelay() {
-        var s = base(delay: 48)
-        var p = PendingState()
-        var draft = s
-        draft.loosenDelayHours = 24
-        _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        XCTAssertEqual(s.loosenDelayHours, 48)
-        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 48 * hour)
-        // Until it applies, a loosening still waits the full two days.
-        var draft2 = s
-        draft2.blockedCategories = []
-        _ = p.submit(draft2, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertEqual(p.items.last?.takesEffectAtMs, t0 + 49 * hour)
-        _ = p.applyDue(to: &s, nowMs: t0 + 48 * hour, newID: id)
-        XCTAssertEqual(s.loosenDelayHours, 24)
-    }
-
-    func testAskingAgainForTheSameLooseningDoesNothing() {
-        var s = base()
-        var p = PendingState()
-        var draft = s
-        draft.blockedCategories = []
-        _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        let r = p.submit(draft, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertTrue(r.isEmpty)
-        XCTAssertEqual(p.items.count, 1)
-        XCTAssertEqual(p.items[0].takesEffectAtMs, t0 + 24 * hour)
-        XCTAssertEqual(p.events.count, 1)
-    }
-
-    func testChangingTheSameSettingAgainDropsTheWaitingOne() {
-        var s = FaroSettings(maximumAppRating: 12, loosenDelayHours: 24)
-        var p = PendingState()
-        var draft = s
-        draft.maximumAppRating = nil
-        _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        // The member thinks again and tightens it further instead.
-        var draft2 = s
-        draft2.maximumAppRating = 9
-        let r = p.submit(draft2, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertEqual(r.superseded.count, 1)
-        XCTAssertTrue(p.items.isEmpty)
-        XCTAssertEqual(s.maximumAppRating, 9)
-        XCTAssertEqual(p.events.map(\.kind), [.loosenRequested, .loosenCancelled, .tightened])
-        // Later, nothing is left to apply.
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: t0 + 48 * hour, newID: id))
-        XCTAssertEqual(s.maximumAppRating, 9)
-    }
-
-    func testAnotherSiteDoesNotDropTheWaitingOne() {
-        var s = FaroSettings(extraBlockedDomains: ["a.example", "b.example"], loosenDelayHours: 24)
-        var p = PendingState()
-        var draft = s
-        draft.extraBlockedDomains = ["b.example"]
-        _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        var draft2 = s
-        draft2.extraBlockedDomains = ["a.example", "b.example", "c.example"]
-        _ = p.submit(draft2, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertEqual(p.items.count, 1, "removing a.example still waits")
-        XCTAssertEqual(s.extraBlockedDomains, ["a.example", "b.example", "c.example"])
-    }
-
-    // MARK: The clock
-
-    private func waitingGambling() -> (FaroSettings, PendingState) {
-        var s = base()
-        var p = PendingState()
-        var draft = s
-        draft.blockedCategories = []
-        _ = p.submit(draft, to: &s, nowMs: t0, newID: id)
-        return (s, p)
-    }
-
-    func testAppliesAtExactlyTheTimeNotBefore() {
-        var (s, p) = waitingGambling()
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: t0 + 24 * hour - 1, newID: id))
-        XCTAssertEqual(s.blockedCategories, ["gambling"])
-        XCTAssertTrue(p.applyDue(to: &s, nowMs: t0 + 24 * hour, newID: id))
-        XCTAssertEqual(s.blockedCategories, [])
-        XCTAssertEqual(s.generation, 1)
-        XCTAssertTrue(p.items.isEmpty)
-        let applied = p.events.last
-        XCTAssertEqual(applied?.kind, .loosenApplied)
-        XCTAssertEqual(applied?.requestedAtMs, t0)
-        XCTAssertEqual(applied?.takesEffectAtMs, t0 + 24 * hour)
-    }
-
-    func testAClockSetBackKeepsItWaiting() {
-        var (s, p) = waitingGambling()
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: t0 - 5 * hour, newID: id))
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: 0, newID: id))
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: -1, newID: id))
-        XCTAssertEqual(p.items.count, 1)
-        // Back to the real time, it still applies at its time.
-        XCTAssertTrue(p.applyDue(to: &s, nowMs: t0 + 24 * hour, newID: id))
-    }
-
-    func testAppliesWhenTheClockIsLongPast() {
-        // A phone that was off for a week.
-        var (s, p) = waitingGambling()
-        XCTAssertTrue(p.applyDue(to: &s, nowMs: t0 + 7 * 24 * hour, newID: id))
-        XCTAssertEqual(s.blockedCategories, [])
-    }
-
-    func testApplyingTwiceIsHarmlessAndSendsOneEvent() {
-        var (s, p) = waitingGambling()
-        XCTAssertTrue(p.applyDue(to: &s, nowMs: t0 + 25 * hour, newID: id))
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: t0 + 26 * hour, newID: id))
-        XCTAssertEqual(p.events.filter { $0.kind == .loosenApplied }.count, 1)
-        XCTAssertEqual(s.generation, 1)
-    }
-
-    func testSeveralDueTogetherApplyInOrder() {
-        var s = FaroSettings(extraBlockedDomains: ["a.example", "b.example"], maximumAppRating: 9, loosenDelayHours: 24)
-        var p = PendingState()
-        var d1 = s
-        d1.extraBlockedDomains = ["b.example"]
-        _ = p.submit(d1, to: &s, nowMs: t0, newID: id)
-        var d2 = s
-        d2.maximumAppRating = nil
-        _ = p.submit(d2, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertTrue(p.applyDue(to: &s, nowMs: t0 + 30 * hour, newID: id))
-        XCTAssertEqual(s.extraBlockedDomains, ["b.example"])
-        XCTAssertNil(s.maximumAppRating)
-        XCTAssertEqual(p.events.filter { $0.kind == .loosenApplied }.map { $0.changes.first?.key },
-                       ["ios.site", "ios.app_rating"])
-        XCTAssertEqual(s.generation, 1, "one save, however many were due")
-    }
-
-    func testAPendingLooseningAppliesToWhatTheSettingsAreByThen() {
-        var s = FaroSettings(extraBlockedDomains: ["a.example"], loosenDelayHours: 24)
-        var p = PendingState()
-        var d1 = s
-        d1.extraBlockedDomains = []
-        _ = p.submit(d1, to: &s, nowMs: t0, newID: id)
-        // Meanwhile the member blocks gambling.
-        var d2 = s
-        d2.blockedCategories = ["gambling"]
-        _ = p.submit(d2, to: &s, nowMs: t0 + hour, newID: id)
-        XCTAssertTrue(p.applyDue(to: &s, nowMs: t0 + 24 * hour, newID: id))
-        XCTAssertEqual(s.extraBlockedDomains, [])
-        XCTAssertEqual(s.blockedCategories, ["gambling"], "later choices survive")
-    }
-
-    // MARK: Cancelling
-
-    func testCancelBeforeItsTimeKeepsTheSetting() {
-        var (s, p) = waitingGambling()
-        let pid = p.items[0].id
-        XCTAssertEqual(p.cancel(pid, settings: &s, nowMs: t0 + hour, newID: id), .cancelled)
-        XCTAssertTrue(p.items.isEmpty)
-        let e = p.events.last
-        XCTAssertEqual(e?.kind, .loosenCancelled)
-        XCTAssertEqual(e?.cancelledAtMs, t0 + hour)
-        XCTAssertEqual(e?.requestedAtMs, t0)
-        XCTAssertEqual(e?.takesEffectAtMs, t0 + 24 * hour)
-        XCTAssertFalse(p.applyDue(to: &s, nowMs: t0 + 48 * hour, newID: id))
-        XCTAssertEqual(s.blockedCategories, ["gambling"])
-    }
-
-    func testCancelAtExactlyItsTimeIsTooLate() {
-        var (s, p) = waitingGambling()
-        let pid = p.items[0].id
-        XCTAssertEqual(p.cancel(pid, settings: &s, nowMs: t0 + 24 * hour, newID: id), .alreadyApplied)
-        XCTAssertEqual(s.blockedCategories, [])
-        XCTAssertEqual(p.cancel(pid, settings: &s, nowMs: t0 + 25 * hour, newID: id), .notFound)
-    }
-
-    func testCancelOneMillisecondBeforeStillWorks() {
-        var (s, p) = waitingGambling()
-        XCTAssertEqual(p.cancel(p.items[0].id, settings: &s, nowMs: t0 + 24 * hour - 1, newID: id), .cancelled)
-    }
-
-    func testCancelWithAClockSetBack() {
-        var (s, p) = waitingGambling()
-        XCTAssertEqual(p.cancel(p.items[0].id, settings: &s, nowMs: 0, newID: id), .cancelled)
-    }
-
-    // MARK: Sending events
-
-    func testClaimsAreExclusiveUntilTheLeaseRunsOut() {
-        var (_, p) = waitingGambling()
-        let first = p.claimEvents(nowMs: t0)
-        XCTAssertEqual(first.count, 1)
-        // Another process looks while the first is sending.
-        XCTAssertTrue(p.claimEvents(nowMs: t0 + 1000).isEmpty)
-        // It died: after the lease the event is up for grabs again.
-        XCTAssertEqual(p.claimEvents(nowMs: t0 + PendingState.claimLeaseMs).count, 1)
-        // A clock set back doesn't hide it forever either.
-        XCTAssertEqual(p.claimEvents(nowMs: t0 - 1).count, 1)
-    }
-
-    func testCompleteAndRelease() {
-        var (_, p) = waitingGambling()
-        let e = p.claimEvents(nowMs: t0)
-        p.release(Set(e.map(\.id)))
-        XCTAssertEqual(p.claimEvents(nowMs: t0 + 1).count, 1)
-        p.complete(Set(e.map(\.id)))
-        XCTAssertTrue(p.events.isEmpty)
-        XCTAssertTrue(p.claimEvents(nowMs: t0 + 2).isEmpty)
-    }
-
-    func testStateRoundTripsThroughJSON() throws {
-        var (_, p) = waitingGambling()
-        _ = p.claimEvents(nowMs: t0)
-        let data = try JSONEncoder().encode(p)
-        XCTAssertEqual(try JSONDecoder().decode(PendingState.self, from: data), p)
+    private func record(_ s: String, _ p: String) throws {
+        if let fail { throw fail }
+        seen.append((s, p))
     }
 }
 
@@ -423,83 +54,111 @@ final class ChoicesTests: XCTestCase {
 final class ChoicesStoreTests: TemporaryRootTestCase {
     override var rootPrefix: String { "faro-choices" }
     private let t0: Int64 = 1_800_000_000_000
-    private let hour: Int64 = 3600 * 1000
 
-    private func store(settings: FaroSettings? = FaroSettings(loosenDelayHours: 24)) throws -> ChoicesStore {
+    private func store(
+        _ engine: LooseningEngine?, settings: FaroSettings? = FaroSettings(loosenDelayHours: 24)
+    ) throws -> ChoicesStore {
         let group = AppGroup(root: root)
         if let settings { try SettingsStore(group: group).save(settings) }
-        return ChoicesStore(group: group)
+        return ChoicesStore(group: group, engine: engine)
     }
 
     func testNothingToDoBeforeSetup() throws {
-        let s = try store(settings: nil)
-        XCTAssertThrowsError(try s.read()) { XCTAssertEqual($0 as? ChoicesStore.StoreError, .notSetUp) }
-        XCTAssertThrowsError(try s.applyDue(nowMs: t0))
+        let s = try store(FakeEngine(), settings: nil)
+        XCTAssertThrowsError(try s.read(nowMs: t0)) { XCTAssertEqual($0 as? ChoicesStore.StoreError, .notSetUp) }
+        XCTAssertThrowsError(try s.applyDue(nowMs: t0)) { XCTAssertEqual($0 as? ChoicesStore.StoreError, .notSetUp) }
     }
 
-    func testSubmitWritesTheSettingsAndTheFilterFile() throws {
-        let s = try store()
-        var draft = FaroSettings(loosenDelayHours: 24)
-        draft.blockedCategories = ["gambling"]
-        draft.extraBlockedDomains = ["bad.example"]
-        _ = try s.submit(draft, nowMs: t0)
-        let loaded = try SettingsStore(group: s.group).load()
-        XCTAssertEqual(loaded?.blockedCategories, ["gambling"])
-        XCTAssertEqual(loaded?.generation, 1)
+    func testTheMonitorHasNoEngineAndOnlyReads() throws {
+        let s = try store(nil)
+        let r = try s.read(nowMs: t0)
+        XCTAssertEqual(r.settings.loosenDelayHours, 24)
+        XCTAssertTrue(r.waiting.isEmpty)
+        XCTAssertThrowsError(try s.applyDue(nowMs: t0)) { XCTAssertEqual($0 as? ChoicesStore.StoreError, .noEngine) }
+    }
+
+    func testWaitingIsSoonestFirst() throws {
+        XCTAssertEqual(try store(FakeEngine()).read(nowMs: t0).waiting.map(\.id), ["a", "b"])
+    }
+
+    func testAStepThatChangesTheSettingsWritesThemAndTheFilterFile() throws {
+        let e = FakeEngine()
+        var changed = FaroSettings(loosenDelayHours: 24)
+        changed.blockedCategories = ["gambling"]
+        changed.extraBlockedDomains = ["bad.example"]
+        e.step = EngineStep(settingsJSON: changed.jsonText, pendingJSON: "{\"v\":2}", settingsChanged: true)
+        let s = try store(e)
+        let applied = try s.applyDue(nowMs: t0)
+        XCTAssertEqual(applied?.blockedCategories, ["gambling"])
+        XCTAssertEqual(try SettingsStore(group: s.group).load()?.blockedCategories, ["gambling"])
         let filter = try JSONSerialization.jsonObject(with: Data(contentsOf: s.group.filterConfigFile)) as? [String: Any]
         XCTAssertEqual(filter?["categories"] as? [String], ["gambling"])
         XCTAssertEqual(filter?["block"] as? [String], ["bad.example"])
+        XCTAssertEqual(try String(contentsOf: s.pendingFile), "{\"v\":2}")
     }
 
-    func testTheMonitorAppliesAndTheAppSendsTheEvent() throws {
-        let s = try store(settings: FaroSettings(blockedCategories: ["gambling"], loosenDelayHours: 24))
-        var draft = FaroSettings(blockedCategories: [], loosenDelayHours: 24)
-        draft.generation = 0
-        _ = try s.submit(draft, nowMs: t0)
-        // The request goes out when the app has the core.
-        let sent = try s.claimEvents(nowMs: t0)
-        XCTAssertEqual(sent.map(\.kind), [.loosenRequested])
-        try s.completeEvents(Set(sent.map(\.id)))
-
-        // A day later the monitor (a separate value, as in another process).
-        let monitor = ChoicesStore(group: AppGroup(root: root))
-        XCTAssertNil(try monitor.applyDue(nowMs: t0 + 23 * hour))
-        let applied = try monitor.applyDue(nowMs: t0 + 24 * hour)
-        XCTAssertEqual(applied?.blockedCategories, [])
-        // The DNS filter's file followed.
-        let filter = try JSONSerialization.jsonObject(with: Data(contentsOf: s.group.filterConfigFile)) as? [String: Any]
-        XCTAssertEqual(filter?["categories"] as? [String], [])
-
-        // The tunnel (or the app) turns the request file into the event.
-        let events = try s.claimEvents(nowMs: t0 + 25 * hour)
-        XCTAssertEqual(events.map(\.kind), [.loosenApplied])
-        XCTAssertTrue(try s.claimEvents(nowMs: t0 + 25 * hour).isEmpty, "claimed, so the other one waits")
-        try s.completeEvents(Set(events.map(\.id)))
-        XCTAssertTrue(try s.read().pending.events.isEmpty)
+    func testAStepThatChangesNothingLeavesTheFilesAlone() throws {
+        let e = FakeEngine()
+        e.step = EngineStep(settingsJSON: "{}", pendingJSON: "", settingsChanged: false)
+        let s = try store(e)
+        let before = try Data(contentsOf: s.group.settingsFile)
+        XCTAssertNil(try s.applyDue(nowMs: t0))
+        XCTAssertEqual(try Data(contentsOf: s.group.settingsFile), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.pendingFile.path), "same text: nothing written")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.group.filterConfigFile.path))
     }
 
-    func testCancelThroughTheStore() throws {
-        let s = try store(settings: FaroSettings(blockedCategories: ["gambling"], loosenDelayHours: 24))
-        _ = try s.submit(FaroSettings(blockedCategories: [], loosenDelayHours: 24), nowMs: t0)
-        let pid = try XCTUnwrap(try s.read().pending.items.first?.id)
-        XCTAssertEqual(try s.cancel(pid, nowMs: t0 + hour), .cancelled)
-        XCTAssertNil(try s.applyDue(nowMs: t0 + 48 * hour))
-        XCTAssertEqual(try s.read().settings.blockedCategories, ["gambling"])
+    func testTheEngineSeesTheFilesAsTheyAre() throws {
+        let e = FakeEngine()
+        let s = try store(e)
+        try Data("PENDING".utf8).write(to: s.pendingFile)
+        _ = try s.applyDue(nowMs: t0)
+        XCTAssertEqual(e.seen.first?.pending, "PENDING")
+        XCTAssertTrue(e.seen.first?.settings.contains("loosenDelayHours") == true)
     }
 
-    func testTwoProcessesNeverApplyTheSameLooseningTwice() throws {
-        let s = try store(settings: FaroSettings(blockedCategories: ["gambling"], loosenDelayHours: 24))
-        _ = try s.submit(FaroSettings(blockedCategories: [], loosenDelayHours: 24), nowMs: t0)
-        let group = AppGroup(root: root)
-        let results = Results()
-        DispatchQueue.concurrentPerform(iterations: 8) { _ in
-            let applied = (try? ChoicesStore(group: group).applyDue(nowMs: t0 + 25 * hour)) ?? nil
-            results.add(applied != nil)
-        }
-        XCTAssertEqual(results.trueCount, 1)
-        let st = try s.read()
-        XCTAssertEqual(st.pending.events.filter { $0.kind == .loosenApplied }.count, 1)
-        XCTAssertEqual(st.settings.generation, 1)
+    func testAnOldPendingFileIsKeptAsV1Once() throws {
+        let e = FakeEngine()
+        e.old = true
+        let s = try store(e)
+        try Data("OLD".utf8).write(to: s.pendingFile)
+        _ = try s.applyDue(nowMs: t0)
+        XCTAssertEqual(try String(contentsOf: s.oldPendingFile), "OLD")
+        XCTAssertEqual(try String(contentsOf: s.pendingFile), "{\"v\":2}")
+        // Not overwritten by a later step.
+        try Data("OLD2".utf8).write(to: s.pendingFile)
+        e.step = EngineStep(settingsJSON: "{}", pendingJSON: "{\"v\":3}", settingsChanged: false)
+        _ = try s.applyDue(nowMs: t0)
+        XCTAssertEqual(try String(contentsOf: s.oldPendingFile), "OLD")
+    }
+
+    func testWhenTheEngineRefusesNothingIsWritten() throws {
+        struct Refused: Error {}
+        let e = FakeEngine()
+        e.fail = Refused()
+        let s = try store(e)
+        try Data(#"{"version":99}"#.utf8).write(to: s.pendingFile)
+        XCTAssertThrowsError(try s.submit(FaroSettings(blockedCategories: ["gambling"]), nowMs: t0))
+        XCTAssertEqual(try String(contentsOf: s.pendingFile), #"{"version":99}"#)
+    }
+
+    func testWhatTheMigrationCouldNotKeepIsShownUntilDismissed() throws {
+        let e = FakeEngine()
+        e.step = EngineStep(
+            settingsJSON: "{}", pendingJSON: "{}", settingsChanged: false,
+            migration: LooseningMigration(kept: 1, cancelled: 1, lost: 0))
+        let s = try store(e)
+        XCTAssertNil(s.migrationNotice())
+        _ = try s.applyDue(nowMs: t0)
+        XCTAssertEqual(s.migrationNotice()?.cancelled, 1)
+        s.clearMigrationNotice()
+        XCTAssertNil(s.migrationNotice())
+    }
+
+    func testCompleteWritesWhatTheEngineReturns() throws {
+        let s = try store(FakeEngine())
+        try s.completeEvents(["x"], nowMs: t0)
+        XCTAssertEqual(try String(contentsOf: s.pendingFile), "{\"done\":true}")
     }
 
     func testAnOldSettingsFileStillReads() throws {
@@ -510,19 +169,6 @@ final class ChoicesStoreTests: TemporaryRootTestCase {
         XCTAssertEqual(loaded?.blockedCategories, [])
         XCTAssertEqual(loaded?.generation, 0)
     }
-
-    func testANewerPendingFileIsNotOverwritten() throws {
-        let s = try store()
-        try Data(#"{"version":99,"items":[],"events":[]}"#.utf8).write(to: s.pendingFile)
-        XCTAssertThrowsError(try s.submit(FaroSettings(blockedCategories: ["gambling"]), nowMs: t0))
-    }
-}
-
-private final class Results: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [Bool] = []
-    func add(_ v: Bool) { lock.lock(); values.append(v); lock.unlock() }
-    var trueCount: Int { values.filter { $0 }.count }
 }
 
 final class TunnelConfigTests: XCTestCase {
@@ -563,6 +209,44 @@ final class TunnelConfigTests: XCTestCase {
         XCTAssertNil(TunnelConfig.choose(provider: nil, fileJSON: nil, fileGeneration: nil))
         XCTAssertNil(TunnelConfig.choose(provider: ["filter": 5], fileJSON: nil, fileGeneration: nil))
         XCTAssertEqual(TunnelConfig.choose(provider: ["filter": "{}"], fileJSON: nil, fileGeneration: nil), "{}")
+    }
+
+    func testTheWebListCopyIsAPropertyListWithItsVersion() throws {
+        let web = TunnelConfig.WebPart(json: "{\"block\":[\"web.example\"]}", version: 7)
+        let cfg = TunnelConfig.providerConfiguration(for: .default, web: web)
+        XCTAssertTrue(PropertyListSerialization.propertyList(cfg, isValidFor: .binary))
+        XCTAssertEqual(cfg[TunnelConfig.webFilterKey] as? String, web.json)
+        XCTAssertEqual(TunnelConfig.webListVersion(cfg), 7)
+        // Without a list: no copy, as before.
+        let none = TunnelConfig.providerConfiguration(for: .default)
+        XCTAssertNil(none[TunnelConfig.webFilterKey])
+        XCTAssertNil(TunnelConfig.webListVersion(none))
+    }
+
+    func testTheTunnelTakesTheWebListFromTheCoreWhenItCanReadIt() {
+        let provider: [String: Any] = ["webFilter": "{\"block\":[\"old.example\"]}", "webListVersion": 3]
+        let core = TunnelConfig.WebPart(json: "{\"block\":[\"new.example\"]}", version: 4)
+        XCTAssertEqual(TunnelConfig.chooseWeb(provider: provider, core: core), core.json)
+        // Before the first unlock: the copy.
+        XCTAssertEqual(TunnelConfig.chooseWeb(provider: provider, core: nil), "{\"block\":[\"old.example\"]}")
+        XCTAssertNil(TunnelConfig.chooseWeb(provider: nil, core: nil))
+        // A core with no list says so, whatever the copy holds.
+        let empty = TunnelConfig.WebPart(json: "{}", version: nil)
+        XCTAssertEqual(TunnelConfig.chooseWeb(provider: provider, core: empty), "{}")
+    }
+
+    func testTheCopyIsSavedAgainOnlyWhenTheChoicesChanged() {
+        var s = FaroSettings.default
+        s.generation = 2
+        let web = TunnelConfig.WebPart(json: "{}", version: 1)
+        let a = TunnelConfig.providerConfiguration(for: s, web: web)
+        XCTAssertTrue(TunnelConfig.sameChoices(a, TunnelConfig.providerConfiguration(for: s, web: web)))
+        XCTAssertFalse(TunnelConfig.sameChoices(a, TunnelConfig.providerConfiguration(for: s)))
+        XCTAssertFalse(TunnelConfig.sameChoices(
+            a, TunnelConfig.providerConfiguration(for: s, web: .init(json: "{}", version: 2))))
+        s.generation = 3
+        XCTAssertFalse(TunnelConfig.sameChoices(a, TunnelConfig.providerConfiguration(for: s, web: web)))
+        XCTAssertFalse(TunnelConfig.sameChoices(nil, a))
     }
 
     func testPlanCarriesTheShieldTokensSorted() {

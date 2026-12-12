@@ -18,12 +18,14 @@
 //! | [`enroll_server`] | enrolling from the agent: the enroll socket, an administrator's approval |
 //! | [`source`] | the capture side: the agent over IPC, or an in-process platform |
 //! | [`model`] | the image classifier: the packaged model, its checks, `model-check` |
+//! | [`program_files`] | the installed service's check of its own program files: who may write them, and (macOS) their signature |
 //! | [`thresholds`] | `[dev_thresholds]`: lower detection thresholds, in `dev` builds only |
 //! | [`runtime`] | `run`: scheduler, detection, events, reports, uploads, heartbeats; `goodbye` |
 //! | [`status_view`] | `status`: the state directory and the running service's [`runtime::status`] report, as text or JSON |
 //! | [`diagnose`] | `diagnose`: a redacted problem report the member sees before it is written |
 //! | [`update`] | client self-update: verify against the project root, download, install; models and blocklists from the same channel ([`update::artifacts`]) |
 //! | [`win`] | Windows only: SYSTEM or not, sessions, which sessions have an agent, pipe-client tokens |
+//! | `version_floor` | Linux: the highest client version that has run here, and the report when it goes down |
 //! | [`logging`] | where the log goes (the packaged service's log file) and how much |
 //! | [`cli`] | the command line |
 //!
@@ -63,14 +65,19 @@ pub mod enroll;
 #[cfg(windows)]
 pub mod enroll_approval;
 pub mod enroll_server;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod logging;
 pub mod model;
+pub mod program_files;
 pub mod runtime;
 pub mod source;
 pub mod state;
 pub mod status_view;
 pub mod thresholds;
 pub mod update;
+#[cfg(any(target_os = "linux", test))]
+pub mod version_floor;
 #[cfg(windows)]
 pub mod win;
 

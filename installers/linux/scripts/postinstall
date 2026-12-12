@@ -1,0 +1,42 @@
+#!/bin/sh
+# After install or upgrade (LINUX.md §13.4): reload systemd, then start the
+# service on a first install, or restart it on an upgrade. The service
+# starts each session's agent itself, so nothing runs as the member here.
+#
+# How each package manager calls it:
+#   dpkg postinst:   configure <old version, empty on a first install>
+#   rpm %post:       1 on a first install, 2 or more on an upgrade
+#   pacman:          post_install <new version> (first install only;
+#                    an upgrade runs postupgrade)
+set -e
+
+first=1
+case "${1:-}" in
+    configure) [ -n "${2:-}" ] && first=0 ;;
+    abort-*) exit 0 ;;
+    [0-9]) [ "$1" -ge 2 ] && first=0 ;;
+esac
+
+# Who may change Faro's files is checked by the service (its integrity
+# loop): keep them root's.
+chown -R root:root /usr/lib/faro /usr/share/faro
+chmod -R go-w /usr/lib/faro /usr/share/faro
+
+if [ ! -d /run/systemd/system ]; then
+    # A container or a chroot: nothing to start.
+    exit 0
+fi
+systemctl daemon-reload || true
+if [ "$first" = 1 ]; then
+    systemctl enable --now faro-service.service
+    cat <<'MSG'
+
+Faro is installed and running. Enroll this computer from your Faro web
+app's link, or run: sudo faro-service enroll '<link>'
+
+On GNOME, log out and in once so the desktop loads Faro's extension.
+MSG
+else
+    systemctl try-restart faro-service.service
+fi
+exit 0

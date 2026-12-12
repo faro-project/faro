@@ -2,6 +2,7 @@
 //! types (apps/ally/README.md). Everything here is `snake_case` JSON.
 
 use crate::error::CoreError;
+use crate::secrets::SecretPlace;
 use faro_proto::push::{PushEnvironment, PushPlatform};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -116,6 +117,17 @@ pub struct AccountSummary {
     pub members: Vec<MemberCount>,
 }
 
+/// Where the session tokens are kept, for the pages to say (Settings, and
+/// the sign-in screen on Linux when there is no keyring).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SecretsStatus {
+    pub place: SecretPlace,
+    /// The secrets are in a file because no keyring was running at the
+    /// start, and one is now: they can be moved to it
+    /// (`secrets_move_to_keyring`).
+    pub keyring_offered: bool,
+}
+
 /// A link the app was opened with that the pages must handle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -128,6 +140,19 @@ pub enum PendingLink {
         instance_url: String,
         token: String,
     },
+    /// A click on a notification: open a member's feed (ALLY-APP.md §12).
+    Open {
+        account: String,
+        /// Without a trailing slash.
+        instance_url: String,
+        /// The instance's own name for itself, as text.
+        instance_name: String,
+        member_id: String,
+        member_name: String,
+        /// Ask the person first. False only for a link made by this run's
+        /// own notification, for the account that is open.
+        confirm: bool,
+    },
 }
 
 /// A notification the shell should show. Never anything decrypted: only
@@ -138,6 +163,9 @@ pub struct Notification {
     pub member_id: String,
     pub title: String,
     pub body: String,
+    /// What a click on it opens: a `faro-ally://open` link with this run's
+    /// nonce, for the shell to hand back to the core.
+    pub link: String,
 }
 
 /// What the core tells the shell as things happen.
@@ -226,6 +254,11 @@ pub enum BioMethod {
     TouchId,
     FaceId,
     OpticId,
+    /// Windows Hello: a face, a fingerprint or the Hello PIN. The app can't
+    /// ask for the first two alone.
+    WindowsHello,
+    /// Android's biometric prompt, with a Class 3 (strong) sensor.
+    AndroidBiometric,
 }
 
 /// The device's answer, without asking the person anything.
@@ -285,19 +318,36 @@ pub enum BioError {
 /// device itself has checked the person's fingerprint or face, for this
 /// one call, in hardware the app can't talk its way past; and what `seal`
 /// returns is useless on any other device and without that check.
+///
+/// Both `seal` and `open` may show the system's prompt and wait for the
+/// person, so neither may run on a thread the window needs.
+///
+/// `account` is the app's account id. Apple's enclave key travels inside
+/// the sealed copy, so it needs nothing from it; Windows Hello and the
+/// Android Keystore keep a key of their own for each account, under a name
+/// made from it.
 pub trait Biometrics: Send + Sync {
     fn device(&self) -> BioDevice;
-    /// Seal `secret` for `context`. Asks the person nothing.
-    fn seal(&self, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError>;
+    /// Seal `secret` for `context`. May ask the person: on Apple devices it
+    /// never does (it uses the enclave key's public half); on Windows and
+    /// Android sealing needs a check of its own (ALLY-APP.md §9.3). The
+    /// caller runs it off the window's thread.
+    fn seal(&self, account: &str, secret: &[u8], context: &[u8]) -> Result<Vec<u8>, BioError>;
     /// Open what `seal` made for the same `context`. The system asks for
     /// the fingerprint or face, showing `reason`, and this call waits for
     /// the answer: it must not run on a thread the window needs.
     fn open(
         &self,
+        account: &str,
         sealed: &[u8],
         context: &[u8],
         reason: &str,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, BioError>;
+    /// The account's sealed copy was deleted: delete the device key that
+    /// opened it too, if it lives outside the copy. Asks the person
+    /// nothing, and has nothing to report: a key that stays is useless
+    /// without its copy.
+    fn discard(&self, account: &str);
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +416,10 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct AccountsFile {
     pub v: u32,
+    /// Where the secrets were first kept, chosen once (Linux:
+    /// ALLY-APP.md §9.6) and never changed but by the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<SecretPlace>,
     #[serde(default)]
     pub active: Option<String>,
     #[serde(default)]

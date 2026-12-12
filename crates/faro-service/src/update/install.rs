@@ -17,9 +17,11 @@
 //! running as its child. On Windows ([`MsiInstaller`]) the service starts
 //! `msiexec` as a detached process outside its own job: the MSI stops this
 //! service, replaces it and starts the new one, and a failed install rolls
-//! back to the old service, which Windows Installer starts again. Linux
-//! doesn't self-update: its packages will come from the project's apt/dnf
-//! repository (§3.3).
+//! back to the old service, which Windows Installer starts again. On
+//! Linux (`super::linux_pkg::LinuxInstaller`, LINUX.md §12.1) the
+//! distribution's own tool installs the package from a one-shot transient
+//! unit, `faro-update.service`, started with `systemd-run`, for the same
+//! reason as on macOS.
 
 use super::signature::PackageCheckError;
 use faro_update::{TargetInfo, Version};
@@ -101,7 +103,34 @@ pub fn platform_installer(state_dir: &Path) -> Option<std::sync::Arc<dyn Install
         }
         None
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        use faro_platform_linux::layout::SERVICE_PROGRAM;
+        let packaged = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| p == Path::new(SERVICE_PROGRAM));
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let root = unsafe { libc::geteuid() } == 0;
+        if !(packaged && root) {
+            return None;
+        }
+        // A service no package database owns (copied by hand) doesn't
+        // update itself: there is no format to install.
+        let Some(format) = super::installed_format() else {
+            tracing::warn!("no package database owns this service: it won't install updates");
+            return None;
+        };
+        if super::linux_pkg::BUILD_POLICY == super::linux_pkg::KeyPolicy::RefuseAll {
+            tracing::warn!(
+                "this build has no Linux package key (FARO_LINUX_PACKAGE_KEY): it will refuse every update package"
+            );
+        }
+        Some(std::sync::Arc::new(super::linux_pkg::LinuxInstaller::new(
+            state_dir, format,
+        )))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = state_dir;
         None

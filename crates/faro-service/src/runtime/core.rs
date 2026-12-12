@@ -54,6 +54,9 @@
 //! timeline records which account was at the screen.
 
 use super::journal::{ReportDays, ReportJournal, SavedTimeline, DAY_MS};
+use super::monthly_notice::{
+    monthly_notice, Allies, Notices, AT_SCREEN_IDLE_SECS, NOTICES_FILE, NOTICE_CHECK_MS,
+};
 use super::net::OutboxHandle;
 use super::status::{ErrorSource, StatusTx};
 use super::supervisor::Supervisor;
@@ -344,10 +347,11 @@ struct Stall {
     reported: bool,
 }
 
-/// The login notice shown in every account's session (§12). The device
-/// knows the instance and its own name, and how many allies the member's
-/// manifest lists, but not their names (the manifest carries ids and keys
-/// only), so it says what it can say truthfully.
+/// The login notice shown in every account's session (§12). It says how
+/// many allies the member's manifest lists and never who they are:
+/// everyone who signs in to the computer sees it (IOS.md §19). The
+/// manifest does carry their names (format 4), for the web app and the
+/// iPhone's own notice.
 pub fn login_notice(
     instance_name: &str,
     device_name: &str,
@@ -566,6 +570,9 @@ pub struct Core {
     lock_disbelieved: bool,
     /// When the timeline is next saved (monotonic).
     next_timeline_save: u64,
+    /// When each account last got the monthly notice (§12).
+    notices: Notices,
+    next_notice_check: u64,
     last_tick_mono: Option<u64>,
     /// Finished report periods whose sealing failed, with their end.
     unsealed: Vec<(ReportJournal, i64)>,
@@ -581,6 +588,16 @@ pub struct Core {
     upload_poke: Arc<Notify>,
     status: StatusTx,
     swaps: Arc<Swaps>,
+}
+
+/// Whose screen a batch of frames shows.
+struct Origin {
+    /// The account's label.
+    account: Option<String>,
+    /// The foreground its agent reported.
+    context: ContextSignals,
+    /// A session in use besides the capture target.
+    peer: bool,
 }
 
 fn capture_reason(cause: CaptureCause) -> CaptureReason {
@@ -628,6 +645,15 @@ impl Core {
                     screen_granted: true,
                     ..SeenPermissions::default()
                 }
+            }
+        };
+        let notices = match p.state_dir.read_json::<Notices>(NOTICES_FILE) {
+            Ok(v) => v.unwrap_or_default(),
+            Err(e) => {
+                // Unreadable: start again from enrollment. At worst one
+                // notice comes early.
+                tracing::warn!(error = %e, "stored notice times unreadable");
+                Notices::default()
             }
         };
         Core {
@@ -678,6 +704,8 @@ impl Core {
             locked_active_ms: 0,
             lock_disbelieved: false,
             next_timeline_save: 0,
+            notices,
+            next_notice_check: 0,
             last_tick_mono: None,
             unsealed: Vec::new(),
             next_report_retry: 0,
@@ -1517,6 +1545,56 @@ impl Core {
         }
     }
 
+    /// Show the monthly notice (§12) in the session at the screen, if its
+    /// account is due one and someone is there to read it.
+    async fn monthly_notice(&mut self, wall: i64) {
+        let Some((session, account)) = self
+            .target
+            .as_ref()
+            .map(|t| (t.session.clone(), t.account.clone()))
+        else {
+            return;
+        };
+        if self.sleeping
+            || self.session.locked
+            || self.session.display_asleep
+            || self.session.idle_secs >= AT_SCREEN_IDLE_SECS
+            || !self
+                .notices
+                .due(&account, self.enrollment.enrolled_at_ms, wall)
+        {
+            return;
+        }
+        let allies = match self.recipients().await {
+            Some(s) => Allies::Count(s.allies().len()),
+            None => Allies::Unknown,
+        };
+        let (title, body) = monthly_notice(
+            &self.enrollment.instance_name,
+            &self.enrollment.instance_url,
+            &self.enrollment.device_name,
+            allies,
+        );
+        if self
+            .source_tx
+            .try_send(SourceCommand::ShowNotice {
+                session: Some(session),
+                title,
+                body,
+            })
+            .is_err()
+        {
+            // Try again at the next check.
+            tracing::warn!("cannot queue the monthly notice");
+            return;
+        }
+        self.notices.shown(&account, wall);
+        if let Err(e) = self.state_dir.write_json(NOTICES_FILE, &self.notices) {
+            // Not saved: the account may get it again after a restart.
+            tracing::warn!(error = %e, "cannot save the notice times");
+        }
+    }
+
     fn update_session_status(&self) {
         let missing: Vec<String> = self
             .absence
@@ -1696,6 +1774,10 @@ impl Core {
         }
         if wall >= self.journal.end_ms() {
             self.rollover(wall).await;
+        }
+        if mono >= self.next_notice_check {
+            self.next_notice_check = mono.saturating_add(NOTICE_CHECK_MS);
+            self.monthly_notice(wall).await;
         }
         if self
             .capture_in_flight
@@ -2246,21 +2328,68 @@ impl Core {
                 }
             },
         };
+        let origin = Origin {
+            account: self.target_account(),
+            context: self.context.clone(),
+            peer: false,
+        };
+        self.classify_frames(frames, info, continuation, origin)
+            .await;
+    }
+
+    /// Frames of a session in use that is not the capture target
+    /// ([`SourceEvent::SessionFrames`]): rated with that session's own
+    /// foreground and flagged with its account. The source asked for them
+    /// together with the target's capture, so they take that capture's
+    /// burst flag. They don't feed the schedule, which follows the target,
+    /// and no failure of theirs counts (see the event).
+    async fn on_session_frames(
+        &mut self,
+        account: &str,
+        frames: Vec<Frame>,
+        context: ContextSignals,
+    ) {
+        self.apply_swaps();
+        let info = self
+            .capture_in_flight
+            .map(|(_, info)| info)
+            .or(self.last_answered.map(|(_, info)| info))
+            .unwrap_or(CaptureInfo {
+                cause: CaptureCause::Scheduled,
+                burst: false,
+            });
+        let origin = Origin {
+            account: label(account),
+            context,
+            peer: true,
+        };
+        self.classify_frames(frames, info, false, origin).await;
+    }
+
+    /// Rate `frames` (one capture's, or a continuation of it) shown by
+    /// `origin`, journal the capture and flag what is found.
+    async fn classify_frames(
+        &mut self,
+        frames: Vec<Frame>,
+        info: CaptureInfo,
+        continuation: bool,
+        origin: Origin,
+    ) {
         let Some(mut det) = self.detector.take() else {
             // Only after a panic whose detector could not be rebuilt.
             drop(frames);
-            if !continuation {
+            if !continuation && !origin.peer {
                 self.capture_failed("no detector").await;
             }
             return;
         };
-        // A result must not carry over from one account's screen to another's.
-        let account = self.target_account();
-        if account != self.detector_account {
+        // A result must not carry over from one account's screen to
+        // another's.
+        if origin.account != self.detector_account {
             det.clear_cache();
-            self.detector_account = account;
+            self.detector_account = origin.account.clone();
         }
-        let signals = self.context.clone();
+        let signals = origin.context.clone();
         // Classification is CPU-bound (and ONNX later): off the async
         // threads. Each frame is moved into `process`, which zeroizes it.
         let joined = tokio::task::spawn_blocking(move || {
@@ -2291,12 +2420,12 @@ impl Core {
         self.note_model_health(&outcomes).await;
         let borderline = outcomes.iter().any(|o| o.borderline);
         let Some(best) = outcomes.into_iter().max_by_key(|o| o.rating) else {
-            if !continuation {
+            if !continuation && !origin.peer {
                 self.capture_failed("no frame could be classified").await;
             }
             return;
         };
-        if !continuation {
+        if !continuation && !origin.peer {
             let in_window = self.note_capture_outcome(false);
             // Re-armed once the window no longer holds enough failures.
             if in_window < self.capture_failure_threshold {
@@ -2306,33 +2435,38 @@ impl Core {
         }
         let mono = self.clock.mono_ms();
         let wall = self.clock.wall_ms();
-        self.scheduler.on_result(mono, best.rating, borderline);
+        if !origin.peer {
+            self.scheduler.on_result(mono, best.rating, borderline);
+        }
         // A continuation batch is more displays of a capture already
         // counted; it can still raise a flag for what those displays show.
         if !continuation {
             self.journal.capture(wall, best.rating);
-            if let Some(app) = &self.context.app {
+            if let Some(app) = &origin.context.app {
                 self.journal.app(app);
             }
-            if let Some(host) = self.context.browser.as_ref().and_then(url_host) {
+            if let Some(host) = origin.context.browser.as_ref().and_then(url_host) {
                 self.journal.domain(&host);
             }
+            let peer = origin.peer;
             self.status.update(|s| {
                 s.captures += 1;
-                s.capture.last_success_ms = Some(wall);
-                s.capture.consecutive_failures = 0;
+                if !peer {
+                    s.capture.last_success_ms = Some(wall);
+                    s.capture.consecutive_failures = 0;
+                }
             });
         }
         if best.rating >= Rating::Medium {
             let flag = FlagBody {
                 rating: best.rating,
                 reasons: best.reasons,
-                app: self.context.app.clone(),
-                window_title: self.context.window_title.clone(),
-                browser: self.context.browser.clone(),
+                app: origin.context.app.clone(),
+                window_title: origin.context.window_title.clone(),
+                browser: origin.context.browser.clone(),
                 thumbnail: best.thumbnail,
                 burst: info.burst,
-                account: self.target_account(),
+                account: origin.account,
             };
             // Kept for a retry if the commit fails.
             self.emit_queued(EventBody::Flag(flag.clone()), Follow::Flag(flag))
@@ -2419,6 +2553,12 @@ impl Core {
             }
             SourceEvent::CaptureTarget(t) => self.set_target(t),
             SourceEvent::Frames(frames) => self.on_frames(frames).await,
+            SourceEvent::SessionFrames {
+                account,
+                frames,
+                context,
+                ..
+            } => self.on_session_frames(&account, frames, context).await,
             SourceEvent::CaptureFailed { reason } => {
                 self.capture_in_flight = None;
                 self.capture_failed(&reason).await;

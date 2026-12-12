@@ -55,6 +55,10 @@ class PackagedAssets private constructor(
     }
 
     companion object {
+        /** The domain list the core loads (packaged, or later installed over the signed channel), or null if there is none. */
+        fun domainsManifestPath(context: Context): String? =
+            File(File(context.noBackupFilesDir, "faro"), "domains/domains.manifest.json").takeIf { it.isFile }?.path
+
         val MODEL = PackagedAssets("model/opennsfw", "models/opennsfw", listOf("opennsfw-int8.onnx", "manifest.json"))
         val DOMAINS = PackagedAssets("domains", "domains", listOf("domains.bin", "domains.manifest.json"))
 

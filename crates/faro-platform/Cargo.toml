@@ -19,6 +19,12 @@ zeroize.workspace = true
 # Reduces browser tab URLs to scheme and host (`browser_url`).
 url = "2.5"
 thiserror.workspace = true
+# Checksums in the problem report's zip (`zipw`).
+crc32fast = "1"
+
+# The Mac's and the iPhone's boot clock (`apple_boot_clock`: sysctlbyname).
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -6,10 +6,13 @@ name: Faro Ally
 # workspace members and are tested there; the pages' app build
 # (`npm run build:app`) is checked by ci.yml's `web` job too.
 #
-# Nothing here signs, bundles or publishes: it formats, lints, builds and
-# tests the shell on the two desktop systems it targets. The iPhone and
-# Android builds are not in CI yet (docs/ALLY-APP-PLAN.md §11); a release
-# dry run builds the Android APK (release.yml, `ally-android`).
+# Nothing here signs or publishes. `shell` formats, lints, builds and tests
+# the shell on Mac and Windows; `linux` does that in an Ubuntu 22.04
+# container and builds the .deb and .rpm; `arch` repacks the .deb for Arch;
+# `windows-installer` builds the installer and installs and removes it;
+# `android` and `iphone` build a debug app for an emulator and a Simulator
+# (docs/ALLY-APP-PLAN.md §9.1). A release dry run also builds the Android
+# APK (release.yml, `ally-android`).
 #
 # It runs on pushes to main, on pull requests that touch the shell, the
 # pages or the crates the shell depends on, and on manual dispatch. The
@@ -112,6 +115,14 @@ jobs:
       - name: Test
         working-directory: apps/ally/src-tauri
         run: cargo test --locked
+      # The core's store on this PC's Credential Manager (ALLY-APP.md §9.6).
+      # A hosted runner's session should have one; if a runner's has none the
+      # first run says so here, and the step is set to not fail the job until
+      # that is known (docs/ALLY-APP-PLAN.md WP13).
+      - name: Credential Manager store
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: cargo test --locked -p faro-ally --lib credential_manager -- --ignored
       # The Swift half of biometric unlock (ALLY-APP.md §9.3). A runner has
       # no Secure Enclave with a fingerprint, so the one test that seals to
       # a real one skips itself here.
@@ -119,3 +130,278 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: apps/ally/src-tauri/swift
         run: swift test
+
+  # Linux: the shell, its tests, and the .deb and .rpm (ALLY-APP.md §6.4.2).
+  # Built in an Ubuntu 22.04 container on the 24.04 runner: the oldest base
+  # is what makes one build install everywhere, and GitHub's own 22.04
+  # runner image is going away (the container, not the runner, pins it).
+  # The Secret Service test runs against gnome-keyring on a private session
+  # bus; the packages' metadata and .desktop file are checked, and the .deb
+  # is installed to see that it does.
+  linux:
+    name: shell (linux)
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 75
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config file xz-utils sudo \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev librsvg2-dev libxdo-dev \
+            libayatana-appindicator3-dev \
+            rpm cpio dpkg-dev \
+            dbus dbus-user-session gnome-keyring libsecret-1-0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the pages
+        working-directory: web
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            apps/ally/src-tauri
+            .
+      - name: Format
+        working-directory: apps/ally/src-tauri
+        run: cargo fmt --check
+      - name: Lint
+        working-directory: apps/ally/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Lint (development build)
+        working-directory: apps/ally/src-tauri
+        run: cargo clippy --locked --all-targets --features dev -- -D warnings
+      - name: Test
+        working-directory: apps/ally/src-tauri
+        run: cargo test --locked
+      # The core's tests, and its Secret Service store against a real one:
+      # gnome-keyring, unlocked with an empty password, on a session bus of
+      # its own (crates/faro-ally/src/keyring.rs).
+      - name: Test the core
+        run: cargo test --locked -p faro-ally
+      - name: Secret Service store
+        run: |
+          dbus-run-session -- bash -ec '
+            eval "$(echo -n | gnome-keyring-daemon --unlock --components=secrets)"
+            cargo test --locked -p faro-ally --lib secret_service -- --ignored
+          '
+      - name: Build the .deb and .rpm
+        working-directory: apps/ally
+        run: |
+          npm ci
+          npm run tauri build -- --bundles deb,rpm
+      - name: Check the packages
+        run: apps/ally/scripts/check-linux-packages.sh apps/ally/src-tauri/target/release/bundle
+      # Starts only as far as installing: the app needs a display.
+      - name: Install the .deb
+        run: |
+          apt-get install -y ./apps/ally/src-tauri/target/release/bundle/deb/*.deb
+          dpkg -l | grep -i faro
+          ls /usr/share/applications | grep -i faro
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ally-linux-packages-${{ github.sha }}
+          path: |
+            apps/ally/src-tauri/target/release/bundle/deb/*.deb
+            apps/ally/src-tauri/target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+          retention-days: 1
+
+  # Arch: the PKGBUILD (apps/ally/linux/arch) repacks the .deb the `linux`
+  # job built. makepkg, namcap and pacman -U in an Arch container; makepkg
+  # won't run as root, so a user makes the package.
+  arch:
+    name: package (arch)
+    needs: linux
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    steps:
+      - name: System packages
+        run: pacman -Syu --noconfirm --needed git namcap
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ally-linux-packages-${{ github.sha }}
+          path: ${{ runner.temp }}/packages
+      - name: A user to build as
+        run: |
+          useradd -m builder
+          cp -r apps/ally/linux/arch /home/builder/pkg
+          cp ${RUNNER_TEMP}/packages/deb/*.deb /home/builder/pkg/
+          chown -R builder:builder /home/builder/pkg
+      - name: makepkg
+        run: |
+          su builder -c '
+            set -e
+            cd ~/pkg
+            ./render.sh --deb ./*.deb
+            makepkg --printsrcinfo > .SRCINFO
+            makepkg --force --nodeps
+          '
+      - name: namcap
+        run: |
+          cd /home/builder/pkg
+          namcap PKGBUILD
+          namcap ./*.pkg.tar.zst
+      - name: Install it
+        run: |
+          pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.zst
+          pacman -Ql faro-ally-bin
+          pacman -Qi faro-ally-bin
+          grep -q 'x-scheme-handler/faro-ally' /usr/share/applications/*.desktop
+
+  # Windows: the NSIS installer, built unsigned (installers/windows/sign.ps1
+  # signs nothing without a provider and says so), then installed and
+  # removed silently for the current user, checking what it set up and what
+  # it leaves behind (apps/ally/scripts/check-windows-installer.ps1).
+  windows-installer:
+    name: installer (windows)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - shell: powershell
+        run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the pages
+        working-directory: web
+        shell: bash
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/ally/src-tauri
+      - name: Build the installer
+        working-directory: apps/ally
+        shell: bash
+        run: |
+          npm ci
+          npm run tauri build -- --bundles nsis
+      - name: Install, check, uninstall, check
+        shell: powershell
+        run: |
+          $installer = Get-ChildItem apps\ally\src-tauri\target\release\bundle\nsis\*-setup.exe
+          if (@($installer).Count -ne 1) { throw "expected one installer, found $(@($installer).Count)" }
+          apps\ally\scripts\check-windows-installer.ps1 -Installer $installer.FullName
+
+  # Android: the checks of apps/ally/scripts/check-android.sh (minimum
+  # Android, backups, the link filter), then a debug APK for an emulator
+  # (x86_64) and a phone (aarch64). It isn't started in an emulator here:
+  # that needs KVM, and the runner's image is the one place that may have
+  # it (ALLY-APP.md §17.1, N1).
+  android:
+    name: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The project says what it must
+        run: apps/ally/scripts/check-android.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the pages
+        working-directory: web
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Platform 36: Tauri's Android libraries ask to be compiled against it.
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0 ndk;30.0.16248370"
+      - name: Point the build at the NDK
+        run: echo "NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/ally/src-tauri
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build a debug APK
+        working-directory: apps/ally
+        run: |
+          npm ci
+          npm run tauri android build -- --apk --debug --target aarch64 --target x86_64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ally-android-debug-${{ github.sha }}
+          path: apps/ally/src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  # iPhone: a Simulator build with no team id and no signing, on GitHub's
+  # Xcode 27 image (as ci.yml's `ios`). `aps-environment` and the team id
+  # come from build settings (gen/apple/project.yml), so nothing is edited
+  # by hand for a release.
+  iphone:
+    name: iphone (simulator)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install xcodegen and CocoaPods
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          command -v pod >/dev/null 2>&1 || brew install cocoapods
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the pages
+        working-directory: web
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/ally/src-tauri
+      - name: Build for the Simulator
+        working-directory: apps/ally
+        run: |
+          npm ci
+          npm run tauri ios build -- --target aarch64-sim --debug --features dev
+      - name: The entitlements follow the build
+        run: apps/ally/scripts/check-apple-settings.sh

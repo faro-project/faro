@@ -1,0 +1,8 @@
+#!/bin/sh
+# pacman's post_upgrade (LINUX.md §13.4): restart the running service on
+# the new programs. dpkg and rpm run postinstall for an upgrade instead.
+set -e
+[ -d /run/systemd/system ] || exit 0
+systemctl daemon-reload || true
+systemctl try-restart faro-service.service
+exit 0

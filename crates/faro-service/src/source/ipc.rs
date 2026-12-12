@@ -43,7 +43,17 @@
 //!   session (the one at the screen; [`SourceEvent::CaptureTarget`]), and
 //!   only its frames, foreground, idle/lock and permission state reach the
 //!   core. Other agents' latest state is kept and replayed when their
-//!   session becomes active (fast user switching). Tamper signals are
+//!   session becomes active (fast user switching).
+//! * **Every session in use.** A session whose agent reports input within
+//!   [`IN_USE_IDLE_SECS`], an unlocked screen and an awake display is in use
+//!   ([`in_use`]). When the core asks for a capture, the source asks every
+//!   such session as well, and sends what comes back as
+//!   [`SourceEvent::SessionFrames`] with that agent's last foreground. The
+//!   target is the session at the screen, unless it reports it is not in use
+//!   while another session is, then the first of those (a locked console
+//!   with a Screen Sharing session in use: #210), so the schedule follows
+//!   the person who is working. A session that has told nothing yet counts
+//!   as in use only if it is the one at the screen. Tamper signals are
 //!   forwarded from every agent, labelled with the account, but only those
 //!   an agent may originate, bounded and rate-limited per connection
 //!   ([`super::agent_tamper`]).
@@ -167,6 +177,9 @@ const SESSION_RECHECK: Duration = Duration::from_secs(5);
 /// (at logout launchd stops the agent a moment before the session list
 /// changes) before calling the departure unexpected.
 const SESSION_END_GRACE: Duration = Duration::from_secs(10);
+/// How recent a session's input must be for it to be in use (the monthly
+/// notice's rule, `AT_SCREEN_IDLE_SECS`).
+pub const IN_USE_IDLE_SECS: u64 = crate::runtime::monthly_notice::AT_SCREEN_IDLE_SECS;
 /// Messages queued to one agent before it counts as stuck.
 const AGENT_QUEUE: usize = 16;
 /// Connections per socket waiting for their `Hello` at once; more are
@@ -224,6 +237,12 @@ macro_rules! refused {
 pub enum PeerPolicy {
     /// The binary's code signature must satisfy this designated requirement.
     CodeRequirement(String),
+    /// Linux, which has no code signature for a running process: the peer
+    /// must be an agent the service started itself, running the installed
+    /// agent file, which only root can change, with nobody tracing it
+    /// (LINUX.md §5.3, `crate::linux::check_spawned_peer`).
+    #[cfg(target_os = "linux")]
+    Spawned,
     /// The uid check only: a non-root service (which has nothing a user
     /// could not already do), or a `dev` build.
     UidOnly,
@@ -350,12 +369,21 @@ pub fn peer_policy(code_requirement: Option<&str>) -> Result<PeerPolicy, String>
     if !sessions::is_privileged() || cfg!(feature = "dev") {
         return Ok(PeerPolicy::UidOnly);
     }
-    Err(
-        "a root service needs `ipc.agent_requirement` (the agent's code-signing \
-         requirement) to tell the real agent from any program the user runs; \
-         only builds with the `dev` feature accept agents by uid alone"
-            .into(),
-    )
+    // Linux: the service starts every agent itself (LINUX.md §5.2), and
+    // that is what stands in for a signature.
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PeerPolicy::Spawned)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(
+            "a root service needs `ipc.agent_requirement` (the agent's code-signing \
+             requirement) to tell the real agent from any program the user runs; \
+             only builds with the `dev` feature accept agents by uid alone"
+                .into(),
+        )
+    }
 }
 
 /// Check `peer` against `policy` (after its uid was checked).
@@ -367,6 +395,10 @@ pub(crate) fn check_policy(
         Ok(PeerPolicy::UidOnly) => Ok(()),
         Ok(PeerPolicy::CodeRequirement(r)) => codesign::verify_peer(peer, r)
             .map_err(|e| IpcError::peer_rejected(format!("pid {:?}: {e}", peer.pid))),
+        #[cfg(target_os = "linux")]
+        Ok(PeerPolicy::Spawned) => {
+            crate::linux::check_spawned_peer(peer).map_err(IpcError::peer_rejected)
+        }
         Err(why) => Err(IpcError::peer_rejected(why.clone())),
     }
 }
@@ -611,6 +643,33 @@ struct Cached {
 }
 
 impl Cached {
+    /// Whether the session is in use by what its agent last said: `None`
+    /// before it has said anything.
+    fn in_use(&self) -> Option<bool> {
+        match self.session {
+            Some(SourceEvent::Session {
+                idle_secs,
+                locked,
+                display_asleep,
+            }) => Some(idle_secs < IN_USE_IDLE_SECS && !locked && !display_asleep),
+            _ => None,
+        }
+    }
+
+    /// The foreground the agent last reported.
+    fn context(&self) -> faro_detect::ContextSignals {
+        let mut c = faro_detect::ContextSignals::default();
+        if let Some(SourceEvent::Foreground { app, title }) = &self.foreground {
+            c.app = app.clone();
+            c.window_title = title.clone();
+        }
+        if let Some(SourceEvent::Browser(b)) = &self.browser {
+            // An empty context is how the agent says no tab is known.
+            c.browser = (*b != faro_proto::body::BrowserContext::default()).then(|| b.clone());
+        }
+        c
+    }
+
     fn replay(&self) -> Vec<SourceEvent> {
         [
             &self.permission,
@@ -692,6 +751,9 @@ struct ReachOutDone {
 /// An outstanding `CaptureNow`.
 #[derive(Debug, Clone, Copy)]
 struct Request {
+    /// Asked of a session in use that is not the capture target: its frames
+    /// are forwarded as [`SourceEvent::SessionFrames`].
+    peer: bool,
     /// When it was sent; the answer window runs from here.
     sent: Instant,
     /// The same moment on the clock agents stamp captures with.
@@ -707,6 +769,7 @@ struct Request {
 impl Request {
     fn new(sent_mono_ms: u64) -> Self {
         Request {
+            peer: false,
             sent: Instant::now(),
             sent_mono_ms,
             first: None,
@@ -717,6 +780,13 @@ impl Request {
 
     fn unanswered(&self) -> bool {
         self.first.is_none()
+    }
+
+    fn for_peer(sent_mono_ms: u64) -> Self {
+        Request {
+            peer: true,
+            ..Request::new(sent_mono_ms)
+        }
     }
 }
 
@@ -944,14 +1014,32 @@ impl Run {
     /// target's departure is still being classified, keep it: the core
     /// hears the departure first, then the change.
     async fn sync_target(&mut self) -> Step {
-        let desired = self
+        let in_use_state = |id: &str| self.agents.get(id).and_then(|a| a.cached.in_use());
+        let at_screen = self
             .sessions
             .iter()
-            .find(|s| s.active && self.agents.contains_key(&s.id))
-            .map(|s| CaptureTarget {
-                session: s.id.clone(),
-                account: s.account.clone(),
-            });
+            .find(|s| s.active && self.agents.contains_key(&s.id));
+        // The session at the screen, unless it has said it is not in use
+        // while another session has said it is.
+        let busy_elsewhere = self.sessions.iter().find(|s| {
+            Some(&s.id) != at_screen.map(|a| &a.id)
+                && self.agents.contains_key(&s.id)
+                && in_use_state(&s.id) == Some(true)
+        });
+        let desired = match (at_screen, busy_elsewhere) {
+            (Some(a), Some(b)) if in_use_state(&a.id) == Some(false) => Some(b),
+            (Some(a), _) => Some(a),
+            // Nobody is at the screen (the login window, which isn't
+            // listed): a session in use over Screen Sharing is captured. A
+            // session at the screen that has no agent is not made up for by
+            // another: that is tamper, and nothing is captured.
+            (None, Some(b)) if !self.sessions.iter().any(|s| s.active) => Some(b),
+            (None, _) => None,
+        }
+        .map(|s| CaptureTarget {
+            session: s.id.clone(),
+            account: s.account.clone(),
+        });
         if desired == self.target {
             return Ok(());
         }
@@ -1157,6 +1245,16 @@ impl Run {
             refused!(session = ?hello.session, why, "refusing an agent connection");
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        if matches!(self.policy, Ok(PeerPolicy::Spawned))
+            && !crate::linux::session_pid_allowed(
+                &hello.session,
+                arrival.conn.peer().and_then(|p| p.pid),
+            )
+        {
+            refused!(session = ?hello.session, "refusing an agent connection: not the agent the service started in this session");
+            return Ok(());
+        }
         if self.agents.contains_key(&hello.session) {
             // The session's agent is connected and healthy (a hung one is
             // dropped by the ping check). A second connection is either an
@@ -1244,6 +1342,7 @@ impl Run {
         };
         let target = self.is_target(&session);
         let window = self.cfg.capture_window;
+        let is_session_state = matches!(msg, AgentMsg::Session { .. });
         let Some(a) = self.agents.get_mut(&session) else {
             return Ok(());
         };
@@ -1272,7 +1371,16 @@ impl Run {
             }
         }
         let step = match handled {
-            Handled::Forward(ev) => self.emit(ev).await,
+            Handled::Forward(ev) => {
+                let ev = match self.agents.get(&session) {
+                    Some(a) if !target => peer_event(a, ev),
+                    _ => Some(ev),
+                };
+                match ev {
+                    Some(ev) => self.emit(ev).await,
+                    None => Ok(()),
+                }
+            }
             Handled::Nothing => Ok(()),
             Handled::Violation(why) => {
                 self.drop_agent(&session, ShutdownReason::ProtocolViolation, why)
@@ -1283,6 +1391,10 @@ impl Run {
         step?;
         if tab.is_some() {
             self.sync_block(&session).await?;
+        }
+        if is_session_state {
+            // Whether the session is in use may have changed.
+            self.sync_target().await?;
         }
         Ok(())
     }
@@ -1396,7 +1508,27 @@ impl Run {
                     a.capture = Some(Request::new(sent_mono_ms));
                 }
                 self.send_to(&session, ServiceMsg::CaptureNow { reason })
-                    .await
+                    .await?;
+                // Every other session in use, with the same reason.
+                let peers: Vec<String> = self
+                    .agents
+                    .iter()
+                    .filter(|(id, a)| {
+                        // Not while its last request is still waiting.
+                        **id != session
+                            && a.capture.is_none_or(|r| r.first.is_some())
+                            && a.cached.in_use() == Some(true)
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for peer in peers {
+                    if let Some(a) = self.agents.get_mut(&peer) {
+                        a.capture = Some(Request::for_peer(sent_mono_ms));
+                    }
+                    self.send_to(&peer, ServiceMsg::CaptureNow { reason })
+                        .await?;
+                }
+                Ok(())
             }
             SourceCommand::ShowNotice {
                 session,
@@ -1700,7 +1832,7 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
                     Handled::Nothing
                 };
             }
-            if !target {
+            if !target && !a.capture.is_some_and(|r| r.peer) {
                 // Asked before its session left the screen.
                 drop(frames);
                 a.capture = None;
@@ -1831,6 +1963,7 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
         AgentMsg::CaptureFailed { reason } => {
             a.capture = None;
             if !target {
+                // Not the capture target's: not the core's concern.
                 return Handled::Nothing;
             }
             let reason: String = reason
@@ -1857,6 +1990,23 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
         // Counted in `on_inbound`, which knows whether this agent was told
         // to draw the block screen.
         AgentMsg::BlockScreenShown | AgentMsg::BlockScreenWentBack => Handled::Nothing,
+    }
+}
+
+/// What reaches the core from an agent that is not the capture target:
+/// frames of a capture asked of it as a session in use, with its account and
+/// foreground, and its tamper signals. Anything else of the session is not
+/// the core's concern (a capture that failed, or ran too late, is dropped).
+fn peer_event(a: &Agent, ev: SourceEvent) -> Option<SourceEvent> {
+    match ev {
+        SourceEvent::Frames(frames) => Some(SourceEvent::SessionFrames {
+            session: a.session.clone(),
+            account: a.account.clone(),
+            frames,
+            context: a.cached.context(),
+        }),
+        SourceEvent::CaptureFailed { .. } => None,
+        other => Some(other),
     }
 }
 
@@ -2839,6 +2989,9 @@ mod tests {
         let src = IpcFrameSource::new("/tmp/x.sock", []);
         if !sessions::is_privileged() || cfg!(feature = "dev") {
             assert_eq!(src.peer_policy(), Ok(PeerPolicy::UidOnly));
+        } else if cfg!(target_os = "linux") {
+            #[cfg(target_os = "linux")]
+            assert_eq!(src.peer_policy(), Ok(PeerPolicy::Spawned));
         } else {
             assert!(src.peer_policy().is_err());
         }
@@ -3260,6 +3413,191 @@ mod tests {
             screen.went_back.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+        h.stop().await;
+    }
+
+    fn busy(idle_secs: u64) -> AgentMsg {
+        AgentMsg::Session {
+            idle_secs,
+            locked: false,
+            display_asleep: false,
+        }
+    }
+
+    /// DSK-4 (#210): a session in use that is not the one at the screen is
+    /// captured along with it, and answers as `SessionFrames` carrying its
+    /// own account and foreground.
+    #[tokio::test]
+    async fn a_session_in_use_besides_the_target_is_captured_too() {
+        let logins = Logins::with(&[("s1", true), ("s2", false)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut a1 = h.connect("s1").await;
+        h.until(|e| target_is(e, Some("s1"))).await;
+        let mut a2 = h.connect("s2").await;
+        a2.send(&AgentMsg::Foreground {
+            app: Some(faro_proto::body::AppInfo {
+                id: "com.example.editor".into(),
+                name: None,
+            }),
+            title: Some("notes".into()),
+        })
+        .await
+        .unwrap();
+        a2.send(&busy(3)).await.unwrap();
+        a1.send(&busy(1)).await.unwrap();
+        // Only the target's state reaches the core, and the target stays.
+        match h.until(|e| matches!(e, SourceEvent::Session { .. })).await {
+            SourceEvent::Session { idle_secs, .. } => assert_eq!(idle_secs, 1),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        h.cmd
+            .send(SourceCommand::CaptureNow(
+                faro_ipc::CaptureReason::Scheduled,
+            ))
+            .await
+            .unwrap();
+        serve_until(&mut a1, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        serve_until(&mut a2, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        for a in [&mut a1, &mut a2] {
+            a.send(&AgentMsg::Frames {
+                captured_at_mono_ms: 2,
+                frames: vec![wire_frame()],
+            })
+            .await
+            .unwrap();
+        }
+        match h.until(|e| matches!(e, SourceEvent::Frames(_))).await {
+            SourceEvent::Frames(f) => assert_eq!(f.len(), 1),
+            other => panic!("unexpected {other:?}"),
+        }
+        match h
+            .until(|e| matches!(e, SourceEvent::SessionFrames { .. }))
+            .await
+        {
+            SourceEvent::SessionFrames {
+                session,
+                account,
+                frames,
+                context,
+            } => {
+                assert_eq!((session.as_str(), account.as_str()), ("s2", "acct-s2"));
+                assert_eq!(frames.len(), 1);
+                assert_eq!(
+                    context.app.map(|a| a.id).as_deref(),
+                    Some("com.example.editor")
+                );
+                assert_eq!(context.window_title.as_deref(), Some("notes"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // A session that did not answer in time, or failed, is no one's
+        // concern but its own: nothing reaches the core.
+        h.cmd
+            .send(SourceCommand::CaptureNow(
+                faro_ipc::CaptureReason::Scheduled,
+            ))
+            .await
+            .unwrap();
+        serve_until(&mut a1, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        serve_until(&mut a2, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        a2.send(&AgentMsg::CaptureFailed {
+            reason: "no screen".into(),
+        })
+        .await
+        .unwrap();
+        a1.send(&AgentMsg::Frames {
+            captured_at_mono_ms: 3,
+            frames: vec![wire_frame()],
+        })
+        .await
+        .unwrap();
+        match h.next().await {
+            SourceEvent::Frames(_) => {}
+            other => panic!("a background session's failure leaked: {other:?}"),
+        }
+        drop((a1, a2));
+        h.stop().await;
+    }
+
+    /// A session that is idle, locked or has not said anything is not asked.
+    #[tokio::test]
+    async fn a_session_not_in_use_is_not_captured() {
+        let logins = Logins::with(&[("s1", true), ("s2", false), ("s3", false)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut a1 = h.connect("s1").await;
+        h.until(|e| target_is(e, Some("s1"))).await;
+        let mut a2 = h.connect("s2").await;
+        let mut a3 = h.connect("s3").await;
+        a2.send(&busy(IN_USE_IDLE_SECS)).await.unwrap();
+        a3.send(&AgentMsg::Session {
+            idle_secs: 0,
+            locked: true,
+            display_asleep: false,
+        })
+        .await
+        .unwrap();
+        h.cmd
+            .send(SourceCommand::CaptureNow(
+                faro_ipc::CaptureReason::Scheduled,
+            ))
+            .await
+            .unwrap();
+        serve_until(&mut a1, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        // Both are pinged, and neither is asked to capture (`serve_until`
+        // refuses anything else).
+        serve_for(&mut a2, Duration::from_millis(300)).await;
+        serve_for(&mut a3, Duration::from_millis(300)).await;
+        drop((a1, a2, a3));
+        h.stop().await;
+    }
+
+    /// The capture target is the session at the screen, unless it says it is
+    /// not in use while another says it is (a locked console and a Screen
+    /// Sharing session in use).
+    #[tokio::test]
+    async fn the_target_follows_whoever_is_working() {
+        let logins = Logins::with(&[("s1", true), ("s2", false)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut a1 = h.connect("s1").await;
+        h.until(|e| target_is(e, Some("s1"))).await;
+        let mut a2 = h.connect("s2").await;
+        a2.send(&busy(0)).await.unwrap();
+        a1.send(&busy(0)).await.unwrap();
+        // The screen is locked: s2 is the one in use.
+        a1.send(&AgentMsg::Session {
+            idle_secs: 0,
+            locked: true,
+            display_asleep: false,
+        })
+        .await
+        .unwrap();
+        h.until(|e| target_is(e, Some("s2"))).await;
+        // Unlocked again: back to the session at the screen.
+        a1.send(&busy(0)).await.unwrap();
+        h.until(|e| target_is(e, Some("s1"))).await;
+        // Both idle: the session at the screen keeps it.
+        a2.send(&busy(IN_USE_IDLE_SECS + 1)).await.unwrap();
+        a1.send(&busy(IN_USE_IDLE_SECS + 1)).await.unwrap();
+        serve_for(&mut a1, Duration::from_millis(300)).await;
+        while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(50), h.ev.recv()).await {
+            assert!(!target_is(&e, Some("s2")), "{e:?}");
+        }
+        drop((a1, a2));
+        h.stop().await;
+    }
+    /// Nobody at the screen (the login window) and a session in use over
+    /// Screen Sharing: that one is the target.
+    #[tokio::test]
+    async fn a_session_in_use_is_the_target_when_nobody_is_at_the_screen() {
+        let logins = Logins::with(&[("s2", false)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut a2 = h.connect("s2").await;
+        a2.send(&busy(2)).await.unwrap();
+        h.until(|e| target_is(e, Some("s2"))).await;
+        a2.send(&busy(IN_USE_IDLE_SECS)).await.unwrap();
+        h.until(|e| target_is(e, None)).await;
+        drop(a2);
         h.stop().await;
     }
 }

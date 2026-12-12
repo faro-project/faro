@@ -406,7 +406,7 @@ GNOME shows no tray by default. Ubuntu enables its AppIndicator extension, Fedor
 
 ### 12.2 The second layer: a project package key
 
-On a Mac the second layer is Apple's Developer ID; on Windows, Authenticode. Linux packages have their own signatures (rpm's header signature, pacman's detached `.sig`, and nothing widely checked for a single `.deb`), each verified by a different tool against a keyring root controls. **Decided:** a **Linux package key**, an Ed25519 key of the project's, separate from the update roles and made in the key ceremony with its own entry and loss plan, signs a detached signature over each package file. Its public key is compiled into the client (like `FARO_TEAM_ID` on a Mac), never read from an update or the mirror. `check_package` verifies it, then reads the version from inside the package itself, without running anything from it: the `control` file of a `.deb` (an `ar` archive with a compressed tar), the header of an `.rpm`, the `.PKGINFO` of a pacman package. The version must equal the target's and be above the installed one; otherwise the package is rejected and reported as `integrity_failure`, as on a Mac (PROTOCOL.md §8.2 step 6). The signature file is a target of its own or travels inside the target (to settle in task T19). Faro Ally's Linux packages have no second layer in their own design ([ALLY-APP.md §13.2](ALLY-APP.md#132-updates)); if this key is signed off, they are signed with it too and the same check serves both.
+On a Mac the second layer is Apple's Developer ID; on Windows, Authenticode. Linux packages have their own signatures (rpm's header signature, pacman's detached `.sig`, and nothing widely checked for a single `.deb`), each verified by a different tool against a keyring root controls. **Decided:** a **Linux package key**, an Ed25519 key of the project's, separate from the update roles and made in the key ceremony with its own entry and loss plan, signs a detached signature over each package file. Its public key is compiled into the client (like `FARO_TEAM_ID` on a Mac), never read from an update or the mirror. `check_package` verifies it, then reads the version from inside the package itself, without running anything from it: the `control` file of a `.deb` (an `ar` archive with a compressed tar), the header of an `.rpm`, the `.PKGINFO` of a pacman package. The version must equal the target's and be above the installed one; otherwise the package is rejected and reported as `integrity_failure`, as on a Mac (PROTOCOL.md §8.2 step 6). **Settled in T19:** the signature travels inside the target. The update target is the package in a small envelope (`FAROPKG1`, a format byte, the 64-byte signature, then the package file; `faro_platform_linux::pkgfile`), so the updater fetches one file as on the other computers. The signature is over a context string, the format and the package's BLAKE3, so it can't be replayed for another format. The plain packages are published beside the envelopes for the first install (§13.1). The versions are written per format: a pre-release joins with `~` for dpkg and rpm and with `_` for pacman (`0.7.0~beta.1`, `0.7.0_beta.1`), with release `1`. Faro Ally's Linux packages have no second layer in their own design ([ALLY-APP.md §13.2](ALLY-APP.md#132-updates)); if this key is signed off, they are signed with it too and the same check serves both.
 
 ### 12.3 The version floor, and when updates stop
 
@@ -623,6 +623,42 @@ Each is sized for one agent in one session. Task numbers are names, not an order
 | T27 | Guides: a Linux section in MEMBER-GUIDE.md (install, the portal dialog, logging out once on GNOME, the standard account), ALLY-GUIDE.md's Linux wording, DEVELOPMENT.md's Linux sections, STATUS.md and BETA.md updates by their owners | T21, T25 | `docs/` | Haiku |
 
 **Phase D:** T28, the wlroots backend (capture, foreground, idle, layer-shell), after L17: `crates/faro-platform-linux/src/wlroots/`, Opus.
+
+### Status (2026-12-12)
+
+Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux code was **type-checked** for `x86_64-unknown-linux-gnu` (`cargo check` and `cargo clippy` with a stand-in C compiler, so nothing was linked) and the platform-independent half of each module was **tested** (parsing, checks, decisions). None of it has been linked into a Linux program or run on a Linux computer. The `test (linux)` CI job builds and tests it for real once Actions runs again. Where a spike's answer matters, the code takes this design's expectation and says so in a comment.
+
+| Task | Status | Where |
+|---|---|---|
+| T1 | Done | `faro-platform-linux` (`layout`, `boot_clock`, `desktop`, `unavailable`), `runtime/blocking.rs`, the agent's `native_platform` |
+| T2 | Done | `logind.rs` (D-Bus list and watcher, per-session rules and tests); `source/sessions.rs` reads it instead of `/run/systemd/sessions` |
+| T3 | Done | `source/linux_agents.rs` (one agent per session, back-off, replace a found agent), `launch.rs` (as the user, `setsid`, the checked environment of `agent_env.rs`, a transient scope, pidfds); started from `cli.rs`'s Linux `run` |
+| T4 | Done, except `SO_PEERPIDFD` | `PeerPolicy::Spawned` in `source/ipc.rs` and `linux.rs` (recorded pid, the running file, its modes, `TracerPid`); `PR_SET_DUMPABLE` in the agent. The kernel's peer pid is compared with the recorded one; a pidfd from the socket is not used yet. The tests with a created user under `sudo` need a Linux runner |
+| T5 | Done, except tmpfiles | `logging.rs` (journal), `cli.rs`'s Linux `run` (integrity loop: file modes, unit drop-ins, the agent's tracer; `timerfd` clock changes; the version floor), `installers/linux/faro-service.service` with its hardening weighed in comments. The unit's `StateDirectory` and `RuntimeDirectory` make tmpfiles unnecessary |
+| T6 | Done, except the fake authority in tests | `polkit.rs` (subject, `CheckAuthorization`, cancel on timeout), `enroll_server.rs` (the subject bound from the socket's peer), `installers/linux/org.faro-project.policy` |
+| T7a, T7b, T8 | Not done | Need BLOCKING.md §10a's spikes (L11, L12) and the netlink and D-Bus backends; not started |
+| T9 | Not done | The X11 backend (capture, foreground, idle, DPMS) is not started |
+| T10 | Done, except the fakes on a private bus | `session.rs`: `LockedHint`, `IdleHint` and `IdleSinceHintMonotonic` for the agent's session, Mutter's `IdleMonitor` on GNOME, sleep from the two clocks through the shared `SessionWatch`; `PrepareForSleep` is not watched (the clocks are the first source). Display off is never reported until L8 |
+| T11a, T11b | Not done | The portal client needs T12; PipeWire needs its C headers to build |
+| T12 | Not done | Changes the IPC messages that the desktop work changes at the same time; left so the two don't conflict |
+| T16a, T16b | Not done | GTK 4 needs its C libraries to build; the tray crate considered (`ksni`) is under a licence `deny.toml` doesn't allow |
+| T19 | Done | `update/linux_pkg.rs` (`LinuxInstaller`, the policy for `FARO_LINUX_PACKAGE_KEY`), `pkgfile.rs` (the envelope, the version inside each format), `install_cmd.rs` (the tool's command line, `systemd-run`, which format is installed, a busy database), `update/mod.rs` (the platform `linux-deb`, `linux-rpm` or `linux-pacman`), `version_floor.rs` |
+| T20 | Partly done | `installers/linux/build-packages.sh`, `nfpm.yaml.in`, `fetch-onnxruntime.sh` (pins from ort-sys's `dist.txt`), the `seal-package` example, `release/build-layout.sh` accepting the envelopes, `third-party.sh linux`. Not done: the release workflow job. Never run |
+| T21 | Partly done | `installers/linux/scripts/`, `faro-uninstall`, `check-packages.sh` (container installs). Never run |
+| T22 | Done | `diagnose/linux.rs`: the unit, its journal, the sessions, the packages, the distribution, the agent log, the Desktop from `xdg-user-dirs` |
+| T23, T24 | Not done | The probes need T9 to T11a; the existing `test (linux)` job already builds and tests the crate; the Xvfb, private bus and package jobs are not added |
+| Wave 2, T28 | Not done | After their spikes |
+
+**Assumptions in place of spikes** (each is a comment in the code where it matters):
+
+- **L4** (`launch.rs`): the agent started by root with `setresuid` into `faro-agent-<session>.scope` in the user's slice is accepted by the portal.
+- **L5** (`agent_env.rs`, `launch.rs`, `pipewire-client.conf`): root may read the user's systemd manager environment over its private socket; the copied variables are enough for GTK, the session bus and PipeWire; `PIPEWIRE_CONFIG_DIR` alone keeps the member's PipeWire configuration out.
+- **L8** (`session.rs`): GNOME and KDE keep logind's `LockedHint` in step with the lock screen, and Mutter's idle monitor answers the agent.
+- **L10** (`polkit.rs`): `CheckAuthorization` with the agent's process as subject shows the password dialog in the member's session, and the message shows `$(faro.instance)`.
+- **L13** (`boot_clock.rs`): `CLOCK_BOOTTIME` counts every kind of sleep, and `boot_id` changes at every boot.
+- **L16** (`logind.rs`): logind lists every graphical session with the right `Type`, `Class`, `Active` and `Remote`.
+- **L12** (`faro-service.service`): the kernel loads nf_tables on the first request, so `ProtectKernelModules=yes` costs nothing (only matters once T8 is built).
+- **L19** (`install_cmd.rs`, `scripts/preremove`): a busy package database shows as dpkg's `fcntl` lock or pacman's `db.lck`; pacman goes on after a failed `pre_remove`.
 
 ---
 

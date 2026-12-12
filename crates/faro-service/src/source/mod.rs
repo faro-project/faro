@@ -2,7 +2,8 @@
 //!
 //! In production the capture side is the per-session **agent**, connected
 //! over `faro-ipc` ([`ipc::IpcFrameSource`]: Unix sockets, or named pipes
-//! on Windows, where [`win_agents`] also launches the agents). Tests, the
+//! on Windows, where [`win_agents`] also launches the agents, as
+//! `linux_agents` does on Linux). Tests, the
 //! headless E2E client and development builds can instead drive an
 //! [`AgentPlatform`](faro_platform::AgentPlatform) in-process
 //! ([`InProcessFrameSource`], e.g. over `faro_platform::synthetic::Script`).
@@ -20,7 +21,12 @@
 //! the agent of the session at the screen). Capture-side events (frames,
 //! foreground, idle and lock state, permissions) come from the capture
 //! target only; tamper signals come from every agent, labelled with its
-//! account.
+//! account. **Sessions in use.** Another session whose agent reports recent
+//! input, an unlocked screen and an awake display is in use too (a second
+//! account over Screen Sharing or Remote Desktop while the first is at the
+//! console), so the source captures from it as well whenever it captures
+//! from the target, and answers with [`SourceEvent::SessionFrames`], which
+//! carries that session's own account and foreground (ARCHITECTURE.md §3.1).
 //!
 //! **Privacy.** [`SourceEvent::Frames`] carries unblurred
 //! [`Frame`](faro_platform::Frame)s. They are moved, never copied, and are
@@ -37,6 +43,8 @@ pub mod codesign;
 mod in_process;
 #[cfg(all(any(unix, windows), not(target_os = "android")))]
 pub mod ipc;
+#[cfg(target_os = "linux")]
+pub mod linux_agents;
 #[cfg(all(any(unix, windows), not(target_os = "android")))]
 pub mod sessions;
 #[cfg(windows)]
@@ -127,6 +135,19 @@ pub enum SourceEvent {
     CaptureTarget(Option<CaptureTarget>),
     /// The answer to a `CaptureNow`: one frame per display.
     Frames(Vec<Frame>),
+    /// A session in use that is not the capture target answered the capture
+    /// the source asked of it, together with the target's. The frames are
+    /// rated like the target's, with this session's foreground, and a flag
+    /// carries its account. A capture of such a session that fails is not
+    /// reported to the core: it is not the capture target, and a session
+    /// kept running in the background (Windows) cannot always be captured.
+    SessionFrames {
+        session: String,
+        account: String,
+        frames: Vec<Frame>,
+        /// What the session's agent last said about its foreground.
+        context: faro_detect::ContextSignals,
+    },
     /// A requested capture failed. Never contains screen content.
     CaptureFailed {
         reason: String,
@@ -191,6 +212,9 @@ impl fmt::Debug for SourceEvent {
             SourceEvent::Sessions(s) => f.debug_tuple("Sessions").field(s).finish(),
             SourceEvent::CaptureTarget(t) => f.debug_tuple("CaptureTarget").field(t).finish(),
             SourceEvent::Frames(frames) => write!(f, "Frames({} frames)", frames.len()),
+            SourceEvent::SessionFrames {
+                session, frames, ..
+            } => write!(f, "SessionFrames({session}, {} frames)", frames.len()),
             SourceEvent::CaptureFailed { reason } => f
                 .debug_struct("CaptureFailed")
                 .field("reason", reason)
@@ -249,6 +273,14 @@ pub trait BlockScreenHost: Send + Sync {
     fn shown(&self);
     /// The person used **Go back**.
     fn went_back(&self);
+    /// Layer 1 blocked a lookup of `name` (lowercased, no trailing dot):
+    /// the bypass check (BLOCKING.md §11) needs it. Only for a host whose
+    /// DNS filter lives outside the service's own resolver (Android's VPN,
+    /// in the app); the default hears nothing.
+    fn layer1_blocked(&self, _name: &str) {}
+    /// Whether that DNS filter is running now. Bypasses are only checked
+    /// while it is.
+    fn set_layer1_running(&self, _running: bool) {}
 }
 
 /// The channels a running source uses.

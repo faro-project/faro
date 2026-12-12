@@ -366,11 +366,14 @@ The zip holds one folder of plain-text files, so you can open any of them before
 | `logs/faro-service.log`, `logs/faro-agent.log` | the last 2000 lines of the service's log and of **your** account's agent log ([Faro's logs](#faros-logs)) |
 | `logs/update-install.log` | if Faro has updated itself, what the installer said |
 
+**On an iPhone**, open Faro and choose **Settings → Report a problem**. Faro lists what the report would hold and writes nothing yet. **Show everything** lets you read every file. **Save and share** makes the zip and opens the share sheet, so you choose where it goes. Faro never sends it itself, and the file is deleted when you leave the screen. It holds Faro's status and versions, which permissions are on, the phone's model and free space, the kinds and times of any alerts, and the last lines of Faro's own log. Send it to **[TO FILL IN: where to send problem reports]**. *(Not yet tried on a real iPhone.)*
+
 **Taken out of every file:** web addresses, email addresses, the names and addresses of other computers and websites (your Faro instance's address stays), window titles and app names, and the names of this computer, the name you gave it in Faro and the accounts on it. **Never in it:** keys, passwords, what Faro recorded or reported (events, reports, screenshots or thumbnails), and other accounts' logs. Your instance's own name stays in the report, because it is the instance's public name.
 
 - To save it somewhere else than the Desktop: `sudo /Library/Faro/bin/faro-service diagnose --output ~/Documents`.
 - To read it all in Terminal without saving anything: `sudo /Library/Faro/bin/faro-service diagnose --print`.
 - Fewer or more log lines: `--lines 500`.
+- On an Android phone: open Faro, then **Settings → Report a problem**. Faro shows what the report holds, and **Show everything** lets you read all of it. **Save and share** then saves the zip for a moment and opens Android's share sheet, where you choose where it goes. Faro never sends it itself and deletes the file when you come back. The report has `permissions.txt` (which of Faro's permissions are on, such as the accessibility service, battery saving and USB debugging) and `system.txt` (the versions of Faro and Android and the phone's model), and the same things are taken out. This is built but hasn't been tried on a phone yet.
 - On Windows: run `& "C:\Program Files\Faro\faro-service.exe" diagnose` in a terminal opened as administrator, and approve the administrator prompt. Faro lists the report's contents before it writes anything, as on a Mac. The file is saved on your Desktop as `faro-report-….zip`, or use `--output <folder>` to save it elsewhere. The tray menu's **Report a problem…** explains this and copies the command.
 
 ## What the beta can't do yet

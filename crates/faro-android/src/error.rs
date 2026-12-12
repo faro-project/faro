@@ -33,9 +33,13 @@ pub(crate) fn state_err(e: StateError) -> FaroAndroidError {
         StateError::Busy { .. } => FaroAndroidError::State(
             "Faro is busy with this phone's data; try again in a moment".into(),
         ),
-        StateError::Io { .. } | StateError::Unsafe { .. } | StateError::Corrupt { .. } => {
-            FaroAndroidError::Storage(m)
-        }
+        StateError::KeyUnavailable { .. } => FaroAndroidError::State(
+            "this phone's keys can't be opened any more; enroll it again".into(),
+        ),
+        StateError::Io { .. }
+        | StateError::Unsafe { .. }
+        | StateError::Wrap { .. }
+        | StateError::Corrupt { .. } => FaroAndroidError::Storage(m),
     }
 }
 

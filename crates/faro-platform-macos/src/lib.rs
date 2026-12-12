@@ -11,6 +11,7 @@
 //! | `TamperSignals` | [`MacTamper`]: permission revocation, VM, VPN, windows hidden from capture ([`hidden_windows`]), a display that keeps failing to capture (edge-triggered) | agent |
 //! | `ServiceHost` | [`MacServiceHost`]: launchd plists, console sessions (and `SMAppService` registration, which the package doesn't use) | service |
 //! | `BootClock` | [`MacBootClock`]: `mach_continuous_time`, `kern.bootsessionuuid` ([`boot_clock`]) | service |
+//! | program files check | [`integrity`]: who may write under `/Library/Faro`, and whether the service and agent app still match their signature | service |
 //! | `dns::SystemDns` | [`dns::MacSystemDns`]: network services' DNS in `SCPreferences`, the dynamic store, `dscacheutil` | service |
 //! | `dns::DohFirewall` | [`pf::PfFirewall`]: a `pf` anchor under `com.apple/faro` with its own enable token | service |
 //!
@@ -73,6 +74,8 @@ pub mod dns;
 pub mod foreground;
 #[cfg(target_os = "macos")]
 pub mod hidden_windows;
+#[cfg(target_os = "macos")]
+pub mod integrity;
 #[cfg(target_os = "macos")]
 pub mod pf;
 #[cfg(target_os = "macos")]

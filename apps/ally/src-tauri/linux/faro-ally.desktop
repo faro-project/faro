@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}} %u
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+# Faro Ally's links (docs/ALLY-APP.md §12). A second copy started by one
+# hands it to the running app over D-Bus.
+MimeType=x-scheme-handler/faro-ally;

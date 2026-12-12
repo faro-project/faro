@@ -427,12 +427,13 @@ pub struct ConsoleSession {
 /// would otherwise report the only real session as inactive. The per-session
 /// flag is used only when the console user is unknown.
 ///
-/// So at most one session is `active`, and the service captures only from
-/// that one. A session someone uses over Screen Sharing ("log in as
-/// yourself", a virtual display) while another account is at the console
-/// is listed and has its agent, but is never the capture target (#210).
-/// Capturing it needs the service to capture from more than one session,
-/// and someone to check with a second Mac how macOS reports such a session.
+/// So at most one session is `active`: the console's, which is what
+/// heartbeats and the schedule's "at the screen" use. A session someone uses
+/// over Screen Sharing ("log in as yourself", a virtual display) while
+/// another account is at the console is listed here and has its agent, and
+/// the service captures it too once its agent reports input (DSK-4,
+/// `faro-service`'s `source::ipc`, #210). Whether macOS lists such a session
+/// like this still needs a second Mac to check.
 pub fn sessions_from_records(
     records: &[ConsoleSession],
     console_uid: Option<u32>,

@@ -141,6 +141,8 @@ If the key is ever exposed, revoke it in the same place and create another.
 
 The relay trades the account's key for an access token at Google (scope `https://www.googleapis.com/auth/firebase.messaging`) and reuses it until five minutes before it expires. If Google answers `401`, it gets a new one and tries once more.
 
+Each send names a notification channel and a tag, from fixed values. The channel is `urgent` or `other`, by the send's urgency: Faro Ally's Android app makes two channels with those ids ("Urgent alerts" and "Other news"), so a person can silence one. The tag is the send's `id`, so a replayed send replaces the notification already shown (FCM's `collapse_key` only collapses messages not yet delivered). The relay never takes either from a request.
+
 **The relay must use the same Firebase project as the app.** With the wrong one, every send fails with `502 upstream` (Google's `SENDER_ID_MISMATCH`, or `404` for a project that doesn't exist). The relay deliberately doesn't treat those as `410 gone`, so a misconfigured relay can't make every instance delete every registration.
 
 ## 8. Running it

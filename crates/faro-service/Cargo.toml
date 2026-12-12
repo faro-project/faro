@@ -101,7 +101,14 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 faro-platform-macos.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+faro-platform-linux.workspace = true
+
 [dev-dependencies]
+# src/update/linux_pkg.rs's tests build and sign Linux packages on any OS.
+faro-platform-linux.workspace = true
+ed25519-dalek.workspace = true
+tar = "0.4.46"
 # tests/runtime_mock.rs breaks the outbox the way a full volume does.
 rusqlite.workspace = true
 blake3.workspace = true
@@ -113,7 +120,7 @@ axum.workspace = true
 # its integration-test harness (server/tests/common/mod.rs), which needs
 # sqlx (direct SQL, e.g. the malicious-instance rollback) and tower's
 # `oneshot` for the simulated browsers.
-faro-server = { path = "../../server", version = "0.6.1-beta.1" }
+faro-server = { path = "../../server", version = "0.7.0-beta.1" }
 sqlx.workspace = true
 tower = { workspace = true, features = ["util"] }
 # tests/update.rs serves a directory as a fake instance's mirror.

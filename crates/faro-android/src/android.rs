@@ -1,30 +1,37 @@
 //! [`FaroAndroid`]: enrollment, approval, and faro-service's runtime
 //! embedded in the app process.
 
+use crate::dnsfilter::{DnsFilter, HostSlot};
 use crate::error::{enroll_err, service_err, state_err};
-use crate::platform::{map_tamper, mono_clock, MonoClock, Shared, ACCESSIBILITY};
+use crate::platform::{
+    map_tamper, mono_clock, KotlinBootClock, KotlinSecretWrap, MonoClock, Shared, ACCESSIBILITY,
+};
 use crate::status::{android_status, Seen};
 use crate::types::{
-    AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, EnrollPreview, EnrolledDevice,
-    FaroAndroidError, LeaveOutcome, ReachOutResult, SessionEvent,
+    AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, BlockFilter, EnrollPreview,
+    EnrolledDevice, FaroAndroidError, FilterListener, LeaveOutcome, ProblemReport, ReachOutResult,
+    ReportFacts, SessionEvent,
 };
 use faro_client::reach_out::{web_reach_out_url, ReachOutOutcome};
 use faro_core::clock::{Clock, SystemClock};
 use faro_core::Outbox;
 use faro_detect::Classifier;
 use faro_ipc::MemberStatus;
+use faro_platform::report;
 use faro_proto::api::Platform;
 use faro_proto::body::{GoodbyeReason, TamperSignal};
 use faro_proto::SignPublicKey;
 use faro_service::client::{ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
 use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, EnrollLink};
+use faro_service::runtime::dns::dns_event_bodies;
 use faro_service::state::{self, StateDir, StateError, StateLock, ENDORSEMENT_FILE, LOCK_FILE};
 use faro_service::{
-    say_goodbye, Config, GoodbyeError, GoodbyeOptions, GoodbyeOutcome, InProcessFrameSource, Phase,
-    Service, ServiceError, ServiceHandle, ServiceSignals, ServiceStatus,
+    say_goodbye, Config, EffectiveFilter, GoodbyeError, GoodbyeOptions, GoodbyeOutcome,
+    InProcessFrameSource, Phase, Service, ServiceError, ServiceHandle, ServiceSignals,
+    ServiceStatus,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -67,6 +74,10 @@ struct RetiredMark {
     /// the instance retiring the phone.
     #[serde(default)]
     left: bool,
+    /// The Keystore key that wrapped the phone's keys was gone
+    /// ([`forget_lost_keys`]).
+    #[serde(default)]
+    keys_lost: bool,
 }
 
 /// How long [`FaroAndroid::leave`] waits for the instance to acknowledge
@@ -209,6 +220,13 @@ struct Inner {
     /// runtime meanwhile.
     leaving: AtomicBool,
     run: Mutex<Run>,
+    /// The block list in force, as the runtime last published it.
+    filter: Mutex<BlockFilter>,
+    /// Told when [`Inner::filter`] changes (the app's DNS filter and block screen).
+    filter_listener: Mutex<Option<Arc<dyn FilterListener>>>,
+    /// The runtime's block screen host while it runs, and what the DNS filter
+    /// last said about itself (`attach_dns`).
+    host: Arc<HostSlot>,
 }
 
 impl Drop for Inner {
@@ -257,7 +275,7 @@ impl FaroAndroid {
         model_packaged: bool,
         domains_packaged: bool,
     ) -> Result<Arc<Self>, FaroAndroidError> {
-        crate::logging::init();
+        crate::logging::init(Path::new(&data_dir));
         let opts = AndroidOptions {
             model_packaged,
             domains_packaged,
@@ -486,6 +504,142 @@ impl FaroAndroid {
         self.inner.status()
     }
 
+    /// The website block list in force now (BLOCKING.md §10): what the DNS
+    /// filter and the block screen enforce. A tightening is in it at once;
+    /// a loosening is not until its delay has passed. Empty (nothing
+    /// blocked) until the runtime has started and a list has arrived.
+    pub fn block_filter(&self) -> BlockFilter {
+        lock(&self.inner.filter).clone()
+    }
+
+    /// Be told when [`Self::block_filter`] changes, on a Rust worker
+    /// thread. One listener at a time; `None` removes it. Call
+    /// `block_filter` after setting it to catch what came before.
+    pub fn set_filter_listener(&self, listener: Option<Arc<dyn FilterListener>>) {
+        *lock(&self.inner.filter_listener) = listener;
+    }
+
+    /// Connect the VPN's DNS filter to the block screen's bypass check
+    /// (BLOCKING.md §11): the lookups it blocks, and whether it runs, are
+    /// told to layer 2, which raises `filter_bypassed` when a blocked site
+    /// reaches the screen anyway. Call it once, right after making the
+    /// filter; it holds on to the runtime's host as it comes and goes.
+    pub fn attach_dns(&self, filter: Arc<DnsFilter>) {
+        filter.attach(self.inner.host.clone());
+    }
+
+    /// Record what the DNS filter has seen (bursts of blocked lookups, and
+    /// the counts of blocked sites per ten minutes) as events, in the
+    /// chain. Call it about once a minute from the VPN service. The filter
+    /// forgets what the core took and keeps the rest, so nothing is lost
+    /// while the runtime is stopped or its queue is full. Blocks; call it
+    /// off the main thread. Returns how many events were recorded.
+    pub fn report_dns(&self, filter: Arc<DnsFilter>, now_ms: i64) -> u32 {
+        let Some(signals) = lock(&self.inner.run).signals.clone() else {
+            return 0;
+        };
+        let (bursts, closed) = filter.pending_events(now_ms);
+        if bursts.is_empty() && closed.is_empty() {
+            return 0;
+        }
+        let nb = bursts.len();
+        let bodies = dns_event_bodies(bursts, closed.clone());
+        let taken = self.inner.block_on(signals.dns_events(bodies)).unwrap_or(0);
+        // Bursts come first, then the buckets, oldest first; the core takes
+        // from the front.
+        let bursts_taken = taken.min(nb);
+        filter.discard_bursts(bursts_taken);
+        filter.put_back(closed.into_iter().skip(taken - bursts_taken));
+        u32::try_from(taken).unwrap_or(u32::MAX)
+    }
+
+    /// Whether `host` (the front browser tab's, without a scheme or port)
+    /// is on the block list, so the accessibility service should draw the
+    /// block screen over it (BLOCKING.md §9). Quick; false while the
+    /// runtime isn't running or has no list. Adult content is blocked here
+    /// only when the instance's list says so, the same as in the DNS
+    /// filter.
+    pub fn blocked_host(&self, host: String) -> bool {
+        self.inner
+            .host
+            .get()
+            .is_some_and(|h| h.decide(&host).is_some())
+    }
+
+    /// The block screen was drawn: counted for the daily report.
+    pub fn block_screen_shown(&self) {
+        if let Some(h) = self.inner.host.get() {
+            h.shown();
+        }
+    }
+
+    /// The member used Go back on the block screen: counted likewise.
+    pub fn block_screen_went_back(&self) {
+        if let Some(h) = self.inner.host.get() {
+            h.went_back();
+        }
+    }
+
+    /// Build a problem report (PARITY.md §5) from what the app gathered
+    /// and what the core knows: its own status and its own log. Everything is redacted here; only the instance's host
+    /// name is kept. Nothing is written or sent: the app shows it and the
+    /// member decides. Works enrolled or not.
+    pub fn problem_report(&self, facts: ReportFacts) -> Result<ProblemReport, FaroAndroidError> {
+        let i = &self.inner;
+        let enrollment = i.dir.enrollment().ok();
+        let host = enrollment.as_ref().and_then(|e| {
+            url::Url::parse(&e.instance_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+        });
+        let device = enrollment.as_ref().map(|e| e.device_name.clone());
+        let hosts: Vec<&str> = device.iter().map(String::as_str).collect();
+        let people: Vec<&str> = facts.private_people.iter().map(String::as_str).collect();
+        let log = crate::logging::read_log(&i.data_dir, report::MAX_FILE_BYTES as u64);
+        // The core's view first, then the screen's: they should agree, and
+        // a report where they don't says so.
+        let s = i.status();
+        let status = format!(
+            "core: {}\n  enrolled: {}\n  active: {}\n  paused: {}\n  problem: {}\n\nscreen:\n{}\n",
+            s.headline,
+            s.enrolled,
+            s.active,
+            s.paused_until_ms.is_some(),
+            s.problem.as_deref().unwrap_or("none"),
+            facts.status
+        );
+        let tamper = if facts.tamper.trim().is_empty() {
+            "none\n".to_owned()
+        } else {
+            facts.tamper.clone()
+        };
+        let report = report::build(
+            report::Phone::Android,
+            &report::Facts {
+                app_version: &facts.app_version,
+                instance_host: host.as_deref(),
+                private_hosts: &hosts,
+                private_people: &people,
+                status: &status,
+                permissions: &facts.permissions,
+                system: &facts.system,
+                tamper: &tamper,
+                blocking: None,
+                core_log: log.as_deref(),
+            },
+            i.opts.clock.wall_ms(),
+        );
+        let zip = report
+            .zip()
+            .map_err(|e| FaroAndroidError::Storage(format!("couldn't build the report: {e}")))?;
+        Ok(ProblemReport {
+            file_name: report.zip_name(),
+            summary: report.summary(),
+            full_text: report.full_text(),
+            zip,
+        })
+    }
+
     /// An urgent signal Kotlin learns by callback (device admin
     /// `onDisableRequested`). Records it and tries to upload it before
     /// returning, within about five seconds; if that fails it stays queued.
@@ -533,7 +687,7 @@ impl FaroAndroid {
                 });
             }
         };
-        if !forget_enrollment_as(&i.dir, i.opts.clock.wall_ms(), None, true) {
+        if !forget_enrollment_as(&i.dir, i.opts.clock.wall_ms(), None, Cleared::Left) {
             tracing::error!("left, but the enrollment couldn't be cleared");
         }
         i.retired.store(false, Ordering::SeqCst);
@@ -566,6 +720,7 @@ impl FaroAndroid {
         opts.deliver_within = GOODBYE_DELIVER;
         opts.lock_wait = GOODBYE_LOCK_WAIT;
         opts.clock = Some(i.opts.clock.clone());
+        opts.secret_wrap = Some(Arc::new(KotlinSecretWrap(i.shared.platform().clone())));
         let client = i.opts.client.clone();
         let goodbye = async move {
             if let Some(s) = stopping {
@@ -588,7 +743,14 @@ impl FaroAndroid {
                 "the data directory must be an absolute path".into(),
             ));
         }
-        let dir = StateDir::open(data_dir.join("faro")).map_err(state_err)?;
+        // The device key and the inbox key are wrapped by the Android Keystore, through Kotlin
+        // (AND-6). Plain ones from before are wrapped when first read, just below.
+        let dir = StateDir::open_with(
+            data_dir.join("faro"),
+            Some(Arc::new(KotlinSecretWrap(platform.clone()))),
+        )
+        .map_err(state_err)?;
+        forget_lost_keys(&dir, opts.clock.wall_ms());
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("faro-rt")
@@ -608,6 +770,9 @@ impl FaroAndroid {
                 retired: Arc::new(AtomicBool::new(false)),
                 leaving: AtomicBool::new(false),
                 run: Mutex::default(),
+                filter: Mutex::default(),
+                filter_listener: Mutex::default(),
+                host: Arc::default(),
             }),
         }))
     }
@@ -623,6 +788,23 @@ impl FaroAndroid {
             .handle
             .as_ref()
             .map(ServiceHandle::status)
+    }
+}
+
+/// What Kotlin sees of the runtime's filter. Both lists are sorted, so two
+/// equal filters compare equal.
+fn block_filter_of(f: &EffectiveFilter) -> BlockFilter {
+    let sorted = |v: &[String]| {
+        let mut v = v.to_vec();
+        v.sort();
+        v
+    };
+    BlockFilter {
+        sites: sorted(&f.config.block),
+        categories: f.config.categories.iter().map(|c| c.to_string()).collect(),
+        allowed: sorted(&f.config.allow),
+        instance_host: f.config.instance_host.clone(),
+        list_version: f.list_version,
     }
 }
 
@@ -659,11 +841,52 @@ fn is_retired(e: &EnrollError) -> bool {
 /// this does nothing and returns false; the runtime stops on the same
 /// refusal and clears it then.
 fn forget_enrollment(dir: &StateDir, now_ms: i64, held: Option<&StateLock>) -> bool {
-    forget_enrollment_as(dir, now_ms, held, false)
+    forget_enrollment_as(dir, now_ms, held, Cleared::Retired)
 }
 
-/// [`forget_enrollment`], marked as `left` on purpose or retired.
-fn forget_enrollment_as(dir: &StateDir, now_ms: i64, held: Option<&StateLock>, left: bool) -> bool {
+/// Why an enrollment was cleared ([`RetiredMark`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cleared {
+    /// The instance retired the phone.
+    Retired,
+    /// The member left on purpose.
+    Left,
+    /// The Keystore key that protected the phone's keys is gone.
+    KeysLost,
+}
+
+/// An enrolled phone whose device key or inbox key can't be opened any more,
+/// because the Keystore key that wrapped it is gone (a factory reset, a
+/// restore onto another phone, an invalidated key), has lost its keys:
+/// nothing in the state directory can be used again. Clear it, as for a
+/// retired phone, so the status says so and the phone enrolls again. Allies
+/// see a missed check-in and then a new phone (ANDROID.md §10). A Keystore
+/// that merely fails now clears nothing. Also wraps plain keys left by an
+/// earlier build, since reading them does.
+fn forget_lost_keys(dir: &StateDir, now_ms: i64) {
+    if dir.enrollment().is_err() {
+        return;
+    }
+    for name in state::WRAPPED_SECRETS {
+        match dir.read_secret(name) {
+            Err(StateError::KeyUnavailable { .. }) => {
+                tracing::error!("the Keystore key for this phone's keys is gone");
+                forget_enrollment_as(dir, now_ms, None, Cleared::KeysLost);
+                return;
+            }
+            Err(e) => tracing::warn!(error = %e, "cannot check this phone's keys now"),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// [`forget_enrollment`], marked as `left` on purpose, retired or keys lost.
+fn forget_enrollment_as(
+    dir: &StateDir,
+    now_ms: i64,
+    held: Option<&StateLock>,
+    why: Cleared,
+) -> bool {
     let _taken = match held {
         Some(_) => None,
         None => match dir.try_lock() {
@@ -703,12 +926,17 @@ fn forget_enrollment_as(dir: &StateDir, now_ms: i64, held: Option<&StateLock>, l
         RETIRED_FILE,
         &RetiredMark {
             cleared_at_ms: now_ms,
-            left,
+            left: why == Cleared::Left,
+            keys_lost: why == Cleared::KeysLost,
         },
     ) {
         tracing::warn!(error = %e, "cannot write {RETIRED_FILE}");
     }
-    tracing::info!(left, "the enrollment is cleared");
+    tracing::info!(
+        left = why == Cleared::Left,
+        keys_lost = why == Cleared::KeysLost,
+        "the enrollment is cleared"
+    );
     true
 }
 
@@ -773,6 +1001,7 @@ impl Inner {
     /// enrollment is cleared after the runtime has let go of the state.
     fn shut_down(&self, run: &mut Run, h: ServiceHandle) {
         run.signals = None;
+        self.host.set(None);
         let retired = self.retired.clone();
         let (dir, clock) = (self.dir.clone(), self.opts.clock.clone());
         let prev = run.stopping.take();
@@ -862,8 +1091,9 @@ impl Inner {
 
     fn build_into(this: &Arc<Inner>, run: &mut Run) -> Result<(), FaroAndroidError> {
         match this.build() {
-            Ok((handle, signals)) => {
+            Ok((handle, signals, filter)) => {
                 Inner::watch_retirement(this, handle.subscribe());
+                Inner::watch_filter(this, filter);
                 run.handle = Some(handle);
                 run.signals = Some(signals);
                 run.started_ms = this.opts.clock.wall_ms();
@@ -879,7 +1109,45 @@ impl Inner {
         }
     }
 
-    fn build(&self) -> Result<(ServiceHandle, ServiceSignals), FaroAndroidError> {
+    /// Keeps [`Inner::filter`] equal to the runtime's filter and tells the
+    /// listener of each change, until the runtime ends.
+    fn watch_filter(this: &Arc<Inner>, mut rx: tokio::sync::watch::Receiver<EffectiveFilter>) {
+        let weak = Arc::downgrade(this);
+        this.rt().spawn(async move {
+            loop {
+                let next = block_filter_of(&rx.borrow_and_update());
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let changed = {
+                    let mut now = lock(&inner.filter);
+                    let changed = *now != next;
+                    *now = next.clone();
+                    changed
+                };
+                let listener = lock(&inner.filter_listener).clone();
+                drop(inner);
+                if let (true, Some(l)) = (changed, listener) {
+                    // Kotlin's code runs off the async workers.
+                    let _ = tokio::task::spawn_blocking(move || l.filter_changed(next)).await;
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn build(
+        &self,
+    ) -> Result<
+        (
+            ServiceHandle,
+            ServiceSignals,
+            tokio::sync::watch::Receiver<EffectiveFilter>,
+        ),
+        FaroAndroidError,
+    > {
         let mut cfg = Config {
             state_dir: self.dir.path().to_owned(),
             ..Config::default()
@@ -903,10 +1171,19 @@ impl Inner {
         let source = InProcessFrameSource::new(self.shared.agent_platform(), self.opts.poll_every)
             .with_label(SESSION)
             .with_capture_permission(ACCESSIBILITY)
-            .with_notice(move |title, body| platform.show_notice(format!("{title}\n\n{body}")));
+            .with_notice(move |title, body| platform.show_notice(format!("{title}\n\n{body}")))
+            .with_block_screen({
+                let slot = self.host.clone();
+                move |host| slot.set(Some(host))
+            });
         let mut b = Service::builder(cfg)
             .clock(self.opts.clock.clone())
             .boxed_frame_source(Box::new(source))
+            // The delay runs on Kotlin's boot clock: without it every
+            // reading is a possible restart and a loosening waits longer.
+            .boot_clock(Arc::new(KotlinBootClock(self.shared.platform().clone())))
+            // The runtime opens the state folder itself: it must unwrap the same keys.
+            .secret_wrap(Arc::new(KotlinSecretWrap(self.shared.platform().clone())))
             .tick_interval(self.opts.tick);
         if let Some(c) = &self.opts.classifier {
             b = b.classifier(c());
@@ -923,6 +1200,7 @@ impl Inner {
         b = b.domains_manifest(manifest);
         let service = b.build().map_err(service_err)?;
         let signals = service.signals();
+        let filter = service.filter();
         if domains_missing {
             tracing::error!("the packaged domain list is missing");
             signals.tamper(TamperSignal::IntegrityFailure {
@@ -930,7 +1208,7 @@ impl Inner {
             });
         }
         let _enter = self.rt().enter();
-        Ok((service.spawn(), signals))
+        Ok((service.spawn(), signals, filter))
     }
 
     fn stop(&self) {
@@ -950,6 +1228,7 @@ impl Inner {
                 .ok()
                 .flatten();
             return android_status(match mark {
+                Some(m) if m.keys_lost => &Seen::KeysLost,
                 Some(m) if m.left => &Seen::Left,
                 Some(_) => &Seen::Removed,
                 None => &Seen::NotEnrolled,

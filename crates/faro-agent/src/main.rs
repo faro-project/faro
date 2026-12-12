@@ -32,7 +32,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Run(args) => {
+            // Linux: before anything else, so no debugger the user starts
+            // can attach and nothing can read or write the agent's memory
+            // (LINUX.md §5.3 rule 3).
+            #[cfg(target_os = "linux")]
+            let dumpable = faro_platform_linux::integrity::forbid_dumping();
             init_logging(true);
+            #[cfg(target_os = "linux")]
+            if let Err(e) = dumpable {
+                tracing::error!(error = %e, "cannot keep debuggers out of the agent");
+            }
             #[cfg(windows)]
             lock_down();
             run(args)
@@ -800,10 +809,27 @@ fn native_platform() -> Result<Platform, String> {
     Ok((faro_platform_windows::WinPlatform::agent_platform(), None))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+/// Linux: the backends for the session kind the service gave the agent in
+/// its environment (LINUX.md §5.2, §6). A desktop this build can't capture
+/// gets an agent whose captures fail saying why, which the service reports
+/// as `capture_failing` (LINUX.md §2): never an agent that looks fine and
+/// sees nothing.
+#[cfg(target_os = "linux")]
 fn native_platform() -> Result<Platform, String> {
-    // Linux ships in Phase 2 (ARCHITECTURE.md §3.3), after the Wayland
-    // spike. Refusing is better than running an agent that captures nothing.
+    let kind = faro_platform_linux::SessionKind::from_env();
+    match &kind {
+        Some(k) => tracing::info!(session_kind = %k, "graphical session"),
+        None => tracing::warn!("no graphical session type in the environment"),
+    }
+    Ok((
+        faro_platform_linux::LinuxPlatform::agent_platform(kind.as_ref()),
+        None,
+    ))
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn native_platform() -> Result<Platform, String> {
+    // Refusing is better than running an agent that captures nothing.
     Err("no platform layer for this operating system yet \
          (development builds can use `--synthetic` with `--features dev`)"
         .to_owned())

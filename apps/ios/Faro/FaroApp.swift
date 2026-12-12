@@ -14,6 +14,9 @@ struct FaroApp: App {
         DomainUpdates.register(group: updateGroup)
         BackgroundUpload.register(group: updateGroup)
         Theme.applyAppearance()
+        // A problem report left in the temporary directory (docs/PARITY.md
+        // §6.5) goes after an hour.
+        ReportFiles.purge(olderThan: 3600)
     }
 
     var body: some Scene {

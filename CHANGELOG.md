@@ -2,7 +2,32 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.6.1-beta.1 (in preparation)
+## 0.7.0-beta.1 (in preparation)
+
+The platform parity work ([PARITY.md](docs/PARITY.md)): what each platform does is brought closer together. The server's database is unchanged from `0.6.1-beta.1`, which was never published. Much of this version could not be run where it was written: no Kotlin or Swift was compiled, no Mac or Linux code has run on a Mac or a Linux computer, and nothing has run on a phone. Each entry says what was checked.
+
+### Added
+
+- **A monthly notice on computers and Android.** About every 30 days, the person at the device is reminded that it is monitored by Faro, for which instance, and how many allies can see its activity. Tested in the shared runtime.
+- **A problem report on phones.** Android and the iPhone get **Settings → Report a problem**: the report is built and redacted in the core, shown in full on request, and written only when the member shares it. Both phones' cores now keep their own log file for it. The builder and the redaction are tested; the screens are not compiled.
+- **Android: blocking.** A DNS-only VPN, a block screen with **Reach out**, the web block list with its unblock delay on a clock the member can't set, and an urgent alert when the filter is turned off. Also QR scanning to enroll, and the phone's keys wrapped by the Android Keystore. The Rust is tested; the Kotlin is not compiled.
+- **iPhone: the shared web block list.** The iPhone fetches and checks the list the member edits in the web app, with the same signature, pin and rollback checks as a computer, and waits 24 to 72 hours before an unblock applies. Its own choices' delay moved into the core. The Rust is tested; the Swift is not compiled.
+- **macOS: addresses in Firefox, LibreWolf, Waterfox and Zen** (#81), and **a check of who may change Faro's program files and of their code signature.** Type-checked for the Mac; never run on one.
+- **Capture from every session in use** on macOS and Windows (#210): a second person signed in and active at the same time is captured under their own account. Tested with fake agents.
+- **A Linux client, in part** ([LINUX.md](docs/LINUX.md)): sessions through logind, one agent per session, journal logging, the program-file check, polkit approval, signed package updates, `diagnose`, and deb, rpm and Arch packaging. Type-checked for Linux; never linked or run. Blocking, screen capture and the window and tray are not written.
+- **Faro Ally on Windows and Linux, in part:** the Windows Credential Manager and the Linux Secret Service as key stores, Windows Hello, a link that opens a member from a notification, installer configurations and CI jobs. The Windows shell compiles; the installers and the Linux build have not run. The relay can send through FCM.
+
+### Changed
+
+- **Faro Ally on Android needs Android 11** and no longer takes part in backups, as its design says.
+- **The web app on a narrow screen** (and so Faro Ally on a phone) has a menu button instead of a row of links, and **Sign out asks first.** An info note no longer runs off the side of the screen.
+- **`faro-service status`** shows a "Programs:" line for the program-file check.
+
+### Fixed
+
+- **Signing out in Faro Ally could stay on "Loading…".**
+
+## 0.6.1-beta.1 (not published)
 
 The same protocol version as `0.6.0-beta.1`, which was never published. The server adds three database migrations (`0028`, a time zone for each person; `0029`, notes on Activity items; `0030`, an ally's own resolved marks) and applies them by itself on start, so a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database keeps everything in it. **Set the instance's time zone** (`FARO_INSTANCE_TIME_ZONE`, or **Admin → Settings**): until you do, it is UTC.
 

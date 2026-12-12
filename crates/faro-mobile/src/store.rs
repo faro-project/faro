@@ -7,7 +7,7 @@
 //!
 //! | Table | Contents |
 //! |---|---|
-//! | `mobile_state` | small JSON records by key: the enrollment (without its token, which is in the key store), the verified endorsement, the update trust state, the installed domain bundle, Leave Faro's progress, whether a clock skew was reported, the last recipient manifest refused, the reports' progress |
+//! | `mobile_state` | small JSON records by key: the enrollment (without its token, which is in the key store), the verified endorsement, the update trust state, the installed domain bundle, Leave Faro's progress, whether a clock skew was reported, the last recipient manifest refused, the reports' progress, the web block list's state (signed list, delay clock, waiting unblocks) and the signed inbox key |
 //! | `mobile_context` | context signals for the daily report (§10.2 "context"), oldest first |
 //! | `mobile_report_log` | the facts the daily report is built from (`crate::reports`): blocked and shield summaries, protection samples, flags, loosenings. Kept a few days, then dropped |
 //!
@@ -18,7 +18,9 @@
 //! `IMMEDIATE` transactions. Nothing in this file is plaintext about what
 //! the member did: event bodies are sealed before they reach the outbox,
 //! and context signals are conditions of the phone (a VPN is active), not
-//! activity.
+//! activity. What the member chose to block is, as it is in `settings.json`
+//! next to it: the web block list, opened and verified, so the filter can
+//! enforce it (as the desktop service keeps `blocking.json`).
 
 use crate::error::FaroError;
 use faro_core::outbox::OUTBOX_FILE;
@@ -59,6 +61,19 @@ pub(crate) const MANIFEST_REFUSED: &str = "manifest_refused";
 pub(crate) const CLEARED_WITHOUT_KEYS: &str = "cleared_without_keys";
 /// `integrity_failure` components reported and not seen put right since.
 pub(crate) const INTEGRITY_REPORTED: &str = "integrity_reported";
+/// The member's web block list as this phone keeps it (`crate::block`):
+/// `faro_core::blocklist::BlockState`, the delay clock, the waiting
+/// unblocks and their events, the choices in force and the signed list,
+/// written at once.
+pub(crate) const BLOCK_STATE: &str = "block_state";
+/// This device's inbox key, signed with the device key
+/// (`DeviceInboxKeyUpload`). Written after [`BLOCK_STATE`], so one without
+/// the other means the state was removed.
+pub(crate) const INBOX_KEY_DOC: &str = "inbox_key_doc";
+/// What the web list's steps keep besides the state (`crate::block`): the
+/// version the instance last named, the inbox key it holds, a refused
+/// list, and integrity failures waiting to be recorded.
+pub(crate) const BLOCK_META: &str = "block_meta";
 /// What [`Store::clear_enrollment`] keeps: nothing in them belongs to an
 /// enrollment.
 const KEPT_ACROSS_ENROLLMENTS: [&str; 2] = [UPDATE_TRUST, DOMAINS];
@@ -125,6 +140,17 @@ pub(crate) fn get_in<T: DeserializeOwned>(
             .map_err(|e| FaroError::storage(format!("stored {key} is corrupt: {e}")))
     })
     .transpose()
+}
+
+/// The raw JSON stored under `key`, read through `conn` (see [`get_in`]).
+pub(crate) fn get_raw_in(conn: &Connection, key: &str) -> Result<Option<String>, FaroError> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM mobile_state WHERE key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Store `value` under `key` through `conn`, replacing what is there (see
@@ -220,6 +246,21 @@ impl Store {
         if let Some(new) = new {
             put_in(&tx, key, &new)?;
         }
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Run `f` in one immediate transaction, so it reads and writes
+    /// several records as one step: another process waits for it, and
+    /// nothing it wrote stays if it fails.
+    pub(crate) fn transaction<R>(
+        &mut self,
+        f: impl FnOnce(&Connection) -> Result<R, FaroError>,
+    ) -> Result<R, FaroError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
     }

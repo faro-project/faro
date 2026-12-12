@@ -383,3 +383,59 @@ async fn a_computer_hears_of_a_new_item_at_once() {
     );
     live.abort();
 }
+
+#[tokio::test]
+async fn a_notification_carries_a_link_that_opens_the_member() {
+    let mut inst = instance(None).await;
+    let app = App::desktop();
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    core.summary_refresh().await;
+
+    inst.raise(EventKind::Flag, Urgency::Urgent).await;
+    app.events.clear();
+    core.summary_refresh().await;
+    let notes = app.events.notifications();
+    assert_eq!(notes.len(), 1);
+    let link = notes[0].link.clone();
+    assert!(link.starts_with("faro-ally://open?"), "{link}");
+    assert!(!link.contains("secret"), "{link}");
+
+    // This run's own link, for the account that is open: no question asked.
+    core.handle_link(&link).await;
+    match core.take_pending_link() {
+        Some(faro_ally::PendingLink::Open {
+            account,
+            member_id,
+            confirm,
+            ..
+        }) => {
+            assert_eq!(account, id);
+            assert_eq!(member_id, inst.member.as_str());
+            assert!(!confirm);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(core.take_pending_link(), None);
+
+    // The same link with another nonce (from an earlier run, or made up by
+    // someone): the person is asked first.
+    let stale = link.replace(
+        link.split("n=").nth(1).unwrap(),
+        "00000000000000000000000000000000",
+    );
+    core.handle_link(&stale).await;
+    assert!(matches!(
+        core.take_pending_link(),
+        Some(faro_ally::PendingLink::Open { confirm: true, .. })
+    ));
+
+    // A member this account doesn't list, or an instance the app doesn't
+    // have: nothing happens.
+    let nobody = link.replace(inst.member.as_str(), "usr_nobody");
+    core.handle_link(&nobody).await;
+    assert_eq!(core.take_pending_link(), None);
+    let elsewhere = link.replace("i=", "i=https%3A%2F%2Fother.example%2F&x=");
+    core.handle_link(&elsewhere).await;
+    assert_eq!(core.take_pending_link(), None);
+}

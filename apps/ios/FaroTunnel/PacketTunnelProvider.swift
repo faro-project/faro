@@ -23,6 +23,12 @@ private let log = Logger(subsystem: "org.faro-project.ios.tunnel", category: "tu
 ///   member's;
 /// * every minute: bursts of blocked lookups recorded as `flag` events, and
 ///   running without a domain list reported (`integrity_failure`, once);
+/// * after every heartbeat: the member's web block list brought up to date
+///   (`syncWebList`: the version the heartbeat named fetched, checked and
+///   applied), and every minute its waiting unblocks stepped on the boot
+///   clock (`webListTick`); the filter enforces the phone's own choices
+///   joined to the web list in force (docs/IOS.md §9, "The web list joins
+///   the Choices");
 /// * every minute and on wake: Screen Time authorization read (the tunnel
 ///   watches layer 1, docs/IOS.md §10.2), and the tamper ledger's queued
 ///   requests recorded;
@@ -65,6 +71,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     private var awake = true
     /// Only touched on `coreQueue`.
     private var core: FaroCore?
+    /// The filter config last handed to the filter (the union of the
+    /// phone's choices and the web list's). Only touched on `coreQueue`.
+    private var appliedConfig: String?
 
     static let heartbeatInterval = TunnelRounds.heartbeat
     static let markerInterval = TunnelRounds.minute
@@ -82,12 +91,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
     // MARK: Lifecycle
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        // The core's log file is one per process (`CoreLink.process`).
+        CoreLink.process = "tunnel"
         queue.async { [self] in
             let filter: DnsFilter
             do {
                 filter = try DnsFilter(
                     packagedManifest: Bundle.main.url(forResource: "domains.manifest", withExtension: "json")?.path,
-                    configJson: memberChoices(),
+                    configJson: startingChoices(),
                     savedCountersJson: readText(group?.dnsCountersFile))
             } catch {
                 log.error("the DNS filter did not start: \(String(describing: error), privacy: .public)")
@@ -488,6 +499,68 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
             provider: provider, fileJSON: readText(group?.filterConfigFile), fileGeneration: generation)
     }
 
+    /// The VPN configuration's `providerConfiguration`, which the app writes.
+    private var providerCopy: [String: Any]? {
+        (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+    }
+
+    /// The web block list's part of the filter: the list in force as the
+    /// core saved it (read without a key, so whenever the database can be
+    /// opened), else the copy the app left in the VPN configuration
+    /// (`TunnelConfig`). A saved list that can't be read or doesn't verify
+    /// is an integrity failure: the copy stands in until the core's next
+    /// step starts over and reports it.
+    private func webChoices() -> String? {
+        var fromCore: TunnelConfig.WebPart?
+        if let core {
+            do {
+                let f = try core.webFilter()
+                fromCore = TunnelConfig.WebPart(json: f.configJson, version: f.listVersion)
+            } catch {
+                log.error("the web block list can't be read: \(String(describing: error), privacy: .public)")
+            }
+        }
+        return TunnelConfig.chooseWeb(provider: providerCopy, core: fromCore)
+    }
+
+    /// The filter config: the phone's own choices joined to the web list's
+    /// (`unionFilterConfig`: both lists' sites and categories, the web
+    /// list's allowed sites). `nil` when there is nothing to read, or when
+    /// the two can't be joined, and the filter keeps what it has.
+    private func joined(phone: String?, web: String?) -> String? {
+        guard phone != nil || web != nil else { return nil }
+        do {
+            return try unionFilterConfig(phoneConfigJson: phone, webConfigJson: web)
+        } catch {
+            // The error can quote the config, so it isn't logged.
+            log.error("the member's choices and the web block list couldn't be joined; the filter keeps its own")
+            return nil
+        }
+    }
+
+    /// The config the filter starts with: before the core is opened, the
+    /// web list comes from the VPN configuration's copy.
+    private func startingChoices() -> String? {
+        let phone = memberChoices()
+        return joined(phone: phone, web: providerCopy?[TunnelConfig.webFilterKey] as? String) ?? phone
+    }
+
+    /// Hands the filter the joined config when it changed since the last
+    /// time (or always, with `force`). On `coreQueue`.
+    private func applyChoices(force: Bool) {
+        guard let config = joined(phone: memberChoices(), web: webChoices()) else { return }
+        guard force || config != appliedConfig else { return }
+        appliedConfig = config
+        queue.async { [self] in
+            guard let filter else { return }
+            do {
+                try filter.setConfig(configJson: config)
+            } catch {
+                log.error("the member's filter choices were refused: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
     private func readText(_ url: URL?) -> String? {
         guard let url, let data = try? Data(contentsOf: url) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -505,25 +578,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         // A loosening whose time has come is applied here too (docs/IOS.md
         // §9), whichever of the app, the monitor and the tunnel runs first.
         if let group {
-            _ = try? ChoicesStore(group: group).applyDue(nowMs: Self.nowMs())
+            _ = try? ChoicesStore(group: group, engine: RustLoosening()).applyDue(nowMs: Self.nowMs())
         }
-        let config = memberChoices()
         // Unread (no core yet, or the database can't be opened yet): keep
         // what the filter has.
         let status = try? core?.status()
-        queue.async { [self] in
-            guard let filter else { return }
-            if let status {
-                filter.setInstanceHost(host: status.instanceUrl.flatMap { URL(string: $0)?.host?.lowercased() })
-            }
-            if let config {
-                do {
-                    try filter.setConfig(configJson: config)
-                } catch {
-                    log.error("the member's filter choices were refused: \(String(describing: error), privacy: .public)")
-                }
+        if let status {
+            queue.async { [self] in
+                filter?.setInstanceHost(host: status.instanceUrl.flatMap { URL(string: $0)?.host?.lowercased() })
             }
         }
+        applyChoices(force: true)
         guard let core, let filter = queue.sync(execute: { self.filter }) else { return }
         // Settings events the monitor or the app left for whoever can sign them.
         if let group { SettingsEventSender.send(group: group, core: core) }
@@ -605,6 +670,49 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         } catch {
             log.error("heartbeat failed: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// The member's web block list after a heartbeat (docs/IOS.md §9): the
+    /// core publishes the inbox key if the instance lacks it, fetches the
+    /// version the heartbeat named, checks it (signature under the pinned
+    /// member key, version against the one in force) and applies it, and
+    /// records the events, which this round uploads. A list it refuses
+    /// leaves the one in force; the app shows why.
+    func syncWebList() {
+        if core == nil {
+            refreshFromCore()
+        }
+        guard let core else { return }
+        do {
+            _ = try core.syncWebList(force: false)
+        } catch FaroError.KeysLocked {
+            log.info("keys locked: the web block list waits")
+        } catch FaroError.NotEnrolled, FaroError.Left {
+            // No list to keep.
+        } catch FaroError.Network, FaroError.Certificate {
+            log.info("the web block list wasn't fetched: the instance can't be reached")
+        } catch {
+            log.error("web block list not synced: \(String(describing: error), privacy: .public)")
+        }
+        applyChoices(force: false)
+    }
+
+    /// The web list's minute step: the time waited is credited on the boot
+    /// clock and an unblock whose wait is over takes effect, here, whether
+    /// or not the instance can be reached.
+    func webListTick() {
+        if core == nil {
+            refreshFromCore()
+        }
+        guard let core else { return }
+        do {
+            _ = try core.webListTick()
+        } catch FaroError.NotEnrolled, FaroError.Left {
+            // No list to keep.
+        } catch {
+            log.error("web block list step failed: \(String(describing: error), privacy: .public)")
+        }
+        applyChoices(force: false)
     }
 
     // MARK: Reports (on coreQueue)

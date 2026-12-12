@@ -297,7 +297,14 @@ pub fn is_packaged_service() -> bool {
                 is_installed_program(&p, faro_platform_windows::layout::SERVICE_PROGRAM)
             })
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| p == Path::new(faro_platform_linux::layout::SERVICE_PROGRAM))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         false
     }
@@ -347,7 +354,11 @@ pub fn packaged_domains_manifest() -> Option<PathBuf> {
             faro_platform_windows::layout::DOMAINS_MANIFEST,
         ))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        Some(PathBuf::from(faro_platform_linux::layout::DOMAINS_MANIFEST))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         None
     }

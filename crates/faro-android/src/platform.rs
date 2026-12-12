@@ -31,19 +31,65 @@
 //! titles to give, and Faro reads none.
 
 use crate::types::{
-    AndroidPlatform, AndroidTamper, CaptureError, PermissionState as AndroidPermission,
-    SessionEvent, VisibleWindow,
+    AndroidPlatform, AndroidTamper, CaptureError, FilterOffReason,
+    PermissionState as AndroidPermission, SecretOpened, SessionEvent, VisibleWindow,
 };
 use faro_platform::{
-    AgentPlatform, AppInfo, BrowserContext, ForegroundInfo, Frame, PermissionState, PixelFormat,
-    PlatformError, ScreenCapture, SessionChange, SessionState, TamperSignal, TamperSignals,
-    MAX_FRAME_SIDE,
+    AgentPlatform, AppInfo, BootClock, BootClockReading, BrowserContext, ForegroundInfo, Frame,
+    PermissionState, PixelFormat, PlatformError, ScreenCapture, SessionChange, SessionState,
+    TamperSignal, TamperSignals, MAX_FRAME_SIDE,
 };
+use faro_proto::body::FilterOffCause;
 use faro_service::source::HIDDEN_FROM_CAPTURE;
+use faro_service::state::{SecretWrap, WrapError};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+/// The boot clock the unblock delay runs on, read in Kotlin
+/// (`SystemClock.elapsedRealtime()` for time, `Settings.Global.BOOT_COUNT`
+/// for the boot id), so a restart of the app is not a restart of the
+/// phone and the member can't set it (BLOCKING.md §7 "Clock").
+pub struct KotlinBootClock(pub Arc<dyn AndroidPlatform>);
+
+impl BootClock for KotlinBootClock {
+    fn read(&self) -> BootClockReading {
+        let r = self.0.boot_clock();
+        BootClockReading {
+            boot_id: r.boot_id,
+            boot_ms: r.boot_ms,
+        }
+    }
+}
+
+/// The Android Keystore's wrapping of the device key and the inbox key,
+/// asked of Kotlin where the state directory reads and writes them.
+pub struct KotlinSecretWrap(pub Arc<dyn AndroidPlatform>);
+
+impl std::fmt::Debug for KotlinSecretWrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KotlinSecretWrap")
+    }
+}
+
+impl SecretWrap for KotlinSecretWrap {
+    fn wrap(&self, plain: &[u8]) -> Result<Vec<u8>, WrapError> {
+        self.0
+            .wrap_secret(plain.to_vec())
+            .ok_or_else(|| WrapError::Failed("the Android Keystore could not wrap it".into()))
+    }
+
+    fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, WrapError> {
+        match self.0.unwrap_secret(wrapped.to_vec()) {
+            SecretOpened::Opened { plain } => Ok(Zeroizing::new(plain)),
+            SecretOpened::KeyGone => Err(WrapError::KeyGone),
+            SecretOpened::Failed => Err(WrapError::Failed(
+                "the Android Keystore could not open it".into(),
+            )),
+        }
+    }
+}
 
 /// The permission Android captures need, as `permission_revoked` names it.
 pub const ACCESSIBILITY: &str = "accessibility_service";
@@ -162,6 +208,14 @@ pub fn map_tamper(t: &AndroidTamper) -> Option<TamperSignal> {
         AndroidTamper::DeviceAdminInactive { never_granted } => TamperSignal::PermissionRevoked {
             permission: DEVICE_ADMIN.into(),
             never_granted: *never_granted,
+        },
+        AndroidTamper::FilterOff { cause } => TamperSignal::FilterOff {
+            cause: match cause {
+                FilterOffReason::VpnDisconnected => FilterOffCause::VpnDisconnected,
+                FilterOffReason::OtherVpn => FilterOffCause::OtherVpn,
+                FilterOffReason::OnDemandOff => FilterOffCause::OnDemandOff,
+                FilterOffReason::EncryptedDns => FilterOffCause::EncryptedDns,
+            },
         },
         AndroidTamper::BatteryOptimizationOn => TamperSignal::BatteryOptimizationOn,
         AndroidTamper::UsbDebuggingOn => TamperSignal::UsbDebuggingOn,
@@ -521,6 +575,18 @@ mod tests {
             std::mem::take(&mut *lock(&self.tamper))
         }
         fn show_notice(&self, _text: String) {}
+        fn boot_clock(&self) -> crate::types::BootReading {
+            crate::types::BootReading {
+                boot_id: Some("7".into()),
+                boot_ms: 42,
+            }
+        }
+        fn wrap_secret(&self, plain: Vec<u8>) -> Option<Vec<u8>> {
+            Some(plain)
+        }
+        fn unwrap_secret(&self, wrapped: Vec<u8>) -> SecretOpened {
+            SecretOpened::Opened { plain: wrapped }
+        }
     }
 
     struct Rig {
@@ -887,6 +953,18 @@ mod tests {
             AndroidTamper::DeviceAdminInactive {
                 never_granted: true,
             },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::VpnDisconnected,
+            },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::OtherVpn,
+            },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::OnDemandOff,
+            },
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::EncryptedDns,
+            },
             AndroidTamper::BatteryOptimizationOn,
             AndroidTamper::UsbDebuggingOn,
         ];
@@ -906,12 +984,24 @@ mod tests {
                     permission: "device_admin".into(),
                     never_granted: true
                 },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::VpnDisconnected
+                },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::OtherVpn
+                },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::OnDemandOff
+                },
+                TamperSignal::FilterOff {
+                    cause: FilterOffCause::EncryptedDns
+                },
                 TamperSignal::BatteryOptimizationOn,
                 TamperSignal::UsbDebuggingOn,
             ]
         );
-        assert!(got[..3].iter().all(|s| !s.is_context_only()));
-        assert!(got[3].is_context_only() && got[4].is_context_only());
+        assert!(got[..7].iter().all(|s| !s.is_context_only()));
+        assert!(got[7].is_context_only() && got[8].is_context_only());
         assert!(r.p.tamper.poll().is_empty(), "drained");
     }
 

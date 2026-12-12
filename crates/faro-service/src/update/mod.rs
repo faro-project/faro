@@ -54,15 +54,18 @@
 //! none was ever verified), the check says [`Outcome::Stale`], which the
 //! status reports as a failing check.
 //!
-//! **Who installs.** Only a packaged service run as root (macOS) or as
+//! **Who installs.** Only a packaged service run as root (macOS, and
+//! Linux from `/usr/lib/faro` when a package database owns it) or as
 //! LocalSystem (Windows, from `C:\Program Files\Faro`) has an installer
-//! ([`install::platform_installer`]). Anywhere else (a development build,
-//! Linux, where packages will come from the project's repository) the
-//! updater still checks and logs what is available, but installs nothing.
+//! ([`install::platform_installer`]). Anywhere else (a development build)
+//! the updater still checks and logs what is available, but installs
+//! nothing.
 
 pub mod artifacts;
 pub use faro_client::fetch;
 pub mod install;
+#[cfg(any(target_os = "linux", test))]
+pub mod linux_pkg;
 #[cfg(windows)]
 pub mod msi;
 pub mod package_version;
@@ -146,13 +149,38 @@ impl ClientSpec {
     /// This computer and this build.
     pub fn this_machine() -> Self {
         ClientSpec {
-            platform: std::env::consts::OS.to_owned(),
+            platform: platform(),
             arch: std::env::consts::ARCH.to_owned(),
             os_version: os_version(),
             installed: Version::parse(env!("CARGO_PKG_VERSION"))
                 .unwrap_or_else(|_| Version::new(0, 0, 0)),
         }
     }
+}
+
+/// The platform the release lists this computer's packages under: the OS,
+/// except on Linux, where it is the package format Faro was installed from
+/// (`linux-deb`, `linux-rpm`, `linux-pacman`; LINUX.md §12.1). A Linux
+/// service no package database owns says `linux`, which no client target
+/// uses, so it is offered none.
+fn platform() -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(format) = installed_format() {
+        return format.platform().to_owned();
+    }
+    std::env::consts::OS.to_owned()
+}
+
+/// Which package format this Linux service was installed from, asked once.
+#[cfg(target_os = "linux")]
+pub(crate) fn installed_format() -> Option<faro_platform_linux::pkgfile::PackageFormat> {
+    static FORMAT: std::sync::OnceLock<Option<faro_platform_linux::pkgfile::PackageFormat>> =
+        std::sync::OnceLock::new();
+    *FORMAT.get_or_init(|| {
+        faro_platform_linux::install_cmd::installed_format(
+            faro_platform_linux::layout::SERVICE_PROGRAM,
+        )
+    })
 }
 
 /// The macOS product version (`kern.osproductversion`, e.g. `14.6.1`).

@@ -26,7 +26,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var leave: LeaveFlow?
     /// The settings in force, and the loosenings waiting to take effect.
     @Published private(set) var settings: FaroSettings?
-    @Published private(set) var pending: [PendingChange] = []
+    @Published private(set) var pending: [WaitingChange] = []
+    /// What the first start's migration of an old pending file couldn't keep
+    /// (docs/IOS.md §9): cancelled, so the member has to ask again.
+    @Published private(set) var migrationNotice: LooseningMigration?
     @Published var choicesError: String?
     /// Whether events (a loosening asked for or cancelled, say) still wait
     /// in the outbox, so the allies have not been told yet.
@@ -35,19 +38,25 @@ final class AppModel: ObservableObject {
     @Published private(set) var reachingOut = false
     /// How the last Reach out ended, shown under the button.
     @Published private(set) var reachOutOutcome: ReachOutOutcome?
+    /// The member's web block list on this phone (docs/IOS.md §9, "The web
+    /// list joins the Choices"), as the core last stepped it.
+    @Published private(set) var webList: WebListStatus?
 
     let notices = NoticeTapHandler()
     private var group: AppGroup?
     private var core: FaroCore?
     private var progressStore: SetupProgressStore?
     private var choicesStore: ChoicesStore?
+    /// Whether the web list was synced with `force` since launch (the inbox
+    /// key published again and the list fetched, as a computer does at start).
+    private var webListSynced = false
 
     init() {
         let group = AppGroup.container() ?? AppModel.fallbackGroup()
         self.group = group
         if let group {
             progressStore = SetupProgressStore(group: group)
-            choicesStore = ChoicesStore(group: group)
+            choicesStore = ChoicesStore(group: group, engine: RustLoosening())
         }
         notices.onNotice = { [weak self] in self?.showingNotice = true }
     }
@@ -172,7 +181,8 @@ final class AppModel: ObservableObject {
 
         let jailbroken = DeviceContext.jailbreakSuspected()
         let screenTimeOn = progress.screenTimeDone ? ScreenTime.isAuthorized : nil
-        let info: RecipientsInfo? = await Task.detached {
+        let forceWebList = !webListSynced
+        let (info, webSynced) = await Task.detached { () -> (RecipientsInfo?, Bool) in
             TamperLink.drain(ledger, into: core)
             // The report's protection timeline, as the app sees it now.
             if let filterOn { try? core.recordProtectionSample(screenTimeOn: screenTimeOn, filterOn: filterOn) }
@@ -186,9 +196,15 @@ final class AppModel: ObservableObject {
                     nowMs: now)
             }
             _ = try? core.heartbeat(state: .active)
+            // The web block list after the heartbeat, which named its latest
+            // version. The first time since launch with `force`: the inbox
+            // key is published again and the list fetched whatever the
+            // heartbeat said. Its events go out with the upload below.
+            let webSynced = (try? core.syncWebList(force: forceWebList)) != nil
             _ = try? core.uploadPending()
-            return try? core.allies()
+            return (try? core.allies(), webSynced)
         }.value
+        if webSynced { webListSynced = true }
         if let info { await useRecipients(info) }
         await refreshStatus()
     }
@@ -383,7 +399,8 @@ final class AppModel: ObservableObject {
         await run {
             try await TunnelInstaller.install(
                 instanceName: self.status?.instanceName ?? "",
-                settings: try? self.choicesStore?.read().settings)
+                settings: try? self.choicesStore?.read(nowMs: Self.nowMs()).settings,
+                web: await self.refreshWebList())
             try self.progressStore?.update { $0.tunnelDone = true }
             self.flow.apply(.tunnelInstalled)
             await self.scheduleNotice()
@@ -428,11 +445,31 @@ final class AppModel: ObservableObject {
         if let changed = try? store.applyDue(nowMs: Self.nowMs()), screenTimeOn {
             ScreenTimeEnforcer.apply(changed)
         }
-        guard let snapshot = try? store.read() else { return }
+        guard let snapshot = try? store.read(nowMs: Self.nowMs()) else { return }
         settings = snapshot.settings
-        pending = snapshot.pending.items.sorted { $0.takesEffectAtMs < $1.takesEffectAtMs }
-        await TunnelInstaller.updateProviderConfiguration(snapshot.settings)
+        pending = snapshot.waiting
+        migrationNotice = store.migrationNotice()
+        let web = await refreshWebList()
+        await TunnelInstaller.updateProviderConfiguration(snapshot.settings, web: web)
         await sendSettingsEvents()
+    }
+
+    /// Steps the web block list (an unblock whose wait is over takes effect
+    /// here too, and its events are recorded), reads it for the screens,
+    /// and returns the list in force for the VPN configuration's copy;
+    /// `nil` when it can't be read, and the copy there stands.
+    @discardableResult
+    func refreshWebList() async -> TunnelConfig.WebPart? {
+        guard let s = status, s.enrolled, !s.leaving, let core = try? openCore() else {
+            webList = nil
+            return nil
+        }
+        let (list, filter) = await Task.detached { () -> (WebListStatus?, WebFilter?) in
+            let list = (try? core.webListTick()) ?? (try? core.webListStatus())
+            return (list, try? core.webFilter())
+        }.value
+        webList = list
+        return filter.map { TunnelConfig.WebPart(json: $0.configJson, version: $0.listVersion) }
     }
 
     /// Turns the settings events in the app group into `settings_change`
@@ -491,13 +528,13 @@ final class AppModel: ObservableObject {
     }
 
     /// The member saved their choices. Tightening applies at once; loosening
-    /// waits for the delay (`PendingState.submit`).
+    /// waits for the delay (the core's `faro_core::loosening`).
     @discardableResult
     func saveChoices(_ draft: FaroSettings) async -> SubmitResult? {
         guard let store = choicesStore else { return nil }
         do {
             let result = try store.submit(draft, nowMs: Self.nowMs())
-            if screenTimeOn, let s = try? store.read().settings { ScreenTimeEnforcer.apply(s) }
+            if screenTimeOn, let s = try? store.read(nowMs: Self.nowMs()).settings { ScreenTimeEnforcer.apply(s) }
             choicesError = nil
             await refreshChoices()
             // The loosening's request goes out now, not with the next
@@ -510,6 +547,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func dismissMigrationNotice() {
+        choicesStore?.clearMigrationNotice()
+        migrationNotice = nil
+    }
+
     func cancelPending(_ id: String) async {
         guard let store = choicesStore else { return }
         switch try? store.cancel(id, nowMs: Self.nowMs()) {
@@ -520,9 +562,68 @@ final class AppModel: ObservableObject {
         default:
             choicesError = nil
         }
-        if screenTimeOn, let s = try? store.read().settings { ScreenTimeEnforcer.apply(s) }
+        if screenTimeOn, let s = try? store.read(nowMs: Self.nowMs()).settings { ScreenTimeEnforcer.apply(s) }
         await refreshChoices()
         await uploadNow()
+    }
+
+    // MARK: Report a problem (docs/PARITY.md §6)
+
+    /// Gathers what only the app can read, hands it to the core, and gets
+    /// back the report built and redacted. Nothing is written or sent.
+    func problemReport() async throws -> ProblemReport {
+        guard let group else { throw SetupError("Faro can't find a place to keep its files.") }
+        let core = try openCore()
+        let nowMs = Self.nowMs()
+        let markers = Markers(group: group)
+        let permissions = ProblemReportText.permissions(
+            ProblemReportText.Permissions(
+                screenTime: ScreenTime.isAuthorized,
+                vpn: vpnWords,
+                onDemand: onDemandOn,
+                notifications: notificationsOn,
+                tunnelAliveMs: markers.read(MarkerName.tunnelAlive),
+                tunnelRestingMs: markers.read(MarkerName.tunnelResting),
+                monitorAliveMs: markers.read(MarkerName.monitorAlive)),
+            nowMs: nowMs)
+        let system = ProblemReportText.system(
+            osVersion: DeviceFacts.osVersion, model: DeviceFacts.modelIdentifier,
+            freeBytes: DeviceFacts.freeBytes, lowPower: DeviceFacts.lowPowerMode,
+            network: await DeviceFacts.networkKind())
+        let facts = ReportFacts(
+            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            status: ProblemReportText.status(
+                setupStep: flow.step.rawValue, eventsQueued: eventsQueued,
+                choicesWaiting: pending.count, leaving: leave != nil),
+            permissions: permissions,
+            system: system,
+            tamper: ProblemReportText.tamper(TamperLedger(group: group).read()),
+            blocking: ProblemReportText.blocking(
+                delayHours: settings?.loosenDelayHours ?? FaroSettings.defaultLoosenDelayHours,
+                waiting: pending,
+                web: webList.map(Self.facts)),
+            privatePeople: [])
+        return try await Task.detached { try core.problemReport(facts: facts) }.value
+    }
+
+    /// The web block list as the report counts it: never a site.
+    private static func facts(_ w: WebListStatus) -> ProblemReportText.WebListFacts {
+        ProblemReportText.WebListFacts(
+            listVersion: w.listVersion, latestVersion: w.latestVersion, sites: Int(w.sites),
+            categories: w.categories.count, allowed: Int(w.allowed), delayHours: Int(w.delayHours),
+            waitingRemainingMs: w.waiting.map(\.remainingMs), clockPaused: w.clockPaused,
+            inboxKeyPublished: w.inboxKeyPublished, warning: w.warning)
+    }
+
+    /// The VPN configuration in the words the report uses.
+    private var vpnWords: String {
+        switch vpnStatus {
+        case .connected: return "connected"
+        case .connecting, .reasserting: return "starting"
+        case .disconnecting: return "stopping"
+        case .invalid, nil: return "not set up"
+        default: return "off"
+        }
     }
 
     // MARK: Helpers

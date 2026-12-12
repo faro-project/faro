@@ -83,10 +83,18 @@ final class KeychainKeyStore: KeyStore {
 }
 
 enum CoreLink {
+    /// Which process this is, for the core's log file
+    /// (`<core>/processes/<name>/logs/faro-core.log`): one file per process,
+    /// because the app and the tunnel both write. Set once at launch,
+    /// before the first `open`; `"app"` until then.
+    static var process = "app"
+
     /// Opens the core on the app group container. This also makes sure the
-    /// Rust library is linked into the target.
+    /// Rust library is linked into the target, and starts this process's log
+    /// (`info` lines, kept out of backups with the rest of the container).
     static func open(group: AppGroup) throws -> FaroCore {
         try group.prepare()
+        _ = initLogging(dataDir: group.coreDirectory.path, process: process)
         return try FaroCore(dataDir: group.coreDirectory.path, keys: KeychainKeyStore())
     }
 }

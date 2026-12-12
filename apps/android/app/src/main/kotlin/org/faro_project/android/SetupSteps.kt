@@ -1,7 +1,7 @@
 package org.faro_project.android
 
 /** What the member must still switch on for Faro to work, in the order the setup flow asks. */
-enum class SetupStep { NOTIFICATIONS, ACCESSIBILITY, DEVICE_ADMIN, BATTERY }
+enum class SetupStep { NOTIFICATIONS, ACCESSIBILITY, DEVICE_ADMIN, BATTERY, VPN }
 
 /** Which permissions Faro has right now. */
 data class SetupState(
@@ -9,6 +9,8 @@ data class SetupState(
     val accessibility: Boolean,
     val deviceAdmin: Boolean,
     val batteryExempt: Boolean,
+    /** The member agreed to Faro's DNS-only VPN (website blocking's first layer). */
+    val vpn: Boolean = true,
 ) {
     /** The first thing still missing, or null when setup is complete. */
     fun nextStep(): SetupStep? = when {
@@ -16,6 +18,7 @@ data class SetupState(
         !accessibility -> SetupStep.ACCESSIBILITY
         !deviceAdmin -> SetupStep.DEVICE_ADMIN
         !batteryExempt -> SetupStep.BATTERY
+        !vpn -> SetupStep.VPN
         else -> null
     }
 }

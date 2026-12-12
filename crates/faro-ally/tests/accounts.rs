@@ -685,3 +685,25 @@ async fn an_instance_that_does_not_speak_protocol_2_is_not_added() {
     assert_eq!(e.code, "app_too_old");
     assert_eq!(core.accounts_list().accounts.len(), 0);
 }
+
+/// The keychain outlives the app on Apple devices: a first start, with no
+/// `accounts.json`, deletes whatever the store holds from an earlier
+/// install. A start with the file leaves the store alone.
+#[test]
+fn a_first_start_clears_the_secret_store() {
+    use faro_ally::SecretStore;
+    let app = App::desktop();
+    app.secrets.set("token:acct_old", "t").unwrap();
+    app.secrets.set("bio:acct_old", "b").unwrap();
+
+    let core = app.core();
+    assert!(app.secrets.keys().is_empty());
+    assert!(core.accounts_list().accounts.is_empty());
+
+    // Once the app has an `accounts.json`, a later start keeps its secrets.
+    app.secrets.set("token:acct_new", "t").unwrap();
+    std::fs::create_dir_all(&app.dir).unwrap();
+    std::fs::write(app.dir.join("accounts.json"), br#"{"v":1,"accounts":[]}"#).unwrap();
+    let _again = app.core();
+    assert_eq!(app.secrets.keys(), vec!["token:acct_new".to_string()]);
+}

@@ -25,6 +25,11 @@ hex.workspace = true
 blake3.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+# The Windows Hello envelope (src/envelope.rs): a key made from a signature,
+# and the box it opens.
+chacha20poly1305.workspace = true
+hkdf = "0.13"
+sha2 = "0.11"
 url = "2.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 
@@ -33,16 +38,29 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 [target.'cfg(target_vendor = "apple")'.dependencies]
 security-framework = "3"
 
+# The Secret Service (GNOME Keyring, KWallet), for the session tokens on
+# Linux (src/keyring.rs). Pure Rust: zbus and RustCrypto, no libsecret.
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6", features = ["crypto-rust"] }
+zbus = { version = "6", default-features = false }
+
+# Credential Manager, for the session tokens on Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 axum.workspace = true
 # The tests run the real instance in-process and reuse its integration-test
 # harness (server/tests/common/mod.rs), as faro-mobile's do.
-faro-server = { path = "../../server", version = "0.6.1-beta.1" }
+faro-server = { path = "../../server", version = "0.7.0-beta.1" }
 faro-crypto.workspace = true
 # The real relay, with a recording sender in place of Apple and Google.
-faro-push-relay = { path = "../../relay", version = "0.6.1-beta.1" }
+faro-push-relay = { path = "../../relay", version = "0.7.0-beta.1" }
 serde_json.workspace = true
 sqlx.workspace = true
 tower = { workspace = true, features = ["util"] }

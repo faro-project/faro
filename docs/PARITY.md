@@ -27,7 +27,7 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | Enroll with a `faro://enroll` link (opened or pasted) | built | built | to build (LINUX.md) | built | built |
 | Enroll by typing the instance address and the code | built (menu **Enroll this computer…**) | built (tray menu) | to build (LINUX.md) | built by pasting the link; typing the address and code is not confirmed | built |
-| Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | to build: AND-5 |
+| Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | built, not run on a phone: AND-5 (`QrScanner.kt`) |
 | Device approval: the device shows its key fingerprint and the member key's fingerprint or safety code, for the member to compare in the web app | built | built | to build (LINUX.md) | built | built (both fingerprints; the safety code is not shown) |
 
 ### 2.2 Watching
@@ -37,8 +37,8 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Screen capture on the random schedule | built | built | to build (LINUX.md) | no: iOS lets no app capture the screen in the background (IOS.md §2). Instead: blocking and counts | built |
 | On-device image model, blurred thumbnails, flags | built | built | to build (LINUX.md) | no: there is nothing to classify (IOS.md §2). Instead: `blocked_burst` flags from the DNS filter | built |
 | Context: foreground app and window title | built (titles need Accessibility) | built | to build (LINUX.md) | no: Screen Time hands apps opaque tokens (IOS.md §2). Instead: a count of blocked apps opened | built (app label, no title) |
-| Context: browser address, host only | built: Safari, Chrome, Edge, Brave, Arc. Firefox, LibreWolf, Waterfox, Zen: to build: DSK-3 | built: Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen, Floorp | to build (LINUX.md) | no: the phone can't see URLs (IOS.md §2). Instead: blocked host names for adult and gambling | built: the Chromium family, the Firefox family, Samsung Internet, Opera, DuckDuckGo (`BrowserAddressBars.kt`) |
-| Capture from every account or session in use | to build: DSK-4 (today only the console session; #210) | built for the session at the screen. The change in DSK-4 covers Windows too | to build (LINUX.md) | no: one person per phone. Instead: nothing needed | no: Faro covers the Android user it is installed in (ANDROID.md §13). Instead: documented limit |
+| Context: browser address, host only | built: Safari, Chrome, Edge, Brave, Arc, Firefox, LibreWolf, Waterfox, Zen (the Firefox family never run on a Mac: DSK-3) | built: Edge, Chrome, Brave, Firefox, LibreWolf, Waterfox, Zen, Floorp | to build (LINUX.md) | no: the phone can't see URLs (IOS.md §2). Instead: blocked host names for adult and gambling | built: the Chromium family, the Firefox family, Samsung Internet, Opera, DuckDuckGo (`BrowserAddressBars.kt`) |
+| Capture from every account or session in use | built (DSK-4a and 4b: the target and every other session in use; never run on two Macs; #210) | built for the session at the screen, and now for any other session whose agent reports input (DSK-4a) | to build (LINUX.md) | no: one person per phone. Instead: nothing needed | no: Faro covers the Android user it is installed in (ANDROID.md §13). Instead: documented limit |
 | Daily reports, built on the device | built | built | to build (LINUX.md) | built (an iPhone section: protection timeline, blocked lookups, shield counts) | built |
 | Status shown to the person at the device | built (menu bar, with the system's own menu and alerts; Faro's look is DSK-6) | built (tray; the panel and dialogs are in Faro's look) | to build (LINUX.md) | built (status screen) | built (status screen and notification) |
 
@@ -50,22 +50,22 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Capture permission revoked or never granted | built (Screen Recording) | no: Windows has no such permission. Instead: capture failing | to build (LINUX.md) | built as `screen_time_revoked` | built (`accessibility_service`) |
 | Captures keep failing | built | built | to build (LINUX.md) | no: no captures. Instead: filter off | built |
 | A window hidden from capture | built | built | no: no Linux desktop is known to let an app keep a window out of a capture (LINUX.md §8, spike L18). Instead: nothing | no: no captures. Instead: nothing | built (`FLAG_SECURE`) |
-| No agent in an account or session | built | built | to build (LINUX.md) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
-| Clock changed | built | built | to build (LINUX.md) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
-| Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | to build: AND-4 |
-| Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
-| Binary integrity check | to build: DSK-1 | built (program-file ACLs only) | to build (LINUX.md) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
+| No agent in an account or session | built | built | to build (LINUX.md): code written for T2 to T4: an agent per logind session, the service's peer check (type-checked for Linux, never run; LINUX.md §19 status) | no: one process. Instead: tunnel and monitor watch each other | no: one process. Instead: accessibility service watch |
+| Clock changed | built | built | to build (LINUX.md): code written for T5: a `timerfd` cancelled when the clock is set (type-checked for Linux, never run; LINUX.md §19 status) | built against the instance's clock only (IOS.md §10.2) | built (runtime) |
+| Web filter off, bypassed or other VPN | built | built | to build (LINUX.md) | built (`filter_off`) | built, not run on a phone: AND-4 (`filter_off` with its cause; `filter_bypassed` from the block screen) |
+| Uninstall made loud | built (`goodbye` from the uninstaller) | built (`goodbye` from the MSI) | to build (LINUX.md): code written for T21: `faro-uninstall` and the package's removal script send the goodbye (shell scripts, never run; LINUX.md §19 status) | built (Screen Time must be revoked first, and that is reported) | built (Device Admin warns first) |
+| Binary integrity check | built (who may write, and the code signature; never run on a Mac: DSK-1. The receipt check, DSK-1b, is to build) | built (program-file ACLs only) | to build (LINUX.md): code written for T5: who can change the program files and the unit, checked every minute (type-checked for Linux, never run; LINUX.md §19 status) | no: the OS owns the app's files and checks its signature. Instead: the App Store's signature | no: Android checks the package signature on update. Instead: the packaged model and domain list are checked against their manifests (built) |
 | Model and domain-list integrity | built | built | to build (LINUX.md) | no model. The domain list arrives over the signed channel | built (`integrity_failure`) |
 
 ### 2.4 Blocking
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | to build: AND-2 |
-| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | to build: AND-3 (with the same reach out button) |
-| The shared block list from the web app | built | built | to build (LINUX.md) | to build: IOS-1, IOS-2, IOS-4 (#323) | the runtime fetches and applies it (not confirmed); nothing enforces it until AND-2 |
-| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | to build: IOS-1, IOS-3. Today the same rules are in Swift | the runtime runs it, on a boot clock it can't read, so every observation counts as a restart until AND-1 |
-| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md) | no, for now: the wall clock, with the clock-skew checks (BLOCKING.md §7). Still open (section 9) | to build: AND-1 (`SystemClock.elapsedRealtime`) |
+| DNS filter (layer 1) | built | built | to build (LINUX.md) | built (packet tunnel) | built, not run on a phone: AND-2 (a DNS-only VPN over the same `faro-dnsfilter`) |
+| Block screen (layer 2), in Faro's look, with **Reach out to my allies…** | built (never seen on a Mac) | built | to build (LINUX.md) | no: iOS has no window over other apps. Instead: Screen Time shields (built) | built, not run on a phone: AND-3 (an accessibility overlay, with the same reach out button) |
+| The shared block list from the web app | built | built | to build (LINUX.md) | built in Rust (IOS-2: the inbox key published, the list fetched after each heartbeat, checked against the pinned member key and the checkpoint, applied, `block_list_applied` in heartbeats; tests against the real instance); the tunnel's union with the phone's choices and the **From your web list** section are written in Swift, not compiled or run on a device (IOS-4) | the runtime fetches and applies it, and `faro-android`'s test drives a real instance through it; Kotlin can read the filter (AND-1). Nothing enforces it until AND-2 |
+| The unblock delay on the shared `faro_core::loosening` | built | built | to build (LINUX.md) | built in Rust and in Swift, not yet compiled or run on a device: IOS-1, IOS-3 (the old Swift state machine is gone) | the runtime runs it, on Kotlin's boot clock (AND-1, built; not run on a phone) |
+| The delay runs on a clock the member can't set | built (`mach_continuous_time`) | built (`QueryInterruptTime`; a service restart counts as a restart, section 7.5) | to build (LINUX.md): code written for T1: `CLOCK_BOOTTIME` and `boot_id` (type-checked for Linux, never run; LINUX.md §19 status) | the web list's waits: built in Rust (`mach_continuous_time` and `kern.bootsessionuuid`, `faro_platform::apple_boot_clock`, shared with the Mac), not confirmed readable in the tunnel (IOS-2). The phone's own choices: no, the wall clock with the clock-skew checks (BLOCKING.md §7, section 9) | built, not run on a phone: AND-1 (`SystemClock.elapsedRealtime`, `BOOT_COUNT`) |
 | Apps blocked (Screen Time) | no: BLOCKING.md §3 (websites only). Instead: nothing | no: same | no: same | built | no: same |
 
 ### 2.5 Reaching allies, and notices
@@ -74,17 +74,17 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 |---|---|---|---|---|---|
 | Reach out | built | built | to build (LINUX.md) | built | built |
 | Notice at sign-in | built (window) | built (dialog) | to build (LINUX.md) | no: one person per phone. Instead: the monthly notice, the VPN indicator | built (full-screen notice and notification) |
-| Monthly notice | to build: DSK-2 (how many allies and the instance, as at sign-in; decided 2026-12-12) | to build: DSK-2 (the same) | to build (LINUX.md): the same | built (`MonthlyNotice.swift`). Its screen names the allies with their safety codes: one person uses a phone | to build: DSK-2 and AND-10 (the shared runtime's text: a count) |
+| Monthly notice | built (how many allies and the instance, as at sign-in; never seen on a Mac) | built (the same) | to build (LINUX.md): the same | built (`MonthlyNotice.swift`). Its screen names the allies with their safety codes: one person uses a phone | built (the shared runtime's text: a count; not confirmed on a phone) |
 | Leaving Faro, and what allies see | built (`faro-uninstall`: "Faro was uninstalled from X") | built (MSI: the same) | to build (LINUX.md) | built (**Leave Faro**: "Faro was removed from X") | built (**Leave Faro**, the same) |
 
 ### 2.6 Support, updates and keys
 
 | Feature | macOS | Windows | Linux | iPhone | Android |
 |---|---|---|---|---|---|
-| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md) | to build: RPT-1 to RPT-3, RPT-5 | to build: RPT-1 to RPT-4 |
-| Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
+| Problem report | built (`faro-service diagnose`) | built | to build (LINUX.md): code written for T22: `sudo faro-service diagnose` (type-checked for Linux, never run; LINUX.md §19 status) | built in code, not yet on a device: RPT-3, RPT-5 (the Swift is not compiled yet; §6.6) | built, not run on a phone (RPT-4; section 6.6 is still to confirm) |
+| Updates of the program | built (signed updates; no release is published) | built (the same) | to build (LINUX.md): code written for T19: signed packages, installed with apt, dnf or pacman (type-checked for Linux, never run; LINUX.md §19 status) | no: Apple allows the App Store only. Instead: the App Store | to build: AND-7, AND-8 (a TUF-verified APK) |
 | Updates of the domain list | built (data bundle) | built (data bundle) | to build (LINUX.md) | built (`DomainUpdates.swift`) | to build: AND-9 |
-| Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | to build: AND-6 (Keystore wraps the files) |
+| Device key storage | built (a file in the protected state directory) | built (the same) | to build (LINUX.md) | built (Keychain; the Secure Enclave can't hold Ed25519) | built, not run on a phone: AND-6 (Keystore wraps the files) |
 
 ---
 
@@ -97,7 +97,7 @@ Feature names only. The design, with what differs on each platform, is the table
 | Sign-in by emailed link, or a pasted link; app sessions and **Where you're signed in** | in development | in development (never run) | to build (ALLY-APP.md) | in development (Simulator only) | in development (emulator only, with a pasted link) |
 | Accounts, one active in a window at a time | in development | in development | to build (ALLY-APP.md) | in development | in development (emulator only) |
 | Making and unlocking the account's keys: passphrase, recovery code | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
-| Unlocking keys with a fingerprint or face | in development (Touch ID, tried by hand on one Mac) | to build (ALLY-APP.md): Windows Hello, which also accepts the Hello PIN | no: out of scope, decided 2026-12-09. Instead: the passphrase or the recovery code | in development (Face ID and Touch ID; never run on a phone) | to build (ALLY-APP.md) |
+| Unlocking keys with a fingerprint or face | in development (Touch ID, tried by hand on one Mac) | in development (Windows Hello, which also accepts the Hello PIN; written, not yet run on a PC with Hello) | no: out of scope, decided 2026-12-09. Instead: the passphrase or the recovery code | in development (Face ID and Touch ID; never run on a phone) | to build (ALLY-APP.md) |
 | Keys with no passphrase | in development | to build (ALLY-APP.md): it needs Windows Hello | no: it needs the unlock above (decided 2026-12-09). Instead: a passphrase is always asked for; keys made without one elsewhere open with the recovery code | in development | to build (ALLY-APP.md): it needs the fingerprint or face unlock |
 | Choosing how long keys stay unlocked | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
 | Sending keys to another device; replacing lost keys | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
@@ -140,7 +140,7 @@ Feature names only. The design, with what differs on each platform, is the table
 
 One design for both phones. It matches what the computer's report does ([DEVELOPMENT.md "Problem reports"](DEVELOPMENT.md#problem-reports), `crates/faro-service/src/diagnose/`) and what [BETA.md §5](BETA.md#5-reporting-problems) tells members.
 
-**Status: decided 2026-12-12, not built.** Nothing of it is built. BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
+**Status: decided 2026-12-12. Android is written (RPT-4) and not yet run on a phone; the iPhone's is not built.** BETA.md §4.6 has a `[TO FILL IN]` for it, which this design answers.
 
 ### 6.1 What the member does
 
@@ -208,6 +208,8 @@ For each piece: what the code does today, the design, and where the work is. Tas
 
 **What it is for, and what it is not.** Faro assumes an ally holds the administrator password. Checks 1 and 2 catch a program file that was made writable, replaced, or edited. A member who is an administrator can also stop the service and says so in no signal. Allies then see a missed check-in. This is the same as on Windows.
 
+**Built (DSK-1, checks 1 and 2).** `crates/faro-platform-macos/src/integrity.rs` does the looking; the schedule and the reporting are in `crates/faro-service/src/program_files.rs`, which Windows uses too. A signature failure is reported only when two looks a minute apart find it (an update installs over these files). `faro-service status` has a "Programs" line saying what is checked. The requirement is `ipc.agent_requirement` with the agent's identifier replaced by each program's own (`org.faro-project.service` for the service), because the text names only the agent's. Check 3 is not built.
+
 **Where.** A new `crates/faro-platform-macos/src/integrity.rs`; the reporting loop in `crates/faro-service/src/cli.rs` is pulled out of the Windows-only module so both systems share it; ARCHITECTURE.md §3.7 row "Binary or model integrity failure" and STATUS.md change when it lands.
 
 ### 7.2 The monthly notice on desktop (DSK-2)
@@ -216,9 +218,9 @@ For each piece: what the code does today, the design, and where the work is. Tas
 
 **What the desktop does.** Only the sign-in notice (`login_notice`, `crates/faro-service/src/runtime/core.rs`). It says how many allies, never their names. The comment there says the manifest carries "ids and keys only". That is out of date: format 4 carries names, and `Core::recipients()` already holds the verified list with `ManifestAlly::display_name()`. **Decided (IOS.md §19): the sign-in notice keeps the count**, because everyone who signs in sees it.
 
-**Design (decided 2026-12-12).** The service decides, in the runtime shared with Android:
+**Design (decided 2026-12-12; built in `crates/faro-service/src/runtime/monthly_notice.rs`).** The service decides, in the runtime shared with Android:
 
-- **When.** A session gets the monthly notice when 30 days have passed since it last got one (the first, 30 days after enrollment, since the sign-in notice covers day 0), and only while the person is at the screen: the agent's last input is recent and the screen is not locked. That makes the iPhone's "never in the small hours" rule unnecessary. It uses the wall clock, because a missed or early notice costs nothing. The time of the last notice for each account is kept in the protected state directory (`notices.json`, which a standard user can't edit), not in the member's home.
+- **When.** A session gets the monthly notice when 30 days have passed since it last got one (the first, 30 days after enrollment, since the sign-in notice covers day 0), and only while the person is at the screen: the agent's last input is recent (within two minutes) and the screen is not locked. The service looks once a minute. That makes the iPhone's "never in the small hours" rule unnecessary. It uses the wall clock, because a missed or early notice costs nothing. The time of the last notice for each account is kept in the protected state directory (`notices.json`, which a standard user can't edit), not in the member's home.
 - **What it says.** The instance's name and address and how many allies the member has, as the sign-in notice does, and that the web app lists them with their safety codes. It names no ally. If the manifest was refused or can't be read, the notice says so and tells the member to check their allies in the web app, as the iPhone's does.
 - **How it is shown.** The existing `ShowNotice` path: a window on macOS, a topmost dialog on Windows, `show_notice` on Android. The status menu's **Show the monitoring notice…** is the way to read it again (not confirmed that it shows the last notice, not only the sign-in one).
 - **Who sees it.** Every account's session, like the sign-in notice. **Decided 2026-12-12: it keeps the sign-in notice's count,** because names would show anyone using a shared computer who the member's allies are. ARCHITECTURE.md §12 said the notice lists the allies by name, and is changed to match. The iPhone's screen keeps the names: one person uses a phone.
@@ -229,6 +231,8 @@ For each piece: what the code does today, the design, and where the work is. Tas
 
 **Today.** `faro_platform_macos::browser` reads the active tab through Accessibility for Safari, Chrome, Edge, Brave and Arc, by bundle id (`Browser::from_bundle_id`). Windows reads Firefox, LibreWolf, Waterfox, Zen and Floorp through UI Automation (the field with automation id `urlbar-input`). #81 holds the design: find how Firefox exposes the web area and the address bar through Accessibility on macOS, add the four browsers by bundle id under the same limits (timeouts, element budget, autorelease pool, reduction to `scheme://host/`), extend `examples/browser_probe.rs`, update DEVELOPMENT.md and ARCHITECTURE.md §3.3.
 
+**Built** in `browser.rs` (one `Browser::Firefox` for the four, plus Developer Edition and Nightly; the bundle ids of LibreWolf, Waterfox and Zen are the ones their casks use, not checked on a Mac). The items below are still open until someone runs `browser_probe` with each.
+
 **Not confirmed.** Whether the address field carries `urlbar-input` as an Accessibility identifier on macOS; whether Firefox builds its accessibility tree without being asked (as Chromium doesn't, `browser.rs`); the exact bundle ids of LibreWolf, Zen and Waterfox. The task finds these. Don't set `AXEnhancedUserInterface`, as the Chromium path already decides.
 
 **One change to #81.** Its second item asks whether a private Firefox window can be told apart. The maintainer decided incognito detection is out of scope (section 4), and Windows reports `incognito: false` for the same reason. Drop the item and write down in the module doc that private windows are not told apart.
@@ -238,6 +242,8 @@ For each piece: what the code does today, the design, and where the work is. Tas
 **Today.** The service has one capture target. `sessions_from_records` (`crates/faro-platform-macos/src/service.rs`) marks active only the console user, and `IpcFrameSource::sync_target` takes the first active session with a connected agent. A Screen Sharing session ("log in as yourself", a virtual display) while another account is at the console is listed, has its agent, raises no tamper, and is never captured. ARCHITECTURE.md §3.1 already holds a design for capturing every session in use: a session counts as in use while its agent reports recent input, an unlocked screen and an awake display. The core then keeps per session what it keeps for its one target (lock, idle and sleep claims, permissions, foreground context, the capture in flight, failures, the stall count) and each scheduled capture goes to every session in use, with frames tagged by session so a flag carries that session's account and dedupe is per session and display.
 
 **Windows is the same code.** Both desktops have one agent per session, but the service captures from one session at a time. On a Windows client the session at the screen is the only one `Active` (WTS), so nothing visible is missed. A Windows session left running in the background (switched away from, or a disconnected Remote Desktop) has an agent and cannot be captured, since it has no screen to capture. So DSK-4's core change gives Windows the same rule, and only macOS has a gap you can reach today.
+
+**Built (DSK-4a, 4b), differently from the design below:** the core keeps no record per session. The IPC source already keeps each agent's last foreground and state, so it asks every session in use for a capture along with the target's and sends the core `SessionFrames` (frames, account, that session's foreground). See ARCHITECTURE.md §3.1 for what that leaves out. `sessions_from_records` needed no change: it lists every login session already, `active` stays the console's. Whether macOS reports a Screen Sharing session that way, and whether ScreenCaptureKit captures in it, still needs a second Mac.
 
 **Design (decided 2026-12-12).** Two tasks. DSK-4a is the core change in ARCHITECTURE.md §3.1: a session id on `SourceCommand::CaptureNow`, `SourceEvent::Frames` and the capture-side events, and the IPC source forwarding every agent's state, not only the target's. DSK-4b is macOS's listing: a session counts as in use when its agent reports recent input, whether or not it is the console's; the console rule stays for `active` in heartbeats ("active while any session is"). Whether macOS lists a Screen Sharing session as not on the console, and whether ScreenCaptureKit captures in it, needs a second Mac (#210).
 
@@ -305,7 +311,7 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 | IOS-2 | The inbox key and the web list in `faro-mobile` | #316 | Opus | IOS.md §16 |
 | IOS-3 | The Choices on the shared loosening, with migration | IOS-1. Xcode | Opus | IOS.md §16 |
 | IOS-4 | The tunnel takes the union; the Choices screen shows the web list | IOS-2, IOS-3. Xcode | Sonnet | IOS.md §16 |
-| IOS-5 | Docs: IOS.md §9, PROTOCOL.md, BLOCKING.md §2 | IOS-3, IOS-4 | Haiku | IOS.md §16 |
+| IOS-5 | Docs: IOS.md §9 and §13, PROTOCOL.md, BLOCKING.md §2 and §15 | IOS-3, IOS-4 | Haiku | IOS.md §16 |
 | RPT-1 to RPT-6 | The phone problem report | see 8.1 | see 8.1 | here |
 | DSK-1 to DSK-6 | Mac and Windows | see 8.2 | see 8.2 | here |
 
@@ -323,7 +329,7 @@ Each task is sized for one agent in one session. **Model:** Opus for blocking, k
 
 **Still open.**
 
-- **The iPhone's delay clock.** BLOCKING.md §7 leaves it on the wall clock until Phase C. IOS-1 keeps that. Using a boot clock on the iPhone is not designed and is not confirmed to be readable from the tunnel.
+- **The iPhone's delay clock.** The web list's waits run on the boot clock, as on a Mac (IOS-2); whether the tunnel can read the boot id (`kern.bootsessionuuid`) is not confirmed, and if it can't, the wait is credited only through the instance's times (slower, never sooner). The phone's own choices stay on the wall clock (IOS-1); moving them is not designed.
 - **Where problem reports are sent.** `[TO FILL IN]` in BETA.md §5, for computers and phones.
 
 Lines of [STATUS.md](STATUS.md) that need changing when these land (not edited here): the Android row, "Binary integrity check", "Monthly on-device notice", "Capturing from more than one session on a Mac", the iPhone and Android blocking rows under "Planned".

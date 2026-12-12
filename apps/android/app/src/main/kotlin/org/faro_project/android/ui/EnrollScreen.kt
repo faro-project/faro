@@ -14,6 +14,8 @@ import org.faro_project.android.R
  */
 sealed class EnrollUi {
     data class Input(val link: String = "", val code: String = "", val error: String? = null) : EnrollUi()
+    /** The camera is open, looking for the enrollment QR code. */
+    data object Scanning : EnrollUi()
     data object Checking : EnrollUi()
     data class Confirm(
         val instanceName: String,
@@ -29,6 +31,9 @@ sealed class EnrollUi {
 }
 
 class EnrollActions(
+    val scan: () -> Unit = {},
+    val scanned: (String) -> Unit = {},
+    val scanFailed: () -> Unit = {},
     val link: (String) -> Unit = {},
     val code: (String) -> Unit = {},
     val submit: () -> Unit = {},
@@ -39,7 +44,7 @@ class EnrollActions(
 )
 
 /** The steps a person sees from the link to the end of setup (enrolling shows as confirming). */
-const val ONBOARDING_STEPS = 7
+const val ONBOARDING_STEPS = 8
 
 @Composable
 fun StepLabel(index: Int) = stringResource(R.string.step_label, index + 1, ONBOARDING_STEPS)
@@ -77,6 +82,13 @@ fun EnrollScreen(ui: EnrollUi, actions: EnrollActions) {
                 capitals = true,
             )
             FaroButton(stringResource(R.string.enroll_continue), actions.submit, enabled = ui.link.isNotBlank())
+            FaroButton(stringResource(R.string.enroll_scan), actions.scan, kind = ButtonKind.SECONDARY)
+        }
+        EnrollUi.Scanning -> StepPage(stringResource(R.string.enroll_scan_title), 0, onBack = actions.startOver) {
+            Prose(stringResource(R.string.enroll_scan_body))
+            org.faro_project.android.QrScannerView(onLink = actions.scanned, onError = actions.scanFailed)
+            Prose(stringResource(R.string.enroll_scan_privacy), muted = true, small = true)
+            LinkButton(stringResource(R.string.enroll_scan_cancel), actions.startOver)
         }
         EnrollUi.Checking -> StepPage(stringResource(R.string.enroll_confirm_heading), 1) {
             Working(stringResource(R.string.enroll_checking))

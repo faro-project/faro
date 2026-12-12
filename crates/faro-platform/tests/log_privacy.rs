@@ -480,3 +480,37 @@ fn the_debug_scan_finds_what_it_should() {
         ]
     );
 }
+
+/// The phones' cores keep a log file of their own (PARITY.md §5, RPT-3),
+/// and the report builder reads it: `faro-mobile` and `faro-android` must
+/// be among the crates both scans above read, with their log calls, so a
+/// private value in either can't slip past a rename of a folder.
+#[test]
+fn the_phone_cores_are_scanned() {
+    let root = workspace();
+    for (krate, file) in [
+        ("faro-mobile", "src/core.rs"),
+        ("faro-mobile", "src/logging.rs"),
+        ("faro-android", "src/android.rs"),
+        ("faro-android", "src/logging.rs"),
+    ] {
+        let mut files = Vec::new();
+        rust_files(&root.join("crates").join(krate).join("src"), &mut files);
+        assert!(
+            files.iter().any(|f| f.ends_with(file)),
+            "{krate}/{file} is not scanned"
+        );
+    }
+    let mut calls = 0;
+    for krate in ["faro-mobile", "faro-android"] {
+        let mut files = Vec::new();
+        rust_files(&root.join("crates").join(krate).join("src"), &mut files);
+        for f in files {
+            calls += log_calls(&std::fs::read_to_string(f).unwrap()).len();
+        }
+    }
+    assert!(
+        calls > 0,
+        "no info!, warn! or error! call found in the phone cores"
+    );
+}

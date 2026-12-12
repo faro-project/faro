@@ -423,7 +423,8 @@ async fn flag_accounts(w: &World, dev: &Device) -> Vec<Option<String>> {
 
 /// Two accounts logged in at once (fast user switching), each with its own
 /// agent: both are told they are monitored, captures go to the account at
-/// the screen, flags say which account they came from, and switching users
+/// the screen (and, here, to the other, whose agent reports it is in use
+/// too), flags say which account they came from, and switching users
 /// is neither a disconnect nor tamper.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_account_has_an_agent_and_capture_follows_the_screen() {
@@ -468,8 +469,16 @@ async fn every_account_has_an_agent_and_capture_follows_the_screen() {
         "{g:?}"
     );
 
-    dev.drive_until("a flag from alex", |s| s.flags >= 1).await;
-    assert_eq!(flag_accounts(&w, &dev).await, [Some("alex".to_owned())]);
+    // Both test agents report the same busy session, so both are in use and
+    // both are captured (DSK-4), and each flag names its own account.
+    dev.drive_until("a flag", |s| s.flags >= 1).await;
+    let accounts = flag_accounts(&w, &dev).await;
+    assert!(
+        accounts
+            .iter()
+            .all(|a| matches!(a.as_deref(), Some("alex" | "guest"))),
+        "{accounts:?}"
+    );
 
     // Switch to the guest account: its agent captures now, and alex's agent
     // stays connected in the background.
@@ -482,8 +491,8 @@ async fn every_account_has_an_agent_and_capture_follows_the_screen() {
     dev.drive_until("a flag from guest", |s| s.flags > flags)
         .await;
     let accounts = flag_accounts(&w, &dev).await;
-    assert_eq!(accounts.first(), Some(&Some("alex".to_owned())));
-    assert_eq!(accounts.last(), Some(&Some("guest".to_owned())));
+    assert!(accounts.contains(&Some("alex".to_owned())), "{accounts:?}");
+    assert!(accounts.contains(&Some("guest".to_owned())), "{accounts:?}");
 
     let st = dev.status();
     assert_eq!(st.tamper_events, 0, "switching users is not tamper: {st:?}");
@@ -947,5 +956,64 @@ async fn a_reach_out_from_the_menu_reaches_the_ally() {
         .expect("agent stops in time")
         .expect("agent task");
     assert!(matches!(exit, Ok(ExitReason::Stopped)), "{exit:?}");
+    dev.shutdown().await;
+}
+
+/// The monthly notice (§12): an account last told 31 days ago is told
+/// again while someone is at the screen, once, with a count of allies and
+/// no ally's name, and the time is saved so a restart doesn't repeat it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_gets_the_monthly_notice_once() {
+    let Setup {
+        w: _w,
+        mut dev,
+        logins,
+        socket,
+        _sock_dir,
+    } = setup().await;
+    dev.shutdown().await;
+    let file = dev.state_dir.join("notices.json");
+    let last = faro_core::clock::Clock::wall_ms(&dev.clock) - 31 * 24 * 3_600_000;
+    dev.dir
+        .write_json(
+            "notices.json",
+            &serde_json::json!({ "accounts": { "alex": last } }),
+        )
+        .expect("notices.json");
+    dev.start_with(quiet_classifier(), Box::new(ipc_source(&socket, &logins)));
+    dev.wait("running again", |s| s.phase == Phase::Running)
+        .await;
+
+    let notices = Notices::default();
+    let alex = RealAgent::start_noting(&dev, &socket, "alex", notices.clone());
+    dev.wait("alex's agent is the capture target", |s| {
+        s.agents == 1 && s.capture_account.as_deref() == Some("alex")
+    })
+    .await;
+    // The service looks for a due notice once a minute.
+    advance(&dev, 300_000, |_| notices.all().len() >= 2).await;
+    let all = notices.all();
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(
+        all[0].starts_with("This computer is monitored by Faro"),
+        "the sign-in notice came first: {all:?}"
+    );
+    let monthly = &all[1];
+    assert!(
+        monthly.starts_with("This computer is still monitored by Faro"),
+        "{monthly}"
+    );
+    assert!(monthly.contains("their 1 ally"), "{monthly}");
+    assert!(monthly.contains("safety code"), "{monthly}");
+    assert!(!monthly.contains(ALLY_EMAIL), "{monthly}");
+
+    // Not again within the month.
+    advance(&dev, 180_000, |_| false).await;
+    assert_eq!(notices.all().len(), 2);
+    let saved = std::fs::read_to_string(&file).expect("notices.json");
+    assert!(saved.contains("alex"), "{saved}");
+    assert!(!saved.contains(&last.to_string()), "{saved}");
+
+    alex.stop().await;
     dev.shutdown().await;
 }

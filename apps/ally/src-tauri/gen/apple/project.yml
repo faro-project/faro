@@ -56,8 +56,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.6.1
-        CFBundleVersion: "0.6.1.1"
+        CFBundleShortVersionString: 0.7.0
+        CFBundleVersion: "0.7.0.1"
         # Shown the first time Face ID is used (ALLY-APP.md §9.3).
         NSFaceIDUsageDescription: Faro Ally uses Face ID to unlock your keys, if you turn that on.
     entitlements:
@@ -75,6 +75,14 @@ targets:
         LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+        # Push goes through Apple's sandbox for a development build and
+        # production for a release (the entitlements say `$(APS_ENVIRONMENT)`).
+        # The team is not committed: a build passes DEVELOPMENT_TEAM=<id>.
+      configs:
+        debug:
+          APS_ENVIRONMENT: development
+        release:
+          APS_ENVIRONMENT: production
       groups: [app]
     dependencies:
       - framework: libapp.a

@@ -1,0 +1,56 @@
+# Faro's service (docs/LINUX.md §5.1). Installed to
+# /usr/lib/systemd/system/faro-service.service by the packages.
+#
+# It runs as root: it binds port 53 for the web filter, writes nftables
+# rules and the system's DNS settings, starts the session agents as their
+# users, reads /proc of other users' processes and installs updates.
+#
+# Hardening (task T5), each option weighed against what the service does
+# and against the agents it starts, which inherit its mount namespace and
+# seccomp filters until they exec:
+#   ProtectKernelModules  yes: the service loads no module itself; nf_tables
+#                         is loaded by the kernel on the first request
+#                         (spike L12 confirms on each distribution).
+#   ProtectKernelTunables yes: nothing writes /proc/sys or /sys.
+#   ProtectClock          yes: the service never sets the clock; it watches
+#                         for others setting it. It implies a device
+#                         allow-list for the service's cgroup: neither the
+#                         service nor an agent (which leaves that cgroup for
+#                         its own scope) opens a device other than the
+#                         standard pseudo-devices.
+#   RestrictNamespaces    yes: neither the service nor an agent makes
+#                         namespaces.
+#   LockPersonality       yes.
+#   MemoryDenyWriteExecute not set: the agents inherit it, and GLib's and
+#                         libffi's closures, used by GTK, may need memory
+#                         that is written then executed.
+#   ProtectHome           not set: the agents need the users' homes, and
+#                         `diagnose` writes to the invoking user's Desktop.
+#   ProtectSystem         not set: updates install packages into /usr, and
+#                         the web filter writes /etc/resolv.conf or
+#                         NetworkManager's configuration.
+
+[Unit]
+Description=Faro
+Documentation=https://github.com/faro-project/faro
+After=network-online.target systemd-logind.service dbus.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/faro/faro-service run
+Restart=always
+RestartSec=10s
+StateDirectory=faro
+StateDirectoryMode=0700
+RuntimeDirectory=faro
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

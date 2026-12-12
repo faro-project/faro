@@ -1,0 +1,33 @@
+# Maintainer: The Faro Project
+#
+# Faro Ally, repacked from the project's release .deb (docs/ALLY-APP.md
+# §6.4.2). What it installs is what the project built and what the signed
+# update metadata names; the .deb is pinned here by SHA-256.
+#
+# This file is a template. `render.sh` writes PKGBUILD from it: with a .deb
+# on disk (CI, which builds one) or with the release's address and the
+# checksum from its SHA256SUMS (the AUR package).
+pkgname=faro-ally-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="The app for allies of people who use Faro"
+arch=('x86_64')
+url="https://github.com/faro-project/faro"
+license=('AGPL-3.0-or-later')
+depends=('webkit2gtk-4.1' 'gtk3')
+optdepends=(
+  'gnome-keyring: keeps your sign-in in a keyring'
+  'kwallet: keeps your sign-in in a keyring'
+)
+provides=('faro-ally')
+conflicts=('faro-ally')
+options=('!strip' '!debug')
+source=("faro-ally_${pkgver}_amd64.deb::@SOURCE@")
+sha256sums=('@SHA256@')
+
+package() {
+  # makepkg unpacks the .deb into data.tar.* and control.tar.*.
+  bsdtar -xf "$srcdir"/data.tar.* -C "$pkgdir"
+  # Not the .deb's own metadata.
+  rm -rf "$pkgdir/DEBIAN"
+}

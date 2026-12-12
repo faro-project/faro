@@ -696,6 +696,15 @@ async fn cmd_run(
     spawn_agent: Option<PathBuf>,
     capture: CaptureMode,
 ) -> Result<(), CliError> {
+    // Linux: the root service starts the session agents itself and watches
+    // over them (LINUX.md §5).
+    #[cfg(target_os = "linux")]
+    if spawn_agent.is_none()
+        && capture == CaptureMode::Ipc
+        && crate::source::sessions::is_privileged()
+    {
+        return linux_service::run(config).await;
+    }
     cmd_run_until(config, spawn_agent, capture, shutdown_signal(), None).await
 }
 
@@ -723,6 +732,10 @@ async fn cmd_run_until(
         return Ok(());
     }
     let socket = config.ipc.socket_path.clone();
+    // macOS: what the program files' signatures must satisfy (a build with
+    // no signer, a development one, has none).
+    #[cfg(target_os = "macos")]
+    let signer = config.ipc.effective_agent_requirement();
     let mut b = Service::builder(config);
     if let Some(p) = spawn_agent {
         b = b.spawn_agent(AgentSpawn::new(p, socket));
@@ -740,8 +753,30 @@ async fn cmd_run_until(
     if let Some(tx) = signals {
         let _ = tx.send(service.signals());
     }
+    // macOS: the installed service watches its own program files (Windows
+    // does it in `service_main`).
+    #[cfg(target_os = "macos")]
+    let _program_files = start_program_files_watch(signer, service.signals());
     service.run(shutdown).await?;
     Ok(())
+}
+
+/// macOS: the installed, root service looks at its own program files
+/// every minute (`program_files`). Anything else (a development run, a
+/// test) does not.
+#[cfg(target_os = "macos")]
+fn start_program_files_watch(
+    signer: Option<String>,
+    signals: crate::ServiceSignals,
+) -> AbortOnDrop {
+    if !faro_platform_macos::integrity::installed() {
+        return AbortOnDrop(None);
+    }
+    if signer.is_none() {
+        tracing::info!("program signatures are not checked: this build has no signer requirement");
+    }
+    let watch = crate::program_files::Watch::new(crate::program_files::MacInspector::new(signer));
+    AbortOnDrop(Some(tokio::spawn(watch.run_forever(signals))))
 }
 
 /// Windows: start the launcher of the per-session agents, if this is the
@@ -833,13 +868,8 @@ mod windows {
     use faro_platform_windows::layout;
     use faro_platform_windows::scm::{self, ServiceContext, ServiceControl};
     use faro_platform_windows::ui::approval::{confirm_approval, exit, ApprovalRequest};
-    use std::collections::BTreeSet;
     use std::sync::Mutex;
     use tokio::sync::mpsc;
-
-    /// How often Faro's program files are checked for write access by
-    /// other accounts.
-    const INTEGRITY_EVERY: Duration = Duration::from_secs(60);
 
     /// `status`, `enroll`, `goodbye` and `diagnose` read or write the
     /// service's state directory, which only administrators can open. From
@@ -1119,9 +1149,9 @@ mod windows {
             );
             tokio::pin!(run);
             status.running();
-            let mut integrity = tokio::time::interval(INTEGRITY_EVERY);
+            let mut integrity = tokio::time::interval(crate::program_files::EVERY);
             integrity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut reported: BTreeSet<String> = BTreeSet::new();
+            let mut program_files = crate::program_files::Watch::new(ProgramFiles);
             let result = loop {
                 tokio::select! {
                     r = &mut run => break r,
@@ -1157,7 +1187,7 @@ mod windows {
                     },
                     _ = integrity.tick() => {
                         if let Some(s) = &signals {
-                            check_program_files(s, &mut reported).await;
+                            program_files.look(s).await;
                         }
                     }
                 }
@@ -1177,23 +1207,18 @@ mod windows {
     }
 
     /// Tamper (§3.7): Faro's program files must not be writable by anyone
-    /// but SYSTEM, Administrators and TrustedInstaller. Each offending
-    /// path is reported once per process as an `IntegrityFailure`.
-    async fn check_program_files(signals: &crate::ServiceSignals, reported: &mut BTreeSet<String>) {
-        let found = tokio::task::spawn_blocking(writable_program_files)
-            .await
-            .unwrap_or_default();
-        for rel in found {
-            if !reported.contains(&rel) {
-                tracing::error!(path = %rel, "a Faro program file can be changed by other accounts");
-                // Remembered once the core has taken it (it keeps it until
-                // it commits); a full channel means it is offered again.
-                if signals.tamper(faro_proto::body::TamperSignal::IntegrityFailure {
-                    component: format!("program files: {rel} can be changed by other accounts"),
-                }) {
-                    reported.insert(rel);
-                }
-            }
+    /// but SYSTEM, Administrators and TrustedInstaller
+    /// (`crate::program_files` reports what this finds). Nothing here
+    /// checks the files' contents.
+    struct ProgramFiles;
+
+    impl crate::program_files::Inspector for ProgramFiles {
+        fn writable(&self) -> Vec<String> {
+            writable_program_files()
+        }
+
+        fn signatures(&self) -> Option<Vec<String>> {
+            None
         }
     }
 
@@ -1277,11 +1302,15 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
         // SAFETY: geteuid has no preconditions.
         let root = unsafe { libc::geteuid() } == 0;
         if !root && !o.development {
-            return Err(CliError::Usage(
+            return Err(CliError::Usage(if cfg!(target_os = "linux") {
+                "diagnose reads the service's state and logs, so it needs an administrator: \
+                 sudo faro-service diagnose"
+                    .into()
+            } else {
                 "diagnose reads the service's state and logs, so it needs an administrator: \
                  sudo /Library/Faro/bin/faro-service diagnose"
-                    .into(),
-            ));
+                    .into()
+            }));
         }
     }
     let member = diagnose::member();
@@ -1359,6 +1388,125 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
          says where). The files in it are plain text: open it to check them first."
     );
     Ok(())
+}
+
+/// Linux: `faro-service run` as the systemd unit starts it (LINUX.md §5.1):
+/// the service with the session agents' launcher beside it, the integrity
+/// check of Faro's files every minute, and the wall clock watched for
+/// being set.
+#[cfg(target_os = "linux")]
+mod linux_service {
+    use super::*;
+    use crate::source::linux_agents::{AgentLauncher, LauncherEvent, AGENT_TRACED};
+    use faro_proto::body::TamperSignal;
+    use std::collections::BTreeSet;
+
+    /// How often Faro's files are checked (LINUX.md §8.1).
+    const INTEGRITY_EVERY: Duration = Duration::from_secs(60);
+
+    pub(super) async fn run(config: Config) -> Result<(), CliError> {
+        let (events_tx, mut events) = tokio::sync::mpsc::channel(16);
+        let launcher = AgentLauncher::production(config.ipc.socket_path.clone());
+        let _launcher = AbortOnDrop(Some(tokio::spawn(launcher.run(events_tx))));
+        let mut clock = match faro_platform_linux::clock_change::ClockChanges::new() {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot watch for the clock being set; the periodic check remains");
+                None
+            }
+        };
+        let (sig_tx, sig_rx) = tokio::sync::oneshot::channel();
+        let mut sig_rx = Some(sig_rx);
+        let mut signals: Option<crate::ServiceSignals> = None;
+        // Seen before the service was enrolled and running: kept until it is.
+        let mut pending: Vec<TamperSignal> = Vec::new();
+        // The version floor (LINUX.md §12.3): reported at every start
+        // until the version is back at or above the highest that ran.
+        let running = faro_update::Version::parse(env!("CARGO_PKG_VERSION"))
+            .unwrap_or_else(|_| faro_update::Version::new(0, 0, 0));
+        match StateDir::open(&config.state_dir)
+            .and_then(|dir| crate::version_floor::check(&dir, &running))
+        {
+            Ok(Some(component)) => {
+                tracing::error!(problem = %component, "an older Faro was installed by hand");
+                pending.push(TamperSignal::IntegrityFailure { component });
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "cannot check the version floor"),
+        }
+        let mut reported: BTreeSet<String> = BTreeSet::new();
+        let run = cmd_run_until(
+            config,
+            None,
+            CaptureMode::Ipc,
+            shutdown_signal(),
+            Some(sig_tx),
+        );
+        tokio::pin!(run);
+        let mut integrity = tokio::time::interval(INTEGRITY_EVERY);
+        integrity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                r = &mut run => return r,
+                Some(Ok(s)) = async {
+                    match sig_rx.as_mut() {
+                        Some(rx) => Some(rx.await),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    pending.retain(|t| !s.tamper(t.clone()));
+                    signals = Some(s);
+                    sig_rx = None;
+                },
+                Some(ev) = events.recv() => match ev {
+                    LauncherEvent::Traced { .. } => {
+                        let t = TamperSignal::IntegrityFailure {
+                            component: AGENT_TRACED.to_owned(),
+                        };
+                        if !signals.as_ref().is_some_and(|s| s.tamper(t.clone())) {
+                            pending.push(t);
+                        }
+                    }
+                },
+                r = async {
+                    match clock.as_mut() {
+                        Some(c) => c.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => match r {
+                    Ok(()) => {
+                        tracing::info!("the system clock was set");
+                        if let Some(s) = &signals {
+                            s.clock_changed();
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "stopped watching for the clock being set");
+                        clock = None;
+                    }
+                },
+                _ = integrity.tick() => {
+                    let found = tokio::task::spawn_blocking(
+                        faro_platform_linux::integrity::installed_files_tamper,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    for component in found {
+                        if reported.contains(&component) {
+                            continue;
+                        }
+                        tracing::error!(problem = %component, "Faro's files or settings were changed");
+                        let t = TamperSignal::IntegrityFailure { component: component.clone() };
+                        // Remembered once the core has taken it; a full
+                        // queue, or no service yet, means it is offered again.
+                        if signals.as_ref().is_some_and(|s| s.tamper(t)) {
+                            reported.insert(component);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A note when `[dev_thresholds]` is set: lowered (a development build) or

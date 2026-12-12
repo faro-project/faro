@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import android.provider.Settings
 
 /** The system screens that fix each missing permission. Each one only turns something on. */
@@ -14,8 +15,18 @@ object SetupActions {
             SetupStep.ACCESSIBILITY -> openAccessibility(activity)
             SetupStep.DEVICE_ADMIN -> requestAdmin(activity)
             SetupStep.BATTERY -> requestBattery(activity)
+            SetupStep.VPN -> requestVpn(activity)
         }
     }
+
+    /** The system's own question about the VPN, then the tunnel starts; nothing leaves the phone by it. */
+    fun requestVpn(activity: Activity) {
+        val ask = VpnService.prepare(activity)
+        if (ask != null) activity.startActivity(ask) else FaroVpnService.start(activity)
+    }
+
+    /** Where Always-on VPN is turned on (Android lets only the member do it). */
+    fun openVpnSettings(activity: Activity) = activity.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
 
     fun openAccessibility(activity: Activity) =
         activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -46,6 +57,7 @@ object SetupActions {
             SetupStep.ACCESSIBILITY -> R.string.fix_accessibility
             SetupStep.DEVICE_ADMIN -> R.string.fix_device_admin
             SetupStep.BATTERY -> R.string.fix_battery
+            SetupStep.VPN -> R.string.fix_vpn
         },
     )
 
@@ -55,6 +67,7 @@ object SetupActions {
             SetupStep.ACCESSIBILITY -> R.string.problem_accessibility
             SetupStep.DEVICE_ADMIN -> R.string.problem_device_admin
             SetupStep.BATTERY -> R.string.problem_battery
+            SetupStep.VPN -> R.string.problem_vpn
         },
     )
 }

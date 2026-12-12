@@ -10,6 +10,7 @@ members = [
     "crates/faro-platform",
     "crates/faro-platform-macos",
     "crates/faro-platform-windows",
+    "crates/faro-platform-linux",
     "crates/faro-update",
     "crates/faro-client",
     "crates/faro-mobile",
@@ -26,7 +27,7 @@ members = [
 exclude = ["apps/ally/src-tauri", "apps/ally/plugins"]
 
 [workspace.package]
-version = "0.6.1-beta.1"
+version = "0.7.0-beta.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -34,18 +35,19 @@ rust-version = "1.94"
 
 [workspace.dependencies]
 # Internal crates
-faro-proto = { path = "crates/faro-proto", version = "0.6.1-beta.1" }
-faro-crypto = { path = "crates/faro-crypto", version = "0.6.1-beta.1" }
-faro-core = { path = "crates/faro-core", version = "0.6.1-beta.1" }
-faro-detect = { path = "crates/faro-detect", version = "0.6.1-beta.1" }
-faro-dnsfilter = { path = "crates/faro-dnsfilter", version = "0.6.1-beta.1" }
-faro-ipc = { path = "crates/faro-ipc", version = "0.6.1-beta.1" }
-faro-platform = { path = "crates/faro-platform", version = "0.6.1-beta.1" }
-faro-platform-macos = { path = "crates/faro-platform-macos", version = "0.6.1-beta.1" }
-faro-platform-windows = { path = "crates/faro-platform-windows", version = "0.6.1-beta.1" }
-faro-update = { path = "crates/faro-update", version = "0.6.1-beta.1" }
-faro-client = { path = "crates/faro-client", version = "0.6.1-beta.1" }
-faro-android = { path = "crates/faro-android", version = "0.6.1-beta.1" }
+faro-proto = { path = "crates/faro-proto", version = "0.7.0-beta.1" }
+faro-crypto = { path = "crates/faro-crypto", version = "0.7.0-beta.1" }
+faro-core = { path = "crates/faro-core", version = "0.7.0-beta.1" }
+faro-detect = { path = "crates/faro-detect", version = "0.7.0-beta.1" }
+faro-dnsfilter = { path = "crates/faro-dnsfilter", version = "0.7.0-beta.1" }
+faro-ipc = { path = "crates/faro-ipc", version = "0.7.0-beta.1" }
+faro-platform = { path = "crates/faro-platform", version = "0.7.0-beta.1" }
+faro-platform-macos = { path = "crates/faro-platform-macos", version = "0.7.0-beta.1" }
+faro-platform-windows = { path = "crates/faro-platform-windows", version = "0.7.0-beta.1" }
+faro-platform-linux = { path = "crates/faro-platform-linux", version = "0.7.0-beta.1" }
+faro-update = { path = "crates/faro-update", version = "0.7.0-beta.1" }
+faro-client = { path = "crates/faro-client", version = "0.7.0-beta.1" }
+faro-android = { path = "crates/faro-android", version = "0.7.0-beta.1" }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -93,6 +95,10 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # Async / server
 tokio = { version = "1", features = ["full"] }
+# D-Bus for the Linux client (faro-platform-linux): logind, systemd,
+# polkit and the desktop portals, on the tokio runtime. zbus 5: its
+# blocking API runs on a tokio runtime of its own.
+zbus = { version = "5.19", default-features = false, features = ["tokio", "blocking-api", "p2p"] }
 axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "set-header", "limit", "fs"] }

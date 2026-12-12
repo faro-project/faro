@@ -3,7 +3,7 @@
 
 use faro_ally::{
     AccountList, AccountSummary, ApiBytes, ApiResponse, AppAccount, AppInfo, BioSecret, BioStatus,
-    Core, CoreError, InstanceProbe, PendingLink, PendingSignIn,
+    Core, CoreError, InstanceProbe, PendingLink, PendingSignIn, SecretsStatus,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -218,11 +218,25 @@ pub fn bio_status(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
     core.bio_status(&account)
 }
 
-/// Keep a sealed copy of an unlocked key. Asks the person nothing.
+/// Keep a sealed copy of an unlocked key. Sealing may ask the person (on
+/// Windows and Android it does), so it is done off the window's thread, as
+/// `bio_unlock` is.
 #[tauri::command]
-pub fn bio_enable(core: State<'_, Core>, account: String, secret: String) -> Answer<BioStatus> {
+pub async fn bio_enable(
+    core: State<'_, Core>,
+    account: String,
+    secret: String,
+) -> Answer<BioStatus> {
+    let core = core.inner().clone();
     let secret = zeroize::Zeroizing::new(secret);
-    core.bio_enable(&account, &secret)
+    tauri::async_runtime::spawn_blocking(move || core.bio_enable(&account, &secret))
+        .await
+        .map_err(|e| {
+            CoreError::new(
+                "bio_failed",
+                format!("The device couldn't keep the key ({e})."),
+            )
+        })?
 }
 
 /// Ask for the fingerprint or face and answer with the key seed. The question
@@ -237,6 +251,28 @@ pub async fn bio_unlock(core: State<'_, Core>, account: String) -> Answer<BioSec
             CoreError::new(
                 "bio_failed",
                 format!("The device couldn't open the key ({e})."),
+            )
+        })?
+}
+
+/// Where the session tokens are kept, and whether a keyring has appeared
+/// that they could be moved to (Linux: ALLY-APP.md §9.6).
+#[tauri::command]
+pub fn secrets_status(core: State<'_, Core>) -> SecretsStatus {
+    core.secrets_status()
+}
+
+/// Move the secrets from the file to the keyring, which may show the
+/// keyring's unlock prompt and wait, so it is done off the window's thread.
+#[tauri::command]
+pub async fn secrets_move_to_keyring(core: State<'_, Core>) -> Answer<SecretsStatus> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.secrets_move_to_keyring())
+        .await
+        .map_err(|e| {
+            CoreError::new(
+                "storage",
+                format!("The secrets couldn't be moved to the keyring ({e})."),
             )
         })?
 }

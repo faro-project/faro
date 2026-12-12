@@ -29,6 +29,7 @@ mod goodbye;
 pub mod journal;
 #[cfg(not(target_os = "android"))]
 mod live;
+pub mod monthly_notice;
 mod net;
 pub mod screen;
 pub mod spawn;
@@ -162,7 +163,11 @@ fn packaged_update_root() -> Option<Vec<u8>> {
     let path = Some(std::path::Path::new(
         faro_platform_windows::layout::UPDATE_ROOT,
     ));
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    let path = Some(std::path::Path::new(
+        faro_platform_linux::layout::UPDATE_ROOT,
+    ));
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let path: Option<&std::path::Path> = None;
     let path = path?;
     match std::fs::read(path) {
@@ -193,6 +198,7 @@ pub struct ServiceBuilder {
     spawn_agent: Option<AgentSpawn>,
     updates: UpdateOverrides,
     boot_clock: Option<Arc<dyn BootClock>>,
+    secret_wrap: Option<Arc<dyn state::SecretWrap>>,
     block_tick: Duration,
     dns: Option<DnsSetup>,
 }
@@ -213,6 +219,7 @@ impl ServiceBuilder {
             spawn_agent: None,
             updates: UpdateOverrides::default(),
             boot_clock: None,
+            secret_wrap: None,
             block_tick: BLOCK_TICK,
             dns: None,
         }
@@ -308,6 +315,14 @@ impl ServiceBuilder {
         self
     }
 
+    /// Wraps the device and inbox keys at rest ([`state::SecretWrap`]).
+    /// Android's is the Keystore (AND-6); the others keep files with the
+    /// owner-only mode.
+    pub fn secret_wrap(mut self, wrap: Arc<dyn state::SecretWrap>) -> Self {
+        self.secret_wrap = Some(wrap);
+        self
+    }
+
     /// How often the block list's delay clock ticks (default
     /// [`BLOCK_TICK`], a minute). Tests use a short one.
     pub fn block_tick(mut self, tick: Duration) -> Self {
@@ -329,7 +344,7 @@ impl ServiceBuilder {
 
     pub fn build(self) -> Result<Service, ServiceError> {
         self.config.validate()?;
-        let dir = StateDir::open(&self.config.state_dir)?;
+        let dir = StateDir::open_with(&self.config.state_dir, self.secret_wrap.clone())?;
         // Before reading the chain head: nothing else may append to it.
         let lock = dir.try_lock()?;
         let enrollment = Arc::new(dir.enrollment()?);
@@ -1269,6 +1284,28 @@ impl ServiceSignals {
     /// caller should report the same signal again later.
     pub fn tamper(&self, signal: TamperSignal) -> bool {
         self.control.try_send(Control::Tamper(signal)).is_ok()
+    }
+
+    /// Events from a DNS filter that runs outside the service (Android's
+    /// VPN: bursts and `blocked_summary` buckets, see
+    /// [`dns::dns_event_bodies`]), committed in order. Returns how many the
+    /// core took, from the front; the caller keeps the rest and offers them
+    /// again. `0` if the queue is full, the service is gone or the core
+    /// didn't answer in time.
+    pub async fn dns_events(&self, bodies: Vec<faro_proto::body::EventBody>) -> usize {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .control
+            .try_send(Control::DnsEvents(bodies, tx))
+            .is_err()
+        {
+            return 0;
+        }
+        tokio::time::timeout(Duration::from_secs(30), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(0)
     }
 }
 

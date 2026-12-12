@@ -39,13 +39,18 @@
 //! link), in a Desktop folder the account owns, and then given to the
 //! account.
 
-pub mod redact;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 #[cfg(windows)]
 pub(crate) mod windows;
-#[cfg(any(windows, test))]
-mod zipw;
 
-pub use redact::Redactor;
+/// The redactor lives in `faro-platform`, so the phones' report uses the
+/// same code (PARITY.md §6.4).
+pub use faro_platform::redact;
+pub use faro_platform::redact::Redactor;
+#[cfg(any(windows, test))]
+use faro_platform::zipw;
+use faro_platform::zipw::civil;
 
 use crate::config::Config;
 use std::fmt::Write as _;
@@ -124,7 +129,7 @@ impl Sources {
             agent_logs: Vec::new(),
             lines,
             listings,
-            system: cfg!(any(target_os = "macos", windows)),
+            system: cfg!(any(target_os = "macos", windows, target_os = "linux")),
             agent_uid: member.map(|m| m.uid),
             agent_log_notes: String::new(),
         };
@@ -169,6 +174,28 @@ impl Sources {
             s.listings.push(layout::LOG_DIR.into());
             s.listings.push(layout::PROGRAM_DIR.into());
             s.listings.push(layout::NOTICES_DIR.into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // The service logs to the journal: its lines are in
+            // `service.txt` (`journalctl -u faro-service`).
+            use faro_platform_linux::layout;
+            if let Some(m) = member {
+                s.agent_logs.push((
+                    m.name.clone(),
+                    LogSource {
+                        path: m.home.join(layout::AGENT_LOG_IN_HOME),
+                        keep: layout::LOG_KEEP,
+                        owner: Some(m.uid),
+                    },
+                ));
+                if let Some(dir) = m.home.join(layout::AGENT_LOG_IN_HOME).parent() {
+                    s.listings.push(dir.to_path_buf());
+                }
+            }
+            s.listings.push(layout::PROGRAM_DIR.into());
+            s.listings.push("/usr/share/faro".into());
+            s.listings.push("/etc/faro".into());
         }
         s
     }
@@ -363,6 +390,8 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
         "system.txt",
         if cfg!(windows) {
             "versions, Windows version, hardware model, disk space"
+        } else if cfg!(target_os = "linux") {
+            "versions, the distribution and kernel, disk space"
         } else {
             "versions, macOS version, hardware model, disk space"
         },
@@ -379,6 +408,19 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
         files.push(ReportFile::text(
             "package.txt",
             "the installed product's version and the programs' signatures",
+            &package(),
+            &r,
+        ));
+    } else if sources.system && cfg!(target_os = "linux") {
+        files.push(ReportFile::text(
+            "service.txt",
+            "the service unit, its last journal lines, and the graphical sessions",
+            &service_linux(),
+            &r,
+        ));
+        files.push(ReportFile::text(
+            "package.txt",
+            "the installed packages' versions and their file checks",
             &package(),
             &r,
         ));
@@ -532,6 +574,8 @@ fn system(s: &Sources, view: Option<&crate::status_view::StatusView>) -> String 
     if s.system {
         system_macos(&mut o);
         system_windows(&mut o);
+        #[cfg(target_os = "linux")]
+        linux::system(&mut o);
     }
     o
 }
@@ -551,6 +595,16 @@ fn service_windows() -> String {
 
 #[cfg(not(windows))]
 fn service_windows() -> String {
+    String::new()
+}
+
+#[cfg(target_os = "linux")]
+fn service_linux() -> String {
+    linux::service_text()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn service_linux() -> String {
     String::new()
 }
 
@@ -726,7 +780,12 @@ fn package() -> String {
     windows::package()
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+fn package() -> String {
+    linux::package()
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn package() -> String {
     String::new()
 }
@@ -1191,20 +1250,6 @@ fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
-/// Days since 1970-01-01 → (year, month, day), proleptic Gregorian.
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
-}
-
 fn utc_parts(ms: i64) -> (i64, u32, u32, i64, i64, i64) {
     let secs = ms.div_euclid(1000);
     let (y, mo, d) = civil(secs.div_euclid(86_400));
@@ -1327,11 +1372,15 @@ pub fn desktop(member: &Member) -> Result<PathBuf, WriteError> {
             ))),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::desktop_folder(member)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     desktop_in_home(member)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn desktop_in_home(member: &Member) -> Result<PathBuf, WriteError> {
     let d = member.home.join("Desktop");
     let m = std::fs::symlink_metadata(&d).map_err(|e| {

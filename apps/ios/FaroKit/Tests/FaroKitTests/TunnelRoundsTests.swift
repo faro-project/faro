@@ -10,8 +10,20 @@ private final class FakeWork: TunnelWork {
     var recordsBurst = false
     var queuedTamper = false
 
+    /// Whether the next web list step records an event (a list arrived, an
+    /// unblock took effect).
+    var webListEvent = false
+
     func refreshFromCore() { calls.append("refresh") }
     func heartbeat(_ state: TunnelHeartbeatState) { calls.append("heartbeat \(state)") }
+    func syncWebList() {
+        calls.append("web list sync")
+        if webListEvent { pending = true; webListEvent = false }
+    }
+    func webListTick() {
+        calls.append("web list tick")
+        if webListEvent { pending = true; webListEvent = false }
+    }
     func recordQueuedTamper() {
         calls.append("tamper")
         if queuedTamper { pending = true; queuedTamper = false }
@@ -39,7 +51,7 @@ final class TunnelRoundsTests: XCTestCase {
         let w = FakeWork()
         w.recordsBurst = true
         TunnelRounds.run(.minute, on: w)
-        XCTAssertEqual(w.calls, ["tamper", "bursts", "integrity", "upload"])
+        XCTAssertEqual(w.calls, ["web list tick", "tamper", "bursts", "integrity", "upload"])
         XCTAssertFalse(w.pending)
     }
 
@@ -47,7 +59,7 @@ final class TunnelRoundsTests: XCTestCase {
         let w = FakeWork()
         w.integrityFailure = true
         TunnelRounds.run(.start, on: w)
-        XCTAssertEqual(w.calls, ["refresh", "heartbeat active", "tamper", "integrity", "upload"])
+        XCTAssertEqual(w.calls, ["refresh", "heartbeat active", "web list sync", "tamper", "integrity", "upload"])
         XCTAssertFalse(w.pending)
     }
 
@@ -69,7 +81,7 @@ final class TunnelRoundsTests: XCTestCase {
         w.online = true
         w.calls = []
         TunnelRounds.run(.minute, on: w)
-        XCTAssertEqual(w.calls, ["tamper", "bursts", "integrity", "upload"])
+        XCTAssertEqual(w.calls, ["web list tick", "tamper", "bursts", "integrity", "upload"])
         XCTAssertFalse(w.pending)
     }
 
@@ -77,7 +89,30 @@ final class TunnelRoundsTests: XCTestCase {
         let w = FakeWork()
         w.pending = true
         TunnelRounds.run(.heartbeat, on: w)
-        XCTAssertEqual(w.calls, ["heartbeat active", "upload"])
+        XCTAssertEqual(w.calls, ["heartbeat active", "web list sync", "upload"])
+    }
+
+    /// A list the heartbeat named is fetched, checked and applied in the
+    /// same round, and its events go out before the round ends.
+    func testAWebListTheHeartbeatNamedIsSyncedAndItsEventsSent() {
+        let w = FakeWork()
+        w.webListEvent = true
+        TunnelRounds.run(.heartbeat, on: w)
+        XCTAssertEqual(w.calls, ["heartbeat active", "web list sync", "upload"])
+        XCTAssertFalse(w.pending)
+        w.calls = []
+        TunnelRounds.run(.wake, on: w)
+        XCTAssertEqual(w.calls, ["heartbeat active", "web list sync", "tamper"])
+    }
+
+    /// An unblock whose wait ended takes effect within the minute, and
+    /// allies hear of it in the same round.
+    func testAWebListUnblockAppliesAndIsSentWithinTheMinute() {
+        let w = FakeWork()
+        w.webListEvent = true
+        TunnelRounds.run(.minute, on: w)
+        XCTAssertEqual(w.calls, ["web list tick", "tamper", "bursts", "integrity", "upload"])
+        XCTAssertFalse(w.pending)
     }
 
     func testFlushRoundSendsReportsAfterRecordingThem() {

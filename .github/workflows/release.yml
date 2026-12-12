@@ -1,7 +1,7 @@
 # Builds, signs and publishes a Faro release (docs/DEVELOPMENT.md
 # "Releasing"; PROTOCOL.md §8).
 #
-#   git tag v0.6.1-beta.1 && git push origin v0.6.1-beta.1   # a real release
+#   git tag v0.7.0-beta.1 && git push origin v0.7.0-beta.1   # a real release
 #   gh workflow run release.yml -f dry_run=true             # a dry run of main
 #
 # Jobs, in order:
@@ -27,6 +27,9 @@
 #                  (a .dmg for Apple Silicon Macs, an installer for 64-bit
 #                  Windows), for the draft release. A real release builds
 #                  none until they are signed (docs/ALLY-APP.md §13)
+#   ally-linux     dry runs only: the .deb and .rpm of Faro Ally, built in an
+#                  Ubuntu 22.04 container (the oldest base, so one build
+#                  installs everywhere), for the draft release
 #   ally-android   dry runs only: a development APK of Faro Ally (arm64 and
 #                  x86_64), signed with a throwaway key made in the job, for
 #                  the draft release
@@ -746,6 +749,64 @@ jobs:
       - if: always()
         run: rm -rf dist "$RUNNER_TEMP/throwaway.jks"
 
+  # The .deb and .rpm of Faro Ally (apps/ally), for a dry run's draft
+  # release only, as the other development builds: a real release has none
+  # until the self-update check can name them (docs/ALLY-APP.md §13.2). They
+  # are not GPG-signed (§6.4.2). Built in an Ubuntu 22.04 container on the
+  # 24.04 runner, as ally.yml's `linux` job does.
+  ally-linux:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run == 'true'
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config file xz-utils \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev librsvg2-dev libxdo-dev \
+            libayatana-appindicator3-dev rpm cpio dpkg-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "::warning title=DEVELOPMENT FARO ALLY PACKAGES::Dry run. Faro Ally's .deb and .rpm are development builds. Never give them to anyone as a release."
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Build the pages
+        working-directory: web
+        env:
+          FARO_TARGET: app
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Build Faro Ally
+        working-directory: apps/ally
+        run: |
+          npm ci
+          npm run tauri build -- --bundles deb,rpm
+      - name: Check and name them
+        run: |
+          apps/ally/scripts/check-linux-packages.sh apps/ally/src-tauri/target/release/bundle
+          mkdir -p dist
+          cp apps/ally/src-tauri/target/release/bundle/deb/*.deb "dist/Faro-Ally-$VERSION-amd64.deb"
+          cp apps/ally/src-tauri/target/release/bundle/rpm/*.rpm "dist/Faro-Ally-$VERSION-x86_64.rpm"
+          cd dist && sha256sum Faro-Ally-* > SHA256SUMS-ally-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-ally-linux
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+      - if: always()
+        run: rm -rf dist apps/ally/src-tauri/target/release/bundle
+
   layout:
     needs: [prepare, macos-pkg, windows-msi, blocklist, server]
     runs-on: ${{ fromJSON(needs.prepare.outputs.signing_runner) }}
@@ -978,7 +1039,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/layout"
 
   publish:
-    needs: [prepare, server, layout, publish-layout, android-apk, ally, ally-android]
+    needs: [prepare, server, layout, publish-layout, android-apk, ally, ally-android, ally-linux]
     # A release after its layout is live; a dry run after its layout is
     # verified. A dry run also waits for the Android and Faro Ally
     # development builds, and makes the draft with whichever of them built:
