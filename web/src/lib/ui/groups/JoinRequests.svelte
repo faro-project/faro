@@ -67,7 +67,7 @@
 		<div class="notice error" role="alert"><p>{loadError}</p></div>
 		<button class="secondary small" type="button" onclick={() => load(false)}>Try again</button>
 	{:else if loading && entries.length === 0}
-		<p class="muted" role="status">Loading…</p>
+		<p class="muted loading" role="status">Loading…</p>
 	{:else if entries.length === 0}
 		<div class="empty"><p>Nobody is waiting to join right now.</p></div>
 	{:else}

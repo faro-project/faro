@@ -110,7 +110,7 @@
 {#if error && !prefs}
 	<div class="notice error" role="alert"><p>{error}</p></div>
 {:else if !prefs}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	<form onsubmit={save} novalidate>
 		<fieldset>

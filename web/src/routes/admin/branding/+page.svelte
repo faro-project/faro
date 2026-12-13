@@ -152,7 +152,7 @@
 	<div class="notice error" role="alert">{loadError}</div>
 	<button class="secondary" type="button" onclick={load}>Try again</button>
 {:else if !data}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	<section class="card">
 		<h2>Logo</h2>

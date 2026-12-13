@@ -41,7 +41,7 @@
 		<p>{error}</p>
 	</div>
 {:else if !session.loaded}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if !session.user}
 	<section class="card">
 		<h1>Admin console</h1>

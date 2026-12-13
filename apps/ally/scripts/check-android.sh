@@ -7,7 +7,11 @@
 #   exclude everything, so the secrets file never leaves the phone (§9.6);
 # - the `faro-ally` link filter (VIEW, BROWSABLE, DEFAULT) on the one
 #   activity, which is `singleTask` so a link reaches the running app;
-# - cleartext traffic only through the debug build's placeholder.
+# - cleartext traffic only through the debug build's placeholder;
+# - the window's background is the pages' own, by day and by night, and the
+#   web view is transparent until its page has drawn, so the app starts and
+#   reloads without a flash of white (`--bg` in web/src/app.css is the
+#   colour; the two are compared).
 #
 #   apps/ally/scripts/check-android.sh
 set -euo pipefail
@@ -54,5 +58,30 @@ done
 if grep -Eq '<include' "$rules"; then
     fail "$rules: nothing may be included"
 fi
+
+# The window behind the pages. app.css gives `--bg` three times: the light
+# theme first, then the dark one twice (the system's choice and the page's).
+css=../../../../../../web/src/app.css
+activity=src/main/java/org/faro_project/ally/MainActivity.kt
+page_bg() {
+    grep -Eo -e '--bg: #[0-9a-fA-F]{6};' "$css" | sed -n "$1p" | grep -Eo '[0-9a-fA-F]{6}' \
+        | tr '[:lower:]' '[:upper:]'
+}
+window_bg() {
+    grep -Eo '<color name="page_background">#FF[0-9a-fA-F]{6}</color>' "$1" 2>/dev/null \
+        | grep -Eo '#FF[0-9a-fA-F]{6}' | cut -c4- | tr '[:lower:]' '[:upper:]'
+}
+for theme in values:1 values-night:2; do
+    dir=src/main/res/${theme%%:*}
+    grep -Fq '<item name="android:windowBackground">@color/page_background</item>' \
+        "$dir/themes.xml" \
+        || fail "$dir/themes.xml: the window's background must be @color/page_background"
+    want=$(page_bg "${theme##*:}")
+    have=$(window_bg "$dir/colors.xml")
+    [ -n "$want" ] && [ "$have" = "$want" ] \
+        || fail "$dir/colors.xml: page_background is '#$have', and the pages' --bg is '#$want'"
+done
+grep -Fq 'webView.setBackgroundColor(Color.TRANSPARENT)' "$activity" \
+    || fail "$activity: the web view must be transparent until its page has drawn"
 
 exit "$status"

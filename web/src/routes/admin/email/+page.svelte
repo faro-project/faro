@@ -35,7 +35,7 @@
 	<div class="notice error" role="alert">{error}</div>
 	<button class="secondary" type="button" onclick={load}>Try again</button>
 {:else if !overview || !session.user}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	<EmailCheck {overview} adminEmail={session.user.email} onrefresh={refresh} />
 	{#if overview.notifications.failed > 0 || overview.notifications.retrying > 0}

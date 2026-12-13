@@ -104,29 +104,42 @@
 		line-height: 0;
 		cursor: pointer;
 		transition:
-			color 0.12s,
-			background-color 0.12s;
+			color var(--dur-1),
+			background-color var(--dur-1),
+			scale var(--dur-1) var(--ease);
 	}
 
 	.i :global(svg) {
 		display: block;
 	}
 
-	.i:hover,
+	.i:active,
 	.i[aria-expanded='true'] {
 		color: var(--accent);
 		background: var(--accent-soft);
 	}
 
 	.i.ok,
-	.i.ok:hover,
+	.i.ok:active,
 	.i.ok[aria-expanded='true'] {
 		color: var(--ok);
 	}
 
-	.i.ok:hover,
+	.i.ok:active,
 	.i.ok[aria-expanded='true'] {
 		background: var(--ok-bg);
+	}
+
+	@media (hover: hover) {
+		.i:hover {
+			color: var(--accent);
+			background: var(--accent-soft);
+		}
+
+		.i.ok:hover {
+			color: var(--ok);
+			background: var(--ok-bg);
+		}
 	}
 
 	.note {
@@ -148,5 +161,17 @@
 		line-height: 1.5;
 		text-align: left;
 		white-space: normal;
+		/* It grows out of the icon it belongs to. */
+		transform-origin: 1rem top;
+		transition:
+			opacity var(--dur-1) var(--ease-out),
+			scale var(--dur-1) var(--ease-out);
+	}
+
+	@starting-style {
+		.note {
+			opacity: 0;
+			scale: 0.96;
+		}
 	}
 </style>

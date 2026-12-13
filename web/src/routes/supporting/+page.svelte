@@ -53,7 +53,7 @@
 			<div class="notice error" role="alert"><p>{error}</p></div>
 			<button class="secondary" type="button" onclick={load}>Try again</button>
 		{:else if !members}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else}
 			{#if pending.length}
 				<section class="section" aria-labelledby="pending">

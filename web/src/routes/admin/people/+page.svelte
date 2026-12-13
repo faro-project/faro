@@ -29,6 +29,7 @@
 		InstanceSettings,
 		InviteCreated
 	} from '#lib/types.ts';
+	import { afterClose } from '#lib/ui/dialog.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 
 	let users = $state<AdminUserRow[] | null>(null);
@@ -382,7 +383,7 @@
 		<div class="notice error" role="alert">{loadError}</div>
 		<button class="secondary" type="button" onclick={load}>Try again</button>
 	{:else if !users}
-		<p class="muted" role="status">Loading…</p>
+		<p class="muted loading" role="status">Loading…</p>
 	{:else if shown.length === 0}
 		<p class="muted">No accounts match.</p>
 	{:else}
@@ -514,7 +515,7 @@
 	{#if logError}
 		<div class="notice error" role="alert">{logError}</div>
 	{:else if !adminLog}
-		<p class="muted" role="status">Loading…</p>
+		<p class="muted loading" role="status">Loading…</p>
 	{:else if adminLog.length === 0}
 		<p class="muted">Nothing yet.</p>
 	{:else}
@@ -554,7 +555,12 @@
 	{/if}
 </section>
 
-<dialog bind:this={dialog} onclose={() => (pending = null)} aria-labelledby="status-title">
+<dialog
+	bind:this={dialog}
+	onclose={afterClose(() => (pending = null))}
+	closedby="any"
+	aria-labelledby="status-title"
+>
 	{#if pending}
 		{@const name = pending.user.display_name}
 		{#if pending.change === 'grant'}

@@ -8,6 +8,7 @@
 	import { GROUP_LIMITS } from '#lib/groups.ts';
 	import { groupError } from '#lib/groups-api.ts';
 	import type { GroupPatch, GroupView, RosterEntry, WhoCanInvite } from '#lib/types.ts';
+	import { afterClose } from '#lib/ui/dialog.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import InvitePeople from './InvitePeople.svelte';
 	import JoinRequests from './JoinRequests.svelte';
@@ -280,7 +281,12 @@
 	</div>
 </section>
 
-<dialog bind:this={removeDialog} onclose={() => (removing = null)} aria-labelledby="remove-title">
+<dialog
+	bind:this={removeDialog}
+	onclose={afterClose(() => (removing = null))}
+	closedby="any"
+	aria-labelledby="remove-title"
+>
 	{#if removing}
 		<h2 id="remove-title">Remove {removing.display_name}?</h2>
 		<p>
@@ -296,7 +302,7 @@
 	{/if}
 </dialog>
 
-<dialog bind:this={archiveDialog} aria-labelledby="archive-title">
+<dialog bind:this={archiveDialog} closedby="any" aria-labelledby="archive-title">
 	<h2 id="archive-title">Close {group.name}?</h2>
 	<p>
 		Everyone in the group is told. For 30 days (until {date(Date.now() + 30 * 24 * 3600 * 1000)})

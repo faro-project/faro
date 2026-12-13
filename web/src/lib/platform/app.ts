@@ -220,13 +220,16 @@ async function start() {
 		call<AccountList>('accounts_list')
 	]);
 	ally.info = info;
-	ally.list = list;
+	// The store first, then the list: what is drawn from the list (the
+	// header's account switcher) asks which account the store holds, and is
+	// drawn again only when the list changes.
 	if (list.active) {
 		store.load(
 			list.active,
 			await call<Record<string, unknown>>('store_load', { account: list.active })
 		);
 	}
+	ally.list = list;
 	ally.summaries = await call<AccountSummary[]>('summary').catch(() => []);
 	document.addEventListener('click', externalLinks, true);
 	document.addEventListener('auxclick', externalLinks, true);

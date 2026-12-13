@@ -1,6 +1,10 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.faro_ally_app" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- What shows before the pages have drawn: their own background
+             (colors.xml), not the theme's. Android's start-up screen takes
+             its background from here too. MainActivity makes the web view
+             transparent until then. -->
+        <item name="android:windowBackground">@color/page_background</item>
     </style>
 </resources>

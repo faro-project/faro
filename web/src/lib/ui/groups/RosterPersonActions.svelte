@@ -291,9 +291,17 @@
 		text-decoration: none;
 	}
 
-	.items button.link:hover:not(:disabled) {
+	.items button.link:active:not(:disabled) {
 		background: var(--surface-2);
 		color: var(--accent);
+		opacity: 1;
+	}
+
+	@media (hover: hover) {
+		.items button.link:hover:not(:disabled) {
+			background: var(--surface-2);
+			color: var(--accent);
+		}
 	}
 
 	.status {

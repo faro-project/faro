@@ -155,7 +155,7 @@
 				{:else if retentionError}
 					<div class="notice error" role="alert"><p>{retentionError}</p></div>
 				{:else}
-					<p class="muted">Loading…</p>
+					<p class="muted loading">Loading…</p>
 				{/if}
 			</form>
 

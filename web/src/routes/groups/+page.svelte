@@ -106,7 +106,7 @@
 			<div class="notice error" role="alert"><p>{loadError}</p></div>
 			<button class="secondary" type="button" onclick={load}>Try again</button>
 		{:else if !groups}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else}
 			{#if invites.length}
 				<section class="card attention" aria-labelledby="invited">

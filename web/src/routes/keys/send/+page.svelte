@@ -105,7 +105,7 @@
 				<a class="button secondary" href={resolve('/settings')}>Go to Settings</a>
 			</div>
 		{:else if !hashSeen || !sender}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else if sender.step === 'confirm'}
 			<section class="card">
 				<h2>Is that device yours?</h2>

@@ -105,7 +105,7 @@
 			</a>
 		</p>
 		{#if view === 'loading'}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else if view === 'error'}
 			<div class="notice error" role="alert"><p>{error}</p></div>
 		{:else if view === 'missing' || !member}
@@ -197,7 +197,7 @@
 				</button>
 			</section>
 
-			<dialog bind:this={leaveDialog} aria-labelledby="leave-title">
+			<dialog bind:this={leaveDialog} closedby="any" aria-labelledby="leave-title">
 				<h2 id="leave-title">Stop being {member.display_name}'s ally?</h2>
 				<p>
 					You lose access to their reports and alerts right away. Faro tells {member.display_name} and

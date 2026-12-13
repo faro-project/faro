@@ -43,6 +43,7 @@
 	import type { AllyLink, InviteCreated, MyAllies } from '#lib/types.ts';
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
+	import { afterClose } from '#lib/ui/dialog.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
 	import PersonMark from '#lib/ui/PersonMark.svelte';
@@ -559,7 +560,7 @@
 				<div class="notice error" role="alert"><p>{loadError}</p></div>
 				<button class="secondary" type="button" onclick={load}>Try again</button>
 			{:else if !mine}
-				<p class="muted" role="status">Loading…</p>
+				<p class="muted loading" role="status">Loading…</p>
 			{:else if active.length === 0}
 				<div class="empty"><p>No allies yet. Invite someone you trust below.</p></div>
 			{:else}
@@ -655,7 +656,12 @@
 	{/snippet}
 </Gate>
 
-<dialog bind:this={removeDialog} onclose={() => (removing = null)} aria-labelledby="remove-title">
+<dialog
+	bind:this={removeDialog}
+	onclose={afterClose(() => (removing = null))}
+	closedby="any"
+	aria-labelledby="remove-title"
+>
 	{#if removing}
 		{#if removing.state === 'active'}
 			<h2 id="remove-title">Remove {removing.display_name} as your ally?</h2>

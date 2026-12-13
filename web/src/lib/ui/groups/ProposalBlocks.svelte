@@ -39,7 +39,7 @@
 </script>
 
 {#if blocks === null && !error}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if blocks && blocks.length === 0}
 	<p class="muted">You haven't stopped anyone from sending you proposals.</p>
 {:else if blocks}
