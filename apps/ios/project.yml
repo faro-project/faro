@@ -25,12 +25,17 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    TARGETED_DEVICE_FAMILY: "1" # iPhone only
+    # iPhone and iPad. XcodeGen's application preset has always set "1,2" on
+    # the target, over a "1" that used to be here, so the app was built for
+    # both all along. An iPad gets the iPhone's screens and can turn them
+    # (UISupportedInterfaceOrientations~ipad below); iPadOS is otherwise
+    # Phase C (docs/IOS.md §16).
+    TARGETED_DEVICE_FAMILY: "1,2"
     # build-rust.sh builds arm64 only (devices and Apple Silicon Simulators).
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
-    MARKETING_VERSION: "0.7.0"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "0.7.1"
+    CURRENT_PROJECT_VERSION: "9"
     # No Apple Developer team is configured in the repository. Set it
     # locally (or pass DEVELOPMENT_TEAM=... to xcodebuild) to run on a
     # device; CI builds unsigned with CODE_SIGNING_ALLOWED=NO.
@@ -111,6 +116,13 @@ targets:
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # An iPad is used in any orientation, often in a stand or a keyboard
+        # case, so there the screens turn with it. An iPhone stays upright.
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         # faro://enroll?... (docs/IOS.md §14)
         CFBundleURLTypes:
           - CFBundleURLName: org.faro-project.ios
