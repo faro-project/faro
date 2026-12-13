@@ -14,8 +14,9 @@ debs=("$dir"/**/*.deb)
 rpms=("$dir"/**/*.rpm)
 (( ${#debs[@]} == 1 )) || { echo "expected one .deb under $dir, found ${#debs[@]}" >&2; exit 1; }
 (( ${#rpms[@]} == 1 )) || { echo "expected one .rpm under $dir, found ${#rpms[@]}" >&2; exit 1; }
-deb="${debs[0]}"
-rpm="${rpms[0]}"
+# Whole paths: the .rpm is unpacked from inside another directory.
+deb="$(realpath "${debs[0]}")"
+rpm="$(realpath "${rpms[0]}")"
 status=0
 
 fail() {
@@ -37,14 +38,31 @@ dpkg-deb --field "$deb" Recommends | grep -Fq 'gnome-keyring' \
 
 echo "== $rpm"
 rpm -qpR "$rpm"
-rpm -qpR "$rpm" | grep -Fq 'webkit2gtk4.1' || fail "the .rpm must require webkit2gtk4.1"
-rpm -qpR "$rpm" | grep -Fq 'gtk3' || fail "the .rpm must require gtk3"
+# Tauri's bundler names the libraries, not a distribution's packages: the
+# .rpm requires `libwebkit2gtk-4.1.so.0()(64bit)`, which the distribution's
+# WebKitGTK package provides (webkit2gtk4.1 on Fedora). Either way of
+# saying it is the distribution's web view.
+requires="$(rpm -qpR "$rpm")"
+grep -Eq '(^|[^[:alnum:]])(webkit2gtk4\.1|libwebkit2gtk-4\.1\.so)' <<< "$requires" \
+    || fail "the .rpm must require WebKitGTK 4.1 (webkit2gtk4.1 or libwebkit2gtk-4.1.so)"
+grep -Eq '(^|[^[:alnum:]])(gtk3|libgtk-3\.so)' <<< "$requires" \
+    || fail "the .rpm must require GTK 3 (gtk3 or libgtk-3.so)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/deb" "$work/rpm"
 dpkg-deb -x "$deb" "$work/deb"
-(cd "$work/rpm" && rpm2cpio "$rpm" | cpio -idm --quiet)
+# rpm2cpio's own verdict isn't used. The bundler records no archive size
+# in the package, and rpm2cpio from rpm 4.18 compares what it wrote with
+# that size: it writes every byte and then reports failure. Instead, every
+# file the package lists must have come out.
+(cd "$work/rpm" && { rpm2cpio "$rpm" || true; } | cpio -idm --quiet)
+listed=0
+while IFS= read -r path; do
+    listed=$((listed + 1))
+    [ -e "$work/rpm$path" ] || fail "rpm: $path is listed but was not unpacked"
+done < <(rpm -qpl "$rpm")
+(( listed > 0 )) || fail "the .rpm lists no files"
 
 for root in "$work/deb" "$work/rpm"; do
     label="${root##*/}"
