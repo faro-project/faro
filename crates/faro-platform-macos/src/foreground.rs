@@ -37,7 +37,8 @@
 //! # Browser tabs
 //!
 //! With the same permission, the active tab's URL in Safari, Chrome, Edge,
-//! Brave and Arc, reduced to its scheme and host. See [`crate::browser`].
+//! Brave, Arc and the Firefox family, reduced to its scheme and host. See
+//! [`crate::browser`].
 //!
 //! # Autorelease pools
 //!

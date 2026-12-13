@@ -1228,6 +1228,50 @@ async fn the_block_screen_needs_the_named_host_and_a_window() {
     let _ = h.exit_after_stop().await;
 }
 
+/// A sample that read the same tab but not the window's frame (a busy
+/// browser) leaves the screen where it was: it doesn't come down and go
+/// back up, and isn't counted again.
+#[tokio::test]
+async fn a_sample_without_the_window_leaves_the_block_screen_up() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Browser(tab("blocked.example"))
+    })
+    .await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+
+    h.script.with(|s| s.browser_window = None);
+    // Many samples at the 10 ms poll.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let log = screen.log();
+    assert_eq!(
+        log.shown,
+        Some(("blocked.example".into(), window(100.0))),
+        "still over the window it last saw"
+    );
+    assert_eq!(log.times_shown, 1);
+
+    // The frame is back, somewhere else: the screen follows.
+    h.script.with(|s| s.browser_window = Some(window(300.0)));
+    until("the screen to follow the window", || {
+        screen.log().shown.map(|(_, w)| w) == Some(window(300.0))
+    })
+    .await;
+    assert_eq!(screen.log().times_shown, 1);
+
+    // Another tab without a frame is not the tab that was covered.
+    h.script.with(|s| {
+        s.browser = Some(tab("fine.example"));
+        s.browser_window = None;
+    });
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
 /// A lost service takes the screen away: nothing says the site is still
 /// blocked.
 #[tokio::test]

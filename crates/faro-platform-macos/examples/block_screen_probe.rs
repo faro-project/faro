@@ -10,7 +10,8 @@
 //!   moved and resized, to see the block screen follow it. Nothing else on
 //!   the Mac is touched.
 //! * `front`: covers the window of the browser in front (Safari, Chrome,
-//!   Edge, Brave or Arc), read through Accessibility, which needs the
+//!   Edge, Brave, Arc or one of the Firefox family), read through
+//!   Accessibility, which needs the
 //!   terminal app to have that permission. Start it, then click the
 //!   browser.
 //!
