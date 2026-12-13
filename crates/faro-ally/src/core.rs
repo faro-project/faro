@@ -91,6 +91,12 @@ pub struct Core {
     relay: Option<Url>,
     http: Arc<Http>,
     inner: Arc<Mutex<Inner>>,
+    /// Held while push is being turned on, from asking the phone for its
+    /// address until the account is recorded as using it, and while the
+    /// phone is told to give the address up. Without it a refresh in
+    /// between sees no account using push and gives up the very address
+    /// being registered (`push_forget_if_unused`).
+    push_address: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +250,7 @@ impl Core {
                 pending_link: None,
                 open_nonce: random_hex::<16>()?,
             })),
+            push_address: Arc::default(),
         };
         core.forget_old_bio_copies();
         if dirty {
@@ -1711,8 +1718,13 @@ impl Core {
             .as_ref()
             .filter(|_| self.push_available(&r))
             .ok_or_else(Self::push_unavailable)?;
-        let token = tokens.token(true).await?;
-        self.push_register(&r, &token).await?;
+        {
+            // Waits out an address being given up; nothing else holds this
+            // for longer than that.
+            let _registering = self.push_address.lock().await;
+            let token = tokens.token(true).await?;
+            self.push_register(&r, &token).await?;
+        }
         self.emit_accounts();
         Ok(self.view(&self.record(account)?))
     }
@@ -1740,8 +1752,17 @@ impl Core {
     /// When no account has push on, tell the phone to give its push address
     /// up ([`PushTokens::forget`]). An account that is signed out for now
     /// still counts: its push comes back with the next sign-in.
+    ///
+    /// Not while push is being turned on: no account has it yet, and the
+    /// address is the one about to be registered. Android wakes the app
+    /// when it makes the address, so a refresh lands exactly there. The
+    /// refresh after that one finds the account, or gives the address up
+    /// if turning push on failed.
     async fn push_forget_if_unused(&self) {
         let Some(tokens) = self.opts.push_tokens.as_ref() else {
+            return;
+        };
+        let Ok(_unused) = self.push_address.try_lock() else {
             return;
         };
         let used = self.lock().file.accounts.iter().any(|r| r.push.is_some());
