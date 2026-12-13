@@ -190,8 +190,11 @@ jobs:
         working-directory: apps/ally/src-tauri
         run: cargo test --locked
       # The core's tests, and its Secret Service store against a real one:
-      # gnome-keyring, unlocked with an empty password, on a session bus of
-      # its own (crates/faro-ally/src/keyring.rs).
+      # gnome-keyring on a session bus of its own, unlocked with a password
+      # that protects nothing (crates/faro-ally/src/keyring.rs). The
+      # password can't be empty: given none, gnome-keyring makes no login
+      # keyring, and the store then has no collection to write to ("result
+      # not returned from SS API").
       - name: Test the core
         run: cargo test --locked -p faro-ally
       - name: Secret Service store
@@ -199,7 +202,7 @@ jobs:
           # The inner bash expands these, not this one.
           # shellcheck disable=SC2016
           dbus-run-session -- bash -ec '
-            eval "$(echo -n | gnome-keyring-daemon --unlock --components=secrets)"
+            eval "$(echo -n ci | gnome-keyring-daemon --unlock --components=secrets)"
             cargo test --locked -p faro-ally --lib secret_service -- --ignored
           '
       - name: Build the .deb and .rpm
