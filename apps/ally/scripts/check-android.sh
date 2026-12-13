@@ -11,7 +11,8 @@
 # - the window's background is the pages' own, by day and by night, and the
 #   web view is transparent until its page has drawn, so the app starts and
 #   reloads without a flash of white (`--bg` in web/src/app.css is the
-#   colour; the two are compared).
+#   colour; the two are compared);
+# - no resource file has "--" inside a comment, which stops the build.
 #
 #   apps/ally/scripts/check-android.sh
 set -euo pipefail
@@ -83,5 +84,13 @@ for theme in values:1 values-night:2; do
 done
 grep -Fq 'webView.setBackgroundColor(Color.TRANSPARENT)' "$activity" \
     || fail "$activity: the web view must be transparent until its page has drawn"
+
+# The resource compiler refuses "--" inside an XML comment, and a comment
+# that names a CSS variable has one. The build would say so, minutes later.
+while IFS= read -r file; do
+    if sed -e 's/<!--//g' -e 's/-->//g' "$file" | grep -q -e '--'; then
+        fail "$file: \"--\" can't be written inside an XML comment"
+    fi
+done < <(find src/main/res src/main/AndroidManifest.xml -name '*.xml')
 
 exit "$status"
