@@ -228,8 +228,8 @@ android {
         applicationId = "org.faro_project.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.1-beta.1"
+        versionCode = 10
+        versionName = "0.7.2-beta.1"
         // The Rust core is built for these.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
