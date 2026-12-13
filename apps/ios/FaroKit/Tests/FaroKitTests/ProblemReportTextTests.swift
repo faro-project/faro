@@ -36,7 +36,7 @@ final class ProblemReportTextTests: XCTestCase {
     }
 
     func testBlockingCountsAndTimesButNamesNothing() {
-        let change = PendingChange(
+        let change = WaitingChange(
             id: "a", requestedAtMs: 0, takesEffectAtMs: 1_797_090_856_000, delaySecs: 86_400, changes: [])
         let text = ProblemReportText.blocking(delayHours: 24, waiting: [change])
         XCTAssertEqual(

@@ -146,7 +146,7 @@ public enum ProblemReportText {
     /// `blocking.txt`: this phone's own delay and the changes waiting, by
     /// count and due time, then the web block list's state if there is one
     /// to tell. Never a site, an app or a category.
-    public static func blocking(delayHours: Int, waiting: [PendingChange], web: WebListFacts? = nil) -> String {
+    public static func blocking(delayHours: Int, waiting: [WaitingChange], web: WebListFacts? = nil) -> String {
         var lines = ["this phone's unblock delay: \(delayHours) hours", "unblocks waiting: \(waiting.count)"]
         for c in waiting.sorted(by: { $0.takesEffectAtMs < $1.takesEffectAtMs }) {
             lines.append("  due \(time(c.takesEffectAtMs))")
