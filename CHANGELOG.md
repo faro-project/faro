@@ -2,7 +2,19 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.7.0-beta.1 (in preparation)
+## 0.7.1-beta.1 (in preparation)
+
+The same protocol version and database as `0.7.0-beta.1`, which was never published.
+
+### Added
+
+- **On an iPad, Faro's screens turn with it.** The iPhone app follows an iPad into landscape and upside down, and the QR scanner's picture stays upright. An iPhone stays in portrait. Faro Ally already turned. Turned in an iPad Simulator, where the screens follow; not yet tried on an iPad, and the scanner's picture is untested (the Simulator has no camera).
+
+### Fixed
+
+- **The iPhone app compiles again.** In `0.7.0-beta.1` the problem report named a type that the shared unblock delay had replaced, so the app didn't build.
+
+## 0.7.0-beta.1 (not published)
 
 The platform parity work ([PARITY.md](docs/PARITY.md)): what each platform does is brought closer together. The server's database is unchanged from `0.6.1-beta.1`, which was never published. Much of this version could not be run where it was written: no Kotlin or Swift was compiled, no Mac or Linux code has run on a Mac or a Linux computer, and nothing has run on a phone. Each entry says what was checked.
 

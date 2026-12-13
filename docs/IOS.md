@@ -53,7 +53,7 @@ The constraints that shape this design:
 - **Screen capture or image classification on iOS** (§2).
 - **Supervised or MDM-managed phones**, for now (§5). They need a wipe and an MDM server, and they would give whoever runs the MDM control of the device.
 - **Minors and Family Sharing child accounts.** Faro is for adults (ARCHITECTURE.md §12). That rules out `.child` authorization, even though it is harder to remove.
-- **iPadOS and visionOS** in the first release. The same code should run on iPadOS later with little change.
+- **iPadOS and visionOS** in the first release. The same code should run on iPadOS later with little change. The app does install on an iPad, with the iPhone's screens, and they turn with it; nothing else is done for an iPad and nothing there is tested.
 - **Blocking on the desktop clients.** Out of scope here.
 - **Android.** That needs a spec of its own.
 

@@ -20,6 +20,8 @@ struct QRScanner: UIViewControllerRepresentable {
 final class QRCameraController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCode: ((String) -> Void)?
     private let session = AVCaptureSession()
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
     private var done = false
 
     override func viewDidLoad() {
@@ -45,12 +47,32 @@ final class QRCameraController: UIViewController, AVCaptureMetadataOutputObjects
         layer.videoGravity = .resizeAspectFill
         layer.frame = view.bounds
         view.layer.addSublayer(layer)
+        followRotation(of: device, in: layer)
         DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         view.layer.sublayers?.forEach { $0.frame = view.bounds }
+    }
+
+    /// Keeps the picture upright when the screen turns (an iPad's does; an
+    /// iPhone's stays in portrait). The coordinator gives the angle for the
+    /// layer as it is shown, and says when it changes.
+    private func followRotation(of device: AVCaptureDevice, in layer: AVCaptureVideoPreviewLayer) {
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: layer)
+        let turn = { [weak layer] (angle: CGFloat) in
+            guard let connection = layer?.connection,
+                  connection.isVideoRotationAngleSupported(angle)
+            else { return }
+            connection.videoRotationAngle = angle
+        }
+        turn(coordinator.videoRotationAngleForHorizonLevelPreview)
+        rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { c, _ in
+            let angle = c.videoRotationAngleForHorizonLevelPreview
+            DispatchQueue.main.async { turn(angle) }
+        }
+        rotation = coordinator
     }
 
     override func viewWillDisappear(_ animated: Bool) {
