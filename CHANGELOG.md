@@ -2,7 +2,20 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.7.2-beta.1 (in preparation)
+## 0.7.3-beta.1 (in preparation)
+
+The same protocol version and database as `0.7.2-beta.1`, which was never published.
+
+### Added
+
+- **On a Mac, Faro reads the website in LibreWolf, and so can block there.** The Firefox family was written for the Mac without one to try it on, and didn't work: LibreWolf's identifier was wrong, and Firefox shows nothing to Accessibility until it is asked. Faro now asks, which turns on the browser's accessibility support until it quits and can make it a little slower. Tried with LibreWolf 162 on macOS 27, where the website is read from a cold start and with the address bar in use; the block screen over it, and its **Go back**, have not been seen. Firefox, Waterfox and Zen use the same code and have not been tried.
+
+### Fixed
+
+- **On a Mac, the block screen no longer flashes on and off over a busy page.** While a heavy page loaded in Safari, the page answered too slowly, Faro took that for "no website", and the block screen went away and came back, each time counted as shown again. Faro now reads the address bar when the page doesn't answer, and keeps the last website for up to 3 seconds when nothing does. The same page loads that lost the website four times in a row lose it no more; the block screen itself was not watched during them.
+- **Faro Ally on Android lost its push address as push was turned on.** Turning push on made the phone's push address, which woke the app, whose refresh found no account using push yet and gave the address up; the registration then went through with a dead address and no push ever arrived. The address is now kept until the account is recorded. Seen on a phone against the test relay; the fix has a test and has not been tried on a phone.
+
+## 0.7.2-beta.1 (not published)
 
 The same protocol version and database as `0.7.1-beta.1`, which was never published.
 
@@ -10,11 +23,6 @@ The same protocol version and database as `0.7.1-beta.1`, which was never publis
 
 - **Faro Ally on Android has push notifications, not yet tried on a phone.** When you turn push on, the app asks to show notifications and gets the phone's push address from Google's Firebase; before that it doesn't start Firebase at all, and when no account uses push any more it deletes the address. Alerts arrive on two channels, "Urgent alerts" and "Other news", so you can silence one. A phone without Google Play services is told so, and keeps getting email. A build needs Firebase's options (`FARO_ALLY_FCM_*`, [apps/ally/README.md](apps/ally/README.md)); without them it offers no push. **It compiles in CI, where its unit tests pass, but it has not run on a phone or in an emulator, and no push has reached a phone.** The part in the shared core is tested.
 - **A test push relay answers at `push.faro-project.org`,** for Android only: it has no key for iPhones. No push has gone through it, and the note of who runs it and what it logs isn't published, so it is for testing ([relay/README.md](relay/README.md)).
-- **On a Mac, Faro reads the website in LibreWolf, and so can block there.** The Firefox family was written for the Mac without one to try it on, and didn't work: LibreWolf's identifier was wrong, and Firefox shows nothing to Accessibility until it is asked. Faro now asks, which turns on the browser's accessibility support until it quits and can make it a little slower. Tried with LibreWolf 162 on macOS 27, where the website is read from a cold start and with the address bar in use; the block screen over it, and its **Go back**, have not been seen. Firefox, Waterfox and Zen use the same code and have not been tried.
-
-### Fixed
-
-- **On a Mac, the block screen no longer flashes on and off over a busy page.** While a heavy page loaded in Safari, the page answered too slowly, Faro took that for "no website", and the block screen went away and came back, each time counted as shown again. Faro now reads the address bar when the page doesn't answer, and keeps the last website for up to 3 seconds when nothing does. The same page loads that lost the website four times in a row lose it no more; the block screen itself was not watched during them.
 
 ## 0.7.1-beta.1 (not published)
 
