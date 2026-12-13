@@ -103,7 +103,7 @@ Feature names only. The design, with what differs on each platform, is the table
 | Sending keys to another device; replacing lost keys | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
 | The feed, reports, safety code, notifications settings | in development | in development | to build (ALLY-APP.md) | in development | in development (emulator only) |
 | Alerts while the app runs, with quiet hours | in development | in development | to build (ALLY-APP.md) | not applicable: phones use push | not applicable: phones use push |
-| Push, off unless the operator and the ally turn it on | no: desktop polls. Instead: the poll | no: same | no: same | in development (no real APNs yet) | written, never compiled or run (ALLY-APP.md §6.4.3) |
+| Push, off unless the operator and the ally turn it on | no: desktop polls. Instead: the poll | no: same | no: same | in development (no real APNs yet) | written and compiled, never run on a phone (ALLY-APP.md §6.4.3) |
 | Invitations, groups, reach outs and check-ins | in development | in development | to build (ALLY-APP.md) | in development | in development (the shared pages; not confirmed on Android) |
 | `faro-ally://` links | in development | in development | to build (ALLY-APP.md) | in development | in development (Android offers the link to the app; a link from outside the app was not tried) |
 | A click on an alert opens the member's feed | to build (ALLY-APP.md) | to build (ALLY-APP.md) | to build (ALLY-APP.md): while the app runs | no: a push carries no member. Instead: it opens the app | no: same. Instead: it opens the app |
