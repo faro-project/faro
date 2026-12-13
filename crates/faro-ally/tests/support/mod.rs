@@ -232,6 +232,10 @@ pub struct FakeTokens {
     /// was told to give it up.
     pub handed_out: AtomicUsize,
     pub forgets: AtomicUsize,
+    /// While set, the phone has made its address and not yet answered with
+    /// it: `token` waits for `release`.
+    pub hold: AtomicBool,
+    pub release: tokio::sync::Notify,
 }
 
 impl FakeTokens {
@@ -242,6 +246,8 @@ impl FakeTokens {
             prompts: AtomicUsize::new(0),
             handed_out: AtomicUsize::new(0),
             forgets: AtomicUsize::new(0),
+            hold: AtomicBool::new(false),
+            release: tokio::sync::Notify::new(),
         })
     }
 }
@@ -259,6 +265,9 @@ impl PushTokens for FakeTokens {
                 ));
             }
             self.handed_out.fetch_add(1, Ordering::SeqCst);
+            if self.hold.load(Ordering::SeqCst) {
+                self.release.notified().await;
+            }
             Ok(PushToken {
                 platform: PushPlatform::Apns,
                 environment: PushEnvironment::Sandbox,

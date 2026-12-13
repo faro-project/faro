@@ -352,6 +352,47 @@ async fn the_phone_gives_its_push_address_up_when_no_account_uses_push() {
     assert!(forgets() > kept);
 }
 
+/// Android wakes the app when it makes the push address, which is while
+/// push is being turned on, and the wake refreshes. No account has push yet
+/// at that moment, and the address must still be kept: giving it up there
+/// deletes the address that is about to be registered, and the first push
+/// to it finds it gone.
+#[tokio::test]
+async fn a_refresh_while_push_is_being_turned_on_keeps_the_address() {
+    let relay = relay().await;
+    let inst = instance(Some(&relay.url)).await;
+    let app = App::phone(&relay.url);
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    let forgets = || app.tokens.forgets.load(Ordering::SeqCst);
+
+    app.tokens.hold.store(true, Ordering::SeqCst);
+    let wake = async {
+        // The phone has made the address; turning push on isn't done.
+        while app.tokens.handed_out.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        core.summary_refresh().await;
+        let during = forgets();
+        app.tokens.hold.store(false, Ordering::SeqCst);
+        app.tokens.release.notify_one();
+        during
+    };
+    let (enabled, during) = tokio::join!(core.push_enable(&id), wake);
+    enabled.unwrap();
+    assert_eq!(during, 0, "the address was given up while being registered");
+
+    // Afterwards the account uses push, so it is kept as before.
+    core.summary_refresh().await;
+    assert_eq!(forgets(), 0);
+
+    // And a refresh still gives it up once nothing uses it.
+    core.push_disable(&id).await.unwrap();
+    let before = forgets();
+    core.summary_refresh().await;
+    assert!(forgets() > before);
+}
+
 /// Every push registration row, as text.
 async fn sqlite_dump(inst: &Instance) -> String {
     use sqlx::Row;
