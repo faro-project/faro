@@ -3467,20 +3467,28 @@ mod tests {
             .await
             .unwrap();
         }
-        match h.until(|e| matches!(e, SourceEvent::Frames(_))).await {
-            SourceEvent::Frames(f) => assert_eq!(f.len(), 1),
-            other => panic!("unexpected {other:?}"),
+        // The two answers come over two connections, so the source may
+        // handle either first: take both, each once, in whichever order.
+        let (mut at_screen, mut in_use) = (None, None);
+        while at_screen.is_none() || in_use.is_none() {
+            match h.next().await {
+                SourceEvent::Frames(f) => {
+                    assert!(at_screen.replace(f).is_none(), "the target's frames twice");
+                }
+                e @ SourceEvent::SessionFrames { .. } => {
+                    assert!(in_use.replace(e).is_none(), "a session's frames twice");
+                }
+                _ => {}
+            }
         }
-        match h
-            .until(|e| matches!(e, SourceEvent::SessionFrames { .. }))
-            .await
-        {
-            SourceEvent::SessionFrames {
+        assert_eq!(at_screen.map(|f| f.len()), Some(1));
+        match in_use {
+            Some(SourceEvent::SessionFrames {
                 session,
                 account,
                 frames,
                 context,
-            } => {
+            }) => {
                 assert_eq!((session.as_str(), account.as_str()), ("s2", "acct-s2"));
                 assert_eq!(frames.len(), 1);
                 assert_eq!(
