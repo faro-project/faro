@@ -29,7 +29,8 @@
 //! only the host it was told, never the list. While that host is the front
 //! tab's, the [`BlockScreen`] covers the browser window; it follows the
 //! window on every sample and goes at once when the tab, the app or the
-//! window changes, without waiting for `Unblocked`. While a browser is in
+//! window changes, without waiting for `Unblocked`. A sample that read the
+//! same tab but not the window's frame leaves it where it was. While a browser is in
 //! front the agent samples it every
 //! [`AgentConfig::browser_poll_interval`] (500 ms) with a light probe that
 //! reads only the address bar and the window, and sends `Browser` when it
@@ -894,7 +895,15 @@ impl Runtime {
         window: Option<BrowserWindow>,
     ) -> Result<(), Fail> {
         self.screen.browser_in_front = browser.is_some();
-        self.screen.last = browser.and_then(host_of).zip(window);
+        self.screen.last = match (browser.and_then(host_of), window) {
+            (Some(host), Some(window)) => Some((host, window)),
+            // The tab was read and the window's frame wasn't (a busy
+            // browser answers one request and not the next): the same tab
+            // is where it was. Dropping it would take the block screen
+            // down and put it back, once for each such sample.
+            (Some(host), None) => self.screen.last.take().filter(|(h, _)| *h == host),
+            (None, _) => None,
+        };
         self.update_screen(conn).await
     }
 

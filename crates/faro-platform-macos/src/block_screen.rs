@@ -49,8 +49,11 @@
 //! ⌘[ goes to the browser's process with `CGEventPostToPid`, which needs the
 //! Accessibility permission the agent already has for reading the address
 //! bar. The key is the ANSI `[` key by position, which is where Safari,
-//! Chrome, Edge, Brave and Arc have Back on a US layout; other layouts need
-//! a real check (BLOCKING.md §16 K8's list of what to try on devices).
+//! Chrome, Edge, Brave, Arc and Firefox have Back on a US layout; other
+//! layouts need a real check (BLOCKING.md §16 K8's list of what to try on
+//! devices). Sent to a LibreWolf window that was not in front, it went back
+//! four times out of six: with the browser in front, as it is under the
+//! block screen, it has not been tried.
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -13,9 +13,8 @@
 //!
 //! Only the Accessibility API, never AppleScript or Apple Events: those need
 //! a separate Automation permission for each browser. Every request carries
-//! the same short messaging timeout as window titles, the whole read has a
-//! time and size budget, and a request that times out ends the read, so a
-//! hung browser can't stall the agent.
+//! the same short messaging timeout as window titles, and the whole read has
+//! a time and size budget, so a hung browser can't stall the agent.
 //!
 //! 1. From the focused element up to its window: the outermost `AXWebArea`
 //!    above it is the page the member is using. Its `AXURL` is the page URL.
@@ -37,15 +36,57 @@
 //!    two apart needs the page's own `AXURL`, which Chromium only exposes
 //!    once its web accessibility tree is on (see below), or the extension.
 //!
-//! In the Firefox family the address field is the text field whose DOM id
-//! is `urlbar-input` (the same id Windows reads through UI Automation). Its
-//! text omits `https://`, which [`reduce_address_text`] reads as `https`.
-//! Firefox may expose the browser's own interface as a web area too (its
-//! `AXURL` is a `chrome://` address); the walk goes into that one, and only
-//! that one, because a page can't have a `chrome://` address. Not
-//! confirmed on a real Mac (issue #81): whether Firefox builds its tree
-//! without being asked, and which of `AXIdentifier` and `AXDOMIdentifier`
-//! carries the id, so both are read. Run `browser_probe`.
+//! # A page that is slow to answer
+//!
+//! The page's web area is answered by the page's own process, which is busy
+//! while a heavy page loads or runs: in Safari its requests then take longer
+//! than the timeout, on and off, for as long as the page is busy. The
+//! browser's own interface (the window, the toolbar, the address field)
+//! still answers. So a request that times out doesn't end the read:
+//!
+//! * The walk skips the element that didn't answer and goes on until it
+//!   has seen the address field, with a shorter timeout
+//!   (`AX_TIMEOUT_AFTER_STALL_SECS`) and at most `MAX_STALLS` times. It
+//!   doesn't ask the page again.
+//! * The address field's text then stands in for the page. Safari can show
+//!   a shorter name there than the page's own (`example.com` for
+//!   `www.example.com`), so when the two are the same site the page's own
+//!   spelling, remembered from the last read that got it, is kept.
+//! * When nothing that answered names a page, the last address read from
+//!   the same browser is repeated for up to `HOLD`. After that the read
+//!   gives nothing, as before.
+//!
+//! Without this the tab would come and go with the page's load, and the
+//! block screen (BLOCKING.md §9) with it. A read that did get an answer is
+//! never overridden: a new tab, a settings page or an address being typed
+//! gives no URL at once and clears what was remembered.
+//!
+//! # The Firefox family
+//!
+//! Checked with LibreWolf 162 on macOS 27 (issue #81, PARITY.md §7.3).
+//!
+//! Firefox builds nothing for Accessibility until an assistive app shows
+//! up: its window then has no children at all, neither the page nor the
+//! address field. It takes a request for the application's own `AXRole` as
+//! that sign (apps such as Voice Control never set
+//! `AXEnhancedUserInterface`), so when a Firefox window has no address
+//! field the read asks for that role, once per read, and the tree is there
+//! on a later one. This turns on the same engine VoiceOver uses, for as
+//! long as that browser runs, which costs it some memory and CPU. It is the
+//! only way to read Firefox on a Mac without an extension, and reading it
+//! through UI Automation on Windows does the same. Nothing is set on the
+//! browser. A member who has set `accessibility.force_disabled` gets no
+//! address and no block screen there.
+//!
+//! The address field is the combo box whose DOM id is `urlbar-input` (the
+//! same id Windows reads). On a Mac the id is in `AXDOMIdentifier`;
+//! `AXIdentifier` is read too. Its text omits `https://` while it doesn't
+//! have the focus, which [`reduce_address_text`] reads as `https`. The page
+//! is an `AXWebArea` under the tab panels, found from the focused element
+//! or by the walk, so a focused address field doesn't hide it. If a build
+//! exposes the browser's own interface as a web area (its `AXURL` is a
+//! `chrome://` address), the walk goes into that one, and only that one,
+//! because a page can't have a `chrome://` address.
 //!
 //! Chromium builds its web accessibility tree only once an assistive app
 //! asks for it, so in Chrome, Edge, Brave and Arc step 3 is often the one
@@ -75,6 +116,7 @@
 
 use std::collections::VecDeque;
 use std::ptr::NonNull;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
@@ -89,6 +131,19 @@ use crate::foreground::AX_TIMEOUT_SECS;
 /// Total time one read may take. Each request is also bounded by
 /// [`AX_TIMEOUT_SECS`].
 const READ_BUDGET: Duration = Duration::from_millis(500);
+
+/// How long a request may block once one has timed out in this read: what
+/// didn't answer is probably the page, and whatever else is asked of it
+/// should cost less.
+const AX_TIMEOUT_AFTER_STALL_SECS: f32 = 0.1;
+
+/// Requests that may time out in one read before it gives up.
+const MAX_STALLS: u32 = 3;
+
+/// How long the last address read from a browser stands in for a read that
+/// got no answer. Long enough for a busy page; short enough that a browser
+/// that has stopped answering is soon reported as unreadable.
+const HOLD: Duration = Duration::from_secs(3);
 
 /// Elements the window walk may visit, and how deep it may go.
 const MAX_NODES: usize = 400;
@@ -134,9 +189,13 @@ const BUNDLE_IDS: &[(&str, Browser)] = &[
     ("org.mozilla.firefox", Browser::Firefox),
     ("org.mozilla.firefoxdeveloperedition", Browser::Firefox),
     ("org.mozilla.nightly", Browser::Firefox),
+    // LibreWolf's id today, and the one its older builds had.
+    ("net.librewolf.librewolf", Browser::Firefox),
     ("io.gitlab.librewolf-community.librewolf", Browser::Firefox),
     ("net.waterfox.waterfox", Browser::Firefox),
+    ("org.waterfoxproject.waterfox", Browser::Firefox),
     ("app.zen-browser.zen", Browser::Firefox),
+    ("org.mozilla.com.zen.browser", Browser::Firefox),
 ];
 
 impl Browser {
@@ -161,20 +220,142 @@ pub fn tab_url(pid: i32, browser: Browser) -> Option<String> {
 
 /// See [`tab_url`]. Must run inside an autorelease pool.
 pub(crate) fn tab_url_now(pid: i32, browser: Browser) -> Option<String> {
+    tab_url_from(pid, browser).0
+}
+
+/// [`tab_url`], and where the answer came from. For the `browser_probe`
+/// example: the agent uses only the URL.
+pub fn tab_url_explained(pid: i32, browser: Browser) -> (Option<String>, Source) {
+    autoreleasepool(|_| tab_url_from(pid, browser))
+}
+
+fn tab_url_from(pid: i32, browser: Browser) -> (Option<String>, Source) {
     if pid <= 0 {
-        return None;
+        return (None, Source::Nothing);
     }
     // SAFETY: AXUIElementCreateApplication accepts any pid; for a positive
     // pid it returns a (possibly dead) element, never null.
     let app = unsafe { AXUIElement::new_application(pid) };
     let mut ax = Ax {
         deadline: Instant::now() + READ_BUDGET,
+        stalls: 0,
     };
-    // `Err(Stop)`: out of time, or the browser stopped answering.
-    ax.read(&app, browser).unwrap_or_default()
+    let reading = ax.read(&app, browser);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    settle(reading, pid, Instant::now(), &mut last)
 }
 
-/// The read ran out of time, or the browser stopped answering.
+/// What one read of a browser found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reading {
+    /// The page's own address: its web area's `AXURL`, reduced.
+    Page(String),
+    /// The address field's text, reduced: the page gave no address.
+    Address(String),
+    /// The browser answered, and no web page is showing (a new tab, a
+    /// settings page) or its address is being typed.
+    Nothing,
+    /// Something didn't answer in time, and what did names no page.
+    NoAnswer,
+}
+
+/// Where [`tab_url_explained`]'s answer came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The page's own address.
+    Page,
+    /// The address field.
+    Address,
+    /// The address field, which names the site of the page read before: the
+    /// page's own spelling was kept.
+    AddressOfLastPage,
+    /// The read got no answer in time: the last address was repeated.
+    Held,
+    /// The read got no answer in time, and nothing recent to repeat.
+    NoAnswer,
+    /// No web page is showing.
+    Nothing,
+}
+
+/// The last address read, for [`settle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Last {
+    pid: i32,
+    url: String,
+    /// It was the page's own address, not the address field's text.
+    from_page: bool,
+    at: Instant,
+}
+
+/// One for the process: the agent reads only the browser in front.
+static LAST: Mutex<Option<Last>> = Mutex::new(None);
+
+/// The URL to report for `reading`, given the last one (see "A page that
+/// is slow to answer" in the module docs). Pure: `now` comes from the
+/// caller.
+fn settle(
+    reading: Reading,
+    pid: i32,
+    now: Instant,
+    last: &mut Option<Last>,
+) -> (Option<String>, Source) {
+    let same_browser = last.as_ref().is_some_and(|l| l.pid == pid);
+    match reading {
+        Reading::Page(url) => {
+            *last = Some(Last {
+                pid,
+                url: url.clone(),
+                from_page: true,
+                at: now,
+            });
+            (Some(url), Source::Page)
+        }
+        Reading::Address(url) => {
+            if let Some(l) = last.as_mut().filter(|l| same_browser && l.from_page) {
+                if same_site(&l.url, &url) {
+                    l.at = now;
+                    return (Some(l.url.clone()), Source::AddressOfLastPage);
+                }
+            }
+            *last = Some(Last {
+                pid,
+                url: url.clone(),
+                from_page: false,
+                at: now,
+            });
+            (Some(url), Source::Address)
+        }
+        Reading::NoAnswer => {
+            // `at` isn't moved: the hold is counted from the last real read.
+            match last.as_ref() {
+                Some(l) if same_browser && now.saturating_duration_since(l.at) <= HOLD => {
+                    (Some(l.url.clone()), Source::Held)
+                }
+                _ => {
+                    *last = None;
+                    (None, Source::NoAnswer)
+                }
+            }
+        }
+        Reading::Nothing => {
+            *last = None;
+            (None, Source::Nothing)
+        }
+    }
+}
+
+/// Whether two reduced URLs name the same site but for a leading `www.`,
+/// which Safari's address field leaves out.
+fn same_site(a: &str, b: &str) -> bool {
+    fn site(url: &str) -> Option<&str> {
+        let host = url.split_once("://")?.1.trim_end_matches('/');
+        Some(host.strip_prefix("www.").unwrap_or(host))
+    }
+    site(a).is_some_and(|s| Some(s) == site(b))
+}
+
+/// A request timed out, or the read is out of time ([`Ax::gave_up`] tells
+/// which).
 struct Stop;
 
 /// What one element told us.
@@ -183,21 +364,60 @@ struct Node {
     children: Vec<CFRetained<AXUIElement>>,
 }
 
+/// What the walk of a window found.
+#[derive(Default)]
+struct Found {
+    /// The first web area's web URL, reduced.
+    page: Option<String>,
+    /// The address field's text, reduced, unless it has the focus.
+    address: Option<String>,
+    /// Safari and the Firefox family: the address field itself was seen,
+    /// with or without the focus.
+    address_field: bool,
+    /// An element didn't answer in time.
+    stalled: bool,
+}
+
 struct Ax {
     deadline: Instant,
+    /// Requests that timed out in this read.
+    stalls: u32,
 }
 
 impl Ax {
-    fn read(&mut self, app: &AXUIElement, browser: Browser) -> Result<Option<String>, Stop> {
-        if let Some(focused) = self.element(app, "AXFocusedUIElement")? {
-            if let Some(url) = self.page_above(focused)? {
-                return Ok(Some(url));
+    fn read(&mut self, app: &AXUIElement, browser: Browser) -> Reading {
+        // The application answers for the browser itself: if it doesn't,
+        // nothing else will.
+        let Ok(focused) = self.element(app, "AXFocusedUIElement") else {
+            return Reading::NoAnswer;
+        };
+        // The focused element is usually in the page, which may be busy.
+        let mut page_stalled = false;
+        if let Some(focused) = focused {
+            match self.page_above(focused) {
+                Ok(Some(url)) => return Reading::Page(url),
+                Ok(None) => {}
+                Err(Stop) => page_stalled = true,
             }
         }
-        let Some(window) = self.element(app, "AXFocusedWindow")? else {
-            return Ok(None);
+        let window = match self.element(app, "AXFocusedWindow") {
+            Ok(Some(window)) => window,
+            Ok(None) if !page_stalled => return Reading::Nothing,
+            _ => return Reading::NoAnswer,
         };
-        self.walk(window, browser)
+        let found = self.walk(window, browser, page_stalled);
+        let stalled = page_stalled || found.stalled;
+        if browser == Browser::Firefox && !stalled && found.page.is_none() && !found.address_field {
+            // No address field: Firefox hasn't built its tree. Asking for
+            // the application's role is what makes it (module docs).
+            let _ = self.copy(app, "AXRole");
+        }
+        match (found.page, found.address) {
+            (Some(url), _) => Reading::Page(url),
+            (None, Some(url)) => Reading::Address(url),
+            (None, None) if stalled => Reading::NoAnswer,
+            (None, None) => Reading::Nothing,
+        }
     }
 
     /// The reduced URL of the outermost web area above `element`, if it has
@@ -224,14 +444,18 @@ impl Ax {
         }
     }
 
-    /// Breadth-first over `window`: the first web area with a web URL, else
-    /// the address field's text.
+    /// Breadth-first over `window`: the first web area with a web URL, and
+    /// the address field's text. An element that doesn't answer in time is
+    /// skipped, and once one hasn't (here, or the focused page before:
+    /// `page_stalled`) the walk stops at the address field: the page won't
+    /// answer this time.
     fn walk(
         &mut self,
         window: CFRetained<AXUIElement>,
         browser: Browser,
-    ) -> Result<Option<String>, Stop> {
-        let mut address: Option<String> = None;
+        page_stalled: bool,
+    ) -> Found {
+        let mut found = Found::default();
         let mut queue = VecDeque::from([(window, 0usize)]);
         let mut visited = 0usize;
         while let Some((el, depth)) = queue.pop_front() {
@@ -239,65 +463,92 @@ impl Ax {
             if visited > MAX_NODES {
                 break;
             }
-            let node = self.node(&el)?;
-            match node.role.as_deref() {
-                Some("AXWebArea") => {
-                    let raw = self.web_area_url(&el)?;
-                    if let Some(url) = raw.as_deref().and_then(reduce_url) {
-                        return Ok(Some(url));
-                    }
-                    // Firefox may expose its own interface as a web area. A
-                    // page can't have a `chrome://` address, so this one is
-                    // not page content.
-                    if browser == Browser::Firefox && is_browser_ui(raw.as_deref()) {
-                        if depth < MAX_DEPTH {
-                            queue.extend(node.children.into_iter().map(|c| (c, depth + 1)));
-                        }
-                        continue;
-                    }
-                    // Never enter a web area: its children are the page.
-                    continue;
-                }
-                Some("AXTextField" | "AXComboBox") => {
-                    if address.is_none() {
-                        address = self.address(&el, browser)?;
-                    }
-                    continue;
-                }
-                Some(role) if is_leaf(role) => continue,
-                _ => {}
+            if let Err(Stop) = self.visit(&el, depth, browser, &mut found, &mut queue) {
+                found.stalled = true;
             }
-            if depth < MAX_DEPTH {
-                queue.extend(node.children.into_iter().map(|c| (c, depth + 1)));
+            // What doesn't answer is the page. Once the address field has
+            // been seen there is nothing else to wait for.
+            let address_known = found.address.is_some() || found.address_field;
+            let page_silent = page_stalled || found.stalled;
+            if found.page.is_some() || (page_silent && address_known) || self.gave_up() {
+                break;
             }
         }
-        Ok(address)
+        found
     }
 
-    /// The reduced address in a text field, if it is the browser's address
-    /// field and not being edited.
-    fn address(&mut self, field: &AXUIElement, browser: Browser) -> Result<Option<String>, Stop> {
+    /// One element of the walk: note what it is in `found`, and queue its
+    /// children unless they can't hold the page or the address field.
+    fn visit(
+        &mut self,
+        el: &CFRetained<AXUIElement>,
+        depth: usize,
+        browser: Browser,
+        found: &mut Found,
+        queue: &mut VecDeque<(CFRetained<AXUIElement>, usize)>,
+    ) -> Result<(), Stop> {
+        let node = self.node(el)?;
+        match node.role.as_deref() {
+            Some("AXWebArea") => {
+                let raw = self.web_area_url(el)?;
+                if let Some(url) = raw.as_deref().and_then(reduce_url) {
+                    found.page = Some(url);
+                    return Ok(());
+                }
+                // Firefox may expose its own interface as a web area. A
+                // page can't have a `chrome://` address, so this one is
+                // not page content. Any other web area is the page: never
+                // enter it.
+                if browser != Browser::Firefox || !is_browser_ui(raw.as_deref()) {
+                    return Ok(());
+                }
+            }
+            Some("AXTextField" | "AXComboBox") => {
+                if found.address.is_none() {
+                    self.address(el, browser, found)?;
+                }
+                return Ok(());
+            }
+            Some(role) if is_leaf(role) => return Ok(()),
+            _ => {}
+        }
+        if depth < MAX_DEPTH {
+            queue.extend(node.children.into_iter().map(|c| (c, depth + 1)));
+        }
+        Ok(())
+    }
+
+    /// Note in `found` whether `field` is the browser's address field, and
+    /// its reduced text unless it is being edited.
+    fn address(
+        &mut self,
+        field: &AXUIElement,
+        browser: Browser,
+        found: &mut Found,
+    ) -> Result<(), Stop> {
         let values = self.copy_many(
             field,
             &["AXIdentifier", "AXFocused", "AXValue", "AXDOMIdentifier"],
         )?;
-        let focused = values
-            .get(1)
-            .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
-            .unwrap_or(false);
-        if focused {
-            return Ok(None);
-        }
         if !is_address_field(
             browser,
             string_at(&values, 0).as_deref(),
             string_at(&values, 3).as_deref(),
         ) {
-            return Ok(None);
+            return Ok(());
         }
-        Ok(string_at(&values, 2)
-            .as_deref()
-            .and_then(reduce_address_text))
+        // Chromium's has no identifier, so there any field may be it.
+        found.address_field |= matches!(browser, Browser::Safari | Browser::Firefox);
+        let focused = values
+            .get(1)
+            .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
+            .unwrap_or(false);
+        if !focused {
+            found.address = string_at(&values, 2)
+                .as_deref()
+                .and_then(reduce_address_text);
+        }
+        Ok(())
     }
 
     /// A web area's `AXURL`, unreduced.
@@ -337,7 +588,7 @@ impl Ax {
     }
 
     /// One attribute. A missing attribute is `Ok(None)`; a request that
-    /// timed out, or a spent budget, is `Err(Stop)`.
+    /// timed out, or a read that has given up, is `Err(Stop)`.
     fn copy(
         &mut self,
         el: &AXUIElement,
@@ -349,6 +600,7 @@ impl Ax {
         // SAFETY: `out` is a valid out-pointer for the duration of the call.
         let err = unsafe { el.copy_attribute_value(&attr, NonNull::from(&mut out)) };
         if err == AXError::CannotComplete {
+            self.stalls += 1;
             return Err(Stop);
         }
         if err != AXError::Success {
@@ -382,6 +634,7 @@ impl Ax {
             )
         };
         if err == AXError::CannotComplete {
+            self.stalls += 1;
             return Err(Stop);
         }
         if err != AXError::Success {
@@ -395,13 +648,23 @@ impl Ax {
         Ok(cf::as_type_array(&values).iter().collect())
     }
 
+    /// The read is out of time, or too much of the browser isn't answering.
+    fn gave_up(&self) -> bool {
+        self.stalls >= MAX_STALLS || Instant::now() >= self.deadline
+    }
+
     /// Spend the budget, and bound the coming request on `el`.
     fn before_request(&mut self, el: &AXUIElement) -> Result<(), Stop> {
-        if Instant::now() >= self.deadline {
+        if self.gave_up() {
             return Err(Stop);
         }
+        let timeout = if self.stalls == 0 {
+            AX_TIMEOUT_SECS
+        } else {
+            AX_TIMEOUT_AFTER_STALL_SECS
+        };
         // SAFETY: plain setter on a valid element.
-        let _ = unsafe { el.set_messaging_timeout(AX_TIMEOUT_SECS) };
+        let _ = unsafe { el.set_messaging_timeout(timeout) };
         Ok(())
     }
 }
@@ -486,12 +749,15 @@ mod tests {
                 "org.mozilla.firefoxdeveloperedition",
                 Some(Browser::Firefox),
             ),
+            ("net.librewolf.librewolf", Some(Browser::Firefox)),
             (
                 "io.gitlab.librewolf-community.librewolf",
                 Some(Browser::Firefox),
             ),
             ("net.waterfox.waterfox", Some(Browser::Firefox)),
+            ("org.waterfoxproject.waterfox", Some(Browser::Firefox)),
             ("app.zen-browser.zen", Some(Browser::Firefox)),
+            ("org.mozilla.com.zen.browser", Some(Browser::Firefox)),
             ("org.torproject.torbrowser", None),
             ("com.vivaldi.Vivaldi", None),
             ("com.google.Chrome.app.abcdef", None),
@@ -533,6 +799,143 @@ mod tests {
         assert!(!is_browser_ui(Some("about:blank")));
         assert!(!is_browser_ui(Some("chrom")));
         assert!(!is_browser_ui(None));
+    }
+
+    const WWW: &str = "https://www.example.com/";
+    const BARE: &str = "https://example.com/";
+    const OTHER: &str = "https://other.example/";
+
+    fn page(url: &str) -> Reading {
+        Reading::Page(url.to_owned())
+    }
+
+    fn address(url: &str) -> Reading {
+        Reading::Address(url.to_owned())
+    }
+
+    #[test]
+    fn a_read_with_no_answer_repeats_the_last_address_for_a_while() {
+        let t0 = Instant::now();
+        let mut last = None;
+        assert_eq!(
+            settle(page(WWW), 7, t0, &mut last),
+            (Some(WWW.to_owned()), Source::Page)
+        );
+        // The page is busy: the same tab, on and off, for as long as reads
+        // keep getting through.
+        let t1 = t0 + Duration::from_millis(500);
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, t1, &mut last),
+            (Some(WWW.to_owned()), Source::Held)
+        );
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, t0 + HOLD, &mut last),
+            (Some(WWW.to_owned()), Source::Held)
+        );
+        // Counted from the last real read, not from the last repeat.
+        let late = t0 + HOLD + Duration::from_millis(1);
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, late, &mut last),
+            (None, Source::NoAnswer)
+        );
+        assert_eq!(last, None);
+        // A real read starts the hold again.
+        settle(page(WWW), 7, late, &mut last);
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, late + HOLD, &mut last).1,
+            Source::Held
+        );
+    }
+
+    #[test]
+    fn nothing_is_repeated_for_another_browser_or_with_nothing_read() {
+        let t0 = Instant::now();
+        let mut last = None;
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, t0, &mut last),
+            (None, Source::NoAnswer)
+        );
+        settle(page(WWW), 7, t0, &mut last);
+        // Another process in front: not its tab.
+        assert_eq!(
+            settle(Reading::NoAnswer, 8, t0, &mut last),
+            (None, Source::NoAnswer)
+        );
+        assert_eq!(last, None);
+    }
+
+    #[test]
+    fn a_read_that_answered_is_never_overridden() {
+        let t0 = Instant::now();
+        let mut last = None;
+        settle(page(WWW), 7, t0, &mut last);
+        // A new tab, a settings page, an address being typed: no URL at
+        // once, and nothing left to repeat.
+        assert_eq!(
+            settle(Reading::Nothing, 7, t0, &mut last),
+            (None, Source::Nothing)
+        );
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, t0, &mut last),
+            (None, Source::NoAnswer)
+        );
+        // Another page, or another address, replaces the last one.
+        settle(page(WWW), 7, t0, &mut last);
+        assert_eq!(
+            settle(page(OTHER), 7, t0, &mut last),
+            (Some(OTHER.to_owned()), Source::Page)
+        );
+        settle(page(WWW), 7, t0, &mut last);
+        assert_eq!(
+            settle(address(OTHER), 7, t0, &mut last),
+            (Some(OTHER.to_owned()), Source::Address)
+        );
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, t0, &mut last),
+            (Some(OTHER.to_owned()), Source::Held)
+        );
+    }
+
+    #[test]
+    fn the_address_field_keeps_the_pages_spelling_of_the_same_site() {
+        let t0 = Instant::now();
+        let mut last = None;
+        settle(page(WWW), 7, t0, &mut last);
+        // Safari's field leaves `www.` out: the same tab, not a new host.
+        let later = t0 + HOLD * 2;
+        assert_eq!(
+            settle(address(BARE), 7, later, &mut last),
+            (Some(WWW.to_owned()), Source::AddressOfLastPage)
+        );
+        // It counts as a read: the hold starts again from it.
+        assert_eq!(
+            settle(Reading::NoAnswer, 7, later + HOLD, &mut last),
+            (Some(WWW.to_owned()), Source::Held)
+        );
+        // Not across browsers, and not between two address-field reads
+        // (Chromium has no other source, so a change there is a change).
+        assert_eq!(
+            settle(address(BARE), 8, later, &mut last),
+            (Some(BARE.to_owned()), Source::Address)
+        );
+        assert_eq!(
+            settle(address(WWW), 8, later, &mut last),
+            (Some(WWW.to_owned()), Source::Address)
+        );
+    }
+
+    #[test]
+    fn same_site_ignores_only_a_leading_www() {
+        assert!(same_site(WWW, BARE));
+        assert!(same_site(BARE, WWW));
+        assert!(same_site(WWW, WWW));
+        assert!(same_site("http://www.example.com/", BARE));
+        assert!(!same_site(WWW, OTHER));
+        assert!(!same_site(WWW, "https://m.example.com/"));
+        assert!(!same_site(WWW, "https://www.example.com.evil.example/"));
+        assert!(!same_site("https://wwwexample.com/", BARE));
+        assert!(!same_site("", ""));
+        assert!(!same_site("example.com", "example.com"));
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! Checks the browser tab URL path by hand (`faro_platform_macos::browser`).
 //!
 //! Prints what the agent would send: the frontmost app's bundle id and the
-//! reduced tab URL (`scheme://host/`), or why there is none. Run it from a
-//! terminal that has Accessibility, then switch to a browser.
+//! reduced tab URL (`scheme://host/`), where it came from (the page, the
+//! address field, or repeated because the browser didn't answer in time),
+//! and the window the block screen would cover. Run it from a terminal that
+//! has Accessibility, then switch to a browser.
 //!
 //! ```text
 //! cargo run -p faro-platform-macos --example browser_probe -- [options]
@@ -89,16 +91,36 @@ mod probe {
             let started = Instant::now();
             let line = match args.pid {
                 Some(pid) => {
-                    let url = browser::tab_url(pid, args.browser);
-                    format!("pid {pid} as {:?}: {}", args.browser, show(url.as_deref()))
+                    let (url, source) = browser::tab_url_explained(pid, args.browser);
+                    format!(
+                        "pid {pid} as {:?}: {} ({source:?})",
+                        args.browser,
+                        show(url.as_deref())
+                    )
                 }
                 None => {
                     let app = fg.active_app().map(|a| a.id);
                     let kind = app.as_deref().and_then(Browser::from_bundle_id);
-                    let ctx = fg.browser();
-                    let url = ctx.as_ref().and_then(|c| c.url.as_deref());
+                    // The agent's own read is `fg.browser()`: the same
+                    // read, without where the answer came from.
+                    let (url, source) = match (fg.frontmost_pid(), kind) {
+                        (Some(pid), Some(b)) if accessibility_trusted() => {
+                            let (url, source) = browser::tab_url_explained(pid, b);
+                            (url, format!(" ({source:?})"))
+                        }
+                        _ => (None, String::new()),
+                    };
+                    let url = url.as_deref();
+                    // What the block screen would cover (BLOCKING.md §9).
+                    let window = fg.browser_window().map_or("no window".to_owned(), |w| {
+                        let f = w.frame;
+                        format!(
+                            "window {:.0}x{:.0} at {:.0},{:.0}",
+                            f.width, f.height, f.x, f.y
+                        )
+                    });
                     format!(
-                        "{} ({}): {}",
+                        "{} ({}): {}{source}, {window}",
                         app.as_deref().unwrap_or("no frontmost app"),
                         kind.map_or("not a supported browser".to_owned(), |b| format!("{b:?}")),
                         show(url)
