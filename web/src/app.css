@@ -54,6 +54,15 @@
 	/* Fira Code runs wider than the sans at the same size; this keeps the two
 	 * visually even when they share a line. */
 	--mono-size: 0.875em;
+	/* Motion (see "Motion" below). Three lengths: a colour or a press, a thing
+	 * appearing, a sheet or a page moving. Things arrive decelerating and
+	 * leave accelerating. */
+	--dur-1: 120ms;
+	--dur-2: 200ms;
+	--dur-3: 280ms;
+	--ease: cubic-bezier(0.2, 0, 0, 1);
+	--ease-out: cubic-bezier(0.05, 0.7, 0.1, 1);
+	--ease-in: cubic-bezier(0.3, 0, 0.8, 0.15);
 	color-scheme: light;
 }
 
@@ -133,6 +142,9 @@ html {
 	/* 15px: compact without being cramped. Every rem below scales with it. */
 	font-size: 93.75%;
 	scrollbar-color: var(--border-strong) transparent;
+	/* A tap is answered by the pressed states below, not by the browser's
+	 * grey flash over the whole element. */
+	-webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -231,13 +243,22 @@ a {
 	text-decoration-thickness: 1px;
 	text-underline-offset: 0.2em;
 	transition:
-		color 0.12s,
-		text-decoration-color 0.12s;
+		color var(--dur-1),
+		text-decoration-color var(--dur-1),
+		opacity var(--dur-1);
 }
 
-a:hover {
-	color: var(--accent-hover);
-	text-decoration-color: currentColor;
+/* Hover styles are for pointers that hover. On a touch screen a tapped
+ * element would otherwise stay "hovered" until the next tap elsewhere. */
+@media (hover: hover) {
+	a:hover {
+		color: var(--accent-hover);
+		text-decoration-color: currentColor;
+	}
+}
+
+a:active:not(.button) {
+	opacity: 0.6;
 }
 
 strong,
@@ -412,8 +433,8 @@ textarea {
 	border-radius: var(--radius-sm);
 	padding: 0.5rem 0.65rem;
 	transition:
-		border-color 0.12s,
-		box-shadow 0.12s;
+		border-color var(--dur-1),
+		box-shadow var(--dur-1);
 }
 
 /* Notes and messages are prose people write to each other. */
@@ -428,10 +449,12 @@ textarea {
 	opacity: 1;
 }
 
-input:hover:not(:disabled):not(:focus),
-select:hover:not(:disabled):not(:focus),
-textarea:hover:not(:disabled):not(:focus) {
-	border-color: color-mix(in srgb, var(--border-strong) 55%, var(--text));
+@media (hover: hover) {
+	input:hover:not(:disabled):not(:focus),
+	select:hover:not(:disabled):not(:focus),
+	textarea:hover:not(:disabled):not(:focus) {
+		border-color: color-mix(in srgb, var(--border-strong) 55%, var(--text));
+	}
 }
 
 select {
@@ -536,10 +559,22 @@ button,
 	min-height: 2.3rem;
 	line-height: 1.2;
 	white-space: nowrap;
+	/* No delay before a tap counts, and no double-tap zoom on a control. */
+	touch-action: manipulation;
 	transition:
-		background-color 0.12s,
-		border-color 0.12s,
-		color 0.12s;
+		background-color var(--dur-1),
+		border-color var(--dur-1),
+		color var(--dur-1),
+		opacity var(--dur-1),
+		scale var(--dur-1) var(--ease);
+}
+
+/* Pressed: the control gives a little, and takes its hover colour. Every
+ * button says so the same way, with a mouse or a finger. (Tabs and other
+ * buttons drawn as something else say it in their own colours.) */
+button:is(.primary, .secondary, .danger):active:not(:disabled),
+.button:active {
+	scale: 0.97;
 }
 
 button.primary,
@@ -548,8 +583,8 @@ button.primary,
 	color: var(--accent-text);
 }
 
-button.primary:hover:not(:disabled),
-.button.primary:hover {
+button.primary:active:not(:disabled),
+.button.primary:active {
 	background: var(--accent-hover);
 	color: var(--accent-text);
 }
@@ -561,8 +596,8 @@ button.secondary,
 	border-color: var(--border-strong);
 }
 
-button.secondary:hover:not(:disabled),
-.button.secondary:hover {
+button.secondary:active:not(:disabled),
+.button.secondary:active {
 	background: var(--surface-2);
 	border-color: color-mix(in srgb, var(--border-strong) 60%, var(--text));
 	color: var(--text);
@@ -573,8 +608,27 @@ button.danger {
 	color: var(--surface);
 }
 
-button.danger:hover:not(:disabled) {
+button.danger:active:not(:disabled) {
 	background: color-mix(in srgb, var(--danger) 85%, var(--text));
+}
+
+@media (hover: hover) {
+	button.primary:hover:not(:disabled),
+	.button.primary:hover {
+		background: var(--accent-hover);
+		color: var(--accent-text);
+	}
+
+	button.secondary:hover:not(:disabled),
+	.button.secondary:hover {
+		background: var(--surface-2);
+		border-color: color-mix(in srgb, var(--border-strong) 60%, var(--text));
+		color: var(--text);
+	}
+
+	button.danger:hover:not(:disabled) {
+		background: color-mix(in srgb, var(--danger) 85%, var(--text));
+	}
 }
 
 button.small,
@@ -600,9 +654,16 @@ button.link {
 	text-underline-offset: 0.2em;
 }
 
-button.link:hover:not(:disabled) {
-	color: var(--accent-hover);
-	text-decoration-color: currentColor;
+@media (hover: hover) {
+	button.link:hover:not(:disabled) {
+		color: var(--accent-hover);
+		text-decoration-color: currentColor;
+	}
+}
+
+/* A link-button is text: pressed, it dims as a link does. */
+button.link:active:not(:disabled) {
+	opacity: 0.6;
 }
 
 /* Beside other buttons, a link-button reads as one of them. */
@@ -653,6 +714,12 @@ button.primary:disabled {
 
 /* Dialogs */
 
+/* A dialog rises into place over a dimming page and sinks away again. The
+ * closed state is the base style, `[open]` the shown one, and
+ * `@starting-style` where it comes from; `allow-discrete` keeps a closing
+ * dialog drawn (and in the top layer) until it has faded. A browser without
+ * these opens and closes it at once, as before. (`lib/ui/Modal.svelte`, which
+ * is removed rather than closed, plays the same leaving motion itself.) */
 dialog {
 	background: var(--surface);
 	color: var(--text);
@@ -661,13 +728,91 @@ dialog {
 	padding: 1.35rem 1.4rem;
 	width: min(32rem, calc(100vw - 32px));
 	max-height: calc(100vh - 32px);
+	max-height: calc(100dvh - 32px);
 	overflow: auto;
+	overscroll-behavior: contain;
 	box-shadow: var(--shadow-lg);
+	opacity: 0;
+	translate: 0 0.5rem;
+	scale: 0.98;
+	transition:
+		opacity var(--dur-1) var(--ease-in),
+		translate var(--dur-1) var(--ease-in),
+		scale var(--dur-1) var(--ease-in),
+		overlay var(--dur-1) allow-discrete,
+		display var(--dur-1) allow-discrete;
+}
+
+dialog[open] {
+	opacity: 1;
+	translate: none;
+	scale: none;
+	transition-duration: var(--dur-2);
+	transition-timing-function: var(--ease-out);
+}
+
+@starting-style {
+	dialog[open] {
+		opacity: 0;
+		translate: 0 0.5rem;
+		scale: 0.98;
+	}
 }
 
 dialog::backdrop {
-	background: rgb(10 10 10 / 0.5);
-	backdrop-filter: blur(2px);
+	background-color: transparent;
+	transition:
+		background-color var(--dur-1) linear,
+		overlay var(--dur-1) allow-discrete,
+		display var(--dur-1) allow-discrete;
+}
+
+dialog[open]::backdrop {
+	background-color: rgb(10 10 10 / 0.5);
+	transition-duration: var(--dur-2);
+}
+
+@starting-style {
+	dialog[open]::backdrop {
+		background-color: transparent;
+	}
+}
+
+/* On a phone a dialog is a sheet: it comes up from the bottom edge, as wide
+ * as the screen, where a thumb reaches its buttons. */
+@media (max-width: 560px) {
+	dialog {
+		width: 100%;
+		max-width: none;
+		margin: auto 0 0;
+		max-height: calc(100vh - 3rem);
+		max-height: calc(100dvh - 3rem - env(safe-area-inset-top));
+		padding: 1.4rem 1.25rem calc(1.4rem + env(safe-area-inset-bottom));
+		border-width: 1px 0 0;
+		border-radius: 1rem 1rem 0 0;
+		translate: 0 100%;
+		scale: none;
+		opacity: 1;
+		transition-duration: var(--dur-2);
+	}
+
+	dialog[open] {
+		transition-duration: var(--dur-3);
+	}
+
+	@starting-style {
+		dialog[open] {
+			opacity: 1;
+			translate: 0 100%;
+			scale: none;
+		}
+	}
+
+	/* The buttons fill the sheet's width, the main one first. */
+	dialog .actions {
+		flex-direction: column;
+		align-items: stretch;
+	}
 }
 
 dialog h2 {
@@ -1023,11 +1168,211 @@ progress::-moz-progress-bar {
 	border-radius: 999px;
 }
 
+/* Motion
+ *
+ * Things say where they came from and that a tap landed; nothing moves for
+ * its own sake. Durations and curves are the tokens at the top. What can
+ * be, is CSS alone, so a browser without a feature shows the same page
+ * without the movement. Everything here stops under "reduce motion" (the
+ * last rule of this file, and `lib/nav-motion.ts` for page changes).
+ */
+
+/* Blocks of a page fade up into place when they are added: what replaces
+ * "Loading…", a notice that answers a button, a new row's list. Inside
+ * another such block they only fade, so the two movements don't add up. */
+.card,
+.rows,
+.empty,
+.notice {
+	transition:
+		opacity var(--dur-2) var(--ease-out),
+		translate var(--dur-2) var(--ease-out);
+}
+
+@starting-style {
+	.card,
+	.rows,
+	.empty,
+	.notice {
+		opacity: 0;
+		translate: 0 0.4rem;
+	}
+
+	:is(.card, .rows, .notice) :is(.card, .rows, .empty, .notice) {
+		translate: none;
+	}
+}
+
+@keyframes appear {
+	from {
+		opacity: 0;
+	}
+}
+
+@keyframes spin {
+	to {
+		rotate: 1turn;
+	}
+}
+
+/* "Loading…" waits a moment before it shows: most pages have their answer
+ * by then, and a word that flashes past reads as a flicker. Then it fades
+ * in behind a small turning ring. */
+.loading {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	animation: appear var(--dur-2) var(--ease-out) 0.3s both;
+}
+
+.loading::before {
+	content: '';
+	flex: none;
+	width: 1rem;
+	height: 1rem;
+	border: 2px solid var(--border-strong);
+	border-top-color: var(--accent);
+	border-radius: 50%;
+	animation: spin 0.8s linear infinite;
+}
+
+/* "Saved", "Copied" (above) pop in beside their button. */
+.saved {
+	animation: appear var(--dur-2) var(--ease-out);
+}
+
+/* Page changes. `lib/nav-motion.ts` runs each one as a view transition and
+ * says which way it goes in `data-nav` on <html>:
+ *
+ *   fade     to another section: the pages cross-fade.
+ *   forward  into something (Supporting to a person): the new page comes in
+ *            from the right.
+ *   back     out of it, or the system's back: the reverse.
+ *
+ * The header keeps its place through all of them (the layout names it
+ * `site-header`, and its menu `site-menu`), so only what is under it moves. On a wide screen every
+ * change is the cross-fade: a whole window sliding sideways is too much. */
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: var(--dur-2);
+	animation-timing-function: var(--ease);
+}
+
+::view-transition-group(site-header) {
+	animation-duration: var(--dur-2);
+	animation-timing-function: var(--ease);
+}
+
+/* The narrow screen's menu, if a page change finds it open: gone quickly. */
+::view-transition-old(site-menu) {
+	animation-duration: var(--dur-1);
+	animation-timing-function: var(--ease-in);
+}
+
+@keyframes page-out-left {
+	to {
+		opacity: 0;
+		translate: -2rem 0;
+	}
+}
+
+@keyframes page-in-right {
+	from {
+		opacity: 0;
+		translate: 2rem 0;
+	}
+}
+
+@keyframes page-out-right {
+	to {
+		opacity: 0;
+		translate: 2rem 0;
+	}
+}
+
+@keyframes page-in-left {
+	from {
+		opacity: 0;
+		translate: -2rem 0;
+	}
+}
+
+@media (max-width: 640px) {
+	/* The old page is gone by the time the new one is half way in, so the
+	 * two never sit on top of each other half-faded. */
+	:root[data-nav='forward']::view-transition-old(root),
+	:root[data-nav='back']::view-transition-old(root) {
+		animation: page-out-left var(--dur-1) var(--ease-in) both;
+	}
+
+	:root[data-nav='forward']::view-transition-new(root),
+	:root[data-nav='back']::view-transition-new(root) {
+		animation: page-in-right var(--dur-3) var(--ease-out) both;
+	}
+
+	:root[data-nav='back']::view-transition-old(root) {
+		animation-name: page-out-right;
+	}
+
+	:root[data-nav='back']::view-transition-new(root) {
+		animation-name: page-in-left;
+	}
+}
+
+/* Fingers
+ *
+ * A touch screen gets controls a thumb can hit (44px) and text fields in a
+ * size a phone doesn't zoom in on (16px). A mouse keeps the compact ones.
+ */
+@media (pointer: coarse) {
+	button,
+	.button {
+		min-height: 2.75rem;
+	}
+
+	button.small,
+	.button.small {
+		min-height: 2.4rem;
+		padding-left: 0.8rem;
+		padding-right: 0.8rem;
+	}
+
+	button.link {
+		min-height: 0;
+	}
+
+	input[type='text'],
+	input[type='email'],
+	input[type='number'],
+	input[type='password'],
+	input[type='search'],
+	input[type='time'],
+	input[type='url'],
+	input[type='tel'],
+	select,
+	textarea {
+		font-size: 16px;
+		min-height: 2.75rem;
+	}
+
+	input[type='checkbox'],
+	input[type='radio'] {
+		width: 1.2rem;
+		height: 1.2rem;
+	}
+}
+
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,
 	*::after {
 		transition: none !important;
+		animation: none !important;
+	}
+
+	::view-transition-group(*),
+	::view-transition-old(*),
+	::view-transition-new(*) {
 		animation: none !important;
 	}
 }

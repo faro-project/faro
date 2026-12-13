@@ -136,7 +136,7 @@
 </script>
 
 {#if !loaded}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	{#if approved}
 		<div class="notice ok" role="status">

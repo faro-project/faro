@@ -26,7 +26,7 @@
 {#if error}
 	<div class="notice error" role="alert"><p>{error}</p></div>
 {:else if !notice}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	<div class="page-head">
 		<h1>What {notice.instance_name} can see</h1>

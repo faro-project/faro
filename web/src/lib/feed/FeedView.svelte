@@ -595,7 +595,7 @@
 {/snippet}
 
 {#if !settled && !rows.length}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if shown.length === 0}
 	{#if !visible.every((f) => f.error)}
 		<div class="empty">
@@ -707,10 +707,17 @@
 		text-decoration: none;
 	}
 
-	.note-actions button:hover:not(:disabled),
+	.note-actions button:active:not(:disabled),
 	.note-actions button:focus-visible {
 		background: var(--surface-2);
 		color: var(--accent);
+	}
+
+	@media (hover: hover) {
+		.note-actions button:hover:not(:disabled) {
+			background: var(--surface-2);
+			color: var(--accent);
+		}
 	}
 
 	.explain {
@@ -776,9 +783,16 @@
 		border-left: 1px solid var(--border-strong);
 	}
 
-	.seg button:hover:not(.on) {
+	.seg button:active:not(.on) {
 		background: var(--surface-2);
 		color: var(--text);
+	}
+
+	@media (hover: hover) {
+		.seg button:hover:not(.on) {
+			background: var(--surface-2);
+			color: var(--text);
+		}
 	}
 
 	.seg button.on {

@@ -3,7 +3,8 @@
 	import '@fontsource-variable/fira-code';
 	import '../app.css';
 	import { onMount } from 'svelte';
-	import { afterNavigate, goto } from '$app/navigation';
+	import { fade } from 'svelte/transition';
+	import { afterNavigate, goto, onNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import icon from '$brand/faro-icon.svg';
@@ -14,6 +15,7 @@
 	import { date } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
+	import { navMotion, reducedMotion, withNavMotion } from '#lib/nav-motion.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import BrandMark from '#lib/ui/BrandMark.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -160,6 +162,24 @@
 	let menuOpen = $state(false);
 	afterNavigate(() => (menuOpen = false));
 
+	// One page gives way to the next as a view transition (#lib/nav-motion.ts
+	// says which way it moves; app.css draws it). The menu closes first, so
+	// it folds away with the old page instead of sitting over the new one.
+	onNavigate((navigation) => {
+		if (navigation.willUnload) return;
+		menuOpen = false;
+		const motion = navMotion(
+			{
+				from: navigation.from?.url ?? null,
+				to: navigation.to?.url ?? null,
+				type: navigation.type,
+				delta: navigation.type === 'popstate' ? navigation.delta : undefined
+			},
+			resolve('/').replace(/\/$/, '')
+		);
+		return withNavMotion(motion, () => navigation.complete);
+	});
+
 	// Signing out asks first: it is one tap away and ends the session.
 	let askSignOut = $state(false);
 	let signingOut = $state(false);
@@ -191,7 +211,7 @@
 
 <a class="skip" href="#main">Skip to content</a>
 
-<header class="site-header">
+<header class="site-header" class:menu-open={menuOpen}>
 	<div class="bar">
 		<a class="brand" href={resolve('/')} aria-label={homeLabel}>
 			<BrandMark logo={branding.info?.logo} name={branding.info?.instance_name} />
@@ -270,13 +290,32 @@
 					<span class="name">{session.user.display_name}</span>
 					<span class="what">Settings</span>
 				</a>
-				<button class="link" type="button" onclick={() => (askSignOut = true)}>
+				<button
+					class="link"
+					type="button"
+					onclick={() => {
+						menuOpen = false;
+						askSignOut = true;
+					}}
+				>
 					<Icon name="sign-out" /> Sign out
 				</button>
 			</div>
 		</nav>
 	{/if}
 </header>
+
+{#if menuOpen}
+	<!-- Narrow screens: the page dims under the open menu, and a tap on it
+	     closes the menu. Not for assistive technology: the menu button says
+	     it is open, and Escape closes it. -->
+	<div
+		class="scrim"
+		aria-hidden="true"
+		onclick={() => (menuOpen = false)}
+		transition:fade={{ duration: reducedMotion() ? 0 : 160 }}
+	></div>
+{/if}
 
 {#if askSignOut}
 	<Modal title="Sign out?" onclose={() => (askSignOut = false)}>
@@ -349,7 +388,7 @@
 	{#if startError}
 		<div class="notice error" role="alert"><p>Faro Ally could not start: {startError}</p></div>
 	{:else if !ready || redirectTo}
-		<p class="muted" role="status">Loading…</p>
+		<p class="muted loading" role="status">Loading…</p>
 	{:else}
 		<!-- Times are formatted in the person's zone: redraw when it changes. -->
 		{#key session.timeZone}
@@ -395,6 +434,17 @@
 		backdrop-filter: saturate(1.4) blur(10px);
 		-webkit-backdrop-filter: saturate(1.4) blur(10px);
 		border-bottom: 1px solid var(--border);
+		/* Its own layer in a page change, so it stays put while the page
+		   under it moves (app.css, "Page changes"). */
+		view-transition-name: site-header;
+	}
+
+	/* The blur can't be part of that layer's picture: for the length of a
+	   page change the header is solid, so no text shows through it. Likewise
+	   while the menu hangs from it: the two are one surface. */
+	:global(:root[data-nav]) .site-header,
+	.site-header.menu-open {
+		background: var(--bg);
 	}
 
 	.bar,
@@ -472,8 +522,10 @@
 		text-overflow: ellipsis;
 	}
 
-	.switch:hover {
-		color: var(--text);
+	@media (hover: hover) {
+		.switch:hover {
+			color: var(--text);
+		}
 	}
 
 	.who {
@@ -486,8 +538,10 @@
 		max-width: 12rem;
 	}
 
-	.who:hover {
-		color: var(--accent);
+	@media (hover: hover) {
+		.who:hover {
+			color: var(--accent);
+		}
 	}
 
 	/* A button that is only an icon: a 44px target around a quiet glyph. */
@@ -507,10 +561,26 @@
 		cursor: pointer;
 	}
 
-	.icon-button:hover,
+	.icon-button:active,
 	.icon-button[aria-expanded='true'] {
 		color: var(--text);
 		background: var(--surface-2);
+	}
+
+	.icon-button:active {
+		scale: 0.92;
+	}
+
+	@media (hover: hover) {
+		.icon-button:hover {
+			color: var(--text);
+			background: var(--surface-2);
+		}
+	}
+
+	/* Under the open menu, on a narrow screen (below). */
+	.scrim {
+		display: none;
 	}
 
 	/* The menu button and the account's rows in the menu are for narrow
@@ -547,8 +617,10 @@
 		margin-left: -0.65rem;
 	}
 
-	.main-nav a:hover {
-		color: var(--text);
+	@media (hover: hover) {
+		.main-nav a:hover {
+			color: var(--text);
+		}
 	}
 
 	.main-nav a[aria-current='page'] {
@@ -599,8 +671,10 @@
 		color: var(--muted);
 	}
 
-	.site-footer a:hover {
-		color: var(--text);
+	@media (hover: hover) {
+		.site-footer a:hover {
+			color: var(--text);
+		}
 	}
 
 	.links {
@@ -646,25 +720,62 @@
 			gap: 0.75rem;
 		}
 
+		/* The menu hangs from the header, over the page (which doesn't move),
+		   and drops into place. Closed, it is still laid out but hidden, also
+		   from the keyboard and screen readers, so it can fade both ways. */
 		.main-nav,
 		.main-nav.single {
-			display: none;
-		}
-
-		.main-nav.open {
+			position: absolute;
+			top: 100%;
+			left: 0;
+			right: 0;
 			display: flex;
 			flex-direction: column;
 			gap: 0;
 			margin-top: 0;
 			padding-top: 0.25rem;
 			padding-bottom: 0.75rem;
-			max-height: calc(100dvh - 3.4rem);
+			max-height: calc(100vh - 3.4rem);
+			max-height: calc(100dvh - 100%);
 			overflow-y: auto;
-			border-top: 1px solid var(--border);
+			overscroll-behavior: contain;
+			background: var(--bg);
+			border-bottom: 1px solid var(--border);
+			box-shadow: var(--shadow-lg);
+			visibility: hidden;
+			opacity: 0;
+			translate: 0 -0.5rem;
+			transition:
+				opacity var(--dur-1) var(--ease-in),
+				translate var(--dur-1) var(--ease-in),
+				visibility 0s linear var(--dur-1);
+			/* A layer of its own in a page change: an open menu fades away
+			   over the new page without the header changing (app.css). */
+			view-transition-name: site-menu;
 		}
 
-		.main-nav.open a,
-		.main-nav.open .menu-account :global(button) {
+		.main-nav.open {
+			visibility: visible;
+			opacity: 1;
+			translate: none;
+			transition:
+				opacity var(--dur-2) var(--ease-out),
+				translate var(--dur-2) var(--ease-out),
+				visibility 0s;
+		}
+
+		.scrim {
+			display: block;
+			position: fixed;
+			inset: 0;
+			z-index: 9;
+			background: rgb(10 10 10 / 0.35);
+			/* A drag that starts on it doesn't scroll the page underneath. */
+			touch-action: none;
+		}
+
+		.main-nav a,
+		.main-nav .menu-account :global(button) {
 			display: flex;
 			align-items: center;
 			gap: 0.6rem;
@@ -675,11 +786,11 @@
 			text-align: left;
 		}
 
-		.main-nav.open a:first-child {
+		.main-nav a:first-child {
 			margin-left: 0;
 		}
 
-		.main-nav.open a[aria-current='page']::after {
+		.main-nav a[aria-current='page']::after {
 			left: -16px;
 			right: auto;
 			top: 0.6rem;

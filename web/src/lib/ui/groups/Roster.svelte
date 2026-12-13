@@ -200,7 +200,7 @@
 {/if}
 
 {#if loading}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if next}
 	<div class="actions">
 		<button class="secondary" type="button" onclick={() => load(true)}>Show more people</button>

@@ -7,4 +7,11 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- The pages' background (the `bg` variable in web/src/app.css), light
+         theme. The window is this colour (themes.xml) so that the app
+         starts, and its pages reload, without a flash of white. Keep the
+         two in step; values-night has the dark theme's. Two hyphens in a
+         row can't be written in an XML comment, so the variable's name is
+         given without them. -->
+    <color name="page_background">#FFF7F7F5</color>
 </resources>

@@ -95,7 +95,7 @@
 			</p>
 		</div>
 	{:else if status === null}
-		<p class="muted" role="status">Loading…</p>
+		<p class="muted loading" role="status">Loading…</p>
 	{:else}
 		{#if status === 'keys_replaced'}
 			<div class="notice error" role="alert">

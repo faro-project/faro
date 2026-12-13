@@ -68,7 +68,7 @@
 </script>
 
 {#if rows === null && !error}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if rows && rows.length === 0}
 	<p class="muted">
 		You haven't changed anything for anyone yet. When someone reaches out, you can let their reach

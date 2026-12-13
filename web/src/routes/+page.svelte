@@ -240,7 +240,7 @@
 			<section class="card panel" aria-labelledby="h-ally">
 				<h2 id="h-ally">People you support</h2>
 				{#if !supporting}
-					<p class="muted">Loading…</p>
+					<p class="muted loading">Loading…</p>
 				{:else if supporting.length === 0}
 					<p class="muted">Nobody right now.</p>
 				{:else}

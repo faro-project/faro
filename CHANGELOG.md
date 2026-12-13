@@ -10,9 +10,16 @@ The same protocol version and database as `0.7.0-beta.1`, which was never publis
 
 - **On an iPad, Faro's screens turn with it.** The iPhone app follows an iPad into landscape and upside down, and the QR scanner's picture stays upright. An iPhone stays in portrait. Faro Ally already turned. Turned in an iPad Simulator, where the screens follow; not yet tried on an iPad, and the scanner's picture is untested (the Simulator has no camera).
 
+### Changed
+
+- **The web app and Faro Ally move.** Going between pages cross-fades, and on a phone-sized screen a page you go into slides in from the right and going back slides it away, with the header staying put. The menu drops down over the page instead of pushing it, and a tap outside closes it. A dialog fades in, comes up from the bottom of a phone's screen as a sheet with full-width buttons, and closes on a tap outside it. Buttons answer a press, "Loading…" has a spinner, and on a touch screen buttons are finger-sized and typing in a field no longer zooms the page. Hover colours no longer stick after a tap. All of it is off with the system's "reduce motion" setting. Checked in Chromium at phone and desktop sizes, light and dark, with a stand-in for the app's shell; not on a phone.
+- **Faro Ally on Android no longer flashes white** when it starts or opens an account: the window behind the pages has their background colour, by day and by night, and the pages fade in over it. A long press on a button or a link no longer selects its label or raises the web view's link preview. The Kotlin and the resources are not compiled here; `check-android.sh` compares the colours with the pages'.
+
 ### Fixed
 
 - **The iPhone app compiles again.** In `0.7.0-beta.1` the problem report named a type that the shared unblock delay had replaced, so the app didn't build.
+- **Faro Ally's header never showed which instance you were in:** the account switcher beside the logo was drawn before the app knew which account it had, and not again.
+- **Faro Ally on Android could not open an account or a link.** Since the pages moved to `ally.faro-project.org`, the rule that keeps the window on the app's own pages no longer knew their address, so the reload that opens an account was refused. Found by reading the code and fixed with a test; not run on a phone.
 
 ## 0.7.0-beta.1 (not published)
 

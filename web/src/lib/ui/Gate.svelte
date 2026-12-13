@@ -32,7 +32,7 @@
 {#if error}
 	<div class="notice error" role="alert"><p>{error}</p></div>
 {:else if !session.loaded || (session.user && !instance.info)}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if !session.user}
 	<section class="card">
 		<h1>Sign in to continue</h1>

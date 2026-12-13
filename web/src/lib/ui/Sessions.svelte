@@ -60,7 +60,7 @@
 			recognise, or a device you no longer have.
 		</p>
 		{#if rows === undefined && !error}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else if rows}
 			<ul class="rows">
 				{#each rows as s (s.id)}

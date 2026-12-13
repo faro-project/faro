@@ -274,7 +274,7 @@
 	{#if invitesError}
 		<div class="notice error" role="alert"><p>{invitesError}</p></div>
 	{:else if !invites}
-		<p class="muted" role="status">Loading…</p>
+		<p class="muted loading" role="status">Loading…</p>
 	{:else if invites.length === 0}
 		<div class="empty"><p>No invitations yet.</p></div>
 	{:else}

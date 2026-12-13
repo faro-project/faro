@@ -612,8 +612,10 @@
 			background-color 0.12s;
 	}
 
-	.scale label:hover {
-		border-color: color-mix(in srgb, var(--border-strong) 55%, var(--text));
+	@media (hover: hover) {
+		.scale label:hover {
+			border-color: color-mix(in srgb, var(--border-strong) 55%, var(--text));
+		}
 	}
 
 	.scale label:has(input:checked) {

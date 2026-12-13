@@ -34,7 +34,7 @@
 	<div class="notice error" role="alert">{error}</div>
 	<button class="secondary" type="button" onclick={load}>Try again</button>
 {:else if !settings}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	<SettingsForm
 		{settings}

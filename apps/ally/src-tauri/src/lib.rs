@@ -163,14 +163,27 @@ fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
     Ok(core)
 }
 
+/// The host the pages are served from inside the Android app:
+/// `app.androidTauriProtocolHostname` in `tauri.conf.json` (ALLY-APP.md
+/// §6.4.3). A test keeps the two the same.
+const ANDROID_PAGE_HOST: &str = "ally.faro-project.org";
+
 /// Whether the window may go to `url`: the app's own pages and nothing
 /// else. A link that leaves is opened in the system's browser by
 /// `open_external`; the window itself never shows another site.
 fn is_app_page(url: &tauri::Url) -> bool {
-    match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
-        "http" | "https" => url.host_str() == Some("tauri.localhost"),
-        "about" => url.as_str() == "about:blank",
+    is_page_of(url, cfg!(target_os = "android"))
+}
+
+/// [`is_app_page`], for the Android app or for the others. Android's pages
+/// have a host of their own, over `https` only; anywhere else that host is
+/// the real one on the internet, which the window must never show.
+fn is_page_of(url: &tauri::Url, android: bool) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => true,
+        ("http" | "https", Some("tauri.localhost")) => true,
+        ("https", Some(ANDROID_PAGE_HOST)) => android,
+        ("about", _) => url.as_str() == "about:blank",
         _ => false,
     }
 }
@@ -392,5 +405,44 @@ mod tests {
         ] {
             assert!(!is_app_page(&bad.parse().unwrap()), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_android_window_shows_the_pages_at_their_own_host() {
+        // Opening an account reloads the pages (`location.assign`), which on
+        // Android asks this for `https://ally.faro-project.org/…`.
+        for ok in [
+            "https://ally.faro-project.org/",
+            "https://ally.faro-project.org/supporting/member?id=usr_1",
+            "https://ally.faro-project.org/app/add?account=x",
+        ] {
+            let url = ok.parse().unwrap();
+            assert!(is_page_of(&url, true), "{ok}");
+            // Off Android that address is a real site.
+            assert!(!is_page_of(&url, false), "{ok}");
+        }
+        for bad in [
+            "http://ally.faro-project.org/",
+            "https://faro-project.org/",
+            "https://evil.ally.faro-project.org/",
+            "https://ally.faro-project.org.evil.example/",
+            "https://faro.example.org/",
+        ] {
+            assert!(!is_page_of(&bad.parse().unwrap(), true), "{bad}");
+        }
+        // What was allowed everywhere still is.
+        for ok in ["http://tauri.localhost/", "about:blank"] {
+            assert!(is_page_of(&ok.parse().unwrap(), true), "{ok}");
+        }
+    }
+
+    #[test]
+    fn the_android_host_is_the_one_tauri_serves_the_pages_from() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["androidTauriProtocolHostname"].as_str(),
+            Some(ANDROID_PAGE_HOST)
+        );
     }
 }

@@ -16,3 +16,34 @@
 .site-footer {
 	padding-bottom: env(safe-area-inset-bottom);
 }
+
+/* An app's controls, not a document's. A long press on a button, a tab or
+ * the header doesn't start selecting its label, and a link doesn't raise
+ * the web view's own preview or drag a ghost of itself. What people read
+ * and copy (names, codes, addresses, reports) stays selectable. */
+.site-header,
+.site-footer,
+button,
+.button,
+label,
+summary,
+.chip,
+.eyebrow,
+.back {
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+a,
+img {
+	-webkit-touch-callout: none;
+	-webkit-user-drag: none;
+}
+
+/* Opening an account loads the pages afresh (ALLY-APP-PLAN.md D5). They
+ * fade in over the window's own background, which is the pages' colour
+ * (the Android project's themes.xml), so a reload reads as a change of
+ * page and not as a flash. */
+.app-root {
+	animation: appear var(--dur-2) var(--ease-out);
+}

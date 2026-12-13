@@ -53,7 +53,7 @@
 		{#if error}
 			<div class="notice error" role="alert"><p>{error}</p></div>
 		{:else if text === null}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else}
 			<pre class="notices">{text}</pre>
 		{/if}

@@ -198,7 +198,7 @@
 		</p>
 
 		{#if view === 'loading'}
-			<p class="muted" role="status">Loading…</p>
+			<p class="muted loading" role="status">Loading…</p>
 		{:else if view === 'missing'}
 			<section class="card">
 				<h1>Group not found</h1>
@@ -393,7 +393,7 @@
 	{/snippet}
 </Gate>
 
-<dialog bind:this={leaveDialog} aria-labelledby="leave-title">
+<dialog bind:this={leaveDialog} closedby="any" aria-labelledby="leave-title">
 	<h2 id="leave-title">Leave {group?.name ?? 'this group'}?</h2>
 	{#if leaveReady}
 		<p>{leaveText}</p>

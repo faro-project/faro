@@ -50,6 +50,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, EnrollCode, Platform } from '#lib/types.ts';
 	import Gate from '#lib/ui/Gate.svelte';
+	import { afterClose } from '#lib/ui/dialog.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
 	import QrCode from '#lib/ui/QrCode.svelte';
@@ -794,7 +795,7 @@
 				<div class="notice error" role="alert"><p>{loadError}</p></div>
 				<button class="secondary" type="button" onclick={load}>Try again</button>
 			{:else if !devices}
-				<p class="muted" role="status">Loading…</p>
+				<p class="muted loading" role="status">Loading…</p>
 			{:else if active.length === 0}
 				<div class="empty"><p>No computers yet.</p></div>
 			{:else}
@@ -849,7 +850,12 @@
 	{/snippet}
 </Gate>
 
-<dialog bind:this={removeDialog} onclose={() => (removing = null)} aria-labelledby="remove-title">
+<dialog
+	bind:this={removeDialog}
+	onclose={afterClose(() => (removing = null))}
+	closedby="any"
+	aria-labelledby="remove-title"
+>
 	{#if removing}
 		<h2 id="remove-title">Remove {removing.name}?</h2>
 		{#if removing.status === 'active'}

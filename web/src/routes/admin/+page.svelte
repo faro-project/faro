@@ -67,7 +67,7 @@
 	<div class="notice error" role="alert">{error}</div>
 	<button class="secondary" type="button" onclick={load}>Try again</button>
 {:else if !overview}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else}
 	<h1>{overview.instance_name}</h1>
 	<p class="muted">faro-server {overview.server_version}</p>

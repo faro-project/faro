@@ -9,6 +9,7 @@
 	import { count, date, plural } from '#lib/format.ts';
 	import { groupError } from '#lib/groups-api.ts';
 	import type { AdminGroupRow, AdminGroupsPage } from '#lib/types.ts';
+	import { afterClose } from '#lib/ui/dialog.ts';
 
 	let rows = $state<AdminGroupRow[] | null>(null);
 	let error = $state('');
@@ -95,7 +96,7 @@
 	<div class="notice error" role="alert"><p>{error}</p></div>
 	<button class="secondary" type="button" onclick={load}>Try again</button>
 {:else if !rows}
-	<p class="muted" role="status">Loading…</p>
+	<p class="muted loading" role="status">Loading…</p>
 {:else if rows.length === 0}
 	<div class="empty"><p>Nobody has started a group yet.</p></div>
 {:else}
@@ -151,7 +152,12 @@
 	{/if}
 {/if}
 
-<dialog bind:this={dialog} onclose={() => (pending = null)} aria-labelledby="archive-title">
+<dialog
+	bind:this={dialog}
+	onclose={afterClose(() => (pending = null))}
+	closedby="any"
+	aria-labelledby="archive-title"
+>
 	{#if pending}
 		<h2 id="archive-title">Close “{pending.name}”?</h2>
 		<p>
