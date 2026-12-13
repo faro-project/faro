@@ -1732,8 +1732,22 @@ impl Core {
             }
             self.update(account, |r| r.push = None)?;
             self.emit_accounts();
+            self.push_forget_if_unused().await;
         }
         Ok(self.view(&self.record(account)?))
+    }
+
+    /// When no account has push on, tell the phone to give its push address
+    /// up ([`PushTokens::forget`]). An account that is signed out for now
+    /// still counts: its push comes back with the next sign-in.
+    async fn push_forget_if_unused(&self) {
+        let Some(tokens) = self.opts.push_tokens.as_ref() else {
+            return;
+        };
+        let used = self.lock().file.accounts.iter().any(|r| r.push.is_some());
+        if !used {
+            tokens.forget().await;
+        }
     }
 
     /// Keep registrations working without asking the person anything: a
@@ -1752,6 +1766,9 @@ impl Core {
             .cloned()
             .collect();
         if records.is_empty() {
+            // Push went off some other way than `push_disable` (another
+            // person signed in, the account was removed).
+            self.push_forget_if_unused().await;
             return;
         }
         let token = match tokens.token(false).await {

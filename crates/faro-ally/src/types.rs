@@ -225,13 +225,26 @@ impl std::fmt::Debug for PushToken {
 pub type TokenFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<PushToken, CoreError>> + Send + 'a>>;
 
+pub type ForgetFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+
 /// How the core gets the phone's push address. The shell implements it
 /// with the platform's plugin; a computer has none.
 pub trait PushTokens: Send + Sync {
     /// With `prompt`, ask the person for permission if they haven't been
     /// asked. Without it, answer only if permission is already given.
-    /// Errors: `permission_denied`, `push_unavailable`.
+    /// Errors: `permission_denied`, `no_play_services`, `no_push_address`,
+    /// `push_unavailable`.
     fn token(&self, prompt: bool) -> TokenFuture<'_>;
+
+    /// No account on this phone uses push: give the push address up, where
+    /// the system lets an app do that (Android: the FCM token is deleted,
+    /// and the app stops talking to Firebase). The core calls this every
+    /// time it finds push unused, so it must cost nothing when there is no
+    /// address to give up. It never fails: what couldn't be done now is
+    /// tried again at the next call.
+    fn forget(&self) -> ForgetFuture<'_> {
+        Box::pin(async {})
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -12,7 +12,11 @@
 #   web view is transparent until its page has drawn, so the app starts and
 #   reloads without a flash of white (`--bg` in web/src/app.css is the
 #   colour; the two are compared);
-# - no resource file has "--" inside a comment, which stops the build.
+# - no resource file has "--" inside a comment, which stops the build;
+# - push (the plugin in apps/ally/plugins/push/android): Firebase makes no
+#   token until the person turns push on, no google-services.json is in the
+#   tree (Firebase's options are given when the app is built), and the two
+#   notification channels have the ids the relay names in each send.
 #
 #   apps/ally/scripts/check-android.sh
 set -euo pipefail
@@ -85,12 +89,37 @@ done
 grep -Fq 'webView.setBackgroundColor(Color.TRANSPARENT)' "$activity" \
     || fail "$activity: the web view must be transparent until its page has drawn"
 
+# Push (ALLY-APP.md §6.4.3). `push` is the plugin's Android half.
+push=../../../../plugins/push/android
+push_manifest=$push/src/main/AndroidManifest.xml
+fcm_kt=$push/src/main/java/org/faro_project/ally/push/Fcm.kt
+relay_fcm=../../../../../../relay/src/fcm.rs
+# The meta-data's name, then its value on the next line.
+grep -A1 -F 'android:name="firebase_messaging_auto_init_enabled"' "$push_manifest" \
+    | grep -Fq 'android:value="false"' \
+    || fail "$push_manifest: firebase_messaging_auto_init_enabled must be false"
+grep -Fq 'android:name="org.faro_project.ally.push.PushService"' "$push_manifest" \
+    || fail "$push_manifest: the messaging service is missing"
+grep -Fq 'android.permission.POST_NOTIFICATIONS' "$push_manifest" \
+    || fail "$push_manifest: POST_NOTIFICATIONS is missing"
+if [ -n "$(find ../../../.. -name google-services.json -not -path '*/node_modules/*' -not -path '*/target/*' -not -path '*/build/*')" ]; then
+    fail "a google-services.json is in apps/ally: Firebase's options are given at build time (FARO_ALLY_FCM_*)"
+fi
+# The channel ids: `const CHANNEL_URGENT: &str = "urgent";` in the relay,
+# `const val CHANNEL_URGENT = "urgent"` in the app.
+for channel in CHANNEL_URGENT CHANNEL_OTHER; do
+    theirs=$(grep -E "^const $channel: &str = \"[a-z]+\";" "$relay_fcm" | grep -Eo '"[a-z]+"' || true)
+    ours=$(grep -E "^  const val $channel = \"[a-z]+\"" "$fcm_kt" | grep -Eo '"[a-z]+"' || true)
+    [ -n "$theirs" ] && [ "$ours" = "$theirs" ] \
+        || fail "$fcm_kt: $channel is $ours, and the relay's is $theirs"
+done
+
 # The resource compiler refuses "--" inside an XML comment, and a comment
 # that names a CSS variable has one. The build would say so, minutes later.
 while IFS= read -r file; do
     if sed -e 's/<!--//g' -e 's/-->//g' "$file" | grep -q -e '--'; then
         fail "$file: \"--\" can't be written inside an XML comment"
     fi
-done < <(find src/main/res src/main/AndroidManifest.xml -name '*.xml')
+done < <(find src/main/res src/main/AndroidManifest.xml "$push/src/main" -name '*.xml')
 
 exit "$status"

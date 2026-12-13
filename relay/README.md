@@ -2,7 +2,7 @@
 
 **Audience:** whoever runs the Faro project's push relay. Instance operators don't run one; they point their instance at the project's (`push.relay_url`, docs/ALLY-APP-PLAN.md §3.6).
 
-> **Status: built, not yet run against Apple or Google.** The relay's routes, handles, signatures and limits are tested in-process, and its APNs and FCM senders are tested end to end against fake Apple and Google servers on the same machine. **No request from this code has reached `api.push.apple.com` or `fcm.googleapis.com`.** The request formats were checked against Apple's and Google's documentation in December 2026, not against the services themselves. Do that with a real phone before turning it on for anyone.
+> **Status: a test relay is running, for Android only, and no push has gone through it.** Since 2026-12-13 a relay built from this code answers at `https://push.faro-project.org`. It has an FCM service account and no APNs key, so iPhones get `503 not_configured`. Only `/healthz` has been asked of it. The relay's routes, handles, signatures and limits are tested in-process, and its APNs and FCM senders are tested end to end against fake Apple and Google servers on the same machine. **No request from this code has reached `api.push.apple.com` or `fcm.googleapis.com`.** The request formats were checked against Apple's and Google's documentation in December 2026, not against the services themselves. The first real send waits on Faro Ally's Android app running on a phone with its FCM plugin, which is written and not yet compiled (docs/ALLY-APP.md §6.4.3). The note of who runs the relay and what it logs (docs/ALLY-APP-PLAN.md §10) isn't published, so don't point an instance people rely on at it.
 
 ## Contents
 
@@ -203,6 +203,8 @@ The relay never logs a push address, a handle, an instance key, a signature, a r
 ## 11. What is not done
 
 - **Never sent to real Apple or Google servers.** See the status note at the top.
+- The relay in service has no APNs key: Android only.
+- The image has been built and run on one arm64 Linux machine. It is published nowhere and has no third-party licence notices (`deploy/push-relay/Dockerfile`).
 - One APNs key for both environments (section 6).
 - No metrics endpoint. Count the log lines.
 - No limit on header time or connections of its own: that is the proxy's job.

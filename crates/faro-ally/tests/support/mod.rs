@@ -228,6 +228,10 @@ pub struct FakeTokens {
     pub token: Mutex<String>,
     pub allow: AtomicBool,
     pub prompts: AtomicUsize,
+    /// How often the phone handed its push address out, and how often it
+    /// was told to give it up.
+    pub handed_out: AtomicUsize,
+    pub forgets: AtomicUsize,
 }
 
 impl FakeTokens {
@@ -236,6 +240,8 @@ impl FakeTokens {
             token: Mutex::new(APNS_TOKEN.to_owned()),
             allow: AtomicBool::new(true),
             prompts: AtomicUsize::new(0),
+            handed_out: AtomicUsize::new(0),
+            forgets: AtomicUsize::new(0),
         })
     }
 }
@@ -252,11 +258,18 @@ impl PushTokens for FakeTokens {
                     "Notifications are off.",
                 ));
             }
+            self.handed_out.fetch_add(1, Ordering::SeqCst);
             Ok(PushToken {
                 platform: PushPlatform::Apns,
                 environment: PushEnvironment::Sandbox,
                 token: self.token.lock().expect("lock").clone(),
             })
+        })
+    }
+
+    fn forget(&self) -> faro_ally::ForgetFuture<'_> {
+        Box::pin(async move {
+            self.forgets.fetch_add(1, Ordering::SeqCst);
         })
     }
 }

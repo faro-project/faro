@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The two notification channels, as Android's settings show them. The
+         ids are "urgent" and "other" (Fcm.kt, relay/src/fcm.rs). -->
+    <string name="faro_ally_push_channel_urgent">Urgent alerts</string>
+    <string name="faro_ally_push_channel_urgent_about">What your instance marks as urgent.</string>
+    <string name="faro_ally_push_channel_other">Other news</string>
+    <string name="faro_ally_push_channel_other_about">Everything else that is new for you.</string>
+</resources>

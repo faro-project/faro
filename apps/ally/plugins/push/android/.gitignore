@@ -1,0 +1,4 @@
+/build
+/.tauri
+# Firebase's options are given when the app is built (build.gradle.kts).
+google-services.json
