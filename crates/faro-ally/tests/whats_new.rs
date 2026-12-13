@@ -310,6 +310,48 @@ async fn push_from_the_phone_to_apple_and_back() {
     assert_eq!(core.accounts_list().accounts[0].push, PushState::Off);
 }
 
+/// The phone keeps a push address only while an account uses it. When the
+/// last one turns push off the phone is told to give the address up (on
+/// Android that deletes the FCM token), and it is told again at each
+/// refresh, so a deletion that failed is retried.
+#[tokio::test]
+async fn the_phone_gives_its_push_address_up_when_no_account_uses_push() {
+    let relay = relay().await;
+    let inst = instance(Some(&relay.url)).await;
+    let app = App::phone(&relay.url);
+    let core = app.core();
+    let id = signed_in(&core, &inst).await;
+    let forgets = || app.tokens.forgets.load(Ordering::SeqCst);
+    let handed_out = || app.tokens.handed_out.load(Ordering::SeqCst);
+
+    // Before anyone turned push on, the phone was never asked for one.
+    core.summary_refresh().await;
+    assert_eq!(handed_out(), 0);
+
+    // While an account uses push, the address is kept.
+    core.push_enable(&id).await.unwrap();
+    let kept = forgets();
+    core.summary_refresh().await;
+    assert_eq!(forgets(), kept);
+
+    // Off for the only account: given up at once.
+    core.push_disable(&id).await.unwrap();
+    assert_eq!(forgets(), kept + 1);
+    // The next refresh says so again, and doesn't ask for a new address.
+    let asked = handed_out();
+    core.summary_refresh().await;
+    assert!(forgets() > kept + 1);
+    assert_eq!(handed_out(), asked);
+
+    // Signing out ends push as well: the refresh after it gives the
+    // address up.
+    core.push_enable(&id).await.unwrap();
+    let kept = forgets();
+    core.account_sign_out(&id).await.unwrap();
+    core.summary_refresh().await;
+    assert!(forgets() > kept);
+}
+
 /// Every push registration row, as text.
 async fn sqlite_dump(inst: &Instance) -> String {
     use sqlx::Row;

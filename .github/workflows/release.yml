@@ -725,6 +725,16 @@ jobs:
           targets: aarch64-linux-android, x86_64-linux-android
       - name: Build Faro Ally
         working-directory: apps/ally
+        # Push: the relay's address and Firebase's client options, from
+        # repository variables (apps/ally/README.md). Where they aren't set
+        # (a fork, say) the app is built with no push, and that build must
+        # keep working too.
+        env:
+          FARO_ALLY_RELAY_URL: ${{ vars.FARO_ALLY_RELAY_URL }}
+          FARO_ALLY_FCM_PROJECT_ID: ${{ vars.FARO_ALLY_FCM_PROJECT_ID }}
+          FARO_ALLY_FCM_APP_ID: ${{ vars.FARO_ALLY_FCM_APP_ID }}
+          FARO_ALLY_FCM_API_KEY: ${{ vars.FARO_ALLY_FCM_API_KEY }}
+          FARO_ALLY_FCM_SENDER_ID: ${{ vars.FARO_ALLY_FCM_SENDER_ID }}
         run: |
           npm ci
           npm run tauri android build -- --apk --target aarch64 --target x86_64

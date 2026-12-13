@@ -75,7 +75,10 @@
 		permission_denied:
 			"This phone doesn't let Faro Ally show notifications. Allow them in the phone's settings, then try again.",
 		relay_unreachable: "The push relay couldn't be reached. Try again later.",
-		push_unavailable: "This instance doesn't send push notifications."
+		push_unavailable: "This instance doesn't send push notifications.",
+		no_play_services:
+			'This phone has no Google Play services, which push notifications on Android need. Email alerts keep working.',
+		no_push_address: "This phone couldn't get a push address. Try again later."
 	};
 
 	const setPush = (a: AppAccount, on: boolean) =>

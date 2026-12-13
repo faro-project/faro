@@ -135,9 +135,11 @@ fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
     #[cfg(not(all(any(target_vendor = "apple", windows), not(feature = "dev"))))]
     let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = None;
 
-    #[cfg(target_os = "ios")]
-    let push_tokens = Some(faro_ally_push::tokens(app.clone()));
-    #[cfg(not(target_os = "ios"))]
+    // A phone, if the build can get a push address at all: an Android
+    // build made without Firebase's options can't, and offers no push.
+    #[cfg(mobile)]
+    let push_tokens = faro_ally_push::configured().then(|| faro_ally_push::tokens(app.clone()));
+    #[cfg(not(mobile))]
     let push_tokens = None;
 
     let core = Core::open(CoreOptions {
@@ -268,8 +270,15 @@ pub fn run() {
         tauri_plugin_autostart::MacosLauncher::LaunchAgent,
         None,
     ));
-    #[cfg(target_os = "ios")]
-    let builder = builder.plugin(faro_ally_push::init());
+    // On Android the plugin says when a push arrived while the app is open
+    // (Android shows nothing then) or the system changed the push address:
+    // look for what is new, which also registers a new address.
+    #[cfg(mobile)]
+    let builder = builder.plugin(faro_ally_push::init(|app: &AppHandle| {
+        if app.try_state::<Core>().is_some() {
+            refresh(app);
+        }
+    }));
 
     let app = builder
         .setup(|app| {

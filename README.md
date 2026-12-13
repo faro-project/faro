@@ -58,7 +58,7 @@ crates/        Rust crates: faro-proto, faro-crypto, faro-core, faro-client, far
 server/        faro-server, the self-hosted instance
 web/           the web app (SvelteKit) that every instance serves
 apps/          the iPhone app (apps/ios), the Android app (apps/android) and Faro Ally (apps/ally, in development)
-relay/         the push relay (faro-push-relay) that the project is meant to run; not in service
+relay/         the push relay (faro-push-relay) that the project runs; a test one is up, for Android only
 deploy/        the Dockerfile, Docker Compose file, systemd unit and example settings for an instance
 installers/    the Mac package and the Windows MSI
 release/       the scripts that build and sign a release

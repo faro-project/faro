@@ -360,9 +360,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build a debug APK
         working-directory: apps/ally
+        # Push: the relay's address and Firebase's client options, from
+        # repository variables (apps/ally/README.md). Where they aren't set
+        # (a fork, say) the app is built with no push, and that build must
+        # keep working too.
+        env:
+          FARO_ALLY_RELAY_URL: ${{ vars.FARO_ALLY_RELAY_URL }}
+          FARO_ALLY_FCM_PROJECT_ID: ${{ vars.FARO_ALLY_FCM_PROJECT_ID }}
+          FARO_ALLY_FCM_APP_ID: ${{ vars.FARO_ALLY_FCM_APP_ID }}
+          FARO_ALLY_FCM_API_KEY: ${{ vars.FARO_ALLY_FCM_API_KEY }}
+          FARO_ALLY_FCM_SENDER_ID: ${{ vars.FARO_ALLY_FCM_SENDER_ID }}
         run: |
           npm ci
           npm run tauri android build -- --apk --debug --target aarch64 --target x86_64
+      # After the build: it writes the Gradle settings that name the plugin's
+      # module (`faro-ally-push`, from the crate's name).
+      - name: The push plugin's Kotlin tests
+        working-directory: apps/ally/src-tauri/gen/android
+        run: ./gradlew :faro-ally-push:testDebugUnitTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ally-android-debug-${{ github.sha }}

@@ -9,6 +9,8 @@ The same protocol version and database as `0.7.0-beta.1`, which was never publis
 ### Added
 
 - **On an iPad, Faro's screens turn with it.** The iPhone app follows an iPad into landscape and upside down, and the QR scanner's picture stays upright. An iPhone stays in portrait. Faro Ally already turned. Turned in an iPad Simulator, where the screens follow; not yet tried on an iPad, and the scanner's picture is untested (the Simulator has no camera).
+- **Faro Ally on Android has push notifications, written and not yet tried.** When you turn push on, the app asks to show notifications and gets the phone's push address from Google's Firebase; before that it doesn't start Firebase at all, and when no account uses push any more it deletes the address. Alerts arrive on two channels, "Urgent alerts" and "Other news", so you can silence one. A phone without Google Play services is told so, and keeps getting email. A build needs Firebase's options (`FARO_ALLY_FCM_*`, [apps/ally/README.md](apps/ally/README.md)); without them it offers no push. **The Kotlin was written without an Android SDK and has never been compiled, and no push has reached a phone.** The part in the shared core is tested.
+- **A test push relay answers at `push.faro-project.org`,** for Android only: it has no key for iPhones. No push has gone through it, and the note of who runs it and what it logs isn't published, so it is for testing ([relay/README.md](relay/README.md)).
 
 ### Changed
 
