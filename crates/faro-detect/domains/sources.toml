@@ -30,7 +30,7 @@
 # fetch passes. Then bump `bundle_version`: the update channel publishes each
 # bundle version once, and refuses the same version with other bytes.
 version = 1
-bundle_version = "1.0.0"
+bundle_version = "1.1.0"
 
 # The text that applies together with each MIT source's copyright notices.
 [license_texts]
@@ -177,6 +177,43 @@ copyright = ["Copyright (c) 2026 BigDargon", "Copyright © 2026 Steven Black"]
 source_url = "https://github.com/bigdargon/hostsVN/blob/master/extensions/gambling/hosts-VN"
 license_url = "https://github.com/bigdargon/hostsVN/blob/master/LICENSE"
 changes = "Converted from hosts format to Faro's domain category bundle: host names lowercased, a leading \"www.\" removed, IP literals and local names dropped, merged with the other sources in this manifest and labelled \"gambling\"."
+
+# --- Faro's own lists ------------------------------------------------------
+#
+# Written and kept in this repository, so there is no upstream to pin to a
+# commit: the pin is the file's own BLAKE3, and a change to the file is a
+# reviewed change here (bump bundle_version with it).
+#
+# "workarounds" (BLOCKING.md §5, decided 2026-12-14): sites whose main
+# purpose is to show other sites, such as web archives, proxies and
+# translators' page proxies. The rule for inclusion is at the top of the
+# file. It is for blocking only: detection never uses it as context
+# (faro_detect::Category::is_context_signal).
+#
+# No upstream list was usable: UT1's "redirector" category is CC BY-SA
+# (refused below for gambling, for the same reason), and the lists in
+# StevenBlack/hosts have no such category. The licence is MIT, the licence
+# the bundle already carries for most of its sources, with the copyright
+# line of the project's README. Faro's code is AGPL, which the bundle can't
+# take (ARCHITECTURE.md §11); the CLA lets the maintainer license
+# contributions under other terms. That licence statement is the
+# maintainer's to make, and is waiting for their confirmation.
+[[source]]
+name = "faro-workarounds"
+category = "workarounds"
+format = "domains"
+license = "MIT"
+approved = true
+path = "workarounds.txt"
+blake3 = "bd34e4c937012302d7f1d2f1276e4e7c5f4f7f5deac037aef8fd607dfc2b4151"
+homepage = "https://github.com/faro-project/faro"
+
+[source.attribution]
+author = "The Faro project (https://github.com/faro-project/faro)"
+copyright = ["Copyright © 2026 Isaiah Zimmerman and the Faro contributors"]
+source_url = "https://github.com/faro-project/faro/blob/main/crates/faro-detect/domains/workarounds.txt"
+license_url = "https://spdx.org/licenses/MIT.html"
+changes = "Converted from a list of domain names to Faro's domain category bundle: host names lowercased, a leading \"www.\" removed, merged with the other sources in this manifest and labelled \"workarounds\"."
 
 # --- Refused by the maintainer (PR #43) ---------------------------------
 #

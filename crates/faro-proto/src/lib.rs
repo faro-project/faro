@@ -24,6 +24,7 @@ pub mod keys;
 pub mod push;
 pub mod report;
 pub mod roster;
+pub mod screen;
 
 pub use encoding::{EncPublicKey, Hash32, Nonce24, SignPublicKey, Signature};
 pub use event::{

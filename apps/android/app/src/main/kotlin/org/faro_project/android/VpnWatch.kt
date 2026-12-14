@@ -53,12 +53,24 @@ object VpnWatch {
     private const val KEY_RAN = "tunnel_ran"
     private const val KEY_ALWAYS_ON_SEEN = "always_on_seen"
     private const val KEY_ALWAYS_ON = "always_on"
+    private const val KEY_LOCKDOWN = "lockdown"
     private const val GRACE_MS = 90_000L
     /** When this process started, on the clock [SystemClock.elapsedRealtime] reads; looked up when first needed. */
     private val startedAt: Long by lazy { android.os.Process.getStartElapsedRealtime() }
 
     @Volatile private var up = false
     @Volatile private var revoked = false
+
+    /** The block list the running filter was last given (its version, `null` for none yet). */
+    @Volatile var appliedList: Long? = null
+        private set
+
+    /** The running filter couldn't use its block list, and blocks only the always-blocked names. */
+    @Volatile var appliedRefused: Boolean = false
+        private set
+
+    /** Whether the tunnel is established now, in this process. */
+    val isUp: Boolean get() = up
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -82,6 +94,26 @@ object VpnWatch {
         val e = prefs(context).edit().putBoolean(KEY_ALWAYS_ON, on)
         if (on) e.putBoolean(KEY_ALWAYS_ON_SEEN, true)
         e.apply()
+    }
+
+    /**
+     * Whether Android blocks every connection outside the VPN ("Block connections without VPN"), as
+     * the service sees it now. Returns true when that changed, so the caller can tell the member.
+     */
+    fun lockdown(context: Context, on: Boolean): Boolean {
+        val p = prefs(context)
+        val changed = p.getBoolean(KEY_LOCKDOWN, false) != on
+        if (changed) p.edit().putBoolean(KEY_LOCKDOWN, on).apply()
+        return changed
+    }
+
+    /** Lockdown, as the service last saw it. */
+    fun isLockdown(context: Context): Boolean = prefs(context).getBoolean(KEY_LOCKDOWN, false)
+
+    /** The running filter took the block list [version] ([refused] if it couldn't use it). */
+    fun applied(version: ULong?, refused: Boolean) {
+        appliedList = version?.toLong()
+        appliedRefused = refused
     }
 
     /** Whether Always-on VPN has been seen on at least once. */

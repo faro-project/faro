@@ -381,6 +381,34 @@ fn is_false(b: &bool) -> bool {
 }
 
 impl TamperSignal {
+    /// The signal's name on the wire: its `signal` tag.
+    pub fn name(&self) -> &'static str {
+        match self {
+            TamperSignal::PermissionRevoked { .. } => "permission_revoked",
+            TamperSignal::AgentKilledRepeatedly { .. } => "agent_killed_repeatedly",
+            TamperSignal::IntegrityFailure { .. } => "integrity_failure",
+            TamperSignal::ClockManipulation { .. } => "clock_manipulation",
+            TamperSignal::WaylandTokenLost => "wayland_token_lost",
+            TamperSignal::CaptureFailing { .. } => "capture_failing",
+            TamperSignal::UnmonitoredUserSession { .. } => "unmonitored_user_session",
+            TamperSignal::WindowHiddenFromCapture { .. } => "window_hidden_from_capture",
+            TamperSignal::ScreenTimeRevoked => "screen_time_revoked",
+            TamperSignal::FilterOff { .. } => "filter_off",
+            TamperSignal::SettingsCleared => "settings_cleared",
+            TamperSignal::FilterBypassed => "filter_bypassed",
+            TamperSignal::BrowserWithoutExtension { .. } => "browser_without_extension",
+            TamperSignal::VpnActive => "vpn_active",
+            TamperSignal::VirtualMachine => "virtual_machine",
+            TamperSignal::RemoteDesktop => "remote_desktop",
+            TamperSignal::DohDropped => "doh_dropped",
+            TamperSignal::OtherVpn => "other_vpn",
+            TamperSignal::JailbreakSuspected => "jailbreak_suspected",
+            TamperSignal::BatteryOptimizationOn => "battery_optimization_on",
+            TamperSignal::UsbDebuggingOn => "usb_debugging_on",
+            TamperSignal::HostsOverride => "hosts_override",
+        }
+    }
+
     /// Whether this is a context signal (reported in the daily report) rather
     /// than an active tamper attempt.
     pub fn is_context_only(&self) -> bool {
@@ -495,6 +523,24 @@ pub enum EventBody {
         until_ms: Option<i64>,
     },
     Resumed,
+    /// A condition a `tamper` event reported has ended: the device has
+    /// seen it back to normal (PROTOCOL.md §3.7). Its header `kind` is
+    /// `resumed` and its urgency `normal`, so a reader that predates it
+    /// shows "Monitoring resumed". Sent only by a device that saw the
+    /// condition end, never for one that merely went quiet.
+    Restored {
+        /// The `signal` of the tamper signal whose condition ended
+        /// ([`TamperSignal::name`]): `permission_revoked`,
+        /// `capture_failing` or `filter_off` today. A string, so a reader
+        /// can show one it doesn't know.
+        signal: String,
+        /// For `permission_revoked`: which permission is back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission: Option<String>,
+        /// The OS account it concerns, as on the `tamper` body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
     Goodbye {
         reason: GoodbyeReason,
     },
@@ -511,6 +557,18 @@ impl EventBody {
         EventBody::Tamper {
             signal,
             account: None,
+        }
+    }
+
+    /// A `restored` body saying the condition of `signal` has ended.
+    pub fn restored(signal: &TamperSignal, account: Option<String>) -> Self {
+        EventBody::Restored {
+            signal: signal.name().to_owned(),
+            permission: match signal {
+                TamperSignal::PermissionRevoked { permission, .. } => Some(permission.clone()),
+                _ => None,
+            },
+            account,
         }
     }
 
@@ -537,7 +595,7 @@ impl EventBody {
             EventBody::SettingsChange { .. } => K::SettingsChange,
             EventBody::AgentRestarted { .. } => K::AgentRestarted,
             EventBody::Paused { .. } => K::Paused,
-            EventBody::Resumed => K::Resumed,
+            EventBody::Resumed | EventBody::Restored { .. } => K::Resumed,
             EventBody::Goodbye { .. } => K::Goodbye,
             EventBody::Boot { .. } => K::Boot,
             EventBody::Shutdown => K::Shutdown,
@@ -657,6 +715,90 @@ mod tests {
         let b: EventBody = serde_json::from_str(old).unwrap();
         assert_eq!(b, EventBody::tamper(TamperSignal::VpnActive));
         assert!(!serde_json::to_string(&b).unwrap().contains("account"));
+    }
+
+    #[test]
+    fn a_signal_name_is_its_tag() {
+        let all = [
+            TamperSignal::PermissionRevoked {
+                permission: "x".into(),
+                never_granted: true,
+            },
+            TamperSignal::AgentKilledRepeatedly {
+                count: 1,
+                window_secs: 1,
+            },
+            TamperSignal::IntegrityFailure {
+                component: "x".into(),
+            },
+            TamperSignal::ClockManipulation {
+                wall_delta_ms: 1,
+                mono_delta_ms: 1,
+            },
+            TamperSignal::WaylandTokenLost,
+            TamperSignal::CaptureFailing {
+                consecutive_failures: 1,
+            },
+            TamperSignal::UnmonitoredUserSession { user: "x".into() },
+            TamperSignal::WindowHiddenFromCapture { app: "x".into() },
+            TamperSignal::ScreenTimeRevoked,
+            TamperSignal::FilterOff {
+                cause: FilterOffCause::Unknown,
+            },
+            TamperSignal::SettingsCleared,
+            TamperSignal::FilterBypassed,
+            TamperSignal::BrowserWithoutExtension {
+                browser: "x".into(),
+            },
+            TamperSignal::VpnActive,
+            TamperSignal::VirtualMachine,
+            TamperSignal::RemoteDesktop,
+            TamperSignal::DohDropped,
+            TamperSignal::OtherVpn,
+            TamperSignal::JailbreakSuspected,
+            TamperSignal::BatteryOptimizationOn,
+            TamperSignal::UsbDebuggingOn,
+            TamperSignal::HostsOverride,
+        ];
+        for s in all {
+            let v = serde_json::to_value(&s).unwrap();
+            assert_eq!(v["signal"], s.name(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_restored_body_is_a_resumed_event() {
+        let b = EventBody::restored(
+            &TamperSignal::PermissionRevoked {
+                permission: "screen_recording".into(),
+                never_granted: false,
+            },
+            Some("alex".into()),
+        );
+        assert_eq!(b.kind(), crate::event::EventKind::Resumed);
+        assert_eq!(
+            serde_json::to_string(&b).unwrap(),
+            r#"{"type":"restored","signal":"permission_revoked","permission":"screen_recording","account":"alex"}"#
+        );
+        // The filter's cause isn't carried: it is on again, whatever took it off.
+        let f = EventBody::restored(
+            &TamperSignal::FilterOff {
+                cause: FilterOffCause::DnsChanged,
+            },
+            None,
+        );
+        assert_eq!(
+            serde_json::to_string(&f).unwrap(),
+            r#"{"type":"restored","signal":"filter_off"}"#
+        );
+        let back: EventBody =
+            serde_json::from_str(r#"{"type":"restored","signal":"filter_off"}"#).unwrap();
+        assert_eq!(back, f);
+        // A plain resume encodes as it always did.
+        assert_eq!(
+            serde_json::to_string(&EventBody::Resumed).unwrap(),
+            r#"{"type":"resumed"}"#
+        );
     }
 
     #[test]

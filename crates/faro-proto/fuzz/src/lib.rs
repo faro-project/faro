@@ -703,6 +703,12 @@ fn bodies() -> Vec<EventBody> {
             cause: faro_proto::body::FilterOffCause::DnsChanged,
         }),
         EventBody::tamper(TamperSignal::FilterBypassed),
+        EventBody::restored(
+            &TamperSignal::FilterOff {
+                cause: faro_proto::body::FilterOffCause::Unknown,
+            },
+            None,
+        ),
         EventBody::tamper(TamperSignal::HostsOverride),
         EventBody::AgentRestarted { count_last_hour: 3 },
         EventBody::Paused {

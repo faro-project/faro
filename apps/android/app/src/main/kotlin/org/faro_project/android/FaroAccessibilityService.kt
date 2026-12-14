@@ -120,11 +120,22 @@ class FaroAccessibilityService : AccessibilityService() {
                     false
                 }
             }
+            // The member's own words for this moment, if they chose any (docs/BLOCKING.md §9.1), read
+            // and decoded here, off the main thread, only when the screen is about to show. Never logged.
+            val words = if (blocked == true && (!screen.isShowing || screen.host != host)) {
+                try {
+                    BlockScreen.wordsOf(FaroCore.get(this).blockScreenWords(System.currentTimeMillis()))
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
             main.post {
                 when {
                     host == null -> Unit
                     blocked == true -> if (!screen.isShowing || screen.host != host) {
-                        screen.show(host)
+                        screen.show(host, words)
                         shown()
                     }
                     else -> screen.hide()

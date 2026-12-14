@@ -92,7 +92,7 @@ Five more strings are not tags but the contexts of `BLAKE3-derive-key`, which ma
 | `ts_ms` | i64 | Wall clock, Unix milliseconds |
 | `mono_ms` | u64 | Monotonic milliseconds since boot |
 | `boot_id` | string | Opaque, per boot |
-| `kind` | string | `capture`, `flag`, `tamper`, `settings_change`, `agent_restarted`, `paused`, `resumed`, `goodbye`, `boot`, `shutdown` |
+| `kind` | string | `capture`, `flag`, `tamper`, `settings_change`, `agent_restarted`, `paused`, `resumed`, `goodbye`, `boot`, `shutdown` (a `restored` body, §3.7, is `resumed`) |
 | `urgency` | string | `none`, `normal`, `urgent` |
 | `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the encrypted body, or 32 zero bytes if there is none |
 | `body_len` | u64 | Ciphertext length, or `0` |
@@ -229,6 +229,23 @@ A daily report is sealed like an event body (§4.1) and uploaded with `POST /v1/
 
 `signing_bytes = Canonical("faro/report-header/v1").u16(v).str(instance_id).str(member_id).str(device_id).i64(period_start_ms).i64(period_end_ms).opt_u64(first_seq).opt_u64(last_seq).fixed(body_hash).u64(body_len)`, with `opt_u64` as in §2. The body's AAD is in §4.1. The header is checked against the device's endorsement like an event header (§3.5).
 
+### 3.7 Back on: `restored`
+
+A `tamper` event says something went off at one moment. A device that later sees that condition end says so with a `restored` body, so a reader can show next to the alert whether it is still off ("Screen Recording has been back on since 14:05"). It is additive, as in §3.4: only inside the encrypted body, no signed or hashed encoding changes, and no new header `kind`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `type` | string | `restored` |
+| `signal` | string | The `signal` of the tamper signal whose condition ended (`faro_proto::body::TamperSignal::name`). A string, so a reader shows one it doesn't know as a plain resume |
+| `permission` | string, optional | For `permission_revoked`: which permission is back |
+| `account` | string, optional | The OS account, as on the `tamper` body it ends |
+
+- **Header.** `kind` is `resumed` (`EventBody::kind`) and the device signs it `normal`, the `resumed` floor (§3.3). So the instance sees a `resumed` event and its time, as it does for a member's resume, and nothing about what came back. An instance of any version stores it; it is not tamper-class and goes to the hourly digest, where it can be switched off.
+- **When it is sent.** Only when the device saw the condition end, and only after it reported it, never because a device went quiet. Today: `permission_revoked` for the capture permission (`screen_recording`, or Android's `accessibility_service`) when it is seen granted again, including after a `never_granted` report (the accounts with one outstanding are kept in the service's `permissions.json`, so a restart in between doesn't lose it); a Mac's optional `accessibility` when it is seen on again; `capture_failing` once the failures have left the window of the last 10 attempts; `filter_off` on a computer when the DNS keeper sees the filter on again (BLOCKING.md §11), and on Android when every cause the app raised has cleared (the app's `AndroidTamper::FilterOn`, through `TamperSignals::poll_restored`). One `restored` per reported condition. A `restored` still waiting to commit is dropped when the same condition is reported again, so it can never land after a newer `tamper` event it doesn't answer.
+- **Not sent** for `unmonitored_user_session`, `window_hidden_from_capture`, `filter_bypassed`, `integrity_failure` and the other one-off signals, nor by an iPhone: an iPhone's daily report already says when its filter and Screen Time were on (`ios.protection`), and readers use that.
+- **Readers.** Readers before this version can't parse the body: the web app shows the item as **Monitoring resumed** (its title comes from the header `kind`), and `faro_core::open_event_body` in older builds refuses it as it refuses any body type it doesn't know. A reader matches a `restored` to the alert it ends by device, `signal`, `permission` and `account`, in chain order, and believes it only when the item passed the checks of §3.5. `web/src/lib/feed/now.ts` does this for the feed; with no later word from the device it says the device hasn't said so, and after a `missed_checkin` that it doesn't know.
+- **Old devices** never send it, so a reader can't tell "still off" from "a device that predates `restored`". The web app's wording says only what the device said.
+
 ## 4. Encryption
 
 ### 4.1 Items
@@ -352,12 +369,12 @@ A browser has nowhere the instance can't reach to keep a key, which is why the w
   "label": "…", "added_at_ms": 0 }
 ```
 
-- **Making one.** The browser creates a credential with the instance's host as relying-party id, user verification required and the `prf` extension asked for, and goes on only if the answer says `prf.enabled`. It then asks for an assertion from that credential alone (`allowCredentials`), again with user verification required, and with `prf.evalByCredential` mapping its id to `{first: prf_salt}`, a fresh random salt. With the 32-byte result `prf.results.first` as `out`: `key = BLAKE3-derive-key("faro passkey copy v1", out)` and `ciphertext = XChaCha20-Poly1305(key, nonce, seed, aad = Canonical("faro/passkey-copy/v1").str(instance_id).str(account_id).bytes(credential_id))`. The ciphertext is 48 bytes. The copy is added to `wrapped_keys` by a `KeyRewrap`, so only someone holding the keys can add one.
+- **Making one.** The browser creates a credential with the instance's host as relying-party id, user verification required and the `prf` extension asked for. It stops if the answer says `prf.enabled` is false, or if it has no `prf` and comes from a provider known to give no PRF output (by AAGUID: Bitwarden, today). An answer with no `prf` from anything else goes on, because only the next step can tell. It then asks for an assertion from that credential alone (`allowCredentials`), again with user verification required, and with `prf.evalByCredential` mapping its id to `{first: prf_salt}`, a fresh random salt. With the 32-byte result `prf.results.first` as `out`: `key = BLAKE3-derive-key("faro passkey copy v1", out)` and `ciphertext = XChaCha20-Poly1305(key, nonce, seed, aad = Canonical("faro/passkey-copy/v1").str(instance_id).str(account_id).bytes(credential_id))`. The ciphertext is 48 bytes. The copy is added to `wrapped_keys` by a `KeyRewrap`, so only someone holding the keys can add one. A credential made but left without a copy (no PRF output, the second step cancelled, or the copy not opening) is reported with `PublicKeyCredential.signalUnknownCredential` where the browser has it, so a provider that listens can delete it, and the person is told it was saved and where to delete it.
 - **Opening one.** The browser asks for one assertion with every copy's credential in `allowCredentials` and each one's own salt in `prf.evalByCredential`, user verification required. It opens the copy of whichever credential answered, then makes the checks above.
 - **Limits.** `credential_id` is 1 to 1023 bytes. `label` is what the person called it, at most 64 characters, shown in Settings next to `added_at_ms`. Removing a copy is a `KeyRewrap` without it.
 - **No sign-in.** The instance never sees or verifies the assertion. The browser makes the challenge itself, and nothing checks it. A passkey copy unlocks keys for someone who is already signed in. It is not a way to sign in, and signing in with a passkey (the note in `server/src/auth/passkey.rs`) is a separate thing that may later use the same credential.
 
-A passkey that a provider syncs between a person's devices opens the copy on each of them. That is the convenience, and it means the provider's account protects the keys as well. An authenticator without `prf` can't be used, and the client says so. The result is asked for in a second step, not at creation, because fewer authenticators give one then. The extension uses the secret an authenticator keeps for requests with user verification, so a copy can't be opened without the device's own check. Faro Ally keeps its device copy (ALLY-APP.md §9.3) and doesn't use passkey copies.
+A passkey that a provider syncs between a person's devices opens the copy on each of them. That is the convenience, and it means the provider's account protects the keys as well. An authenticator without `prf` can't be used, and the client says so. That includes passkeys kept in Bitwarden: as of December 2026 its browser extension answers WebAuthn requests in the browser's place and passes on no `prf`, and its Android and iOS passkey providers return no PRF output either. A passkey provider can't be made to work here without a PRF output: the copy needs a secret the instance can't get, and nothing else in the assertion is one. The result is asked for in a second step, not at creation, because fewer authenticators give one then. The extension uses the secret an authenticator keeps for requests with user verification, so a copy can't be opened without the device's own check. Faro Ally keeps its device copy (ALLY-APP.md §9.3) and doesn't use passkey copies.
 
 #### Replacing lost keys
 
@@ -660,7 +677,7 @@ The mirror is configured with the same root of trust (`updates.root`) and runs t
 A WebSocket on which the instance says, at once, that something a client reads has changed. A hint carries no content and is never trusted: the client makes the request it would have made on its next poll, with the same checks. Clients keep polling, so a lost hint or a closed connection costs only time. (This number was unused; the section numbers around it stay what they were.)
 
 - `GET /v1/live`, for a signed-in person: a browser with its session cookie, or Faro Ally with its bearer token. A browser's upgrade must come from the instance's own origin (`Sec-Fetch-Site: same-origin`, or else an `Origin` equal to the public URL's), or it is refused with `403 cross_site_request`. It hears `{"type":"feed","member_id":…}` when the feed of a member it may read changes (its own, as a member, and those of members it actively supports), and `{"type":"inbox"}` when a reach out arrives for it or one of its own is answered for the first time.
-- `GET /v1/devices/self/live`, for a device, with the signed headers of §6 on the upgrade request (an empty body). It hears `{"type":"block_list"}` when its member saves a block list (§12) and `{"type":"manifest"}` when the member's recipient manifest changes (§5.1), and sends a heartbeat or fetches the manifest at once.
+- `GET /v1/devices/self/live`, for a device, with the signed headers of §6 on the upgrade request (an empty body). It hears `{"type":"block_list"}` when its member saves a block list (§12) and `{"type":"manifest"}` when the member's recipient manifest changes (§5.1), and sends a heartbeat or fetches the manifest at once. A computer keeps it open; an Android phone only while its screen is on, and sends a heartbeat when the screen comes on, so a list saved while it was off is fetched then (docs/BLOCKING.md §6.3).
 - Every connection first gets `{"type":"ready"}`: nothing published after it is missed. `{"type":"resync"}` means hints were dropped (the connection fell behind, or the person's alliances changed): fetch everything again. A client that connects again treats its next `ready` as a `resync`.
 - The instance pings every 25 seconds and closes each connection after 10 minutes, so a revoked session or a removed device stops hearing within that time; the client connects again. It reads nothing a client sends but pongs and a close. Text messages are JSON objects under 4 KiB; a client ignores a `type` it doesn't know.
 - An instance without live hints answers `404`, and one with too many open connections `503 live_full`: the client keeps polling and tries again later (devices after an hour for a `404`).
@@ -973,7 +990,28 @@ The service raises both itself, so the agent ↔ service IPC mirror doesn't carr
 | `block.category.<name>` | `blocked` or `allowed` |
 | `block.delay_hours` | the delay in hours, `0` to `72`: an integer for whole hours, which is all the web app signs, otherwise a decimal |
 
-Loosenings (a site removed, a category turned off, an allowed site added, the delay shortened) carry the pending fields of §3.4 and wait for the delay **in force before** the list. The device sends the request at `urgent` urgency, and its taking effect, a cancellation and every tightening at `normal` (docs/BLOCKING.md §12, proposal P1). The `settings_change` floor stays `normal` (§3.3): the instance can't see which a change is.
+Loosenings (a site removed, a category turned off, an allowed site added, the delay shortened) carry the pending fields of §3.4 and wait for the delay **in force before** the list. The device sends the request at `urgent` urgency, and its taking effect, a cancellation and every tightening at `normal` (docs/BLOCKING.md §12, proposal P1). A device's first list is the exception: a device with no list blocks nothing, so nothing in its first list blocks less, and every change in it, an allowed site included, is sent at `normal` without the pending fields, as a tightening is (docs/BLOCKING.md §7). The `settings_change` floor stays `normal` (§3.3): the instance can't see which a change is.
+
+### 12.6 The block screen
+
+What a member chose to see on their own block screen ([BLOCKING.md §9.1](BLOCKING.md#91-words-and-art-the-member-chose)). It is optional, and additive: no existing encoding changes.
+
+```
+BlockScreen { instance_id, member_id, list_version, list_hash, passage, reference, source, art }
+```
+
+- `list_version` and `list_hash` name the exact block list it travels with.
+- `passage` is the words in full, at most 600 characters; empty means none. `reference` (`1 Corinthians 10:13`, at most 80) and `source` (`BSB`, at most 40) are shown under it and may be empty.
+- Each of the three is one line of plain text: no control characters (so no line breaks), none of the invisible or text-direction characters `faro_proto::screen::is_hidden_format_char` lists, and no space at either end.
+- `art` names a set of pictures: `none`, `engravings` or `engravings_no_christ`. It is 1 to 32 bytes of lower-case ASCII letters, digits and `_`, starting with a letter. A set a device doesn't know is `none` on that device.
+
+The member key signs `Canonical("faro/block-screen/v1").str(instance_id).str(member_id).u64(list_version).fixed(list_hash).str(passage).str(reference).str(source).str(art)`.
+
+**Where it travels.** Inside the sealed list (§12.3): the plaintext is the signed list's JSON object with one more member, `screen`, holding `Signed<BlockScreen>` (its fields and `sig`). The list's own fields and signature are unchanged, so a reader that doesn't know `screen` ignores it and reads the list as before. Without a screen there is no such member. The instance can't read it, add it, change it or tell whether there is one, beyond the ciphertext's length.
+
+**Reading it** (`open_block_list_with_screen`, `openBlockListWithScreen`). The list is accepted exactly as in §12.3, whatever `screen` holds. The screen is used only if, after the list was accepted: it parses and passes validation; its signature verifies under the same member key; it names the same instance and member; and its `list_version` and `list_hash` are this list's. Anything else is no screen: the device shows its plain block screen and reports nothing, because a missing screen is also what an older web app sends. A device keeps the screen with the list it came with, and drops it when it takes a newer list.
+
+**Writing it.** The web app signs a new `BlockScreen` every time it issues a list, including the re-issue on approval (§12.3) and a list saved from another page, so a member's words follow their list. Changing only the words or the art is a new list version with the same contents: devices compare the contents, find nothing tightened or loosened, wait for nothing and send no `settings_change`.
 
 ## 13. Format changes
 

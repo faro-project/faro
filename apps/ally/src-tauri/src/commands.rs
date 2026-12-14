@@ -213,9 +213,15 @@ pub fn take_pending_link(core: State<'_, Core>) -> Option<PendingLink> {
 // Unlocking keys with a fingerprint or face (ALLY-APP.md §9.3). An account
 // has one key set (PROTOCOL.md §15), so one copy per account and no kind.
 
+/// Off the window's thread, though it asks nothing: on Android the core
+/// asks the system through a plugin whose answer comes on that thread, and
+/// a command that isn't `async` runs on it, so it would wait for itself.
 #[tauri::command]
-pub fn bio_status(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
-    core.bio_status(&account)
+pub async fn bio_status(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.bio_status(&account))
+        .await
+        .map_err(|e| CoreError::new("bio_failed", format!("The device didn't answer ({e}).")))?
 }
 
 /// Keep a sealed copy of an unlocked key. Sealing may ask the person (on
@@ -277,7 +283,11 @@ pub async fn secrets_move_to_keyring(core: State<'_, Core>) -> Answer<SecretsSta
         })?
 }
 
+/// Off the window's thread, as `bio_status` is.
 #[tauri::command]
-pub fn bio_disable(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
-    core.bio_disable(&account)
+pub async fn bio_disable(core: State<'_, Core>, account: String) -> Answer<BioStatus> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.bio_disable(&account))
+        .await
+        .map_err(|e| CoreError::new("bio_failed", format!("The device didn't answer ({e}).")))?
 }

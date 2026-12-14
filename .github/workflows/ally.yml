@@ -26,6 +26,9 @@ on:
     paths:
       - "apps/ally/**"
       - "assets/brand/**"
+      # The web app's Scripture texts and block-screen pictures.
+      - "assets/art/**"
+      - "assets/scripture/**"
       - "crates/faro-ally/**"
       - "crates/faro-client/**"
       - "crates/faro-core/**"
@@ -39,6 +42,9 @@ on:
     paths:
       - "apps/ally/**"
       - "assets/brand/**"
+      # The web app's Scripture texts and block-screen pictures.
+      - "assets/art/**"
+      - "assets/scripture/**"
       - "crates/faro-ally/**"
       - "crates/faro-client/**"
       - "crates/faro-core/**"

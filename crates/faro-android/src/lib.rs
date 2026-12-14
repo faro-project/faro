@@ -55,7 +55,7 @@ pub mod platform;
 pub mod status;
 pub mod types;
 
-pub use android::{AndroidOptions, FaroAndroid, MIN_SERVER_VERSION};
+pub use android::{attribution, AndroidOptions, FaroAndroid, MIN_SERVER_VERSION};
 pub use dnsfilter::{
     tunnel_network, DnsFilter, DnsFilterStatus, DnsStep, TunnelNetwork, UpstreamServer,
 };

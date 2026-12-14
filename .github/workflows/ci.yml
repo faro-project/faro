@@ -233,6 +233,9 @@ jobs:
       - run: release/test-release.sh
       # Every place that carries Faro's version carries the workspace's.
       - run: release/check-versions.sh
+      # set-version.sh sets a made-up version in a copy, and the old one is
+      # left only in the changelog and the status page.
+      - run: release/test-set-version.sh
 
   # The iOS app (apps/ios, docs/DEVELOPMENT.md "The iOS app"): the Rust core
   # as an XCFramework with its Swift bindings, the Xcode project from

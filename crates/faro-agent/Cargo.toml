@@ -22,6 +22,9 @@ dev = []
 faro-ipc.workspace = true
 faro-proto.workspace = true
 faro-platform.workspace = true
+# The pictures a member can choose for their block screen, and which one a
+# day shows (docs/BLOCKING.md §9.1). Bundled: nothing is fetched.
+faro-art.workspace = true
 clap.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true }

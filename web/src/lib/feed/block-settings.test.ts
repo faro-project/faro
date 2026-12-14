@@ -8,6 +8,7 @@ import {
 	describeBlockSetting,
 	lagText,
 	lagWarnings,
+	takeUpText,
 	unblockTitle
 } from './block-settings.ts';
 import { bodyTitle, describeBody } from './describe.ts';
@@ -188,4 +189,11 @@ test('a computer behind the latest list makes the page check for new keys', () =
 	assert.equal(anyBehind([{ status: 'active', platform: 'macos' }]), false);
 	assert.equal(anyBehind([{ ...mac, status: 'pending_endorsement' }]), false);
 	assert.equal(anyBehind([{ ...mac, platform: 'ios' }]), false);
+});
+
+test('how soon each kind of device takes up a list', () => {
+	assert.match(takeUpText('macos'), /^A computer .* within seconds/);
+	assert.match(takeUpText('windows'), /^A computer /);
+	assert.match(takeUpText('android'), /screen is on/);
+	assert.match(takeUpText('ios'), /^An iPhone .* 5 minutes/);
 });

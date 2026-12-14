@@ -11,7 +11,15 @@ import {
 	type AccountKeys
 } from '../crypto/account.ts';
 import type { MyKeys } from '../types.ts';
-import { bioName, deviceCopy, keysFromCopy, StaleCopyError } from './device-copy.ts';
+import {
+	bioAsksToTurnOn,
+	bioName,
+	bioPlace,
+	bioTitle,
+	deviceCopy,
+	keysFromCopy,
+	StaleCopyError
+} from './device-copy.ts';
 
 const INST = 'inst_0123456789abcdef';
 const USER = 'usr_member01';
@@ -68,5 +76,25 @@ test("the check is called by the system's name for it", () => {
 	assert.equal(bioName('face_id'), 'Face ID');
 	assert.equal(bioName('optic_id'), 'Optic ID');
 	assert.equal(bioName('windows_hello'), 'Windows Hello');
+	assert.equal(bioName('android_biometric'), 'your fingerprint or face');
 	assert.equal(bioName(null), 'your fingerprint or face');
+	// At the start of a sentence or a heading.
+	assert.equal(bioTitle('android_biometric'), 'Your fingerprint or face');
+	assert.equal(bioTitle('touch_id'), 'Touch ID');
+	assert.equal(bioTitle('windows_hello'), 'Windows Hello');
+});
+
+test('the copy is said to be where each system keeps it', () => {
+	assert.equal(bioPlace('touch_id'), "this device's keychain");
+	assert.equal(bioPlace('face_id'), "this device's keychain");
+	assert.equal(bioPlace('windows_hello'), "Windows' Credential Manager on this device");
+	assert.equal(bioPlace('android_biometric'), "Faro Ally's own storage on this device");
+});
+
+test('turning it on asks on Windows and Android, not on Apple devices', () => {
+	assert.equal(bioAsksToTurnOn('touch_id'), false);
+	assert.equal(bioAsksToTurnOn('face_id'), false);
+	assert.equal(bioAsksToTurnOn('windows_hello'), true);
+	assert.equal(bioAsksToTurnOn('android_biometric'), true);
+	assert.equal(bioAsksToTurnOn(null), false);
 });

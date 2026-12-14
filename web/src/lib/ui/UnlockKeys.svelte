@@ -194,7 +194,7 @@
 			if (outcome === 'gone') {
 				note = `The copy of your keys kept on this device can no longer be used, so it was deleted. That happens when ${bioName} is changed on the device, or the keys are replaced. Unlock another way; you can turn ${bioName} on again.`;
 			} else if (outcome === 'unavailable') {
-				note = `${bioName} can't be used right now. Unlock another way.`;
+				note = `${biometricUnlock.title} can't be used right now. Unlock another way.`;
 			}
 		} catch (err) {
 			error = unlockErrorMessage(err, 'device');
@@ -308,7 +308,7 @@
 					Unlock with {bioName} on this device from now on
 				</label>
 				<p class="muted small keep">
-					This keeps a copy of your keys in this device's keychain, encrypted so that only this
+					This keeps a copy of your keys in {biometricUnlock.place}, encrypted so that only this
 					device can open it, and only with {bioName}. Without it, your keys are never stored here:
 					they are only in memory while unlocked. You can turn this off in Settings.
 				</p>

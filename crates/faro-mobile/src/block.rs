@@ -53,6 +53,19 @@
 //! sites from the web list only. A site on both lists stays blocked until
 //! it has left both, so it waits for the longer delay.
 //!
+//! # The member's words on the shield
+//!
+//! A list can come with the words the member chose for their own block
+//! screen (docs/BLOCKING.md §9.1). `faro_core::blocklist::BlockState` keeps
+//! them with the list when they verify under the pinned member key and name
+//! that very list, and drops them with it. The shield extension can't link
+//! this core, so the app and the tunnel ask [`FaroCore::shield_words`] after
+//! each step and leave [`ShieldWords::text`] in the app group, where the
+//! shield reads it into its subtitle. On an iPhone the shield only covers
+//! what the member picked in Apple's picker; a site on the web list is
+//! stopped by the tunnel's DNS filter, whose "can't find the server" page
+//! Faro can't draw on. No picture: a shield takes no image of Faro's choosing.
+//!
 //! # Deleting the state is reported
 //!
 //! The state is written before the inbox key is signed, so a signed inbox
@@ -151,7 +164,7 @@ fn load_state(
         return Ok((BlockState::new(), missing.then_some(STATE_MISSING)));
     };
     Ok(match serde_json::from_str::<BlockState>(&raw) {
-        Ok(s) => match s.verify(pins) {
+        Ok(mut s) => match s.verify(pins) {
             Ok(()) => (s, None),
             Err(_) => (BlockState::new(), Some(STATE_UNVERIFIED)),
         },
@@ -223,6 +236,68 @@ pub struct WebListStatus {
     /// The web app's Blocking page (`{instance}/blocking`), where the
     /// member changes the list.
     pub web_page_url: Option<String>,
+}
+
+/// The most characters of the member's words a shield subtitle carries
+/// beside Faro's own line ([`shield_text`]). Apple doesn't document a limit,
+/// but the shield lays its subtitle out in a fixed area under the title and
+/// above the button and cuts off what doesn't fit; this keeps the passage
+/// and its attribution to about five lines on the smallest iPhone.
+pub const SHIELD_WORDS_MAX_CHARS: usize = 160;
+
+/// The words the member chose for their own block screen, for the iPhone's
+/// shield (module docs). Only from a screen that verified under the pinned
+/// member key and was made for the list in force. Never log it. `Debug`
+/// leaves the words out.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShieldWords {
+    /// The words in full, one line (at most 600 characters).
+    pub passage: String,
+    /// `1 Corinthians 10:13`; may be empty.
+    pub reference: String,
+    /// `BSB`; may be empty.
+    pub source: String,
+    /// What the shield shows under its own subtitle ([`shield_text`]): the
+    /// passage and, on a line of its own, the reference and source; or the
+    /// reference alone when the passage is too long for a shield.
+    pub text: String,
+}
+
+impl std::fmt::Debug for ShieldWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShieldWords")
+            .field("passage_chars", &self.passage.chars().count())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a shield shows of the member's words, under Faro's own line:
+///
+/// * the passage, then the reference and source joined by " · " (either
+///   alone when the other is empty) on a line of their own, when the two
+///   together are at most [`SHIELD_WORDS_MAX_CHARS`] characters;
+/// * otherwise the reference alone (`1 Corinthians 10:13`), so the member
+///   knows which words they chose, without cutting their words short;
+/// * otherwise (words of their own, too long, or no words at all, only a
+///   picture) nothing.
+pub fn shield_text(passage: &str, reference: &str, source: &str) -> Option<String> {
+    if passage.is_empty() {
+        return None;
+    }
+    let attribution = match (reference.is_empty(), source.is_empty()) {
+        (false, false) => format!("{reference} · {source}"),
+        (false, true) => reference.to_owned(),
+        (true, false) => source.to_owned(),
+        (true, true) => String::new(),
+    };
+    if passage.chars().count() + attribution.chars().count() <= SHIELD_WORDS_MAX_CHARS {
+        return Some(if attribution.is_empty() {
+            passage.to_owned()
+        } else {
+            format!("{passage}\n{attribution}")
+        });
+    }
+    (!reference.is_empty()).then(|| reference.to_owned())
 }
 
 /// The web list's part of the tunnel's filter.
@@ -427,9 +502,10 @@ impl FaroCore {
         let Some(raw) = lock(&self.store).get_raw(BLOCK_STATE)? else {
             return Ok(none());
         };
-        let state: BlockState = serde_json::from_str(&raw).map_err(|_| FaroError::Integrity {
-            message: "the saved web block list can't be read".into(),
-        })?;
+        let mut state: BlockState =
+            serde_json::from_str(&raw).map_err(|_| FaroError::Integrity {
+                message: "the saved web block list can't be read".into(),
+            })?;
         state
             .verify(&pins(&e))
             .map_err(|err| FaroError::Integrity {
@@ -440,6 +516,42 @@ impl FaroCore {
                 .map_err(FaroError::storage)?,
             list_version: state.applied_version(),
         })
+    }
+}
+
+#[uniffi::export]
+impl FaroCore {
+    /// The words the member chose for their own block screen, for the web
+    /// list in force (module docs), or `None`: no list, a list without
+    /// words, or words with nothing a shield can show ([`shield_text`]).
+    /// Reads only and needs no key, like [`FaroCore::web_filter`]. A saved
+    /// state that can't be read or doesn't verify is an
+    /// [`FaroError::Integrity`]: the caller shows the plain shield. For the
+    /// member's own shield only: never log it.
+    pub fn shield_words(&self) -> Result<Option<ShieldWords>, FaroError> {
+        let Some(e) = lock(&self.store).get::<Enrollment>(crate::store::ENROLLMENT)? else {
+            return Ok(None);
+        };
+        let Some(raw) = lock(&self.store).get_raw(BLOCK_STATE)? else {
+            return Ok(None);
+        };
+        let mut state: BlockState =
+            serde_json::from_str(&raw).map_err(|_| FaroError::Integrity {
+                message: "the saved web block list can't be read".into(),
+            })?;
+        state
+            .verify(&pins(&e))
+            .map_err(|err| FaroError::Integrity {
+                message: format!("the saved web block list doesn't verify: {err}"),
+            })?;
+        Ok(state.screen().and_then(|s| {
+            shield_text(&s.passage, &s.reference, &s.source).map(|text| ShieldWords {
+                passage: s.passage.clone(),
+                reference: s.reference.clone(),
+                source: s.source.clone(),
+                text,
+            })
+        }))
     }
 }
 

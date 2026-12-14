@@ -158,6 +158,11 @@
 				/>
 				{#if labelError}<span class="field-error" id="passkey-label-error">{labelError}</span>{/if}
 			</div>
+			<p class="muted small">
+				When you're asked where to save it, choose your phone's or computer's own passkeys, or a
+				security key. Passkeys kept in some password managers, such as Bitwarden, can't open your
+				keys yet.
+			</p>
 			<div class="actions">
 				<button class="secondary" type="submit" disabled={busy || removing !== ''}>
 					{busy ? 'Waiting for your passkey…' : 'Add a passkey'}

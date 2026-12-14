@@ -72,7 +72,10 @@ pub mod store;
 pub mod types;
 
 pub use crate::core::FaroCore;
-pub use block::{union_filter_config, WebFilter, WebListStatus, WebUnblock};
+pub use block::{
+    shield_text, union_filter_config, ShieldWords, WebFilter, WebListStatus, WebUnblock,
+    SHIELD_WORDS_MAX_CHARS,
+};
 pub use dnsfilter::{DnsFilter, DnsFilterStatus, DnsStep, TunnelNetwork, UpstreamServer};
 pub use error::FaroError;
 pub use keys::{KeyStore, KeyStoreError, MemoryKeyStore};

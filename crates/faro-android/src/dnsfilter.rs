@@ -163,6 +163,12 @@ pub struct DnsFilterStatus {
     /// Why there is no domain list, if there is none. A reason, never a
     /// path.
     pub domains_error: Option<String>,
+    /// The version of the block list this filter was last given
+    /// ([`DnsFilter::set_filter`]), `None` before the first. Compared with
+    /// the core's ([`crate::FaroAndroid::block_filter`]), it tells a list
+    /// that hasn't reached the phone from one that hasn't reached the
+    /// running filter.
+    pub list_version: Option<u64>,
     /// Whether the block list in force was refused, and the defaults (the
     /// always-blocked names only) are in use.
     pub filter_refused: bool,
@@ -502,6 +508,7 @@ impl DnsFilter {
         DnsFilterStatus {
             domains_version: inner.version.clone(),
             domains_error: inner.domains_error.clone(),
+            list_version: inner.filter.list_version,
             filter_refused: inner.filter_refused,
             blocked_categories: engine
                 .filter()
@@ -591,6 +598,10 @@ mod tests {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(198, 18, 0, 1), 40000));
 
     fn query_message(id: u16, name: &str) -> Vec<u8> {
+        query_message_of_type(id, name, 1)
+    }
+
+    fn query_message_of_type(id: u16, name: &str, qtype: u16) -> Vec<u8> {
         let mut m = vec![
             (id >> 8) as u8,
             id as u8,
@@ -609,7 +620,9 @@ mod tests {
             m.push(label.len() as u8);
             m.extend_from_slice(label.as_bytes());
         }
-        m.extend_from_slice(&[0, 0, 1, 0, 1]);
+        m.push(0);
+        m.extend_from_slice(&qtype.to_be_bytes());
+        m.extend_from_slice(&[0, 1]);
         m
     }
 
@@ -660,6 +673,75 @@ mod tests {
             1,
             "an allowed name is not a block"
         );
+    }
+
+    /// The list a tester used on a Samsung phone (2026-12-14): `youtube.com`
+    /// blocked, `accounts.youtube.com` allowed. Every lookup a browser makes
+    /// for the site, to either of the tunnel's DNS addresses, for addresses
+    /// (A, AAAA) and for the HTTPS record Chrome asks for first, gets
+    /// `NXDOMAIN`.
+    #[test]
+    fn a_blocked_site_is_blocked_for_every_lookup_a_browser_makes() {
+        let f = DnsFilter::new(None);
+        f.set_upstreams(vec!["192.0.2.53".into()]);
+        f.set_filter(BlockFilter {
+            allowed: vec!["accounts.youtube.com".into()],
+            ..filter(&["youtube.com"])
+        });
+        let phone_v6 = SocketAddr::new(IpAddr::V6(tunnel::TUNNEL_V6), 40001);
+        let dns_v4 = SocketAddr::new(IpAddr::V4(tunnel::DNS_V4), 53);
+        let dns_v6 = SocketAddr::new(IpAddr::V6(tunnel::DNS_V6), 53);
+        let names = [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "WWW.YouTube.com",
+        ];
+        let mut id = 0;
+        for name in names {
+            for qtype in [1u16, 28, 65] {
+                for (from, to) in [(PHONE, dns_v4), (phone_v6, dns_v6)] {
+                    id += 1;
+                    let q = packet::build_udp(from, to, &query_message_of_type(id, name, qtype))
+                        .expect("builds");
+                    let step = f.handle_packet(q, NOW, true);
+                    assert_eq!(
+                        reply_rcode(&step),
+                        3,
+                        "{name} type {qtype} to {to}: {step:?}"
+                    );
+                }
+            }
+        }
+        // The block list comes before the allow list (BLOCKING.md §5): an
+        // allowed site under a blocked one stays blocked.
+        let step = f.handle_packet(query_packet(100, "accounts.youtube.com"), NOW, true);
+        assert_eq!(reply_rcode(&step), 3, "{step:?}");
+        // A name that only ends in the same letters is not the site.
+        let step = f.handle_packet(query_packet(101, "notyoutube.com"), NOW, true);
+        assert!(matches!(step, DnsStep::Send { .. }), "{step:?}");
+    }
+
+    #[test]
+    fn the_status_says_which_list_the_running_filter_has() {
+        let f = DnsFilter::new(None);
+        assert_eq!(f.status().list_version, None);
+        f.set_filter(BlockFilter {
+            list_version: Some(4),
+            ..filter(&["blocked.example"])
+        });
+        let s = f.status();
+        assert_eq!(s.list_version, Some(4));
+        assert!(!s.filter_refused);
+        // A list the filter can't use is still the list it was given, and
+        // says so.
+        f.set_filter(BlockFilter {
+            list_version: Some(5),
+            ..filter(&["not a name"])
+        });
+        let s = f.status();
+        assert_eq!(s.list_version, Some(5));
+        assert!(s.filter_refused);
     }
 
     #[test]
@@ -757,6 +839,9 @@ mod tests {
         );
         let scoped = parse_upstream("fe80::1%4").unwrap();
         assert_eq!(server_record(&scoped).scope_id, 4);
+        // Java's `Inet6Address.getHostAddress` can name the interface
+        // instead; the VPN service passes the number (`scopeId`).
+        assert_eq!(parse_upstream("fe80::1%wlan0"), None);
         assert_eq!(parse_upstream("not an address"), None);
     }
 }

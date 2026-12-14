@@ -1497,3 +1497,79 @@ proptest! {
         }
     }
 }
+
+// ---- workarounds (BLOCKING.md §5) ----
+
+/// `workarounds` (web archives, proxies) blocks only when the member's
+/// list names it, even on the iPhone, where only `adult` is always on. A
+/// blocked lookup is counted under its name, its host is never itemised,
+/// and a run of them never makes a burst: it is a blocking choice, not a
+/// sign of anything.
+#[test]
+fn workarounds_only_block_and_count() {
+    let mut b = DomainCategorizerBuilder::new();
+    b.add_domain("porn.test", Category::Adult).unwrap();
+    b.add_domain("web.archive.test", Category::Workarounds)
+        .unwrap();
+    b.add_domain("proxy.test", Category::Workarounds).unwrap();
+    b.add_domain("both.test", Category::Adult).unwrap();
+    b.add_domain("both.test", Category::Workarounds).unwrap();
+    let bundle = b.build().unwrap();
+    let workarounds = Some((
+        BlockCategory::Bundle(Category::Workarounds),
+        BlockReason::Category,
+    ));
+
+    for options in [FilterOptions::EXACT, FilterOptions::IPHONE] {
+        let off = Filter::with_options(bundle.clone(), &FilterConfig::default(), options).unwrap();
+        assert_eq!(blocked(&off, "web.archive.test"), None);
+        assert_eq!(blocked(&off, "a.proxy.test"), None);
+        let on = Filter::with_options(
+            bundle.clone(),
+            &FilterConfig {
+                categories: [Category::Workarounds].into(),
+                ..Default::default()
+            },
+            options,
+        )
+        .unwrap();
+        assert_eq!(blocked(&on, "web.archive.test"), workarounds);
+        assert_eq!(blocked(&on, "x.proxy.test"), workarounds);
+        assert!(on.blocked_categories().contains(&Category::Workarounds));
+    }
+    // A name in both categories is counted as adult, as it always was.
+    let both = Filter::with_options(
+        bundle.clone(),
+        &FilterConfig {
+            categories: [Category::Adult, Category::Workarounds].into(),
+            ..Default::default()
+        },
+        FilterOptions::EXACT,
+    )
+    .unwrap();
+    assert_eq!(
+        blocked(&both, "both.test"),
+        Some((
+            BlockCategory::Bundle(Category::Adult),
+            BlockReason::Category
+        ))
+    );
+
+    let w = BlockCategory::Bundle(Category::Workarounds);
+    assert_eq!(w.to_string(), "workarounds");
+    assert_eq!("workarounds".parse::<BlockCategory>().unwrap(), w);
+    assert!(!crate::counters::itemises_hosts(w));
+    let mut c = Counters::new();
+    let mut burst = BurstDetector::new();
+    for i in 0..(BURST_MIN_LOOKUPS as i64 * 4) {
+        let host = format!("h{i}.proxy{i}.test");
+        c.record(T0 + i * 1_000, &host, w);
+        assert!(burst.observe(T0 + i * 1_000, &host, w, true).is_none());
+    }
+    let s = c.take_closed(T0 + 600_000);
+    assert_eq!(
+        s[0].by_category["workarounds"],
+        BURST_MIN_LOOKUPS as u32 * 4
+    );
+    assert!(s[0].hosts.is_empty());
+}

@@ -241,9 +241,15 @@ fn a_change_is_reapplied_once_then_reported_once() {
     w.set_servers("wifi", None);
     assert!(check(&mut k, &w, true, 6 * MIN).signals.is_empty());
     assert_eq!(w.servers("wifi"), Some(lo()));
-    // In place for 10 minutes: seen on. A change after that is quiet again.
-    assert!(check(&mut k, &w, true, 7 * MIN).signals.is_empty());
-    assert!(check(&mut k, &w, true, 17 * MIN).signals.is_empty());
+    // In place for 10 minutes: seen on, and said so once. A change after
+    // that is quiet again.
+    let out = check(&mut k, &w, true, 7 * MIN);
+    assert!(out.signals.is_empty());
+    assert_eq!(out.restored, None, "not in place long enough yet");
+    let on = check(&mut k, &w, true, 17 * MIN);
+    assert!(on.signals.is_empty());
+    assert_eq!(on.restored, Some(FilterOffCause::DnsChanged));
+    assert_eq!(check(&mut k, &w, true, 18 * MIN).restored, None);
     w.set_servers("wifi", Some(vec![ip("8.8.8.8")]));
     assert!(check(&mut k, &w, true, 18 * MIN).signals.is_empty());
     // The original is still the one from before Faro.
@@ -310,13 +316,17 @@ fn encrypted_dns_and_other_vpns_are_confirmed_then_reported_once() {
     assert!(check(&mut k, &w, true, 2 * MIN).signals.is_empty());
     // While it is reported off, a VPN or a change says nothing more.
     w.dns.change(|s| s.snapshot.other_vpn = true);
-    assert!(check(&mut k, &w, true, 3 * MIN).signals.is_empty());
-    // Seen on again.
+    let out = check(&mut k, &w, true, 3 * MIN);
+    assert!(out.signals.is_empty());
+    assert_eq!(out.restored, None, "still off");
+    // Seen on again, and said so.
     w.dns.change(|s| {
         s.snapshot.encrypted_dns = false;
         s.snapshot.other_vpn = false;
     });
-    assert!(check(&mut k, &w, true, 4 * MIN).signals.is_empty());
+    let on = check(&mut k, &w, true, 4 * MIN);
+    assert!(on.signals.is_empty());
+    assert_eq!(on.restored, Some(FilterOffCause::EncryptedDns));
     // Another VPN, now, is reported.
     w.dns.change(|s| s.snapshot.other_vpn = true);
     assert!(check(&mut k, &w, true, 5 * MIN).signals.is_empty());

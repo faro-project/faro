@@ -30,8 +30,8 @@
 # of crates/faro-detect/domains/sources.toml and with no refused source,
 # and notices/domains.txt with every source's attribution and the licence
 # texts. The slice for this Mac's architecture must load it as the service
-# does (faro-service domains-check: faro_detect::load_domains), with adult
-# and gambling sources, each of them named in the notice.
+# does (faro-service domains-check: faro_detect::load_domains), with adult,
+# gambling and workarounds sources, each of them named in the notice.
 #
 #   installers/macos/check-pkg.sh target/pkg/Faro-<version>[-dev].pkg
 #   installers/macos/check-pkg.sh --arch arm64 target/pkg/Faro-<version>-dev.pkg
@@ -307,7 +307,7 @@ if [[ ",$want_archs," == *",$host_arch,"* ]]; then
     echo "$check"
     got="$(echo "$check" | awk '$1 == "domains" { print $2 }')"
     [[ "$got" == "$domains_version" ]] || fail "domains-check loaded version \"$got\" (want $domains_version)"
-    for category in adult gambling; do
+    for category in adult gambling workarounds; do
         echo "$check" | awk -v c="$category" '$1 == "source" && $3 == c { found = 1 } END { exit !found }' \
             || fail "the packaged domain list has no $category source"
     done

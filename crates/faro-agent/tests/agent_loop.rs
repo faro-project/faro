@@ -1316,3 +1316,192 @@ async fn the_address_bar_is_read_fast_while_a_browser_is_in_front() {
     drop(conn);
     let _ = h.exit_after_stop().await;
 }
+
+// ---- the member's words on the block screen (docs/BLOCKING.md §9.1) --------
+
+use faro_platform::{Chosen, Words};
+use faro_proto::screen::ArtSet;
+
+fn block_words(passage: &str, reference: &str, source: &str, art: &str) -> ServiceMsg {
+    ServiceMsg::BlockWords {
+        passage: passage.into(),
+        reference: reference.into(),
+        source: source.into(),
+        art: art.into(),
+    }
+}
+
+const PASSAGE: &str = "No temptation has seized you except what is common to man.";
+
+/// Whether `caption` is one of `set`'s pictures (the day may turn while the
+/// test runs, so not which one).
+fn in_set(set: ArtSet, caption: &str) -> bool {
+    faro_art::set(set).iter().any(|w| w.caption() == caption)
+}
+
+/// The words that arrive before a block are on the block screen, with the
+/// day's picture of the chosen set.
+#[tokio::test]
+async fn the_members_words_and_picture_are_on_the_block_screen() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&block_words(
+        PASSAGE,
+        "1 Corinthians 10:13",
+        "BSB",
+        "engravings_no_christ",
+    ))
+    .await
+    .unwrap();
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+
+    let chosen = screen.log().chosen;
+    assert_eq!(
+        chosen.words,
+        Words::new(PASSAGE, "1 Corinthians 10:13", "BSB")
+    );
+    let art = chosen.art.expect("a picture");
+    assert!(in_set(ArtSet::EngravingsNoChrist, &art.caption), "{art:?}");
+    let work = faro_art::works()
+        .iter()
+        .find(|w| w.caption() == art.caption)
+        .unwrap();
+    assert!(!work.depicts_christ);
+    assert_eq!(art.alt, work.alt);
+    assert_eq!(art.jpeg, work.jpeg);
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// Words cleared by the service are gone from a screen that is up, and
+/// from the next one.
+#[tokio::test]
+async fn cleared_words_leave_the_plain_block_screen() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&block_words(PASSAGE, "", "", "engravings"))
+        .await
+        .unwrap();
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert!(screen.log().chosen.words.is_some());
+
+    conn.send(&block_words("", "", "", "none")).await.unwrap();
+    until("the words to go from the screen that is up", || {
+        screen.log().chosen.is_empty()
+    })
+    .await;
+
+    conn.send(&ServiceMsg::Unblocked).await.unwrap();
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert_eq!(screen.log().chosen, Chosen::default());
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// An art set this agent doesn't know is no picture; the words still show.
+/// And a reference with no passage is no words.
+#[tokio::test]
+async fn an_unknown_art_set_is_no_picture_but_the_words_stay() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&block_words(
+        "Words of my own & nobody else's.",
+        "",
+        "",
+        "icons_2",
+    ))
+    .await
+    .unwrap();
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    let chosen = screen.log().chosen;
+    assert_eq!(chosen.art, None);
+    assert_eq!(
+        chosen.words.map(|w| w.passage),
+        Some("Words of my own & nobody else's.".to_owned())
+    );
+
+    conn.send(&block_words("", "Psalm 46:10", "BSB", "engravings"))
+        .await
+        .unwrap();
+    until("a picture with no words", || {
+        let c = screen.log().chosen;
+        c.words.is_none() && c.art.is_some()
+    })
+    .await;
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// Before any words, and after the service is lost, there are none: the
+/// service sends them again after each `Welcome`.
+#[tokio::test]
+async fn words_last_for_the_connection_only() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert!(screen.log().chosen.is_empty(), "none before any arrive");
+    conn.send(&block_words(PASSAGE, "", "", "none"))
+        .await
+        .unwrap();
+    until("the words to arrive", || {
+        screen.log().chosen.words.is_some()
+    })
+    .await;
+    drop(conn);
+
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert!(screen.log().chosen.is_empty(), "{:?}", screen.log().chosen);
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// `BlockWords` that break the rules of a block screen's words are refused
+/// by the codec like any invalid message from the service: the agent drops
+/// the connection, draws nothing of them, and connects again.
+#[tokio::test]
+async fn invalid_words_are_never_drawn() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+
+    // `BlockWords { passage: "a\nb", reference: "", source: "", art:
+    // "none" }`, written by hand: the service's codec won't send it.
+    let payload = [9u8, 3, b'a', b'\n', b'b', 0, 0, 4, b'n', b'o', b'n', b'e'];
+    let mut frame = b"FARO".to_vec();
+    frame.extend_from_slice(&faro_ipc::PROTOCOL_VERSION.to_be_bytes());
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&payload);
+    let mut raw = conn.into_inner();
+    raw.write_all(&frame).await.unwrap();
+    // The agent hangs up: the rest of what it sent, then the end.
+    let mut rest = Vec::new();
+    tokio::time::timeout(WAIT, raw.read_to_end(&mut rest))
+        .await
+        .expect("the agent closes the connection")
+        .ok();
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    assert!(screen.log().chosen.words.is_none());
+
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    assert!(screen.log().chosen.is_empty());
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}

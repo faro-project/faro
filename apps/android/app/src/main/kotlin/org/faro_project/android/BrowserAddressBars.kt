@@ -34,9 +34,10 @@ object BrowserAddressBars {
             "us.spotco.fennec_dos", "io.github.forkmaintainers.iceraven",
             "org.torproject.torbrowser",
         )) put(p, firefox)
-        // Samsung Internet.
+        // Samsung Internet. `location_bar_edit_text` is the id widely reported for it; `url_bar` is the
+        // Chromium id it is built on, tried second. Neither has been checked on a phone yet.
         for (p in listOf("com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.beta")) {
-            put(p, listOf("{pkg}:id/location_bar_edit_text"))
+            put(p, listOf("{pkg}:id/location_bar_edit_text", "{pkg}:id/url_bar"))
         }
         // Opera.
         for (p in listOf("com.opera.browser", "com.opera.browser.beta", "com.opera.mini.native")) {

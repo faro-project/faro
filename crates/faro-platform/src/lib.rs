@@ -27,7 +27,9 @@ pub mod ui;
 pub mod vpn;
 pub mod zipw;
 
-pub use block_screen::{BlockScreen, BrowserWindow, NoBlockScreen, Placement, ScreenRect};
+pub use block_screen::{
+    Art, BlockScreen, BrowserWindow, Chosen, NoBlockScreen, Placement, ScreenRect, Words,
+};
 pub use display_health::{DisplayHealth, DISPLAY_FAIL_AFTER};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 pub use frame::{fit_within, Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
@@ -112,6 +114,13 @@ pub trait SessionState: Send {
 /// Polls OS-specific tamper and context signals (§3.7).
 pub trait TamperSignals: Send {
     fn poll(&mut self) -> Vec<TamperSignal>;
+    /// Signals whose condition, raised earlier by [`Self::poll`], has ended
+    /// since the last call (Android's web filter on again). Only fields
+    /// that name the condition matter (a `permission`); the rest are
+    /// ignored. Most platforms have none.
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        Vec::new()
+    }
 }
 
 /// Opaque OS session identifier (Windows session id, macOS/Linux uid+seat).

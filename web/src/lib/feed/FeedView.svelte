@@ -210,8 +210,7 @@
 	{#if f.error}
 		<div class="notice error" role="alert">
 			<p>
-				{#if who}<strong>{who}:</strong>
-				{/if}{f.error}
+				{#if who}<strong>{who}:</strong>{' '}{/if}{f.error}
 			</p>
 		</div>
 	{:else if f.items}
@@ -252,12 +251,12 @@
 		{#if f.lagging.length}
 			<div class="notice warn">
 				{#each f.lagging as w (w)}<p>
-						{#if who}<strong>{who}:</strong>
-						{/if}{w}
+						{#if who}<strong>{who}:</strong>{' '}{/if}{w}
 					</p>{/each}
 				<p class="muted small">
-					A computer takes up a new list within a few minutes of reaching its server. Until it does,
-					the older list is what it blocks.
+					A computer takes up a new list within seconds while it is online, an Android phone while
+					its screen is on (or when it next comes on), and an iPhone within 5 minutes while it is
+					awake. Until it does, the older list is what it blocks.
 				</p>
 			</div>
 		{/if}
@@ -411,6 +410,7 @@
 			bodyTitle(o.body, f.device(e.device_id), f.platform(e.device_id))) ||
 		d.title}
 	{@const done = f.resolved(e)}
+	{@const now = v.status === 'failed' ? undefined : f.nowOf(e)}
 	{@const x = f.explanations[k]}
 	<li class="tone-{d.tone}" class:resolved={done}>
 		<div class="entry">
@@ -500,6 +500,14 @@
 						<p class="muted small">{FAILURE_TEXT.unreadable}</p>
 					{/snippet}
 				</svelte:boundary>
+
+				{#if now}
+					<!-- How things stand now (now.ts): context next to the alert, which keeps its meaning. -->
+					<p class="now small now-{now.tone}">
+						<Icon name={now.tone === 'good' ? 'check' : 'alert'} />
+						<span><strong>Now:</strong> {now.text}</span>
+					</p>
+				{/if}
 
 				{#if x}
 					<div class="explanation small">
@@ -632,8 +640,10 @@
 									<strong>Daily reports</strong>
 								</div>
 								<div class="row-meta">
-									{#if multi}<span class="who">{f.source.name}</span> ·
-									{/if}{plural(it.rows.length, 'device')}:
+									{#if multi}<span class="who">{f.source.name}</span> ·{' '}{/if}{plural(
+										it.rows.length,
+										'device'
+									)}:
 									{it.rows.map((r) => f.device(r.e.device_id)).join(', ')}
 								</div>
 								<button
@@ -880,6 +890,33 @@
 	.unverified {
 		color: var(--danger);
 		margin: 0.35rem 0 0;
+	}
+
+	/* How an "off" alert stands now (now.ts). */
+	.now {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.4rem;
+		margin: 0.4rem 0 0;
+		padding: 0.35rem 0.55rem;
+		border-radius: 6px;
+		background: var(--warn-bg);
+		overflow-wrap: anywhere;
+	}
+
+	.now :global(.icon) {
+		flex: none;
+		margin-top: 0.15rem;
+		color: var(--warn);
+	}
+
+	.now-good :global(.icon) {
+		color: var(--ok);
+	}
+
+	.now-good {
+		background: none;
+		padding-left: 0;
 	}
 
 	.gaps {

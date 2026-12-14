@@ -242,3 +242,23 @@ test('an ally who left, was removed, or replaced their key reads differently', (
 	assert.equal(own.title, 'Sam replaced their keys');
 	assert.match(own.text ?? '', /All of their allies/);
 });
+
+test('a restored body names what is back', () => {
+	const back = (signal: string, permission?: string): EventBody => ({
+		type: 'restored',
+		signal,
+		...(permission ? { permission } : {})
+	});
+	assert.equal(
+		bodyTitle(back('permission_revoked', 'screen_recording'), 'Laptop-X'),
+		'Laptop-X: Screen Recording is back on'
+	);
+	assert.equal(bodyTitle(back('filter_off'), 'Phone-X'), "Phone-X: Faro's web filter is back on");
+	assert.equal(
+		bodyTitle(back('capture_failing'), 'Laptop-X'),
+		'Laptop-X: Faro can see the screen again'
+	);
+	// A signal this page doesn't know still reads.
+	assert.equal(bodyTitle(back('something_new'), 'Laptop-X'), 'Laptop-X: monitoring resumed');
+	assert.match(describeBody(back('filter_off'), 'Phone-X')[0], /^Phone-X reported this back/);
+});

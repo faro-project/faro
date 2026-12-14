@@ -182,6 +182,12 @@ pub enum SourceEvent {
         signal: TamperSignal,
         account: Option<String>,
     },
+    /// The condition of `signal`, reported earlier, has ended (Android's
+    /// web filter on again): a `restored` event (PROTOCOL.md §3.7).
+    Restored {
+        signal: TamperSignal,
+        account: Option<String>,
+    },
 }
 
 impl fmt::Debug for SourceEvent {
@@ -250,6 +256,11 @@ impl fmt::Debug for SourceEvent {
                 .field("signal", signal)
                 .field("account", account)
                 .finish(),
+            SourceEvent::Restored { signal, account } => f
+                .debug_struct("Restored")
+                .field("signal", &signal.name())
+                .field("account", account)
+                .finish(),
         }
     }
 }
@@ -281,6 +292,17 @@ pub trait BlockScreenHost: Send + Sync {
     /// Whether that DNS filter is running now. Bypasses are only checked
     /// while it is.
     fn set_layer1_running(&self, _running: bool) {}
+    /// The words and art the member chose for their own block screen
+    /// (BLOCKING.md §9.1), for the list in force, or `None`: drawn with
+    /// the block screen and nowhere else. The default has none.
+    fn words(&self) -> Option<crate::runtime::BlockWords> {
+        None
+    }
+    /// Follows [`Self::words`]: changes when the words do (after the block
+    /// list state is saved). `None` from a host that has no words to give.
+    fn words_feed(&self) -> Option<watch::Receiver<Option<crate::runtime::BlockWords>>> {
+        None
+    }
 }
 
 /// The channels a running source uses.

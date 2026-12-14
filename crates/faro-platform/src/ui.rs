@@ -85,6 +85,10 @@ pub struct StatusMenu {
     pub fix: Option<StatusFix>,
     /// "Open Faro" opens this; hidden without one.
     pub web_app: Option<String>,
+    /// "Enroll this computer…" is offered: only while the computer is not
+    /// enrolled. Hidden otherwise (and without an enroll handler on the OS
+    /// crate's `SessionUi`).
+    pub enroll: bool,
     /// The About window.
     pub about_title: String,
     pub about_body: String,
@@ -108,6 +112,7 @@ impl StatusMenu {
             problem: false,
             fix: None,
             web_app: None,
+            enroll: false,
             about_title: "About Faro".to_owned(),
             about_body: String::new(),
             report: None,
@@ -194,6 +199,7 @@ mod tests {
         assert_eq!(m.line, STATUS_STARTING);
         assert!(!m.problem);
         assert!(m.fix.is_none() && m.web_app.is_none() && m.report.is_none());
+        assert!(!m.enroll);
         assert!(m.reach_out.is_none() && m.web.is_empty());
     }
 }

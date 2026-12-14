@@ -183,6 +183,29 @@ final class FaroKitTests: TemporaryRootTestCase {
         }
     }
 
+    func testShieldSubtitleWithTheMembersWords() {
+        XCTAssertEqual(ShieldText.shownSubtitle(words: nil), ShieldText.subtitle)
+        XCTAssertEqual(ShieldText.shownSubtitle(words: ""), ShieldText.subtitle)
+        XCTAssertEqual(
+            ShieldText.shownSubtitle(words: "Be still, and know.\nPsalm 46:10 · BSB"),
+            "You chose to block this.\n\nBe still, and know.\nPsalm 46:10 · BSB")
+    }
+
+    func testShieldWordsAreLeftForTheShieldAndRemoved() throws {
+        let group = AppGroup(root: root)
+        try group.prepare()
+        XCTAssertNil(ShieldWordsFile.read(group: group))
+        ShieldWordsFile.save("1 Corinthians 10:13", group: group)
+        XCTAssertEqual(ShieldWordsFile.read(group: group), "1 Corinthians 10:13")
+        XCTAssertTrue(Backups.isExcluded(group.shieldWordsFile))
+        ShieldWordsFile.save(nil, group: group)
+        XCTAssertNil(ShieldWordsFile.read(group: group))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: group.shieldWordsFile.path))
+        // Anything longer than the core writes is not read.
+        try Data(String(repeating: "a", count: ShieldWordsFile.maxBytes + 1).utf8).write(to: group.shieldWordsFile)
+        XCTAssertNil(ShieldWordsFile.read(group: group))
+    }
+
     func testCounterAddsUp() throws {
         let counter = try Counter(group: AppGroup(root: root), name: "shield_shown")
         XCTAssertEqual(counter.value(), 0)

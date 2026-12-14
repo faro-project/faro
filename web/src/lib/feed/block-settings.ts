@@ -16,7 +16,8 @@ import { hours, moved, state, type SettingChangeEntry, type Tense } from './ios-
 const CATEGORY_NAME: Record<string, string> = {
 	adult: 'Adult sites',
 	gambling: 'Gambling sites',
-	proxy_vpn: 'Proxy and VPN sites'
+	proxy_vpn: 'Proxy and VPN sites',
+	workarounds: 'Archive and proxy sites'
 };
 
 export function isBlockKey(key: string): boolean {
@@ -129,6 +130,23 @@ export function lagText(name: string, applied: number | undefined, latest: numbe
 	return applied === undefined
 		? `${name} has not reported a block list yet; the latest is ${latest}.`
 		: `${name} has block list ${applied}; the latest is ${latest}.`;
+}
+
+/**
+ * How soon a device of this platform takes up a list it hasn't got yet
+ * (docs/BLOCKING.md §6.3), for the lag warning: a computer on its live
+ * connection, an Android phone while its screen is on, an iPhone after its
+ * heartbeat.
+ */
+export function takeUpText(platform: string): string {
+	switch (platform) {
+		case 'android':
+			return 'An Android phone takes up a new list within seconds while its screen is on, otherwise when the screen next comes on or within 5 minutes.';
+		case 'ios':
+			return 'An iPhone takes up a new list within 5 minutes while it is awake, and when it wakes.';
+		default:
+			return 'A computer takes up a new list within seconds while it is online, or within 5 minutes if its connection to the server is limited.';
+	}
 }
 
 /**

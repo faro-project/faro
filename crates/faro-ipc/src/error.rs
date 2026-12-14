@@ -108,6 +108,11 @@ pub enum IpcError {
         field: &'static str,
         why: &'static str,
     },
+    /// A `BlockWords` message breaks the rules of a block screen's words
+    /// (`faro_proto::screen::validate_words`). The error names the field,
+    /// never the words.
+    #[error("block screen words: {0}")]
+    InvalidBlockWords(#[source] faro_proto::screen::BlockScreenError),
     /// The service told the agent to stop.
     #[error("peer requested shutdown: {0:?}")]
     PeerShutdown(ShutdownReason),

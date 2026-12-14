@@ -48,6 +48,7 @@ pub mod foreground;
 #[cfg(windows)]
 pub mod harden;
 pub mod layout;
+pub mod picture;
 #[cfg(windows)]
 pub mod registry;
 #[cfg(windows)]

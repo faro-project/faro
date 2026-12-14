@@ -15,6 +15,10 @@ workspace = true
 [dependencies]
 faro-platform.workspace = true
 tracing.workspace = true
+# The block screen's picture (`picture`), decoded without WIC, whose codecs
+# are found by COM registration (see `picture`). Already in the workspace:
+# the server decodes JPEGs with it.
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "x86"] }
 
 # Everything else is Windows-only; on other targets this crate is only
 # `layout` and the pure half of `dns`.
@@ -77,6 +81,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+# The bundled pictures, for `picture`'s tests and the block screen probe.
+faro-art.workspace = true
 tempfile.workspace = true
 # The `win_session_ui` example logs to stderr.
 tracing-subscriber.workspace = true

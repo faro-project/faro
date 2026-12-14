@@ -1,7 +1,7 @@
 // The copy of the unlocked keys that Faro Ally can keep on the device, to
 // unlock with a fingerprint or face instead of a passphrase
 // (docs/ALLY-APP.md §9.3). The app's core seals it to the device's secure
-// hardware and keeps it in the system's keychain; this is only what the
+// hardware and keeps it in the app's secret store; this is only what the
 // copy holds and how it becomes the unlocked keys again.
 //
 // A copy is the account's 32-byte seed and nothing else (PROTOCOL.md
@@ -64,9 +64,38 @@ export function bioName(method: BioMethod | null): string {
 			return 'Optic ID';
 		case 'windows_hello':
 			return 'Windows Hello';
+		// Android's prompt asks for "fingerprint or face" in its own words, and
+		// the app can't tell which of the two the phone's strong sensor is.
 		case 'android_biometric':
 			return 'your fingerprint or face';
 		default:
 			return 'your fingerprint or face';
 	}
+}
+
+/** [`bioName`], to start a sentence or a heading: "Your fingerprint or face". */
+export function bioTitle(method: BioMethod | null): string {
+	const name = bioName(method);
+	return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** Where the device's sealed copy of the keys is kept, in the system's words. */
+export function bioPlace(method: BioMethod | null): string {
+	switch (method) {
+		case 'windows_hello':
+			return "Windows' Credential Manager on this device";
+		case 'android_biometric':
+			return "Faro Ally's own storage on this device";
+		default:
+			return "this device's keychain";
+	}
+}
+
+/**
+ * Whether turning it on asks for the check itself. On Apple devices sealing
+ * uses only the enclave key's public half; Windows Hello and Android's
+ * Keystore key need a check to seal too (docs/ALLY-APP.md §9.3).
+ */
+export function bioAsksToTurnOn(method: BioMethod | null): boolean {
+	return method === 'windows_hello' || method === 'android_biometric';
 }

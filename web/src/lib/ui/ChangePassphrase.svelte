@@ -120,7 +120,7 @@
 				mode === 'remove'
 					? {
 							noPassphrase: true,
-							bio: bioOn ? biometricUnlock.name : passkeys ? 'Your passkey' : null,
+							bio: bioOn ? biometricUnlock.title : passkeys ? 'Your passkey' : null,
 							problem: ''
 						}
 					: null;
@@ -202,7 +202,7 @@
 				<p>
 					Your keys will have no passphrase.
 					{bioOn
-						? `${biometricUnlock.name} opens them on this device.`
+						? `${biometricUnlock.title} opens them on this device.`
 						: 'Your passkey opens them on this device.'}
 					Anywhere else, and here if that stops working, only the recovery code does.
 				</p>

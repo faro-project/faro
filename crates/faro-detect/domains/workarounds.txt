@@ -1,0 +1,80 @@
+# Faro's "workarounds" list: sites whose main purpose is to show you other
+# sites, so that a site blocked by name can still be seen through them
+# (docs/BLOCKING.md §5).
+#
+# The rule for a name to be here: the site exists to fetch, store or relay
+# other sites' pages and show them under its own name. That is web archives
+# and caches, web proxies, and services that fetch a page and serve it again
+# (a translator's proxy for whole pages). Each entry has a one-line reason.
+# Not here: search engines, VPN providers' own sites, a translator's front
+# page (translating typed text still works), and anything whose main purpose
+# is something else. A host that also serves what many other sites need is
+# left out even if it re-serves pages: cdn.ampproject.org, Google's AMP
+# cache, is also where every AMP page loads its scripts from.
+#
+# One name per line; a name also covers everything under it
+# (web.archive.org covers any.web.archive.org). Written and kept by the
+# Faro project, under the MIT licence: see sources.toml.
+
+# --- Web archives and caches ---------------------------------------------
+
+# The Wayback Machine. Only its hosts are listed, not archive.org, whose
+# books, audio, video and software stay reachable. Listing web.archive.org
+# also blocks the Wayback's Save Page Now and its search, which are there.
+web.archive.org
+# The Wayback Machine's older name, which forwards to web.archive.org.
+wayback.archive.org
+# Archive-It, the Internet Archive's Wayback for libraries and institutions.
+wayback.archive-it.org
+# archive.today, which stores copies of pages on request, and its mirrors.
+archive.today
+archive.ph
+archive.is
+archive.li
+archive.vn
+archive.fo
+archive.md
+# Ghostarchive, a store of copies of pages and videos.
+ghostarchive.org
+# WebCite, an archive of cited pages.
+webcitation.org
+# Perma.cc, an archive of cited pages, used by courts and journals.
+perma.cc
+# Memento Time Travel, which finds and shows archived copies from many archives.
+timetravel.mementoweb.org
+# oldweb.today, which shows archived pages in emulated old browsers.
+oldweb.today
+# Arquivo.pt, the Portuguese web archive, open to every site it stored.
+arquivo.pt
+# The UK Web Archive.
+webarchive.org.uk
+# Google's cache of pages (retired in 2024; listed for links that still point there).
+webcache.googleusercontent.com
+# Bing's cache of pages.
+cc.bingj.com
+# 12ft.io, which fetched a page and served it without its paywall.
+12ft.io
+
+# --- Translators' page proxies ------------------------------------------
+
+# Google Translate serves a translated page from <site>.translate.goog.
+# translate.google.com itself is not listed.
+translate.goog
+# Google Translate's older host for translated pages.
+translate.googleusercontent.com
+# Microsoft's translator for whole web pages.
+translatetheweb.com
+# Yandex Translate serves translated pages from here.
+translated.turbopages.org
+
+# --- Web proxies ----------------------------------------------------------
+
+# Each is a site whose page takes an address and shows that site through it.
+croxyproxy.com
+blockaway.net
+kproxy.com
+proxysite.com
+proxfree.com
+4everproxy.com
+proxyium.com
+filterbypass.me

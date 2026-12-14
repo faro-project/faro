@@ -98,8 +98,9 @@ class StatusActivity : ComponentActivity() {
     private fun refresh() {
         worker.execute {
             val built = try {
-                val s = FaroCore.get(this).status()
-                build(s, Permissions.state(this))
+                val core = FaroCore.get(this)
+                val s = core.status()
+                build(s, Permissions.state(this), core.blockFilter().listVersion?.toLong())
             } catch (e: Exception) {
                 null
             }
@@ -112,7 +113,7 @@ class StatusActivity : ComponentActivity() {
         }
     }
 
-    private fun build(s: AndroidStatus, setup: SetupState): Pair<StatusUi, Fix?> {
+    private fun build(s: AndroidStatus, setup: SetupState, list: Long?): Pair<StatusUi, Fix?> {
         val fix = FixChooser.fixFor(s.enrolled, setup)
         val step = (fix as? Fix.Setup)?.step
         val ui = StatusUi(
@@ -124,14 +125,14 @@ class StatusActivity : ComponentActivity() {
             healthy = s.enrolled && s.active && s.problem == null && s.detail == null && step == null,
             offerEnroll = fix == Fix.Enroll,
             fix = step?.let { org.faro_project.android.ui.FixUi(SetupActions.problemText(this, it), SetupActions.fixLabel(this, it)) },
-            protection = if (s.enrolled) protection(setup) else emptyList(),
+            protection = if (s.enrolled) protection(setup, list) else emptyList(),
             reachOut = if (s.enrolled && s.active) ReachOutUi(sending = false) else null,
             unreadNotice = NoticeStore.pending(this).isNotEmpty(),
         )
         return ui to fix
     }
 
-    private fun protection(p: SetupState) = listOf(
+    private fun protection(p: SetupState, list: Long?) = listOf(
         ProtectionRow(
             getString(R.string.protection_accessibility),
             p.accessibility,
@@ -152,12 +153,46 @@ class StatusActivity : ComponentActivity() {
             p.batteryExempt,
             getString(if (p.batteryExempt) R.string.protection_battery_on else R.string.protection_battery_off),
         ),
-        ProtectionRow(
-            getString(R.string.protection_vpn),
-            p.vpn,
-            getString(if (p.vpn) R.string.protection_vpn_on else R.string.protection_vpn_off),
-        ),
+        webFilterRow(p, list),
+        blockScreenRow(p, list),
     )
+
+    /** The web filter as it is now, not only whether the VPN was allowed (WebFilterState). */
+    private fun webFilterRow(p: SetupState, list: Long?): ProtectionRow {
+        val state = WebFilterState.filter(
+            WebFilterState.Facts(
+                consent = p.vpn,
+                tunnelUp = VpnWatch.isUp,
+                lockdown = p.vpnLockdown,
+                privateDnsProvider = VpnWatch.snapshot(this).privateDnsProvider,
+                coreList = list,
+                appliedList = VpnWatch.appliedList,
+                refused = VpnWatch.appliedRefused,
+            ),
+        )
+        val detail = when (state) {
+            WebFilterState.Filter.NO_CONSENT -> R.string.protection_vpn_off
+            WebFilterState.Filter.LOCKDOWN -> R.string.protection_vpn_lockdown
+            WebFilterState.Filter.NOT_CONNECTED -> R.string.protection_vpn_not_connected
+            WebFilterState.Filter.PRIVATE_DNS -> R.string.protection_vpn_private_dns
+            WebFilterState.Filter.NO_LIST -> R.string.protection_vpn_no_list
+            WebFilterState.Filter.NOT_APPLIED -> R.string.protection_vpn_not_applied
+            WebFilterState.Filter.REFUSED -> R.string.protection_vpn_refused
+            WebFilterState.Filter.ON -> R.string.protection_vpn_on
+        }
+        return ProtectionRow(getString(R.string.protection_vpn), state.on, getString(detail))
+    }
+
+    /** Layer 2: the "Blocked by Faro" page over a blocked website in a browser. */
+    private fun blockScreenRow(p: SetupState, list: Long?): ProtectionRow {
+        val state = WebFilterState.screen(p.accessibility, list)
+        val detail = when (state) {
+            WebFilterState.Screen.OFF -> R.string.protection_block_screen_off
+            WebFilterState.Screen.NO_LIST -> R.string.protection_block_screen_no_list
+            WebFilterState.Screen.ON -> R.string.protection_block_screen_on
+        }
+        return ProtectionRow(getString(R.string.protection_block_screen), state.on, getString(detail))
+    }
 
     private fun sendReachOut() {
         if (sending) return

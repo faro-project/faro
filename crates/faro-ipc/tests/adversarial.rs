@@ -164,7 +164,7 @@ fn pixel_buffer_over_frame_cap_rejected() {
 
 #[test]
 fn unknown_variant_index_rejected() {
-    // One past the last variant of each (`BlockScreenWentBack`, `Unblocked`).
+    // One past the last variant of each (`BlockScreenWentBack`, `BlockWords`).
     for idx in [14u8, 0x7F] {
         let bytes = frame_bytes(PROTOCOL_VERSION, &[idx]);
         assert!(matches!(
@@ -172,7 +172,7 @@ fn unknown_variant_index_rejected() {
             Err(IpcError::Decode(_))
         ));
     }
-    for idx in [9u8, 0x7F] {
+    for idx in [10u8, 0x7F] {
         let bytes = frame_bytes(PROTOCOL_VERSION, &[idx]);
         assert!(matches!(
             decode::<ServiceMsg>(&bytes),

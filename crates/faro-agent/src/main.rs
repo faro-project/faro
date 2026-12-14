@@ -451,6 +451,7 @@ impl faro_agent::NoticeSink for MacNotices {
                 url: f.url,
             }),
             web_app: menu.web_app,
+            enroll: menu.enroll,
             web: menu
                 .web
                 .into_iter()

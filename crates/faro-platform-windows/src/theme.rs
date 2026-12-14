@@ -179,30 +179,42 @@ pub(crate) fn font(px: i32, weight: FONT_WEIGHT, face: &str, mono: bool) -> HFON
     }
 }
 
-/// The first of [`MONO_FACES`] that is installed. GDI quietly substitutes a
-/// missing face, so each is made and asked what it really is.
+/// The first of [`MONO_FACES`] that is installed.
 pub(crate) fn mono_face() -> String {
-    let mut found = None;
-    // SAFETY: the screen's DC, released below; each font is deselected and
-    // deleted before the next.
+    MONO_FACES
+        .into_iter()
+        .find(|face| installed(face, true))
+        .unwrap_or("Consolas")
+        .to_owned()
+}
+
+/// The face for the member's own words on the block screen: Georgia, the
+/// serif Windows ships, or Segoe UI, the interface face, if it is missing.
+pub(crate) fn serif_face() -> String {
+    if installed("Georgia", false) {
+        "Georgia".to_owned()
+    } else {
+        "Segoe UI".to_owned()
+    }
+}
+
+/// Whether `face` is installed. GDI quietly substitutes a missing face, so
+/// it is made and asked what it really is.
+fn installed(face: &str, mono: bool) -> bool {
+    // SAFETY: the screen's DC, released below; the font is deselected and
+    // deleted before it is released.
     unsafe {
         let dc = GetDC(None);
-        for face in MONO_FACES {
-            let f = font(13, FW_NORMAL, face, true);
-            let old = SelectObject(dc, HGDIOBJ(f.0));
-            let mut buf = [0u16; 64];
-            let n = usize::try_from(GetTextFaceW(dc, Some(&mut buf))).unwrap_or(0);
-            SelectObject(dc, old);
-            let _ = DeleteObject(HGDIOBJ(f.0));
-            let got = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
-            if got.trim_end_matches('\0').eq_ignore_ascii_case(face) {
-                found = Some(face);
-                break;
-            }
-        }
+        let f = font(13, FW_NORMAL, face, mono);
+        let old = SelectObject(dc, HGDIOBJ(f.0));
+        let mut buf = [0u16; 64];
+        let n = usize::try_from(GetTextFaceW(dc, Some(&mut buf))).unwrap_or(0);
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(f.0));
         ReleaseDC(None, dc);
+        let got = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        got.trim_end_matches('\0').eq_ignore_ascii_case(face)
     }
-    found.unwrap_or("Consolas").to_owned()
 }
 
 pub(crate) const WRAP: DRAW_TEXT_FORMAT =

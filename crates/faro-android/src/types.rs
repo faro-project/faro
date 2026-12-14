@@ -82,6 +82,62 @@ pub struct BlockFilter {
     pub list_version: Option<u64>,
 }
 
+/// What the member chose to see on their own block screen (docs/BLOCKING.md
+/// §9.1), for the list in force: their words, and the day's picture.
+/// Only from a screen signed by the member key the phone pinned and made
+/// for that list. For the block screen and nothing else: never log it,
+/// report it or show it anywhere an ally could see. `Debug` leaves the
+/// words out.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BlockScreenWords {
+    /// The words, one line, at most 600 characters. Empty when the member
+    /// chose only a picture.
+    pub passage: String,
+    /// Under the passage: `1 Corinthians 10:13`. May be empty.
+    pub reference: String,
+    /// After the reference: `BSB`. May be empty.
+    pub source: String,
+    /// The line under the passage: the reference and the source joined by
+    /// " · ", either alone when the other is empty, empty when both are.
+    pub attribution: String,
+    /// The day's picture from the member's art set, or `None` when they
+    /// chose none (or a set this build doesn't know).
+    pub picture: Option<BlockScreenPicture>,
+}
+
+impl fmt::Debug for BlockScreenWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockScreenWords")
+            .field("passage_chars", &self.passage.chars().count())
+            .field("picture", &self.picture)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One of the pictures compiled into the core (`faro-art`): an opaque JPEG,
+/// 3:4 portrait, amber on graphite.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BlockScreenPicture {
+    /// The JPEG's bytes (`BitmapFactory.decodeByteArray`).
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Under the picture, like a museum label:
+    /// `Knight, Death, and the Devil · Albrecht Dürer, 1513`.
+    pub caption: String,
+    /// What is in it, for a screen reader (`contentDescription`).
+    pub alt: String,
+}
+
+impl fmt::Debug for BlockScreenPicture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockScreenPicture")
+            .field("jpeg", &format_args!("<{} bytes>", self.jpeg.len()))
+            .field("caption", &self.caption)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Told when [`BlockFilter`] changes (a list arrived, a tightening applied,
 /// a waiting loosening came due). Called on one of Rust's worker threads.
 #[uniffi::export(with_foreign)]
@@ -207,6 +263,12 @@ pub enum AndroidTamper {
     /// aren't blocked. Kotlin raises it once the VPN has been down past its
     /// grace (a reconnect, a network change), and again if it stays down.
     FilterOff { cause: FilterOffReason },
+    /// Every cause of [`Self::FilterOff`] raised before has cleared: the
+    /// DNS-only VPN is up again, Always-on VPN is back on and Private DNS
+    /// is off. A `restored` event (`filter_off`), normal urgency, so the
+    /// allies' alert can say the filter has been back on since then
+    /// (PROTOCOL.md §3.7). Kotlin raises it only after a `FilterOff`.
+    FilterOn,
     /// Context only (the daily report).
     BatteryOptimizationOn,
     /// Context only (the daily report).

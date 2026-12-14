@@ -166,7 +166,7 @@ Click the Faro icon in the menu bar (the tray icon in the notification area on W
 | **Status: Not enrolled** | Faro monitors nothing yet. Follow the steps at the top of this guide. |
 | **Status: Waiting for approval in the web app** | Choose **Open the Computers Page…**, check the fingerprint, and approve the computer ([step 5](#5-compare-the-fingerprint-and-approve-in-the-web-app)). |
 | **Status: Connecting to the Faro service…** | Wait a minute. If it stays, log out and in again, or restart the computer. |
-| **Status: Screen Recording is off** (Mac only) | Choose **Open Screen Recording Settings…** and switch on **Faro Agent**. If Faro Agent is not in the list, or is on but the message stays (after reinstalling Faro, for example), remove it with **−** if it is there, then click **+** and add Faro Agent from the Faro folder on the startup disk. Your allies are told while it is off. |
+| **Status: Screen Recording is off** (Mac only) | Choose **Open Screen Recording Settings…** and switch on **Faro Agent**. If Faro Agent is not in the list, or is on but the message stays (after reinstalling Faro, for example), remove it with **−** if it is there, then click **+** and add Faro Agent from the Faro folder on the startup disk. Your allies are told while it is off. Once it is back on, they are told that too, and the alert they saw says since when. |
 | **Status: Can't reach** *your instance* | Check that the computer is online. Faro keeps what it records and sends it once your instance answers. |
 | **Status: Faro can't take screenshots** | Restart the computer. If it still says so, tell whoever runs your instance. |
 | **Status: Faro can't see the screen** (Windows only) | Windows has no Screen Recording permission, so this is unexpected, and your allies are told. Restart the PC. If it still says so, tell whoever runs your instance. |
@@ -204,7 +204,7 @@ Your keys always have a **recovery code**: 32 letters and numbers, shown once wh
 
 - **Passphrase.** Like a password, longer, and chosen by you. You can leave it out.
 - **Fingerprint or face** (Touch ID or Face ID) in the Faro Ally app, on that device.
-- **Passkey** in a browser. Your device's own check, such as a fingerprint, face or PIN, opens your keys in that browser instead of typing. A passkey doesn't sign you in. Each has a name, such as "Work laptop". Under **Your keys**, **Passkeys** lists them, with **Add a passkey** and **Remove**.
+- **Passkey** in a browser. Your device's own check, such as a fingerprint, face or PIN, opens your keys in that browser instead of typing. A passkey doesn't sign you in. Each has a name, such as "Work laptop". Under **Your keys**, **Passkeys** lists them, with **Add a passkey** and **Remove**. When you're asked where to save a passkey, choose your phone's or computer's own passkeys, or a security key. A passkey kept in a password manager works only if that password manager supports the passkey "PRF" extension. Bitwarden doesn't yet, in its browser extension or on a phone: Faro then says so, doesn't keep the passkey, and you can delete it from Bitwarden. If Bitwarden's browser extension offers to save or use a passkey for Faro, choose its option to use your device or another passkey instead.
 - **Keys from another device.** See [Getting your keys on another device](#getting-your-keys-on-another-device).
 
 Leaving out the passphrase is fine when the device has a fingerprint, face or passkey way in. On a device with none of these and no passphrase, you type the recovery code each time you unlock there.
@@ -288,7 +288,8 @@ On a Mac or a Windows PC you can block websites for yourself. Blocking is new an
 Open **Blocking** in the web app, from the **Computers** page. Unlock your keys if the page asks. You can choose:
 
 - **Websites to block.** Type a name such as `example.com`, or paste a link. It blocks that site and everything under it.
-- **Kinds of website.** Adult and gambling sites, from a list Faro keeps. Nothing is blocked until you turn a kind on. The page recommends adult sites, but doesn't turn them on for you.
+- **Kinds of website.** Adult sites, gambling sites, and archive and proxy sites, from a list Faro keeps. Nothing is blocked until you turn a kind on and save. The page recommends adult sites, but doesn't turn them on for you.
+  - **Archive and proxy sites** are sites that show you other sites, so a site you block could still be seen through them: web archives such as the Wayback Machine and archive.today, web proxies, and whole pages translated through Google or Bing Translate. Blocking them, you lose the Wayback Machine for research and old links, and translating whole web pages; translating typed text still works, and the rest of archive.org (books, audio, video) stays open. On your first list, ticking adult sites ticks this too, and you can untick it before you save. If your list already blocks adult sites, the page asks you once whether to add it. Being on one of these sites never counts against you in a report: Faro only blocks them.
 - **Websites to allow.** A site that a kind blocks but that you need, such as a work site. A site you block yourself stays blocked.
 - **Wait before unblocking.** From 0 to 72 hours. It starts at 24.
 
@@ -312,6 +313,16 @@ A blocked site doesn't load: the browser says it can't find it. In the browsers 
 Faro also drops encrypted DNS to known public resolvers, so a browser that uses its own secure DNS falls back to Faro's filter. The Faro icon's menu shows whether the web filter is on and whether an unblock is waiting.
 
 If something turns the filter off, such as switching on encrypted DNS for the whole computer, a VPN that sets its own DNS, or a changed DNS setting, Faro says so, and your allies are told. A blocked site that opens anyway also alerts them.
+
+### Words for your block screen
+
+If your instance offers it, the Blocking page has a card, **Words for your block screen**. You can choose words to see at the moment a site is blocked, chosen now for that moment:
+
+- **A passage of Scripture.** Pick a translation (Berean Standard, World English, King James or Douay-Rheims) and type a reference such as `1 Corinthians 10:13`. The page looks it up in the texts that come with Faro and shows the words. The Douay-Rheims numbers most Psalms one lower than the others.
+- **Your own words**, up to 600 characters, with an optional line saying where they are from.
+- **A picture** beside them, or a picture alone: one of twenty-four engravings by Dürer and Rembrandt, or the twelve of them that don't depict Christ. A different one shows each day, the same on all your devices.
+
+**Save** signs your choice with your keys and sends it with your list, as a new version with the same sites. Nothing is unblocked or waits, and your allies aren't told: it is yours alone, and the server can't read it. Computers and Android phones show the words and the picture; an iPhone shows the words only, on the sites its own Screen Time shield covers. Everyone who uses a shared computer sees its block screen, and so your words. Turn it off, or remove your words, at any time, even if your instance stops offering it. You need a saved list first.
 
 ### Every account on the computer
 

@@ -1,0 +1,24 @@
+# Unlocking keys with a fingerprint or face on Android (docs/ALLY-APP.md
+# §9.3): a key in the Android Keystore that needs a Class 3 biometric for
+# every use, asked for through BiometricPrompt. Tauri's own biometric plugin
+# answers yes or no in the app's code, which the design refuses, so this
+# small plugin does it.
+[package]
+name = "faro-ally-keystore"
+description = "Faro Ally's Android Keystore plugin: the biometric copy of an account's keys"
+version = "0.8.0-beta.1"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+publish = false
+links = "faro-ally-keystore"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+faro-ally = { path = "../../../../crates/faro-ally" }
+faro-proto = { path = "../../../../crates/faro-proto" }
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+zeroize = "1"

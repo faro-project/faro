@@ -9,13 +9,14 @@ use crate::keys::{KeyStore, MemoryKeyStore, DEVICE_KEY, DEVICE_TOKEN};
 use crate::store::ENROLLMENT;
 use faro_core::loosening::{EventRequest, RequestKind};
 use faro_core::{Clock, ManualClock};
-use faro_crypto::{seal_block_list, Recipient};
+use faro_crypto::{seal_block_list, seal_block_list_with_screen, Recipient};
 use faro_detect::{DomainCategorizer, DomainCategorizerBuilder};
 use faro_dnsfilter::{Filter, Verdict};
 use faro_platform::synthetic::ManualBootClock;
 use faro_platform::BootClock;
 use faro_proto::block::{device_recipient, BlockList};
 use faro_proto::keys::Signed;
+use faro_proto::screen::BlockScreen;
 use faro_proto::{DeviceId, Hash32, InstanceId, SignPublicKey, UserId};
 use std::path::{Path, PathBuf};
 
@@ -179,6 +180,38 @@ impl Rig {
     ) -> SealedBlockList {
         let (v, h) = prev.map_or((1, Hash32::ZERO), |p| (p.version + 1, p.hash));
         self.seal_signed(&self.member.endorse(self.body(v, h, sites, delay_secs)))
+    }
+
+    /// The member's list after `prev`, with their block screen of
+    /// `passage` (and the engravings).
+    fn next_with_screen(
+        &self,
+        prev: Option<&SealedBlockList>,
+        sites: &[&str],
+        passage: &str,
+        reference: &str,
+    ) -> SealedBlockList {
+        let (v, h) = prev.map_or((1, Hash32::ZERO), |p| (p.version + 1, p.hash));
+        let body = self.body(v, h, sites, 24 * 3600);
+        let screen = self.member.endorse(BlockScreen {
+            instance_id: body.instance_id.clone(),
+            member_id: body.member_id.clone(),
+            list_version: body.version,
+            list_hash: body.hash(),
+            passage: passage.into(),
+            reference: reference.into(),
+            source: "BSB".into(),
+            art: "engravings".into(),
+        });
+        seal_block_list_with_screen(
+            &self.member.endorse(body),
+            Some(&screen),
+            &[Recipient {
+                user_id: device_recipient(&self.e.device_id),
+                pubkey: self.inbox().public(),
+            }],
+        )
+        .unwrap()
     }
 
     /// The instance serves `sealed`, answering now.
@@ -873,6 +906,8 @@ fn categorizer() -> DomainCategorizer {
     b.add_domain("work-casino.test", Category::Gambling)
         .unwrap();
     b.add_domain("gore.test", Category::Violence).unwrap();
+    b.add_domain("web.archive.test", Category::Workarounds)
+        .unwrap();
     b.build().unwrap()
 }
 
@@ -906,6 +941,24 @@ fn the_union_blocks_both_lists_sites_and_categories() {
         assert!(blocked(&f, name), "{name}");
     }
     assert!(!blocked(&f, "fine.example"));
+}
+
+/// The web list's `workarounds` reaches the tunnel's filter, and blocks web
+/// archives only while one of the lists names it (the iPhone's `adult`
+/// default doesn't bring it).
+#[test]
+fn the_web_lists_workarounds_reach_the_filter() {
+    let off = union(
+        Some(config(&[], &[], &[])),
+        Some(config(&["adult"], &[], &[])),
+    );
+    assert!(!blocked(&off, "web.archive.test"));
+    let on = union(
+        Some(config(&[], &[], &[])),
+        Some(config(&["adult", "workarounds"], &[], &[])),
+    );
+    assert!(blocked(&on, "web.archive.test"));
+    assert!(blocked(&on, "porn.test"));
 }
 
 #[test]
@@ -1008,4 +1061,76 @@ fn the_web_filter_in_force_is_the_unions_input() {
     r.tick();
     let f = union(None, Some(r.core.web_filter().unwrap().config_json));
     assert!(!blocked(&f, "gone.example"));
+}
+
+// MARK: The member's words on the shield
+
+#[test]
+fn the_shield_shows_the_passage_and_its_attribution_when_it_fits() {
+    assert_eq!(
+        shield_text("Be still, and know.", "Psalm 46:10", "BSB").as_deref(),
+        Some("Be still, and know.\nPsalm 46:10 · BSB")
+    );
+    assert_eq!(
+        shield_text("Words of my own.", "", "").as_deref(),
+        Some("Words of my own.")
+    );
+    assert_eq!(
+        shield_text("Be still.", "", "BSB").as_deref(),
+        Some("Be still.\nBSB")
+    );
+    // Exactly at the limit, passage and attribution together.
+    let att = "Psalm 46:10 · BSB";
+    let p = "a".repeat(SHIELD_WORDS_MAX_CHARS - att.chars().count());
+    assert_eq!(
+        shield_text(&p, "Psalm 46:10", "BSB"),
+        Some(format!("{p}\n{att}"))
+    );
+}
+
+#[test]
+fn a_passage_too_long_for_a_shield_shows_its_reference_alone() {
+    let long = "a".repeat(SHIELD_WORDS_MAX_CHARS);
+    assert_eq!(
+        shield_text(&long, "1 Corinthians 10:13", "BSB").as_deref(),
+        Some("1 Corinthians 10:13")
+    );
+    // Words of the member's own, too long and with no reference: nothing,
+    // rather than their words cut short.
+    assert_eq!(shield_text(&long, "", "BSB"), None);
+    // Only a picture: a shield shows none.
+    assert_eq!(shield_text("", "Psalm 46:10", "BSB"), None);
+}
+
+#[test]
+fn the_shield_words_follow_the_list_in_force() {
+    let mut r = Rig::new();
+    assert_eq!(r.core.shield_words().unwrap(), None);
+    let v1 = r.next_with_screen(None, &["a.example"], "Be still, and know.", "Psalm 46:10");
+    r.serve(&v1).unwrap();
+    let w = r.core.shield_words().unwrap().expect("words");
+    assert_eq!(w.passage, "Be still, and know.");
+    assert_eq!(w.text, "Be still, and know.\nPsalm 46:10 · BSB");
+    assert!(!format!("{w:?}").contains("Be still"));
+    // Read by another process (the tunnel, the app) from the saved state.
+    r.restart_process();
+    assert_eq!(r.core.shield_words().unwrap(), Some(w.clone()));
+
+    // A list that changes only the words: no event, nothing waits.
+    let before = r.events().len();
+    let long = "No temptation has seized you except what is common to man. And God is \
+                faithful; He will not let you be tempted beyond what you can bear. But when \
+                you are tempted, He will also provide a way out.";
+    let v2 = r.next_with_screen(Some(&v1), &["a.example"], long, "1 Corinthians 10:13");
+    r.serve(&v2).unwrap();
+    assert_eq!(r.events().len(), before);
+    assert!(r.status().waiting.is_empty());
+    let w = r.core.shield_words().unwrap().expect("words");
+    assert_eq!(w.passage, long);
+    assert_eq!(w.text, "1 Corinthians 10:13");
+
+    // A list without words: none.
+    let v3 = r.next(Some(&v2), &["a.example"]);
+    r.serve(&v3).unwrap();
+    assert_eq!(r.core.shield_words().unwrap(), None);
 }

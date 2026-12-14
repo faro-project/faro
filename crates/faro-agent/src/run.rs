@@ -38,6 +38,15 @@
 //! back** was used (`BlockScreenShown`, `BlockScreenWentBack`), which count
 //! into `block_screen_summary`.
 //!
+//! **The member's words.** The service may hand the agent the words and the
+//! art set the member chose for their block screen (`BlockWords`,
+//! docs/BLOCKING.md §9.1). The agent keeps the latest for this connection
+//! and draws them on every block screen until told otherwise; before any
+//! arrive, and after the connection is lost, there are none. The day's
+//! picture is chosen when the screen is shown, so one left up past
+//! midnight (UTC) takes the next day's. The words go to the block screen
+//! and nowhere else: never to a notice, the status menu or the log.
+//!
 //! **Reach out.** When the person confirms "Reach out to my allies…" the
 //! UI asks the loop ([`Agent::with_reach_out_requests`]), which sends
 //! `ReachOut` once and waits for the service's `ReachOutResult`, never
@@ -59,9 +68,10 @@ use faro_ipc::{
     ShutdownReason, WirePermissionState, WireReachOutOutcome,
 };
 use faro_platform::{
-    AgentPlatform, AppInfo, BlockScreen, BrowserContext, BrowserWindow, NoBlockScreen,
-    PermissionState, TamperSignal,
+    AgentPlatform, AppInfo, Art, BlockScreen, BrowserContext, BrowserWindow, Chosen, NoBlockScreen,
+    PermissionState, TamperSignal, Words,
 };
+use faro_proto::screen::ArtSet;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
@@ -286,6 +296,14 @@ struct Screen {
     browser_in_front: bool,
     /// The browser window and host at the last sample.
     last: Option<(String, BrowserWindow)>,
+    /// The words the member chose (`BlockWords`), until told otherwise.
+    words: Option<Words>,
+    /// The art set the member chose; [`ArtSet::None`] for none or one this
+    /// agent doesn't know.
+    art_set: ArtSet,
+    /// The picture for a day, so it is looked up once a day, not on every
+    /// sample.
+    art: Option<(u64, Option<Art>)>,
 }
 
 impl Screen {
@@ -296,6 +314,39 @@ impl Screen {
             shown: false,
             browser_in_front: false,
             last: None,
+            words: None,
+            art_set: ArtSet::None,
+            art: None,
+        }
+    }
+
+    /// The member chose `words` and `art` (`BlockWords`, already checked
+    /// by the codec).
+    fn choose(&mut self, passage: &str, reference: &str, source: &str, art: &str) {
+        self.words = Words::new(passage, reference, source);
+        self.art_set = ArtSet::from_name(art);
+        self.art = None;
+    }
+
+    /// What to draw with the block screen at `now_ms`: the words, and the
+    /// picture the art set shows that day.
+    fn chosen(&mut self, now_ms: i64) -> Chosen {
+        let day = faro_art::day_of(now_ms);
+        let art = match &self.art {
+            Some((d, art)) if *d == day => art.clone(),
+            _ => {
+                let art = faro_art::work_for_day(self.art_set, day).map(|w| Art {
+                    jpeg: w.jpeg,
+                    caption: w.caption(),
+                    alt: w.alt.clone(),
+                });
+                self.art = Some((day, art.clone()));
+                art
+            }
+        };
+        Chosen {
+            words: self.words.clone(),
+            art,
         }
     }
 
@@ -305,11 +356,13 @@ impl Screen {
         }
     }
 
-    /// Back to nothing known: a new connection, or a lost one.
+    /// Back to nothing known: a new connection, or a lost one. The words
+    /// too: the service sends them again after `Welcome`.
     fn reset(&mut self) {
         self.hide();
         self.blocked = None;
         self.last = None;
+        self.choose("", "", "", faro_proto::screen::ART_NONE);
     }
 }
 
@@ -653,6 +706,12 @@ impl Runtime {
                         self.screen.blocked = None;
                         self.update_screen(conn).await?;
                     }
+                    ServiceMsg::BlockWords { passage, reference, source, art } => {
+                        // Never logged: they are the member's own words.
+                        self.screen.choose(&passage, &reference, &source, &art);
+                        // A screen that is up takes them at once.
+                        self.update_screen(conn).await?;
+                    }
                     ServiceMsg::ReachOutResult(o) => {
                         if self.reach_out_due.take().is_some() {
                             tracing::info!(outcome = ?o, "the service answered the reach out");
@@ -919,17 +978,20 @@ impl Runtime {
             _ => None,
         };
         match covering {
-            Some((host, window)) => match self.screen.draw.show(&host, &window) {
-                Ok(()) => {
-                    if !std::mem::replace(&mut self.screen.shown, true) {
-                        send(conn, timeout, &AgentMsg::BlockScreenShown).await?;
+            Some((host, window)) => {
+                let chosen = self.screen.chosen(now_ms());
+                match self.screen.draw.show(&host, &window, &chosen) {
+                    Ok(()) => {
+                        if !std::mem::replace(&mut self.screen.shown, true) {
+                            send(conn, timeout, &AgentMsg::BlockScreenShown).await?;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not draw the block screen");
+                        self.screen.hide();
                     }
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "could not draw the block screen");
-                    self.screen.hide();
-                }
-            },
+            }
             None => self.screen.hide(),
         }
         for _ in 0..self.screen.draw.take_went_back() {
@@ -942,6 +1004,13 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// Wall-clock milliseconds since 1970, for the day's picture.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Best effort: the agent is leaving either way.

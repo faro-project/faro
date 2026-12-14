@@ -29,7 +29,7 @@
 //! `faro_agent::status_menu`). Clicking the line explains it and what to
 //! do. When something fixes it, an item below opens that (a System
 //! Settings pane, the web app's Computers page). Then "Open Faro" (the
-//! instance's web app), the monitoring notice, enrolling, "Report a
+//! instance's web app), the monitoring notice, enrolling (only while the computer is not enrolled), "Report a
 //! problem…" (how to run `faro-service diagnose`, with a button that
 //! copies the command; it sends the service nothing) and "About Faro…"
 //! (versions, the instance, and the third-party notices in
@@ -134,6 +134,9 @@ struct StatusItems {
     web: Vec<Retained<NSMenuItem>>,
     fix: Retained<NSMenuItem>,
     open: Retained<NSMenuItem>,
+    /// "Enroll this computer…", when [`SessionUi::on_enroll`] was set;
+    /// shown only while the computer is not enrolled.
+    enroll: Option<Retained<NSMenuItem>>,
     /// "Reach out to my allies…", when [`SessionUi::on_reach_out`] was set.
     reach_out: Option<Retained<NSMenuItem>>,
     report: Retained<NSMenuItem>,
@@ -354,9 +357,13 @@ impl Delegate {
             i
         });
         menu.addItem(&targeted(SHOW_NOTICE, sel!(showNotice:)));
-        if self.ivars().on_enroll.get().is_some() {
-            menu.addItem(&targeted(ENROLL, sel!(enroll:)));
-        }
+        let enroll = self.ivars().on_enroll.get().map(|_| {
+            // Hidden until the status says the computer is not enrolled.
+            let i = targeted(ENROLL, sel!(enroll:));
+            i.setHidden(true);
+            menu.addItem(&i);
+            i
+        });
         let report = targeted(REPORT_PROBLEM, sel!(reportProblem:));
         menu.addItem(&report);
         menu.addItem(&targeted(ABOUT, sel!(about:)));
@@ -369,6 +376,7 @@ impl Delegate {
             web,
             fix,
             open,
+            enroll,
             reach_out,
             report,
         });
@@ -408,6 +416,9 @@ impl Delegate {
             None => items.fix.setHidden(true),
         }
         items.open.setHidden(s.web_app.is_none());
+        if let Some(item) = &items.enroll {
+            item.setHidden(!s.enroll);
+        }
         if let Some(item) = &items.reach_out {
             match &s.reach_out {
                 Some(r) => {

@@ -383,6 +383,8 @@ pub struct App {
     pub tokens: Arc<FakeTokens>,
     /// The device's fingerprint sensor, if the app may use one.
     pub bio: Option<Arc<FakeBiometrics>>,
+    /// Another device's sensor, used instead of `bio` when set.
+    pub device_bio: Option<Arc<dyn Biometrics>>,
     /// A phone, built for this relay.
     pub phone: Option<String>,
     /// A development build (so `http://127.0.0.1` is allowed).
@@ -400,6 +402,7 @@ impl App {
             clock: Arc::new(AtomicI64::new(now_ms())),
             tokens: FakeTokens::new(),
             bio: Some(FakeBiometrics::new()),
+            device_bio: None,
             phone: None,
             dev: true,
         }
@@ -430,7 +433,10 @@ impl App {
                 .phone
                 .is_some()
                 .then(|| self.tokens.clone() as Arc<dyn PushTokens>),
-            biometrics: self.bio.clone().map(|b| b as Arc<dyn Biometrics>),
+            biometrics: self
+                .device_bio
+                .clone()
+                .or_else(|| self.bio.clone().map(|b| b as Arc<dyn Biometrics>)),
             events: self.events.clone(),
             clock: Arc::new(move || clock.load(Ordering::SeqCst)),
         })

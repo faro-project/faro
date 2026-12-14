@@ -48,7 +48,7 @@
 //! clicked, the item that fixes the problem if there is one, "Open Faro",
 //! "Reach out to my allies…" (when [`SessionUi::on_reach_out`] was
 //! called), "Show the monitoring notice…", "Enroll this computer…" (when
-//! [`SessionUi::on_enroll`] was called), "Report a problem…" and "About
+//! [`SessionUi::on_enroll`] was called, and the computer is not enrolled), "Report a problem…" and "About
 //! Faro…". Nothing on it stops, pauses or hides monitoring: there is no
 //! Exit item. URLs opened from it must be `https:`, `http:` or
 //! `ms-settings:`; anything else is refused, so a status the agent didn't

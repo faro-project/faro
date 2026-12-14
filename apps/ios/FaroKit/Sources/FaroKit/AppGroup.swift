@@ -41,6 +41,13 @@ public struct AppGroup: Sendable {
     /// are blocked.
     public var filterConfigFile: URL { root.appendingPathComponent("filter.json") }
 
+    /// The words the member chose for their own block screen, as the shield
+    /// shows them (docs/BLOCKING.md §9.1, docs/IOS.md §6.4): plain UTF-8
+    /// text, written by the app and the tunnel from the core
+    /// (`FaroCore.shieldWords`) after each web list step, and removed when
+    /// there are none. The shield reads it into its subtitle. Never a site.
+    public var shieldWordsFile: URL { root.appendingPathComponent("shield_words.txt") }
+
     /// The DNS filter's counters of blocked lookups (docs/IOS.md §7.5), which
     /// the tunnel saves every 10 minutes: a list of 10-minute buckets as
     /// JSON. Blocked names only, never an allowed one.

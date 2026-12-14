@@ -4,6 +4,7 @@
 	// (docs/ALLY-APP.md §9.3). Shows nothing in a browser, or on a device
 	// that has no such check.
 	import { onMount } from 'svelte';
+	import { ApiError } from '../api-error.ts';
 	import { describeError } from '../api.ts';
 	import { biometricUnlock } from '../keys/biometric.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
@@ -16,6 +17,8 @@
 
 	const status = $derived(biometricUnlock.status);
 	const name = $derived(biometricUnlock.name);
+	const title = $derived(biometricUnlock.title);
+	const place = $derived(biometricUnlock.place);
 	const unlocked = $derived(keyring.keys !== null && keyring.keys.userId === user.id);
 
 	onMount(() => void biometricUnlock.refresh());
@@ -28,7 +31,9 @@
 			if (k) await biometricUnlock.enable(k);
 			onchanged?.();
 		} catch (e) {
-			error = describeError(e);
+			// The person said no to the system's question (Windows, Android):
+			// nothing was kept, and nothing is wrong.
+			if (!(e instanceof ApiError && e.code === 'bio_cancelled')) error = describeError(e);
 		} finally {
 			busy = false;
 		}
@@ -50,7 +55,7 @@
 
 {#if status && status.available !== 'unavailable'}
 	<div class="bio">
-		<h3>{name}</h3>
+		<h3>{title}</h3>
 		{#if status.available === 'not_set_up'}
 			<p class="muted small">
 				This device has {name}, with nothing set up. Set it up in the device's settings to unlock
@@ -58,18 +63,19 @@
 			</p>
 		{:else if status.enabled}
 			<p>
-				<strong>{name} unlocks your keys on this device.</strong> A copy is kept in this device's
-				keychain, encrypted so that only this device can open it, and only with {name}. It stops
-				working if {name} is changed on the device, and is deleted when you sign out here.
+				<strong>{title} unlocks your keys on this device.</strong> A copy is kept in {place},
+				encrypted so that only this device can open it, and only with {name}. It stops working if {name}
+				is changed on the device, and is deleted when you sign out here.
 			</p>
 			<button class="secondary small" type="button" onclick={turnOff} disabled={busy}>
 				{busy ? 'Turning off…' : `Turn off ${name} and delete the copy`}
 			</button>
 		{:else}
 			<p class="muted small">
-				You can unlock your keys with {name} instead of typing. That keeps a copy in this device's keychain,
+				You can unlock your keys with {name} instead of typing. That keeps a copy in {place},
 				encrypted so that only this device can open it, and only with {name}. Without it, your keys
-				are never stored here.
+				are never stored here.{#if biometricUnlock.asksToTurnOn}
+					Turning it on asks for {name}.{/if}
 			</p>
 			{#if unlocked}
 				<button class="secondary small" type="button" onclick={turnOn} disabled={busy}>

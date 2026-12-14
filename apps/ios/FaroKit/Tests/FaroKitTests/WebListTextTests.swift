@@ -16,6 +16,7 @@ final class WebListTextTests: XCTestCase {
             WebListText.summary(version: 4, sites: 12, categories: ["proxy_vpn", "gambling"], allowed: 1),
             "Version 4: 12 sites, gambling sites, proxy and VPN sites, 1 allowed site")
         XCTAssertEqual(WebListText.summary(version: 1, sites: 1, categories: [], allowed: 0), "Version 1: 1 site")
+        XCTAssertEqual(WebListText.categoryWords("workarounds"), "archive and proxy sites")
         XCTAssertEqual(WebListText.summary(version: nil, sites: 0, categories: [], allowed: 0), WebListText.noListYet)
     }
 

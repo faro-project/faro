@@ -87,7 +87,7 @@ pub use faro_client::{backoff, client, link};
 
 pub use config::Config;
 pub use runtime::{
-    say_goodbye, AgentSpawn, DnsSetup, EffectiveFilter, GoodbyeError, GoodbyeOptions,
+    say_goodbye, AgentSpawn, BlockWords, DnsSetup, EffectiveFilter, GoodbyeError, GoodbyeOptions,
     GoodbyeOutcome, PauseRequest, Phase, Service, ServiceBuilder, ServiceError, ServiceHandle,
     ServiceSignals, ServiceStatus, StandaloneResolver, UpdateOverrides,
 };

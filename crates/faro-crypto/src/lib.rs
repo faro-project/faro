@@ -34,7 +34,10 @@ pub use account::{
     person_status, validate_manifest_keys, verify_account_keys, AccountKeys, AccountSeed,
     PersonStatus, ACCOUNT_ENC_KEY_CONTEXT, ACCOUNT_SIGN_KEY_CONTEXT,
 };
-pub use block::{open_block_list, seal_block_list, verify_inbox_key};
+pub use block::{
+    open_block_list, open_block_list_with_screen, seal_block_list, seal_block_list_with_screen,
+    verify_inbox_key,
+};
 pub use chain::{verify_chain, verify_next, ChainError, ChainHead, Link};
 pub use group::{
     open_group_message, open_group_message_with_epoch, seal_group_message,

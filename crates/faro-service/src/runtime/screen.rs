@@ -28,6 +28,12 @@
 //!   10-minute bucket aligned to the epoch, counts only. Closed buckets go
 //!   to the core as [`Control::Summary`], which commits them and adds them to
 //!   the day's report.
+//! * **The member's words** (BLOCKING.md §9.1): what the member chose to
+//!   read on their own block screen, for the list in force, is
+//!   [`BlockScreenHost::words`] (the current value, to send an agent when
+//!   it connects or before `Blocked`) and [`LayerTwo::words_feed`] (which
+//!   changes when they do). They are never counted, reported or logged, and
+//!   changing them changes nothing about what is blocked.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -39,7 +45,7 @@ use faro_dnsfilter::{BlockReason, Filter, FilterOptions, Verdict};
 use faro_proto::body::{EventBody, TamperSignal};
 use tokio::sync::{mpsc, watch};
 
-use super::blocking::EffectiveFilter;
+use super::blocking::{BlockWords, EffectiveFilter};
 use super::bypass::BypassCheck;
 use super::core::Control;
 use crate::source::BlockScreenHost;
@@ -120,6 +126,8 @@ struct Inner {
 pub struct LayerTwo {
     inner: Mutex<Inner>,
     effective: Mutex<watch::Receiver<EffectiveFilter>>,
+    /// The member's words for the list in force (`Service::block_words`).
+    words: watch::Receiver<Option<BlockWords>>,
     swaps: Arc<Swaps>,
     clock: Arc<dyn Clock>,
     control: mpsc::Sender<Control>,
@@ -128,6 +136,7 @@ pub struct LayerTwo {
 impl LayerTwo {
     pub fn new(
         effective: watch::Receiver<EffectiveFilter>,
+        words: watch::Receiver<Option<BlockWords>>,
         swaps: Arc<Swaps>,
         clock: Arc<dyn Clock>,
         control: mpsc::Sender<Control>,
@@ -139,6 +148,7 @@ impl LayerTwo {
                 buckets: Buckets::default(),
             }),
             effective: Mutex::new(effective),
+            words,
             swaps,
             clock,
             control,
@@ -211,6 +221,14 @@ impl LayerTwo {
         if let Ok(mut i) = self.inner.lock() {
             i.check.set_layer1_running(running, self.clock.mono_ms());
         }
+    }
+
+    /// The member's words, following the block list: read it (`borrow`)
+    /// when an agent connects, and wait on it (`changed`) to send the new
+    /// words to the agents that are connected. The same channel as
+    /// `Service::block_words`.
+    pub fn words_feed(&self) -> watch::Receiver<Option<BlockWords>> {
+        self.words.clone()
     }
 
     /// Run until `stop`: follow the block list and the bundle, and every few
@@ -310,6 +328,14 @@ impl BlockScreenHost for LayerTwo {
             i.buckets.went_back(self.clock.wall_ms());
         }
     }
+
+    fn words(&self) -> Option<BlockWords> {
+        self.words.borrow().clone()
+    }
+
+    fn words_feed(&self) -> Option<watch::Receiver<Option<BlockWords>>> {
+        Some(LayerTwo::words_feed(self))
+    }
 }
 
 #[cfg(test)]
@@ -365,7 +391,8 @@ mod tests {
         let (list, rx) = watch::channel(EffectiveFilter::default());
         let clock = Arc::new(ManualClock::new(1_800_000_000_000, 10_000_000));
         let (tx, control) = mpsc::channel(16);
-        let layer = LayerTwo::new(rx, Arc::new(Swaps::default()), clock.clone(), tx);
+        let (_, words) = watch::channel(None);
+        let layer = LayerTwo::new(rx, words, Arc::new(Swaps::default()), clock.clone(), tx);
         Fx {
             layer,
             clock,
@@ -407,7 +434,8 @@ mod tests {
         let (list_tx, rx) = watch::channel(list(1, &["blocked.example"]));
         let clock = Arc::new(ManualClock::new(1_800_000_000_000, 10_000_000));
         let (tx, _control) = mpsc::channel(16);
-        let layer = LayerTwo::new(rx, swaps, clock, tx);
+        let (_, words) = watch::channel(None);
+        let layer = LayerTwo::new(rx, words, swaps, clock, tx);
         assert_eq!(layer.decide("porn.test"), None);
         let mut with_adult = list(2, &["blocked.example"]);
         with_adult
@@ -542,5 +570,43 @@ mod tests {
             f.layer.on_tick().await;
             assert!(f.control.try_recv().is_err());
         });
+    }
+
+    #[test]
+    fn the_host_gives_the_member_s_words_as_they_are_now() {
+        let (list, rx) = watch::channel(EffectiveFilter::default());
+        let (words_tx, words) = watch::channel(None);
+        let clock = Arc::new(ManualClock::new(1_800_000_000_000, 10_000_000));
+        let (tx, _control) = mpsc::channel(16);
+        let layer = LayerTwo::new(rx, words, Arc::new(Swaps::default()), clock, tx);
+        let host: Arc<dyn BlockScreenHost> = layer.clone();
+        assert_eq!(host.words(), None);
+        let mut feed = host.words_feed().expect("a feed");
+        let w = BlockWords {
+            passage: "Be still.".into(),
+            reference: "Psalm 46:10".into(),
+            source: "BSB".into(),
+            art: "engravings".into(),
+        };
+        words_tx.send_replace(Some(w.clone()));
+        assert!(feed.has_changed().unwrap());
+        assert_eq!(host.words(), Some(w.clone()));
+        assert_eq!(*feed.borrow_and_update(), Some(w));
+        // The words decide nothing: no list, nothing blocked.
+        assert_eq!(host.decide("blocked.example"), None);
+        drop(list);
+    }
+
+    #[test]
+    fn words_never_show_their_passage_in_debug() {
+        let w = BlockWords {
+            passage: "Words only the member reads.".into(),
+            reference: "Psalm 46:10".into(),
+            source: "BSB".into(),
+            art: "engravings".into(),
+        };
+        let d = format!("{w:?}");
+        assert!(!d.contains("member reads"), "{d}");
+        assert!(!d.contains("Psalm"), "{d}");
     }
 }

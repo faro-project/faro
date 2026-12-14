@@ -192,7 +192,7 @@ One Tauri project (`apps/ally/src-tauri`) builds all five. What differs is below
 **Two gaps in the shell as built,** both cheap to close without a device (plan WP12):
 
 - **A link that starts the app.** The shell listens for links while it runs (`on_open_url` in `src/lib.rs`) and never asks for the link it was started with. On a phone and on Windows and Linux, the link that launches the app can be lost. The shell asks once at start (`get_current`) and hands that link to the core like any other (to confirm on each platform: §17.1).
-- **`bio_enable` runs on the window's thread.** It is a synchronous command. On Windows and Android sealing asks the person (§9.3), so it moves off that thread, as `bio_unlock` already is.
+- **`bio_enable` runs on the window's thread.** *Done:* every `bio_*` command runs off it. Sealing asks the person on Windows and Android (§9.3), and on Android even `bio_status` and `bio_disable` go through a plugin whose answer comes on Android's UI thread, which is the thread a command that isn't `async` runs on: it would wait for itself.
 
 #### 6.4.1 Windows
 
@@ -252,7 +252,7 @@ One Tauri project (`apps/ally/src-tauri`) builds all five. What differs is below
 
 **Sign-in and links.** The one activity gets an intent filter for the `faro-ally` scheme (`VIEW`, `BROWSABLE`, `DEFAULT`) and `launchMode="singleTask"`, so a link reaches the running app instead of starting a second activity; the link that starts the app is read at start. The **Open Faro Ally** button on `/auth/verify`, in Chrome or in the Custom Tab a mail app opens, is a tap, which Chrome requires before it opens a custom scheme. A pasted link works anyway (D6). *Rejected:* verified App Links (`https`), which need each instance to serve a file vouching for the app (as passkeys would, O6).
 
-**The token and the biometric copy:** the Android Keystore, through a small Kotlin plugin (`apps/ally/plugins/keystore`), §9.6 and §9.3.
+**The biometric copy:** the Android Keystore, through a small Kotlin plugin (`apps/ally/plugins/keystore`), §9.3. *Written, compiled only in CI, never run on a phone.* **The token:** the same plugin's Keystore-encrypted file is design (§9.6); today a file only the app can read.
 
 **Push through FCM** (decided, P14). The Kotlin half of `apps/ally/plugins/push` (`android/`), called by the core through `PushTokens` and never by the pages. It has the iOS half's command, `token { prompt }` → `{ token, environment }` (`environment` is always `production` for FCM), and two that only Android needs: `forget`, which deletes the token, and `watch`, which gives the plugin the channel it tells the core on. *Written on 2026-12-13. It compiles in CI (`ally.yml`'s `android` job, with Firebase's options from the repository's variables), where its Kotlin unit tests pass. None of it has run in an emulator or on a phone (N6). The core's side is tested (`crates/faro-ally/tests/whats_new.rs`), and `scripts/check-android.sh` checks the manifest and the channel ids.*
 
@@ -388,7 +388,7 @@ Nothing decrypted is ever stored. Decrypted items live in the window's memory an
 
 On a Mac with Touch ID, an iPhone or an iPad, a person can choose to unlock their keys with Touch ID or Face ID instead of typing the passphrase (decision O3). It is off until they turn it on, for each account and each device, and it means **a copy of the account's keys is kept on the device**: one copy for each account. The passphrase, if there is one, and the recovery code keep working, and the idle lock (§9.5) is the same however the keys were unlocked.
 
-v0.3 designs the same for Windows (Windows Hello) and Android (the biometric prompt), and says why Linux has none. Only the Apple part is built. Each platform keeps its own envelope, made and opened by the shell's `Biometrics` implementation (`crates/faro-ally/src/types.rs`); the core keeps it in the secret store (§9.6) and never looks inside. The rules after "What the pages check" are the same on every platform.
+v0.3 designs the same for Windows (Windows Hello) and Android (the biometric prompt), and says why Linux has none. The Apple part is built and was tried on a Mac. Windows Hello and Android's prompt are written: their envelopes and everything about them that isn't Windows or Android are in the core and tested with fakes, but the Windows code and the Kotlin have only been compiled in CI, and neither has run on a PC or a phone. Each platform keeps its own envelope, made and opened by the shell's `Biometrics` implementation (`crates/faro-ally/src/types.rs`); the core keeps it in the secret store (§9.6) and never looks inside. The rules after "What the pages check" are the same on every platform.
 
 #### On Apple devices (built)
 
@@ -413,7 +413,7 @@ Sealing uses only the public key, so turning it on asks nothing. Opening asks ev
 
 A keychain item with biometric access control would be the more usual design. On a Mac it needs a keychain access group, which only a signed build has, so an unsigned build is refused (`errSecMissingEntitlement`). An enclave key needs no entitlement, and the guarantee is the same one: the enclave releases nothing without the match.
 
-#### On Windows: Windows Hello (design, decided P10)
+#### On Windows: Windows Hello (decided P10; written, not yet run on a PC)
 
 **What is kept.** The same 32-byte seed, in an envelope the shell makes in Rust:
 
@@ -438,19 +438,19 @@ The box's key is HKDF-SHA256 with the Hello key's signature as input, the challe
 
 *Rejected:* **`UserConsentVerifier`,** Windows Hello's yes-or-no question. The answer arrives in the app's own code, so a patched app or other software skips it; the `Biometrics` contract needs hardware that releases a secret only after the check. *Rejected:* the Microsoft Passport key storage provider through NCrypt directly: undocumented for this use.
 
-#### On Android (design, decided P13)
+#### On Android (decided P13; written, not yet run on a phone)
 
-**What is kept.** The seed, in an envelope the Kotlin plugin (`apps/ally/plugins/keystore`) makes:
+**What is kept.** The seed, in an envelope:
 
 ```text
 "FAN1" | IV (12 bytes) | AES-256-GCM box
 ```
 
-The associated data is the same context as on the other platforms. The envelope is kept in the Keystore-encrypted secrets file (§9.6).
+The associated data is the same context as on the other platforms. The Kotlin plugin (`apps/ally/plugins/keystore`) does only what needs Android: it makes the key, shows the prompt and encrypts or decrypts, answering the IV the Keystore chose and the box. The core puts the envelope together and takes it apart (`crates/faro-ally/src/android_bio.rs`), as it does Windows Hello's, so its format, the prompt's words and what each of the plugin's answers means are tested where Kotlin can't run. The envelope is kept in the secret store with the token (§9.6): today a file only the app can read, in time the Keystore-encrypted file. The copy's safety is the key, not the file, so unlike on a Mac a development build offers it too, which is how it is tried in an emulator.
 
 **The key.** One AES-256 key per account in the Android Keystore, alias `bio.<account>`, made with `setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG)` (every use needs its own check, with no screen-lock PIN instead) and `setInvalidatedByBiometricEnrollment(true)`, in StrongBox where the phone has one and in the TEE otherwise. It never leaves them.
 
-**Opening** shows `BiometricPrompt` with a `CryptoObject` holding the cipher: the Keystore decrypts only after the sensor's match, checked in the TEE. Only Class 3 ("strong") sensors count; on many phones face unlock is Class 2, and those phones offer the fingerprint only.
+**Opening** shows `BiometricPrompt` with a `CryptoObject` holding the cipher: the Keystore decrypts only after the sensor's match, checked in the TEE. Only Class 3 ("strong") sensors count; on many phones face unlock is Class 2, and those phones offer the fingerprint only. A key that is gone or invalidated is found when the cipher is set up, before the prompt, so the person isn't asked for nothing. The prompt is Android's own (`android.hardware.biometrics`, API 30), as in the member's app, with one **Cancel** button: with a strong biometric only, Android offers no PIN. A cancelled prompt, or one Android cancels because the app left the front, keeps the copy; a lockout after too many tries says it can't be used right now and keeps it too.
 
 **How it differs from Apple's.**
 
@@ -483,11 +483,11 @@ Linux has fingerprint readers (`fprintd`), but `fprintd` answers yes or no over 
 
 **The commands.** The pages reach the copy through four commands of the core, each naming the account and nothing else about which keys: `bio_status {account}`, `bio_enable {account, secret}`, `bio_unlock {account}`, which answers `{secret}`, and `bio_disable {account}`. The secret is the seed in base64. `bio_status` names the method: `touch_id`, `face_id` or `optic_id` today, and `windows_hello` and `android_biometric` with v0.3, so the pages can use the system's own words.
 
-**The contract changes with v0.3.** `Biometrics::seal` says it "asks the person nothing". That stays true on Apple devices and stops being true on Windows and Android, so the contract becomes "may ask", and `bio_enable` runs off the window's thread (§6.4).
+**The contract changes with v0.3** (done). `Biometrics::seal` may ask: it never does on Apple devices, and does on Windows and Android, where a "no" is `bio_cancelled` and nothing is kept. Every `bio_*` command runs off the window's thread (§6.4).
 
-**Where it isn't.** Built only for Apple devices; Windows and Android are design (above), and Linux won't have it (decided). Where the core gets no `Biometrics`, the pages never offer it. A browser never offers it.
+**Where it isn't.** Built and tried on Apple devices; written for Windows and Android (above), not yet run on either; and Linux won't have it (decided). Where the core gets no `Biometrics`, the pages never offer it. A browser never offers it.
 
-The code: `apps/ally/src-tauri/swift/` (the envelope and the enclave, with its tests), `apps/ally/src-tauri/src/biometric.rs`, the `bio_*` methods in `crates/faro-ally/src/core.rs`, and `web/src/lib/keys/device-copy.ts` and `biometric.svelte.ts`. To come: `apps/ally/src-tauri/src/hello.rs` (Windows) and `apps/ally/plugins/keystore` (Android).
+The code: `apps/ally/src-tauri/swift/` (the envelope and the enclave, with its tests), `apps/ally/src-tauri/src/biometric.rs`, the `bio_*` methods in `crates/faro-ally/src/core.rs`, and `web/src/lib/keys/device-copy.ts` and `biometric.svelte.ts`. Windows: `crates/faro-ally/src/envelope.rs` and `apps/ally/src-tauri/src/hello.rs`. Android: `crates/faro-ally/src/android_bio.rs` and `apps/ally/plugins/keystore`. The pages name each system's check and where it keeps the copy in its own words (`bioName`, `bioPlace`).
 
 ### 9.4 Keys with no passphrase
 

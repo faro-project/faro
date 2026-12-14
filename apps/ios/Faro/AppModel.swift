@@ -464,8 +464,12 @@ final class AppModel: ObservableObject {
             webList = nil
             return nil
         }
+        let group = self.group
         let (list, filter) = await Task.detached { () -> (WebListStatus?, WebFilter?) in
             let list = (try? core.webListTick()) ?? (try? core.webListStatus())
+            // The member's words for the shield, for the list in force; none
+            // when the saved list can't be read (docs/BLOCKING.md §9.1).
+            if let group { ShieldWordsFile.save((try? core.shieldWords())?.text, group: group) }
             return (list, try? core.webFilter())
         }.value
         webList = list

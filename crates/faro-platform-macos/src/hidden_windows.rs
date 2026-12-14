@@ -64,8 +64,9 @@
 //! # What is allowed
 //!
 //! Only a short list of macOS's own programs, each named by its exact
-//! executable path ([`OS_PROGRAMS`]: the lock screen, the password prompt,
-//! the Touch ID prompt, the screenshot toolbar), and only when the running
+//! executable path ([`OS_PROGRAMS`], kept in `faro_platform::hidden_windows` so its shape is
+//! tested on every OS: the lock screen, the password prompt,
+//! the Touch ID prompt, the screenshot toolbar, Stage Manager), and only when the running
 //! process is also an Apple platform binary whose code-signing identifier
 //! is the one listed ([`live`'s `is_platform_binary`]: the kernel's
 //! `CS_PLATFORM_BINARY` flag plus a Security.framework check of
@@ -90,9 +91,9 @@
 //! id can be copied by anyone.
 
 pub use faro_platform::hidden_windows::{
-    app_label, HiddenApp, HiddenWindowTracker, Reading, FIRE_AFTER_POLLS, MAX_APP_LABEL,
-    MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE, REARM_AFTER, REPORT_AGAIN_AFTER,
-    TRUST_UNRELIABLE_AFTER,
+    app_label, HiddenApp, HiddenWindowTracker, Reading, FIRE_AFTER_POLLS,
+    MACOS_OS_PROGRAMS as OS_PROGRAMS, MAX_APP_LABEL, MIN_HIDDEN_AREA, MIN_STRIPS, MIN_STRIP_SIDE,
+    REARM_AFTER, REPORT_AGAIN_AFTER, TRUST_UNRELIABLE_AFTER,
 };
 use faro_platform::hidden_windows::{
     apps_with_enough_area, non_empty_label as non_empty, HiddenArea,
@@ -103,33 +104,6 @@ pub const SHARING_NONE: i64 = 0;
 
 /// Normal application windows live on layer 0.
 const NORMAL_WINDOW_LAYER: i64 = 0;
-
-/// macOS's own programs that keep windows out of captures: exact
-/// executable path and the code-signing identifier it must have.
-pub const OS_PROGRAMS: &[(&str, &str)] = &[
-    // The lock screen and login window.
-    (
-        "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
-        "com.apple.loginwindow",
-    ),
-    // Administrator password and Touch ID prompts from the Security
-    // framework.
-    (
-        "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent",
-        "com.apple.SecurityAgent",
-    ),
-    // The Touch ID / Apple Watch prompt of LocalAuthentication (the
-    // `coreauthd` daemon itself has no windows).
-    (
-        "/System/Library/PrivateFrameworks/LocalAuthenticationUI.framework/Versions/A/XPCServices/LocalAuthenticationRemoteService.xpc/Contents/MacOS/LocalAuthenticationRemoteService",
-        "com.apple.LocalAuthenticationRemoteService",
-    ),
-    // The screenshot and screen recording toolbar.
-    (
-        "/System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui",
-        "com.apple.screencaptureui",
-    ),
-];
 
 /// One on-screen window, as the window list describes it. No title.
 #[derive(Debug, Clone, PartialEq)]

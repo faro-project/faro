@@ -362,7 +362,7 @@ try {
     $check | ForEach-Object { Write-Host $_ }
     $domainsVersion = (Select-String -Path (Join-Path $repo 'crates\faro-detect\domains\sources.toml') -Pattern '^bundle_version = "(.*)"').Matches[0].Groups[1].Value
     if (-not ($check | Where-Object { $_ -match "^domains\s+$([regex]::Escape($domainsVersion))\b" })) { Fail "domains-check did not load version $domainsVersion" }
-    foreach ($category in 'adult', 'gambling') {
+    foreach ($category in 'adult', 'gambling', 'workarounds') {
         if (-not ($check | Where-Object { $_ -match "^source\s+\S+\s+$category\b" })) { Fail "the packaged domain list has no $category source" }
     }
     # Only a development build may lower the detection thresholds.

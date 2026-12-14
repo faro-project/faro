@@ -2,7 +2,7 @@
 
 **Audience:** the person who runs a Faro instance for a church, a college, a small group or themselves. You don't need to be a programmer. You do need to be comfortable copying commands into a terminal on a server (over SSH) and editing a text file.
 
-> **Status: closed beta, in preparation (`0.7.5-beta.1`). Read this first.** *Checked against the code on 2026-11-29.*
+> **Status: closed beta, in preparation (`0.8.0-beta.1`). Read this first.** *Checked against the code on 2026-11-29.*
 >
 > - The server (`faro-server`) runs and its API works. Its web app has the **setup page**, **sign-in** by emailed link, the **admin console** (overview, inviting members, settings, email test), the **member and ally pages**, **groups**, and **website blocking** for members. Members set up their keys, add and approve computers, invite and approve allies and see their own activity; allies accept invitations and read the alerts and reports of the people they support. The Mac and Windows clients and the iPhone app are built, but **nothing is published to enroll with yet**: the project has no signed release, and no signed Windows installer. The closed beta ([BETA.md](BETA.md)) covers Macs and Windows 10 and 11 PCs (x64), and the iPhone through TestFlight once Apple has approved it. This guide is for pilot instances and testers.
 > - **There are no releases yet.** You can build the image yourself from the source code (one command; it takes a while the first time), or use the development image `ghcr.io/faro-project/faro-server:main` that CI builds from the latest code for amd64 and arm64 (see [Path B](#4-path-b-a-raspberry-pi)). **That image currently refuses anonymous pulls** (the package is private, and `docker pull` says `unauthorized` or 401). Until its visibility changes, either log in to ghcr.io with an account that has access, or build from source ([Path A](#3-path-a-a-vps-with-docker-compose)). [Path B](#4-path-b-a-raspberry-pi) says how.
@@ -228,7 +228,7 @@ sudo docker compose pull faro
 sudo docker compose up -d
 ```
 
-Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.7.5-beta.1`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
+Leave out `--build` from now on, because `--build` compiles Faro on the Pi again. `:main` is the latest development code. Once releases exist, use a version tag instead, such as `:0.8.0-beta.1`. Each build of `main` is also tagged `sha-` plus the first 7 characters of its commit, such as `:sha-94f020f`, if you want to stay on one build. If one architecture's build fails, `:main` is published with only the other until the next good build, so on an amd64 server a `pull` can then say there is no matching manifest: keep running the image you have, or use an older `sha-` tag.
 
 **Check which code the image has.** The image records the commit it was built from. Compare it with the latest commit of `main` at <https://github.com/faro-project/faro/commits/main>:
 
@@ -446,6 +446,17 @@ The logo and these settings are stored in the database, so backups include them.
 There is no size limit for a group. A facilitator can set a participant limit for their own group.
 
 **Large groups add email.** Each invitation sends an email. Above 32 participants, a group counts as large: meeting reminder emails are off by default (each person can switch them on), and join and leave notices to facilitators arrive as one daily summary. Your email provider may cap how many messages you can send a day, and tamper alerts need that allowance too, so check the cap before you invite a large group.
+
+### Words and pictures on the block screen
+
+**Admin → Settings**, in the **Words and pictures on the block screen** card, decides whether members are offered a passage and a picture of their own choosing on their block screen ([BLOCKING.md §9.1](BLOCKING.md#91-words-and-art-the-member-chose)). It is **off by default**.
+
+- **What turning it on does.** Each member's Blocking page offers a choice: a Bible passage (from the translations that come with Faro) or words of their own, and a picture from the engravings that come with Faro. A member who chooses something sees it on their own block screen, the screen a computer or phone shows when it blocks a website. Nothing changes for anyone who doesn't turn it on for themselves.
+- **Nothing is fetched.** The texts and pictures ship with Faro. Your instance downloads nothing and sends nothing anywhere for this.
+- **You can't read it.** What a member chooses is signed with their key and sealed inside their block list, like the list itself. Your instance stores it without being able to read it, or tell whether a member chose anything. Their allies aren't told.
+- **Turning it off later** only stops offering it. A member who has already chosen words can still see and remove them on their Blocking page, and their computers and phones keep showing what the member chose until the member changes it.
+
+Changing this setting is written to the admin log, like the others. Members' allies are not told, because it changes nothing about monitoring.
 
 ### The same tasks with `curl`
 
@@ -740,7 +751,7 @@ After a restore the log says "previous run did not shut down cleanly". That's ex
 
 ## 10. Upgrading
 
-> **Version `0.4.0-beta.1` starts with a new, empty database. There is no upgrade from an earlier version.** This holds for every later version too. From `0.4.0-beta.1` on, a newer version upgrades the database by itself when it starts: `0.7.5-beta.1` adds to a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database and keeps everything in it. Accounts, keys, enrolled computers and ally approvals from the old database can't be carried over. Everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. If the new version starts on an old database that still has accounts in it, it refuses to start, says why, and changes nothing. So, before you move from an earlier version to `0.4.0-beta.1` or later:
+> **Version `0.4.0-beta.1` starts with a new, empty database. There is no upgrade from an earlier version.** This holds for every later version too. From `0.4.0-beta.1` on, a newer version upgrades the database by itself when it starts: `0.8.0-beta.1` adds to a `0.4.0-beta.1`, `0.5.0-beta.1` or `0.6.0-beta.1` database and keeps everything in it. Accounts, keys, enrolled computers and ally approvals from the old database can't be carried over. Everyone makes an account and keys again, enrolls their computers and phones again, and compares safety codes again. If the new version starts on an old database that still has accounts in it, it refuses to start, says why, and changes nothing. So, before you move from an earlier version to `0.4.0-beta.1` or later:
 >
 > 1. Make a backup ([section 9](#9-backups-and-restore)) and copy it off the server.
 > 2. Stop Faro and move the old database files out of the way: `faro.db`, `faro.db-wal` and `faro.db-shm` in the data folder (`/data` inside the container). Move them; don't delete them. **Keep them until you are sure you don't need them.** Move the `blobs` folder away with them: it holds the old encrypted items, which nothing in the new database points to. Leave `identity.key` where it is. The new database is paired with it, so the server keeps the identity the apps already know.

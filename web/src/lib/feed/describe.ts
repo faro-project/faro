@@ -443,6 +443,7 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 		if (s.signal === 'filter_bypassed')
 			return `A blocked site was opened on ${device} without going through Faro's web filter`;
 	}
+	if (b.type === 'restored') return restoredTitle(b, device);
 	if (b.type === 'blocked_summary') return `Websites were blocked on ${device}`;
 	if (b.type === 'shield_summary') return `Blocked apps were opened on ${device}`;
 	if (b.type === 'block_screen_summary') return `Blocked sites were opened on ${device}`;
@@ -462,6 +463,20 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 			return `Faro's uninstall protection is being turned off on ${device}`;
 	}
 	return undefined;
+}
+
+/** What a `restored` body says is back, as a title. */
+function restoredTitle(b: Extract<EventBody, { type: 'restored' }>, device: string): string {
+	if (b.signal === 'filter_off') return `${device}: Faro's web filter is back on`;
+	if (b.signal === 'capture_failing') return `${device}: Faro can see the screen again`;
+	if (b.signal === 'screen_time_revoked') return `${device}: Screen Time protection is back on`;
+	if (b.signal === 'permission_revoked') {
+		if (b.permission === 'screen_recording') return `${device}: Screen Recording is back on`;
+		if (b.permission === 'accessibility_service') return `${device}: Accessibility is back on`;
+		if (b.permission === 'accessibility') return `${device}: Accessibility is back on`;
+		if (b.permission === 'device_admin') return `${device}: Faro's uninstall protection is back on`;
+	}
+	return `${device}: monitoring resumed`;
 }
 
 export function describeTamper(s: TamperSignal): string {
@@ -693,6 +708,11 @@ export function describeBody(
 			];
 		case 'resumed':
 			return ['Monitoring is running again.'];
+		case 'restored':
+			return [
+				`${device === 'this device' ? 'The device' : device} reported this back to normal. It ends an earlier alert, which now says so too.`,
+				...(b.account ? [`In the account “${b.account}”.`] : [])
+			];
 		case 'goodbye':
 			if (b.reason === 'uninstalled')
 				return [

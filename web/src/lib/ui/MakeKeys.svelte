@@ -240,13 +240,15 @@
 				{#if canBio}
 					<p>
 						<strong>You'll unlock your keys with {biometricUnlock.name}.</strong> There is no
-						passphrase to remember. A copy is kept in this device's keychain, encrypted so that only
-						this device can open it, and only with {biometricUnlock.name}.
+						passphrase to remember. A copy is kept in {biometricUnlock.place}, encrypted so that
+						only this device can open it, and only with {biometricUnlock.name}.
 					</p>
 				{:else}
 					<p>
 						<strong>You'll unlock your keys with a passkey.</strong> There is no passphrase to remember.
-						Next, this browser asks you to make the passkey.
+						Next, this browser asks you to make the passkey. Save it in your phone's or computer's own
+						passkeys, or on a security key: passkeys kept in some password managers, such as Bitwarden,
+						can't open your keys yet.
 					</p>
 					<div class="field">
 						<label for="make-passkey-label">

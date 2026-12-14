@@ -305,6 +305,29 @@ mod tests {
         );
     }
 
+    /// A manifest naming a category this build doesn't know is refused as a
+    /// whole. That is what a client from before `workarounds` does with a
+    /// list that has it: an update is recorded as rejected and the list in
+    /// use stays, so an older client never reads new bits as something
+    /// else.
+    #[test]
+    fn a_manifest_with_an_unknown_category_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), |_| {});
+        let json = std::fs::read_to_string(&p).unwrap();
+        let unknown = json.replace("\"category\":\"adult\"", "\"category\":\"not_yet_known\"");
+        assert_ne!(json, unknown);
+        std::fs::write(&p, unknown).unwrap();
+        let e = load_domains(&p).unwrap_err();
+        assert!(matches!(e, DetectError::Manifest(_)), "{e}");
+        assert_eq!(domains_failure(&e), DOMAINS_UNUSABLE);
+        // This build knows `workarounds`.
+        let p = write(dir.path(), |m| {
+            m.sources[0].category = Category::Workarounds
+        });
+        assert!(load_domains(p).is_ok());
+    }
+
     #[test]
     fn a_refused_list_is_missing_changed_or_unusable() {
         let failure = |p: &Path| domains_failure(&load_domains(p).unwrap_err());

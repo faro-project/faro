@@ -124,6 +124,7 @@ use super::{
     BlockScreenHost, BoxFuture, CaptureTarget, FrameSource, ReachOut, SessionStatus, SourceCommand,
     SourceEvent, SourceIo,
 };
+use crate::runtime::BlockWords;
 use faro_core::clock::{Clock, SystemClock};
 use faro_ipc::{
     limits, read_agent_hello, welcome_agent, AccountId, AgentHello, AgentMsg, BindOptions,
@@ -740,6 +741,56 @@ struct Agent {
     /// The host of its latest `Browser`, kept to decide again when the
     /// block list changes. Dropped with the agent; never logged.
     host: Option<String>,
+    /// Its build reads `ServiceMsg::BlockWords` ([`knows_block_words`]).
+    knows_words: bool,
+    /// The member's words it was last sent on this connection; `None` for
+    /// none, which is where every connection starts. Never logged.
+    words: Option<BlockWords>,
+}
+
+/// Whether an agent that says it is `agent_version` reads
+/// `ServiceMsg::BlockWords`, which agents have since 0.8.0. An older one
+/// can't decode it and would drop the connection, so it is never sent one
+/// (it draws the plain block screen, as before). The service and the agent
+/// come in one package, so the two differ only while an update is going on.
+/// A version that isn't a release number is a development build: current.
+fn knows_block_words(agent_version: &str) -> bool {
+    let mut parts = agent_version.split('.');
+    let number = |p: Option<&str>| p.and_then(|p| p.parse::<u32>().ok());
+    match (number(parts.next()), number(parts.next())) {
+        (Some(major), Some(minor)) => (major, minor) >= (0, 8),
+        _ => true,
+    }
+}
+
+/// `words` as the message that sets them, or that clears them (`None`).
+/// Words that the agent would refuse are sent as none: they came out of a
+/// verified block screen, so this is not expected.
+fn block_words_msg(words: Option<&BlockWords>) -> ServiceMsg {
+    let none = || ServiceMsg::BlockWords {
+        passage: String::new(),
+        reference: String::new(),
+        source: String::new(),
+        art: faro_proto::screen::ART_NONE.to_owned(),
+    };
+    match words {
+        Some(w)
+            if faro_proto::screen::validate_words(&w.passage, &w.reference, &w.source, &w.art)
+                .is_ok() =>
+        {
+            ServiceMsg::BlockWords {
+                passage: w.passage.clone(),
+                reference: w.reference.clone(),
+                source: w.source.clone(),
+                art: w.art.clone(),
+            }
+        }
+        Some(_) => {
+            tracing::warn!("the block screen's words are not ones an agent takes; sending none");
+            none()
+        }
+        None => none(),
+    }
 }
 
 /// The instance's answer to a connection's reach out.
@@ -1305,6 +1356,8 @@ impl Run {
                 reaching_out: false,
                 blocked: None,
                 host: None,
+                knows_words: knows_block_words(&hello.agent_version),
+                words: None,
             },
         );
         self.offer_status(&hello.session);
@@ -1403,6 +1456,14 @@ impl Run {
     /// when that has changed: `Blocked` for a blocked one, `Unblocked` when
     /// it no longer is. Nothing is sent for an allowed host that was
     /// allowed before.
+    ///
+    /// Before that, the words and art the member chose for their block
+    /// screen (BLOCKING.md §9.1), when they differ from what this agent was
+    /// last sent: `BlockWords`, so the screen that `Blocked` raises has
+    /// them. An agent starts each connection with none, so one whose member
+    /// chose none is sent nothing. This runs on every front-tab report and,
+    /// through [`Self::resync_blocks`], on every deadline tick, so words
+    /// that change reach a screen that is already up.
     async fn sync_block(&mut self, session: &str) -> Step {
         let Some(hook) = self.block_screen.clone() else {
             return Ok(());
@@ -1410,6 +1471,12 @@ impl Run {
         let Some(a) = self.agents.get_mut(session) else {
             return Ok(());
         };
+        let words = hook.words();
+        let words_msg = (a.knows_words && a.words != words).then(|| {
+            let msg = block_words_msg(words.as_ref());
+            a.words = words;
+            msg
+        });
         let decision = a
             .host
             .as_deref()
@@ -1417,15 +1484,23 @@ impl Run {
         let msg = match (decision, a.blocked.as_deref()) {
             (Some((host, category)), now) if now != Some(host.as_str()) => {
                 a.blocked = Some(host.clone());
-                ServiceMsg::Blocked { host, category }
+                Some(ServiceMsg::Blocked { host, category })
             }
             (None, Some(_)) => {
                 a.blocked = None;
-                ServiceMsg::Unblocked
+                Some(ServiceMsg::Unblocked)
             }
-            _ => return Ok(()),
+            _ => None,
         };
-        self.send_to(session, msg).await
+        if let Some(words) = words_msg {
+            // If this ends the connection, the agent is gone and the next
+            // send finds nobody.
+            self.send_to(session, words).await?;
+        }
+        match msg {
+            Some(msg) => self.send_to(session, msg).await,
+            None => Ok(()),
+        }
     }
 
     /// Decide again for every agent: the block list or the bundle may have
@@ -2215,6 +2290,15 @@ mod tests {
         /// Connect an agent for `session`; returns once the source reports
         /// it connected.
         async fn connect(&mut self, session: &str) -> AgentConnection<faro_ipc::ClientStream> {
+            self.connect_as("test-agent", session).await
+        }
+
+        /// [`Self::connect`], as an agent that says it is `version`.
+        async fn connect_as(
+            &mut self,
+            version: &str,
+            session: &str,
+        ) -> AgentConnection<faro_ipc::ClientStream> {
             // A pipe notices an agent's departure a moment after a socket
             // would, so a reconnect can be refused (before `Welcome`, as a
             // real agent expects) while the old connection is still being
@@ -2224,7 +2308,7 @@ mod tests {
                 let mut agent = IpcClient::connect(&self.sock).await.unwrap();
                 let said = hello(
                     &mut agent,
-                    AgentHello::new("test-agent", session, "me"),
+                    AgentHello::new(version, session, "me"),
                     Duration::from_secs(5),
                 )
                 .await;
@@ -3228,6 +3312,14 @@ mod tests {
         went_back: std::sync::atomic::AtomicU32,
         /// Stop blocking: the member removed the site.
         off: std::sync::atomic::AtomicBool,
+        /// The words the member chose for their block screen.
+        words: Mutex<Option<BlockWords>>,
+    }
+
+    impl FakeScreen {
+        fn choose(&self, words: Option<BlockWords>) {
+            *self.words.lock().unwrap() = words;
+        }
     }
 
     impl BlockScreenHost for FakeScreen {
@@ -3244,6 +3336,9 @@ mod tests {
             self.went_back
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+        fn words(&self) -> Option<BlockWords> {
+            self.words.lock().unwrap().clone()
+        }
     }
 
     fn tab(url: &str) -> AgentMsg {
@@ -3254,8 +3349,24 @@ mod tests {
         })
     }
 
-    /// The `Blocked` and `Unblocked` the agent is sent in `d`, answering pings.
+    /// The `Blocked` and `Unblocked` the agent is sent in `d`, answering
+    /// pings. Anything else, `BlockWords` included, is a failure: an agent
+    /// whose member chose no words is never sent any.
     async fn block_messages(
+        agent: &mut AgentConnection<faro_ipc::ClientStream>,
+        d: Duration,
+    ) -> Vec<ServiceMsg> {
+        let got = screen_messages(agent, d).await;
+        assert!(
+            !got.iter()
+                .any(|m| matches!(m, ServiceMsg::BlockWords { .. })),
+            "words nobody chose: {got:?}"
+        );
+        got
+    }
+
+    /// [`block_messages`], and the `BlockWords` among them, in order.
+    async fn screen_messages(
         agent: &mut AgentConnection<faro_ipc::ClientStream>,
         d: Duration,
     ) -> Vec<ServiceMsg> {
@@ -3266,13 +3377,42 @@ mod tests {
                     ServiceMsg::Ping { nonce } => {
                         agent.send(&AgentMsg::Pong { nonce }).await.unwrap()
                     }
-                    m @ (ServiceMsg::Blocked { .. } | ServiceMsg::Unblocked) => got.push(m),
+                    m @ (ServiceMsg::Blocked { .. }
+                    | ServiceMsg::Unblocked
+                    | ServiceMsg::BlockWords { .. }) => got.push(m),
                     other => panic!("unexpected {other:?}"),
                 }
             }
         })
         .await;
         got
+    }
+
+    fn chosen(passage: &str, art: &str) -> BlockWords {
+        BlockWords {
+            passage: passage.into(),
+            reference: "1 Corinthians 10:13".into(),
+            source: "BSB".into(),
+            art: art.into(),
+        }
+    }
+
+    fn words_msg(w: &BlockWords) -> ServiceMsg {
+        ServiceMsg::BlockWords {
+            passage: w.passage.clone(),
+            reference: w.reference.clone(),
+            source: w.source.clone(),
+            art: w.art.clone(),
+        }
+    }
+
+    fn no_words_msg() -> ServiceMsg {
+        ServiceMsg::BlockWords {
+            passage: String::new(),
+            reference: String::new(),
+            source: String::new(),
+            art: "none".into(),
+        }
     }
 
     fn blocked(host: &str) -> ServiceMsg {
@@ -3388,6 +3528,114 @@ mod tests {
             vec![blocked("blocked.example")]
         );
         h.stop().await;
+    }
+
+    /// BLOCKING.md §9.1: the words and art the member chose reach an agent
+    /// before the `Blocked` that raises its screen, once, and again when
+    /// they change or are removed, also under a screen that is already up.
+    /// A new connection starts with none and is sent them afresh.
+    #[tokio::test]
+    async fn the_members_words_reach_the_agent_before_its_screen() {
+        let logins = Logins::with(&[("s1", true)]);
+        let screen = Arc::new(FakeScreen::default());
+        let first = chosen("No temptation has seized you.", "engravings_no_christ");
+        screen.choose(Some(first.clone()));
+        let mut h = Harness::start_blocking(&logins, screen.clone()).await;
+        let mut agent = h.connect("s1").await;
+        agent.send(&tab("https://blocked.example/")).await.unwrap();
+        assert_eq!(
+            screen_messages(&mut agent, Duration::from_millis(300)).await,
+            vec![words_msg(&first), blocked("blocked.example")],
+            "the words first, then the screen, and neither twice"
+        );
+
+        // Other words under the screen that is up: no new `Blocked`.
+        let second = chosen("Watch and pray.", "none");
+        screen.choose(Some(second.clone()));
+        assert_eq!(
+            screen_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![words_msg(&second)]
+        );
+
+        // Removed: the plain screen again.
+        screen.choose(None);
+        assert_eq!(
+            screen_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![no_words_msg()]
+        );
+        assert_eq!(
+            screen_messages(&mut agent, Duration::from_millis(300)).await,
+            vec![],
+            "nothing more while nothing changes"
+        );
+
+        // A new connection knows nothing: it is sent the words again, also
+        // before it reports any tab.
+        screen.choose(Some(second.clone()));
+        assert_eq!(
+            screen_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![words_msg(&second)]
+        );
+        drop(agent);
+        let mut agent = h.connect("s1").await;
+        assert_eq!(
+            screen_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![words_msg(&second)]
+        );
+        h.stop().await;
+    }
+
+    /// An agent from before 0.8.0 can't read `BlockWords` and would drop
+    /// its connection on one: it is sent none and draws the plain screen.
+    #[tokio::test]
+    async fn an_older_agent_is_never_sent_words() {
+        let logins = Logins::with(&[("s1", true)]);
+        let screen = Arc::new(FakeScreen::default());
+        screen.choose(Some(chosen("Be still.", "engravings")));
+        let mut h = Harness::start_blocking(&logins, screen.clone()).await;
+        let mut agent = h.connect_as("0.7.5-beta.1", "s1").await;
+        agent.send(&tab("https://blocked.example/")).await.unwrap();
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(400)).await,
+            vec![blocked("blocked.example")]
+        );
+        screen.choose(None);
+        assert_eq!(
+            block_messages(&mut agent, Duration::from_millis(300)).await,
+            vec![]
+        );
+        h.stop().await;
+    }
+
+    #[test]
+    fn agents_read_block_words_from_0_8() {
+        for old in ["0.7.5-beta.1", "0.7.99", "0.1.0", "0.0.9"] {
+            assert!(!knows_block_words(old), "{old}");
+        }
+        for new in ["0.8.0-alpha.1", "0.8.0", "0.10.2", "1.0.0", "2.3.4-rc.1"] {
+            assert!(knows_block_words(new), "{new}");
+        }
+        // Not a release number: a development build, which is current.
+        for dev in ["test-agent", "", "dev", "0"] {
+            assert!(knows_block_words(dev), "{dev:?}");
+        }
+    }
+
+    /// Words an agent would refuse are sent as none, never as they are.
+    #[test]
+    fn words_an_agent_would_refuse_are_sent_as_none() {
+        let good = chosen("Be still.", "engravings");
+        assert_eq!(block_words_msg(Some(&good)), words_msg(&good));
+        assert_eq!(block_words_msg(None), no_words_msg());
+        for bad in [
+            chosen("two\nlines", "none"),
+            chosen("Be still.", "Not A Set"),
+        ] {
+            assert_eq!(block_words_msg(Some(&bad)), no_words_msg());
+        }
+        for m in [block_words_msg(Some(&good)), no_words_msg()] {
+            assert!(faro_ipc::codec::encode(&m).is_ok(), "an agent takes it");
+        }
     }
 
     /// The agent's counts are taken only while it was told to draw the

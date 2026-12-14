@@ -2,32 +2,42 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { b64 } from './crypto/bytes.ts';
+import { b64, fromUtf8 } from './crypto/bytes.ts';
 import { encPublicKey, newEncryptionSecret, newSigningSeed, signPublicKey } from './crypto/keys.ts';
 import {
 	BLOCK_SETTING,
 	deviceEndorsementSigningBytes,
 	deviceInboxKeySigningBytes,
+	ART_ENGRAVINGS,
+	ART_ENGRAVINGS_NO_CHRIST,
+	ART_NONE,
+	blockListAad,
+	blockListRef,
 	NO_PREV_BLOCK_LIST,
 	openBlockList,
+	openBlockListWithScreen,
 	signWith,
 	type DeviceEndorsement,
 	type DeviceInboxKey
 } from './crypto/proto.ts';
 import {
 	alreadyKept,
-	buildSealed,
+	issueBlockList,
 	checkHostInput,
 	choiceOf,
 	choiceProblem,
 	keepBlocked,
 	loosenings,
 	missingFrom,
+	sameChoice,
+	sameScreen,
+	screenChoiceOf,
 	sealTargets,
 	waitingChanges,
 	type SettingEvent,
 	type Waiting
 } from './blocking.ts';
+import { openItem } from './crypto/seal.ts';
 import type { DeviceSummary, EventBody } from './types.ts';
 
 const INST = 'inst_0123456789abcdef';
@@ -221,11 +231,11 @@ test('a list is sealed to the member and to each device whose key checks out', (
 		sites: ['b.com', 'a.com'],
 		allowed: []
 	};
-	const { list, sealed } = buildSealed({
+	const { list, sealed } = issueBlockList({
 		keys: m,
 		instanceId: INST,
 		prev: null,
-		choice,
+		contents: choice,
 		devices: t.recipients,
 		now: 1000
 	});
@@ -242,11 +252,11 @@ test('a list is sealed to the member and to each device whose key checks out', (
 	assert.deepEqual(missingFrom(sealed, t), []);
 
 	// The next version links to this one.
-	const v2 = buildSealed({
+	const v2 = issueBlockList({
 		keys: m,
 		instanceId: INST,
-		prev: list,
-		choice: choiceOf(list),
+		prev: { list, screen: null },
+		contents: choiceOf(list),
 		devices: t.recipients,
 		now: 2000
 	});
@@ -321,11 +331,11 @@ test('a device that appears later is found missing from the latest list', () => 
 	const m = member();
 	const mac = device(m, 'dev_mac', 'Mac-X');
 	const first = sealTargets(m.signPk, [mac.summary], { dev_mac: mac.endorsement });
-	const { sealed } = buildSealed({
+	const { sealed } = issueBlockList({
 		keys: m,
 		instanceId: INST,
 		prev: null,
-		choice: choiceOf(null),
+		contents: choiceOf(null),
 		devices: first.recipients
 	});
 	const pc = device(m, 'dev_pc', 'PC-Y');
@@ -340,15 +350,270 @@ test('a list that does not validate is not signed', () => {
 	const m = member();
 	assert.throws(
 		() =>
-			buildSealed({
+			issueBlockList({
 				keys: m,
 				instanceId: INST,
 				prev: null,
-				choice: { ...choiceOf(null), sites: ['Not A Host'] },
+				contents: { ...choiceOf(null), sites: ['Not A Host'] },
 				devices: []
 			}),
 		/can't be saved/
 	);
+});
+
+// ---- The block screen goes with every list it issues (PROTOCOL.md §12.6) ---------
+
+const WORDS = {
+	passage: 'No temptation has seized you except what is common to man.',
+	reference: '1 Corinthians 10:13',
+	source: 'BSB',
+	art: ART_ENGRAVINGS_NO_CHRIST
+};
+
+/** What the member reads back from their own envelope, as `fetchLatest` does. */
+function readBack(m: ReturnType<typeof member>, sealed: Parameters<typeof openBlockList>[0]) {
+	return openBlockListWithScreen(sealed, INST, MEMBER, m.signPk, MEMBER, m.encSecret);
+}
+
+/** The JSON members of a sealed list's plaintext, as the member opens it. */
+function plaintextKeys(
+	m: ReturnType<typeof member>,
+	sealed: Parameters<typeof openBlockList>[0]
+): string[] {
+	const pt = openItem(sealed.item, blockListAad(INST, MEMBER, sealed.version), MEMBER, m.encSecret);
+	return Object.keys(JSON.parse(fromUtf8(pt))).sort();
+}
+
+test('a re-issued list keeps the words, signed again for the new version', () => {
+	const m = member();
+	const mac = device(m, 'dev_mac', 'Mac-X');
+	const t = sealTargets(m.signPk, [mac.summary], { dev_mac: mac.endorsement });
+	const contents = { delay_secs: 86400, categories: ['adult'], sites: ['a.com'], allowed: [] };
+	const v1 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: null,
+		contents,
+		screen: WORDS,
+		devices: t.recipients,
+		now: 1000
+	});
+	assert.equal(v1.screen?.list_version, 1);
+	assert.equal(v1.screen?.list_hash, blockListRef(v1.list).hash);
+	const latest = readBack(m, v1.sealed);
+	assert.deepEqual(latest, { list: v1.list, screen: v1.screen });
+	// The device reads the same screen with its own key.
+	assert.deepEqual(
+		openBlockListWithScreen(v1.sealed, INST, MEMBER, m.signPk, 'dev_mac', mac.inboxSecret).screen,
+		v1.screen
+	);
+
+	// Approving a device re-issues the list with the same contents and no
+	// screen named: the words come along, for version 2.
+	const pc = device(m, 'dev_pc', 'PC-Y');
+	const both = sealTargets(m.signPk, [mac.summary, pc.summary], {
+		dev_mac: mac.endorsement,
+		dev_pc: pc.endorsement
+	});
+	const v2 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: latest,
+		contents: choiceOf(latest.list),
+		devices: both.recipients,
+		now: 2000
+	});
+	assert.equal(v2.list.version, 2);
+	assert.ok(v2.screen);
+	assert.equal(v2.screen.list_version, 2);
+	assert.equal(v2.screen.list_hash, blockListRef(v2.list).hash);
+	assert.notEqual(v2.screen.sig, v1.screen?.sig);
+	assert.deepEqual(screenChoiceOf(v2.screen), WORDS);
+	const onPc = openBlockListWithScreen(v2.sealed, INST, MEMBER, m.signPk, 'dev_pc', pc.inboxSecret);
+	assert.deepEqual(onPc.screen, v2.screen);
+	assert.deepEqual(readBack(m, v2.sealed).screen, v2.screen);
+	// The old screen can't ride along with the new list.
+	assert.notDeepEqual(v1.screen, v2.screen);
+});
+
+test('saving changed words changes only the screen, and loosens nothing', () => {
+	const m = member();
+	const contents = {
+		delay_secs: 86400,
+		categories: ['adult'],
+		sites: ['a.com', 'b.com'],
+		allowed: []
+	};
+	const v1 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: null,
+		contents,
+		screen: WORDS,
+		devices: [],
+		now: 1000
+	});
+	const latest = readBack(m, v1.sealed);
+	const words = {
+		passage: 'The light shines in the darkness, and the darkness hasn’t overcome it.',
+		reference: 'John 1:5',
+		source: 'WEB',
+		art: ART_ENGRAVINGS
+	};
+	const v2 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: latest,
+		contents: choiceOf(latest.list),
+		screen: words,
+		devices: [],
+		now: 2000
+	});
+	const back = readBack(m, v2.sealed);
+	assert.deepEqual(screenChoiceOf(back.screen), words);
+	assert.ok(!sameScreen(screenChoiceOf(v1.screen), screenChoiceOf(back.screen)));
+	// The list's contents are the same: a new version that is no change.
+	const before = choiceOf(v1.list);
+	const after = choiceOf(back.list);
+	assert.ok(sameChoice(before, after));
+	assert.deepEqual(loosenings(before, after), []);
+	assert.equal(back.list.version, 2);
+	assert.equal(back.list.delay_secs, v1.list.delay_secs);
+	assert.deepEqual(
+		[back.list.categories, back.list.sites, back.list.allowed],
+		[v1.list.categories, v1.list.sites, v1.list.allowed]
+	);
+});
+
+test('with no screen the plaintext has no screen member, as before', () => {
+	const m = member();
+	const contents = { delay_secs: 86400, categories: [], sites: ['a.com'], allowed: [] };
+	const plain = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: null,
+		contents,
+		devices: [],
+		now: 1000
+	});
+	assert.equal(plain.screen, null);
+	assert.deepEqual(plaintextKeys(m, plain.sealed), [
+		'allowed',
+		'categories',
+		'delay_secs',
+		'instance_id',
+		'issued_at_ms',
+		'member_id',
+		'prev_hash',
+		'sig',
+		'sites',
+		'version'
+	]);
+	assert.deepEqual(readBack(m, plain.sealed), { list: plain.list, screen: null });
+
+	// Words set, then removed (null): the next version has none.
+	const v2 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: readBack(m, plain.sealed),
+		contents,
+		screen: WORDS,
+		devices: [],
+		now: 2000
+	});
+	assert.ok(plaintextKeys(m, v2.sealed).includes('screen'));
+	const v3 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: readBack(m, v2.sealed),
+		contents,
+		screen: null,
+		devices: [],
+		now: 3000
+	});
+	assert.equal(v3.screen, null);
+	assert.ok(!plaintextKeys(m, v3.sealed).includes('screen'));
+	// And a choice that shows nothing is no screen either.
+	const v4 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: readBack(m, v3.sealed),
+		contents,
+		screen: { passage: '', reference: '', source: '', art: ART_NONE },
+		devices: [],
+		now: 4000
+	});
+	assert.equal(v4.screen, null);
+	assert.ok(!plaintextKeys(m, v4.sealed).includes('screen'));
+	// A picture alone is a screen.
+	const v5 = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: readBack(m, v4.sealed),
+		contents,
+		screen: { passage: '', reference: '', source: '', art: ART_ENGRAVINGS },
+		devices: [],
+		now: 5000
+	});
+	assert.equal(v5.screen?.art, ART_ENGRAVINGS);
+});
+
+test('words that do not validate are refused before anything is signed', () => {
+	const m = member();
+	const contents = choiceOf(null);
+	for (const bad of [
+		{ ...WORDS, passage: 'two\nlines' },
+		{ ...WORDS, passage: ' leading space' },
+		{ ...WORDS, reference: 'zero\u200Bwidth' },
+		{ ...WORDS, source: 'x'.repeat(41) },
+		{ ...WORDS, passage: 'a'.repeat(601) },
+		{ ...WORDS, art: 'Engravings' },
+		{ ...WORDS, art: '' }
+	]) {
+		assert.throws(
+			() =>
+				issueBlockList({
+					keys: m,
+					instanceId: INST,
+					prev: null,
+					contents,
+					screen: bad,
+					devices: [],
+					now: 1000
+				}),
+			/Those words can't be saved/,
+			JSON.stringify(bad)
+		);
+	}
+	// Nothing is signed: a key that throws when used is never touched.
+	const poisoned = {
+		...m,
+		get signSeed(): Uint8Array {
+			throw new Error('signed');
+		}
+	};
+	assert.throws(
+		() =>
+			issueBlockList({
+				keys: poisoned,
+				instanceId: INST,
+				prev: null,
+				contents,
+				screen: { ...WORDS, passage: 'bell\u0007' },
+				devices: []
+			}),
+		/Those words can't be saved/
+	);
+	// The longest passage is fine.
+	const ok = issueBlockList({
+		keys: m,
+		instanceId: INST,
+		prev: null,
+		contents,
+		screen: { ...WORDS, passage: '\u00e9'.repeat(600) },
+		devices: []
+	});
+	assert.equal(ok.screen?.passage.length, 600);
 });
 
 // ---- Waiting unblocks ------------------------------------------------------------------

@@ -1,6 +1,7 @@
-// The account-signed structures (docs/PROTOCOL.md §5, §15), block lists and
-// device inbox keys (§12) and encryption AADs (§4.1): ports of
-// `faro_proto::keys`, `faro_proto::block` and the `body_aad` helpers.
+// The account-signed structures (docs/PROTOCOL.md §5, §15), block lists,
+// block screens and device inbox keys (§12) and encryption AADs (§4.1):
+// ports of `faro_proto::keys`, `faro_proto::block`, `faro_proto::screen` and
+// the `body_aad` helpers.
 //
 // JSON is transport only; every signature is over `signingBytes`, built
 // field by field. On the wire a signed structure is its fields flattened
@@ -10,6 +11,13 @@ import { b64, fromUtf8, unb64Fixed, utf8, type Bytes } from './bytes.ts';
 import { Canonical, hash, hashFromString, hashToString } from './canonical.ts';
 import { isUsableSignKey, isWeakX25519, sign, verify } from './keys.ts';
 import { openItem, sealItem, type EncryptedItem, type SealRecipient } from './seal.ts';
+import {
+	charCount,
+	isPlainLine,
+	MAX_PASSAGE_CHARS,
+	MAX_REFERENCE_CHARS,
+	MAX_SOURCE_CHARS
+} from '../scripture/passage.ts';
 
 export type Signed<T> = T & { sig: string };
 
@@ -741,23 +749,7 @@ export function sealBlockList(
 	list: Signed<BlockList>,
 	recipients: SealRecipient[]
 ): SealedBlockList {
-	const { sig: _sig, ...body } = list;
-	const bad = validateBlockList(body);
-	if (bad) throw new Error(`not a valid block list: ${bad}`);
-	if (recipients.length === 0 || recipients.length > MAX_BLOCK_LIST_RECIPIENTS) {
-		throw new Error('a block list goes to 1 to 64 readers');
-	}
-	const ref = blockListRef(body);
-	return {
-		version: body.version,
-		prev_hash: body.prev_hash,
-		hash: ref.hash,
-		item: sealItem(
-			utf8(JSON.stringify(list)),
-			blockListAad(body.instance_id, body.member_id, body.version),
-			recipients
-		)
-	};
+	return sealBlockListWithScreen(list, null, recipients);
 }
 
 /**
@@ -766,7 +758,8 @@ export function sealBlockList(
  * for this instance and member, and exactly the version, `prev_hash` and
  * hash the instance labelled it with. Throws with the reason otherwise.
  * Whether it is newer than what the reader already holds is the caller's
- * check.
+ * check. A block screen sealed beside the list is left out: read it with
+ * `openBlockListWithScreen`.
  */
 export function openBlockList(
 	sealed: SealedBlockList,
@@ -776,6 +769,193 @@ export function openBlockList(
 	me: string,
 	secret: Uint8Array
 ): Signed<BlockList> {
+	return openBlockListWithScreen(sealed, instanceId, memberId, memberSignPk, me, secret).list;
+}
+
+// ---- The block screen (PROTOCOL.md §12.6) ---------------------------------
+// A port of `faro_proto::screen` and of `faro_crypto`'s
+// `seal_block_list_with_screen` and `open_block_list_with_screen`.
+
+/** The JSON member of a sealed list's plaintext that carries the signed screen. */
+export const BLOCK_SCREEN_MEMBER = 'screen';
+// The limits, the plain-line rule and the art sets live once, beside the
+// Scripture and art they constrain (`scripture/passage.ts`,
+// `art/catalogue.ts`, both plain TypeScript); they mirror
+// `faro_proto::screen` and are re-exported here with the type.
+export {
+	ART_ENGRAVINGS,
+	ART_ENGRAVINGS_NO_CHRIST,
+	ART_NONE,
+	artSetFromName,
+	type ArtSet
+} from '../art/catalogue.ts';
+export {
+	charCount,
+	isHiddenFormatChar,
+	isPlainLine,
+	MAX_PASSAGE_CHARS,
+	MAX_REFERENCE_CHARS,
+	MAX_SOURCE_CHARS
+} from '../scripture/passage.ts';
+/** Longest art set name, in bytes. */
+export const MAX_ART_LEN = 32;
+
+/**
+ * `faro_proto::screen::BlockScreen`: what a member chose to see on their own
+ * block screen, signed with the member key and sealed beside the list it
+ * names (`list_version`, `list_hash`). `passage` is the words in full (empty
+ * for none); `reference` and `source` are shown under it and may be empty;
+ * `art` names a set of pictures.
+ */
+export interface BlockScreen {
+	instance_id: string;
+	member_id: string;
+	list_version: number;
+	/** `b3:<hex>`: the hash of the list it travels with. */
+	list_hash: string;
+	passage: string;
+	reference: string;
+	source: string;
+	art: string;
+}
+
+/**
+ * A lone UTF-16 surrogate: no Rust string can hold one, and serde_json
+ * refuses the escape `JSON.stringify` writes for it, so a list carrying one
+ * would not open on a device at all.
+ */
+function hasLoneSurrogate(s: string): boolean {
+	for (const ch of s) {
+		const cp = ch.codePointAt(0)!;
+		if (cp >= 0xd800 && cp <= 0xdfff) return true;
+	}
+	return false;
+}
+
+function checkScreenText(field: string, s: unknown, max: number): string | null {
+	if (typeof s !== 'string') return `the ${field} is not text`;
+	// Code units first: a string with more than 2·max units has more than max characters.
+	if (s.length > 2 * max || charCount(s) > max)
+		return `the ${field} has more than ${max} characters`;
+	if (!isPlainLine(s) || hasLoneSurrogate(s)) {
+		return `the ${field} must be one line of plain text, with no control or invisible characters`;
+	}
+	return null;
+}
+
+/** `BlockScreen::validate`: the structural checks that need no keys. Returns the reason, or null. */
+export function validateBlockScreen(s: BlockScreen): string | null {
+	if (typeof s !== 'object' || s === null || Array.isArray(s)) return 'not a block screen';
+	if (!isWellFormedId(s.instance_id, 'inst_') || !isWellFormedId(s.member_id, 'usr_')) {
+		return 'malformed id';
+	}
+	if (typeof s.list_version !== 'number' || !Number.isSafeInteger(s.list_version)) {
+		return 'malformed list_version';
+	}
+	if (s.list_version < 1) return 'a block screen must name a block list version of at least 1';
+	if (typeof s.list_hash !== 'string') return 'malformed list_hash';
+	try {
+		hashFromString(s.list_hash);
+	} catch {
+		return 'malformed list_hash';
+	}
+	const text =
+		checkScreenText('passage', s.passage, MAX_PASSAGE_CHARS) ??
+		checkScreenText('reference', s.reference, MAX_REFERENCE_CHARS) ??
+		checkScreenText('source', s.source, MAX_SOURCE_CHARS);
+	if (text) return text;
+	if (typeof s.art !== 'string' || !/^[a-z][a-z0-9_]{0,31}$/.test(s.art)) {
+		return 'the art set is not a valid name';
+	}
+	return null;
+}
+
+/**
+ * Tag `faro/block-screen/v1`: `.str(instance_id).str(member_id)
+ * .u64(list_version).fixed(list_hash).str(passage).str(reference)
+ * .str(source).str(art)`.
+ */
+export function blockScreenSigningBytes(s: BlockScreen): Bytes {
+	return new Canonical('faro/block-screen/v1')
+		.str(s.instance_id)
+		.str(s.member_id)
+		.u64(s.list_version)
+		.fixed(hashFromString(s.list_hash))
+		.str(s.passage)
+		.str(s.reference)
+		.str(s.source)
+		.str(s.art)
+		.finish();
+}
+
+/** A signed list's own members, without a `screen` that came with it. */
+function listOnly(list: Signed<BlockList>): Signed<BlockList> {
+	const { [BLOCK_SCREEN_MEMBER]: _screen, ...rest } = list as Signed<BlockList> & {
+		screen?: unknown;
+	};
+	return rest;
+}
+
+/**
+ * `faro_crypto::seal_block_list_with_screen`: `sealBlockList`, with the
+ * member's signed block screen beside the list. The plaintext is the signed
+ * list's JSON object with one more member, `screen`. The screen must be
+ * valid and name this list, instance and member; its signature is the
+ * caller's. With null, exactly `sealBlockList`.
+ */
+export function sealBlockListWithScreen(
+	list: Signed<BlockList>,
+	screen: Signed<BlockScreen> | null,
+	recipients: SealRecipient[]
+): SealedBlockList {
+	const { sig: _sig, ...body } = listOnly(list);
+	const bad = validateBlockList(body);
+	if (bad) throw new Error(`not a valid block list: ${bad}`);
+	if (recipients.length === 0 || recipients.length > MAX_BLOCK_LIST_RECIPIENTS) {
+		throw new Error('a block list goes to 1 to 64 readers');
+	}
+	const ref = blockListRef(body);
+	let doc: object = listOnly(list);
+	if (screen) {
+		const { sig: _ssig, ...s } = screen;
+		const badScreen = validateBlockScreen(s);
+		if (badScreen) throw new Error(`not a valid block screen: ${badScreen}`);
+		if (s.instance_id !== body.instance_id || s.member_id !== body.member_id) {
+			throw new Error('the block screen names another instance or member');
+		}
+		if (s.list_version !== ref.version || s.list_hash !== ref.hash) {
+			throw new Error('the block screen was made for another block list');
+		}
+		doc = { ...doc, [BLOCK_SCREEN_MEMBER]: screen };
+	}
+	return {
+		version: body.version,
+		prev_hash: body.prev_hash,
+		hash: ref.hash,
+		item: sealItem(
+			utf8(JSON.stringify(doc)),
+			blockListAad(body.instance_id, body.member_id, body.version),
+			recipients
+		)
+	};
+}
+
+/**
+ * `faro_crypto::open_block_list_with_screen`: `openBlockList`, and the block
+ * screen the member chose, if one came with the list and is theirs. The list
+ * is checked exactly as `openBlockList` checks it, and a screen never
+ * changes that: one that is missing, malformed, invalid, not signed by
+ * `memberSignPk`, or for another instance, member or list is null, and the
+ * list is still returned.
+ */
+export function openBlockListWithScreen(
+	sealed: SealedBlockList,
+	instanceId: string,
+	memberId: string,
+	memberSignPk: Uint8Array,
+	me: string,
+	secret: Uint8Array
+): { list: Signed<BlockList>; screen: Signed<BlockScreen> | null } {
 	const link = checkLink(sealed.version, sealed.prev_hash);
 	if (link) throw new Error(link);
 	const n = sealed.item?.envelopes?.length ?? 0;
@@ -786,12 +966,16 @@ export function openBlockList(
 		me,
 		secret
 	);
-	let list: Signed<BlockList>;
+	let doc: Signed<BlockList> & { screen?: unknown };
 	try {
-		list = JSON.parse(fromUtf8(plaintext));
+		doc = JSON.parse(fromUtf8(plaintext));
 	} catch {
 		throw new Error('it is not a block list');
 	}
+	if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
+		throw new Error('it is not a block list');
+	}
+	const list = listOnly(doc);
 	const { sig: _sig, ...body } = list;
 	const bad = validateBlockList(body);
 	if (bad) throw new Error(bad);
@@ -809,7 +993,41 @@ export function openBlockList(
 	) {
 		throw new Error('it is not the version the server labelled it');
 	}
-	return list;
+	return { list, screen: screenOf(doc[BLOCK_SCREEN_MEMBER], body, ref.hash, memberSignPk) };
+}
+
+/**
+ * The member's block screen beside a list that was accepted, or null for
+ * anything short of one that is valid, theirs and made for this list. Only
+ * its own fields are kept.
+ */
+function screenOf(
+	value: unknown,
+	list: BlockList,
+	listHash: string,
+	memberSignPk: Uint8Array
+): Signed<BlockScreen> | null {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+	const v = value as Record<string, unknown>;
+	const body = {
+		instance_id: v.instance_id,
+		member_id: v.member_id,
+		list_version: v.list_version,
+		list_hash: v.list_hash,
+		passage: v.passage,
+		reference: v.reference,
+		source: v.source,
+		art: v.art
+	} as BlockScreen;
+	if (validateBlockScreen(body) !== null || typeof v.sig !== 'string') return null;
+	const screen: Signed<BlockScreen> = { ...body, sig: v.sig };
+	if (!verifySigned(memberSignPk, screen, blockScreenSigningBytes)) return null;
+	const ours =
+		body.instance_id === list.instance_id &&
+		body.member_id === list.member_id &&
+		body.list_version === list.version &&
+		body.list_hash === listHash;
+	return ours ? screen : null;
 }
 
 /** `faro_proto::block::setting`: the `block.*` setting keys (BLOCKING.md §7). */

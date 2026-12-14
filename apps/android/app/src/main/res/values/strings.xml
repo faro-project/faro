@@ -23,6 +23,8 @@
     <string name="notification_not_monitored">Faro isn\'t set up on this phone yet. It monitors nothing.</string>
     <string name="notification_notice_title">A notice from Faro</string>
     <string name="notification_notice_text">Tap to read it.</string>
+    <string name="notification_lockdown_title">This phone can\'t reach the internet</string>
+    <string name="notification_lockdown_text">\"Block connections without VPN\" is on for Faro. Faro\'s VPN only looks up the names of sites, so Android blocks everything else. Tap to open the VPN settings, then turn it off in Faro\'s settings. Keep Always-on VPN on.</string>
 
     <!-- Status screen -->
     <string name="status_loading">Connecting to Faro…</string>
@@ -52,6 +54,16 @@
     <string name="protection_vpn">Web filter</string>
     <string name="protection_vpn_on">On. The websites you chose to block are blocked.</string>
     <string name="protection_vpn_off">Off. The websites you chose to block aren\'t blocked, and your allies are told.</string>
+    <string name="protection_vpn_lockdown">Blocking everything. \"Block connections without VPN\" is on for Faro, and Faro\'s VPN only looks up the names of sites, so this phone can\'t reach the internet. Turn it off in the VPN settings.</string>
+    <string name="protection_vpn_not_connected">Not connected, so the websites you chose to block aren\'t blocked. Your allies are told if it stays off.</string>
+    <string name="protection_vpn_private_dns">On, but Private DNS is set to a provider, so the phone looks up websites around the filter and your allies are told. Set Private DNS to Automatic or Off.</string>
+    <string name="protection_vpn_no_list">On, but no block list has reached this phone yet, so nothing is blocked. Choose what to block on the Blocking page of the web app.</string>
+    <string name="protection_vpn_not_applied">On, but it isn\'t using the block list this phone has yet. It should within a minute. If it doesn\'t, report a problem in Settings.</string>
+    <string name="protection_vpn_refused">On, but it couldn\'t use your block list, so the websites you chose aren\'t blocked. Report a problem in Settings.</string>
+    <string name="protection_block_screen">Block screen</string>
+    <string name="protection_block_screen_on">On. A blocked website in a browser is covered by a page that says \"Blocked by Faro\".</string>
+    <string name="protection_block_screen_no_list">On, with nothing to cover until a block list reaches this phone.</string>
+    <string name="protection_block_screen_off">Off. Accessibility is off for Faro, so a blocked website isn\'t covered.</string>
 
     <!-- Reach out (status screen) -->
     <string name="reach_out_heading">Struggling?</string>
@@ -81,12 +93,14 @@
     <string name="fix_device_admin">Turn on device protection</string>
     <string name="fix_battery">Stop battery saving for Faro</string>
     <string name="fix_vpn">Turn on the web filter</string>
+    <string name="fix_vpn_lockdown">Open the VPN settings</string>
 
     <string name="problem_notifications">Notifications are off for Faro, so the notice that this phone is monitored can\'t be shown. Your allies aren\'t told, but turn them on.</string>
     <string name="problem_accessibility">Accessibility is off for Faro, so Faro can\'t see the screen, and your allies are told. Open Accessibility settings, choose Faro and switch it on.</string>
     <string name="problem_device_admin">Device protection is off, so Faro could be uninstalled without a warning to your allies first, and your allies are told. Turn it on.</string>
     <string name="problem_battery">Battery saving is on for Faro, so Android may stop it. Your allies are told if it does. Choose Allow for Faro.</string>
     <string name="problem_vpn">The web filter is off, so the websites you chose to block aren\'t blocked on this phone. Your allies are told if it goes off. Allow Faro\'s VPN.</string>
+    <string name="problem_vpn_lockdown">\"Block connections without VPN\" is on for Faro, so this phone can\'t reach the internet. Faro\'s VPN only looks up the names of sites, and Android blocks everything that doesn\'t go through it. In the VPN settings, open Faro\'s settings and turn it off. Keep Always-on VPN on.</string>
 
     <!-- Settings and About -->
     <string name="settings_title">Settings</string>
@@ -182,8 +196,11 @@
     <string name="setup_vpn_body">Faro blocks the websites you choose in the web app. To do that it sets up a VPN on this phone. It is not a VPN in the usual sense: it only sees the names of the sites your phone looks up, never what you do on them, and no other traffic goes through it.</string>
     <string name="setup_vpn_notice">Android asks you to allow the VPN. Choose OK.</string>
     <string name="setup_vpn_button">Allow the VPN</string>
-    <string name="setup_vpn_always_on">Then, in the VPN settings, open Faro\'s settings and turn on Always-on VPN, so Android starts it again after a restart. Don\'t turn on \"Block connections without VPN\". Your allies are told if the filter goes off.</string>
+    <string name="setup_vpn_always_on">Then, in the VPN settings, open Faro\'s settings and turn on Always-on VPN, so Android starts it again after a restart. Don\'t turn on \"Block connections without VPN\": Faro\'s VPN only looks up the names of sites, so Android would block everything else and this phone couldn\'t reach the internet. Your allies are told if the filter goes off.</string>
     <string name="setup_vpn_settings">Open the VPN settings</string>
+    <string name="setup_lockdown_title">Turn off \"Block connections without VPN\"</string>
+    <string name="setup_lockdown_body">It is on for Faro\'s VPN. Faro\'s VPN only looks up the names of sites, so with it on, Android blocks every other connection and this phone can\'t reach the internet. In the VPN settings, open Faro\'s settings (the gear next to Faro) and turn off \"Block connections without VPN\". Keep Always-on VPN on.</string>
+    <string name="setup_lockdown_notice">Turning it off doesn\'t weaken the filter. Always-on VPN is what keeps the filter running, and your allies are told if it stops.</string>
     <string name="setup_done_title">Faro is set up</string>
     <string name="setup_done_notice">Everything Faro needs is on.</string>
     <string name="setup_done_body">You can close this. The Faro notice stays at the top of the screen while it runs.</string>
@@ -221,6 +238,7 @@
     <string name="block_title">Blocked by Faro</string>
     <string name="block_body">You chose to block %1$s.</string>
     <string name="block_hint">You set this up for yourself in the Faro web app. Going back takes you to the page you were on before.</string>
+    <string name="block_words_label">Words you chose for this moment</string>
     <string name="block_go_back">Go back</string>
     <string name="block_reach_out">Reach out to my allies…</string>
 

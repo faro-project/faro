@@ -53,6 +53,10 @@ COPY web/ ./
 # The logo files, which the web app imports from ../assets/brand, and the
 # licence allowlist its third-party notices are checked against.
 COPY assets/brand/ /assets/brand/
+# The Bible texts and the pictures a member can choose for their block
+# screen, which the web app serves itself (../assets/scripture, ../assets/art).
+COPY assets/scripture/ /assets/scripture/
+COPY assets/art/ /assets/art/
 COPY deny.toml /deny.toml
 RUN npm run build
 

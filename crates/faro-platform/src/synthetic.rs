@@ -41,6 +41,8 @@ pub struct ScriptState {
     pub display_asleep: bool,
     pub changes: Vec<SessionChange>,
     pub tamper: Vec<TamperSignal>,
+    /// What [`TamperSignals::poll_restored`] returns next.
+    pub restored: Vec<TamperSignal>,
 }
 
 impl Default for ScriptState {
@@ -64,6 +66,7 @@ impl Default for ScriptState {
             display_asleep: false,
             changes: Vec::new(),
             tamper: Vec::new(),
+            restored: Vec::new(),
         }
     }
 }
@@ -201,6 +204,10 @@ impl TamperSignals for SyntheticTamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
         self.0.with(|s| std::mem::take(&mut s.tamper))
     }
+
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        self.0.with(|s| std::mem::take(&mut s.restored))
+    }
 }
 
 /// A hand-driven [`BootClock`]. Clones share state.
@@ -249,6 +256,8 @@ pub struct BlockScreenLog {
     pub went_back: u32,
     /// "Reach out" presses the test makes, taken by `take_reach_out`.
     pub reach_out: u32,
+    /// What the member chose, as the last `show` was given it.
+    pub chosen: crate::Chosen,
 }
 
 /// A [`crate::BlockScreen`] that only records, for tests of the agent.
@@ -281,12 +290,18 @@ impl SyntheticBlockScreen {
 }
 
 impl crate::BlockScreen for SyntheticBlockScreen {
-    fn show(&mut self, host: &str, over: &crate::BrowserWindow) -> Result<()> {
+    fn show(
+        &mut self,
+        host: &str,
+        over: &crate::BrowserWindow,
+        chosen: &crate::Chosen,
+    ) -> Result<()> {
         let mut l = self.0.lock().expect("synthetic block screen poisoned");
         if l.shown.is_none() {
             l.times_shown += 1;
         }
         l.shown = Some((host.to_owned(), *over));
+        l.chosen = chosen.clone();
         Ok(())
     }
     fn hide(&mut self) {

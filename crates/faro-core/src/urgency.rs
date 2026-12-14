@@ -147,7 +147,7 @@ impl UrgencyPolicy {
     /// |---|---|
     /// | `flag` | from the rating mapping |
     /// | `tamper`, `goodbye` | urgent |
-    /// | `settings_change`, `paused`, `resumed` | normal |
+    /// | `settings_change`, `paused`, `resumed`, `restored` | normal |
     /// | `capture`, `blocked_summary`, `shield_summary`, `agent_restarted`, `boot`, `shutdown` | none |
     ///
     /// A single `agent_restarted` is routine (updates, crashes); repeated
@@ -157,9 +157,10 @@ impl UrgencyPolicy {
         let base = match body {
             EventBody::Flag(f) => self.for_rating(f.rating),
             EventBody::Tamper { .. } | EventBody::Goodbye { .. } => Urgency::Urgent,
-            EventBody::SettingsChange { .. } | EventBody::Paused { .. } | EventBody::Resumed => {
-                Urgency::Normal
-            }
+            EventBody::SettingsChange { .. }
+            | EventBody::Paused { .. }
+            | EventBody::Resumed
+            | EventBody::Restored { .. } => Urgency::Normal,
             EventBody::Capture { .. }
             | EventBody::BlockedSummary { .. }
             | EventBody::ShieldSummary { .. }
@@ -253,6 +254,7 @@ mod tests {
                 until_ms: None,
             },
             EventBody::Resumed,
+            EventBody::restored(&TamperSignal::WaylandTokenLost, None),
             EventBody::Goodbye {
                 reason: GoodbyeReason::Uninstalled,
             },

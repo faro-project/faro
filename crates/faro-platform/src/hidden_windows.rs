@@ -238,9 +238,84 @@ impl HiddenWindowTracker {
     }
 }
 
+/// macOS's own programs that keep windows out of captures: exact
+/// executable path and the code-signing identifier it must have. The
+/// macOS crate allows one only while the running process is an Apple
+/// platform binary with that identifier (ARCHITECTURE.md §3.7). Never a
+/// path prefix, never a name. The list lives here so its shape is tested on
+/// every OS.
+pub const MACOS_OS_PROGRAMS: &[(&str, &str)] = &[
+    // The lock screen and login window.
+    (
+        "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+        "com.apple.loginwindow",
+    ),
+    // Administrator password and Touch ID prompts from the Security
+    // framework.
+    (
+        "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent",
+        "com.apple.SecurityAgent",
+    ),
+    // The Touch ID / Apple Watch prompt of LocalAuthentication (the
+    // `coreauthd` daemon itself has no windows).
+    (
+        "/System/Library/PrivateFrameworks/LocalAuthenticationUI.framework/Versions/A/XPCServices/LocalAuthenticationRemoteService.xpc/Contents/MacOS/LocalAuthenticationRemoteService",
+        "com.apple.LocalAuthenticationRemoteService",
+    ),
+    // The screenshot and screen recording toolbar.
+    (
+        "/System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui",
+        "com.apple.screencaptureui",
+    ),
+    // Stage Manager and window tiling. It owns windows on every Mac that
+    // runs macOS 13 or later and keeps them out of captures. The path and
+    // identifier come from the maintainer's report of the notice naming
+    // "WindowManager (signed by Apple)", and from the bundle's usual layout;
+    // not confirmed on a real Mac (see the report in the commit).
+    (
+        "/System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager",
+        "com.apple.WindowManager",
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_os_programs_are_exact_system_paths() {
+        let mut seen = std::collections::HashSet::new();
+        for (path, id) in MACOS_OS_PROGRAMS {
+            assert!(
+                path.starts_with("/System/Library/") && !path.contains(".."),
+                "{path}"
+            );
+            assert!(!path.ends_with('/') && !path.contains("//"), "{path}");
+            assert!(id.starts_with("com.apple."), "{id}");
+            assert!(seen.insert(*path), "{path} is listed twice");
+        }
+    }
+
+    #[test]
+    fn macos_os_programs_include_window_manager_but_no_interpreter() {
+        let has = |p: &str| MACOS_OS_PROGRAMS.iter().any(|(l, _)| *l == p);
+        assert!(has(
+            "/System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager"
+        ));
+        for (path, _) in MACOS_OS_PROGRAMS {
+            for bad in [
+                "osascript",
+                "Script Editor",
+                "Shortcuts",
+                "ruby",
+                "python",
+                "Wish",
+                "tclsh",
+            ] {
+                assert!(!path.contains(bad), "{path}");
+            }
+        }
+    }
 
     fn app(key: &str) -> HiddenApp {
         HiddenApp {

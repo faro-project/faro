@@ -36,6 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Faro asks for **Always-on VPN** at setup, so Android restarts this service after a reboot. If the
  * member revokes the VPN, or another VPN takes over, [onRevoke] raises `FilterOff` and the allies are told.
+ *
+ * **"Block connections without VPN"** (lockdown) can't work with a DNS-only tunnel: Android then drops
+ * every connection that isn't routed into the tunnel, which is all of them but DNS. Carrying them would
+ * take a full packet forwarder. So the service only reads the setting ([isLockdownEnabled]) and says so:
+ * a notification, the status screen and setup ask the member to turn it off (docs/BLOCKING.md §10).
  */
 class FaroVpnService : VpnService() {
     private val running = AtomicBoolean(false)
@@ -46,10 +51,54 @@ class FaroVpnService : VpnService() {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var reporter: java.util.concurrent.ScheduledExecutorService? = null
 
+    /** The network each upstream resolver (by [org.faro_project.core.UpstreamServer.key]) belongs to. */
+    @Volatile private var upstreamNetworks: Map<String, Network> = emptyMap()
+
+    /** Whether this run of the service has posted the lockdown notice (`null`: not looked yet). */
+    @Volatile private var lockdownTold: Boolean? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Needs the member's one-time consent (VpnService.prepare); without it there is nothing to run.
-        if (prepare(this) == null) startTunnel()
+        if (prepare(this) == null) {
+            // Android starts the service again when Always-on or lockdown is changed for it: read both
+            // now, not only at the next minute.
+            if (running.get()) noteSystemSettings()
+            startTunnel()
+        }
         return START_STICKY
+    }
+
+    /**
+     * Whether Android restarts this VPN by itself, and whether it blocks everything outside it. Android
+     * says either only to the service itself. Lockdown cuts the phone off (see the class comment), so
+     * it gets a notification as well as the status screen.
+     */
+    private fun noteSystemSettings() {
+        VpnWatch.alwaysOn(this, isAlwaysOn)
+        val lockdown = isLockdownEnabled
+        val changed = VpnWatch.lockdown(this, lockdown)
+        // Once per run of this service and at each change, so a dismissed notice doesn't come back
+        // every minute.
+        if (lockdown == lockdownTold && !changed) return
+        lockdownTold = lockdown
+        val nm = getSystemService(android.app.NotificationManager::class.java)
+        try {
+            if (lockdown) {
+                Notifications.ensureChannels(this)
+                nm.notify(Notifications.ID_LOCKDOWN, Notifications.lockdown(this))
+            } else {
+                nm.cancel(Notifications.ID_LOCKDOWN)
+            }
+        } catch (_: SecurityException) {
+            // Notifications are off: the status screen still says it.
+        }
+    }
+
+    /** The block list in force goes to the filter, and the status screen learns which one it has. */
+    private fun applyList(dns: DnsFilter, list: BlockFilter) {
+        dns.setFilter(list)
+        val s = dns.status()
+        VpnWatch.applied(s.listVersion, s.filterRefused)
     }
 
     private fun startTunnel() {
@@ -63,10 +112,11 @@ class FaroVpnService : VpnService() {
                 // is in it at once; a loosening only when its delay is over.
                 // Layer 2 hears what this filter blocks, and whether it runs (BLOCKING.md §11).
                 core.attachDns(dns)
-                dns.setFilter(core.blockFilter())
+                // The listener first, then the list: a list that arrives in between is not missed.
                 core.setFilterListener(object : FilterListener {
-                    override fun filterChanged(filter: BlockFilter) = dns.setFilter(filter)
+                    override fun filterChanged(filter: BlockFilter) = applyList(dns, filter)
                 })
+                applyList(dns, core.blockFilter())
                 val net = tunnelNetwork()
                 val builder = Builder()
                     .setSession(getString(R.string.app_name))
@@ -84,7 +134,7 @@ class FaroVpnService : VpnService() {
                 }
                 tun = fd
                 VpnWatch.tunnelUp(this, true)
-                VpnWatch.alwaysOn(this, isAlwaysOn)
+                noteSystemSettings()
                 watchNetworks(dns)
                 startReporting(core, dns)
                 readLoop(fd, dns)
@@ -138,6 +188,7 @@ class FaroVpnService : VpnService() {
             DatagramSocket().use { socket ->
                 // Its own traffic must not enter the tunnel again.
                 if (!protect(socket)) throw IOException("protect")
+                bindToNetwork(server) { it.bindSocket(socket) }
                 socket.soTimeout = UPSTREAM_TIMEOUT_MS
                 val (host, port) = splitServer(server)
                 socket.connect(InetSocketAddress(InetAddress.getByName(host), port))
@@ -157,6 +208,7 @@ class FaroVpnService : VpnService() {
         try {
             Socket().use { socket ->
                 if (!protect(socket)) throw IOException("protect")
+                bindToNetwork(server) { it.bindSocket(socket) }
                 socket.soTimeout = UPSTREAM_TIMEOUT_MS
                 val (host, port) = splitServer(server)
                 socket.connect(InetSocketAddress(InetAddress.getByName(host), port), UPSTREAM_TIMEOUT_MS)
@@ -178,19 +230,49 @@ class FaroVpnService : VpnService() {
         }
     }
 
+    /**
+     * A query goes out on the network its resolver belongs to. A protected socket alone takes the
+     * phone's default network, and a mobile network's resolver often answers only on that network
+     * (mobile data stays up beside Wi-Fi on most phones). If the system refuses, the protected socket
+     * still goes out on the default network.
+     */
+    private fun bindToNetwork(server: String, bind: (Network) -> Unit) {
+        val network = upstreamNetworks[server] ?: return
+        try {
+            bind(network)
+        } catch (_: IOException) {
+        } catch (_: RuntimeException) {
+        }
+    }
+
     /** The network's own resolvers, kept up to date as the phone moves between networks. */
     private fun watchNetworks(dns: DnsFilter) {
         val cm = getSystemService(ConnectivityManager::class.java)
         fun refresh() {
-            val servers = ArrayList<String>()
-            for (n in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(n) ?: continue
+            val found = ArrayList<Pair<InetAddress, Network>>()
+            val networks = cm.allNetworks.mapNotNull { n ->
+                val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
                 // Not this tunnel, and a network that reaches the internet.
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-                cm.getLinkProperties(n)?.dnsServers?.forEach { servers.add(it.hostAddress ?: return@forEach) }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+                n to UpstreamOrder.rank(
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                )
+            }.sortedBy { it.second }
+            for ((n, _) in networks) {
+                cm.getLinkProperties(n)?.dnsServers?.forEach { found.add(it to n) }
             }
-            dns.setUpstreams(servers.distinct())
+            val kept = dns.setUpstreams(found.map { (a, _) -> UpstreamOrder.address(a) }.distinct())
+            // Each resolver the filter kept, with the network it came from.
+            upstreamNetworks = kept.mapNotNull { k ->
+                val ip = try {
+                    InetAddress.getByName(k.host)
+                } catch (_: Exception) {
+                    return@mapNotNull null
+                }
+                found.firstOrNull { (a, _) -> a == ip && UpstreamOrder.scope(a) == k.scopeId.toInt() }?.let { k.key to it.second }
+            }.toMap()
         }
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = refresh()
@@ -211,8 +293,9 @@ class FaroVpnService : VpnService() {
         reporter = r
         r.scheduleWithFixedDelay({
             try {
-                // Android says whether it restarts this VPN by itself only to the service itself.
-                VpnWatch.alwaysOn(this, isAlwaysOn)
+                // Android says whether it restarts this VPN by itself, or blocks everything outside
+                // it, only to the service itself.
+                noteSystemSettings()
                 core.reportDns(dns, System.currentTimeMillis())
             } catch (e: Exception) {
                 Log.w(TAG, "could not report blocked lookups: ${e.javaClass.simpleName}")
@@ -245,6 +328,7 @@ class FaroVpnService : VpnService() {
             }
         }
         callback = null
+        upstreamNetworks = emptyMap()
         try {
             FaroCore.get(this).setFilterListener(null)
         } catch (_: Exception) {

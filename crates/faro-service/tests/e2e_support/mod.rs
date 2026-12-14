@@ -398,6 +398,7 @@ impl World {
             updates: faro_service::UpdateOverrides::default(),
             model_manifest: None,
             domains: None,
+            live_while: None,
             handle: None,
             _tmp: tmp,
         })
@@ -421,6 +422,7 @@ impl World {
             updates: faro_service::UpdateOverrides::default(),
             model_manifest: None,
             domains: None,
+            live_while: None,
             handle: None,
             _tmp: tmp,
         }
@@ -640,6 +642,10 @@ pub struct Device {
     pub model_manifest: Option<PathBuf>,
     /// The domain list for the next [`Device::start`] (none by default).
     pub domains: Option<faro_detect::DomainCategorizer>,
+    /// Keep the live connection open only while this is true, as Android
+    /// does with the screen (`ServiceBuilder::live_while`), at the next
+    /// [`Device::start`]. Always open by default, as on a computer.
+    pub live_while: Option<tokio::sync::watch::Receiver<bool>>,
     handle: Option<ServiceHandle>,
     _tmp: tempfile::TempDir,
 }
@@ -685,6 +691,10 @@ impl Device {
         };
         let builder = match &self.domains {
             Some(d) => builder.domains(d.clone()),
+            None => builder,
+        };
+        let builder = match &self.live_while {
+            Some(w) => builder.live_while(w.clone()),
             None => builder,
         };
         let service = builder

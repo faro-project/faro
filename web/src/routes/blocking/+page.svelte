@@ -25,13 +25,16 @@
 		loosenings,
 		OFFERED_CATEGORIES,
 		sameChoice,
+		screenChoiceOf,
 		sealTargets,
 		waitingChanges,
 		waitingSubject,
 		type DeviceReach,
+		type ScreenChoice,
 		type SealTargets,
 		type Waiting
 	} from '#lib/blocking.ts';
+	import { cardShown } from '#lib/block-screen.ts';
 	import {
 		ListConflict,
 		loadSettingEvents,
@@ -41,16 +44,25 @@
 		type Snapshot
 	} from '#lib/blocking-api.ts';
 	import type { BlockChoice } from '#lib/crypto/proto.ts';
-	import { describeBlockSetting, lagText } from '#lib/feed/block-settings.ts';
+	import { describeBlockSetting, lagText, takeUpText } from '#lib/feed/block-settings.ts';
 	import { whenText } from '#lib/feed/describe.ts';
 	import { ago, dateTime } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import BlockScreenCard from '#lib/ui/BlockScreenCard.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
+	import WorkaroundsOffer from '#lib/ui/WorkaroundsOffer.svelte';
+	import {
+		loadOfferAnswered,
+		offerWorkarounds,
+		saveOfferAnswered,
+		tickCategory,
+		WORKAROUNDS
+	} from '#lib/workarounds.ts';
 
 	let snap = $state.raw<Snapshot | null>(null);
 	let targets = $state.raw<SealTargets | null>(null);
@@ -86,6 +98,8 @@
 	let devices = $derived(snap ? listDevices(snap.devices) : []);
 	/** How many computers a save would reach: those whose list key checks out. */
 	let sealedTo = $derived(targets?.recipients.length ?? 0);
+	/** The words and picture the latest list carries (PROTOCOL.md §12.6). */
+	let screen = $derived(screenChoiceOf(snap?.latest?.screen));
 
 	function unlocked() {
 		return keyring.for(session.user?.id);
@@ -175,8 +189,26 @@
 	}
 
 	function toggleCategory(name: string, on: boolean) {
-		const rest = draft.categories.filter((c) => c !== name);
-		draft.categories = on ? [...rest, name] : rest;
+		draft.categories = tickCategory(draft.categories, name, on, version === null);
+	}
+
+	// ---- Archive and proxy sites, offered once (lib/workarounds.ts) ------------------
+
+	let offerAnswered = $state(true);
+	$effect(() => {
+		const id = session.user?.id;
+		offerAnswered = id ? loadOfferAnswered(id) : true;
+	});
+	let offering = $derived(!!snap?.latest && offerWorkarounds(saved, draft, offerAnswered));
+
+	function answerOffer(yes: boolean) {
+		const id = session.user?.id;
+		if (id) saveOfferAnswered(id);
+		offerAnswered = true;
+		if (yes) {
+			toggleCategory(WORKAROUNDS, true);
+			notice = 'Archive and proxy sites are ticked in your list below. Save to block them.';
+		}
 	}
 
 	function setHours(h: number) {
@@ -214,6 +246,44 @@
 			} else {
 				saveError = e instanceof Error && !('code' in e) ? e.message : describeError(e);
 			}
+		} finally {
+			busy = false;
+		}
+	}
+
+	/**
+	 * Save new words or a new picture for the block screen: a new version of
+	 * the list with exactly the contents already saved, so nothing is
+	 * tightened or loosened and the devices wait for nothing. Edits to the
+	 * list that are not saved yet stay as they are.
+	 */
+	async function saveScreen(next: ScreenChoice | null): Promise<boolean> {
+		const keys = unlocked();
+		const inst = instance.info;
+		const s = snap;
+		if (!keys || !inst || !s?.latest) return false;
+		busy = true;
+		saveError = '';
+		notice = '';
+		sentTo = [];
+		try {
+			const r = await saveChoice(keys, inst.instance_id, s, choiceOf(s.latest.list), next);
+			notice = next
+				? `Your block screen was saved with your list (version ${r.version}).`
+				: `Your words and picture were removed from your block screen (list version ${r.version}).`;
+			sentTo = s.devices
+				.filter((d) => r.targets.reach[d.device_id])
+				.map((d) => ({ name: d.name, reach: r.targets.reach[d.device_id] }));
+			await load(true);
+			return true;
+		} catch (e) {
+			if (e instanceof ListConflict) {
+				saveError = e.message;
+				await load(true);
+			} else {
+				saveError = e instanceof Error && !('code' in e) ? e.message : describeError(e);
+			}
+			return false;
 		} finally {
 			busy = false;
 		}
@@ -364,7 +434,7 @@
 													</span>
 												{/if}
 											</div>
-											{#if lag}<p class="lag small">{lag}</p>{/if}
+											{#if lag}<p class="lag small">{lag} {takeUpText(d.platform)}</p>{/if}
 											{#if reach && !reach.ok}
 												<p class="lag small">
 													Your next list can't be sent to it yet. {reach.reason}
@@ -429,6 +499,10 @@
 					</section>
 				{/if}
 
+				{#if offering}
+					<WorkaroundsOffer onyes={() => answerOffer(true)} onno={() => answerOffer(false)} />
+				{/if}
+
 				<form class="section" aria-labelledby="list" onsubmit={onsave}>
 					<h2 id="list">
 						{version === null ? 'Your list' : `Your list, version ${version}`}
@@ -455,8 +529,18 @@
 									checked={draft.categories.includes(c.name)}
 									onchange={(e) => toggleCategory(c.name, e.currentTarget.checked)}
 								/>
-								{c.label}
-								{#if c.recommended}<span class="chip good">Recommended</span>{/if}
+								<span>
+									{c.label}
+									{#if c.recommended}<span class="chip good">Recommended</span>{/if}
+									{#if c.hint}
+										<span class="hint">
+											{c.hint}
+											{#if c.name === WORKAROUNDS && version === null}
+												Ticking adult websites ticks this too; you can untick it.
+											{/if}
+										</span>
+									{/if}
+								</span>
 							</label>
 						{/each}
 						{#if otherCategories.length}
@@ -626,6 +710,16 @@
 						<p class="muted small">Add a computer to have it applied.</p>
 					{/if}
 				</form>
+
+				{#if cardShown(session.blockScreenWords, screen)}
+					<BlockScreenCard
+						current={screen}
+						offered={session.blockScreenWords}
+						hasList={version !== null}
+						{busy}
+						onsave={saveScreen}
+					/>
+				{/if}
 			{/if}
 		{/if}
 	{/snippet}
