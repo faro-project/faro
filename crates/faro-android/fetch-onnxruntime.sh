@@ -35,7 +35,12 @@ out="${1:?$usage}"
 # ONNX Runtime 1.22.0, as ort-sys 2.0.0-rc.10 pins it. Maven Central's own
 # .sha256 for the AAR says the same.
 version=1.22.0
-aar_url=https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/$version/onnxruntime-android-$version.aar
+aar_path=com/microsoft/onnxruntime/onnxruntime-android/$version/onnxruntime-android-$version.aar
+aar_url=https://repo1.maven.org/maven2/$aar_path
+# Google's mirror of Maven Central, for when Maven Central refuses the
+# runner (it answers 429 to GitHub's runners at times). The digest is
+# checked whichever one answers.
+aar_mirror_url=https://maven-central.storage-download.googleapis.com/maven2/$aar_path
 aar_sha256=04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2
 abis=(arm64-v8a x86_64)
 # The licence files, from onnxruntime 1.22.0's wheel on PyPI.
@@ -62,27 +67,38 @@ mkdir -p "$out" "$cache"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Print the path of the cached download of URL, fetching it if the cache
-# lacks it or has a file with another digest. Refuses anything that isn't WANT.
+# Print the path of the cached download with the digest WANT, fetching it
+# from the first of the URLs that answers if the cache lacks it or has a
+# file with another digest. Refuses anything that isn't WANT.
 fetch() {
-  local url=$1 want=$2 cached="$cache/sha256-$2"
-  if [ ! -f "$cached" ] || [ "$(sha256 "$cached")" != "$want" ]; then
+  local want=$1 cached="$cache/sha256-$1" url got
+  shift
+  if [ -f "$cached" ] && [ "$(sha256 "$cached")" = "$want" ]; then
+    echo "$cached"
+    return
+  fi
+  for url in "$@"; do
     echo "    downloading $url" >&2
-    curl -fsSL --proto '=https' --retry 3 -o "$cached.$$.part" "$url" || { rm -f "$cached.$$.part"; fail "download failed: $url"; }
-    local got
+    if ! curl -fsSL --proto '=https' --retry 3 -o "$cached.$$.part" "$url"; then
+      rm -f "$cached.$$.part"
+      echo "    download failed: $url" >&2
+      continue
+    fi
     got=$(sha256 "$cached.$$.part")
     if [ "$got" != "$want" ]; then
       rm -f "$cached.$$.part"
       fail "$url: sha256 $got, want $want"
     fi
     mv -f "$cached.$$.part" "$cached"
-  fi
-  echo "$cached"
+    echo "$cached"
+    return
+  done
+  fail "download failed: $*"
 }
 
 echo "==> ONNX Runtime $version for Android"
-aar=$(fetch "$aar_url" "$aar_sha256")
-wheel=$(fetch "$wheel_url" "$wheel_sha256")
+aar=$(fetch "$aar_sha256" "$aar_url" "$aar_mirror_url")
+wheel=$(fetch "$wheel_sha256" "$wheel_url")
 
 rm -rf "${out:?}/notices"
 for abi in "${abis[@]}"; do

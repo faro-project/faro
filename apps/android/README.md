@@ -64,7 +64,7 @@ The core classifies frames with the OpenNSFW model on ONNX Runtime. Both are in 
 the way you ask for them:
 
 - **ONNX Runtime** is on by default. `build-android.sh` downloads Microsoft's `onnxruntime-android`
-  1.22.0 AAR from Maven Central (checked against a pinned SHA-256, cached in `FARO_ORT_CACHE`,
+  1.22.0 AAR from Maven Central, or from Google's mirror of it when Maven Central refuses (checked against a pinned SHA-256 either way, cached in `FARO_ORT_CACHE`,
   default `%LOCALAPPDATA%\faro-onnxruntime` on Windows and `~/.cache/faro-onnxruntime` elsewhere) and
   ships its `libonnxruntime.so` next to `libfaro_android.so`. `-Pfaro.onnx=false` builds without it.
 - **The model** is built on macOS only (`crates/faro-detect/models/opennsfw/build.sh <dir>`). Pass
