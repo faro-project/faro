@@ -9,6 +9,13 @@ The same protocol version as `0.8.0-beta.1`, which was never published, and no d
 ### Added
 
 - **Home can show a passage of Scripture each day.** Home had nothing of the kind. When an admin turns on **A daily passage on Home** in Admin → Settings (off by default, and separate from the block screen setting), Home asks each person once whether to show it. Someone who says yes sees the day's passage above the Struggling? card, with the day's engraving beside it, in the web app and in Faro Ally. The day decides the passage, so everyone who has it on reads the same one, and Faro never chooses it from anything it knows about a person. The 217 passages follow the Western church year: Advent, Christmas, Lent, Holy Week and Easter have their own, and the named days (Christmas Day, Good Friday, Easter Day and eight more) each have one. In Settings, under **Daily passage**, each person picks the translation (the same four), the pictures (all twenty-four, the twelve without depictions of Christ, which is what you get until you choose, or none) and whether the season is named. Those choices are kept in the browser or app, not in the account. Looked at in a browser in light, dark and at phone width; not yet opened in Faro Ally.
+- **Faro Ally on a phone offers push notifications.** The switch was on the accounts page, where you had to look for it. Home now asks once, for each account: **Turn on notifications** or **Not now**, with the same words about what the project's relay learns. Your answer is kept on the phone. Only where the instance uses the relay; checked in a browser with the app's core faked, not yet on a phone.
+- **Pull down to refresh in Faro Ally.** On a touch screen, dragging down from the top of a page loads it again without locking your keys. A phone's app is not told of changes while a page is open, so until now a page showed what it had loaded until you left it and came back. Checked in a browser with the app's core faked, not yet on a phone.
+
+### Fixed
+
+- **A reach out with nothing written says so, however it was sent.** One sent from a computer's block screen said "Sent without a message." One sent from the web app with your keys open and nothing written said nothing at all. Both now say it, and the signed one keeps its signature mark.
+- **"Unlock with your fingerprint or face" fits a narrow phone.** On a phone 360 points wide the button was wider than its card. A button whose label names the device's fingerprint check now breaks its line instead.
 
 ## 0.8.0-beta.1 (in preparation)
 
