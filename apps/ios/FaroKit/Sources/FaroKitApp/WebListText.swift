@@ -74,6 +74,7 @@ public enum WebListText {
         case "gambling": return "gambling sites"
         case "violence": return "violent sites"
         case "proxy_vpn": return "proxy and VPN sites"
+        case "workarounds": return "archive and proxy sites"
         default: return "\(name) sites"
         }
     }

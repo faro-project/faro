@@ -28,8 +28,8 @@
 # never taken from the repository. Both need network access the first
 # time, and CPython 3.9 (/usr/bin/python3 from the Command Line Tools).
 #
-# The domain category list (adult and gambling sites) is compiled by the
-# domains-compile example from the approved sources in
+# The domain category list (adult, gambling, and archive and proxy sites)
+# is compiled by the domains-compile example from the approved sources in
 # crates/faro-detect/domains/sources.toml. Each is downloaded at a fixed
 # commit into target/domains/sources and used only if its BLAKE3 matches
 # the pin there; refused and pending sources are never fetched. The same

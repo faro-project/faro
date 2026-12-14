@@ -64,7 +64,8 @@ const MAX_NAME_LEN: usize = 64;
 
 /// The opening of every manifest, so it reads on its own.
 const MANIFEST_NOTICE: &str = "The domain bundle described here is compiled from the \
-     third-party lists below and is distributed under their licences. Each source lists its \
+     lists below, third-party lists and the Faro project's own, and is distributed under \
+     their licences. Each source lists its \
      authors, copyright notices, where it comes from, its licence and what was changed; \
      `license_texts` holds the full text of every licence that requires it, which applies \
      together with that source's copyright notices.";
@@ -1199,14 +1200,21 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("domains/sources.toml");
         let config = Config::load(&path).unwrap();
         let approved: Vec<&Source> = config.sources.iter().filter(|s| s.approved).collect();
-        for category in [Category::Adult, Category::Gambling] {
+        for category in [Category::Adult, Category::Gambling, Category::Workarounds] {
             assert!(
                 approved.iter().any(|s| s.category == category),
                 "{category}"
             );
         }
+        // The project's own lists are local files; every other approved
+        // source comes from a pinned StevenBlack/hosts commit.
+        let own: Vec<&&Source> = approved.iter().filter(|s| s.path.is_some()).collect();
+        assert_eq!(
+            own.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["faro-workarounds"]
+        );
         let prefix = "https://raw.githubusercontent.com/StevenBlack/hosts/";
-        for s in &approved {
+        for s in approved.iter().filter(|s| s.path.is_none()) {
             let url = s.url.as_deref().unwrap();
             let rev = url.strip_prefix(prefix).unwrap().split('/').next().unwrap();
             assert!(
@@ -1237,5 +1245,62 @@ mod tests {
                 .all(|s| s.approved || s.refused.is_some()),
             "no source is left pending"
         );
+        for s in &own {
+            assert!(s.attribution.is_some() && s.license == "MIT", "{}", s.name);
+        }
+    }
+
+    /// The project's own `workarounds` list, compiled from the checked-in
+    /// file against its pin: it blocks what a member expects (the Wayback
+    /// Machine, archive.today, a page translated through Google) and stays
+    /// narrow (the rest of archive.org, the translators' own pages and
+    /// search engines are not in it).
+    #[test]
+    fn the_workarounds_list_is_narrow() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("domains/sources.toml");
+        let mut config = Config::load(&path).unwrap();
+        config
+            .sources
+            .retain(|s| s.category == Category::Workarounds);
+        assert_eq!(config.sources.len(), 1);
+        let c = compile(
+            &config,
+            path.parent().unwrap(),
+            Path::new("no-such-dir"),
+            false,
+        )
+        .unwrap();
+        let d = DomainCategorizer::from_bytes(&c.bundle).unwrap();
+        let w = |url: &str| d.categorize_url(url) == [Category::Workarounds];
+        for blocked in [
+            "https://web.archive.org/web/2020/https://example.com/",
+            "https://wayback.archive.org/",
+            "https://archive.today/",
+            "https://archive.ph/abcde",
+            "https://archive.is/",
+            "https://archive.md/",
+            "https://example-com.translate.goog/?_x_tr_sl=auto",
+            "https://www.translatetheweb.com/?a=https://example.com",
+            "https://www.croxyproxy.com/",
+        ] {
+            assert!(w(blocked), "{blocked} is blocked");
+        }
+        for open in [
+            "https://archive.org/details/some-book",
+            "https://archive.org/",
+            "https://ia800100.us.archive.org/file.pdf",
+            "https://translate.google.com/",
+            "https://www.google.com/search?q=wayback",
+            "https://www.bing.com/translator",
+            "https://cdn.ampproject.org/v0.js",
+            "https://www.googleusercontent.com/",
+            "https://example.com/",
+        ] {
+            assert!(d.categorize_url(open).is_empty(), "{open} is not blocked");
+        }
+        // Every line is a name, and no name is listed twice.
+        let s = &c.sources[0];
+        assert_eq!((s.skipped, s.lines), (0, s.domains));
+        assert_eq!(c.domains, s.domains);
     }
 }
