@@ -9,7 +9,6 @@
 	// it on, and what they chose, stays on this device (lib/daily/prefs.ts).
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { caption } from '#lib/art/engravings.ts';
 	import { attribution } from '#lib/block-screen.ts';
 	import { localDay, type Day } from '#lib/daily/church-year.ts';
 	import { dayName } from '#lib/daily/passages.ts';
@@ -107,22 +106,31 @@
 			{#if today}
 				<p class="reference">{attribution(today.reference, today.source)}</p>
 			{/if}
-			<p class="about">
-				Everyone here who has this on reads the same passage today.
-				<a href="{resolve('/settings')}#daily-passage">Passage settings</a>
-			</p>
 			{#if cantKeep}
-				<p class="about">
+				<p class="cant-keep">
 					This browser won't let Faro keep your choice, so Home will ask again next time.
 				</p>
 			{/if}
 		</div>
 		{#if picture}
-			<figure>
+			<figure aria-labelledby="daily-art">
 				<img src={picture.url} alt={picture.alt} width="150" height="200" />
-				<figcaption>{caption(picture)}</figcaption>
 			</figure>
 		{/if}
+		<!-- The band's foot: what this is on the left, and on the right the
+		     print's label, as a gallery sets one under a frame. -->
+		<div class="foot">
+			<p class="about">
+				Everyone here with this on reads the same passage today.
+				<a href="{resolve('/settings')}#daily-passage">Passage settings</a>
+			</p>
+			{#if picture}
+				<p class="label" id="daily-art">
+					<span class="title">{picture.title}</span>
+					<span class="by">{picture.artist}, {picture.date}</span>
+				</p>
+			{/if}
+		</div>
 	</section>
 {/if}
 
@@ -136,7 +144,7 @@
 	.daily {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		gap: 1.25rem 2rem;
+		gap: 0.9rem 2rem;
 		align-items: center;
 		border-block: 1px solid var(--border);
 		padding: 1.4rem 0.25rem;
@@ -193,58 +201,111 @@
 		color: var(--muted);
 	}
 
-	.about {
+	.cant-keep {
 		margin: 0.9rem 0 0;
 		font-size: 0.82rem;
 		color: var(--muted);
 	}
 
-	/* The print with its label beside it, as on a gallery wall. */
 	figure {
 		margin: 0;
-		display: flex;
-		align-items: flex-end;
-		gap: 0.8rem;
 	}
 
 	/* The pictures are opaque, amber on graphite, made for a dark plate: in
 	   the light theme the plate is a small dark print on the page. */
 	img {
 		display: block;
-		order: 1;
 		width: 8.25rem;
 		height: auto;
 		border-radius: 3px;
 		background: #181818;
 	}
 
-	figcaption {
-		width: 8.5rem;
-		text-align: right;
-		font-size: 0.72rem;
+	/* One quiet line under both. Where the two don't fit side by side, the
+	   label goes to a line of its own, still under the print. */
+	.foot {
+		grid-column: 1 / -1;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.3rem 1.5rem;
+	}
+
+	.about,
+	.label {
+		margin: 0;
+		font-size: 0.82rem;
 		line-height: 1.4;
 		color: var(--muted);
 	}
 
-	/* On a phone the picture goes under the words, small, with its caption
-	   beside it. */
-	@media (max-width: 34rem) {
-		.daily.with-picture {
-			grid-template-columns: minmax(0, 1fr);
-		}
+	.label {
+		margin-left: auto;
+		text-align: right;
+	}
 
+	/* The title as a label prints it, in the passage's serif; the artist and
+	   date in the reference's mono. */
+	.title {
+		font-family: ui-serif, 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+		font-style: italic;
+		color: var(--text);
+	}
+
+	.by {
+		margin-left: 0.45rem;
+		font-family: var(--mono);
+		font-size: 0.68rem;
+		letter-spacing: 0.02em;
+		white-space: nowrap;
+	}
+
+	/* On a phone the print goes under the words, small, with its label
+	   beside it, and the note comes last. */
+	@media (max-width: 34rem) {
 		blockquote p {
 			font-size: 1.16rem;
 		}
 
-		img {
-			order: 0;
-			width: 5.4rem;
+		.daily.with-picture {
+			grid-template-columns: 5.4rem minmax(0, 1fr);
+			column-gap: 0.8rem;
 		}
 
-		figcaption {
-			width: auto;
+		.with-picture .words {
+			grid-column: 1 / -1;
+		}
+
+		.with-picture figure {
+			grid-column: 1;
+			grid-row: 2;
+		}
+
+		img {
+			width: 100%;
+		}
+
+		.with-picture .foot {
+			display: contents;
+		}
+
+		.with-picture .label {
+			grid-column: 2;
+			grid-row: 2;
+			align-self: end;
+			margin: 0;
 			text-align: left;
+		}
+
+		.with-picture .about {
+			grid-column: 1 / -1;
+			grid-row: 3;
+		}
+
+		.by {
+			display: block;
+			margin: 0.2rem 0 0;
 		}
 	}
 </style>
