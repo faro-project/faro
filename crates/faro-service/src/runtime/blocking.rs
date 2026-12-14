@@ -40,6 +40,16 @@
 //! * **The inbox key** is made once, next to the device key, and published
 //!   at every start (the instance replaces a key only with a newer one) and
 //!   again when a list arrives that this device can't open.
+//! * **The list in force is asked for once more after a start.** A build
+//!   from before 0.8.0 kept no block screen: it took a list, dropped the
+//!   member's words and picture that came with it, and saved the list
+//!   alone. A newer build that starts on that state holds the latest
+//!   version, so nothing would fetch it again, and the member's screen
+//!   would stay plain until their next save. So once per start, when the
+//!   heartbeat names the very version in force, the list is fetched again:
+//!   the same list changes nothing but gives its screen to a state without
+//!   one ([`BlockState::accept_sealed`]). It is asked whether or not a
+//!   screen is held, so the instance learns nothing from it.
 //! * **Deleting the state is reported.** `blocking.json` is written before
 //!   the inbox key exists, so a missing or unreadable one beside an inbox
 //!   key means it was removed or edited, which would drop every waiting
@@ -202,6 +212,9 @@ pub struct Blocker {
     /// A version refused, and when.
     refused: Option<(u64, Instant)>,
     next_fetch: Instant,
+    /// Whether the instance answered, since this start, when asked for the
+    /// list (module docs: the list in force is asked for once more).
+    fetched: bool,
     warning: Option<String>,
     /// Events handed to the core and not answered yet.
     in_flight: Option<(BTreeSet<String>, oneshot::Receiver<BTreeSet<String>>)>,
@@ -292,6 +305,7 @@ impl Blocker {
             latest: None,
             refused: None,
             next_fetch: now,
+            fetched: false,
             warning: None,
             in_flight: None,
             tamper,
@@ -404,12 +418,16 @@ impl Blocker {
     }
 
     /// The instance holds a newer list than this device enforces, and it
-    /// isn't one just refused.
+    /// isn't one just refused; or it holds the one in force, which hasn't
+    /// been asked for since this start (module docs).
     fn wants_fetch(&self) -> bool {
         let Some(latest) = self.latest else {
             return false;
         };
-        if self.state.applied_version().is_some_and(|v| v >= latest) {
+        let applied = self.state.applied_version();
+        let newer = applied.is_none_or(|v| v < latest);
+        let once_more = !self.fetched && applied == Some(latest);
+        if !newer && !once_more {
             return false;
         }
         if Instant::now() < self.next_fetch {
@@ -430,15 +448,20 @@ impl Blocker {
         let dated = match self.p.client.device_block_list().await {
             Ok(Some(d)) => d,
             Ok(None) => {
+                self.fetched = true;
                 tracing::info!("the instance has no block list for this member");
                 return;
             }
-            Err(e) if e.is_pending_endorsement() => return,
+            Err(e) if e.is_pending_endorsement() => {
+                self.fetched = true;
+                return;
+            }
             Err(e) => {
                 tracing::info!(error = %e, "cannot fetch the block list; will retry");
                 return;
             }
         };
+        self.fetched = true;
         let instance = dated.date_ms.map(|instance_ms| InstanceTime {
             instance_ms,
             sent_boot_ms: sent,

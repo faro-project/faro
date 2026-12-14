@@ -1,6 +1,7 @@
 //! The blocker against a fake instance and a fake core: the inbox key, a
 //! list fetched and applied, an unblock waiting across a restart, events
-//! handed over at least once, and a removed state reported.
+//! handed over at least once, a removed state reported, and the list in
+//! force asked for once more after a start.
 
 use super::*;
 use crate::client::{ClientOptions, DeviceCredentials};
@@ -9,10 +10,11 @@ use axum::routing::{get, put};
 use axum::Router;
 use faro_core::loosening::RequestKind;
 use faro_core::ManualClock;
-use faro_crypto::{seal_block_list, Recipient};
+use faro_crypto::{seal_block_list, seal_block_list_with_screen, Recipient};
 use faro_platform::synthetic::ManualBootClock;
 use faro_proto::block::{device_recipient, BlockList, SealedBlockList};
 use faro_proto::keys::Signed;
+use faro_proto::screen::{BlockScreen, ART_ENGRAVINGS};
 use faro_proto::{DeviceId, Hash32, InstanceId, SignPublicKey, UserId};
 use std::sync::Mutex;
 
@@ -185,6 +187,18 @@ impl Fx {
         sites: &[&str],
         delay_secs: u32,
     ) -> SealedBlockList {
+        self.save_list_with_art(prev, sites, delay_secs, None)
+    }
+
+    /// [`Fx::save_list`], with the member's block screen of the art set
+    /// `art` and no words, when there is one.
+    fn save_list_with_art(
+        &self,
+        prev: Option<&SealedBlockList>,
+        sites: &[&str],
+        delay_secs: u32,
+        art: Option<&str>,
+    ) -> SealedBlockList {
         let (version, prev_hash) = prev.map_or((1, Hash32::ZERO), |p| (p.version + 1, p.hash));
         let list: Signed<BlockList> = self.member.endorse(BlockList {
             instance_id: self.enrollment.instance_id.clone(),
@@ -197,8 +211,21 @@ impl Fx {
             sites: sites.iter().map(|s| s.to_string()).collect(),
             allowed: vec![],
         });
-        let sealed = seal_block_list(
+        let screen = art.map(|art| {
+            self.member.endorse(BlockScreen {
+                instance_id: list.body.instance_id.clone(),
+                member_id: list.body.member_id.clone(),
+                list_version: list.body.version,
+                list_hash: list.body.hash(),
+                passage: String::new(),
+                reference: String::new(),
+                source: String::new(),
+                art: art.into(),
+            })
+        });
+        let sealed = seal_block_list_with_screen(
             &list,
+            screen.as_ref(),
             &[Recipient {
                 user_id: device_recipient(&self.enrollment.device_id),
                 pubkey: self.inbox_key(),
@@ -265,6 +292,16 @@ impl Running {
                 *self.links.filter.borrow()
             )
         })
+    }
+
+    /// Wait until the member's words and art are, or are not, there.
+    async fn words_until(&self, what: &str, there: bool) -> Option<BlockWords> {
+        let mut rx = self.links.words.clone();
+        let found = match tokio::time::timeout(WAIT, rx.wait_for(|w| w.is_some() == there)).await {
+            Ok(Ok(w)) => w.clone(),
+            _ => panic!("timed out waiting for {what}"),
+        };
+        found
     }
 
     async fn stop(self) -> mpsc::Receiver<Control> {
@@ -492,5 +529,61 @@ async fn a_removed_state_is_reported() {
     let mut r = fx.start();
     fx.wait_for_inbox_key().await;
     assert!(r.control_rx.try_recv().is_err());
+    r.stop().await;
+}
+
+/// A build from before 0.8.0 kept no block screen: it took the list and
+/// saved it without the picture that came with it. The build that starts
+/// on that state holds the latest version, and still gets the picture:
+/// once per start it asks for the list in force again.
+#[tokio::test]
+async fn a_state_saved_without_its_screen_gets_it_after_a_start() {
+    let fx = Fx::new().await;
+    let mut r = fx.start();
+    fx.wait_for_inbox_key().await;
+    fx.save_list_with_art(None, &["a.example"], 24 * 3600, Some(ART_ENGRAVINGS));
+    r.heartbeat(&fx, Some(1)).await;
+    let w = r.words_until("the picture", true).await.unwrap();
+    assert_eq!(w.art, ART_ENGRAVINGS);
+    assert_eq!(fx.instance.lock().unwrap().fetches, 1);
+    assert_eq!(r.commit().await.len(), 1, "list 1 announced");
+    // It was fetched since this start, so it isn't asked for again.
+    r.heartbeat(&fx, Some(1)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(r.stop().await);
+    assert_eq!(fx.instance.lock().unwrap().fetches, 1);
+
+    // As the older build saved it: the list, and no screen.
+    let mut saved: serde_json::Value = fx.dir.read_json(BLOCK_STATE_FILE).unwrap().unwrap();
+    assert!(saved.as_object_mut().unwrap().remove("screen").is_some());
+    fx.dir.write_json(BLOCK_STATE_FILE, &saved).unwrap();
+
+    let r = fx.start();
+    assert_eq!(*r.links.words.borrow(), None, "no screen in the state");
+    assert_eq!(*r.links.applied.borrow(), Some(1));
+    // Nothing is fetched before the instance names the version it holds.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fx.instance.lock().unwrap().fetches, 1);
+    r.heartbeat(&fx, Some(1)).await;
+    let w = r.words_until("the picture again", true).await.unwrap();
+    assert_eq!(w.art, ART_ENGRAVINGS);
+    assert_eq!(*r.links.applied.borrow(), Some(1));
+    // Once per start: later heartbeats and ticks fetch nothing.
+    r.heartbeat(&fx, Some(1)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fx.instance.lock().unwrap().fetches, 2);
+    // The same list announced nothing.
+    let mut control = r.stop().await;
+    while let Ok(c) = control.try_recv() {
+        assert!(
+            !matches!(c, Control::BlockEvents(..)),
+            "the same list was announced"
+        );
+    }
+
+    // The screen is saved with the list: there at the next start, before
+    // any answer from the instance.
+    let r = fx.start();
+    assert!(r.links.words.borrow().is_some());
     r.stop().await;
 }
