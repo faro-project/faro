@@ -163,6 +163,33 @@ fn check_text(field: &'static str, s: &str, max: usize) -> Result<(), BlockScree
     Ok(())
 }
 
+/// The rules for what a [`BlockScreen`] shows: the passage, reference and
+/// source are single lines of plain text within their limits, and `art` is
+/// a well-formed set name. [`BlockScreen::validate`] runs it, and so does
+/// anything that carries these four on their own (the agent's IPC message
+/// that hands them to the block screen), so both refuse the same things.
+pub fn validate_words(
+    passage: &str,
+    reference: &str,
+    source: &str,
+    art: &str,
+) -> Result<(), BlockScreenError> {
+    check_text("passage", passage, MAX_PASSAGE_CHARS)?;
+    check_text("reference", reference, MAX_REFERENCE_CHARS)?;
+    check_text("source", source, MAX_SOURCE_CHARS)?;
+    let art = art.as_bytes();
+    if art.is_empty()
+        || art.len() > MAX_ART_LEN
+        || !art[0].is_ascii_lowercase()
+        || !art
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+    {
+        return Err(BlockScreenError::BadArt);
+    }
+    Ok(())
+}
+
 impl BlockScreen {
     /// The structural rules from the type docs. Run it **before** the
     /// signature check: it needs no keys and bounds the work a hostile
@@ -174,20 +201,7 @@ impl BlockScreen {
         if self.list_version == 0 {
             return Err(BlockScreenError::ZeroVersion);
         }
-        check_text("passage", &self.passage, MAX_PASSAGE_CHARS)?;
-        check_text("reference", &self.reference, MAX_REFERENCE_CHARS)?;
-        check_text("source", &self.source, MAX_SOURCE_CHARS)?;
-        let art = self.art.as_bytes();
-        if art.is_empty()
-            || art.len() > MAX_ART_LEN
-            || !art[0].is_ascii_lowercase()
-            || !art
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
-        {
-            return Err(BlockScreenError::BadArt);
-        }
-        Ok(())
+        validate_words(&self.passage, &self.reference, &self.source, &self.art)
     }
 
     /// Canonical bytes the member signs:
@@ -286,6 +300,27 @@ mod tests {
             change(&mut other);
             assert_ne!(other.signing_bytes(), base);
         }
+    }
+
+    /// The words alone are checked by the same rules as a whole screen.
+    #[test]
+    fn the_words_alone_follow_the_screen_rules() {
+        let mut s = screen();
+        for change in [
+            |s: &mut BlockScreen| s.passage = "two\nlines".into(),
+            |s: &mut BlockScreen| s.reference = "r".repeat(MAX_REFERENCE_CHARS + 1),
+            |s: &mut BlockScreen| s.source = " BSB".into(),
+            |s: &mut BlockScreen| s.art = "Engravings".into(),
+            |s: &mut BlockScreen| s.art = "icons_2".into(),
+        ] {
+            change(&mut s);
+            assert_eq!(
+                validate_words(&s.passage, &s.reference, &s.source, &s.art),
+                s.validate()
+            );
+            s = screen();
+        }
+        assert_eq!(validate_words("", "", "", ART_NONE), Ok(()));
     }
 
     #[test]

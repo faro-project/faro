@@ -200,6 +200,18 @@ pub fn all_service_msgs() -> Vec<ServiceMsg> {
     for o in all_reach_out_outcomes() {
         v.push(ServiceMsg::ReachOutResult(o));
     }
+    v.push(ServiceMsg::BlockWords {
+        passage: "No temptation has seized you except what is common to man.".into(),
+        reference: "1 Corinthians 10:13".into(),
+        source: "BSB".into(),
+        art: "engravings".into(),
+    });
+    v.push(ServiceMsg::BlockWords {
+        passage: String::new(),
+        reference: String::new(),
+        source: String::new(),
+        art: "none".into(),
+    });
     v
 }
 

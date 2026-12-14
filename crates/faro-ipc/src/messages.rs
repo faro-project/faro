@@ -137,6 +137,26 @@ pub enum ServiceMsg {
     /// The front tab is no longer on the host named by the last
     /// [`ServiceMsg::Blocked`]: take the block screen away.
     Unblocked,
+    /// What the member chose to see on their own block screen
+    /// (docs/BLOCKING.md §9.1): the words of the `BlockScreen` that came
+    /// with the block list the service holds, after it verified it
+    /// (PROTOCOL.md §12.6). The agent keeps the latest for every block
+    /// screen it draws on this connection, until the next one; before the
+    /// first there are none. An empty `passage` is no words, and `art`
+    /// `none` (or a set this agent doesn't know) is no picture, so all
+    /// four empty but `art: "none"` clears it.
+    ///
+    /// The service sends it after `Welcome` and whenever it changes, only
+    /// to agents of the member's own sessions, and the agent shows it only
+    /// on the block screen: never in the status menu, a notice or a log.
+    /// The bounds are [`faro_proto::screen::validate_words`]'s, the same as
+    /// a signed `BlockScreen`'s.
+    BlockWords {
+        passage: String,
+        reference: String,
+        source: String,
+        art: String,
+    },
 }
 
 /// What happened to a reach out ([`AgentMsg::ReachOut`]): the wire mirror
@@ -321,6 +341,7 @@ impl ServiceMsg {
             ServiceMsg::ReachOutResult(_) => "ReachOutResult",
             ServiceMsg::Blocked { .. } => "Blocked",
             ServiceMsg::Unblocked => "Unblocked",
+            ServiceMsg::BlockWords { .. } => "BlockWords",
         }
     }
 }
@@ -449,6 +470,16 @@ impl WireMessage for AgentMsg {
 
 impl WireMessage for ServiceMsg {
     fn validate(&self) -> Result<()> {
+        if let ServiceMsg::BlockWords {
+            passage,
+            reference,
+            source,
+            art,
+        } = self
+        {
+            faro_proto::screen::validate_words(passage, reference, source, art)
+                .map_err(IpcError::InvalidBlockWords)?;
+        }
         if let ServiceMsg::Status(s) = self {
             for (field, text) in [
                 ("service_version", &s.service_version),
@@ -825,6 +856,95 @@ mod tests {
             postcard::to_allocvec(&ServiceMsg::Unblocked).unwrap(),
             vec![8]
         );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::BlockWords {
+                passage: "Be still.".into(),
+                reference: "Ps 46:10".into(),
+                source: "".into(),
+                art: "none".into(),
+            })
+            .unwrap(),
+            [
+                &[9u8, 9][..],
+                b"Be still.",
+                &[8],
+                b"Ps 46:10",
+                &[0, 4],
+                b"none"
+            ]
+            .concat()
+        );
+    }
+
+    fn words(passage: &str, reference: &str, source: &str, art: &str) -> ServiceMsg {
+        ServiceMsg::BlockWords {
+            passage: passage.into(),
+            reference: reference.into(),
+            source: source.into(),
+            art: art.into(),
+        }
+    }
+
+    /// The words are bounded as a signed `BlockScreen`'s are
+    /// (`faro_proto::screen`), in both directions of the codec.
+    #[test]
+    fn block_words_are_bounded_like_a_block_screen() {
+        use faro_proto::screen::{
+            BlockScreenError, MAX_PASSAGE_CHARS, MAX_REFERENCE_CHARS, MAX_SOURCE_CHARS,
+        };
+        for ok in [
+            words("", "", "", "none"),
+            words(
+                "No temptation has seized you except what is common to man.",
+                "1 Corinthians 10:13",
+                "BSB",
+                "engravings_no_christ",
+            ),
+            words(&"é".repeat(MAX_PASSAGE_CHARS), "", "", "engravings"),
+            words("Words of my own & nobody else's.", "", "", "icons_2"),
+        ] {
+            assert!(ok.validate().is_ok(), "{ok:?}");
+            let bytes = crate::codec::encode(&ok).unwrap();
+            assert_eq!(crate::codec::decode::<ServiceMsg>(&bytes).unwrap(), ok);
+        }
+        for (bad, why) in [
+            (
+                words(&"a".repeat(MAX_PASSAGE_CHARS + 1), "", "", "none"),
+                "passage",
+            ),
+            (
+                words("", &"a".repeat(MAX_REFERENCE_CHARS + 1), "", "none"),
+                "reference",
+            ),
+            (
+                words("", "", &"a".repeat(MAX_SOURCE_CHARS + 1), "none"),
+                "source",
+            ),
+            (words("two\nlines", "", "", "none"), "passage"),
+            (words("hidden\u{202E}", "", "", "none"), "passage"),
+            (words("", " ref", "", "none"), "reference"),
+            (words("", "", "", ""), "art"),
+            (words("", "", "", "Engravings"), "art"),
+        ] {
+            let e = bad.validate().unwrap_err();
+            let field = match &e {
+                IpcError::InvalidBlockWords(
+                    BlockScreenError::TooLong { field, .. } | BlockScreenError::NotPlain(field),
+                ) => *field,
+                IpcError::InvalidBlockWords(BlockScreenError::BadArt) => "art",
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(field, why, "{bad:?}");
+            assert!(crate::codec::encode(&bad).is_err(), "never sent");
+            // Nor taken from the wire.
+            let raw = postcard::to_allocvec(&bad).unwrap();
+            assert!(matches!(
+                crate::codec::decode_payload::<ServiceMsg>(crate::PROTOCOL_VERSION, &raw),
+                Err(IpcError::InvalidBlockWords(_))
+            ));
+            // The error names the field, never the words.
+            assert!(!e.to_string().contains("lines"), "{e}");
+        }
     }
 
     /// An agent can't claim a permission was never granted: the service
