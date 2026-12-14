@@ -27,7 +27,7 @@
 //! computer (§18 D6) and never name a site. Like the status line they only
 //! explain; none offers to change anything.
 
-use faro_ipc::status::{instance_words as instance, CaptureState, ServicePhase};
+use faro_ipc::status::{clock_skew_words, instance_words as instance, CaptureState, ServicePhase};
 use faro_ipc::{EnrollStatus, MemberStatus, WirePermissionState};
 use faro_proto::body::FilterOffCause;
 
@@ -269,6 +269,11 @@ fn connected(m: &MemberStatus, now_ms: i64, offset: i64) -> StatusMenu {
         plain(&line, Some(hint.to_owned()))
     } else if m.capture == Some(CaptureState::NotStarted) {
         plain("Starting\u{2026}", None)
+    } else if let Some(skew) = m.clock_skew_ms {
+        problem(
+            format!("This {COMPUTER}'s clock is wrong"),
+            clock_hint(skew, &name),
+        )
     } else if m.accessibility == Some(false) && cfg!(not(windows)) {
         StatusMenu {
             fix: Some(Fix {
@@ -302,6 +307,25 @@ fn connected(m: &MemberStatus, now_ms: i64, offset: i64) -> StatusMenu {
         menu.web = web_lines(m, now_ms, offset);
     }
     menu
+}
+
+/// What the line says when the computer's clock is `skew_ms` off the
+/// instance's (`MemberStatus::clock_skew_ms`). Monitoring goes on: the
+/// service stamps its requests with the instance's time.
+fn clock_hint(skew_ms: i64, name: &str) -> String {
+    let settings = if cfg!(windows) {
+        "Open Settings \u{2192} Time & language \u{2192} Date & time and switch on Set time \
+         automatically."
+    } else {
+        "Open System Settings \u{2192} General \u{2192} Date & Time and switch on Set time and \
+         date automatically."
+    };
+    format!(
+        "This {COMPUTER}'s clock is {}. Faro keeps monitoring and allows for it when it talks \
+         to {name}, but your allies will see that the clock is wrong, and other programs may \
+         go wrong too. {settings}",
+        clock_skew_words(skew_ms)
+    )
 }
 
 /// "12 sites", "12 sites and 2 categories", "1 category": what the block
@@ -784,6 +808,39 @@ mod tests {
                 "Monitoring"
             );
         }
+    }
+
+    #[test]
+    fn a_wrong_clock_says_how_far_which_way_and_what_to_do() {
+        let s = menu(MemberStatus {
+            clock_skew_ms: Some(-20 * 60_000),
+            ..running()
+        });
+        assert_eq!(s.line, format!("This {COMPUTER}'s clock is wrong"));
+        assert!(s.problem && s.fix.is_none());
+        let settings = if cfg!(windows) {
+            "Open Settings \u{2192} Time & language \u{2192} Date & time and switch on Set time \
+             automatically."
+        } else {
+            "Open System Settings \u{2192} General \u{2192} Date & Time and switch on Set time \
+             and date automatically."
+        };
+        assert_eq!(
+            s.detail(),
+            format!(
+                "This {COMPUTER}'s clock is about 20 minutes slow. Faro keeps monitoring and \
+                 allows for it when it talks to \u{201c}Sam's Faro\u{201d}, but your allies will see \
+                 that the clock is wrong, and other programs may go wrong too. {settings}"
+            )
+        );
+        // Reaching out still works, and a bigger problem comes first.
+        assert!(s.reach_out.enabled);
+        let s = menu(MemberStatus {
+            clock_skew_ms: Some(3_600_000),
+            unreachable_since_ms: Some(1),
+            ..running()
+        });
+        assert!(s.line.starts_with("Can't reach"), "{}", s.line);
     }
 
     #[cfg(windows)]

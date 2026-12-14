@@ -402,6 +402,19 @@ impl Heartbeater {
             }),
             Err(_) => {}
         }
+        // What the answer's `Date` taught, refused or not, so the person
+        // is told while it lasts (the status menu, the phone's screen).
+        let skew = self.client.device_clock_skew();
+        self.status.update_if(|s| {
+            let changed = s.clock_skew_ms.is_some() != skew.is_some()
+                || s.clock_skew_ms
+                    .zip(skew)
+                    .is_some_and(|(a, b)| a.abs_diff(b) >= 60_000);
+            if changed {
+                s.clock_skew_ms = skew;
+            }
+            changed
+        });
         let resp = answer?.response;
         self.status.update(|s| {
             s.heartbeats_sent += 1;
