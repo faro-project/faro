@@ -8,6 +8,8 @@
 	// IPC only), so there the file is shown in a frame from the app's bundle.
 	import { onMount } from 'svelte';
 	import { platform } from '#platform';
+	import manifest from '$art/engravings/manifest.json';
+	import scripture from '$scripture/index.json';
 
 	const NOTICES = '/third-party-licenses.txt';
 
@@ -70,7 +72,37 @@
 	</p>
 </section>
 
+<section class="card">
+	<h2>Scripture and pictures</h2>
+	<p>
+		A member can choose words and a picture to see when one of their own devices blocks a page, if
+		the instance offers it. They are part of Faro, so nothing is fetched from anywhere else.
+	</p>
+	<h3>Translations</h3>
+	<ul class="credits">
+		{#each scripture.translations as t (t.id)}
+			<li><strong>{t.name}</strong> ({t.id}). {t.licence}</li>
+		{/each}
+	</ul>
+	<h3>Pictures</h3>
+	<p>{manifest.licence_note}</p>
+	<ul class="credits">
+		{#each manifest.works as w (w.id)}
+			<li>
+				{w.artist}, <em>{w.title}</em>, {w.date}. {w.collection}, {w.accession}.
+				<a href={w.source} rel="noreferrer noopener">The museum's page</a>
+			</li>
+		{/each}
+	</ul>
+</section>
+
 <style>
+	.credits {
+		margin: 0.5rem 0 0;
+		padding-left: 1.25rem;
+		line-height: 1.6;
+	}
+
 	/* A long text in the code face, in its own scrolling box. */
 	.notices {
 		max-height: 32rem;
