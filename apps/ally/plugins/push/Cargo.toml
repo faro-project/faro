@@ -5,7 +5,7 @@
 [package]
 name = "faro-ally-push"
 description = "Faro Ally's push plugin for phones: permission and the push address (APNs, FCM)"
-version = "0.7.4-beta.1"
+version = "0.7.5-beta.1"
 edition = "2021"
 rust-version = "1.85"
 license = "AGPL-3.0-or-later"

@@ -2,9 +2,9 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing has been published yet: no signed release exists, so these are versions of the code, not downloads. The full history is in the pull requests.
 
-## 0.7.4-beta.1 (in preparation)
+## 0.7.5-beta.1 (in preparation)
 
-The same protocol version as `0.7.3-beta.1`, which was never published. The server adds one database migration (`0031`, the reach outs a person dismissed) and applies it by itself on start, so a `0.7.3-beta.1` database keeps everything in it.
+The same protocol version as `0.7.4-beta.1`, which was never published. The server adds one database migration (`0031`, the reach outs a person dismissed) and applies it by itself on start, so a `0.7.4-beta.1` database keeps everything in it.
 
 ### Changed
 
@@ -15,6 +15,13 @@ The same protocol version as `0.7.3-beta.1`, which was never published. The serv
 
 - **A text box can't be dragged wider than the page.** The corner handle of a message or note box could be dragged sideways until the box stuck out of its card or dialog. It now makes the box taller only, and no taller than most of the window, in the web app and Faro Ally.
 - **A reach out's signature mark is beside its title.** On Home, the check mark that says a reach out's message is signed had a line to itself under the message. It is now on the line that says who is reaching out.
+
+## 0.7.4-beta.1 (not published)
+
+The same protocol version and database as `0.7.3-beta.1`, which was never published.
+
+### Fixed
+
 - **On Android, Allow the VPN did nothing.** The setup step for the web filter opened Android's question about the VPN in a way that made Android close it at once, without asking, so the filter could not be turned on. It is now asked the way Android expects, from setup and from the status screen's **Turn on the web filter**, and the filter starts as soon as you choose OK.
 - **The Android QR scanner is a screen of its own.** It was a bare camera picture in the middle of a page of text. The camera now fills the screen, darkened outside a square frame that shows where to hold the code, with what to do and the way back to pasting the link under it. Back returns to the link and no longer leaves enrolling, and the phone ticks when a code is read. The whole picture is still searched, and nothing the camera sees is kept.
 - **A long drop-down no longer pushes a page sideways on a phone.** A drop-down was as wide as its longest choice, so the time zone and **Lock my keys again** in Settings were wider than a narrow screen and the whole page scrolled to the right. A drop-down is now never wider than what it is in, in the web app and Faro Ally; the chosen text is cut short with an ellipsis and the open list shows every choice whole.
