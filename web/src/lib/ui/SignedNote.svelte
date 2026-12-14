@@ -16,22 +16,31 @@
 	import { endorsements } from '../keys/endorsements.svelte.ts';
 	import { keyring } from '../keys/keyring.svelte.ts';
 	import { getMessage, reachOutError } from '../reach-out-api.ts';
-	import { readMessage, type MessageView } from '../reach-out.ts';
+	import { readMessage, type MessageView, type SignatureMark } from '../reach-out.ts';
 	import { loadRoster } from '../roster-api.ts';
 	import type { User } from '../types.ts';
-	import Icon from './Icon.svelte';
-	import Info from './Info.svelte';
+	import SignedMark from './SignedMark.svelte';
 	import UnlockKeys from './UnlockKeys.svelte';
 
 	let {
 		messageId,
 		user,
-		author = null
+		author = null,
+		showMark = true,
+		signature = $bindable()
 	}: {
 		messageId: string;
 		user: User;
 		/** Who the page says wrote it: anything signed by someone else is refused. */
 		author?: string | null;
+		/**
+		 * false: the page shows the mark itself, beside its own title
+		 * (<SignedMark> with `signature`), so a row isn't spent on one icon.
+		 * The warning about replaced keys is a sentence and is always here.
+		 */
+		showMark?: boolean;
+		/** What the signature says, once the message is open; null until then. */
+		signature?: SignatureMark | null;
 	} = $props();
 
 	let view = $state<MessageView | null>(null);
@@ -108,6 +117,16 @@
 	$effect(() => {
 		if (result?.status === 'invalid') console.warn('refused a group message:', result.reason);
 	});
+
+	let mark = $derived.by((): SignatureMark | null => {
+		if (!view || result?.status !== 'ok') return null;
+		if (result.verified === 'changed') return 'changed';
+		// Your own message is "signed by you", not by someone you compared codes with.
+		return view.author.user_id === user.id ? 'own' : result.verified;
+	});
+	$effect(() => {
+		signature = mark;
+	});
 </script>
 
 {#if error}
@@ -137,25 +156,18 @@
 	{#if result.text !== null}
 		<blockquote class="note">{result.text}</blockquote>
 	{/if}
-	<p class="muted small signed">
-		{#if result.verified === 'verified'}
-			<Info icon="check" tone="ok" label="Signed by {view.author.display_name}">
-				Signed by {view.author.display_name}, whose keys you checked with a safety code.
-			</Info>
-		{:else if result.verified === 'changed'}
+	{#if mark === 'changed'}
+		<p class="muted small signed">
 			<span class="warn">
 				Signed with keys that aren't the ones you checked with {view.author.display_name}. They
 				replaced their keys; compare safety codes again to be sure.
 			</span>
-		{:else if view.author.user_id === user.id}
-			<Info icon="check" label="Signed by you">Signed by you.</Info>
-		{:else}
-			<Info label="Signed, not yet verified">
-				Signed with {view.author.display_name}'s keys. Not yet verified: comparing safety codes in
-				person confirms it's theirs.
-			</Info>
-		{/if}
-	</p>
+		</p>
+	{:else if showMark && mark}
+		<p class="muted small signed">
+			<SignedMark signature={mark} name={view.author.display_name} />
+		</p>
+	{/if}
 {/if}
 
 <style>

@@ -34,6 +34,7 @@ import type { PersonEndorsement, Signed } from './crypto/proto.ts';
 import type { RosterState } from './crypto/roster.ts';
 import { place } from '#place';
 import { endorsementOf, verificationOf, type Verification } from './keys/person.ts';
+import { localStore } from './storage.ts';
 
 /** The longest note, in characters: a group message's limit. */
 export const MAX_NOTE_CHARS = MAX_MESSAGE_CHARS;
@@ -586,6 +587,61 @@ export function readMessage(
 		return { status: 'ok', text: r.bytes ? messageText(r.bytes) : null, verified: r.verified };
 	} catch {
 		return { status: 'unreadable', text: null, verified: r.verified };
+	}
+}
+
+// ---- The home page's list ---------------------------------------------------------
+
+/**
+ * What a signature says about a message's author, for the mark the pages
+ * show: `own` is a message you signed yourself.
+ */
+export type SignatureMark = Verification | 'own';
+
+/** How long a reach out stays on the home page: it asks to talk soon. */
+export const REACH_OUT_SHOWN_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Whether a reach out is still listed on the home page: until it is a week
+ * old or the person dismisses it. The instance keeps it for as long as its
+ * alerts (GROUPS.md §18), and "earlier reach outs" on the page shows the
+ * rest.
+ */
+export function shownOnHome(
+	r: { id: string; created_at_ms: number },
+	now: number,
+	dismissed: ReadonlySet<string>
+): boolean {
+	return !dismissed.has(r.id) && now - r.created_at_ms < REACH_OUT_SHOWN_MS;
+}
+
+const dismissedKey = (userId: string) => `faro.reach-outs-dismissed.v1.${userId}`;
+
+/** The reach outs `userId` dismissed, in this browser (or this account in Faro Ally) only. */
+export function loadDismissed(userId: string, store: Storage | null = localStore()): Set<string> {
+	try {
+		const v: unknown = JSON.parse(store?.getItem(dismissedKey(userId)) ?? 'null');
+		return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+	} catch {
+		return new Set();
+	}
+}
+
+/**
+ * Remember what `userId` dismissed. Only ids the instance still `serves`
+ * are kept, so the note never outlives the reach outs it is about.
+ */
+export function saveDismissed(
+	userId: string,
+	dismissed: ReadonlySet<string>,
+	served: Iterable<string>,
+	store: Storage | null = localStore()
+) {
+	const kept = [...new Set(served)].filter((id) => dismissed.has(id));
+	try {
+		store?.setItem(dismissedKey(userId), JSON.stringify(kept));
+	} catch {
+		// Storage is off: it is dismissed until the page is loaded again.
 	}
 }
 
