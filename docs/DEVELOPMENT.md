@@ -216,6 +216,16 @@ Without `web/build`, `faro-server` still builds and its API works; page requests
 
 **API types** are hand-written in `web/src/lib/types.ts` for now, mirroring the serde types in `server/src/api` and `faro-proto`. Change both sides together.
 
+### Scripture and art in the web app
+
+The texts and pictures a member can choose for their block screen ([BLOCKING.md §9.1](BLOCKING.md)) live once, in `assets/scripture` and `assets/art`, and the web app imports them through the aliases `$scripture` and `$art` (`web/vite.config.ts`, as `$brand` is). Nothing is copied into `web/`.
+
+- `web/src/lib/scripture/`: `reference.ts` reads a reference a member typed (`1 cor 10.13`, `Jude 24`) and checks it against a translation; `passage.ts` cuts out the words and holds the device's rules for them (`MAX_PASSAGE_CHARS`, `isPlainLine`, which mirror `faro_proto::screen`); `library.ts` ties them together with an injected file fetcher so tests run under Node; `load.ts` is the app's own wiring, with `lookup`, `loadBook` and `translations`.
+- `web/src/lib/art/`: `catalogue.ts` mirrors `faro_art` (the sets, the order, `dayOf`, `workForDay`, `caption`); `engravings.ts` gives it the real manifest and pictures.
+- Only the index (8 KB) and the manifest are in the JavaScript. Each of the 278 book files and 12 pictures is a separate file under `_app/immutable/assets/`, found through `import.meta.glob(…, { query: '?url' })`, and the browser fetches a book the first time it is asked for, from the instance's own origin (the page's CSP allows nothing else). They add about 21 MB to `web/build`, and so to the `faro-server` binary, which embeds it.
+- The licences page lists the four translations and twelve works from the same JSON files, so a new one is credited by adding it to them.
+- Tests read the real files (`npm test`): every book of every translation has the chapter count the index says, and the numbers in `scripture/reference.test.ts` and `art/catalogue.test.ts` are the Rust tests' (`faro-art`, `faro-proto`).
+
 ## Update metadata in tests
 
 `faro-update`'s `testing` feature adds `faro_update::testing::ToyProject`, a project with its own keys. It signs releases (root, targets, timestamp, artifacts) and writes them in the upstream layout (PROTOCOL.md §8.1), so the mirror and client tests can publish whatever they need. `ToyProject::from_seed` derives the keys from a seed, so separate processes sign identical documents, and `sign_raw` signs any payload bytes without validating them. Enable it only in `[dev-dependencies]`, never in a shipped binary. `server/tests/updates.rs` serves such a directory over HTTP on localhost to exercise the online mirror. Models and blocklists are published as data bundles (`faro_update::bundle::bundle_bytes(manifest, file)`); `crates/faro-service/tests/update_artifacts.rs` runs them on a stand-in for ONNX Runtime (a `ModelRuntime` that records what it is handed), so no weights are needed.
