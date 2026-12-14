@@ -279,6 +279,15 @@ Every computer has its own enrollment. Your allies are told about each change.
 
 **Check-ins** are in groups ([Groups](#groups)). A check-in is a short update you write for your group, usually before a meeting: how it's going from 1 to 5, what went well, and what was hard. It is encrypted in your browser and signed by you, and you choose who can read it: your allies in the group (the default), the facilitators, people you choose, or the whole group. A check-in never sends anyone a notification, and others can reply to you privately.
 
+## A daily passage on Home
+
+If your instance offers it, **Home** asks you once: **A passage of Scripture here each day?** Choose **Show it** and Home shows a passage each day, above the Struggling? card, with an engraving beside it. Choose **No thanks** and Home doesn't ask again.
+
+- **The day decides the passage.** Everyone on your instance who has this on reads the same one that day. Faro doesn't choose it from anything it knows about you, and it never appears with an alert or a report.
+- **It follows the church year.** Advent, Christmas, Lent, Holy Week and Easter have their own passages, by the Western calendar.
+- **You choose the rest** in **Settings**, under **Daily passage**: turn it on or off, pick the translation (Berean Standard Bible, World English Bible, King James Version or Douay-Rheims), pick the pictures (all the engravings, the ones without depictions of Christ, or none) and choose whether the season is named beside the date. Until you choose, you get the pictures without depictions of Christ.
+- **It is kept on this device.** Your choices are stored in this browser or app, not in your account, so each browser or phone asks for itself. Nobody is told what you chose.
+
 ## Blocking websites
 
 On a Mac or a Windows PC you can block websites for yourself. Blocking is new and in the closed beta, so read [BETA.md](BETA.md#4-known-limitations-and-false-alarms) first. It isn't on Android yet. An iPhone blocks differently: see [Choose what is blocked](#8-choose-what-is-blocked).

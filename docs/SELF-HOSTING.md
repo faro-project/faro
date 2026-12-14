@@ -458,6 +458,19 @@ There is no size limit for a group. A facilitator can set a participant limit fo
 
 Changing this setting is written to the admin log, like the others. Members' allies are not told, because it changes nothing about monitoring.
 
+### A daily passage on Home
+
+**Admin → Settings**, in the **A daily passage on Home** card, decides whether people are offered a passage of Scripture on their Home page each day, with an engraving beside it. It is **off by default**, and it is separate from the block screen setting above.
+
+- **What turning it on does.** Home asks each person once whether to show it. Someone who says yes sees the day's passage between the greeting and the Struggling? card, in the web app and in Faro Ally. Nothing changes for anyone who says no.
+- **The day decides the passage.** Everyone who has it on reads the same one that day. It is never chosen by anything Faro knows about a person, and it is never shown with an alert or a report. The passages follow the Western church year: Advent, Christmas, Lent, Holy Week and Easter have their own.
+- **Each person chooses the rest:** the translation (Berean Standard Bible, World English Bible, King James Version or Douay-Rheims), the pictures (all the engravings, the ones without depictions of Christ, or none) and whether the season is named.
+- **Nothing is fetched.** The passages, texts and pictures ship with Faro.
+- **Who has it on isn't in your database.** Each person's choice is kept in their own browser or app, not in their account. Your web server does serve the day's text and picture like any other file, so its request log, if you keep one, can show that a browser asked for them.
+- **Turning it off later** hides the passage for everyone. People's choices stay on their devices and apply again if you turn it back on.
+
+Changing this setting is written to the admin log, like the others.
+
 ### The same tasks with `curl`
 
 Everything above can also be done with `curl`, for example to script it, or with a build of `faro-server` that has no web app. Run these commands on the server itself (or on any Mac or Linux computer). They talk to your instance's real `https://` address, which also proves HTTPS works.
