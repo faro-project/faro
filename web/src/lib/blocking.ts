@@ -5,7 +5,9 @@
 // * what a new list would loosen (`loosenings`);
 // * which devices a list may be sealed to (`sealTargets`: an inbox key is
 //   used only if it verifies against that device's member-signed
-//   endorsement) and building, signing and sealing the next version;
+//   endorsement) and issuing the next version (`issueBlockList`: every
+//   list is signed and sealed there, with the member's block screen carried
+//   forward or changed, PROTOCOL.md §12.6);
 // * the waiting unblocks, rebuilt from the devices' own settings_change
 //   events (`waitingChanges`), and what "Keep it blocked" saves.
 //
@@ -13,8 +15,11 @@
 
 import { unb64Fixed } from './crypto/bytes.ts';
 import {
+	ART_NONE,
 	BLOCK_SETTING,
+	blockListRef,
 	blockListSigningBytes,
+	blockScreenSigningBytes,
 	checkInboxKey,
 	DEFAULT_BLOCK_DELAY_SECS,
 	MAX_ALLOWED_SITES,
@@ -23,11 +28,13 @@ import {
 	MIN_BLOCK_DELAY_SECS,
 	nextBlockList,
 	normalizeHost,
-	sealBlockList,
+	sealBlockListWithScreen,
 	signWith,
 	validateBlockList,
+	validateBlockScreen,
 	type BlockChoice,
 	type BlockList,
+	type BlockScreen,
 	type DeviceEndorsement,
 	type SealedBlockList,
 	type Signed
@@ -234,33 +241,116 @@ export function sealTargets(
 	return { recipients, reach };
 }
 
+// ---- The block screen -----------------------------------------------------------
+
 /**
- * Version `prev + 1` (or 1) with `choice`, signed with the member key and
- * sealed to the member's own key and `devices`. Throws with the reason if
- * the list is not valid.
+ * What the member chose for their own block screen (BLOCKING.md §9.1),
+ * without what ties it to one list: `issueBlockList` signs it anew for each
+ * version.
  */
-export function buildSealed(a: {
+export type ScreenChoice = Pick<BlockScreen, 'passage' | 'reference' | 'source' | 'art'>;
+
+/** The choice a signed screen carries, or null without one. */
+export function screenChoiceOf(screen: BlockScreen | null | undefined): ScreenChoice | null {
+	return screen
+		? {
+				passage: screen.passage,
+				reference: screen.reference,
+				source: screen.source,
+				art: screen.art
+			}
+		: null;
+}
+
+/**
+ * The choice as it is signed: null when it shows nothing (no words and no
+ * picture), so a member who clears both has no screen at all. A set this
+ * build doesn't know is kept: a newer web app may have chosen it.
+ */
+export function normalScreen(c: ScreenChoice | null | undefined): ScreenChoice | null {
+	if (!c) return null;
+	return c.passage === '' && c.art === ART_NONE ? null : c;
+}
+
+export function sameScreen(
+	a: ScreenChoice | null | undefined,
+	b: ScreenChoice | null | undefined
+): boolean {
+	const x = normalScreen(a);
+	const y = normalScreen(b);
+	if (x === null || y === null) return x === y;
+	return (
+		x.passage === y.passage &&
+		x.reference === y.reference &&
+		x.source === y.source &&
+		x.art === y.art
+	);
+}
+
+// ---- Issuing a list ------------------------------------------------------------
+
+/** The latest list and the screen that came with it, as `issueBlockList` builds on them. */
+export interface Issued {
+	list: Signed<BlockList>;
+	screen: Signed<BlockScreen> | null;
+	sealed: SealedBlockList;
+}
+
+/**
+ * Issue version `prev + 1` (or 1): the one place a list is signed and
+ * sealed, whether the Blocking page saves it or approving a device
+ * re-issues it (BLOCKING.md §6.4, PROTOCOL.md §12.6).
+ *
+ * * `contents`: what the list blocks.
+ * * `screen`: the member's block screen for the new version. Left out, the
+ *   screen of `prev` is carried forward, signed again for the new version,
+ *   so re-issuing a list never drops the member's words. Null removes it.
+ *
+ * Both are checked before anything is signed, and the screen is signed
+ * for exactly this list. With no screen the plaintext has no `screen`
+ * member, as before screens existed. Sealed to the member's own key and
+ * `devices`. Throws with the reason if either is not valid.
+ */
+export function issueBlockList(a: {
 	keys: SigningKeys;
 	instanceId: string;
-	prev: BlockList | null;
-	choice: BlockChoice;
+	prev: { list: BlockList; screen: BlockScreen | null } | null;
+	contents: BlockChoice;
+	screen?: ScreenChoice | null;
 	devices: SealRecipient[];
 	now?: number;
-}): { list: Signed<BlockList>; sealed: SealedBlockList } {
+}): Issued {
 	const body = nextBlockList(
-		a.prev,
-		a.choice,
+		a.prev?.list ?? null,
+		a.contents,
 		{ instance_id: a.instanceId, member_id: a.keys.userId },
 		a.now
 	);
 	const bad = validateBlockList(body);
 	if (bad) throw new Error(`That list can't be saved: ${bad}.`);
+	const choice = normalScreen(a.screen === undefined ? screenChoiceOf(a.prev?.screen) : a.screen);
+	let screenBody: BlockScreen | null = null;
+	if (choice) {
+		screenBody = {
+			instance_id: body.instance_id,
+			member_id: body.member_id,
+			list_version: body.version,
+			list_hash: blockListRef(body).hash,
+			passage: choice.passage,
+			reference: choice.reference,
+			source: choice.source,
+			art: choice.art
+		};
+		const badScreen = validateBlockScreen(screenBody);
+		if (badScreen) throw new Error(`Those words can't be saved: ${badScreen}.`);
+	}
 	const list = signWith(a.keys.signSeed, body, blockListSigningBytes);
-	const sealed = sealBlockList(list, [
+	const screen = screenBody && signWith(a.keys.signSeed, screenBody, blockScreenSigningBytes);
+	const sealed = sealBlockListWithScreen(list, screen, [
 		{ user_id: a.keys.userId, pubkey: a.keys.encPk },
 		...a.devices
 	]);
-	return { list, sealed };
+	return { list, screen, sealed };
 }
 
 /** The devices that can be sealed to but are not among a sealed list's envelopes. */

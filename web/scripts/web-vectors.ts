@@ -23,7 +23,10 @@ import {
 import { encPublicKey, sign } from '../src/lib/crypto/keys.ts';
 import { deriveWrapKey, wrapSecret, wrapWithKey } from '../src/lib/crypto/passphrase.ts';
 import {
+	ART_ENGRAVINGS_NO_CHRIST,
+	blockListRef,
 	blockListSigningBytes,
+	blockScreenSigningBytes,
 	deviceEndorsementSigningBytes,
 	keyRewrapSigningBytes,
 	MANIFEST_FORMAT,
@@ -32,6 +35,7 @@ import {
 	nextBlockList,
 	nextManifest,
 	sealBlockList,
+	sealBlockListWithScreen,
 	signWith
 } from '../src/lib/crypto/proto.ts';
 import {
@@ -241,6 +245,25 @@ const blockListSealed = sealBlockList(blockListV2, [
 	{ user_id: ids.device, pubkey: unb64(v.keys.device_inbox_pubkey) },
 	{ user_id: ids.member, pubkey: unb64(memberEnc) }
 ]);
+// The member's block screen for the second list, and that list sealed with
+// it (PROTOCOL.md §12.6).
+const blockScreen = signWith(
+	seed,
+	{
+		...blockIds,
+		list_version: blockListV2.version,
+		list_hash: blockListRef(blockListV2).hash,
+		passage: 'God is faithful; He will not let you be tempted beyond what you can bear.',
+		reference: '1 Corinthians 10:13',
+		source: 'BSB',
+		art: ART_ENGRAVINGS_NO_CHRIST
+	},
+	blockScreenSigningBytes
+);
+const blockListSealedWithScreen = sealBlockListWithScreen(blockListV2, blockScreen, [
+	{ user_id: ids.device, pubkey: unb64(v.keys.device_inbox_pubkey) },
+	{ user_id: ids.member, pubkey: unb64(memberEnc) }
+]);
 v.from_web = {
 	comment: 'Written by web/scripts/web-vectors.ts (npm run vectors); checked by the Rust test.',
 	sign_pubkey: b64(pk),
@@ -326,7 +349,9 @@ v.from_web = {
 	},
 	block_list: blockList,
 	block_list_v2: blockListV2,
-	block_list_sealed: blockListSealed
+	block_list_sealed: blockListSealed,
+	block_screen: blockScreen,
+	block_list_sealed_with_screen: blockListSealedWithScreen
 };
 // A roster log signed by the web app: its creator (the web account) and
 // ally A join, then ally B joins and ally A leaves, then a pure rotation;

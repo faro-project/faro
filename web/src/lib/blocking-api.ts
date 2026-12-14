@@ -6,9 +6,10 @@
 import { api, ApiError, nullOn404 } from './api.ts';
 import {
 	blockListRef,
-	openBlockList,
+	openBlockListWithScreen,
 	type BlockChoice,
 	type BlockList,
+	type BlockScreen,
 	type DeviceEndorsement,
 	type SealedBlockList,
 	type Signed
@@ -16,11 +17,12 @@ import {
 import { loadFeed, openEntry, type Loaded } from './feed/feed.ts';
 import { checkEntry, deviceKeys, passed } from './feed/verify.ts';
 import {
-	buildSealed,
 	choiceOf,
+	issueBlockList,
 	missingFrom,
 	sealTargets,
 	type DeviceReach,
+	type ScreenChoice,
 	type SealTargets,
 	type SettingEvent
 } from './blocking.ts';
@@ -43,14 +45,20 @@ export function fetchDevices(): Promise<DeviceSummary[]> {
 
 export interface Latest {
 	list: Signed<BlockList>;
+	/**
+	 * The block screen the member chose, read back from their own envelope
+	 * (PROTOCOL.md §12.6); null without one, or if it didn't check out.
+	 */
+	screen: Signed<BlockScreen> | null;
 	sealed: SealedBlockList;
 }
 
 /**
  * The member's latest list, opened with their key and checked (signature,
- * ids, the version and hash the instance labelled it with). Null before the
- * first save. `latestKnown` is the version the device list says exists: a
- * lower one served here is an instance showing an old list.
+ * ids, the version and hash the instance labelled it with), and the block
+ * screen that came with it. Null before the first save. `latestKnown` is
+ * the version the device list says exists: a lower one served here is an
+ * instance showing an old list.
  */
 export async function fetchLatest(
 	keys: AccountKeys,
@@ -60,8 +68,16 @@ export async function fetchLatest(
 	const sealed = await nullOn404(api.get<SealedBlockList>('/v1/me/block-list'));
 	if (sealed === null) return null;
 	let list: Signed<BlockList>;
+	let screen: Signed<BlockScreen> | null;
 	try {
-		list = openBlockList(sealed, instanceId, keys.userId, keys.signPk, keys.userId, keys.encSecret);
+		({ list, screen } = openBlockListWithScreen(
+			sealed,
+			instanceId,
+			keys.userId,
+			keys.signPk,
+			keys.userId,
+			keys.encSecret
+		));
 	} catch (e) {
 		throw new Error(
 			`Your block list could not be opened: ${e instanceof Error ? e.message : 'unknown'}. It is not shown.`
@@ -72,7 +88,7 @@ export async function fetchLatest(
 			`The server showed block list ${list.version}, but it says there is ${latestKnown}. It is not shown; try again.`
 		);
 	}
-	return { list, sealed };
+	return { list, screen, sealed };
 }
 
 /** Everything a save needs from the instance: devices, their endorsements, the latest list. */
@@ -106,27 +122,33 @@ export interface Saved {
 	version: number;
 	hash: string;
 	list: Signed<BlockList>;
+	screen: Signed<BlockScreen> | null;
 	targets: SealTargets;
 }
 
 /**
- * Sign and seal version `latest + 1` with `choice` and upload it. Throws
+ * Sign and seal version `latest + 1` with `choice` and upload it, through
+ * `issueBlockList`. `screen` is the member's block screen for it: left out,
+ * the latest list's is carried forward; null removes it. Throws
  * `ListConflict` if another save got there first.
  */
 export async function saveChoice(
 	keys: AccountKeys,
 	instanceId: string,
 	snap: Snapshot,
-	choice: BlockChoice
+	choice: BlockChoice,
+	screen?: ScreenChoice | null
 ): Promise<Saved> {
 	const targets = sealTargets(keys.signPk, snap.devices, snap.endorsements);
-	const { list, sealed } = buildSealed({
+	const issued = issueBlockList({
 		keys,
 		instanceId,
-		prev: snap.latest?.list ?? null,
-		choice,
+		prev: snap.latest,
+		contents: choice,
+		screen,
 		devices: targets.recipients
 	});
+	const { list, sealed } = issued;
 	try {
 		await api.put('/v1/me/block-list', sealed);
 	} catch (e) {
@@ -139,7 +161,13 @@ export async function saveChoice(
 		}
 		throw e;
 	}
-	return { version: list.version, hash: blockListRef(list).hash, list, targets };
+	return {
+		version: list.version,
+		hash: blockListRef(list).hash,
+		list,
+		screen: issued.screen,
+		targets
+	};
 }
 
 export type Reissued =
@@ -152,7 +180,8 @@ export type Reissued =
 /**
  * Re-issue the latest list with the same contents as the next version,
  * sealed to every device that can have it, if any of them is missing from
- * the latest one (BLOCKING.md §6.4). `extra` holds endorsements this
+ * the latest one (BLOCKING.md §6.4). The member's block screen goes with
+ * it, signed again for the new version. `extra` holds endorsements this
  * browser has just signed, which the feed may not carry yet.
  */
 export async function reissueIfNeeded(

@@ -1,36 +1,48 @@
-// Device inbox keys and block lists (docs/PROTOCOL.md §12) against the
-// values Rust produced (crates/faro-crypto/tests/data/web-vectors.json).
+// Device inbox keys, block lists and block screens (docs/PROTOCOL.md §12)
+// against the values Rust produced (crates/faro-crypto/tests/data/web-vectors.json).
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { hex, unb64 } from './bytes.ts';
+import { hex, unb64, utf8 } from './bytes.ts';
 import { encPublicKey, newEncryptionSecret, newSigningSeed, signPublicKey } from './keys.ts';
 import {
+	ART_ENGRAVINGS,
+	ART_ENGRAVINGS_NO_CHRIST,
+	ART_NONE,
+	artSetOf,
 	blockListAad,
 	blockListRef,
 	blockListSigningBytes,
+	blockScreenSigningBytes,
 	checkInboxKey,
 	deviceInboxKeySigningBytes,
 	isValidCategory,
+	isPlainLine,
 	isValidHost,
 	MAX_BLOCK_DELAY_SECS,
 	MAX_BLOCK_SITES,
+	MAX_PASSAGE_CHARS,
 	NO_PREV_BLOCK_LIST,
 	nextBlockList,
 	normalizeHost,
 	openBlockList,
+	openBlockListWithScreen,
 	sealBlockList,
+	sealBlockListWithScreen,
 	signWith,
 	validateBlockList,
+	validateBlockScreen,
 	verifySigned,
 	type BlockList,
+	type BlockScreen,
 	type DeviceEndorsement,
 	type DeviceInboxKey,
 	type SealedBlockList,
 	type Signed
 } from './proto.ts';
+import { sealItem } from './seal.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const V: any = JSON.parse(
@@ -261,4 +273,219 @@ test('what the member types becomes a host', () => {
 		['javascript:alert(1)', null]
 	];
 	for (const [input, want] of cases) assert.equal(normalizeHost(input), want, input);
+});
+
+// ---- The block screen (PROTOCOL.md §12.6) ------------------------------------
+
+test('block screens match Rust and travel with their list', () => {
+	const memberPk = unb64(K.member_sign_pubkey);
+	const signed = V.block_screen.signed as Signed<BlockScreen>;
+	const { sig: _sig, ...s } = signed;
+	assert.equal(validateBlockScreen(s), null);
+	assert.equal(hex(blockScreenSigningBytes(s)), V.block_screen.signing_bytes_hex);
+	assert.ok(verifySigned(memberPk, signed, blockScreenSigningBytes));
+	assert.deepEqual(
+		{ version: s.list_version, hash: s.list_hash },
+		blockListRef(V.block_list_v2.signed)
+	);
+
+	const want = V.block_list_v2.signed;
+	for (const [me, secret] of [
+		[V.ids.device, K.device_inbox_secret],
+		[V.ids.member, K.member_enc_secret]
+	]) {
+		const args = [V.ids.instance, V.ids.member, memberPk, me, unb64(secret)] as const;
+		// Sealed with a screen: the list reads as before, and the screen is the signed one.
+		const withScreen = V.block_list_sealed_with_screen as SealedBlockList;
+		assert.deepEqual(openBlockListWithScreen(withScreen, ...args), {
+			list: want,
+			screen: signed
+		});
+		assert.deepEqual(openBlockList(withScreen, ...args), want);
+		// Sealed without one: no screen.
+		assert.deepEqual(openBlockListWithScreen(V.block_list_sealed, ...args), {
+			list: want,
+			screen: null
+		});
+	}
+});
+
+/** Seal `list` with whatever `screen` member is given, as a hostile or buggy writer might. */
+function sealRaw(list: Signed<BlockList>, screen: unknown, readerPk: Uint8Array): SealedBlockList {
+	const ref = blockListRef(list);
+	return {
+		version: list.version,
+		prev_hash: list.prev_hash,
+		hash: ref.hash,
+		item: sealItem(
+			utf8(JSON.stringify({ ...list, screen })),
+			blockListAad(list.instance_id, list.member_id, list.version),
+			[{ user_id: V.ids.member, pubkey: readerPk }]
+		)
+	};
+}
+
+test('a screen that is not valid, not the member’s or not for this list is none, never an error', () => {
+	const seed = newSigningSeed();
+	const pk = signPublicKey(seed);
+	const secret = newEncryptionSecret();
+	const reader = encPublicKey(secret);
+	const list = signWith(
+		seed,
+		nextBlockList(
+			null,
+			{ delay_secs: 86_400, categories: [], sites: ['example.com'], allowed: [] },
+			ids,
+			10
+		),
+		blockListSigningBytes
+	);
+	const ref = blockListRef(list);
+	const good: BlockScreen = {
+		...ids,
+		list_version: ref.version,
+		list_hash: ref.hash,
+		passage: 'Be still, and know that I am God.',
+		reference: 'Psalm 46:10',
+		source: 'KJV',
+		art: ART_ENGRAVINGS
+	};
+	const open = (screen: unknown) =>
+		openBlockListWithScreen(
+			sealRaw(list, screen, reader),
+			V.ids.instance,
+			V.ids.member,
+			pk,
+			V.ids.member,
+			secret
+		);
+	const signedGood = signWith(seed, good, blockScreenSigningBytes);
+	assert.deepEqual(open(signedGood), { list, screen: signedGood });
+	// Only its own fields come back.
+	assert.deepEqual(open({ ...signedGood, extra: 1 }).screen, signedGood);
+
+	const bad: [string, unknown][] = [
+		['null', null],
+		['a string', 'words'],
+		['an array', [signedGood]],
+		['unsigned', good],
+		['signed by another key', signWith(newSigningSeed(), good, blockScreenSigningBytes)],
+		['changed after signing', { ...signedGood, passage: 'Other words.' }],
+		[
+			'for another list',
+			signWith(seed, { ...good, list_hash: V.block_list.hash }, blockScreenSigningBytes)
+		],
+		['for another version', signWith(seed, { ...good, list_version: 2 }, blockScreenSigningBytes)],
+		[
+			'for another member',
+			signWith(seed, { ...good, member_id: 'usr_other' }, blockScreenSigningBytes)
+		],
+		['not plain', signWith(seed, { ...good, passage: 'two\nlines' }, blockScreenSigningBytes)],
+		['a bad art name', signWith(seed, { ...good, art: 'A-B' }, blockScreenSigningBytes)],
+		['a number for text', { ...signedGood, passage: 7 }]
+	];
+	for (const [what, screen] of bad) {
+		const got = open(screen);
+		assert.deepEqual(got.list, list, what);
+		assert.equal(got.screen, null, what);
+	}
+
+	// Sealing refuses a screen that isn't for this list.
+	assert.throws(
+		() =>
+			sealBlockListWithScreen(
+				list,
+				signWith(seed, { ...good, list_version: 2 }, blockScreenSigningBytes),
+				[{ user_id: V.ids.member, pubkey: reader }]
+			),
+		/another block list/
+	);
+	assert.throws(
+		() =>
+			sealBlockListWithScreen(
+				list,
+				signWith(seed, { ...good, passage: ' x' }, blockScreenSigningBytes),
+				[{ user_id: V.ids.member, pubkey: reader }]
+			),
+		/not a valid block screen/
+	);
+});
+
+test('block screen texts are bounded single plain lines, as in Rust', () => {
+	const base: BlockScreen = {
+		...ids,
+		list_version: 3,
+		list_hash: V.block_list.hash,
+		passage: 'No temptation has seized you except what is common to man.',
+		reference: '1 Corinthians 10:13',
+		source: 'BSB',
+		art: ART_ENGRAVINGS_NO_CHRIST
+	};
+	assert.equal(validateBlockScreen(base), null);
+	// Characters are counted as Rust counts them: an astral character is one.
+	assert.equal(
+		validateBlockScreen({ ...base, passage: '\u{1F54A}'.repeat(MAX_PASSAGE_CHARS) }),
+		null
+	);
+	assert.match(
+		validateBlockScreen({ ...base, passage: 'é'.repeat(MAX_PASSAGE_CHARS + 1) }) ?? '',
+		/passage has more than 600/
+	);
+	assert.match(
+		validateBlockScreen({ ...base, source: 'x'.repeat(41) }) ?? '',
+		/source has more than 40/
+	);
+	for (const bad of [
+		'two\nlines',
+		'a\ttab',
+		' leading',
+		'trailing ',
+		'trailing ',
+		'　ideographic space',
+		'zero​width',
+		'right‮to left',
+		'bell\u0007',
+		'next\u0085line',
+		'soft­hyphen',
+		'tag\u{E0041}',
+		'lone\uD800surrogate'
+	]) {
+		assert.equal(isPlainLine(bad), false, JSON.stringify(bad));
+		assert.match(
+			validateBlockScreen({ ...base, reference: bad }) ?? '',
+			/reference must be one line/
+		);
+	}
+	for (const ok of ['', 'é', 'inner  spaces', 'Psalm 46:10', 'שָׁלוֹם', '\u{1F54A}']) {
+		assert.equal(isPlainLine(ok), true, ok);
+	}
+	// Words may be empty, but the art is always named.
+	assert.equal(
+		validateBlockScreen({ ...base, passage: '', reference: '', source: '', art: ART_NONE }),
+		null
+	);
+	assert.equal(validateBlockScreen({ ...base, art: 'icons_2' }), null);
+	assert.equal(artSetOf('icons_2'), ART_NONE);
+	assert.equal(artSetOf(ART_ENGRAVINGS), ART_ENGRAVINGS);
+	for (const art of ['', 'Engravings', '9lives', 'a-b', 'a b', 'a'.repeat(33)]) {
+		assert.match(validateBlockScreen({ ...base, art }) ?? '', /art set/, art);
+	}
+	assert.equal(validateBlockScreen({ ...base, art: 'a'.repeat(32) }), null);
+	assert.match(validateBlockScreen({ ...base, list_version: 0 }) ?? '', /at least 1/);
+	assert.match(validateBlockScreen({ ...base, member_id: '' }) ?? '', /malformed id/);
+	assert.match(validateBlockScreen({ ...base, list_hash: 'b3:00' }) ?? '', /list_hash/);
+	// Every field is signed.
+	const sb = hex(blockScreenSigningBytes(base));
+	for (const change of [
+		{ instance_id: 'inst_b' },
+		{ member_id: 'usr_n' },
+		{ list_version: 4 },
+		{ list_hash: V.block_list_v2.hash },
+		{ passage: base.passage + '!' },
+		{ reference: base.reference + 'a' },
+		{ source: 'KJV' },
+		{ art: ART_NONE }
+	]) {
+		assert.notEqual(hex(blockScreenSigningBytes({ ...base, ...change })), sb);
+	}
 });
