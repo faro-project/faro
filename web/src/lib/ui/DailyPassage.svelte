@@ -296,7 +296,7 @@
 		figure {
 			width: auto;
 			display: flex;
-			align-items: flex-end;
+			align-items: center;
 			gap: 0.8rem;
 		}
 
