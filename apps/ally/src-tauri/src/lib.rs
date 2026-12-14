@@ -132,7 +132,17 @@ fn open_core(app: &AppHandle) -> Result<Core, Box<dyn std::error::Error>> {
     let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = Some(Arc::new(biometric::Enclave));
     #[cfg(all(windows, not(feature = "dev")))]
     let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = Some(Arc::new(hello::Hello));
-    #[cfg(not(all(any(target_vendor = "apple", windows), not(feature = "dev"))))]
+    // Android: a Keystore key that needs a Class 3 fingerprint or face. What
+    // keeps the copy safe is that key, which no other app can use and which
+    // never leaves the TEE or StrongBox, not the file the copy is kept in,
+    // so a development build offers it too (to try in an emulator).
+    #[cfg(target_os = "android")]
+    let biometrics: Option<Arc<dyn faro_ally::Biometrics>> =
+        Some(faro_ally_keystore::biometrics(app.clone()));
+    #[cfg(not(any(
+        all(any(target_vendor = "apple", windows), not(feature = "dev")),
+        target_os = "android"
+    )))]
     let biometrics: Option<Arc<dyn faro_ally::Biometrics>> = None;
 
     // A phone, if the build can get a push address at all: an Android
@@ -279,6 +289,9 @@ pub fn run() {
             refresh(app);
         }
     }));
+
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(faro_ally_keystore::init());
 
     let app = builder
         .setup(|app| {

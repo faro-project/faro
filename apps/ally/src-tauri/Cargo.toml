@@ -59,6 +59,11 @@ windows = { version = "0.62", features = [
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 faro-ally-push = { path = "../plugins/push" }
 
+# Unlocking keys with a fingerprint or face on Android (ALLY-APP.md §9.3):
+# the Keystore key and BiometricPrompt.
+[target.'cfg(target_os = "android")'.dependencies]
+faro-ally-keystore = { path = "../plugins/keystore" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

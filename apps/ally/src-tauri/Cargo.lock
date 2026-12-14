@@ -1328,6 +1328,7 @@ name = "faro-ally-app"
 version = "0.7.5-beta.1"
 dependencies = [
  "faro-ally",
+ "faro-ally-keystore",
  "faro-ally-push",
  "getrandom 0.2.17",
  "serde",
@@ -1343,6 +1344,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows",
+ "zeroize",
+]
+
+[[package]]
+name = "faro-ally-keystore"
+version = "0.7.5-beta.1"
+dependencies = [
+ "faro-ally",
+ "faro-proto",
+ "serde",
+ "tauri",
+ "tauri-plugin",
  "zeroize",
 ]
 
