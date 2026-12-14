@@ -370,10 +370,22 @@ async fn a_phone_fetches_the_list_when_its_screen_comes_on() {
     // Its events are sent, so nothing that follows is their doing.
     dev.upload_all().await;
 
-    // The screen goes off; the member saves version 2. No hint reaches the
-    // phone, and nothing else asks for a heartbeat.
+    // The screen goes off. `heartbeat_until` asked for a heartbeat every
+    // 100 ms, and the last of those may still be on its way on a slow
+    // machine: wait until none has been sent for two seconds, or it would
+    // fetch the next list and prove nothing about the connection.
     screen.send(false).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut sent = dev.status().heartbeats_sent;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let now = dev.status().heartbeats_sent;
+        if now == sent {
+            break;
+        }
+        sent = now;
+    }
+    // The member saves version 2. No hint reaches the phone, and nothing
+    // else asks for a heartbeat.
     let v2 = save(
         &w,
         &dev,
@@ -383,6 +395,11 @@ async fn a_phone_fetches_the_list_when_its_screen_comes_on() {
     )
     .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        dev.status().heartbeats_sent,
+        sent,
+        "a heartbeat with the screen off"
+    );
     assert_eq!(
         dev.status().blocking.list_version,
         Some(1),
