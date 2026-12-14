@@ -302,7 +302,7 @@ Any app can keep a window out of screenshots and screen recordings. Faro then ca
 - **Zoom or Teams while sharing the screen;**
 - **video players with copy protection.**
 
-Only macOS's own windows (password and Touch ID prompts, the screenshot toolbar, the lock screen) are left out. Thin strips such as toolbars and call controls don't count until an app has 5 or more of them. An app is reported once its large window has been hidden for two checks in a row, again every hour while it goes on, and forgotten after 5 minutes without one. The alert names the app and who signed it, for example "Viewer (signed by Example Inc.)" or "Viewer (unsigned)", so two apps with the same name can be told apart.
+Only macOS's own windows (password and Touch ID prompts, the screenshot toolbar, Stage Manager, the lock screen) are left out. Thin strips such as toolbars and call controls don't count until an app has 5 or more of them. An app is reported once its large window has been hidden for two checks in a row, again every hour while it goes on, and forgotten after 5 minutes without one. The alert names the app and who signed it, for example "Viewer (signed by Example Inc.)" or "Viewer (unsigned)", so two apps with the same name can be told apart.
 
 So when an alert names a password manager or a video-call app, the member was probably using it. A browser, an image viewer or an app you don't recognize deserves a question. A member who doesn't need the window can close it, or turn off the app's setting that hides its windows from screen sharing, if it has one.
 
