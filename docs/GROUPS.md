@@ -656,7 +656,7 @@ Authorization is checked on every route against `group_participants` (state `act
 - **Find a group:** search and a list of listings. Each listing has **Ask to join**, or shows "Requested" or "Full".
 - **Group page:** the meeting card; "Waiting for you" (proposals, suggestions, safety codes to compare); the roster with search and each person's action menu (*Ask to be my ally*, *Offer to be their ally*, *Partner up*, *Don't let them send me proposals*); the group history; **"What this group can see about me"**; and for facilitators, a **Manage** tab (details, meeting, listing, join requests, invites, facilitators, participant limit).
 - **Allies page:** proposals appear next to email invites, with the origin group as a label ("From Tuesday group").
-- **Reach out:** a button on the home page and on every group page. `/?reach-out` opens it, which is where the native apps send people to choose who or write a message.
+- **Reach out:** a button on the home page and on every group page. `/?reach-out` opens it, which is where the native apps send people to choose who or write a message. The home page lists a reach out, to you or from you, for a week or until the person dismisses it there. A dismissal is the page's own note, kept in the browser (in Faro Ally, with the account), not on the instance; "Show earlier reach outs" lists the rest of what the instance keeps (§18).
 - **Language:** plain and warm, never "compliance", "violations" or "reporting on". The ally and member guides get a "Groups" section each.
 
 ---
