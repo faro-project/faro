@@ -21,6 +21,7 @@ import type { BlockListStatus, ChainLink, FeedEntry, FeedNote, Platform, User } 
 import { readExplanation, type Explained } from './notes.ts';
 import { lagWarnings } from './block-settings.ts';
 import { isIosBody, platformOf, type NameOf } from './describe.ts';
+import { currentState, factsOf, nowText, offAlertOf, type OpenedItem } from './now.ts';
 import {
 	entryKey,
 	hasContent,
@@ -296,6 +297,26 @@ export class MemberFeed {
 	});
 
 	#ok = (e: FeedEntry) => passed(this.checks[entryKey(e)]);
+
+	/** An item's decrypted content, if it passed its checks. */
+	#checkedContent = (e: FeedEntry): OpenedItem | undefined => {
+		const o = this.opened[entryKey(e)];
+		return typeof o === 'object' && this.#ok(e) ? o : undefined;
+	};
+
+	/**
+	 * For an alert that says part of monitoring is off: how it stands now,
+	 * from what came after it in this feed (`now.ts`). Nothing the server
+	 * could have made up says something is back.
+	 */
+	nowOf(e: FeedEntry): { text: string; tone: 'good' | 'warn' } | undefined {
+		if (!e.device_id) return undefined;
+		const o = this.#checkedContent(e);
+		const alert = offAlertOf(e, o?.kind === 'event' ? o.body : undefined);
+		if (!alert) return undefined;
+		const facts = factsOf(e.device_id, this.items ?? [], this.#checkedContent);
+		return nowText(currentState(alert, facts), alert.aspect, this.device(e.device_id));
+	}
 
 	/** Every stored event above urgency `none` received after this must be listed. */
 	#listedAfter = $derived(

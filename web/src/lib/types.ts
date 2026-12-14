@@ -858,6 +858,15 @@ export type EventBody =
 	| { type: 'paused'; reason?: string; until_ms?: number }
 	| { type: 'resumed' }
 	| {
+			// Under the `resumed` kind: the condition of a tamper signal reported
+			// earlier has ended (PROTOCOL.md §3.7). `signal` is that signal's
+			// name, a string so an unknown one still reads.
+			type: 'restored';
+			signal: string;
+			permission?: string;
+			account?: string;
+	  }
+	| {
 			type: 'goodbye';
 			reason: 'uninstalled' | 'account_deleted' | { moved_instance: { new_instance_host: string } };
 	  }
