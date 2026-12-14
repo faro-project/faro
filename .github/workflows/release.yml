@@ -45,15 +45,17 @@
 #                  (release/floor.sh): `layout`, and the re-signing jobs,
 #                  refuse to build on anything older
 #   publish        the image tags, then the GitHub Release (notes and
-#                  downloads for people). A dry run makes a draft release of
-#                  the unsigned artifacts instead, and publishes nothing else
+#                  downloads for people). A dry run makes a draft pre-release
+#                  of the unsigned artifacts instead, and publishes nothing
 #
 # Nothing is published until `layout` has verified the set.
 #
 # Until the key ceremony and the signing setup are done, a dry run's
-# development builds are the only builds there are. A few testers who have
-# been told what they are may get them by hand (docs/DEVELOPMENT.md
-# "Development builds for testers"). The draft itself is never published.
+# development builds are the only builds there are. They are for testers
+# who have been told what they are (docs/DEVELOPMENT.md "Development builds
+# for testers"): the draft's notes are written for them
+# (release/dev-notes.sh), and the maintainer may publish the draft as a
+# pre-release. Nothing publishes it by itself.
 #
 # Security (docs/DEVELOPMENT.md "Releasing", docs/KEY-CEREMONY.md §4.2):
 # - This never runs on pull_request, and a real release only from a v* tag
@@ -80,8 +82,9 @@ on:
     inputs:
       dry_run:
         description: >-
-          Dry run: throwaway keys, an unsigned package and a draft release;
-          publishes nothing. Untick only to re-run a release from its tag.
+          Dry run: throwaway keys, unsigned development builds and a draft
+          pre-release; publishes nothing. Untick only to re-run a release
+          from its tag.
         type: boolean
         default: true
 
@@ -1085,10 +1088,6 @@ jobs:
           pattern: release-*
           path: ${{ runner.temp }}/dist
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: update-layout
-          path: ${{ runner.temp }}/layout
       # A dry run's development builds of the Android app and Faro Ally,
       # for the draft only. They are not on the update channel.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1139,58 +1138,55 @@ jobs:
         run: |
           dist="$RUNNER_TEMP/dist"
           (cd "$dist" && sha256sum -- * > SHA256SUMS)
-          {
-            if [[ "$DRY_RUN" == true ]]; then
-              echo "> [!CAUTION]"
-              echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent, and it never updates itself: only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers), and never as a release. The Android APK and the Faro Ally builds, where listed, are unsigned development builds too. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
-              echo
-            fi
-            echo "## Faro $VERSION"
-            echo
-            if [[ "$PRERELEASE" == true ]]; then
-              echo "A pre-release, on the \`beta\` update channel only."
-            else
-              echo "On the \`stable\` and \`beta\` update channels."
-            fi
-            echo
-            echo "- **macOS** (13 or later, Apple Silicon and Intel): \`$(cd "$dist" && ls Faro-*.pkg)\`. Computers enrolled in an instance update themselves through it."
-            if ls "$dist"/Faro-*.msi > /dev/null 2>&1; then
-              echo "- **Windows** (10 22H2 or later, 64-bit): \`$(cd "$dist" && ls Faro-*.msi)\`. Computers enrolled in an instance update themselves through it."
-            fi
-            if ls "$dist"/Faro-*-android-debug.apk > /dev/null 2>&1; then
-              echo "- **Android** (11 or later, a development build): \`$(cd "$dist" && ls Faro-*-android-debug.apk)\`. Signed with a throwaway debug key, and it doesn't update itself. It is not on the update channel."
-            fi
-            if ls "$dist"/Faro-Ally-* > /dev/null 2>&1; then
-              names=""
-              for f in "$dist"/Faro-Ally-*; do
-                names+="${names:+, }\`$(basename "$f")\`"
-              done
-              echo "- **Faro Ally** (development builds: the Mac and Windows ones are unsigned, so macOS and Windows will warn before opening them, and the Android one is signed with a throwaway key): $names. The Mac build is for Apple Silicon only. The Android build is for Android 7 or later, on arm64 phones and x86_64 emulators. No push and no update check. They are not on the update channel."
-            fi
-            if [[ "$DRY_RUN" == true ]]; then
-              echo "- **Not here:** no Linux client and no Faro Ally for Linux exist yet, and the iPhone apps can only be installed through Xcode or TestFlight."
-            fi
-            echo "- **Instances:** the container image \`$IMAGE:$VERSION\`, or the \`faro-server\` binaries for Linux (glibc 2.41 or newer, as in Debian 13), each with its third-party licences (\`-third-party.txt\`). See SELF-HOSTING.md."
-            echo
-            echo "Every file is also listed, with its length and BLAKE3, in the signed update metadata at ${FARO_UPDATES_URL}targets.json. SHA-256 checksums:"
-            echo
-            echo '```'
-            cat "$dist/SHA256SUMS"
-            echo '```'
-          } > "$RUNNER_TEMP/notes.md"
           if [[ "$DRY_RUN" == true ]]; then
-            tar -C "$RUNNER_TEMP/layout" -czf "$dist/update-layout.tar.gz" .
+            # Written for testers, so the draft can be published as it is.
+            release/dev-notes.sh "$dist" "$VERSION" "$GITHUB_SHA" \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          else
+            {
+              echo "## Faro $VERSION"
+              echo
+              if [[ "$PRERELEASE" == true ]]; then
+                echo "A pre-release, on the \`beta\` update channel only."
+              else
+                echo "On the \`stable\` and \`beta\` update channels."
+              fi
+              echo
+              echo "- **macOS** (13 or later, Apple Silicon and Intel): \`$(cd "$dist" && ls Faro-*.pkg)\`. Computers enrolled in an instance update themselves through it."
+              if ls "$dist"/Faro-*.msi > /dev/null 2>&1; then
+                echo "- **Windows** (10 22H2 or later, 64-bit): \`$(cd "$dist" && ls Faro-*.msi)\`. Computers enrolled in an instance update themselves through it."
+              fi
+              if ls "$dist"/Faro-*-android-debug.apk > /dev/null 2>&1; then
+                echo "- **Android** (11 or later, a development build): \`$(cd "$dist" && ls Faro-*-android-debug.apk)\`. Signed with a throwaway debug key, and it doesn't update itself. It is not on the update channel."
+              fi
+              if ls "$dist"/Faro-Ally-* > /dev/null 2>&1; then
+                names=""
+                for f in "$dist"/Faro-Ally-*; do
+                  names+="${names:+, }\`$(basename "$f")\`"
+                done
+                echo "- **Faro Ally** (development builds: the Mac and Windows ones are unsigned, so macOS and Windows will warn before opening them, and the Android one is signed with a throwaway key): $names. The Mac build is for Apple Silicon only. The Android build is for Android 7 or later, on arm64 phones and x86_64 emulators. No push and no update check. They are not on the update channel."
+              fi
+              echo "- **Instances:** the container image \`$IMAGE:$VERSION\`, or the \`faro-server\` binaries for Linux (glibc 2.41 or newer, as in Debian 13), each with its third-party licences (\`-third-party.txt\`). See SELF-HOSTING.md."
+              echo
+              echo "Every file is also listed, with its length and BLAKE3, in the signed update metadata at ${FARO_UPDATES_URL}targets.json. SHA-256 checksums:"
+              echo
+              echo '```'
+              cat "$dist/SHA256SUMS"
+              echo '```'
+            } > "$RUNNER_TEMP/notes.md"
           fi
       - name: GitHub Release
         run: |
           dist="$RUNNER_TEMP/dist"
           if [[ "$DRY_RUN" == true ]]; then
-            # Only one dry-run draft at a time. The tag name doesn't match
-            # v*, so publishing a draft by mistake can't start a release.
+            # Only one dry-run draft at a time; one the maintainer published
+            # stays. The tag name doesn't match v*, so publishing a draft
+            # can't start a release, and it is a pre-release, so it is never
+            # shown as the latest release.
             gh release list --json tagName,isDraft --jq '.[] | select(.isDraft and (.tagName | startswith("dry-run-"))) | .tagName' |
               while read -r old; do gh release delete "$old" --yes; done
-            gh release create "dry-run-$VERSION-${GITHUB_RUN_ID}" --draft --target "$GITHUB_SHA" \
-              --title "DRY RUN: Faro $VERSION (do not publish)" --notes-file "$RUNNER_TEMP/notes.md" \
+            gh release create "dry-run-$VERSION-${GITHUB_RUN_ID}" --draft --prerelease --target "$GITHUB_SHA" \
+              --title "Faro $VERSION: development builds for testers" --notes-file "$RUNNER_TEMP/notes.md" \
               "$dist"/*
           else
             pre=()
@@ -1199,16 +1195,16 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${pre[@]}" \
               "$dist"/*
           fi
-      # A dry run's packages are unsigned development builds whose service
-      # accepts any program as the agent, and anyone can download this
-      # repository's artifacts (the draft release is visible to its
-      # writers only). Once the draft has them, delete them; a run that
-      # stops earlier leaves them for a day.
+      # The draft has the dry run's builds now, and whether anyone else gets
+      # them is the maintainer's choice (publishing the draft), so delete
+      # the copies anyone could download as artifacts. The layout, signed
+      # with the throwaway keys, stays for its day, to look at. A run that
+      # stops earlier leaves them all for a day.
       - name: Delete the dry run's artifacts
         if: env.DRY_RUN == 'true'
         run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
-              --jq '.artifacts[] | select(.name | test("^(release-|draft-|update-layout$)")) | .id' |
+              --jq '.artifacts[] | select(.name | test("^(release-|draft-)")) | .id' |
             while read -r id; do gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
       - if: always()
-        run: rm -rf "$RUNNER_TEMP/dist" "$RUNNER_TEMP/layout" "$RUNNER_TEMP/digests" "$RUNNER_TEMP/notes.md"
+        run: rm -rf "$RUNNER_TEMP/dist" "$RUNNER_TEMP/digests" "$RUNNER_TEMP/notes.md"

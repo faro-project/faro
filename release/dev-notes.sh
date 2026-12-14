@@ -1,0 +1,66 @@
+#!/bin/bash
+# The notes of a dry run's draft release, written for the testers who may
+# get its development builds (docs/DEVELOPMENT.md "Development builds for
+# testers"), so that the maintainer can publish the draft as a pre-release
+# as it is.
+#
+#   release/dev-notes.sh DIST VERSION COMMIT REPO_URL > notes.md
+#
+# DIST holds the files the draft will have, SHA256SUMS among them. Only
+# their names and SHA256SUMS are read. A file that isn't there (a build that
+# failed) gets no line.
+set -euo pipefail
+
+dist="${1:?usage: $0 DIST VERSION COMMIT REPO_URL}"
+version="${2:?usage: $0 DIST VERSION COMMIT REPO_URL}"
+commit="${3:?usage: $0 DIST VERSION COMMIT REPO_URL}"
+repo_url="${4:?usage: $0 DIST VERSION COMMIT REPO_URL}"
+[[ -f "$dist/SHA256SUMS" ]] || { echo "error: no SHA256SUMS in $dist" >&2; exit 1; }
+
+# The names in DIST that match a pattern, as `a`, `b`. Nothing when none do.
+names() {
+    local out="" f
+    # shellcheck disable=SC2231  # $1 is a pattern
+    for f in "$dist"/$1; do
+        [[ -e "$f" && "$f" != *.txt ]] || continue
+        out+="${out:+, }\`$(basename "$f")\`"
+    done
+    printf '%s' "$out"
+}
+
+docs="$repo_url/blob/$commit/docs"
+
+echo "> [!WARNING]"
+echo "> **Development builds, for testers. Not a release.** Nothing here is signed by the Faro project, and nothing here updates itself. On a computer, a development build's monitoring can be got around: its service accepts any program as the agent. Install one only if you agreed to test Faro and an instance has invited you, and read [If you were given a test build]($docs/BETA.md#if-you-were-given-a-test-build) first."
+echo
+echo "## Faro $version, development builds"
+echo
+echo "Built from [\`${commit:0:7}\`]($repo_url/commit/$commit). There is no signed release of Faro yet. When there is one, a development build is uninstalled first: it can't be updated to the release."
+echo
+pkg="$(names 'Faro-*-dev.pkg')"
+if [[ -n "$pkg" ]]; then
+    echo "- **macOS** (13 or later, Apple Silicon and Intel): $pkg. It is unsigned, so macOS may refuse to open it until an administrator allows it in System Settings → Privacy & Security. Every new build asks for Screen Recording again."
+fi
+msi="$(names 'Faro-*-dev-x64.msi')"
+if [[ -n "$msi" ]]; then
+    echo "- **Windows** (10 22H2 or later, 64-bit): $msi. It is unsigned, so Windows may warn before it runs."
+fi
+apk="$(names 'Faro-*-android-debug.apk')"
+if [[ -n "$apk" ]]; then
+    echo "- **Android** (11 or later): $apk. A debug build, signed with a key made for this build alone. Uninstall an older build before you install this one, then enroll the phone again."
+fi
+ally="$(names 'Faro-Ally-*')"
+if [[ -n "$ally" ]]; then
+    echo "- **Faro Ally** (the Mac and Windows ones are unsigned, so macOS and Windows will warn before opening them, and the Android one is signed with a throwaway key): $ally. The Mac build is for Apple Silicon only. The Android build is for Android 7 or later, on arm64 phones and x86_64 emulators. No update check."
+fi
+echo "- **Not here:** there is no Linux package of Faro yet, and the iPhone apps can only be installed through Xcode or TestFlight."
+server="$(names 'faro-server-*')"
+if [[ -n "$server" ]]; then
+    echo "- **Instances:** the \`faro-server\` binaries for Linux (glibc 2.41 or newer, as in Debian 13), each with its third-party licences (\`-third-party.txt\`). No container image is made for a development build. See [SELF-HOSTING.md]($docs/SELF-HOSTING.md)."
+fi
+echo
+echo "None of these files is on the update channel. SHA-256 checksums:"
+echo
+echo '```'
+cat "$dist/SHA256SUMS"
+echo '```'
