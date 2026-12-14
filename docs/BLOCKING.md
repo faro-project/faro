@@ -390,6 +390,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 | Block screen can't work: the agent lost Accessibility on a Mac | Agent, as today | `PermissionRevoked { permission: "accessibility" }` | urgent | As today |
 | Hosts-file entry for a blocked name | Service | `HostsOverride` (new, context) | none | Listed in the report |
 | Known encrypted-DNS connections dropped | Service, Android VPN | `DohDropped` (exists) | none | Listed in the report |
+| The filter is seen on again after one of the `FilterOff` rows above (in place for 10 minutes after `dns_changed`; at the next check for the others) | Service, the DNS keeper | `restored` (`signal: filter_off`, PROTOCOL.md §3.7) | normal | "Mac-X: Faro's web filter is back on", and the alert's **Now:** line says since when |
 
 `FilterOffCause` gains `dns_changed`, `encrypted_dns` and `resolver_down`; `FilterBypassed` and `HostsOverride` are new `TamperSignal` variants. These are additive, which is fine because only the web app reads event bodies (PROTOCOL.md §13 governs signed structures, and none changes encoding). One cause, one signal (ARCHITECTURE.md §3.7): a layer reported off isn't reported again until it has been seen on.
 

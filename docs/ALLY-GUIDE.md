@@ -208,11 +208,27 @@ Anyone who controls their own computer can switch Faro off. Faro can't prevent t
 | ***Computer*'s clock is wrong** | The computer's time is very different from the server's. |
 | ***Computer* was removed** | The member removed the computer from Faro, so it no longer reports. |
 
+### Is it still off?
+
+An alert says what happened at that moment. Under the alerts that say part of Faro is off (**Screen Recording is off**, **Accessibility is off**, Faro couldn't see the screen, **Faro's web filter is off**, **Screen Time protection is off**, a computer that stopped checking in), Faro adds a line that starts with **Now:** and says how things stand since:
+
+| Now: … | What it means |
+|---|---|
+| **Screen Recording has been back on since today at 14:05** | The computer itself reported it back on at that time. Faro only says this when the device says so. |
+| **… was back on yesterday at 09:10, then off again today at 08:02. See the later alert.** | It came back, then went off again. The later alert has its own **Now:** line. |
+| ***Mac-X* hasn't said Screen Recording is back on.** | The computer is still checking in, but hasn't reported it on again. It may still be off. Computers and Android phones with an older Faro never report it, so this is what you see for them even after it was fixed: ask. |
+| **Not known: *Mac-X* stopped checking in …** | The computer went quiet after the alert. A quiet computer is never taken as fixed. |
+| **… was back on …, but *Mac-X* stopped checking in …, so how it is now isn't known.** | It came back, and then the computer went quiet. |
+
+Times are in your time zone, like the rest of the page. The line is worked out in your own browser or Faro Ally from what you can already open: later items from the same computer or phone (a **back on** item, a later alert, an iPhone's daily report) and the instance's check-in alerts. Only items that pass their checks count. The line adds context: the alert stays urgent and keeps its place, and **Resolved** is still yours to choose. The emails can't say any of this, because an email can't change after it is sent; open the alert in Faro to see it.
+
+When something comes back on, you also see an item of its own, for example **"*Mac-X*: Screen Recording is back on"** or **"*Phone-X*: Faro's web filter is back on"**. It is a normal item, in the hourly digest, and you can switch it off with the other normal items. An older web page or Faro Ally shows it as **Monitoring resumed**.
+
 Some of these have innocent causes: a system update can switch a permission off, for example. During the closed beta, setting up Faro also causes some of them: [BETA.md](BETA.md#4-known-limitations-and-false-alarms) says which to expect. Others are hard to explain away. Either way, the right response is to ask.
 
 ### Missed check-ins
 
-Every computer with Faro checks in with the instance every few minutes. If one goes quiet for longer than the instance allows (3 hours unless the instance's admin changed it), you get an urgent **"*Computer* stopped checking in"** alert. It says what the computer last reported, for example **going to sleep** or **shutting down**. When it comes back, you see **"*Computer* is back online"**, with how long it was silent.
+Every computer with Faro checks in with the instance every few minutes. If one goes quiet for longer than the instance allows (3 hours unless the instance's admin changed it), you get an urgent **"*Computer* stopped checking in"** alert. It says what the computer last reported, for example **going to sleep** or **shutting down**. When it comes back, you see **"*Computer* is back online"**, with how long it was silent, and the earlier alert's **Now:** line says it has been checking in again since then.
 
 A missed check-in often just means the laptop was closed, switched off or away from the internet for a while. Faro can't tell that from Faro being removed, so treat it as a question, not an answer. "Going to sleep" before a long silence usually means exactly that. A computer that was "in use" and then went silent is more worth asking about.
 
@@ -268,7 +284,7 @@ That's on purpose. If these alerts could be switched off, Faro could be quietly 
 | ***Name* is deleting their account** | Normal |
 | **The account deletion was cancelled**, or ***Name* cancelled deleting their account** | Normal |
 
-You'll always hear about those, at least in the hourly digest. Everything else can be switched off, including flagged moments, **Faro kept restarting**, and ***Computer* is back online**. If Faro is stopped again and again, you get **Possible tampering**, which can't be switched off.
+You'll always hear about those, at least in the hourly digest. Everything else can be switched off, including flagged moments, **Faro kept restarting**, ***Computer* is back online**, and the items that say something is back on. If Faro is stopped again and again, you get **Possible tampering**, which can't be switched off.
 
 ## 7. If you want to stop being an ally
 
@@ -370,7 +386,9 @@ An iPhone's alerts use the phone's name, such as **iPhone-X**. They are the ones
 | **Faro was removed from *iPhone-X*** | The member chose **Leave Faro** on the phone, so Faro was removed from it. This one is urgent. | "Did you remove Faro from your phone?" |
 | ***iPhone-X* hasn't checked in for 3 hours** | The phone has been silent for longer than the instance allows. The alert says how long, and what the phone last reported. A phone that is switched off or out of signal looks like this. | Ask what happened, as you would for a computer ([missed check-ins](#missed-check-ins)). |
 
-**An Android phone** blocks websites the same way (a VPN that only checks website names), and its alerts read like these, with the phone's name. **Faro's web filter is off on *Phone-X*** says why: the VPN was switched off, another VPN took over, Always-on VPN was turned off for Faro, or the phone's Private DNS is set to a provider's name, which Faro can't see into. It is urgent, and you can ask the same question: "Faro's web filter stopped on your phone. Do you know why?" **A site you blocked opened anyway** means a blocked site reached the screen without Faro's filter having blocked its lookup, for example through a browser's own secure DNS.
+An iPhone doesn't send a **back on** item. Its daily report says when the web filter and Screen Time were on, so the **Now:** line under **Faro's web filter is off** or **Screen Time protection is off** ([Is it still off?](#is-it-still-off)) says the time it came back once the next daily report has arrived. Until then it says the phone hasn't said so.
+
+**An Android phone** blocks websites the same way (a VPN that only checks website names), and its alerts read like these, with the phone's name. **Faro's web filter is off on *Phone-X*** says why: the VPN was switched off, another VPN took over, Always-on VPN was turned off for Faro, or the phone's Private DNS is set to a provider's name, which Faro can't see into. It is urgent, and you can ask the same question: "Faro's web filter stopped on your phone. Do you know why?" Once every cause has cleared, the phone sends **"*Phone-X*: Faro's web filter is back on"**, and the alert's **Now:** line says since when. **A site you blocked opened anyway** means a blocked site reached the screen without Faro's filter having blocked its lookup, for example through a browser's own secure DNS.
 
 Some things are only context and don't come as alerts. An example is a VPN that is connected while Faro is on, or a phone that looks jailbroken. They appear in the daily report.
 
@@ -414,7 +432,7 @@ Some members block websites on their own Mac or Windows PC, from their web app. 
 | What it says | What it means | What to say |
 |---|---|---|
 | **The member asked to unblock example.com on *Mac-X*** (urgent) | It takes effect after the member's wait, unless the member cancels it. You get this alert within about a minute of the request, not in a digest. | "You asked to unblock a site. Can we talk about it before it takes effect?" |
-| **Faro's web filter is off on *Mac-X*** | The computer's DNS no longer goes through Faro. The alert says why | "Faro's web filter stopped on your computer. Do you know why?" |
+| **Faro's web filter is off on *Mac-X*** | The computer's DNS no longer goes through Faro. The alert says why. Once the filter is seen on again, the computer sends **"*Mac-X*: Faro's web filter is back on"**, and the alert's **Now:** line says since when | "Faro's web filter stopped on your computer. Do you know why?" |
 | **A blocked site was opened on *Mac-X* without going through Faro's web filter** | Something got around the DNS filter: a browser's own secure DNS, a cached name, a proxy | "A site you blocked opened anyway. What happened?" |
 
 The first one is urgent, so it's emailed straight away unless you've chosen a digest for urgent alerts ([section 6](#6-choosing-which-emails-you-get)). When it takes effect, or the member cancels it, you're told, as a normal item. Until the wait is over, the old blocking stays.

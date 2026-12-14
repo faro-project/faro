@@ -113,7 +113,7 @@ Five more strings are not tags but the contexts of `BLAKE3-derive-key`, which ma
 | `ts_ms` | i64 | Wall clock, Unix milliseconds |
 | `mono_ms` | u64 | Monotonic milliseconds since boot |
 | `boot_id` | string | Opaque, per boot |
-| `kind` | string | `capture`, `flag`, `tamper`, `settings_change`, `agent_restarted`, `paused`, `resumed`, `goodbye`, `boot`, `shutdown` |
+| `kind` | string | `capture`, `flag`, `tamper`, `settings_change`, `agent_restarted`, `paused`, `resumed`, `goodbye`, `boot`, `shutdown` (a `restored` body, §3.7, is `resumed`) |
 | `urgency` | string | `none`, `normal`, `urgent` |
 | `body_hash` | 32 bytes | `BLAKE3(nonce ‖ ciphertext)` of the encrypted body, or 32 zero bytes if there is none |
 | `body_len` | u64 | Ciphertext length, or `0` |
@@ -249,6 +249,23 @@ A daily report is sealed like an event body (§4.1) and uploaded with `POST /v1/
 | `body_len` | u64 | Ciphertext length |
 
 `signing_bytes = Canonical("faro/report-header/v1").u16(v).str(instance_id).str(member_id).str(device_id).i64(period_start_ms).i64(period_end_ms).opt_u64(first_seq).opt_u64(last_seq).fixed(body_hash).u64(body_len)`, with `opt_u64` as in §2. The body's AAD is in §4.1. The header is checked against the device's endorsement like an event header (§3.5).
+
+### 3.7 Back on: `restored`
+
+A `tamper` event says something went off at one moment. A device that later sees that condition end says so with a `restored` body, so a reader can show next to the alert whether it is still off ("Screen Recording has been back on since 14:05"). It is additive, as in §3.4: only inside the encrypted body, no signed or hashed encoding changes, and no new header `kind`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `type` | string | `restored` |
+| `signal` | string | The `signal` of the tamper signal whose condition ended (`faro_proto::body::TamperSignal::name`). A string, so a reader shows one it doesn't know as a plain resume |
+| `permission` | string, optional | For `permission_revoked`: which permission is back |
+| `account` | string, optional | The OS account, as on the `tamper` body it ends |
+
+- **Header.** `kind` is `resumed` (`EventBody::kind`) and the device signs it `normal`, the `resumed` floor (§3.3). So the instance sees a `resumed` event and its time, as it does for a member's resume, and nothing about what came back. An instance of any version stores it; it is not tamper-class and goes to the hourly digest, where it can be switched off.
+- **When it is sent.** Only when the device saw the condition end, and only after it reported it, never because a device went quiet. Today: `permission_revoked` for the capture permission (`screen_recording`, or Android's `accessibility_service`) when it is seen granted again, including after a `never_granted` report (the accounts with one outstanding are kept in the service's `permissions.json`, so a restart in between doesn't lose it); a Mac's optional `accessibility` when it is seen on again; `capture_failing` once the failures have left the window of the last 10 attempts; `filter_off` on a computer when the DNS keeper sees the filter on again (BLOCKING.md §11), and on Android when every cause the app raised has cleared (the app's `AndroidTamper::FilterOn`, through `TamperSignals::poll_restored`). One `restored` per reported condition. A `restored` still waiting to commit is dropped when the same condition is reported again, so it can never land after a newer `tamper` event it doesn't answer.
+- **Not sent** for `unmonitored_user_session`, `window_hidden_from_capture`, `filter_bypassed`, `integrity_failure` and the other one-off signals, nor by an iPhone: an iPhone's daily report already says when its filter and Screen Time were on (`ios.protection`), and readers use that.
+- **Readers.** Readers before this version can't parse the body: the web app shows the item as **Monitoring resumed** (its title comes from the header `kind`), and `faro_core::open_event_body` in older builds refuses it as it refuses any body type it doesn't know. A reader matches a `restored` to the alert it ends by device, `signal`, `permission` and `account`, in chain order, and believes it only when the item passed the checks of §3.5. `web/src/lib/feed/now.ts` does this for the feed; with no later word from the device it says the device hasn't said so, and after a `missed_checkin` that it doesn't know.
+- **Old devices** never send it, so a reader can't tell "still off" from "a device that predates `restored`". The web app's wording says only what the device said.
 
 ## 4. Encryption
 
