@@ -214,10 +214,17 @@ abstract class FaroResTask : DefaultTask() {
         }
     }
 }
+// The directory is named `res` on purpose. Paparazzi (1.3.5) rewrites androidx's font loader for the
+// screenshot tests so that it takes a font whose path has "res/" in it, where Android has "res/" at
+// the start. On Windows a path's folders are joined with "\", so only the last folder, which Paparazzi
+// joins to the file with "/", can give it that: ".../faro-res/res/font/fira_code_regular.ttf". With
+// any other name every screenshot test fails there with "Could not load font". Paparazzi 2.0.0-alpha04
+// drops the check (cashapp/paparazzi#2074); until the app uses it, keep the name.
+val faroRes = layout.buildDirectory.dir("generated/faro-res/res")
 val prepareFaroRes = tasks.register<FaroResTask>("prepareFaroRes") {
     fonts.set(fontsDir)
     brand.set(brandDir)
-    outDir.set(layout.buildDirectory.dir("generated/faro-res"))
+    outDir.set(faroRes)
 }
 
 android {
@@ -228,8 +235,8 @@ android {
         applicationId = "org.faro_project.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.7.3-beta.1"
+        versionCode = 12
+        versionName = "0.7.4-beta.1"
         // The Rust core is built for these.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -258,6 +265,7 @@ android {
         jniLibs.srcDir(faroGenerated.map { it.dir("jniLibs") })
         java.srcDir(faroGenerated.map { it.dir("kotlin") })
         assets.srcDir(faroAssets)
+        res.srcDir(faroRes)
     }
 
     packaging {
@@ -277,14 +285,9 @@ kotlin {
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }
 
-androidComponents {
-    onVariants { variant ->
-        variant.sources.res?.addGeneratedSourceDirectory(prepareFaroRes, FaroResTask::outDir)
-    }
-}
-
-// The generated Kotlin and the .so must exist before anything compiles or packages.
-tasks.named("preBuild") { dependsOn(buildFaroCore) }
+// The generated Kotlin, the .so and the generated resources must exist before anything compiles,
+// merges resources or packages.
+tasks.named("preBuild") { dependsOn(buildFaroCore, prepareFaroRes) }
 tasks.withType<KotlinCompile>().configureEach { dependsOn(buildFaroCore) }
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(prepareFaroAssets) }
 // Paparazzi's unit tests read the merged assets too.

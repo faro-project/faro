@@ -125,6 +125,12 @@
 		margin: 0;
 	}
 
+	/* The select inside can then be held to the row's width on a phone. */
+	.controls .mode {
+		min-width: 0;
+		max-width: 100%;
+	}
+
 	.controls .check {
 		font-size: 0.9rem;
 		color: var(--muted);

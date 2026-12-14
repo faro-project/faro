@@ -14,4 +14,7 @@
          row can't be written in an XML comment, so the variable's name is
          given without them. -->
     <color name="page_background">#FFF7F7F5</color>
+    <!-- Behind the lighthouse in the launcher icon: charcoal, where the Faro
+         app's icon is cream. The same colour as the iPhone icon's. -->
+    <color name="ic_launcher_background">#FF181818</color>
 </resources>

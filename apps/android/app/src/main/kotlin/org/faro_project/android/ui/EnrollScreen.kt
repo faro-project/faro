@@ -3,9 +3,11 @@ package org.faro_project.android.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.faro_project.android.ErrorText
+import org.faro_project.android.QrScannerView
 import org.faro_project.android.R
 
 /**
@@ -61,8 +63,13 @@ fun StepPage(title: String, index: Int, onBack: (() -> Unit)? = null, content: @
     }
 }
 
+/** [camera] draws the scanner's picture; the screenshot tests, which have no camera, give a still. */
 @Composable
-fun EnrollScreen(ui: EnrollUi, actions: EnrollActions) {
+fun EnrollScreen(
+    ui: EnrollUi,
+    actions: EnrollActions,
+    camera: @Composable (Modifier) -> Unit = { QrScannerView(it, onLink = actions.scanned, onError = actions.scanFailed) },
+) {
     when (ui) {
         is EnrollUi.Input -> StepPage(stringResource(R.string.enroll_link_title), 0, onBack = actions.cancel) {
             Prose(stringResource(R.string.enroll_intro))
@@ -84,12 +91,7 @@ fun EnrollScreen(ui: EnrollUi, actions: EnrollActions) {
             FaroButton(stringResource(R.string.enroll_continue), actions.submit, enabled = ui.link.isNotBlank())
             FaroButton(stringResource(R.string.enroll_scan), actions.scan, kind = ButtonKind.SECONDARY)
         }
-        EnrollUi.Scanning -> StepPage(stringResource(R.string.enroll_scan_title), 0, onBack = actions.startOver) {
-            Prose(stringResource(R.string.enroll_scan_body))
-            org.faro_project.android.QrScannerView(onLink = actions.scanned, onError = actions.scanFailed)
-            Prose(stringResource(R.string.enroll_scan_privacy), muted = true, small = true)
-            LinkButton(stringResource(R.string.enroll_scan_cancel), actions.startOver)
-        }
+        EnrollUi.Scanning -> ScanScreen(onBack = actions.startOver, camera = camera)
         EnrollUi.Checking -> StepPage(stringResource(R.string.enroll_confirm_heading), 1) {
             Working(stringResource(R.string.enroll_checking))
         }

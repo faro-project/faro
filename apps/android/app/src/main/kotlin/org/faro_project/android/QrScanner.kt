@@ -6,14 +6,11 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
@@ -58,9 +55,12 @@ object QrDecoder {
     }
 }
 
-/** A camera preview that calls [onLink] once with the first `faro://enroll` link it sees. */
+/**
+ * A camera preview that calls [onLink] once with the first `faro://enroll` link it sees. The picture
+ * fills [modifier]'s size, cropped at the edges. The whole picture is searched, not only its middle.
+ */
 @Composable
-fun QrScannerView(onLink: (String) -> Unit, onError: () -> Unit) {
+fun QrScannerView(modifier: Modifier, onLink: (String) -> Unit, onError: () -> Unit) {
     val owner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "faro-qr").apply { isDaemon = true } } }
     val done = remember { AtomicBoolean(false) }
@@ -73,9 +73,14 @@ fun QrScannerView(onLink: (String) -> Unit, onError: () -> Unit) {
         }
     }
     AndroidView(
-        modifier = Modifier.fillMaxWidth().height(320.dp),
+        modifier = modifier,
         factory = { ctx ->
-            val view = PreviewView(ctx)
+            val view = PreviewView(ctx).apply {
+                // A TextureView: it is drawn with the rest of the screen, so the frame and the words
+                // over the picture stay over it while the screen comes and goes.
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+            }
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener({
                 try {

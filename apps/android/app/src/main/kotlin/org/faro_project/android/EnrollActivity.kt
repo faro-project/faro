@@ -3,7 +3,9 @@ package org.faro_project.android
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +61,8 @@ class EnrollActivity : ComponentActivity() {
                 runOnUiThread {
                     if (ui is EnrollUi.Scanning) {
                         val link = EnrollLink.fromQr(text)
+                        // A tick in the hand: the code was read, before the screen changes.
+                        if (link != null) window.decorView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                         if (link != null) preview(link) else ui = EnrollUi.Input(error = getString(R.string.enroll_scan_not_faro))
                     }
                 }
@@ -82,7 +86,13 @@ class EnrollActivity : ComponentActivity() {
                 finish()
             },
         )
-        setContent { FaroTheme { EnrollScreen(ui, actions) } }
+        setContent {
+            FaroTheme {
+                // Back from the camera is back to the link, not out of enrolling.
+                BackHandler(enabled = ui is EnrollUi.Scanning) { actions.startOver() }
+                EnrollScreen(ui, actions)
+            }
+        }
         intent?.data?.takeIf { it.scheme == "faro" }?.toString()?.let { preview(it) }
     }
 

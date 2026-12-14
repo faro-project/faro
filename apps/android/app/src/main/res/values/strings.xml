@@ -109,7 +109,7 @@
     <string name="enroll_continue">Continue</string>
     <string name="enroll_scan">Scan the QR code</string>
     <string name="enroll_scan_title">Scan the QR code</string>
-    <string name="enroll_scan_body">Hold this phone so the QR code the web app shows is in the picture.</string>
+    <string name="enroll_scan_body">Hold this phone so the QR code the web app shows is inside the frame.</string>
     <string name="enroll_scan_privacy">Faro only looks for the code. It doesn\'t keep or save what the camera sees.</string>
     <string name="enroll_scan_cancel">Type or paste the link instead</string>
     <string name="enroll_scan_denied">Faro can\'t use the camera without your permission. You can paste the link instead.</string>

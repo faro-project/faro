@@ -23,6 +23,7 @@ import org.faro_project.android.ui.SetupStepActions
 class SetupActivity : ComponentActivity() {
     private var step by mutableStateOf<SetupStep?>(SetupStep.NOTIFICATIONS)
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+    private val vpnConsent = SetupActions.vpnConsent(this) { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -34,7 +35,7 @@ class SetupActivity : ComponentActivity() {
                     SetupStep.ACCESSIBILITY -> SetupActions.openAccessibility(this)
                     SetupStep.DEVICE_ADMIN -> SetupActions.requestAdmin(this)
                     SetupStep.BATTERY -> SetupActions.requestBattery(this)
-                    SetupStep.VPN -> SetupActions.requestVpn(this)
+                    SetupStep.VPN -> SetupActions.requestVpn(this, vpnConsent)
                     null -> Unit
                 }
             },
