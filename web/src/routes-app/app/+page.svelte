@@ -20,6 +20,7 @@
 		updateAccount
 	} from '#lib/platform/app.ts';
 	import type { AppAccount } from '#lib/platform/types.ts';
+	import { PUSH_ERRORS, PUSH_RELAY_NOTE } from '#lib/push.ts';
 
 	let errors = $state<Record<string, string>>({});
 	let busy = $state('');
@@ -70,16 +71,6 @@
 
 	const setNotifications = (a: AppAccount, on: boolean) =>
 		act(a, async () => updateAccount(await commands.accountSetNotifications(a.id, on)));
-
-	const PUSH_ERRORS: Record<string, string> = {
-		permission_denied:
-			"This phone doesn't let Faro Ally show notifications. Allow them in the phone's settings, then try again.",
-		relay_unreachable: "The push relay couldn't be reached. Try again later.",
-		push_unavailable: "This instance doesn't send push notifications.",
-		no_play_services:
-			'This phone has no Google Play services, which push notifications on Android need. Email alerts keep working.',
-		no_push_address: "This phone couldn't get a push address. Try again later."
-	};
 
 	const setPush = (a: AppAccount, on: boolean) =>
 		act(
@@ -285,10 +276,7 @@
 					Push notifications on this phone
 				</label>
 				<p class="muted small" id="push-{a.id}">
-					Push notifications go through a relay the Faro project runs, because Apple and Google only
-					let an app's publisher send them. The relay learns this phone's push address, which
-					instance alerted it and when. It never learns who you are, who you support or what
-					happened. Email alerts keep working either way.
+					{PUSH_RELAY_NOTE}
 				</p>
 			{/if}
 

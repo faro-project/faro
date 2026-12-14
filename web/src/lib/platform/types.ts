@@ -110,6 +110,20 @@ export interface Secrets {
 	moveToKeyring(): Promise<SecretsStatus>;
 }
 
+/**
+ * Push notifications for the account the window shows, in Faro Ally on a
+ * phone (docs/ALLY-APP.md §11). They go through the project's relay, so
+ * they are off until the person turns them on.
+ */
+export interface Push {
+	readonly on: boolean;
+	/**
+	 * Turn them on. The phone asks to allow notifications if it hasn't yet.
+	 * Fails with an `ApiError` whose code `PUSH_ERRORS` (push.ts) words.
+	 */
+	enable(): Promise<void>;
+}
+
 /** Pages that only the instance's own website has, never the app. */
 export type WebOnlyPath = '/admin' | '/setup';
 
@@ -154,6 +168,12 @@ export interface Platform {
 	readonly biometric: Biometric | null;
 	/** Where the app keeps its secrets. Null in a browser. */
 	readonly secrets: Secrets | null;
+	/**
+	 * Push notifications for the open account. Null where they can't be
+	 * turned on: a browser, a computer, an account that isn't signed in, or
+	 * an instance that has no relay or names another one.
+	 */
+	readonly push: Push | null;
 	/**
 	 * Start handing live hints to `emit` (live.ts); returns what stops it. A
 	 * browser opens `/v1/live` itself; the app's core keeps the connection
