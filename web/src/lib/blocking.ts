@@ -84,10 +84,24 @@ export function checkHostInput(input: string): HostCheck {
 
 // ---- The choice ------------------------------------------------------------
 
-/** The categories the page offers: the ones the domain bundle lists with hosts. */
-export const OFFERED_CATEGORIES: { name: string; label: string; recommended?: boolean }[] = [
+/**
+ * The categories the page offers: the ones the domain bundle lists with hosts
+ * (`crates/faro-detect/domains/sources.toml`). `hint` says what one blocks
+ * and what the member loses, where the label alone doesn't.
+ */
+export const OFFERED_CATEGORIES: {
+	name: string;
+	label: string;
+	recommended?: boolean;
+	hint?: string;
+}[] = [
 	{ name: 'adult', label: 'Adult websites', recommended: true },
-	{ name: 'gambling', label: 'Gambling websites' }
+	{ name: 'gambling', label: 'Gambling websites' },
+	{
+		name: 'workarounds',
+		label: 'Archive and proxy sites',
+		hint: 'Sites that show you other sites, so a site you block can still be seen through them: web archives such as the Wayback Machine and archive.today, web proxies, and whole pages translated through Google or Bing Translate. You lose the Wayback Machine for research and old links, and translating whole web pages; translating typed text still works, and the rest of archive.org (books, audio, video) stays open.'
+	}
 ];
 
 /**

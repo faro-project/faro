@@ -51,6 +51,14 @@
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
+	import WorkaroundsOffer from '#lib/ui/WorkaroundsOffer.svelte';
+	import {
+		loadOfferAnswered,
+		offerWorkarounds,
+		saveOfferAnswered,
+		tickCategory,
+		WORKAROUNDS
+	} from '#lib/workarounds.ts';
 
 	let snap = $state.raw<Snapshot | null>(null);
 	let targets = $state.raw<SealTargets | null>(null);
@@ -175,8 +183,26 @@
 	}
 
 	function toggleCategory(name: string, on: boolean) {
-		const rest = draft.categories.filter((c) => c !== name);
-		draft.categories = on ? [...rest, name] : rest;
+		draft.categories = tickCategory(draft.categories, name, on, version === null);
+	}
+
+	// ---- Archive and proxy sites, offered once (lib/workarounds.ts) ------------------
+
+	let offerAnswered = $state(true);
+	$effect(() => {
+		const id = session.user?.id;
+		offerAnswered = id ? loadOfferAnswered(id) : true;
+	});
+	let offering = $derived(!!snap?.latest && offerWorkarounds(saved, draft, offerAnswered));
+
+	function answerOffer(yes: boolean) {
+		const id = session.user?.id;
+		if (id) saveOfferAnswered(id);
+		offerAnswered = true;
+		if (yes) {
+			toggleCategory(WORKAROUNDS, true);
+			notice = 'Archive and proxy sites are ticked in your list below. Save to block them.';
+		}
 	}
 
 	function setHours(h: number) {
@@ -429,6 +455,10 @@
 					</section>
 				{/if}
 
+				{#if offering}
+					<WorkaroundsOffer onyes={() => answerOffer(true)} onno={() => answerOffer(false)} />
+				{/if}
+
 				<form class="section" aria-labelledby="list" onsubmit={onsave}>
 					<h2 id="list">
 						{version === null ? 'Your list' : `Your list, version ${version}`}
@@ -455,8 +485,18 @@
 									checked={draft.categories.includes(c.name)}
 									onchange={(e) => toggleCategory(c.name, e.currentTarget.checked)}
 								/>
-								{c.label}
-								{#if c.recommended}<span class="chip good">Recommended</span>{/if}
+								<span>
+									{c.label}
+									{#if c.recommended}<span class="chip good">Recommended</span>{/if}
+									{#if c.hint}
+										<span class="hint">
+											{c.hint}
+											{#if c.name === WORKAROUNDS && version === null}
+												Ticking adult websites ticks this too; you can untick it.
+											{/if}
+										</span>
+									{/if}
+								</span>
 							</label>
 						{/each}
 						{#if otherCategories.length}

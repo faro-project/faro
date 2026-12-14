@@ -16,7 +16,8 @@ import { hours, moved, state, type SettingChangeEntry, type Tense } from './ios-
 const CATEGORY_NAME: Record<string, string> = {
 	adult: 'Adult sites',
 	gambling: 'Gambling sites',
-	proxy_vpn: 'Proxy and VPN sites'
+	proxy_vpn: 'Proxy and VPN sites',
+	workarounds: 'Archive and proxy sites'
 };
 
 export function isBlockKey(key: string): boolean {
