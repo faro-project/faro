@@ -36,6 +36,7 @@ class SetupActivity : ComponentActivity() {
                     SetupStep.DEVICE_ADMIN -> SetupActions.requestAdmin(this)
                     SetupStep.BATTERY -> SetupActions.requestBattery(this)
                     SetupStep.VPN -> SetupActions.requestVpn(this, vpnConsent)
+                    SetupStep.VPN_LOCKDOWN -> SetupActions.openVpnSettings(this)
                     null -> Unit
                 }
             },

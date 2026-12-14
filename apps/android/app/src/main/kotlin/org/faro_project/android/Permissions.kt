@@ -21,6 +21,7 @@ object Permissions {
         deviceAdmin = isAdminActive(context),
         batteryExempt = isBatteryExempt(context),
         vpn = hasVpnConsent(context),
+        vpnLockdown = hasVpnConsent(context) && VpnWatch.isLockdown(context),
     )
 
     /** The member has agreed to Faro's VPN (`VpnService.prepare` has nothing left to ask). */

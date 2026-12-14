@@ -48,6 +48,13 @@ class BrowserAddressBarsTest {
         assertTrue(BrowserAddressBars.isBrowser("com.duckduckgo.mobile.android"))
     }
 
+    @Test fun samsungInternetIsReadWhereverItKeepsTheAddress() {
+        assertEquals(
+            listOf("com.sec.android.app.sbrowser:id/location_bar_edit_text", "com.sec.android.app.sbrowser:id/url_bar"),
+            BrowserAddressBars.viewIds("com.sec.android.app.sbrowser"),
+        )
+    }
+
     @Test fun unknownAppsHaveNoAddressBar() {
         assertFalse(BrowserAddressBars.isBrowser("com.example.game"))
         assertEquals(emptyList<String>(), BrowserAddressBars.viewIds("com.example.game"))
@@ -95,6 +102,12 @@ class SetupStepsTest {
         assertEquals(SetupStep.ACCESSIBILITY, all.copy(accessibility = false, deviceAdmin = false).nextStep())
         assertEquals(SetupStep.DEVICE_ADMIN, all.copy(deviceAdmin = false, batteryExempt = false).nextStep())
         assertEquals(SetupStep.BATTERY, all.copy(batteryExempt = false).nextStep())
+        assertEquals(SetupStep.VPN, all.copy(vpn = false, vpnLockdown = true).nextStep())
+    }
+
+    @Test fun lockdownIsAskedToBeTurnedOff() {
+        assertEquals(SetupStep.VPN_LOCKDOWN, all.copy(vpnLockdown = true).nextStep())
+        assertEquals(Fix.Setup(SetupStep.VPN_LOCKDOWN), FixChooser.fixFor(true, all.copy(vpnLockdown = true)))
     }
 
     @Test fun notEnrolledFixIsEnroll() {
@@ -171,5 +184,60 @@ class BlockScreenHostTest {
         assertEquals("example.com", BlockScreen.hostOf("http://example.com:8080/"))
         assertNull(BlockScreen.hostOf("example.com"))
         assertNull(BlockScreen.hostOf("https:///"))
+    }
+}
+
+class WebFilterStateTest {
+    private val on = WebFilterState.Facts(
+        consent = true, tunnelUp = true, lockdown = false, privateDnsProvider = false,
+        coreList = 3, appliedList = 3, refused = false,
+    )
+
+    private fun filter(f: WebFilterState.Facts) = WebFilterState.filter(f)
+
+    @Test fun runningWithTheListIsOn() {
+        assertEquals(WebFilterState.Filter.ON, filter(on))
+        assertTrue(WebFilterState.Filter.ON.on)
+    }
+
+    @Test fun eachCauseIsToldApart() {
+        assertEquals(WebFilterState.Filter.NO_CONSENT, filter(on.copy(consent = false, lockdown = true)))
+        assertEquals(WebFilterState.Filter.LOCKDOWN, filter(on.copy(lockdown = true)))
+        assertEquals(WebFilterState.Filter.NOT_CONNECTED, filter(on.copy(tunnelUp = false)))
+        assertEquals(WebFilterState.Filter.PRIVATE_DNS, filter(on.copy(privateDnsProvider = true)))
+        assertEquals(WebFilterState.Filter.REFUSED, filter(on.copy(refused = true)))
+    }
+
+    @Test fun aListThatHasntReachedThePhoneIsNotOneTheFilterHasntTakenUp() {
+        assertEquals(WebFilterState.Filter.NO_LIST, filter(on.copy(coreList = null, appliedList = null)))
+        assertEquals(WebFilterState.Filter.NOT_APPLIED, filter(on.copy(appliedList = null)))
+        assertEquals(WebFilterState.Filter.NOT_APPLIED, filter(on.copy(appliedList = 2)))
+        assertFalse(WebFilterState.Filter.NOT_APPLIED.on)
+    }
+
+    @Test fun theBlockScreenNeedsAccessibilityAndAList() {
+        assertEquals(WebFilterState.Screen.OFF, WebFilterState.screen(false, 3))
+        assertEquals(WebFilterState.Screen.NO_LIST, WebFilterState.screen(true, null))
+        assertEquals(WebFilterState.Screen.ON, WebFilterState.screen(true, 3))
+    }
+}
+
+class UpstreamOrderTest {
+    @Test fun checkedWifiComesFirstAndMobileDataAfterIt() {
+        val ranks = listOf(
+            "cell" to UpstreamOrder.rank(validated = true, cellular = true),
+            "wifi" to UpstreamOrder.rank(validated = true, cellular = false),
+            "portal" to UpstreamOrder.rank(validated = false, cellular = false),
+        )
+        assertEquals(listOf("wifi", "cell", "portal"), ranks.sortedBy { it.second }.map { it.first })
+    }
+
+    @Test fun addressesAreWrittenAsTheCoreReadsThem() {
+        assertEquals("192.0.2.1", UpstreamOrder.address(java.net.InetAddress.getByName("192.0.2.1")))
+        assertEquals("2001:db8:0:0:0:0:0:1", UpstreamOrder.address(java.net.InetAddress.getByName("2001:db8::1")))
+        val bytes = java.net.InetAddress.getByName("fe80::1").address
+        val scoped = java.net.Inet6Address.getByAddress(null, bytes, 4)
+        assertEquals("fe80:0:0:0:0:0:0:1%4", UpstreamOrder.address(scoped))
+        assertEquals(4, UpstreamOrder.scope(scoped))
     }
 }

@@ -20,6 +20,7 @@ object SetupActions {
             SetupStep.DEVICE_ADMIN -> requestAdmin(activity)
             SetupStep.BATTERY -> requestBattery(activity)
             SetupStep.VPN -> requestVpn(activity, vpnConsent)
+            SetupStep.VPN_LOCKDOWN -> openVpnSettings(activity)
         }
     }
 
@@ -86,6 +87,7 @@ object SetupActions {
             SetupStep.DEVICE_ADMIN -> R.string.fix_device_admin
             SetupStep.BATTERY -> R.string.fix_battery
             SetupStep.VPN -> R.string.fix_vpn
+            SetupStep.VPN_LOCKDOWN -> R.string.fix_vpn_lockdown
         },
     )
 
@@ -96,6 +98,7 @@ object SetupActions {
             SetupStep.DEVICE_ADMIN -> R.string.problem_device_admin
             SetupStep.BATTERY -> R.string.problem_battery
             SetupStep.VPN -> R.string.problem_vpn
+            SetupStep.VPN_LOCKDOWN -> R.string.problem_vpn_lockdown
         },
     )
 }

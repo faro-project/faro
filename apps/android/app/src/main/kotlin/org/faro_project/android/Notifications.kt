@@ -8,12 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 
-/** Faro's two notifications: the persistent "monitored" one, and the pointer to an unread notice. */
+/**
+ * Faro's notifications: the persistent "monitored" one, the pointer to an unread notice, and the
+ * warning that "Block connections without VPN" has cut the phone off.
+ */
 object Notifications {
     const val CHANNEL_MONITOR = "monitor"
     const val CHANNEL_NOTICE = "notice"
     const val ID_MONITOR = 1
     const val ID_NOTICE = 2
+    const val ID_LOCKDOWN = 3
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -92,6 +96,30 @@ object Notifications {
             .setFullScreenIntent(open, true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true)
+            .build()
+    }
+
+    /**
+     * "Block connections without VPN" is on for Faro's VPN, which carries only DNS, so Android blocks
+     * every other connection (docs/BLOCKING.md §10). Tapping it opens the VPN settings, where it is
+     * turned off. The service cancels it when the setting is off again.
+     */
+    fun lockdown(context: Context): Notification {
+        val open = PendingIntent.getActivity(
+            context,
+            3,
+            Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val text = context.getString(R.string.notification_lockdown_text)
+        return Notification.Builder(context, CHANNEL_NOTICE)
+            .setSmallIcon(R.drawable.ic_stat_faro)
+            .setContentTitle(context.getString(R.string.notification_lockdown_title))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_ERROR)
             .build()
     }
 

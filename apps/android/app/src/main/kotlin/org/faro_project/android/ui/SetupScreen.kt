@@ -22,8 +22,9 @@ fun SetupScreen(step: SetupStep?, actions: SetupStepActions) {
         }
         return
     }
-    // The setup steps follow the link, the instance and the approval (3 steps).
-    val index = 3 + step.ordinal
+    // The setup steps follow the link, the instance and the approval (3 steps). Turning lockdown off
+    // is part of the VPN's step.
+    val index = 3 + minOf(step.ordinal, SetupStep.VPN.ordinal)
     when (step) {
         SetupStep.NOTIFICATIONS -> StepPage(stringResource(R.string.setup_notifications_title), index) {
             Prose(stringResource(R.string.setup_notifications_body))
@@ -52,6 +53,11 @@ fun SetupScreen(step: SetupStep?, actions: SetupStepActions) {
             FaroButton(stringResource(R.string.setup_vpn_button), actions.primary)
             Prose(stringResource(R.string.setup_vpn_always_on), muted = true, small = true)
             FaroButton(stringResource(R.string.setup_vpn_settings), actions.secondary, kind = ButtonKind.SECONDARY)
+        }
+        SetupStep.VPN_LOCKDOWN -> StepPage(stringResource(R.string.setup_lockdown_title), index) {
+            Prose(stringResource(R.string.setup_lockdown_body))
+            Notice(NoticeKind.WARN, stringResource(R.string.setup_lockdown_notice))
+            FaroButton(stringResource(R.string.setup_vpn_settings), actions.primary)
         }
     }
 }
