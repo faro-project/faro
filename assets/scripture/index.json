@@ -1,0 +1,604 @@
+{
+ "books": [
+  {
+   "code": "GEN",
+   "name": "Genesis"
+  },
+  {
+   "code": "EXO",
+   "name": "Exodus"
+  },
+  {
+   "code": "LEV",
+   "name": "Leviticus"
+  },
+  {
+   "code": "NUM",
+   "name": "Numbers"
+  },
+  {
+   "code": "DEU",
+   "name": "Deuteronomy"
+  },
+  {
+   "code": "JOS",
+   "name": "Joshua"
+  },
+  {
+   "code": "JDG",
+   "name": "Judges"
+  },
+  {
+   "code": "RUT",
+   "name": "Ruth"
+  },
+  {
+   "code": "1SA",
+   "name": "1 Samuel"
+  },
+  {
+   "code": "2SA",
+   "name": "2 Samuel"
+  },
+  {
+   "code": "1KI",
+   "name": "1 Kings"
+  },
+  {
+   "code": "2KI",
+   "name": "2 Kings"
+  },
+  {
+   "code": "1CH",
+   "name": "1 Chronicles"
+  },
+  {
+   "code": "2CH",
+   "name": "2 Chronicles"
+  },
+  {
+   "code": "EZR",
+   "name": "Ezra"
+  },
+  {
+   "code": "NEH",
+   "name": "Nehemiah"
+  },
+  {
+   "code": "EST",
+   "name": "Esther"
+  },
+  {
+   "code": "JOB",
+   "name": "Job"
+  },
+  {
+   "code": "PSA",
+   "name": "Psalms"
+  },
+  {
+   "code": "PRO",
+   "name": "Proverbs"
+  },
+  {
+   "code": "ECC",
+   "name": "Ecclesiastes"
+  },
+  {
+   "code": "SNG",
+   "name": "Song of Solomon"
+  },
+  {
+   "code": "ISA",
+   "name": "Isaiah"
+  },
+  {
+   "code": "JER",
+   "name": "Jeremiah"
+  },
+  {
+   "code": "LAM",
+   "name": "Lamentations"
+  },
+  {
+   "code": "EZK",
+   "name": "Ezekiel"
+  },
+  {
+   "code": "DAN",
+   "name": "Daniel"
+  },
+  {
+   "code": "HOS",
+   "name": "Hosea"
+  },
+  {
+   "code": "JOL",
+   "name": "Joel"
+  },
+  {
+   "code": "AMO",
+   "name": "Amos"
+  },
+  {
+   "code": "OBA",
+   "name": "Obadiah"
+  },
+  {
+   "code": "JON",
+   "name": "Jonah"
+  },
+  {
+   "code": "MIC",
+   "name": "Micah"
+  },
+  {
+   "code": "NAM",
+   "name": "Nahum"
+  },
+  {
+   "code": "HAB",
+   "name": "Habakkuk"
+  },
+  {
+   "code": "ZEP",
+   "name": "Zephaniah"
+  },
+  {
+   "code": "HAG",
+   "name": "Haggai"
+  },
+  {
+   "code": "ZEC",
+   "name": "Zechariah"
+  },
+  {
+   "code": "MAL",
+   "name": "Malachi"
+  },
+  {
+   "code": "MAT",
+   "name": "Matthew"
+  },
+  {
+   "code": "MRK",
+   "name": "Mark"
+  },
+  {
+   "code": "LUK",
+   "name": "Luke"
+  },
+  {
+   "code": "JHN",
+   "name": "John"
+  },
+  {
+   "code": "ACT",
+   "name": "Acts"
+  },
+  {
+   "code": "ROM",
+   "name": "Romans"
+  },
+  {
+   "code": "1CO",
+   "name": "1 Corinthians"
+  },
+  {
+   "code": "2CO",
+   "name": "2 Corinthians"
+  },
+  {
+   "code": "GAL",
+   "name": "Galatians"
+  },
+  {
+   "code": "EPH",
+   "name": "Ephesians"
+  },
+  {
+   "code": "PHP",
+   "name": "Philippians"
+  },
+  {
+   "code": "COL",
+   "name": "Colossians"
+  },
+  {
+   "code": "1TH",
+   "name": "1 Thessalonians"
+  },
+  {
+   "code": "2TH",
+   "name": "2 Thessalonians"
+  },
+  {
+   "code": "1TI",
+   "name": "1 Timothy"
+  },
+  {
+   "code": "2TI",
+   "name": "2 Timothy"
+  },
+  {
+   "code": "TIT",
+   "name": "Titus"
+  },
+  {
+   "code": "PHM",
+   "name": "Philemon"
+  },
+  {
+   "code": "HEB",
+   "name": "Hebrews"
+  },
+  {
+   "code": "JAS",
+   "name": "James"
+  },
+  {
+   "code": "1PE",
+   "name": "1 Peter"
+  },
+  {
+   "code": "2PE",
+   "name": "2 Peter"
+  },
+  {
+   "code": "1JN",
+   "name": "1 John"
+  },
+  {
+   "code": "2JN",
+   "name": "2 John"
+  },
+  {
+   "code": "3JN",
+   "name": "3 John"
+  },
+  {
+   "code": "JUD",
+   "name": "Jude"
+  },
+  {
+   "code": "REV",
+   "name": "Revelation"
+  },
+  {
+   "code": "TOB",
+   "name": "Tobit"
+  },
+  {
+   "code": "JDT",
+   "name": "Judith"
+  },
+  {
+   "code": "WIS",
+   "name": "Wisdom"
+  },
+  {
+   "code": "SIR",
+   "name": "Sirach"
+  },
+  {
+   "code": "BAR",
+   "name": "Baruch"
+  },
+  {
+   "code": "1MA",
+   "name": "1 Maccabees"
+  },
+  {
+   "code": "2MA",
+   "name": "2 Maccabees"
+  }
+ ],
+ "translations": [
+  {
+   "id": "BSB",
+   "name": "Berean Standard Bible",
+   "licence": "Public domain (dedicated by its publisher, 30 April 2023).",
+   "chapters": {
+    "GEN": 50,
+    "EXO": 40,
+    "LEV": 27,
+    "NUM": 36,
+    "DEU": 34,
+    "JOS": 24,
+    "JDG": 21,
+    "RUT": 4,
+    "1SA": 31,
+    "2SA": 24,
+    "1KI": 22,
+    "2KI": 25,
+    "1CH": 29,
+    "2CH": 36,
+    "EZR": 10,
+    "NEH": 13,
+    "EST": 10,
+    "JOB": 42,
+    "PSA": 150,
+    "PRO": 31,
+    "ECC": 12,
+    "SNG": 8,
+    "ISA": 66,
+    "JER": 52,
+    "LAM": 5,
+    "EZK": 48,
+    "DAN": 12,
+    "HOS": 14,
+    "JOL": 3,
+    "AMO": 9,
+    "OBA": 1,
+    "JON": 4,
+    "MIC": 7,
+    "NAM": 3,
+    "HAB": 3,
+    "ZEP": 3,
+    "HAG": 2,
+    "ZEC": 14,
+    "MAL": 4,
+    "MAT": 28,
+    "MRK": 16,
+    "LUK": 24,
+    "JHN": 21,
+    "ACT": 28,
+    "ROM": 16,
+    "1CO": 16,
+    "2CO": 13,
+    "GAL": 6,
+    "EPH": 6,
+    "PHP": 4,
+    "COL": 4,
+    "1TH": 5,
+    "2TH": 3,
+    "1TI": 6,
+    "2TI": 4,
+    "TIT": 3,
+    "PHM": 1,
+    "HEB": 13,
+    "JAS": 5,
+    "1PE": 5,
+    "2PE": 3,
+    "1JN": 5,
+    "2JN": 1,
+    "3JN": 1,
+    "JUD": 1,
+    "REV": 22
+   }
+  },
+  {
+   "id": "WEB",
+   "name": "World English Bible",
+   "licence": "Public domain.",
+   "chapters": {
+    "GEN": 50,
+    "EXO": 40,
+    "LEV": 27,
+    "NUM": 36,
+    "DEU": 34,
+    "JOS": 24,
+    "JDG": 21,
+    "RUT": 4,
+    "1SA": 31,
+    "2SA": 24,
+    "1KI": 22,
+    "2KI": 25,
+    "1CH": 29,
+    "2CH": 36,
+    "EZR": 10,
+    "NEH": 13,
+    "EST": 10,
+    "JOB": 42,
+    "PSA": 150,
+    "PRO": 31,
+    "ECC": 12,
+    "SNG": 8,
+    "ISA": 66,
+    "JER": 52,
+    "LAM": 5,
+    "EZK": 48,
+    "DAN": 12,
+    "HOS": 14,
+    "JOL": 3,
+    "AMO": 9,
+    "OBA": 1,
+    "JON": 4,
+    "MIC": 7,
+    "NAM": 3,
+    "HAB": 3,
+    "ZEP": 3,
+    "HAG": 2,
+    "ZEC": 14,
+    "MAL": 4,
+    "MAT": 28,
+    "MRK": 16,
+    "LUK": 24,
+    "JHN": 21,
+    "ACT": 28,
+    "ROM": 16,
+    "1CO": 16,
+    "2CO": 13,
+    "GAL": 6,
+    "EPH": 6,
+    "PHP": 4,
+    "COL": 4,
+    "1TH": 5,
+    "2TH": 3,
+    "1TI": 6,
+    "2TI": 4,
+    "TIT": 3,
+    "PHM": 1,
+    "HEB": 13,
+    "JAS": 5,
+    "1PE": 5,
+    "2PE": 3,
+    "1JN": 5,
+    "2JN": 1,
+    "3JN": 1,
+    "JUD": 1,
+    "REV": 22,
+    "TOB": 14,
+    "JDT": 16,
+    "WIS": 19,
+    "SIR": 51,
+    "BAR": 5,
+    "1MA": 16,
+    "2MA": 15
+   }
+  },
+  {
+   "id": "KJV",
+   "name": "King James Version",
+   "licence": "Public domain (1769 text). In the United Kingdom, printing it is a right of the Crown.",
+   "chapters": {
+    "GEN": 50,
+    "EXO": 40,
+    "LEV": 27,
+    "NUM": 36,
+    "DEU": 34,
+    "JOS": 24,
+    "JDG": 21,
+    "RUT": 4,
+    "1SA": 31,
+    "2SA": 24,
+    "1KI": 22,
+    "2KI": 25,
+    "1CH": 29,
+    "2CH": 36,
+    "EZR": 10,
+    "NEH": 13,
+    "EST": 10,
+    "JOB": 42,
+    "PSA": 150,
+    "PRO": 31,
+    "ECC": 12,
+    "SNG": 8,
+    "ISA": 66,
+    "JER": 52,
+    "LAM": 5,
+    "EZK": 48,
+    "DAN": 12,
+    "HOS": 14,
+    "JOL": 3,
+    "AMO": 9,
+    "OBA": 1,
+    "JON": 4,
+    "MIC": 7,
+    "NAM": 3,
+    "HAB": 3,
+    "ZEP": 3,
+    "HAG": 2,
+    "ZEC": 14,
+    "MAL": 4,
+    "MAT": 28,
+    "MRK": 16,
+    "LUK": 24,
+    "JHN": 21,
+    "ACT": 28,
+    "ROM": 16,
+    "1CO": 16,
+    "2CO": 13,
+    "GAL": 6,
+    "EPH": 6,
+    "PHP": 4,
+    "COL": 4,
+    "1TH": 5,
+    "2TH": 3,
+    "1TI": 6,
+    "2TI": 4,
+    "TIT": 3,
+    "PHM": 1,
+    "HEB": 13,
+    "JAS": 5,
+    "1PE": 5,
+    "2PE": 3,
+    "1JN": 5,
+    "2JN": 1,
+    "3JN": 1,
+    "JUD": 1,
+    "REV": 22
+   }
+  },
+  {
+   "id": "DRC",
+   "name": "Douay-Rheims Bible, Challoner revision",
+   "licence": "Public domain (1749–1752 text).",
+   "chapters": {
+    "GEN": 50,
+    "EXO": 40,
+    "LEV": 27,
+    "NUM": 36,
+    "DEU": 34,
+    "JOS": 24,
+    "JDG": 21,
+    "RUT": 4,
+    "1SA": 31,
+    "2SA": 24,
+    "1KI": 22,
+    "2KI": 25,
+    "1CH": 29,
+    "2CH": 36,
+    "EZR": 10,
+    "NEH": 13,
+    "EST": 16,
+    "JOB": 42,
+    "PSA": 150,
+    "PRO": 31,
+    "ECC": 12,
+    "SNG": 8,
+    "ISA": 66,
+    "JER": 52,
+    "LAM": 5,
+    "EZK": 48,
+    "DAN": 14,
+    "HOS": 14,
+    "JOL": 3,
+    "AMO": 9,
+    "OBA": 1,
+    "JON": 4,
+    "MIC": 7,
+    "NAM": 3,
+    "HAB": 3,
+    "ZEP": 3,
+    "HAG": 2,
+    "ZEC": 14,
+    "MAL": 4,
+    "MAT": 28,
+    "MRK": 16,
+    "LUK": 24,
+    "JHN": 21,
+    "ACT": 28,
+    "ROM": 16,
+    "1CO": 16,
+    "2CO": 13,
+    "GAL": 6,
+    "EPH": 6,
+    "PHP": 4,
+    "COL": 4,
+    "1TH": 5,
+    "2TH": 3,
+    "1TI": 6,
+    "2TI": 4,
+    "TIT": 3,
+    "PHM": 1,
+    "HEB": 13,
+    "JAS": 5,
+    "1PE": 5,
+    "2PE": 3,
+    "1JN": 5,
+    "2JN": 1,
+    "3JN": 1,
+    "JUD": 1,
+    "REV": 22,
+    "TOB": 14,
+    "JDT": 16,
+    "WIS": 19,
+    "SIR": 51,
+    "BAR": 6,
+    "1MA": 16,
+    "2MA": 15
+   }
+  }
+ ]
+}
