@@ -25,11 +25,15 @@ on:
       # The app's fonts and brand marks are built from these.
       - "apps/ios/Faro/Fonts/**"
       - "assets/brand/**"
+      # The block screen's pictures, compiled into the core (crates/faro-art).
+      - "assets/art/**"
       - "crates/faro-android/**"
+      - "crates/faro-art/**"
       - "crates/faro-client/**"
       - "crates/faro-core/**"
       - "crates/faro-crypto/**"
       - "crates/faro-detect/**"
+      - "crates/faro-dnsfilter/**"
       - "crates/faro-ipc/**"
       - "crates/faro-platform/**"
       - "crates/faro-platform-macos/**"
@@ -47,11 +51,15 @@ on:
       # The app's fonts and brand marks are built from these.
       - "apps/ios/Faro/Fonts/**"
       - "assets/brand/**"
+      # The block screen's pictures, compiled into the core (crates/faro-art).
+      - "assets/art/**"
       - "crates/faro-android/**"
+      - "crates/faro-art/**"
       - "crates/faro-client/**"
       - "crates/faro-core/**"
       - "crates/faro-crypto/**"
       - "crates/faro-detect/**"
+      - "crates/faro-dnsfilter/**"
       - "crates/faro-ipc/**"
       - "crates/faro-platform/**"
       - "crates/faro-platform-macos/**"
