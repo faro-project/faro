@@ -16,9 +16,9 @@
 //!
 //! 1. it opens with this device's inbox key under its own id
 //!    ([`device_recipient`]), for this instance and member
-//!    (`faro_crypto::open_block_list`, which also validates it before the
-//!    signature and checks that the labels in the clear are the signed
-//!    ones);
+//!    (`faro_crypto::open_block_list_with_screen`, which also validates it
+//!    before the signature and checks that the labels in the clear are the
+//!    signed ones);
 //! 2. its signature verifies under the member key pinned at enrollment;
 //! 3. against the checkpoint ([`compare_to_checkpoint`]): a lower version is
 //!    [`BlockListRefusal::Rollback`], the same version with another hash
@@ -28,6 +28,20 @@
 //!    (the lag warning shows when that is old, §6.4).
 //!
 //! On a refusal the device keeps enforcing what it has.
+//!
+//! # The member's block screen
+//!
+//! A list can come with the words and art the member chose for their own
+//! block screen (BLOCKING.md §9.1, PROTOCOL.md §12.6), which
+//! `faro_crypto::open_block_list_with_screen` returns only when it is
+//! valid, signed by the pinned member key and made for that very list. It
+//! is kept with the list, in the same saved state, and belongs to it:
+//! taking a newer list replaces it with that list's screen, or with none,
+//! and a refused list changes nothing. It is never compared, applied or
+//! announced: a list that changes only the screen has the same contents,
+//! so it tightens nothing, loosens nothing, and leaves every waiting unblock
+//! and its wait as they were. [`BlockState::screen`] is what a block
+//! screen shows.
 //!
 //! # Applying
 //!
@@ -53,9 +67,10 @@ use crate::loosening::{
     Basis, Choices, DelayClock, Direction, EventRequest, Now, Observation, PendingChange,
     PendingState, Rule, Schema, SubmitResult, MAX_DELAY_HOURS,
 };
-use faro_crypto::{open_block_list, verify_signed, CryptoError, EncryptionKeypair};
+use faro_crypto::{open_block_list_with_screen, verify_signed, CryptoError, EncryptionKeypair};
 use faro_proto::block::{device_recipient, setting, BlockList, BlockListRef, SealedBlockList};
 use faro_proto::keys::Signed;
+use faro_proto::screen::BlockScreen;
 use faro_proto::{DeviceId, Hash32, InstanceId, SignPublicKey, UserId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -211,7 +226,18 @@ pub fn open(
     pins: &Pins,
     inbox: &EncryptionKeypair,
 ) -> Result<Signed<BlockList>, BlockListRefusal> {
-    Ok(open_block_list(
+    open_with_screen(sealed, pins, inbox).map(|(list, _)| list)
+}
+
+/// [`open`], and the member's block screen if one came with the list and
+/// is theirs and for this list (`faro_crypto::open_block_list_with_screen`).
+/// A screen never makes a list refused.
+pub fn open_with_screen(
+    sealed: &SealedBlockList,
+    pins: &Pins,
+    inbox: &EncryptionKeypair,
+) -> Result<(Signed<BlockList>, Option<Signed<BlockScreen>>), BlockListRefusal> {
+    Ok(open_block_list_with_screen(
         sealed,
         &pins.instance_id,
         &pins.member_id,
@@ -219,6 +245,30 @@ pub fn open(
         &device_recipient(&pins.device_id),
         inbox,
     )?)
+}
+
+/// Whether `screen` may be shown with `list`: valid, signed by the pinned
+/// member key, for this instance and member, and made for exactly this
+/// list. What `open_block_list_with_screen` checks, again, for a screen
+/// read back from the saved state.
+fn screen_is_for(screen: &Signed<BlockScreen>, list: &Signed<BlockList>, pins: &Pins) -> bool {
+    let (s, l) = (&screen.body, &list.body);
+    s.validate().is_ok()
+        && verify_signed(&pins.member_sign_pubkey, screen).is_ok()
+        && s.instance_id == l.instance_id
+        && s.member_id == l.member_id
+        && s.list() == l.reference()
+}
+
+/// A saved screen that doesn't parse is no screen: it must never make the
+/// whole state unreadable, which would start the state over and drop every
+/// waiting unblock's wait.
+fn lenient_screen<'de, D>(d: D) -> Result<Option<Signed<BlockScreen>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// What [`BlockState::accept_sealed`] did with a list.
@@ -235,6 +285,11 @@ pub enum Accepted {
 
 /// The format of a saved [`BlockState`]. A reader that sees a higher number
 /// refuses it rather than guessing (deserializing fails).
+///
+/// Members a reader doesn't know are ignored, so an optional member added
+/// later (`screen`) keeps this number: an older build reads the file and
+/// drops the member when it next saves, and a newer one reads an older
+/// file without it.
 pub const BLOCK_STATE_VERSION: u32 = 1;
 
 /// Everything the device keeps about its block list, saved as one document
@@ -253,6 +308,11 @@ pub struct BlockState {
     /// the first list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     list: Option<Signed<BlockList>>,
+    /// The member's block screen that came with [`Self::list`], as they
+    /// signed it (module docs). `None` when the list came without one, or
+    /// with one that wasn't theirs or wasn't for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screen: Option<Signed<BlockScreen>>,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +323,8 @@ struct RawBlockState {
     choices: Choices,
     #[serde(default)]
     list: Option<Signed<BlockList>>,
+    #[serde(default, deserialize_with = "lenient_screen")]
+    screen: Option<Signed<BlockScreen>>,
 }
 
 /// A saved state this version can't read.
@@ -282,6 +344,7 @@ impl TryFrom<RawBlockState> for BlockState {
             pending: r.pending,
             choices: r.choices,
             list: r.list,
+            screen: r.screen,
         })
     }
 }
@@ -294,6 +357,7 @@ impl Default for BlockState {
             pending: PendingState::new(),
             choices: Choices::new(0),
             list: None,
+            screen: None,
         }
     }
 }
@@ -328,6 +392,20 @@ impl BlockState {
     /// The signed list the checkpoint names.
     pub fn list(&self) -> Option<&Signed<BlockList>> {
         self.list.as_ref()
+    }
+
+    /// What the member chose to see on their own block screen, for the
+    /// list in force: `None` with no list, a list that came without a
+    /// screen, or a screen with nothing to show (no passage and no art set
+    /// this build knows, [`BlockScreen::is_empty`]). Only ever a screen
+    /// that verified under the pinned member key for this very list. Show
+    /// it on the member's own block screen and nowhere else, and never log
+    /// the passage.
+    pub fn screen(&self) -> Option<&BlockScreen> {
+        self.screen
+            .as_ref()
+            .map(|s| &s.body)
+            .filter(|s| !s.is_empty())
     }
 
     /// What is enforced now: the effective filter comes from this.
@@ -366,8 +444,14 @@ impl BlockState {
     /// signed by the pinned member key and for this instance and member. It
     /// was only stored after passing that, so a failure means the file was
     /// edited or belongs to another enrollment.
-    pub fn verify(&self, pins: &Pins) -> Result<(), BlockListRefusal> {
+    ///
+    /// The stored block screen is checked too, as it was when it arrived
+    /// (valid, signed by the pinned member key, for the stored list), and
+    /// dropped if it fails: a screen is never a reason to distrust the
+    /// list, and the file is never trusted for one.
+    pub fn verify(&mut self, pins: &Pins) -> Result<(), BlockListRefusal> {
         let Some(list) = &self.list else {
+            self.screen = None;
             return Ok(());
         };
         list.body
@@ -378,6 +462,14 @@ impl BlockState {
             return Err(BlockListRefusal::Invalid(
                 "the stored block list names another instance or member".into(),
             ));
+        }
+        if self
+            .screen
+            .as_ref()
+            .is_some_and(|s| !screen_is_for(s, list, pins))
+        {
+            tracing::warn!("the stored block screen doesn't verify; showing the plain one");
+            self.screen = None;
         }
         Ok(())
     }
@@ -403,17 +495,25 @@ impl BlockState {
         new_id: &mut impl FnMut() -> String,
     ) -> Result<Accepted, BlockListRefusal> {
         let now = self.clock.observe(obs);
-        let judged = open(sealed, pins, inbox).and_then(|list| {
+        let judged = open_with_screen(sealed, pins, inbox).and_then(|(list, screen)| {
             let d = compare_to_checkpoint(self.checkpoint(), &list.body)?;
-            Ok((list, d))
+            Ok((list, screen, d))
         });
         match judged {
-            Ok((list, ListDecision::Advanced(r))) => {
+            Ok((list, screen, ListDecision::Advanced(r))) => {
+                // The screen is not part of what is compared and applied:
+                // only the list's contents are.
                 let result = self.apply(&list.body, now, new_id);
                 self.list = Some(list);
+                self.screen = screen;
                 Ok(Accepted::Advanced { list: r, result })
             }
-            Ok((_, ListDecision::Unchanged)) => {
+            Ok((_, screen, ListDecision::Unchanged)) => {
+                // The very same list. A state saved by a build that didn't
+                // keep screens lacks the one it came with: take it now.
+                if self.screen.is_none() {
+                    self.screen = screen;
+                }
                 self.pending.apply_due_at(&mut self.choices, now, new_id);
                 Ok(Accepted::Unchanged)
             }

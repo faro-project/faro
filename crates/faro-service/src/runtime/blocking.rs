@@ -186,7 +186,7 @@ impl Blocker {
             .dir
             .read_json_within::<BlockState>(BLOCK_STATE_FILE, MAX_BLOCK_STATE_FILE)
         {
-            Ok(Some(s)) => match s.verify(&pins) {
+            Ok(Some(mut s)) => match s.verify(&pins) {
                 Ok(()) => Some(s),
                 Err(err) => {
                     tracing::error!(error = %err, "the stored block list doesn't verify; starting over");

@@ -151,7 +151,7 @@ fn load_state(
         return Ok((BlockState::new(), missing.then_some(STATE_MISSING)));
     };
     Ok(match serde_json::from_str::<BlockState>(&raw) {
-        Ok(s) => match s.verify(pins) {
+        Ok(mut s) => match s.verify(pins) {
             Ok(()) => (s, None),
             Err(_) => (BlockState::new(), Some(STATE_UNVERIFIED)),
         },
@@ -427,9 +427,10 @@ impl FaroCore {
         let Some(raw) = lock(&self.store).get_raw(BLOCK_STATE)? else {
             return Ok(none());
         };
-        let state: BlockState = serde_json::from_str(&raw).map_err(|_| FaroError::Integrity {
-            message: "the saved web block list can't be read".into(),
-        })?;
+        let mut state: BlockState =
+            serde_json::from_str(&raw).map_err(|_| FaroError::Integrity {
+                message: "the saved web block list can't be read".into(),
+            })?;
         state
             .verify(&pins(&e))
             .map_err(|err| FaroError::Integrity {
