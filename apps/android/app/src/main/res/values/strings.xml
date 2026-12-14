@@ -238,6 +238,7 @@
     <string name="block_title">Blocked by Faro</string>
     <string name="block_body">You chose to block %1$s.</string>
     <string name="block_hint">You set this up for yourself in the Faro web app. Going back takes you to the page you were on before.</string>
+    <string name="block_words_label">Words you chose for this moment</string>
     <string name="block_go_back">Go back</string>
     <string name="block_reach_out">Reach out to my allies…</string>
 

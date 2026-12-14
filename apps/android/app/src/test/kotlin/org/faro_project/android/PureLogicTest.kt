@@ -241,3 +241,28 @@ class UpstreamOrderTest {
         assertEquals(4, UpstreamOrder.scope(scoped))
     }
 }
+
+class BlockScreenLayoutTest {
+    // At 2.625 px per dp (a 360 × 640 dp phone at 945 × 1680 px), the bounds Faro uses.
+    private val min = 252 // 96 dp
+    private val max = 630 // 240 dp
+
+    @Test fun thePictureTakesTheRoomTheWordsLeaveUpToTheCap() {
+        assertEquals(400, BlockScreenLayout.pictureHeight(leftover = 400, min = min, max = max, landscape = false))
+        assertEquals(max, BlockScreenLayout.pictureHeight(leftover = 2000, min = min, max = max, landscape = false))
+        assertEquals(min, BlockScreenLayout.pictureHeight(leftover = min, min = min, max = max, landscape = false))
+    }
+
+    @Test fun noPictureWhenTheWordsNeedTheRoomOrTheScreenIsWide() {
+        // A long passage leaves less than the smallest picture: the words win.
+        assertNull(BlockScreenLayout.pictureHeight(leftover = min - 1, min = min, max = max, landscape = false))
+        assertNull(BlockScreenLayout.pictureHeight(leftover = -500, min = min, max = max, landscape = false))
+        // Landscape, or a split screen side by side: never, however much room.
+        assertNull(BlockScreenLayout.pictureHeight(leftover = 2000, min = min, max = max, landscape = true))
+    }
+
+    @Test fun thePicturesAreThreeByFourPortrait() {
+        assertEquals(189, BlockScreenLayout.pictureWidth(252))
+        assertEquals(540, BlockScreenLayout.pictureWidth(720))
+    }
+}
