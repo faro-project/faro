@@ -14,6 +14,8 @@ Four public-domain English translations of the Bible. A member who chooses a pas
 - `index.json`: the books (USFM code and name) and, for each translation, its name, a licence note and how many chapters each of its books has.
 - `<ID>/<BOOK>.json`: one book, as a list of chapters, each a list of verse texts. `""` is a verse that translation doesn't have, such as Acts 8:37 in the Berean Standard Bible.
 
+- `daily.json`: the passages Home shows, one a day, when the instance offers that and a person turned it on (docs/DEVELOPMENT.md, "The daily passage on Home"). It holds references, not words: the words come from the book files. It is written by hand, not by `make-scripture.py`.
+
 Only the words of the verses are kept: no headings, footnotes, cross references or Strong's numbers. A psalm's title (“A Psalm of David.”) and the Hebrew letters over the parts of Psalm 119 are headings too. The Berean and King James sources run them into the verse that follows, so `make-scripture.py` takes them off by rule and checks that exactly the titled psalms lost one. The Douay-Rheims counts a title as verse 1 or the start of it, as the Vulgate does, so there it stays.
 
 ## What to know about each
