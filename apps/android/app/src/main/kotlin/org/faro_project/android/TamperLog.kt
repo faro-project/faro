@@ -23,6 +23,7 @@ object TamperLog {
         AndroidTamper.BatteryOptimizationOn -> "battery saving on for Faro"
         AndroidTamper.UsbDebuggingOn -> "USB debugging on"
         is AndroidTamper.FilterOff -> "web filter off (${signal.cause.name.lowercase()})"
+        AndroidTamper.FilterOn -> "web filter on again"
     }
 
     @Synchronized

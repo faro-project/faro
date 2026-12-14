@@ -107,6 +107,7 @@ struct Observed {
     permission: PermissionState,
     changes: Vec<faro_platform::SessionChange>,
     tamper: Vec<faro_proto::body::TamperSignal>,
+    restored: Vec<faro_proto::body::TamperSignal>,
 }
 
 fn observe(p: &mut AgentPlatform) -> Observed {
@@ -121,6 +122,7 @@ fn observe(p: &mut AgentPlatform) -> Observed {
         permission: p.capture.permission_state(),
         changes: p.session.poll_changes(),
         tamper: p.tamper.poll(),
+        restored: p.tamper.poll_restored(),
     }
 }
 
@@ -267,6 +269,14 @@ fn diff(seen: &mut Seen, obs: Observed) -> Vec<SourceEvent> {
         signal,
         account: None,
     }));
+    out.extend(
+        obs.restored
+            .into_iter()
+            .map(|signal| SourceEvent::Restored {
+                signal,
+                account: None,
+            }),
+    );
     out
 }
 

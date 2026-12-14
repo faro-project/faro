@@ -297,6 +297,11 @@ struct SeenPermissions {
     /// enrollment (the permission is per account on macOS).
     #[serde(default)]
     screen_granted_accounts: BTreeSet<String>,
+    /// Accounts whose capture permission was reported off
+    /// (`permission_revoked`) and not yet seen granted again, so that
+    /// seeing it granted is reported (`restored`), across restarts too.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    screen_off_accounts: BTreeSet<String>,
 }
 
 impl SeenPermissions {
@@ -316,6 +321,9 @@ struct CaptureHealth {
     /// `capture_failing` (or `permission_revoked`) was raised for the run
     /// of failures in `outcomes`.
     reported: bool,
+    /// A `capture_failing` event (not `permission_revoked`) went out for
+    /// this target, so captures working again are reported (`restored`).
+    alerted: bool,
 }
 
 /// How long one session has been without an agent.
@@ -426,6 +434,9 @@ pub enum Control {
     /// A tamper signal from a task outside the core (an update package
     /// that failed its signature check).
     Tamper(TamperSignal),
+    /// The condition of a tamper signal, reported earlier, has ended (the
+    /// DNS filter is on again): a `restored` event (PROTOCOL.md §3.7).
+    Restored(TamperSignal),
     /// The OS says the system clock was set (Windows
     /// `SERVICE_CONTROL_TIMECHANGE`): compare wall and monotonic time now
     /// instead of at the next tick.
@@ -556,6 +567,9 @@ pub struct Core {
     /// source forwarded, so a forged one cannot silence later reports.
     screen_off_reported: bool,
     accessibility: Option<bool>,
+    /// The optional Accessibility permission was reported off, and hasn't
+    /// been seen on since.
+    accessibility_off_reported: bool,
     seen_permissions: SeenPermissions,
     recent_signals: HashMap<SignalKey, u64>,
     /// Awake time the agent has said the system sleeps, since it last
@@ -697,6 +711,7 @@ impl Core {
             screen_permission: None,
             screen_off_reported: false,
             accessibility: None,
+            accessibility_off_reported: false,
             seen_permissions,
             recent_signals: HashMap::new(),
             asleep_awake_ms: 0,
@@ -868,6 +883,15 @@ impl Core {
             }
             Follow::Tamper { key, latches } => {
                 self.recent_signals.insert(key, self.clock.mono_ms());
+                // `capture_failing`, not Screen Recording off: captures
+                // working again are worth saying (`restored`).
+                if !latches.contains(&Latch::ScreenOff) {
+                    for l in &latches {
+                        if let Latch::CaptureFailing(id) = l {
+                            self.capture_health.entry(id.clone()).or_default().alerted = true;
+                        }
+                    }
+                }
                 for l in latches {
                     self.set_latch(l);
                 }
@@ -1020,6 +1044,11 @@ impl Core {
                     tracing::debug!(signal = ?sig, "duplicate tamper signal suppressed");
                     return;
                 }
+                // Off again before "back on" could be committed: that
+                // "back on" is no longer true, and would follow this event
+                // in the chain (urgent events are retried first).
+                let again = EventBody::restored(&sig, account.clone());
+                self.queued.retain(|q| q.body != again);
                 tracing::debug!(signal = ?sig, "tamper signal detail");
                 tracing::warn!(account = ?account, "tamper signal");
                 // The dedupe entry and the latches are set when it commits.
@@ -1037,6 +1066,41 @@ impl Core {
                     .signal(seq_ts.map(|(s, _)| s), ts, sig, account);
                 self.status.update(|s| s.tamper_events += 1);
             }
+        }
+    }
+
+    /// The condition of `sig` (reported earlier with a `tamper` event) has
+    /// ended: say so with a `restored` event, queued so it isn't lost and
+    /// stays behind the `tamper` event if that is still waiting (PROTOCOL.md
+    /// §3.7). Only for what the service or the platform saw back to normal,
+    /// never for a device that merely went quiet.
+    async fn restored(&mut self, sig: &TamperSignal, account: Option<String>) {
+        tracing::info!(signal = sig.name(), account = ?account, "reported condition ended");
+        let body = EventBody::restored(sig, account);
+        if self.queued.iter().any(|q| q.body == body) {
+            return;
+        }
+        let _ = self.emit_queued(body, Follow::Seq).await;
+    }
+
+    /// Remember that `account`'s capture permission was reported off, so
+    /// that seeing it granted again is reported.
+    fn note_screen_off(&mut self, account: Option<&str>) {
+        if self
+            .seen_permissions
+            .screen_off_accounts
+            .insert(account.unwrap_or_default().to_owned())
+        {
+            self.persist_permissions();
+        }
+    }
+
+    fn persist_permissions(&self) {
+        if let Err(e) = self
+            .state_dir
+            .write_json(PERMISSIONS_FILE, &self.seen_permissions)
+        {
+            tracing::error!(error = %e, "cannot persist the permission state");
         }
     }
 
@@ -2125,6 +2189,7 @@ impl Core {
                 // grant), or turned off in a way it missed.
                 (true, false) => {
                     latches.push(Latch::ScreenOff);
+                    self.note_screen_off(account.as_deref());
                     TamperSignal::PermissionRevoked {
                         permission: self.capture_permission.into(),
                         never_granted: !self
@@ -2429,8 +2494,30 @@ impl Core {
             let in_window = self.note_capture_outcome(false);
             // Re-armed once the window no longer holds enough failures.
             if in_window < self.capture_failure_threshold {
-                self.health().reported = false;
-                self.cancel_latch(&Latch::CaptureFailing(self.health_key()));
+                let key = self.health_key();
+                // A `capture_failing` still waiting to commit goes out all
+                // the same, so it is followed by "back on" too.
+                let waiting = self.queued.iter().any(|q| match &q.follow {
+                    Follow::Tamper { latches, .. } => {
+                        latches.contains(&Latch::CaptureFailing(key.clone()))
+                            && !latches.contains(&Latch::ScreenOff)
+                    }
+                    _ => false,
+                });
+                let h = self.health();
+                h.reported = false;
+                let alerted = std::mem::take(&mut h.alerted) || waiting;
+                self.cancel_latch(&Latch::CaptureFailing(key));
+                if alerted {
+                    let account = self.target_account();
+                    self.restored(
+                        &TamperSignal::CaptureFailing {
+                            consecutive_failures: 0,
+                        },
+                        account,
+                    )
+                    .await;
+                }
             }
         }
         let mono = self.clock.mono_ms();
@@ -2653,6 +2740,7 @@ impl Core {
                         None => self.seen_permissions.granted_before(&key),
                     };
                 if revoked {
+                    self.note_screen_off(account.as_deref());
                     self.signal_latched(
                         TamperSignal::PermissionRevoked {
                             permission: self.capture_permission.into(),
@@ -2667,6 +2755,17 @@ impl Core {
                     // Turning it off again is a new signal.
                     self.screen_off_reported = false;
                     self.cancel_latch(&Latch::ScreenOff);
+                    if self.seen_permissions.screen_off_accounts.remove(&key) {
+                        self.persist_permissions();
+                        self.restored(
+                            &TamperSignal::PermissionRevoked {
+                                permission: self.capture_permission.into(),
+                                never_granted: false,
+                            },
+                            account.clone(),
+                        )
+                        .await;
+                    }
                 }
                 if granted && self.seen_permissions.screen_granted_accounts.insert(key) {
                     if let Err(e) = self
@@ -2684,21 +2783,25 @@ impl Core {
                 self.status.update(|s| s.permissions = reported);
                 if let Some(now) = accessibility {
                     let was = self.accessibility.replace(now);
+                    let sig = TamperSignal::PermissionRevoked {
+                        permission: "accessibility".into(),
+                        never_granted: false,
+                    };
                     if was == Some(true) && !now {
-                        self.signal_for(
-                            TamperSignal::PermissionRevoked {
-                                permission: "accessibility".into(),
-                                never_granted: false,
-                            },
-                            account,
-                        )
-                        .await;
+                        self.accessibility_off_reported = true;
+                        self.signal_for(sig, account).await;
+                    } else if now && std::mem::take(&mut self.accessibility_off_reported) {
+                        self.restored(&sig, account).await;
                     }
                 }
             }
             SourceEvent::Tamper { signal, account } => {
                 let account = account.as_deref().and_then(label);
                 self.signal_for(signal, account).await
+            }
+            SourceEvent::Restored { signal, account } => {
+                let account = account.as_deref().and_then(label);
+                self.restored(&signal, account).await
             }
         }
     }
@@ -2815,6 +2918,7 @@ impl Core {
             }
             Control::ReportZone(name) => self.set_report_zone(&name),
             Control::Tamper(sig) => self.signal(sig).await,
+            Control::Restored(sig) => self.restored(&sig, None).await,
             Control::BlockEvents(events, done) => {
                 let committed = self.block_events(events).await;
                 let _ = done.send(committed);

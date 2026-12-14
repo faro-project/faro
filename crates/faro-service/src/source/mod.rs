@@ -182,6 +182,12 @@ pub enum SourceEvent {
         signal: TamperSignal,
         account: Option<String>,
     },
+    /// The condition of `signal`, reported earlier, has ended (Android's
+    /// web filter on again): a `restored` event (PROTOCOL.md §3.7).
+    Restored {
+        signal: TamperSignal,
+        account: Option<String>,
+    },
 }
 
 impl fmt::Debug for SourceEvent {
@@ -248,6 +254,11 @@ impl fmt::Debug for SourceEvent {
             SourceEvent::Tamper { signal, account } => f
                 .debug_struct("Tamper")
                 .field("signal", signal)
+                .field("account", account)
+                .finish(),
+            SourceEvent::Restored { signal, account } => f
+                .debug_struct("Restored")
+                .field("signal", &signal.name())
                 .field("account", account)
                 .finish(),
         }

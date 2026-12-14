@@ -28,6 +28,8 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
     private val tamper = TamperQueue<AndroidTamper>()
     private val startedAt = SystemClock.elapsedRealtime()
     private var missingSince = 0L
+    /** A `FilterOff` was raised and not every cause has cleared since. */
+    private var filterOffRaised = false
 
     // A frame's array is zeroed shortly after it has been handed over (the generated code copies it
     // into Rust memory before the call returns), so no pixels linger on the Kotlin heap.
@@ -125,6 +127,14 @@ class AndroidPlatformBridge(private val context: Context) : AndroidPlatform {
         val vpn = VpnWatch.decide(VpnWatch.snapshot(context))
         for (cause in VpnWatch.Cause.values()) {
             tamper.level("vpn:${cause.key}", cause in vpn, AndroidTamper.FilterOff(cause.reason))
+        }
+        // Every cause cleared after one was raised: the filter is on again, and the allies' alert can
+        // say since when (a `restored` event, PROTOCOL.md §3.7). Not while any cause still holds.
+        if (vpn.isNotEmpty()) {
+            filterOffRaised = true
+        } else if (filterOffRaised) {
+            filterOffRaised = false
+            tamper.offer(AndroidTamper.FilterOn)
         }
 
         return tamper.drain().also { signals -> signals.forEach { TamperLog.record(context, it) } }

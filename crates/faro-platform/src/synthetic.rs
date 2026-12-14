@@ -41,6 +41,8 @@ pub struct ScriptState {
     pub display_asleep: bool,
     pub changes: Vec<SessionChange>,
     pub tamper: Vec<TamperSignal>,
+    /// What [`TamperSignals::poll_restored`] returns next.
+    pub restored: Vec<TamperSignal>,
 }
 
 impl Default for ScriptState {
@@ -64,6 +66,7 @@ impl Default for ScriptState {
             display_asleep: false,
             changes: Vec::new(),
             tamper: Vec::new(),
+            restored: Vec::new(),
         }
     }
 }
@@ -200,6 +203,10 @@ pub struct SyntheticTamper(pub Script);
 impl TamperSignals for SyntheticTamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
         self.0.with(|s| std::mem::take(&mut s.tamper))
+    }
+
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        self.0.with(|s| std::mem::take(&mut s.restored))
     }
 }
 

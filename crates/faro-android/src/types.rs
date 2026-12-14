@@ -207,6 +207,12 @@ pub enum AndroidTamper {
     /// aren't blocked. Kotlin raises it once the VPN has been down past its
     /// grace (a reconnect, a network change), and again if it stays down.
     FilterOff { cause: FilterOffReason },
+    /// Every cause of [`Self::FilterOff`] raised before has cleared: the
+    /// DNS-only VPN is up again, Always-on VPN is back on and Private DNS
+    /// is off. A `restored` event (`filter_off`), normal urgency, so the
+    /// allies' alert can say the filter has been back on since then
+    /// (PROTOCOL.md §3.7). Kotlin raises it only after a `FilterOff`.
+    FilterOn,
     /// Context only (the daily report).
     BatteryOptimizationOn,
     /// Context only (the daily report).

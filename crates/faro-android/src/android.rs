@@ -1292,7 +1292,14 @@ impl Inner {
                 self.shared.observe_secure(app);
                 return;
             }
-            other => map_tamper(other).expect("mapped"),
+            other => match map_tamper(other) {
+                Some(s) => s,
+                // `FilterOn` comes through `poll_tamper` only.
+                None => {
+                    tracing::warn!(?signal, "not an urgent signal; ignored");
+                    return;
+                }
+            },
         };
         if self.dir.enrollment().is_err() {
             tracing::warn!(signal = ?sig, "not enrolled; the signal has nowhere to go");

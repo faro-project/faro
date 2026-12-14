@@ -203,6 +203,9 @@ pub(crate) struct Outputs {
     pub running: bool,
     /// Why the filter is off, while it has been reported off.
     pub off_cause: Option<FilterOffCause>,
+    /// The filter was reported off and has now been seen on again: a
+    /// `restored` event (PROTOCOL.md §3.7).
+    pub restored: Option<FilterOffCause>,
 }
 
 /// The keeper's state between checks. See the module docs.
@@ -441,7 +444,7 @@ impl Keeper {
             };
             if seen_on {
                 tracing::info!(was = ?self.off_reported, "the DNS filter is on again");
-                self.off_reported = None;
+                out.restored = self.off_reported.take();
             }
         }
         self.firewall_check(&mut out);
@@ -682,7 +685,8 @@ pub(crate) async fn run(keeper: Keeper, mut links: KeeperLinks, mut stop: watch:
     let _watch = lock(&keeper).watch(changed.clone());
     let mut ticker = tokio::time::interval(links.every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut pending: Vec<TamperSignal> = Vec::new();
+    // `true`: the signal's condition ended (`Control::Restored`).
+    let mut pending: Vec<(bool, TamperSignal)> = Vec::new();
     let mut generation = links.state.borrow().generation;
     let mut running: Option<bool> = None;
     loop {
@@ -745,14 +749,23 @@ pub(crate) async fn run(keeper: Keeper, mut links: KeeperLinks, mut stop: watch:
                 changed
             });
         }
-        pending.extend(out.signals);
-        pending.retain(
-            |s| match links.control.try_send(Control::Tamper(s.clone())) {
+        pending.extend(out.signals.into_iter().map(|s| (false, s)));
+        pending.extend(
+            out.restored
+                .map(|cause| (true, TamperSignal::FilterOff { cause })),
+        );
+        pending.retain(|(restored, s)| {
+            let c = if *restored {
+                Control::Restored(s.clone())
+            } else {
+                Control::Tamper(s.clone())
+            };
+            match links.control.try_send(c) {
                 Ok(()) => false,
                 Err(mpsc::error::TrySendError::Full(_)) => true,
                 Err(mpsc::error::TrySendError::Closed(_)) => false,
-            },
-        );
+            }
+        });
     }
     // Off before the computer is put back, so no bypass is raised for it.
     links.sink.running(false);

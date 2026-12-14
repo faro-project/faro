@@ -219,8 +219,20 @@ pub fn map_tamper(t: &AndroidTamper) -> Option<TamperSignal> {
         },
         AndroidTamper::BatteryOptimizationOn => TamperSignal::BatteryOptimizationOn,
         AndroidTamper::UsbDebuggingOn => TamperSignal::UsbDebuggingOn,
-        AndroidTamper::SecureWindow { .. } => return None,
+        AndroidTamper::SecureWindow { .. } | AndroidTamper::FilterOn => return None,
     })
+}
+
+/// The signal whose condition a polled observation says has ended
+/// ([`faro_platform::TamperSignals::poll_restored`]).
+pub fn map_restored(t: &AndroidTamper) -> Option<TamperSignal> {
+    match t {
+        // The cause doesn't matter: the filter is on, whatever took it off.
+        AndroidTamper::FilterOn => Some(TamperSignal::FilterOff {
+            cause: FilterOffCause::Unknown,
+        }),
+        _ => None,
+    }
 }
 
 /// Printable, bounded text from Kotlin (an app name or a failure reason).
@@ -335,7 +347,7 @@ impl Shared {
             capture: Box::new(Capture(self.clone())),
             foreground: Box::new(Foreground(self.clone())),
             session: Box::new(Session(self.clone())),
-            tamper: Box::new(Tamper(self.clone())),
+            tamper: Box::new(Tamper(self.clone(), Vec::new())),
         }
     }
 
@@ -513,7 +525,7 @@ impl SessionState for Session {
     }
 }
 
-struct Tamper(Arc<Shared>);
+struct Tamper(Arc<Shared>, Vec<TamperSignal>);
 
 impl TamperSignals for Tamper {
     fn poll(&mut self) -> Vec<TamperSignal> {
@@ -521,12 +533,19 @@ impl TamperSignals for Tamper {
         for t in self.0.platform.poll_tamper() {
             match &t {
                 AndroidTamper::SecureWindow { app } => self.0.observe_secure(app),
+                AndroidTamper::FilterOn => self.1.extend(map_restored(&t)),
                 other => out.extend(map_tamper(other)),
             }
         }
         let mut pending = std::mem::take(&mut *lock(&self.0.pending));
         pending.append(&mut out);
         pending
+    }
+
+    /// What the last [`Self::poll`] said is back (the source asks right
+    /// after it).
+    fn poll_restored(&mut self) -> Vec<TamperSignal> {
+        std::mem::take(&mut self.1)
     }
 }
 
@@ -1003,6 +1022,31 @@ mod tests {
         assert!(got[..7].iter().all(|s| !s.is_context_only()));
         assert!(got[7].is_context_only() && got[8].is_context_only());
         assert!(r.p.tamper.poll().is_empty(), "drained");
+        assert!(r.p.tamper.poll_restored().is_empty(), "nothing is back");
+    }
+
+    #[test]
+    fn filter_on_is_restored_not_tamper() {
+        let mut r = Rig::new();
+        *lock(&r.fake.tamper) = vec![
+            AndroidTamper::FilterOff {
+                cause: FilterOffReason::VpnDisconnected,
+            },
+            AndroidTamper::FilterOn,
+        ];
+        assert_eq!(
+            r.p.tamper.poll(),
+            vec![TamperSignal::FilterOff {
+                cause: FilterOffCause::VpnDisconnected
+            }]
+        );
+        assert_eq!(
+            r.p.tamper.poll_restored(),
+            vec![TamperSignal::FilterOff {
+                cause: FilterOffCause::Unknown
+            }]
+        );
+        assert!(r.p.tamper.poll_restored().is_empty(), "drained");
     }
 
     #[test]

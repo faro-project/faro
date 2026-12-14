@@ -335,6 +335,168 @@ async fn tamper_signals(w: &World, dev: &Device) -> Vec<TamperSignal> {
     out
 }
 
+/// Every `tamper` and `resumed` body of `dev`, as the ally decrypts them,
+/// in `seq` order: what went off and what came back.
+async fn off_and_on(w: &World, dev: &Device) -> Vec<EventBody> {
+    dev.upload_all().await;
+    let mut out = Vec::new();
+    let mut events = w.feed_events(&w.ally.session).await;
+    events.sort_by_key(|e| e.seq);
+    for e in events {
+        if e.device_id != dev.enrollment.device_id
+            || !matches!(e.kind, EventKind::Tamper | EventKind::Resumed)
+        {
+            continue;
+        }
+        if e.kind == EventKind::Resumed {
+            assert_eq!(e.urgency, Urgency::Normal, "back on is never urgent");
+        }
+        let item = w.event_item(&w.ally.session, dev, e.seq).await;
+        out.push(
+            serde_json::from_slice(
+                &open_event(&item, dev, e.seq, &w.ally.id, &w.ally.keys.enc)
+                    .expect("ally opens it"),
+            )
+            .expect("EventBody"),
+        );
+    }
+    out
+}
+
+fn back_on(signal: &str, permission: Option<&str>) -> EventBody {
+    EventBody::Restored {
+        signal: signal.into(),
+        permission: permission.map(Into::into),
+        account: None,
+    }
+}
+
+/// 3b'. Screen Recording turned back on after it was reported off is a
+///      `restored` event, after the `tamper` event and once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn screen_recording_back_on_is_a_restored_event() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.drive_until("a capture", |s| s.captures >= 1).await;
+    dev.script.with(|s| s.permission = PermissionState::Denied);
+    dev.wait("tamper event", |s| s.tamper_events >= 1).await;
+    let captures = dev.status().captures;
+    dev.script.with(|s| s.permission = PermissionState::Granted);
+    dev.drive_until("a capture again", |s| s.captures > captures)
+        .await;
+    dev.drive_until("more captures", |s| s.captures > captures + 2)
+        .await;
+    assert_eq!(
+        off_and_on(&w, &dev).await,
+        vec![
+            EventBody::Tamper {
+                signal: TamperSignal::PermissionRevoked {
+                    permission: "screen_recording".into(),
+                    never_granted: false,
+                },
+                account: None,
+            },
+            back_on("permission_revoked", Some("screen_recording")),
+        ]
+    );
+    dev.shutdown().await;
+}
+
+/// 3b''. A Screen Recording that was never granted, then granted, is back
+///       on too, and the failed captures add no `capture_failing`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn screen_recording_granted_at_last_is_a_restored_event() {
+    let w = World::new().await;
+    let mut dev = w.enroll_device().await;
+    dev.script.with(|s| s.permission = PermissionState::Denied);
+    dev.start(quiet_classifier());
+    dev.wait("awaiting endorsement", |s| {
+        s.phase == Phase::AwaitingEndorsement
+    })
+    .await;
+    w.endorse(&dev).await;
+    dev.wait("running", |s| s.phase == Phase::Running).await;
+    drive_failures(&dev, failure_threshold() + 1).await;
+    dev.script.with(|s| s.permission = PermissionState::Granted);
+    dev.drive_until("a capture", |s| s.captures >= 1).await;
+    drive_captures(&dev, 6).await;
+    assert_eq!(
+        off_and_on(&w, &dev).await,
+        vec![
+            EventBody::Tamper {
+                signal: TamperSignal::PermissionRevoked {
+                    permission: "screen_recording".into(),
+                    never_granted: true,
+                },
+                account: None,
+            },
+            back_on("permission_revoked", Some("screen_recording")),
+        ]
+    );
+    dev.shutdown().await;
+}
+
+/// Drive the device until `n` more captures have worked, one at a time.
+async fn drive_captures(dev: &Device, n: u64) {
+    let start = dev.status().captures;
+    loop {
+        let done = dev.status().captures;
+        if done >= start + n {
+            return;
+        }
+        dev.drive_until("another capture", |s| s.captures > done)
+            .await;
+    }
+}
+
+/// 3b'''. Captures working again after `capture_failing` is a `restored`
+///        event, once the failures have left the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn captures_working_again_is_a_restored_event() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.drive_until("a capture", |s| s.captures >= 1).await;
+    dev.script.with(|s| s.fail_capture = true);
+    drive_failures(&dev, failure_threshold() + 1).await;
+    dev.script.with(|s| s.fail_capture = false);
+    drive_captures(&dev, 6).await;
+    let got = off_and_on(&w, &dev).await;
+    assert!(
+        matches!(
+            got.as_slice(),
+            [
+                EventBody::Tamper {
+                    signal: TamperSignal::CaptureFailing { .. },
+                    ..
+                },
+                b,
+            ] if *b == back_on("capture_failing", None)
+        ),
+        "{got:?}"
+    );
+    dev.shutdown().await;
+}
+
+/// 3b''''. A platform that says a condition it raised has ended (Android's
+///         web filter on again) gets a `restored` event for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_platform_can_say_the_filter_is_back_on() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    let off = TamperSignal::FilterOff {
+        cause: faro_proto::body::FilterOffCause::VpnDisconnected,
+    };
+    dev.script.with(|s| s.tamper.push(off.clone()));
+    dev.wait("tamper event", |s| s.tamper_events >= 1).await;
+    dev.script.with(|s| s.restored.push(off.clone()));
+    drive_captures(&dev, 2).await;
+    assert_eq!(
+        off_and_on(&w, &dev).await,
+        vec![EventBody::tamper(off), back_on("filter_off", None)]
+    );
+    dev.shutdown().await;
+}
+
 /// 3a. A computer where Faro never had Screen Recording (a new install, or
 ///     a reinstall that dropped the grant) is reported as exactly that once
 ///     the captures keep failing, not as `capture_failing`, and only once.
