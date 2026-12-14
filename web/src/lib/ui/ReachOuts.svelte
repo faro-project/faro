@@ -5,24 +5,24 @@
 	// people don't all call at once), not who. From you: who answered.
 	//
 	// A reach out asks to talk soon, so it doesn't stay here for good: it
-	// leaves the list when it is a week old, or when you dismiss it
-	// (remembered in this browser, or for this account in Faro Ally).
-	// "Earlier reach outs" shows the rest of what the instance still keeps.
+	// leaves the list when it is a week old, or when you dismiss it. The
+	// instance keeps the dismissal for your account, so it is gone wherever
+	// you are signed in; nobody else is told. "Earlier reach outs" shows
+	// the rest of what the instance still keeps.
 	import { onDestroy } from 'svelte';
 	import { ago } from '../format.ts';
 	import { onLive } from '../live.ts';
 	import { touchesInbox } from '../live-hint.ts';
 	import {
 		answerReachOut,
+		dismissReachOut,
 		listReachOuts,
 		reachOutError,
 		setQuietBypass
 	} from '../reach-out-api.ts';
 	import {
 		answerLabel,
-		loadDismissed,
 		othersLine,
-		saveDismissed,
 		shownOnHome,
 		UNVERIFIED_LINE,
 		type Answer,
@@ -42,8 +42,6 @@
 	let busyId = $state('');
 	/** When the list was last loaded: what "a week old" is measured from. */
 	let now = $state(Date.now());
-	let dismissed = $state.raw(new Set<string>());
-	let dismissedFor = '';
 	/** Also list the reach outs that are old or were dismissed. */
 	let showEarlier = $state(false);
 	/** What each message's signature says, for the mark beside its title. */
@@ -59,16 +57,9 @@
 		}
 	}
 
-	$effect(() => {
-		if (user.id === dismissedFor) return;
-		dismissedFor = user.id;
-		dismissed = loadDismissed(user.id);
-		showEarlier = false;
-	});
-
 	let current = $derived({
-		incoming: data?.incoming.filter((r) => shownOnHome(r, now, dismissed)) ?? [],
-		outgoing: data?.outgoing.filter((r) => shownOnHome(r, now, dismissed)) ?? []
+		incoming: data?.incoming.filter((r) => shownOnHome(r, now)) ?? [],
+		outgoing: data?.outgoing.filter((r) => shownOnHome(r, now)) ?? []
 	});
 	let earlier = $derived(
 		data
@@ -81,14 +72,20 @@
 	let incoming = $derived(showEarlier ? (data?.incoming ?? []) : current.incoming);
 	let outgoing = $derived(showEarlier ? (data?.outgoing ?? []) : current.outgoing);
 
-	function dismiss(id: string) {
-		if (!data) return;
-		dismissed = new Set([...dismissed, id]);
-		saveDismissed(
-			user.id,
-			dismissed,
-			[...data.incoming, ...data.outgoing].map((r) => r.id)
-		);
+	async function dismiss(id: string) {
+		busyId = id;
+		error = '';
+		try {
+			await dismissReachOut(id);
+			const at = Date.now();
+			const mark = <T extends { id: string; dismissed_at_ms: number | null }>(r: T): T =>
+				r.id === id ? { ...r, dismissed_at_ms: r.dismissed_at_ms ?? at } : r;
+			if (data) data = { incoming: data.incoming.map(mark), outgoing: data.outgoing.map(mark) };
+		} catch (e) {
+			error = reachOutError(e);
+		} finally {
+			busyId = '';
+		}
 	}
 
 	$effect(() => {
@@ -162,8 +159,13 @@
 						<strong>{r.from.display_name} is reaching out</strong>
 						{#if mark}<SignedMark signature={mark} name={r.from.display_name} />{/if}
 					</div>
-					{#if shownOnHome(r, now, dismissed)}
-						<button class="link small" type="button" onclick={() => dismiss(r.id)}>
+					{#if shownOnHome(r, now)}
+						<button
+							class="link small"
+							type="button"
+							disabled={busyId === r.id}
+							onclick={() => dismiss(r.id)}
+						>
 							Dismiss
 						</button>
 					{/if}
@@ -232,8 +234,13 @@
 						</span>
 						{#if mark}<SignedMark signature={mark} name={user.display_name} />{/if}
 					</div>
-					{#if shownOnHome(r, now, dismissed)}
-						<button class="link small" type="button" onclick={() => dismiss(r.id)}>
+					{#if shownOnHome(r, now)}
+						<button
+							class="link small"
+							type="button"
+							disabled={busyId === r.id}
+							onclick={() => dismiss(r.id)}
+						>
 							Dismiss
 						</button>
 					{/if}

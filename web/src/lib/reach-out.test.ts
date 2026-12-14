@@ -17,7 +17,6 @@ import type { RosterState } from './crypto/roster.ts';
 import {
 	checkRecipients,
 	composeMessage,
-	loadDismissed,
 	noteLength,
 	NOT_IN_ROSTER,
 	othersLine,
@@ -25,7 +24,6 @@ import {
 	reachOutErrorMessage,
 	REACH_OUT_SHOWN_MS,
 	RecipientError,
-	saveDismissed,
 	shownOnHome,
 	unverifiedLine,
 	type CheckedRecipients,
@@ -196,41 +194,12 @@ test('wording', () => {
 
 test('a reach out leaves the home page after a week, or when dismissed', () => {
 	const now = 1_800_000_000_000;
-	const r = { id: 'r1', created_at_ms: now - 3600_000 };
-	assert.equal(shownOnHome(r, now, new Set()), true);
-	assert.equal(shownOnHome(r, now, new Set(['other'])), true);
-	assert.equal(shownOnHome(r, now, new Set(['r1'])), false, 'dismissed');
-	const old = { id: 'r2', created_at_ms: now - REACH_OUT_SHOWN_MS };
-	assert.equal(shownOnHome(old, now, new Set()), false, 'a week old');
-	assert.equal(shownOnHome({ ...old, created_at_ms: old.created_at_ms + 1 }, now, new Set()), true);
-});
-
-test('what was dismissed is kept per person, only while it is served, and survives no storage', () => {
-	const map = new Map<string, string>();
-	const store = {
-		getItem: (k: string) => map.get(k) ?? null,
-		setItem: (k: string, v: string) => void map.set(k, v)
-	} as Storage;
-	assert.deepEqual([...loadDismissed('u', store)], []);
-	saveDismissed('u', new Set(['a', 'b', 'gone']), ['a', 'b', 'c'], store);
-	assert.deepEqual([...loadDismissed('u', store)].sort(), ['a', 'b']);
-	assert.deepEqual([...loadDismissed('other', store)], []);
-	map.set('faro.reach-outs-dismissed.v1.u', 'not json');
-	assert.deepEqual([...loadDismissed('u', store)], []);
-	map.set('faro.reach-outs-dismissed.v1.u', '["a", 5, null, {"id": "b"}]');
-	assert.deepEqual([...loadDismissed('u', store)], ['a']);
-	map.set('faro.reach-outs-dismissed.v1.u', '{"a": true}');
-	assert.deepEqual([...loadDismissed('u', store)], []);
-	const broken = {
-		getItem: () => {
-			throw new Error('off');
-		},
-		setItem: () => {
-			throw new Error('off');
-		}
-	} as unknown as Storage;
-	assert.deepEqual([...loadDismissed('u', broken)], []);
-	saveDismissed('u', new Set(['a']), ['a'], broken);
+	const r = { created_at_ms: now - 3600_000, dismissed_at_ms: null };
+	assert.equal(shownOnHome(r, now), true);
+	assert.equal(shownOnHome({ ...r, dismissed_at_ms: now - 60_000 }, now), false, 'dismissed');
+	const old = { created_at_ms: now - REACH_OUT_SHOWN_MS, dismissed_at_ms: null };
+	assert.equal(shownOnHome(old, now), false, 'a week old');
+	assert.equal(shownOnHome({ ...old, created_at_ms: old.created_at_ms + 1 }, now), true);
 });
 
 // ---- A hostile instance's recipient lists -------------------------------------
