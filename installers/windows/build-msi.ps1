@@ -246,7 +246,7 @@ Step 'building the MSI'
 $rtf = [IO.File]::ReadAllText((Join-Path $here 'notice.rtf'))
 $banner = ''
 if ($Dev) {
-    $banner = '{\b\cf0 Development package.} Unsigned, and its service accepts any program running in a signed-in account as the agent. Do not use it to monitor anyone.\par '
+    $banner = '{\b\cf0 Development package, for testing.} It is unsigned, and its service accepts any program running in a signed-in account as the agent, so its monitoring can be got around. It does not update itself. Install it only if the Faro project gave it to you to test, and do not rely on it to monitor anyone.\par'
 }
 $noticeRtf = Join-Path $work 'notice.rtf'
 [IO.File]::WriteAllText($noticeRtf, $rtf.Replace('%DEV-BANNER%', $banner))

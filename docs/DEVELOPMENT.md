@@ -476,7 +476,7 @@ installers/macos/test-uninstall.sh                          # the uninstaller's 
 - **On Intel.** The `macos-pkg-intel` job runs on GitHub's Intel Mac runner (`macos-15-intel`) after `macos-pkg`. It checks the same universal package (so the x86_64 `faro-service` classifies with the packaged model, see below), expands it without installing it, and runs the x86_64 `faro-service` and `faro-agent` with `--version`. On an Apple Silicon Mac with Rosetta 2, `cargo test --target x86_64-apple-darwin` runs the x86_64 tests locally.
 - **The image model and ONNX Runtime.** Every package's `faro-service` is built with `--features onnx`. `fetch-onnxruntime.sh` downloads ONNX Runtime 1.22.0's static library for each architecture (the builds `ort-sys` 2.0.0-rc.10 pins in its `dist.txt`; `build-pkg.sh` checks the pins are the same), checks its SHA-256, and `build-pkg.sh` links it with `ORT_LIB_LOCATION`, one cargo run per architecture, with pkg-config and dynamic linking turned off. So `faro-service` carries ONNX Runtime and there is no dylib to join. The static builds carry no licence files, so ONNX Runtime's MIT licence and `ThirdPartyNotices.txt` come from the same release's Python wheel on PyPI, also pinned by SHA-256. The model comes from `crates/faro-detect/models/opennsfw/build.sh` (see [The image model](#the-image-model)). The package installs it in `/Library/Faro/models/opennsfw` and the notices in `/Library/Faro/notices` (`opennsfw.txt`, `onnxruntime-LICENSE.txt`, `onnxruntime-ThirdPartyNotices.txt`, the domain list's `domains.txt`, and the Rust crates' `third-party.txt`, see [Third-party notices](#third-party-notices)). The domain list goes in `/Library/Faro/domains` (see [The domain category bundle](#the-domain-category-bundle)). Both scripts need network access on a first build, and the model needs `/usr/bin/python3`. Downloads are cached by digest (`~/Library/Caches/faro-models`, `~/Library/Caches/faro-onnxruntime`). `check-pkg.sh` fails if any of these files is missing, if a notice lacks its copyright line or licence text, if `faro-service` loads ONNX Runtime from a dylib, or if this Mac's slice of `faro-service` can't load the model or scores solid black, white or grey more than 0.05 from Yahoo's original.
 
-- **A `--dev` package is not safe to use on anyone.** Its `faro-service` is built with the `dev` feature, so it accepts any program running as a logged-in user as the agent. Install it only on a test machine.
+- **A `--dev` package is not safe to rely on.** Its `faro-service` is built with the `dev` feature, so it accepts any program running as a logged-in user as the agent. Install it only on a test machine, or give it to a tester who has been told so ([Development builds for testers](#development-builds-for-testers)).
 - **Every new `--dev` package drops the Screen Recording grant.** Its binaries are signed ad hoc, so each build is a new app to macOS, and the old grant no longer applies even where System Settings still shows Faro Agent switched on. After installing one, open System Settings → Privacy & Security → Screen & System Audio Recording, remove Faro Agent with −, and add it again (`/Library/Faro/Faro Agent.app`). Until then every capture fails with `permission denied: screen_recording`, the agent shows its "Faro can't see the screen" notice, and allies get "Screen Recording is off" (`permission_revoked`, with `never_granted` if the service never saw it granted on this enrollment).
 - **A release package** needs `FARO_SIGN_IDENTITY` (Developer ID Application), `FARO_INSTALLER_IDENTITY` (Developer ID Installer) and `FARO_TEAM_ID`. The package's default `service.toml` sets `ipc.agent_requirement` from the team ID: `org.faro-project.agent`, signed with a Developer ID Application certificate of that team. The service also refuses an agent without the hardened runtime, or one that can be debugged or has an entitlement that lets other code in (`disable-library-validation`, `allow-dyld-environment-variables`, `get-task-allow`), since such an agent could run the user's own code and still pass. `check-pkg.sh` checks a release package's signatures the same way: the agent against the packaged requirement, both programs' hardened runtime, identifiers and team, and the Developer ID Installer signature. `FARO_NOTARY_PROFILE` (a `notarytool` keychain profile) also notarizes and staples it.
 - **The layout is fixed:** programs in `/Library/Faro` (the agent inside `Faro Agent.app`, bundle id `org.faro-project.agent`), the daemon in `/Library/LaunchDaemons` and the **global** LaunchAgent in `/Library/LaunchAgents`, which launchd starts in every account's session. The paths live in `faro_platform_macos::pkg_layout`.
@@ -702,6 +702,8 @@ faro-service (root)                         agent (user session)
 
 A release is built, signed and published by `.github/workflows/release.yml`, from a `vX.Y.Z` or `vX.Y.Z-pre` tag on `main`. `.github/workflows/update-timestamp.yml` keeps the published metadata fresh after that. The scripts both use are in `release/`, and the signing tool is `faro-release` (`crates/faro-update/examples/faro-release.rs`). The keys come from the key ceremony ([KEY-CEREMONY.md](KEY-CEREMONY.md)). Root keys never touch CI.
 
+There are two stages. Until the ceremony and the signing setup are done ([What to set up before the first real release](#what-to-set-up-before-the-first-real-release)), there is no release: a dry run's development builds are the only builds, and a few testers may get them by hand ([Development builds for testers](#development-builds-for-testers)). After that, a tag makes a signed release that updates by itself ([Cutting a release](#cutting-a-release)).
+
 ### Where a release goes
 
 - **The update layout** (PROTOCOL.md §8.1) goes to `https://updates.faro-project.org/`, as plain files: `timestamp.json`, `targets.json`, `roots/<n>.json` and `targets/<name>`. Instances mirror it from there (`updates.upstream`). It is served by GitHub Pages from the public repository `faro-project/updates`. `release/publish-layout.sh` is the only code that knows this: to move the layout, change that script.
@@ -756,7 +758,7 @@ Pages caches files for about 10 minutes. That is fine: the timestamp is re-signe
 | `FARO_UPDATES_URL` | `https://updates.faro-project.org/` |
 | `FARO_RELEASE_ENVIRONMENT`, `FARO_TIMESTAMP_ENVIRONMENT` | none |
 
-A dry run needs none of this.
+A dry run needs none of this, and neither does a development build for a tester ([Development builds for testers](#development-builds-for-testers)).
 
 ### A dry run
 
@@ -766,12 +768,42 @@ gh workflow run release.yml --ref main -f dry_run=true
 
 It builds everything from `main`, but:
 
-- the package is the unsigned development package (`--dev`, with a warning in the run): never install it on anyone;
+- the package is the unsigned development package (`--dev`, with a warning in the run): only for a test machine, or for a tester who has been told what it is ([Development builds for testers](#development-builds-for-testers));
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
 - it also builds four development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `android-apk`, `ally` and `ally-android` jobs). If one of them fails, the run fails and the draft is made without it. There is no Linux client and no Faro Ally for Linux to build, and an iPhone app can't be a download;
 - it publishes no layout and no image. It makes a **draft** GitHub Release named `dry-run-<version>-<run>` with the artifacts, `SHA256SUMS` and `update-layout.tar.gz` (the verified layout and its throwaway root, `dry-run-root.json`). It deletes the previous dry-run draft. Never publish it. Its artifacts (which anyone can download from a public repository) are kept for a day at most, and `publish` deletes them once the draft has them.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
+
+### Development builds for testers
+
+Before the first signed release, a dry run's builds may go to a few people who agreed to test Faro and have been told what they are getting. The key ceremony doesn't have to come first. A development build ships no root of trust and checks for no updates (its log says "no update root of trust; updates are off"), so nothing a tester installs now trusts any key.
+
+**Who.** People who chose to test, on an instance the maintainer runs, and few enough to tell each one in person. Hold the ceremony and cut a signed release before a second instance, and before anyone you can't tell yourself. Faro's own rule holds as always: only someone who chose it for themselves, on their own computer or phone.
+
+**What to tell each tester, before they install:**
+
+- **Its monitoring can be got around.** A development build's service accepts any program running in a logged-in account as the agent, so a program can stand in for Faro Agent and report a locked or sleeping screen. The tester and their allies are trying Faro out. They shouldn't rely on its reports as they would on a release's.
+- **It doesn't update itself.** Every new build is a file you send and they install by hand.
+- **On a Mac, every new build asks for Screen Recording again,** and allies get "Screen Recording is off" until it is allowed ([The macOS installer](#the-macos-installer)). macOS may also refuse to open the package because it is unsigned: an administrator allows it in System Settings → Privacy & Security.
+- **On Android, a new build can't be installed over the last one.** Each dry run signs the APK with a debug key made on that runner, so Android refuses the next one as an update. The tester uninstalls Faro, installs the new APK and enrolls the phone again.
+- **It is replaced by the first signed release, not updated to it** (below).
+
+There is no development build for an iPhone: an iPhone app can't be handed over as a file.
+
+**Handing one over.**
+
+1. Run a dry run of `main` ([above](#a-dry-run)) and open the draft release. Only people who can write to the repository see it.
+2. Download the file and `SHA256SUMS`, and send the tester the file itself with its checksum. Give a tester a build of `main` from a dry run, not a CI artifact of a branch.
+3. Never publish the draft, and never put a development build where anyone else can fetch it.
+
+**Moving a tester to the first signed release.** Nobody has done this yet, because no signed release exists. From the code, a development build has to be removed first, not installed over:
+
+- **Mac:** `sudo /Library/Faro/bin/faro-uninstall`, then install the signed package and enroll the computer again. Installed over a development build, the signed package keeps that build's `service.toml`, which has no `ipc.agent_requirement` (`postinstall` writes the file only when there is none), and a signed service without one refuses every agent (`peer_policy` in `crates/faro-service/src/source/ipc.rs`).
+- **Windows:** uninstall in **Settings → Apps**, then install the signed MSI and enroll again.
+- **Android:** uninstall, install the signed APK and enroll again. Its key is another one, so Android won't install it over a debug build.
+
+**Don't make a root to get to a release sooner.** The first root a package ships is what its installs trust from then on. Root 1 comes from the ceremony, on the air-gapped computer, and from nowhere else.
 
 ### Cutting a release
 
