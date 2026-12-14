@@ -1414,6 +1414,16 @@ impl Run {
             .host
             .as_deref()
             .and_then(|h| hook.decide(h).map(|c| (h.to_owned(), c)));
+        // TODO(lead): send ServiceMsg::BlockWords here. `hook.words()` is the
+        // member's words for the list in force (`BlockScreenHost::words`,
+        // `None` for none); keep what this agent was last sent on `Agent`
+        // (a new field, starting unsent at `on_arrival`) and, when it
+        // differs, send `BlockWords` (or its "none" form) before the
+        // `Blocked` below. This runs on every front-tab report and, through
+        // `resync_blocks`, on every deadline tick, so an agent gets the words
+        // when it first reports a tab after connecting and soon after they
+        // change; `hook.words_feed()` can wake the loop at once instead.
+        // Never log them.
         let msg = match (decision, a.blocked.as_deref()) {
             (Some((host, category)), now) if now != Some(host.as_str()) => {
                 a.blocked = Some(host.clone());

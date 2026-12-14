@@ -41,7 +41,7 @@ pub use self::core::{
     capture_stall_ms, PauseRequest, ABSENCE_RERAISE_MS, ABSENT_IN_WINDOW_MS, AGENT_ABSENT_MS,
     MAX_PAUSE, SCREEN_RECORDING,
 };
-pub use blocking::{EffectiveFilter, BLOCK_TICK};
+pub use blocking::{BlockWords, EffectiveFilter, BLOCK_TICK};
 pub use dns::{DnsSetup, StandaloneResolver};
 pub use goodbye::{say_goodbye, GoodbyeError, GoodbyeOptions, GoodbyeOutcome};
 pub use spawn::AgentSpawn;
@@ -733,6 +733,16 @@ impl Service {
         self.block_links.filter.clone()
     }
 
+    /// The words and art the member chose for their own block screen
+    /// (BLOCKING.md §9.1), for the list in force, or `None`: what an agent
+    /// draws on the block screen. The current value is there to read when
+    /// an agent connects (`borrow`), and it changes, after the block list
+    /// state is saved, when a list with other words (or none) is taken.
+    /// For the member's own block screen only: never report or log it.
+    pub fn block_words(&self) -> watch::Receiver<Option<BlockWords>> {
+        self.block_links.words.clone()
+    }
+
     /// A handle for reporting things the OS tells the service about
     /// itself (the Windows service control handler), usable while
     /// [`Service::run`] runs.
@@ -786,6 +796,7 @@ impl Service {
         // Layer 2: the block screen's decisions, counts and bypass check.
         let layer_two = screen::LayerTwo::new(
             block_links.filter.clone(),
+            block_links.words.clone(),
             swaps.clone(),
             clock.clone(),
             control_tx.clone(),
@@ -1114,6 +1125,7 @@ impl Service {
         let control = self.control_tx.clone();
         let status = self.status_rx.clone();
         let filter = self.filter();
+        let words = self.block_words();
         let pokes = self.pokes.clone();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let join = tokio::spawn(self.run(async move {
@@ -1126,6 +1138,7 @@ impl Service {
             status,
             pokes,
             filter,
+            words,
         }
     }
 }
@@ -1337,12 +1350,18 @@ pub struct ServiceHandle {
     status: watch::Receiver<ServiceStatus>,
     pokes: Pokes,
     filter: watch::Receiver<EffectiveFilter>,
+    words: watch::Receiver<Option<BlockWords>>,
 }
 
 impl ServiceHandle {
     /// [`Service::filter`].
     pub fn filter(&self) -> watch::Receiver<EffectiveFilter> {
         self.filter.clone()
+    }
+
+    /// [`Service::block_words`].
+    pub fn block_words(&self) -> watch::Receiver<Option<BlockWords>> {
+        self.words.clone()
     }
 
     /// The latest status.

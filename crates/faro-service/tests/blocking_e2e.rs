@@ -12,9 +12,10 @@ mod e2e_support;
 
 use axum::http::{Method, StatusCode};
 use e2e_support::*;
-use faro_crypto::{seal_block_list, verify_signed, Recipient};
+use faro_crypto::{seal_block_list_with_screen, verify_signed, Recipient};
 use faro_proto::block::{device_recipient, BlockList, DeviceInboxKey, SealedBlockList};
 use faro_proto::keys::Signed;
+use faro_proto::screen::BlockScreen;
 use faro_proto::{EncPublicKey, EventKind, Hash32, SignPublicKey, Urgency};
 use std::time::Duration;
 
@@ -47,6 +48,20 @@ async fn save(
     prev: Option<&SealedBlockList>,
     sites: &[&str],
 ) -> SealedBlockList {
+    save_with_words(w, dev, key, prev, sites, None).await
+}
+
+/// [`save`], with the member's block screen of `words` (a passage, and the
+/// engravings) when there are some, as the web app seals it (PROTOCOL.md
+/// §12.6).
+async fn save_with_words(
+    w: &World,
+    dev: &Device,
+    key: &EncPublicKey,
+    prev: Option<&SealedBlockList>,
+    sites: &[&str],
+    words: Option<&str>,
+) -> SealedBlockList {
     let (version, prev_hash) = prev.map_or((1, Hash32::ZERO), |p| (p.version + 1, p.hash));
     let list = w.member_keys.sign.endorse(BlockList {
         instance_id: w.t.instance_id(),
@@ -59,8 +74,21 @@ async fn save(
         sites: sites.iter().map(|s| s.to_string()).collect(),
         allowed: vec![],
     });
-    let sealed = seal_block_list(
+    let screen = words.map(|passage| {
+        w.member_keys.sign.endorse(BlockScreen {
+            instance_id: list.body.instance_id.clone(),
+            member_id: list.body.member_id.clone(),
+            list_version: list.body.version,
+            list_hash: list.body.hash(),
+            passage: passage.into(),
+            reference: "1 Corinthians 10:13".into(),
+            source: "BSB".into(),
+            art: "engravings".into(),
+        })
+    });
+    let sealed = seal_block_list_with_screen(
         &list,
+        screen.as_ref(),
         &[
             Recipient {
                 user_id: device_recipient(&dev.enrollment.device_id),
@@ -191,6 +219,94 @@ async fn a_block_list_reaches_the_device_and_an_unblock_waits_announced_urgent()
         s.blocking.waiting.is_empty()
     })
     .await;
+    dev.shutdown().await;
+}
+
+/// How many `settings_change` events allies see from `dev`.
+async fn settings_changes(w: &World, dev: &Device) -> usize {
+    w.feed_events(&w.member_session)
+        .await
+        .into_iter()
+        .filter(|e| e.device_id == dev.enrollment.device_id && e.kind == EventKind::SettingsChange)
+        .count()
+}
+
+/// The member's words reach the runtime with the list they were signed
+/// for, for the block screen (BLOCKING.md §9.1): there after a list with a
+/// screen, gone after one without. They change nothing that is reported:
+/// no `settings_change`, and nothing in the status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_member_s_words_follow_the_list_and_tell_nobody() {
+    let w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.wait("inbox key published", |s| s.blocking.inbox_key_published)
+        .await;
+    let key = inbox_key(&w, &dev).await;
+    let words = dev.handle().block_words();
+    assert_eq!(*words.borrow(), None);
+
+    const PASSAGE: &str = "No temptation has overtaken you except what is common to man.";
+    let v1 = save_with_words(&w, &dev, &key, None, &["blocked.example"], Some(PASSAGE)).await;
+    heartbeat_until(&dev, "list 1", |s| s.blocking.list_version == Some(1)).await;
+    let mut rx = words.clone();
+    let got = tokio::time::timeout(Duration::from_secs(10), rx.wait_for(Option::is_some))
+        .await
+        .expect("the words")
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert_eq!(got.passage, PASSAGE);
+    assert_eq!(got.reference, "1 Corinthians 10:13");
+    assert_eq!(got.source, "BSB");
+    assert_eq!(got.art, "engravings");
+    let status = format!("{:?}", dev.status());
+    assert!(!status.contains("temptation"), "the status names the words");
+
+    // Only the words change: no settings_change beyond list 1's.
+    let mut first = 0;
+    for _ in 0..100 {
+        dev.upload_all().await;
+        first = settings_changes(&w, &dev).await;
+        if first > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(first > 0, "list 1 announced");
+    let v2 = save_with_words(
+        &w,
+        &dev,
+        &key,
+        Some(&v1),
+        &["blocked.example"],
+        Some("Be still."),
+    )
+    .await;
+    heartbeat_until(&dev, "list 2", |s| s.blocking.list_version == Some(2)).await;
+    let got = tokio::time::timeout(
+        Duration::from_secs(10),
+        rx.wait_for(|w| w.as_ref().is_some_and(|w| w.passage == "Be still.")),
+    )
+    .await
+    .expect("the new words")
+    .unwrap()
+    .clone();
+    assert!(got.is_some());
+    assert!(dev.status().blocking.waiting.is_empty());
+    dev.upload_all().await;
+    assert_eq!(
+        settings_changes(&w, &dev).await,
+        first,
+        "a words-only list was announced"
+    );
+
+    // A list without a screen: none.
+    save(&w, &dev, &key, Some(&v2), &["blocked.example"]).await;
+    heartbeat_until(&dev, "list 3", |s| s.blocking.list_version == Some(3)).await;
+    tokio::time::timeout(Duration::from_secs(10), rx.wait_for(Option::is_none))
+        .await
+        .expect("the words gone")
+        .unwrap();
     dev.shutdown().await;
 }
 

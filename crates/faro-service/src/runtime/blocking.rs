@@ -12,7 +12,8 @@
 //!                                                                  │  └─ PUT  /v1/devices/self/inbox-key
 //!                         Control::BlockEvents ◀───────────────────┤
 //!  core: seals settings_change events, answers what it committed ──┘
-//!  watch: EffectiveFilter (resolver #317/#318, block screen #319), block_list_applied (heartbeat)
+//!  watch: EffectiveFilter (resolver #317/#318, block screen #319), block_list_applied (heartbeat),
+//!         BlockWords (the member's words on their own block screen, BLOCKING.md §9.1)
 //! ```
 //!
 //! # The rules it keeps
@@ -102,6 +103,49 @@ pub struct EffectiveFilter {
     pub list_version: Option<u64>,
 }
 
+/// The words and art the member chose for their own block screen
+/// (BLOCKING.md §9.1, PROTOCOL.md §12.6), for the list in force: what an
+/// agent draws under "Words you chose for this moment". Only from a screen
+/// that verified under the pinned member key and was made for that list
+/// (`faro_core::blocklist::BlockState::screen`).
+///
+/// It is the member's own voice: it goes to their block screen and nowhere
+/// else, never into a report, an event, the status or a log. `Debug`
+/// leaves the passage out for that reason.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BlockWords {
+    /// The words in full, one line, at most 600 characters; may be empty
+    /// when the member chose only art.
+    pub passage: String,
+    /// Shown under the passage (`1 Corinthians 10:13`); may be empty.
+    pub reference: String,
+    /// Shown after the reference (`BSB`); may be empty.
+    pub source: String,
+    /// The art set's name (`faro_proto::screen::ArtSet::from_name`; one this
+    /// build doesn't know is no picture).
+    pub art: String,
+}
+
+impl std::fmt::Debug for BlockWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockWords")
+            .field("passage_chars", &self.passage.chars().count())
+            .field("art", &self.art)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BlockWords {
+    fn of(state: &BlockState) -> Option<BlockWords> {
+        state.screen().map(|s| BlockWords {
+            passage: s.passage.clone(),
+            reference: s.reference.clone(),
+            source: s.source.clone(),
+            art: s.art.clone(),
+        })
+    }
+}
+
 /// What the network tasks tell the blocker.
 #[derive(Debug, Clone)]
 pub enum BlockMsg {
@@ -123,6 +167,9 @@ pub struct BlockLinks {
     /// The version to put in heartbeats as `block_list_applied`.
     pub applied: watch::Receiver<Option<u64>>,
     pub filter: watch::Receiver<EffectiveFilter>,
+    /// The member's words for the list in force, or `None`. Changes only
+    /// after the block list state is saved, like `filter`.
+    pub words: watch::Receiver<Option<BlockWords>>,
 }
 
 /// What the blocker needs.
@@ -163,6 +210,7 @@ pub struct Blocker {
     rx: mpsc::Receiver<BlockMsg>,
     applied_tx: watch::Sender<Option<u64>>,
     filter_tx: watch::Sender<EffectiveFilter>,
+    words_tx: watch::Sender<Option<BlockWords>>,
 }
 
 fn new_id() -> String {
@@ -229,6 +277,7 @@ impl Blocker {
         let (tx, rx) = mpsc::channel(16);
         let (applied_tx, applied) = watch::channel(state.applied_version());
         let (filter_tx, filter) = watch::channel(effective(&state, instance_host.clone()));
+        let (words_tx, words) = watch::channel(BlockWords::of(&state));
         let now = Instant::now();
         let b = Blocker {
             p,
@@ -249,6 +298,7 @@ impl Blocker {
             rx,
             applied_tx,
             filter_tx,
+            words_tx,
         };
         b.report();
         Ok((
@@ -257,6 +307,7 @@ impl Blocker {
                 tx,
                 applied,
                 filter,
+                words,
             },
         ))
     }
@@ -476,6 +527,13 @@ impl Blocker {
         self.filter_tx.send_if_modified(|f| {
             let changed = *f != filter;
             *f = filter;
+            changed
+        });
+        // The words tell nobody: nothing here reports or logs them.
+        let words = BlockWords::of(&self.state);
+        self.words_tx.send_if_modified(|w| {
+            let changed = *w != words;
+            *w = words;
             changed
         });
         self.report();
