@@ -40,14 +40,16 @@ fn main() {
         handle: 0,
         frame,
     };
-    screen.show("example.com", &over).expect("show");
+    screen
+        .show("example.com", &over, &Default::default())
+        .expect("show");
     println!("showing over {frame:?} for {secs}s");
 
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(200));
         // Show again now and then, as the agent does on each check.
-        let _ = screen.show("example.com", &over);
+        let _ = screen.show("example.com", &over, &Default::default());
         for _ in 0..screen.take_went_back() {
             println!("go back");
         }

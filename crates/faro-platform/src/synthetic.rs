@@ -256,6 +256,8 @@ pub struct BlockScreenLog {
     pub went_back: u32,
     /// "Reach out" presses the test makes, taken by `take_reach_out`.
     pub reach_out: u32,
+    /// What the member chose, as the last `show` was given it.
+    pub chosen: crate::Chosen,
 }
 
 /// A [`crate::BlockScreen`] that only records, for tests of the agent.
@@ -288,12 +290,18 @@ impl SyntheticBlockScreen {
 }
 
 impl crate::BlockScreen for SyntheticBlockScreen {
-    fn show(&mut self, host: &str, over: &crate::BrowserWindow) -> Result<()> {
+    fn show(
+        &mut self,
+        host: &str,
+        over: &crate::BrowserWindow,
+        chosen: &crate::Chosen,
+    ) -> Result<()> {
         let mut l = self.0.lock().expect("synthetic block screen poisoned");
         if l.shown.is_none() {
             l.times_shown += 1;
         }
         l.shown = Some((host.to_owned(), *over));
+        l.chosen = chosen.clone();
         Ok(())
     }
     fn hide(&mut self) {

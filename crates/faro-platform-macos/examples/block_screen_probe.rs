@@ -132,7 +132,7 @@ fn main() {
             };
             match window {
                 Some(w) => {
-                    if let Err(e) = screen.show("example.com", &w) {
+                    if let Err(e) = screen.show("example.com", &w, &Default::default()) {
                         eprintln!("show: {e}");
                     }
                 }

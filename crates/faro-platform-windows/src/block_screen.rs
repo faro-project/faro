@@ -67,7 +67,9 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use crate::theme::{draw_text, fill, font, mono_face, round_rect, Colours, Metrics, WRAP};
 use faro_platform::block_screen::{headline, BODY, EYEBROW, GO_BACK, REACH_OUT};
-use faro_platform::{BlockScreen, BrowserWindow, Placement, PlatformError, Result, ScreenRect};
+use faro_platform::{
+    BlockScreen, BrowserWindow, Chosen, Placement, PlatformError, Result, ScreenRect,
+};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -226,7 +228,7 @@ impl Drop for WinBlockScreen {
 }
 
 impl BlockScreen for WinBlockScreen {
-    fn show(&mut self, host: &str, over: &BrowserWindow) -> Result<()> {
+    fn show(&mut self, host: &str, over: &BrowserWindow, _chosen: &Chosen) -> Result<()> {
         if !over.frame.is_usable() {
             return Err(PlatformError::Unavailable(
                 "the browser window has no usable frame".into(),
@@ -1105,7 +1107,7 @@ mod tests {
             handle: 0,
             frame: ScreenRect::new(0.0, 0.0, 0.0, 0.0),
         };
-        assert!(s.show("example.com", &w).is_err());
+        assert!(s.show("example.com", &w, &Chosen::default()).is_err());
         assert_eq!(s.take_went_back(), 0);
         assert_eq!(s.take_reach_out(), 0);
     }
@@ -1122,8 +1124,8 @@ mod tests {
             handle: 0,
             frame: ScreenRect::new(50.0, 50.0, 400.0, 300.0),
         };
-        s.show("example.com", &w).unwrap();
-        s.show("example.org", &w).unwrap();
+        s.show("example.com", &w, &Chosen::default()).unwrap();
+        s.show("example.org", &w, &Chosen::default()).unwrap();
         s.hide();
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(s.take_went_back(), 0);
@@ -1144,7 +1146,7 @@ mod tests {
             handle: 0,
             frame,
         };
-        s.show("example.com", &w).unwrap();
+        s.show("example.com", &w, &Chosen::default()).unwrap();
         let hwnd = HWND(s.shared.hwnd.load(Ordering::SeqCst) as *mut c_void);
         let mut got = None;
         for _ in 0..40 {

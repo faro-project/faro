@@ -74,7 +74,7 @@ use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSS
 
 use faro_platform::{
     block_screen::{headline, Palette, Rgb, BODY, EYEBROW, GO_BACK, REACH_OUT},
-    BlockScreen, BrowserWindow, Placement, PlatformError, Result, ScreenRect,
+    BlockScreen, BrowserWindow, Chosen, Placement, PlatformError, Result, ScreenRect,
 };
 
 /// `kVK_ANSI_LeftBracket`.
@@ -130,7 +130,7 @@ impl MacBlockScreen {
 }
 
 impl BlockScreen for MacBlockScreen {
-    fn show(&mut self, host: &str, over: &BrowserWindow) -> Result<()> {
+    fn show(&mut self, host: &str, over: &BrowserWindow, _chosen: &Chosen) -> Result<()> {
         if !over.frame.is_usable() {
             return Err(PlatformError::Unavailable(
                 "the browser window has no usable frame".into(),
@@ -668,7 +668,7 @@ mod tests {
             handle: 0,
             frame: ScreenRect::new(0.0, 0.0, 0.0, 0.0),
         };
-        assert!(s.show("example.com", &w).is_err());
+        assert!(s.show("example.com", &w, &Chosen::default()).is_err());
         assert_eq!(s.take_went_back(), 0);
         assert_eq!(s.take_reach_out(), 0);
     }

@@ -1248,6 +1248,7 @@ name = "faro-agent"
 version = "0.7.5-beta.1"
 dependencies = [
  "clap",
+ "faro-art",
  "faro-client",
  "faro-ipc",
  "faro-platform",
