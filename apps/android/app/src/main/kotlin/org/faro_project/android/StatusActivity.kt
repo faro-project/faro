@@ -40,13 +40,14 @@ class StatusActivity : ComponentActivity() {
     private var sending by mutableStateOf(false)
     private var confirming by mutableStateOf(false)
     private var answer by mutableStateOf<ReachOutAnswer?>(null)
+    private val vpnConsent = SetupActions.vpnConsent(this) { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val actions = StatusActions(
             enroll = { startActivity(Intent(this, EnrollActivity::class.java)) },
-            fix = { (fix as? Fix.Setup)?.let { SetupActions.launch(this, it.step) } },
+            fix = { (fix as? Fix.Setup)?.let { SetupActions.launch(this, it.step, vpnConsent) } },
             reachOut = { if (!sending) confirming = true },
             confirmReachOut = { confirming = false; sendReachOut() },
             chooseOnWeb = { confirming = false; openWebReachOut() },

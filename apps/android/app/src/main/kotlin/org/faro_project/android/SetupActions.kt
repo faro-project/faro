@@ -2,27 +2,55 @@ package org.faro_project.android
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 
 /** The system screens that fix each missing permission. Each one only turns something on. */
 object SetupActions {
-    fun launch(activity: Activity, step: SetupStep) {
+    fun launch(activity: Activity, step: SetupStep, vpnConsent: ActivityResultLauncher<Intent>) {
         when (step) {
             SetupStep.NOTIFICATIONS -> activity.startActivity(SetupActivity.intent(activity))
             SetupStep.ACCESSIBILITY -> openAccessibility(activity)
             SetupStep.DEVICE_ADMIN -> requestAdmin(activity)
             SetupStep.BATTERY -> requestBattery(activity)
-            SetupStep.VPN -> requestVpn(activity)
+            SetupStep.VPN -> requestVpn(activity, vpnConsent)
         }
     }
 
-    /** The system's own question about the VPN, then the tunnel starts; nothing leaves the phone by it. */
-    fun requestVpn(activity: Activity) {
+    /**
+     * Registers Android's question about the VPN for [activity]; call it while the activity is being
+     * created. When the member agrees the tunnel starts (nothing leaves the phone by it), and [after]
+     * runs whatever the answer was.
+     */
+    fun vpnConsent(activity: ComponentActivity, after: () -> Unit): ActivityResultLauncher<Intent> =
+        activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) FaroVpnService.start(activity)
+            after()
+        }
+
+    /**
+     * Asks the system's own question about the VPN, through [consent] (see [vpnConsent]). It has to
+     * be started for a result: Android's dialog learns who is asking from that, and closes at once
+     * without asking anything when it is started any other way.
+     */
+    fun requestVpn(activity: Activity, consent: ActivityResultLauncher<Intent>) {
         val ask = VpnService.prepare(activity)
-        if (ask != null) activity.startActivity(ask) else FaroVpnService.start(activity)
+        if (ask == null) {
+            FaroVpnService.start(activity)
+            return
+        }
+        try {
+            consent.launch(ask)
+        } catch (_: ActivityNotFoundException) {
+            // A phone without Android's VPN dialog: the VPN settings are the only other way in.
+            openVpnSettings(activity)
+        }
     }
 
     /** Where Always-on VPN is turned on (Android lets only the member do it). */

@@ -1,6 +1,10 @@
 package org.faro_project.android
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.android.resources.NightMode
@@ -101,6 +105,20 @@ class ScreensTest {
     @Test
     fun enrollLink() = both {
         EnrollScreen(EnrollUi.Input(link = "", code = ""), EnrollActions())
+    }
+
+    /** The scanner over a still (a pale wall above a darker desk) in place of the camera. */
+    @Test
+    fun enrollScanning() {
+        val phone = DeviceConfig.PIXEL_5.copy(softButtons = false)
+        paparazzi.unsafeUpdateConfig(deviceConfig = phone)
+        paparazzi.snapshot {
+            FaroTheme(dark = false) {
+                EnrollScreen(EnrollUi.Scanning, EnrollActions()) { modifier ->
+                    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xFFDDDAD3), Color(0xFF8E8A82)))))
+                }
+            }
+        }
     }
 
     @Test
