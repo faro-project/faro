@@ -232,13 +232,33 @@ pub(crate) fn is_certificate_error(e: &reqwest::Error) -> bool {
     )
 }
 
+/// A certificate refused as expired or not valid yet, by this device's
+/// clock.
+fn is_out_of_date(e: &rustls::Error) -> bool {
+    use rustls::CertificateError as C;
+    matches!(
+        e,
+        rustls::Error::InvalidCertificate(
+            C::Expired | C::ExpiredContext { .. } | C::NotValidYet | C::NotValidYetContext { .. }
+        )
+    )
+}
+
 /// What a transport error says to a person: a certificate that couldn't be
 /// verified, or the network failure with its innermost cause (reqwest's own
 /// message is only "error sending request for url (…)").
 pub(crate) fn describe_transport(e: &reqwest::Error) -> String {
     if is_certificate_error(e) {
-        let why = rustls_error(e).map(ToString::to_string).unwrap_or_default();
-        return format!("couldn't verify the instance's certificate ({why})");
+        let err = rustls_error(e);
+        let why = err.map(ToString::to_string).unwrap_or_default();
+        // Judged by this device's clock, which may be the thing that's
+        // wrong: no answer got through to correct it.
+        let dates = if err.is_some_and(is_out_of_date) {
+            "; if this device's date and time are wrong, set them right"
+        } else {
+            ""
+        };
+        return format!("couldn't verify the instance's certificate ({why}){dates}");
     }
     let mut cause: Option<String> = None;
     let mut cur = std::error::Error::source(e);
@@ -425,6 +445,44 @@ mod tests {
         let client = InstanceClient::new(base, clock, &opts).unwrap();
         let e = client.well_known().await.unwrap_err();
         assert!(matches!(e, ClientError::Json(_)), "{e:?}");
+    }
+
+    /// A certificate that isn't valid yet by this device's clock (as when
+    /// the clock is far behind): the message says the date may be wrong.
+    /// An untrusted one says nothing of dates.
+    #[tokio::test]
+    async fn a_certificate_out_of_date_points_at_the_clock() {
+        let good = pki();
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca.self_signed(&ca_key).unwrap();
+        let leaf_key = KeyPair::generate().unwrap();
+        let mut leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        leaf.not_before = rcgen::date_time_ymd(2099, 1, 1);
+        leaf.not_after = rcgen::date_time_ymd(2100, 1, 1);
+        let leaf = leaf.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+        let future = Pki {
+            ca_pem: ca.pem(),
+            leaf: leaf.der().clone(),
+            leaf_key: leaf_key.serialize_der(),
+        };
+        for (pki, dates) in [(&future, true), (&good, false)] {
+            let port = tls_server(pki).await;
+            let base = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+            let ca = tempfile::NamedTempFile::new().unwrap();
+            // Only the out-of-date one's root is trusted.
+            std::fs::write(ca.path(), &future.ca_pem).unwrap();
+            let opts = ClientOptions {
+                ca_file: Some(ca.path().to_owned()),
+                ..ClientOptions::default()
+            };
+            let client = InstanceClient::new(base, Arc::new(SystemClock::new()), &opts).unwrap();
+            let e = client.well_known().await.unwrap_err();
+            assert!(e.is_certificate(), "{e:?}");
+            let m = e.to_string();
+            assert_eq!(m.contains("date and time are wrong"), dates, "{m}");
+        }
     }
 
     /// A `localhost` certificate signed by its own key: refused by the

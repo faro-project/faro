@@ -173,3 +173,90 @@ async fn the_date_header_corrects_request_timestamps() {
     assert_eq!(ts(0), NOW_MS);
     assert_eq!(ts(1), NOW_MS + ahead);
 }
+
+/// A device call refused for its timestamp (`401 clock_skew`) whose answer
+/// teaches the offset is sent once more, corrected, within the same call;
+/// a phone whose clock is 20 minutes off is not refused for it.
+#[tokio::test]
+async fn a_refused_timestamp_is_sent_again_corrected() {
+    for off in [20 * 60 * 1000, -20 * 60 * 1000] {
+        let (base, seen) = serve(move |n| match n {
+            0 => response(
+                "401 Unauthorized",
+                &format!("date: {}\r\n", http_date(NOW_MS + off)),
+                br#"{"error":"clock_skew","message":"request timestamp is too far from server time"}"#,
+            ),
+            _ => response(
+                "404 Not Found",
+                &format!("date: {}\r\n", http_date(NOW_MS + off)),
+                br#"{"error":"not_found","message":""}"#,
+            ),
+        })
+        .await;
+        let c = client(&base);
+        let e = c.device_self().await.unwrap_err();
+        assert_eq!(e.status(), Some(reqwest::StatusCode::NOT_FOUND), "{e:?}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "one call, sent twice");
+        let ts = |i: usize| -> i64 {
+            header(&seen[i], auth_headers::TIMESTAMP)
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!((ts(0), ts(1)), (NOW_MS, NOW_MS + off));
+        assert_eq!(c.device_clock_skew(), Some(-off));
+    }
+}
+
+/// Refused again although corrected (or with no `Date` to learn from): the
+/// refusal is the answer, after at most one more send.
+#[tokio::test]
+async fn a_refused_timestamp_is_sent_again_only_once() {
+    let off = 20 * 60 * 1000;
+    let (base, seen) = serve(move |n| {
+        response(
+            "401 Unauthorized",
+            // A `Date` that moves on each answer: still never a third send.
+            &format!("date: {}\r\n", http_date(NOW_MS + off * (n as i64 + 1))),
+            br#"{"error":"clock_skew","message":""}"#,
+        )
+    })
+    .await;
+    let e = client(&base).device_self().await.unwrap_err();
+    assert!(e.is_clock_skew(), "{e:?}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    let (base, seen) = serve(|_| {
+        response(
+            "401 Unauthorized",
+            "",
+            br#"{"error":"clock_skew","message":""}"#,
+        )
+    })
+    .await;
+    let c = client(&base);
+    let e = c.device_self().await.unwrap_err();
+    assert!(e.is_clock_skew(), "{e:?}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "nothing learned, nothing resent"
+    );
+    assert_eq!(c.device_clock_skew(), None);
+}
+
+/// The person is told only beyond `ClockGuard`'s threshold, the one at
+/// which allies are told; requests are corrected well below it.
+#[test]
+fn the_person_is_told_from_the_clock_guard_threshold() {
+    use faro_client::client::device_clock_skew;
+    let limit = faro_core::clock::ClockGuardConfig::default().server_threshold_ms;
+    assert_eq!(device_clock_skew(0), None);
+    assert_eq!(device_clock_skew(limit), None);
+    assert_eq!(device_clock_skew(-limit), None);
+    // The instance is ahead: the device is slow.
+    assert_eq!(device_clock_skew(limit + 1), Some(-limit - 1));
+    assert_eq!(device_clock_skew(-limit - 1), Some(limit + 1));
+    assert_eq!(device_clock_skew(i64::MIN), Some(i64::MAX));
+}

@@ -145,7 +145,7 @@ impl InstanceClient {
             Ok(socket) => Ok(LiveStream { socket }),
             Err(UpgradeFailed::Transport(e)) => Err(ClientError::Transport(e)),
             Err(UpgradeFailed::Refused(resp)) => {
-                self.observe_date(response_date_ms(&resp));
+                let _ = self.observe_date(response_date_ms(&resp));
                 Err(self.api_error(*resp).await)
             }
         }
