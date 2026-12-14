@@ -256,6 +256,15 @@ async fn a_list_saved_while_the_screen_is_off_arrives_when_it_comes_on() {
 
     core.session_changed(faro_android::SessionEvent::DisplaySleep);
     core.session_changed(faro_android::SessionEvent::Locked);
+    // The screen going off is itself a change of state, and the runtime
+    // sends a heartbeat for it. Wait for that one to be answered before
+    // saving, or it would fetch the new list and prove nothing about the
+    // connection.
+    eventually("the heartbeat for the locked screen", async || {
+        let state = core.service_status()?.last_heartbeat_state;
+        (state == Some(faro_proto::api::DeviceState::Locked)).then_some(())
+    })
+    .await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     save(
         &w,
