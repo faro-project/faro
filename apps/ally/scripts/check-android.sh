@@ -12,6 +12,8 @@
 #   web view is transparent until its page has drawn, so the app starts and
 #   reloads without a flash of white (`--bg` in web/src/app.css is the
 #   colour; the two are compared);
+# - the launcher icon is the Faro app's lighthouse on charcoal, not Tauri's
+#   default icon;
 # - no resource file has "--" inside a comment, which stops the build;
 # - push (the plugin in apps/ally/plugins/push/android): Firebase makes no
 #   token until the person turns push on, no google-services.json is in the
@@ -113,6 +115,28 @@ for channel in CHANNEL_URGENT CHANNEL_OTHER; do
     [ -n "$theirs" ] && [ "$ours" = "$theirs" ] \
         || fail "$fcm_kt: $channel is $ours, and the relay's is $theirs"
 done
+
+# The launcher icon: the lighthouse on charcoal, not Tauri's own icon, which
+# `tauri android init` puts back as PNGs in the mipmap folders.
+icon=src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+for layer in 'background android:drawable="@color/ic_launcher_background"' \
+    'foreground android:drawable="@drawable/ic_launcher_foreground"' \
+    'monochrome android:drawable="@drawable/ic_launcher_monochrome"'; do
+    grep -Fq "<$layer" "$icon" 2>/dev/null || fail "$icon: the launcher icon lacks <$layer>"
+done
+grep -Fq '<color name="ic_launcher_background">#FF181818</color>' src/main/res/values/colors.xml \
+    || fail "src/main/res/values/colors.xml: ic_launcher_background must be #FF181818 (charcoal)"
+faro_icon=../../../../../android/app/src/main/res/drawable
+for drawing in ic_launcher_foreground ic_launcher_monochrome; do
+    # The same paths as the Faro app's icon; only the comment at the top differs.
+    if [ "$(grep -F 'android:pathData' "src/main/res/drawable/$drawing.xml" 2>/dev/null)" \
+        != "$(grep -F 'android:pathData' "$faro_icon/$drawing.xml")" ]; then
+        fail "src/main/res/drawable/$drawing.xml: not the Faro app's drawing ($faro_icon/$drawing.xml)"
+    fi
+done
+if [ -n "$(find src/main/res -name 'ic_launcher*.png')" ]; then
+    fail "src/main/res: launcher icon PNGs are back (Tauri's default icon); the icon is the adaptive one"
+fi
 
 # The resource compiler refuses "--" inside an XML comment, and a comment
 # that names a CSS variable has one. The build would say so, minutes later.
