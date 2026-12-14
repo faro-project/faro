@@ -324,7 +324,7 @@ impl Ui {
             ));
         }
         entries.push(item(ID_NOTICE, SHOW_NOTICE, true));
-        if self.on_enroll.get().is_some() {
+        if s.enroll && self.on_enroll.get().is_some() {
             entries.push(item(ID_ENROLL, ENROLL, true));
         }
         if s.report.is_some() {

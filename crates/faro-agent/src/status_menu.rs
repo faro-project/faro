@@ -96,6 +96,10 @@ pub struct StatusMenu {
     pub web_app: Option<String>,
     /// The line is a problem (shown as a warning).
     pub problem: bool,
+    /// "Enroll this computer…" is offered: only for a computer that is not
+    /// enrolled. Every other state (waiting for approval, approved and
+    /// connected, the service missing, nothing known yet) hides it.
+    pub enroll: bool,
     /// "Reach out to my allies…" ([`crate::reach_out`]).
     pub reach_out: ReachOutItem,
     /// Website blocking, under the status line: the web filter, then the
@@ -169,6 +173,7 @@ fn plain(line: &str, hint: Option<String>) -> StatusMenu {
         fix: None,
         web_app: None,
         problem: false,
+        enroll: false,
         reach_out: ReachOutItem::default(),
         web: Vec::new(),
     }
@@ -181,6 +186,7 @@ fn problem(line: impl Into<String>, hint: impl Into<String>) -> StatusMenu {
         fix: None,
         web_app: None,
         problem: true,
+        enroll: false,
         reach_out: ReachOutItem::default(),
         web: Vec::new(),
     }
@@ -464,14 +470,17 @@ fn when_words(at_ms: i64, now_ms: i64, utc_offset_secs: i64) -> String {
 
 fn not_connected(e: &Enrollment) -> StatusMenu {
     match e {
-        Enrollment::NotEnrolled => plain(
-            "Not enrolled",
-            Some(format!(
-                "Faro monitors nothing on this {COMPUTER} yet. To enroll it, create an \
-                 enrollment code on the Computers page of your Faro web app, then choose \
-                 Enroll this computer\u{2026} in this menu and paste the link."
-            )),
-        ),
+        Enrollment::NotEnrolled => StatusMenu {
+            enroll: true,
+            ..plain(
+                "Not enrolled",
+                Some(format!(
+                    "Faro monitors nothing on this {COMPUTER} yet. To enroll it, create an \
+                     enrollment code on the Computers page of your Faro web app, then choose \
+                     Enroll this computer\u{2026} in this menu and paste the link."
+                )),
+            )
+        },
         Enrollment::AwaitingApproval { name, url } => {
             let computers = web_app_url(url, "computers");
             StatusMenu {
@@ -966,6 +975,78 @@ mod tests {
         let s = e(Err("connection refused"));
         assert_eq!(s.line, "The Faro service isn't running");
         assert!(s.problem);
+    }
+
+    /// "Enroll this computer…" is for a computer that is not enrolled, and
+    /// for no other state: not while it waits for approval, not once it is
+    /// approved or connected, not while the service is missing or unknown.
+    #[test]
+    fn enrolling_is_offered_only_to_a_computer_that_is_not_enrolled() {
+        let offered = |seen: &Seen| status_menu(seen, 0, 0).enroll;
+        let not_connected =
+            |s: Result<&EnrollStatus, &str>| Seen::NotConnected(Enrollment::from_status(s));
+
+        assert!(offered(&not_connected(Ok(&enroll(false, false)))));
+        // Not enrolled, whatever the endorsement flag says.
+        assert!(offered(&not_connected(Ok(&enroll(false, true)))));
+
+        assert!(!offered(&Seen::Starting));
+        assert!(!offered(&not_connected(Ok(&enroll(true, false)))));
+        assert!(!offered(&not_connected(Ok(&enroll(true, true)))));
+        assert!(!offered(&not_connected(Err("connection refused"))));
+
+        // Connected: the computer is enrolled and approved, in every state
+        // the status line can show.
+        let states = [
+            running(),
+            MemberStatus {
+                phase: ServicePhase::ShuttingDown,
+                ..running()
+            },
+            MemberStatus {
+                identity_mismatch: true,
+                ..running()
+            },
+            MemberStatus {
+                screen_recording: Some(WirePermissionState::Denied),
+                ..running()
+            },
+            MemberStatus {
+                unreachable_since_ms: Some(1),
+                ..running()
+            },
+            MemberStatus {
+                capture: Some(CaptureState::Paused),
+                ..running()
+            },
+            MemberStatus {
+                capture: Some(CaptureState::NotStarted),
+                ..running()
+            },
+            MemberStatus::default(),
+        ];
+        for m in states {
+            assert!(!offered(&Seen::Connected(m.clone())), "{m:?}");
+        }
+    }
+
+    /// The words on each state's menu, for the maintainer's question: what
+    /// does a computer in each state show instead of the enroll item?
+    #[test]
+    fn each_enrollment_state_says_where_it_stands() {
+        let line = |seen: Seen| status_menu(&seen, 0, 0).line;
+        let nc = |s: Result<&EnrollStatus, &str>| Seen::NotConnected(Enrollment::from_status(s));
+        assert_eq!(line(nc(Ok(&enroll(false, false)))), "Not enrolled");
+        assert_eq!(
+            line(nc(Ok(&enroll(true, false)))),
+            "Waiting for approval in the web app"
+        );
+        assert_eq!(
+            line(nc(Ok(&enroll(true, true)))),
+            "Connecting to the Faro service\u{2026}"
+        );
+        assert_eq!(line(nc(Err("no socket"))), "The Faro service isn't running");
+        assert_eq!(line(Seen::Connected(running())), "Monitoring");
     }
 
     #[test]

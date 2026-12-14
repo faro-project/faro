@@ -126,6 +126,7 @@ fn main() {
             url: "ms-settings:network-status".into(),
         }),
         web_app: Some("https://faro.example.org/".into()),
+        enroll: true,
         about_title: "About Faro".into(),
         about_body: "Faro Agent 0.1.0-beta.1 (sample)\nInstance: Example Instance \
                      (https://faro.example.org/)\n\nThird-party notices are in \
