@@ -36,8 +36,14 @@
 //! the list, and a waiting loosening the list no longer asks for (the site is
 //! back) is cancelled. The delay is `BlockList::delay_secs` rounded up to
 //! whole hours ([`delay_hours`]), so it is never shorter than the member
-//! chose. A device with no list has nothing blocked and no delay, so its
-//! first list applies at once (announced as usual).
+//! chose.
+//!
+//! A device with no list has nothing blocked, nothing waiting and no delay.
+//! It has nothing to loosen from, so its first list is taken up at once and
+//! every change in it, an allowed site included, is announced as applied
+//! ([`PendingState::adopt_at`]): no unblock was asked for, so nothing is
+//! urgent or dated as asked for. This changes only the words: a first list
+//! applied at once before too, its delay being 0.
 //!
 //! Every step runs on a [`Now`] from [`DelayClock::observe`], observed right
 //! before it, and every `Now` goes to exactly one step
@@ -424,6 +430,15 @@ impl BlockState {
         now: Now,
         new_id: &mut impl FnMut() -> String,
     ) -> SubmitResult {
+        if self.enforces_nothing() {
+            return self.pending.adopt_at(
+                &schema(),
+                &choices_of(list),
+                &mut self.choices,
+                now,
+                new_id,
+            );
+        }
         self.pending.submit_at(
             &schema(),
             Basis::Intended,
@@ -432,6 +447,17 @@ impl BlockState {
             now,
             new_id,
         )
+    }
+
+    /// A device with no list, nothing blocked and nothing waiting: its
+    /// first list can't block less than it does, so it is taken up at once
+    /// and announced as applied, never as an unblock asked for (module
+    /// docs).
+    fn enforces_nothing(&self) -> bool {
+        self.list.is_none()
+            && self.pending.items.is_empty()
+            && self.choices.set(setting::SITE).is_empty()
+            && self.choices.set(setting::CATEGORY_PREFIX).is_empty()
     }
 
     /// Whether events wait to be sent.

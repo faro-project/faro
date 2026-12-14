@@ -703,7 +703,8 @@ impl Now {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestKind {
-    /// A tightening, applied at once. No pending fields.
+    /// A tightening, applied at once, or a device's first choices taken up
+    /// at once ([`PendingState::adopt_at`]). No pending fields.
     Tightened,
     /// A loosening was asked for and waits.
     LoosenRequested,
@@ -1038,6 +1039,48 @@ impl PendingState {
             }
         }
         if changed {
+            settings.generation += 1;
+        }
+        result
+    }
+
+    /// Takes up a device's first choices: every change applies at once and
+    /// is announced as [`RequestKind::Tightened`] (no pending fields,
+    /// normal urgency), loosenings included, because nothing can block less
+    /// than nothing. Only for choices that block nothing and have nothing
+    /// waiting; deciding that is the caller's (a device with no block list,
+    /// [`BlockState`](crate::blocklist::BlockState)). Anything else goes
+    /// through [`submit_at`](Self::submit_at).
+    pub fn adopt_at(
+        &mut self,
+        schema: &Schema,
+        draft: &Choices,
+        settings: &mut Choices,
+        now: Now,
+        new_id: &mut impl FnMut() -> String,
+    ) -> SubmitResult {
+        let mut result = SubmitResult::default();
+        self.credit(now);
+        self.apply_due_now(settings, now.wall_ms(), new_id);
+        let diff = Diff::between(schema, settings, draft);
+        let all: Vec<Change> = diff.tightening.into_iter().chain(diff.loosening).collect();
+        for chunk in chunks(&all) {
+            for c in chunk {
+                settings.apply(&c.op);
+            }
+            self.events.push(EventRequest {
+                id: new_id(),
+                kind: RequestKind::Tightened,
+                changes: chunk.iter().map(Change::setting_change).collect(),
+                requested_at_ms: None,
+                takes_effect_at_ms: None,
+                cancelled_at_ms: None,
+                delay_secs: None,
+                claimed_at_ms: None,
+            });
+            result.applied_now.extend_from_slice(chunk);
+        }
+        if !all.is_empty() {
             settings.generation += 1;
         }
         result

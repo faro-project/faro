@@ -994,7 +994,7 @@ The service raises both itself, so the agent ↔ service IPC mirror doesn't carr
 | `block.category.<name>` | `blocked` or `allowed` |
 | `block.delay_hours` | the delay in hours, `0` to `72`: an integer for whole hours, which is all the web app signs, otherwise a decimal |
 
-Loosenings (a site removed, a category turned off, an allowed site added, the delay shortened) carry the pending fields of §3.4 and wait for the delay **in force before** the list. The device sends the request at `urgent` urgency, and its taking effect, a cancellation and every tightening at `normal` (docs/BLOCKING.md §12, proposal P1). The `settings_change` floor stays `normal` (§3.3): the instance can't see which a change is.
+Loosenings (a site removed, a category turned off, an allowed site added, the delay shortened) carry the pending fields of §3.4 and wait for the delay **in force before** the list. The device sends the request at `urgent` urgency, and its taking effect, a cancellation and every tightening at `normal` (docs/BLOCKING.md §12, proposal P1). A device's first list is the exception: a device with no list blocks nothing, so nothing in its first list blocks less, and every change in it, an allowed site included, is sent at `normal` without the pending fields, as a tightening is (docs/BLOCKING.md §7). The `settings_change` floor stays `normal` (§3.3): the instance can't see which a change is.
 
 ## 13. Format changes
 

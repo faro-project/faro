@@ -204,6 +204,88 @@ fn a_first_list_applies_at_once_and_becomes_the_checkpoint() {
     assert_eq!(s.pending().events.len(), 1);
 }
 
+/// A device that has just been added (or has just started blocking) takes
+/// up the member's list. It blocked nothing before, so nothing in the list
+/// blocks less, an allowed site included: no unblock is asked for, nothing
+/// is urgent, and nothing says when it was "asked for".
+#[test]
+fn a_new_device_taking_up_a_list_with_an_allowed_site_loosens_nothing() {
+    let mut fx = Fx::new();
+    let mut s = BlockState::new();
+    let v1 = fx.next_list(None, &["youtube.com"], &["accounts.youtube.com"], 24 * 3600);
+    let r = fx.accept(&mut s, &at("b", HOUR, T0), &v1).unwrap();
+    let Accepted::Advanced { result, .. } = r else {
+        panic!("not advanced: {r:?}");
+    };
+    // All of it is in force at once.
+    assert_eq!(sites(&s), vec!["youtube.com"]);
+    assert!(s
+        .choices()
+        .set(setting::ALLOWED)
+        .contains("accounts.youtube.com"));
+    assert!(result.waiting.is_empty() && result.loosened_now.is_empty());
+    assert!(s.waiting(T0).is_empty());
+    // Announced as applied, with no pending fields, and never urgent.
+    assert!(!s.pending().events.is_empty());
+    for e in &s.pending().events {
+        assert_eq!(e.kind, RequestKind::Tightened, "{e:?}");
+        assert_eq!(e.suggested_urgency(), Urgency::Normal, "{e:?}");
+        assert!(!e.announces_request(), "{e:?}");
+        assert_eq!(e.requested_at_ms, None, "{e:?}");
+        assert_eq!(e.takes_effect_at_ms, None, "{e:?}");
+        assert_eq!(e.delay_secs, None, "{e:?}");
+    }
+    let announced: Vec<_> = s
+        .pending()
+        .events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .map(|c| (c.key.as_str(), c.new.as_deref()))
+        .collect();
+    assert!(announced.contains(&(setting::ALLOWED, Some("accounts.youtube.com"))));
+    assert!(announced.contains(&(setting::SITE, Some("youtube.com"))));
+
+    // The next list that allows another site is a real loosening: it waits.
+    let v2 = fx.next_list(
+        Some(&v1),
+        &["youtube.com"],
+        &["accounts.youtube.com", "music.youtube.com"],
+        24 * 3600,
+    );
+    fx.accept(&mut s, &at("b", 2 * HOUR, T0), &v2).unwrap();
+    assert_eq!(s.waiting(T0).len(), 1);
+    let asked = s.pending().events.last().unwrap();
+    assert_eq!(asked.kind, RequestKind::LoosenRequested);
+    assert_eq!(asked.suggested_urgency(), Urgency::Urgent);
+}
+
+/// Taking up a list at once is only for a device that enforces nothing and
+/// has nothing waiting. A device that has a list never gets it, whatever
+/// it is sent: a list from before its checkpoint is refused, and the next
+/// one is judged against what it enforces.
+#[test]
+fn only_a_device_with_no_list_takes_one_up_at_once() {
+    let mut fx = Fx::new();
+    let mut s = BlockState::new();
+    // A first list that blocks nothing at all (only the delay).
+    let v1 = fx.body(1, Hash32::ZERO, &[], &[], 24 * 3600);
+    let v1 = fx.seal(BlockList {
+        categories: vec![],
+        ..v1
+    });
+    fx.accept(&mut s, &at("b", 0, T0), &v1).unwrap();
+    assert_eq!(s.checkpoint(), Some(v1.reference()));
+    // It still holds a list, so an allowed site waits.
+    let v2 = fx.next_list(Some(&v1), &[], &["ok.example"], 24 * 3600);
+    fx.accept(&mut s, &at("b", SEC, T0), &v2).unwrap();
+    assert!(s.choices().set(setting::ALLOWED).is_empty());
+    assert_eq!(s.waiting(T0).len(), 1);
+    assert_eq!(
+        s.pending().events.last().unwrap().kind,
+        RequestKind::LoosenRequested
+    );
+}
+
 #[test]
 fn a_rollback_is_refused() {
     let mut fx = Fx::new();
