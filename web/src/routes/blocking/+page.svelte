@@ -25,13 +25,16 @@
 		loosenings,
 		OFFERED_CATEGORIES,
 		sameChoice,
+		screenChoiceOf,
 		sealTargets,
 		waitingChanges,
 		waitingSubject,
 		type DeviceReach,
+		type ScreenChoice,
 		type SealTargets,
 		type Waiting
 	} from '#lib/blocking.ts';
+	import { cardShown } from '#lib/block-screen.ts';
 	import {
 		ListConflict,
 		loadSettingEvents,
@@ -47,6 +50,7 @@
 	import { instance } from '#lib/instance.svelte.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import BlockScreenCard from '#lib/ui/BlockScreenCard.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
@@ -94,6 +98,8 @@
 	let devices = $derived(snap ? listDevices(snap.devices) : []);
 	/** How many computers a save would reach: those whose list key checks out. */
 	let sealedTo = $derived(targets?.recipients.length ?? 0);
+	/** The words and picture the latest list carries (PROTOCOL.md §12.6). */
+	let screen = $derived(screenChoiceOf(snap?.latest?.screen));
 
 	function unlocked() {
 		return keyring.for(session.user?.id);
@@ -240,6 +246,44 @@
 			} else {
 				saveError = e instanceof Error && !('code' in e) ? e.message : describeError(e);
 			}
+		} finally {
+			busy = false;
+		}
+	}
+
+	/**
+	 * Save new words or a new picture for the block screen: a new version of
+	 * the list with exactly the contents already saved, so nothing is
+	 * tightened or loosened and the devices wait for nothing. Edits to the
+	 * list that are not saved yet stay as they are.
+	 */
+	async function saveScreen(next: ScreenChoice | null): Promise<boolean> {
+		const keys = unlocked();
+		const inst = instance.info;
+		const s = snap;
+		if (!keys || !inst || !s?.latest) return false;
+		busy = true;
+		saveError = '';
+		notice = '';
+		sentTo = [];
+		try {
+			const r = await saveChoice(keys, inst.instance_id, s, choiceOf(s.latest.list), next);
+			notice = next
+				? `Your block screen was saved with your list (version ${r.version}).`
+				: `Your words and picture were removed from your block screen (list version ${r.version}).`;
+			sentTo = s.devices
+				.filter((d) => r.targets.reach[d.device_id])
+				.map((d) => ({ name: d.name, reach: r.targets.reach[d.device_id] }));
+			await load(true);
+			return true;
+		} catch (e) {
+			if (e instanceof ListConflict) {
+				saveError = e.message;
+				await load(true);
+			} else {
+				saveError = e instanceof Error && !('code' in e) ? e.message : describeError(e);
+			}
+			return false;
 		} finally {
 			busy = false;
 		}
@@ -666,6 +710,16 @@
 						<p class="muted small">Add a computer to have it applied.</p>
 					{/if}
 				</form>
+
+				{#if cardShown(session.blockScreenWords, screen)}
+					<BlockScreenCard
+						current={screen}
+						offered={session.blockScreenWords}
+						hasList={version !== null}
+						{busy}
+						onsave={saveScreen}
+					/>
+				{/if}
 			{/if}
 		{/if}
 	{/snippet}
