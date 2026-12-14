@@ -326,7 +326,7 @@ resources="$work/resources"
 cp -R "$here/resources" "$resources"
 if (( dev )); then
     # Say so on the first page.
-    sed -i '' 's|<!-- DEV-BANNER -->|<p class="dev"><strong>Development package.</strong> Unsigned, and its service accepts any program running as a logged-in user as the agent. Do not use it to monitor anyone.</p>|' \
+    sed -i '' 's|<!-- DEV-BANNER -->|<p class="dev"><strong>Development package, for testing.</strong> It is unsigned, and its service accepts any program running as a logged-in user as the agent, so its monitoring can be got around. It does not update itself. Install it only if the Faro project gave it to you to test, and do not rely on it to monitor anyone.</p>|' \
         "$resources/welcome.html"
 fi
 product=(productbuild --distribution "$work/Distribution.xml" --resources "$resources" --package-path "$work")

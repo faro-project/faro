@@ -50,6 +50,11 @@
 #
 # Nothing is published until `layout` has verified the set.
 #
+# Until the key ceremony and the signing setup are done, a dry run's
+# development builds are the only builds there are. A few testers who have
+# been told what they are may get them by hand (docs/DEVELOPMENT.md
+# "Development builds for testers"). The draft itself is never published.
+#
 # Security (docs/DEVELOPMENT.md "Releasing", docs/KEY-CEREMONY.md §4.2):
 # - This never runs on pull_request, and a real release only from a v* tag
 #   on main.
@@ -201,7 +206,7 @@ jobs:
           FARO_NOTARY_PROFILE: ${{ vars.FARO_NOTARY_PROFILE }}
         run: |
           if [[ "$DRY_RUN" == true ]]; then
-            echo "::warning title=UNSIGNED PACKAGE::Dry run: building an unsigned development package (--dev). Its service accepts any program as the agent. Never install it on anyone's computer."
+            echo "::warning title=UNSIGNED PACKAGE::Dry run: building an unsigned development package (--dev). Its service accepts any program as the agent, and it never updates itself. Only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers)."
             echo "mode=dev" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -316,7 +321,7 @@ jobs:
           FARO_WINDOWS_SIGNER: ${{ vars.FARO_WINDOWS_SIGNER }}
         run: |
           if [[ "$DRY_RUN" == true ]]; then
-            echo "::warning title=UNSIGNED WINDOWS PACKAGE::Dry run: building an unsigned development MSI (-Dev). Its service accepts any program as the agent. Never install it on anyone's computer."
+            echo "::warning title=UNSIGNED WINDOWS PACKAGE::Dry run: building an unsigned development MSI (-Dev). Its service accepts any program as the agent, and it never updates itself. Only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers)."
             echo "mode=dev" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -557,7 +562,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: echo "::warning title=DEVELOPMENT APK::Dry run. The APK is a debug build signed with a throwaway key. Never install it on anyone's phone."
+      - run: echo "::warning title=DEVELOPMENT APK::Dry run. The APK is a debug build signed with a throwaway key, so the next build can't be installed over it. Only for a test phone, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers)."
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -1137,7 +1142,7 @@ jobs:
           {
             if [[ "$DRY_RUN" == true ]]; then
               echo "> [!CAUTION]"
-              echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent: never install it on anyone's computer. The Android APK and the Faro Ally builds, where listed, are unsigned development builds too. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
+              echo "> **Dry run. Do not publish this release.** The package is an unsigned development build whose service accepts any program as the agent, and it never updates itself: only for a test machine, or a tester who has been told so (docs/DEVELOPMENT.md, Development builds for testers), and never as a release. The Android APK and the Faro Ally builds, where listed, are unsigned development builds too. The update layout is signed with throwaway keys (\`update-layout.tar.gz\`, root in \`dry-run-root.json\`). No container image was pushed."
               echo
             fi
             echo "## Faro $VERSION"
