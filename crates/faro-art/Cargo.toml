@@ -1,0 +1,16 @@
+[package]
+name = "faro-art"
+description = "The pictures a member can choose for their block screen, and which one a day shows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+faro-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true

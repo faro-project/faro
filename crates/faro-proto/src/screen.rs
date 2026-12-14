@@ -146,7 +146,10 @@ pub fn is_hidden_format_char(c: char) -> bool {
 /// breaks or tabs), no invisible or text-direction characters, and no space
 /// at either end.
 pub fn is_plain_line(s: &str) -> bool {
-    s.trim() == s && !s.chars().any(|c| c.is_control() || is_hidden_format_char(c))
+    s.trim() == s
+        && !s
+            .chars()
+            .any(|c| c.is_control() || is_hidden_format_char(c))
 }
 
 fn check_text(field: &'static str, s: &str, max: usize) -> Result<(), BlockScreenError> {

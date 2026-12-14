@@ -97,9 +97,7 @@ pub fn seal_block_list_with_screen(
             let s = &screen.body;
             s.validate().map_err(invalid)?;
             if s.instance_id != l.instance_id || s.member_id != l.member_id {
-                return Err(invalid(
-                    "the block screen names another instance or member",
-                ));
+                return Err(invalid("the block screen names another instance or member"));
             }
             if s.list() != l.reference() {
                 return Err(invalid("the block screen was made for another block list"));
@@ -198,7 +196,9 @@ fn screen_of(
     struct WithScreen {
         screen: Option<serde_json::Value>,
     }
-    let value = serde_json::from_slice::<WithScreen>(plaintext).ok()?.screen?;
+    let value = serde_json::from_slice::<WithScreen>(plaintext)
+        .ok()?
+        .screen?;
     let screen: Signed<BlockScreen> = serde_json::from_value(value).ok()?;
     let (s, l) = (&screen.body, &list.body);
     s.validate().ok()?;

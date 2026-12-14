@@ -37,9 +37,9 @@ use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::{Identity, IsIdentity};
 use faro_crypto::roster::{apply_entry, open_epoch_key, verify_snapshot, SignedRosterEntry};
 use faro_crypto::{
-    key_transfer_id, open_block_list, open_block_list_with_screen, open_group_message, open_group_message_with_epoch, open_item,
-    open_key_transfer, passkey_copy_aad, passphrase_bytes, person_status, seal_block_list,
-    seal_block_list_with_screen,
+    key_transfer_id, open_block_list, open_block_list_with_screen, open_group_message,
+    open_group_message_with_epoch, open_item, open_key_transfer, passkey_copy_aad,
+    passphrase_bytes, person_status, seal_block_list, seal_block_list_with_screen,
     seal_group_message, seal_group_message_to_epoch, seal_item, seal_key_transfer, seal_to,
     unwrap_secret, unwrap_with_passphrase, validate_manifest_keys, verify, verify_group_message,
     verify_inbox_key, verify_signed, wrap_secret, AccountKeys, AccountSeed, EncryptionKeypair,
@@ -62,11 +62,11 @@ use faro_proto::keys::{
     RecipientManifest, Signed, MANIFEST_FORMAT,
 };
 use faro_proto::report::ReportHeader;
-use faro_proto::screen::BlockScreen;
 use faro_proto::roster::{
     epoch_key_check, genesis_prev_hash, group_safety_code, EpochRotation, GroupRole, RosterChange,
     RosterEntry, RosterSnapshot, RosterState,
 };
+use faro_proto::screen::BlockScreen;
 use faro_proto::{
     event, DeviceId, EncPublicKey, EncryptedItem, EventKind, Hash32, InstanceId, Signature,
     Urgency, UserId,
@@ -1622,15 +1622,9 @@ fn web_vectors() {
             open_block_list(&sealed, &inst, &member, &member_sign().public(), &me, &k).unwrap();
         assert_eq!(got, want);
         // The list alone carries no block screen.
-        let (list, none) = open_block_list_with_screen(
-            &sealed,
-            &inst,
-            &member,
-            &member_sign().public(),
-            &me,
-            &k,
-        )
-        .unwrap();
+        let (list, none) =
+            open_block_list_with_screen(&sealed, &inst, &member, &member_sign().public(), &me, &k)
+                .unwrap();
         assert_eq!((list, none), (want.clone(), None));
     }
     // The same list with the member's block screen beside it: the list
@@ -2064,15 +2058,9 @@ fn check_from_web(v: &Value) {
                 (device_recipient(&DeviceId::new(DEVICE)), device_inbox()),
                 (UserId::new(MEMBER), member_enc()),
             ] {
-                let got = open_block_list_with_screen(
-                    &sealed,
-                    &inst,
-                    &UserId::new(MEMBER),
-                    &pk,
-                    &me,
-                    &k,
-                )
-                .unwrap();
+                let got =
+                    open_block_list_with_screen(&sealed, &inst, &UserId::new(MEMBER), &pk, &me, &k)
+                        .unwrap();
                 assert_eq!(got, (b2.clone(), Some(screen.clone())));
             }
         }

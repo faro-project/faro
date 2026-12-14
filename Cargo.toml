@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/faro-proto",
+    "crates/faro-art",
     "crates/faro-crypto",
     "crates/faro-core",
     "crates/faro-detect",
@@ -36,6 +37,7 @@ rust-version = "1.94"
 [workspace.dependencies]
 # Internal crates
 faro-proto = { path = "crates/faro-proto", version = "0.7.5-beta.1" }
+faro-art = { path = "crates/faro-art", version = "0.7.5-beta.1" }
 faro-crypto = { path = "crates/faro-crypto", version = "0.7.5-beta.1" }
 faro-core = { path = "crates/faro-core", version = "0.7.5-beta.1" }
 faro-detect = { path = "crates/faro-detect", version = "0.7.5-beta.1" }
