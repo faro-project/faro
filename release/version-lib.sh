@@ -38,7 +38,7 @@ ALLY_IOS_PLIST=apps/ally/src-tauri/gen/apple/faro-ally-app_iOS/Info.plist
 
 # Text that states the current version in a sentence, a command, a comment or
 # a test's string (the Android test shows the version on the settings screen). The old version is replaced wherever it stands, as a whole version
-# (so 0.8.0 does not match 0.8.0-beta.1, nor 10.8.0).
+# (so 1.2.3 does not match 1.2.3-beta.1, nor 11.2.3).
 PROSE_FILES="$ANDROID_TEST README.md docs/BETA.md docs/DEVELOPMENT.md docs/SELF-HOSTING.md .github/workflows/release.yml"
 
 # Prose that also names the plain version (no pre-release part), in backticks.
@@ -68,8 +68,8 @@ re_escape() {
     printf '%s' "$1" | sed 's/[.+]/\\&/g'
 }
 
-# Does file $1 name version $2 as a whole version? ("0.8.0" is not in
-# "0.8.0-beta.1" or "10.8.0", but is in "until `0.8.0`." and "v0.8.0".)
+# Does file $1 name version $2 as a whole version? ("1.2.3" is not in
+# "1.2.3-beta.1" or "11.2.3", but is in "until `1.2.3`." and "v1.2.3".)
 has_version() {
     local re
     re="$(re_escape "$2")"

@@ -3612,7 +3612,7 @@ mod tests {
         for old in ["0.7.5-beta.1", "0.7.99", "0.1.0", "0.0.9"] {
             assert!(!knows_block_words(old), "{old}");
         }
-        for new in ["0.8.0-beta.1", "0.8.0", "0.10.2", "1.0.0", "2.3.4-rc.1"] {
+        for new in ["0.8.0-alpha.1", "0.8.0", "0.10.2", "1.0.0", "2.3.4-rc.1"] {
             assert!(knows_block_words(new), "{new}");
         }
         // Not a release number: a development build, which is current.

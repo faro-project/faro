@@ -1,7 +1,7 @@
 #!/bin/bash
 # Set Faro's version in every place that carries it.
 #
-#   release/set-version.sh 0.8.0-beta.1
+#   release/set-version.sh 1.2.3-beta.1
 #
 # Then write the CHANGELOG.md entry and the docs/STATUS.md paragraph (it
 # reminds you), look at `git diff`, and commit. docs/DEVELOPMENT.md
@@ -17,8 +17,8 @@
 # - package.json, package-lock.json and tauri.conf.json of Faro Ally.
 # - The Android app's versionName, and the version strings in its test.
 # - The Apple platforms' versions, which are plain numbers: the iPhone app's
-#   MARKETING_VERSION and Faro Ally's CFBundleShortVersionString (0.8.0), and
-#   Faro Ally's CFBundleVersion (0.8.0.1: the plain version and the build
+#   MARKETING_VERSION and Faro Ally's CFBundleShortVersionString (1.2.3), and
+#   Faro Ally's CFBundleVersion (1.2.3.1: the plain version and the build
 #   number the file already had), in project.yml and Info.plist.
 # - The build numbers: the Android app's versionCode and the iPhone app's
 #   CURRENT_PROJECT_VERSION go up by one when the version changes (a store
@@ -54,7 +54,7 @@ die() {
     exit 1
 }
 
-usage() { echo "usage: release/set-version.sh <version>   (for example 0.8.0-beta.1)" >&2; }
+usage() { echo "usage: release/set-version.sh <version>   (for example 1.2.3-beta.1)" >&2; }
 case "${1:-}" in
 -h | --help) usage; exit 0 ;;
 esac
@@ -63,7 +63,7 @@ new="$1"
 # Semver with an optional pre-release part. No `v`, no build metadata (`+`):
 # the tag, the package file names and the bundle versions don't take it.
 printf '%s\n' "$new" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' ||
-    die "\"$new\" is not a version: use MAJOR.MINOR.PATCH, with an optional -pre-release part (0.8.0-beta.1)"
+    die "\"$new\" is not a version: use MAJOR.MINOR.PATCH, with an optional -pre-release part (1.2.3-beta.1)"
 
 old="$(workspace_version)"
 [[ -n "$old" ]] || die "no version in Cargo.toml's [workspace.package]"
@@ -156,7 +156,7 @@ bump_build_number "$ANDROID_GRADLE" 'versionCode = '
 sed_file "$IOS_PROJECT" "s/^( *MARKETING_VERSION: \")[^\"]*(\")\$/\1$new_plain\2/" && did "$IOS_PROJECT: MARKETING_VERSION"
 bump_build_number "$IOS_PROJECT" 'CURRENT_PROJECT_VERSION: '
 # Faro Ally's iPhone project keeps the plain version, then a build number
-# after it (0.8.0.1), which this leaves as it is.
+# after it (1.2.3.1), which this leaves as it is.
 sed_file "$ALLY_IOS_PROJECT" "s/^( *CFBundleShortVersionString: )[0-9.]+\$/\1$new_plain/" && did "$ALLY_IOS_PROJECT: CFBundleShortVersionString"
 sed_file "$ALLY_IOS_PROJECT" "s/^( *CFBundleVersion: \")[0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+\")\$/\1$new_plain\2/" && did "$ALLY_IOS_PROJECT: CFBundleVersion"
 # The generated Info.plist carries both on the line after their keys.
@@ -171,11 +171,11 @@ edit_file "$ALLY_IOS_PLIST" -v short="$new_plain" '
     { print }' && did "$ALLY_IOS_PLIST"
 
 # --- Sentences, commands and comments --------------------------------------
-# Whole versions only, so 0.8.0 never matches inside 0.8.0-beta.1 or 10.8.0.
+# Whole versions only, so 1.2.3 never matches inside 1.2.3-beta.1 or 11.2.3.
 replace_whole_version() { # file, old, new
     edit_file "$1" -v old="$2" -v new="$3" '
-        # After a version with a pre-release part, a `-` ends it (Faro-0.8.0-beta.1-x64.msi);
-        # after one without, a `-` starts one (0.8.0-beta.1 is not 0.8.0).
+        # After a version with a pre-release part, a `-` ends it (Faro-1.2.3-beta.1-x64.msi);
+        # after one without, a `-` starts one (1.2.3-beta.1 is not 1.2.3).
         function isver(c) { return (c ~ /[0-9A-Za-z_]/) || (c == "-" && index(old, "-") == 0) }
         {
             line = $0; out = ""
