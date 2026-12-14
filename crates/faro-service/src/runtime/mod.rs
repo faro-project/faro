@@ -201,6 +201,7 @@ pub struct ServiceBuilder {
     secret_wrap: Option<Arc<dyn state::SecretWrap>>,
     block_tick: Duration,
     dns: Option<DnsSetup>,
+    live_while: Option<watch::Receiver<bool>>,
 }
 
 impl ServiceBuilder {
@@ -222,6 +223,7 @@ impl ServiceBuilder {
             secret_wrap: None,
             block_tick: BLOCK_TICK,
             dns: None,
+            live_while: None,
         }
     }
 
@@ -327,6 +329,17 @@ impl ServiceBuilder {
     /// [`BLOCK_TICK`], a minute). Tests use a short one.
     pub fn block_tick(mut self, tick: Duration) -> Self {
         self.block_tick = tick.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Keep the live connection (PROTOCOL.md §9) open only while `awake`
+    /// is true, and send a heartbeat each time it turns true, so a block
+    /// list saved meanwhile is fetched at once. Android passes whether the
+    /// screen is on: a socket held open while it is off would keep the
+    /// radio awake. Without this a computer keeps the connection open all
+    /// the time, and Android opens none.
+    pub fn live_while(mut self, awake: watch::Receiver<bool>) -> Self {
+        self.live_while = Some(awake);
         self
     }
 
@@ -570,6 +583,7 @@ impl ServiceBuilder {
             blocker,
             block_links,
             dns: self.dns,
+            live_while: self.live_while,
         })
     }
 }
@@ -697,6 +711,8 @@ pub struct Service {
     block_links: BlockLinks,
     /// The DNS filter (runtime/dns), if it runs.
     dns: Option<DnsSetup>,
+    /// [`ServiceBuilder::live_while`].
+    live_while: Option<watch::Receiver<bool>>,
 }
 
 impl Service {
@@ -761,6 +777,7 @@ impl Service {
             blocker,
             block_links,
             dns,
+            live_while,
         } = self;
         let swaps: Arc<Swaps> = artifacts.swaps();
         let dns_filter = block_links.filter.clone();
@@ -957,18 +974,21 @@ impl Service {
                 },
             ));
         }
-        // Hints that bring the block list and manifest checks forward. Not
-        // on Android, whose radio a socket held open would keep awake.
-        #[cfg(not(target_os = "android"))]
-        tasks.spawn(live::run(
-            client.clone(),
-            gate.clone(),
-            live::LivePokes {
-                block_list: pokes.heartbeat.clone(),
-                manifest: pokes.manifest.clone(),
-            },
-            stop_rx.clone(),
-        ));
+        // Hints that bring the block list and manifest checks forward. On
+        // Android only while the screen is on (`live_while`): a socket held
+        // open while it is off would keep the radio awake.
+        if cfg!(not(target_os = "android")) || live_while.is_some() {
+            tasks.spawn(live::run(
+                client.clone(),
+                gate.clone(),
+                live::LivePokes {
+                    block_list: pokes.heartbeat.clone(),
+                    manifest: pokes.manifest.clone(),
+                },
+                live_while,
+                stop_rx.clone(),
+            ));
+        }
         {
             let r = refresher.clone();
             tasks.spawn(periodic(

@@ -227,6 +227,12 @@ struct Inner {
     /// The runtime's block screen host while it runs, and what the DNS filter
     /// last said about itself (`attach_dns`).
     host: Arc<HostSlot>,
+    /// Whether the screen is on, from [`FaroAndroid::session_changed`]: the
+    /// runtime keeps its live connection open only then
+    /// (`ServiceBuilder::live_while`), and heartbeats each time it comes on.
+    /// On until the app says otherwise: the member is using the phone when
+    /// Faro starts, and the first time the screen goes off closes it.
+    screen_on: tokio::sync::watch::Sender<bool>,
 }
 
 impl Drop for Inner {
@@ -697,8 +703,24 @@ impl FaroAndroid {
     }
 
     /// The screen locked or unlocked, or the display slept or woke. The
-    /// runtime sees it at its next poll (within two seconds).
+    /// runtime sees it at its next poll (within two seconds). The display
+    /// waking (or the phone unlocking) also opens the live connection and
+    /// sends a heartbeat at once, so a block list saved while the screen
+    /// was off is fetched then; it sleeping closes the connection
+    /// (BLOCKING.md §6.3).
     pub fn session_changed(&self, change: SessionEvent) {
+        let on = match change {
+            SessionEvent::DisplayWake | SessionEvent::Unlocked => Some(true),
+            SessionEvent::DisplaySleep => Some(false),
+            SessionEvent::Locked => None,
+        };
+        if let Some(on) = on {
+            self.inner.screen_on.send_if_modified(|v| {
+                let changed = *v != on;
+                *v = on;
+                changed
+            });
+        }
         self.inner.shared.session_changed(change);
     }
 }
@@ -773,6 +795,7 @@ impl FaroAndroid {
                 filter: Mutex::default(),
                 filter_listener: Mutex::default(),
                 host: Arc::default(),
+                screen_on: tokio::sync::watch::Sender::new(true),
             }),
         }))
     }
@@ -1184,7 +1207,8 @@ impl Inner {
             .boot_clock(Arc::new(KotlinBootClock(self.shared.platform().clone())))
             // The runtime opens the state folder itself: it must unwrap the same keys.
             .secret_wrap(Arc::new(KotlinSecretWrap(self.shared.platform().clone())))
-            .tick_interval(self.opts.tick);
+            .tick_interval(self.opts.tick)
+            .live_while(self.screen_on.subscribe());
         if let Some(c) = &self.opts.classifier {
             b = b.classifier(c());
         } else if self.opts.model_packaged {

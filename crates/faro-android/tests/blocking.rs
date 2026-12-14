@@ -209,3 +209,44 @@ async fn a_list_arrives_a_tightening_applies_at_once_and_a_loosening_waits_on_th
     core.set_filter_listener(None);
     core.stop();
 }
+
+/// The live connection is open only while the screen is on (BLOCKING.md
+/// §6.3): with it off a saved list waits for the next heartbeat (five
+/// minutes, so not within this test), and the screen coming on fetches it
+/// at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_saved_while_the_screen_is_off_arrives_when_it_comes_on() {
+    support::init_logging();
+    let w = World::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let phone = FakePhone::new();
+    let (core, device_id) = enrolled_and_started(&w, tmp.path(), phone.clone()).await;
+    let key = eventually("the phone's inbox key", async || {
+        inbox_key(&w, &device_id).await
+    })
+    .await;
+    let v1 = save(&w, &device_id, &key, None, &["blocked.example"]).await;
+    filter_where(&core, "list 1", |f| f.list_version == Some(1)).await;
+
+    core.session_changed(faro_android::SessionEvent::DisplaySleep);
+    core.session_changed(faro_android::SessionEvent::Locked);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    save(
+        &w,
+        &device_id,
+        &key,
+        Some(&v1),
+        &["blocked.example", "more.example"],
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        core.block_filter().list_version,
+        Some(1),
+        "fetched with the screen off"
+    );
+
+    core.session_changed(faro_android::SessionEvent::DisplayWake);
+    let f = filter_where(&core, "list 2 on waking", |f| f.list_version == Some(2)).await;
+    assert!(f.sites.iter().any(|s| s == "more.example"), "{f:?}");
+}

@@ -224,3 +224,72 @@ async fn a_saved_list_arrives_without_waiting_for_a_heartbeat() {
     }
     panic!("list 2 not applied: {:?}", dev.status().blocking);
 }
+
+/// Android keeps the live connection open only while the screen is on
+/// (`ServiceBuilder::live_while`). With the screen off a saved list waits
+/// for the next heartbeat (five minutes here, so not within this test);
+/// the screen coming on fetches it at once, and with the screen on the
+/// next one arrives in seconds, as on a computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_fetches_the_list_when_its_screen_comes_on() {
+    let w = World::new().await;
+    let (screen, screen_rx) = tokio::sync::watch::channel(true);
+    let mut dev = w.enroll_device().await;
+    dev.live_while = Some(screen_rx);
+    dev.start(quiet_classifier());
+    dev.wait("awaiting endorsement", |s| {
+        s.phase == faro_service::Phase::AwaitingEndorsement
+    })
+    .await;
+    w.endorse(&dev).await;
+    dev.wait("running with boot sealed", |s| {
+        s.phase == faro_service::Phase::Running && s.manifest.is_some() && s.last_seq.is_some()
+    })
+    .await;
+    dev.wait("inbox key published", |s| s.blocking.inbox_key_published)
+        .await;
+    let key = inbox_key(&w, &dev).await;
+    let v1 = save(&w, &dev, &key, None, &["blocked.example"]).await;
+    heartbeat_until(&dev, "list 1", |s| s.blocking.list_version == Some(1)).await;
+    // Its events are sent, so nothing that follows is their doing.
+    dev.upload_all().await;
+
+    // The screen goes off; the member saves version 2. No hint reaches the
+    // phone, and nothing else asks for a heartbeat.
+    screen.send(false).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let v2 = save(
+        &w,
+        &dev,
+        &key,
+        Some(&v1),
+        &["blocked.example", "more.example"],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        dev.status().blocking.list_version,
+        Some(1),
+        "fetched with the screen off"
+    );
+
+    // The screen comes on: version 2 at once.
+    screen.send(true).unwrap();
+    for _ in 0..100 {
+        if dev.status().blocking.list_version == Some(2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(dev.status().blocking.list_version, Some(2), "not on waking");
+
+    // With the screen on, version 3 comes by the hint.
+    save(&w, &dev, &key, Some(&v2), &["more.example"]).await;
+    for _ in 0..100 {
+        if dev.status().blocking.list_version == Some(3) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("list 3 not applied: {:?}", dev.status().blocking);
+}
