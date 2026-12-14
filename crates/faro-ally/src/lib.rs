@@ -16,6 +16,7 @@
 //! * a sign-in link is accepted only for a sign-in this app started, to the
 //!   same instance, while it is pending.
 
+pub mod android_bio;
 mod core;
 pub mod envelope;
 pub mod error;

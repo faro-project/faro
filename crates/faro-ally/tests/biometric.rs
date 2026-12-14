@@ -368,3 +368,201 @@ async fn a_device_without_a_sensor_offers_nothing() {
     );
     assert!(bio_keys(&app).is_empty());
 }
+
+// -- Android: the Keystore key behind `BiometricPrompt` ------------------------
+
+mod android {
+    use super::*;
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+    use faro_ally::android_bio::{Keystore, KeystoreBiometrics, Prompt, Rejection};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    /// The Keystore and the person at the prompt: a key per account that
+    /// `seal` makes anew, and an answer given to every question.
+    #[derive(Default)]
+    pub struct Phone {
+        keys: Mutex<BTreeMap<String, [u8; 32]>>,
+        pub answer: Mutex<Option<Rejection>>,
+        pub asked: Mutex<Vec<String>>,
+        pub deleted: Mutex<Vec<String>>,
+    }
+
+    impl Phone {
+        /// Another fingerprint is enrolled: Android invalidates every key
+        /// that asked for it.
+        pub fn enrol(&self) {
+            self.keys.lock().unwrap().clear();
+        }
+
+        fn cipher(&self, account: &str) -> Option<ChaCha20Poly1305> {
+            self.keys
+                .lock()
+                .unwrap()
+                .get(account)
+                .map(|k| ChaCha20Poly1305::new(Key::from_slice(k)))
+        }
+    }
+
+    /// The phone, shared between the core and the test.
+    pub struct Shared(Arc<Phone>);
+
+    impl std::ops::Deref for Shared {
+        type Target = Phone;
+        fn deref(&self) -> &Phone {
+            &self.0
+        }
+    }
+
+    impl Keystore for Shared {
+        fn status(&self) -> Result<String, Rejection> {
+            Ok("ready".into())
+        }
+
+        fn seal(
+            &self,
+            account: &str,
+            secret: &[u8],
+            aad: &[u8],
+            prompt: &Prompt,
+        ) -> Result<(Vec<u8>, Vec<u8>), Rejection> {
+            let mut key = [0u8; 32];
+            getrandom::getrandom(&mut key).unwrap();
+            self.keys.lock().unwrap().insert(account.into(), key);
+            self.asked.lock().unwrap().push(prompt.title.clone());
+            if let Some(r) = self.answer.lock().unwrap().clone() {
+                return Err(r);
+            }
+            let iv = [3u8; 12];
+            let boxed = self
+                .cipher(account)
+                .unwrap()
+                .encrypt(Nonce::from_slice(&iv), Payload { msg: secret, aad })
+                .unwrap();
+            Ok((iv.to_vec(), boxed))
+        }
+
+        fn open(
+            &self,
+            account: &str,
+            iv: &[u8],
+            boxed: &[u8],
+            aad: &[u8],
+            prompt: &Prompt,
+        ) -> Result<zeroize::Zeroizing<Vec<u8>>, Rejection> {
+            let cipher = self.cipher(account).ok_or_else(|| {
+                Rejection::new("invalidated", "KeyPermanentlyInvalidatedException")
+            })?;
+            self.asked.lock().unwrap().push(prompt.title.clone());
+            if let Some(r) = self.answer.lock().unwrap().clone() {
+                return Err(r);
+            }
+            cipher
+                .decrypt(Nonce::from_slice(iv), Payload { msg: boxed, aad })
+                .map(zeroize::Zeroizing::new)
+                .map_err(|_| Rejection::new("invalidated", "AEADBadTagException"))
+        }
+
+        fn delete(&self, account: &str) {
+            self.keys.lock().unwrap().remove(account);
+            self.deleted.lock().unwrap().push(account.into());
+        }
+    }
+
+    fn android_app() -> (App, Arc<Phone>) {
+        let phone = Arc::new(Phone::default());
+        let mut app = App::desktop();
+        app.bio = None;
+        app.device_bio = Some(Arc::new(KeystoreBiometrics(Shared(phone.clone()))));
+        (app, phone)
+    }
+
+    #[tokio::test]
+    async fn turning_it_on_asks_once_and_each_unlock_asks_again() {
+        let inst = instance(None).await;
+        let (app, phone) = android_app();
+        let core = app.core();
+        let id = signed_in(&core, &inst).await;
+
+        let s = core.bio_status(&id).unwrap();
+        assert_eq!(s.available, BioAvailability::Ready);
+        assert_eq!(s.method, Some(BioMethod::AndroidBiometric));
+
+        assert!(core.bio_enable(&id, &key(7)).unwrap().enabled);
+        assert_eq!(phone.asked.lock().unwrap().len(), 1);
+        let kept = faro_ally::SecretStore::get(&*app.secrets, &format!("bio:{id}"))
+            .unwrap()
+            .unwrap();
+        let sealed = b64_decode(&kept).unwrap();
+        assert!(sealed.starts_with(b"FAN1"));
+        assert!(!sealed.windows(32).any(|w| w == [7u8; 32]));
+
+        assert_eq!(core.bio_unlock(&id).unwrap().secret, key(7));
+        assert_eq!(core.bio_unlock(&id).unwrap().secret, key(7));
+        let asked = phone.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3);
+        assert_eq!(asked[1], "Unlock your keys");
+    }
+
+    #[tokio::test]
+    async fn saying_no_when_turning_it_on_keeps_nothing() {
+        let inst = instance(None).await;
+        let (app, phone) = android_app();
+        let core = app.core();
+        let id = signed_in(&core, &inst).await;
+
+        // The person pressed Cancel on the prompt (USER_CANCELED).
+        *phone.answer.lock().unwrap() = Some(Rejection::new("prompt", "10"));
+        assert_eq!(
+            core.bio_enable(&id, &key(1)).unwrap_err().code,
+            "bio_cancelled"
+        );
+        assert!(bio_keys(&app).is_empty());
+        assert!(!core.bio_status(&id).unwrap().enabled);
+        // The key made for it went too.
+        assert_eq!(*phone.deleted.lock().unwrap(), vec![id.clone()]);
+
+        // Locked out after too many tries: not now, and nothing kept.
+        *phone.answer.lock().unwrap() = Some(Rejection::new("prompt", "7"));
+        assert_eq!(
+            core.bio_enable(&id, &key(1)).unwrap_err().code,
+            "bio_unavailable"
+        );
+        assert!(bio_keys(&app).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_fingerprint_deletes_the_copy_and_asks_for_the_passphrase() {
+        let inst = instance(None).await;
+        let (app, phone) = android_app();
+        let core = app.core();
+        let id = signed_in(&core, &inst).await;
+        core.bio_enable(&id, &key(4)).unwrap();
+
+        // Cancelling the unlock keeps the copy.
+        *phone.answer.lock().unwrap() = Some(Rejection::new("prompt", "13"));
+        assert_eq!(core.bio_unlock(&id).unwrap_err().code, "bio_cancelled");
+        assert!(core.bio_status(&id).unwrap().enabled);
+        *phone.answer.lock().unwrap() = None;
+
+        phone.enrol();
+        let asked = phone.asked.lock().unwrap().len();
+        assert_eq!(core.bio_unlock(&id).unwrap_err().code, "bio_invalidated");
+        // Known before the prompt: the person wasn't asked for nothing.
+        assert_eq!(phone.asked.lock().unwrap().len(), asked);
+        assert!(bio_keys(&app).is_empty());
+        assert!(!core.bio_status(&id).unwrap().enabled);
+        assert!(phone.deleted.lock().unwrap().contains(&id));
+
+        // Turning it on again works with a new key.
+        core.bio_enable(&id, &key(5)).unwrap();
+        assert_eq!(core.bio_unlock(&id).unwrap().secret, key(5));
+
+        // Turning it off deletes the key as well as the copy.
+        let before = phone.deleted.lock().unwrap().len();
+        core.bio_disable(&id).unwrap();
+        assert_eq!(phone.deleted.lock().unwrap().len(), before + 1);
+        assert!(bio_keys(&app).is_empty());
+    }
+}

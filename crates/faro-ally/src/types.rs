@@ -333,7 +333,10 @@ pub enum BioError {
 /// returns is useless on any other device and without that check.
 ///
 /// Both `seal` and `open` may show the system's prompt and wait for the
-/// person, so neither may run on a thread the window needs.
+/// person, so neither may run on a thread the window needs. On Android
+/// every method, `device` too, is answered on the system's UI thread, which
+/// is the thread a Tauri command that isn't `async` runs on: the shell
+/// calls none of them there.
 ///
 /// `account` is the app's account id. Apple's enclave key travels inside
 /// the sealed copy, so it needs nothing from it; Windows Hello and the

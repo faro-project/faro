@@ -1541,6 +1541,9 @@ impl Core {
             .seal(account, &bytes, &Self::bio_context(&r, &user))
             .map_err(|e| match e {
                 BioError::Unavailable => Self::bio_unavailable(),
+                // Sealing asks the person on Windows and Android, and they
+                // may say no: nothing is kept, and nothing is wrong.
+                BioError::Cancelled => CoreError::new("bio_cancelled", "Cancelled."),
                 e => CoreError::new(
                     "bio_failed",
                     format!("The device couldn't keep the key ({e:?})."),
