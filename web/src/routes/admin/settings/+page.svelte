@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, describeError } from '#lib/api.ts';
+	import BlockScreenSettingsForm from '#lib/admin/BlockScreenSettingsForm.svelte';
 	import GroupSettingsForm from '#lib/admin/GroupSettingsForm.svelte';
 	import SettingsForm from '#lib/admin/SettingsForm.svelte';
 	import type { InstanceSettings } from '#lib/types.ts';
@@ -45,4 +46,8 @@
 		onsaved={(s) => (settings = s)}
 	/>
 	<GroupSettingsForm groups={settings.groups} onsaved={(g) => settings && (settings.groups = g)} />
+	<BlockScreenSettingsForm
+		offered={settings.block_screen_words}
+		onsaved={(s) => settings && (settings.block_screen_words = s.block_screen_words)}
+	/>
 {/if}

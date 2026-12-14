@@ -35,6 +35,11 @@ class Session {
 	ownTimeZone = $state<string | null>(null);
 	/** The instance's zone. */
 	instanceTimeZone = $state('UTC');
+	/**
+	 * The instance offers words and pictures for the member's own block
+	 * screen (`block_screen_words` in `/v1/me`, docs/BLOCKING.md §9.1).
+	 */
+	blockScreenWords = $state(false);
 
 	private pending: Promise<User | null> | null = null;
 	/** Bumped by sign-in and sign-out, so an older answer can't undo them. */
@@ -53,6 +58,7 @@ class Session {
 					this.nameIsDefault = me.name_is_default;
 					this.deletion = me.deletion;
 					this.startedAt = me.session_started_at_ms;
+					this.blockScreenWords = me.block_screen_words === true;
 					this.zones(me);
 				}
 			} catch (e) {
@@ -118,6 +124,7 @@ class Session {
 		this.hasKeys = false;
 		this.nameIsDefault = false;
 		this.deletion = null;
+		this.blockScreenWords = false;
 		setTimeZone(undefined);
 		this.timeZone = '';
 		this.ownTimeZone = null;

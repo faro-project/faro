@@ -37,6 +37,13 @@ pub struct InstanceSettings {
     /// shortened retention (see [`RetentionBefore`]).
     #[serde(default)]
     pub retention_before: RetentionBefore,
+    /// Whether the instance offers members words and pictures of their own
+    /// choosing for their block screen (docs/BLOCKING.md §9.1). Off by
+    /// default; console only. It only decides whether the Blocking page
+    /// offers it: the instance never sees what a member chose, and turning
+    /// it off leaves a member's devices showing what the member signed.
+    #[serde(default)]
+    pub block_screen_words: bool,
 }
 
 fn utc() -> String {
@@ -263,6 +270,7 @@ pub struct StoredSettings {
     /// Longer windows still applying to data received before a shortening.
     pub retention_before: Option<RetentionBefore>,
     pub time_zone: Option<String>,
+    pub block_screen_words: Option<bool>,
 }
 
 /// `PATCH /admin/api/settings` body: any subset of fields.
@@ -276,6 +284,7 @@ pub struct SettingsPatch {
     pub update_channel: Option<String>,
     pub groups: Option<GroupSettingsPatch>,
     pub time_zone: Option<String>,
+    pub block_screen_words: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -361,6 +370,9 @@ impl StoredSettings {
         if let Some(z) = &p.time_zone {
             self.time_zone = Some(z.trim().to_owned());
         }
+        if let Some(v) = p.block_screen_words {
+            self.block_screen_words = Some(v);
+        }
         if let Some(g) = &p.groups {
             if let Some(v) = g.enabled {
                 self.groups_enabled = Some(v);
@@ -390,7 +402,7 @@ impl StoredSettings {
     /// (open mode needs domains), as are the retention windows with
     /// `retention_before`, which says which of them were shortened.
     #[allow(clippy::type_complexity)]
-    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 10] {
+    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 11] {
         [
             ("registration", |t, f| {
                 t.registration_mode = f.registration_mode;
@@ -426,6 +438,9 @@ impl StoredSettings {
             }),
             ("time zone", |t, f| {
                 t.time_zone.clone_from(&f.time_zone);
+            }),
+            ("block screen words", |t, f| {
+                t.block_screen_words = f.block_screen_words;
             }),
         ]
     }
@@ -474,6 +489,7 @@ impl InstanceSettings {
             groups: GroupSettings::default(),
             retention_before: RetentionBefore::default(),
             time_zone: c.instance.time_zone.clone(),
+            block_screen_words: false,
         }
     }
 
@@ -523,6 +539,7 @@ impl InstanceSettings {
         }
         let mut out = Self::from_config(&c);
         out.retention_before = stored.retention_before.unwrap_or_default();
+        out.block_screen_words = stored.block_screen_words.unwrap_or(false);
         let g = &mut out.groups;
         if let Some(v) = stored.groups_enabled {
             g.enabled = v;

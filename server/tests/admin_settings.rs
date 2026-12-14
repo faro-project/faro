@@ -184,3 +184,61 @@ async fn shorter_instance_retention_does_not_reach_back() {
     assert_eq!(s.blobs, 1);
     assert_eq!(blob_count(&t).await, 0);
 }
+
+/// Words and art for the block screen (BLOCKING.md §9.1) are offered only
+/// when an admin turns them on. Members read the setting from `/v1/me`;
+/// nothing else about it reaches the instance.
+#[tokio::test]
+async fn block_screen_words_are_off_until_an_admin_offers_them() {
+    let t = TestApp::new().await;
+    let (_admin, admin_s) = t.setup_admin("admin@example.org").await;
+    let (member, member_s, _keys, _dev) = t.active_device().await;
+
+    // Off by default, for the admin and the member alike.
+    let s = t.get("/admin/api/settings", Some(&admin_s)).await;
+    assert_eq!(s.body["block_screen_words"], false, "{:?}", s.body);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.body["block_screen_words"], false, "{:?}", me.body);
+
+    // A member can't change it.
+    let r = patch(&t, &member_s, json!({"block_screen_words": true})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.body["block_screen_words"], false);
+
+    // An admin can, it is logged like any setting, and members see it at once.
+    let r = patch(&t, &admin_s, json!({"block_screen_words": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["block_screen_words"], true);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.body["block_screen_words"], true);
+    let log = t.get("/admin/api/log", Some(&admin_s)).await;
+    assert!(
+        log.body
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "settings_changed"
+                && e["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("block_screen_words:false>true"))),
+        "{:?}",
+        log.body
+    );
+
+    // Offering it weakens nobody's monitoring: no ally is told.
+    assert!(weakened_alerts(&t.alerts(&member).await).is_empty());
+
+    // An unrelated patch leaves it as it is, and it can be turned off again.
+    let r = patch(&t, &admin_s, json!({"retention": {"blob_days": 45}})).await;
+    assert_eq!(r.body["block_screen_words"], true);
+    let r = patch(&t, &admin_s, json!({"block_screen_words": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.body["block_screen_words"], false);
+
+    // Not a boolean: refused.
+    let r = patch(&t, &admin_s, json!({"block_screen_words": "yes"})).await;
+    assert!(r.status.is_client_error(), "{:?}", r.body);
+}

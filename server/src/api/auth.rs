@@ -497,6 +497,10 @@ pub struct MeResponse {
     /// [`Self::instance_time_zone`]).
     pub own_time_zone: Option<String>,
     pub instance_time_zone: String,
+    /// The instance offers words and pictures of the member's own choosing
+    /// for their block screen (docs/BLOCKING.md §9.1), an admin setting.
+    /// Not secret: it only decides whether the Blocking page offers it.
+    pub block_screen_words: bool,
 }
 
 /// `PATCH /v1/me` body: the fields a person may change about themself.
@@ -561,8 +565,10 @@ async fn me_response(
     let own_time_zone = users::time_zone(pool, &user.id)
         .await?
         .filter(|z| crate::config::known_time_zone(z));
-    let instance_time_zone = state.settings().time_zone;
+    let settings = state.settings();
+    let instance_time_zone = settings.time_zone;
     Ok(Json(MeResponse {
+        block_screen_words: settings.block_screen_words,
         name_is_default: name_is_default(&user.display_name, &user.email),
         deletion: user.deletion,
         time_zone: own_time_zone

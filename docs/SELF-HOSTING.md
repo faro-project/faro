@@ -447,6 +447,17 @@ There is no size limit for a group. A facilitator can set a participant limit fo
 
 **Large groups add email.** Each invitation sends an email. Above 32 participants, a group counts as large: meeting reminder emails are off by default (each person can switch them on), and join and leave notices to facilitators arrive as one daily summary. Your email provider may cap how many messages you can send a day, and tamper alerts need that allowance too, so check the cap before you invite a large group.
 
+### Words and pictures on the block screen
+
+**Admin → Settings**, in the **Words and pictures on the block screen** card, decides whether members are offered a passage and a picture of their own choosing on their block screen ([BLOCKING.md §9.1](BLOCKING.md#91-words-and-art-the-member-chose)). It is **off by default**.
+
+- **What turning it on does.** Each member's Blocking page offers a choice: a Bible passage (from the translations that come with Faro) or words of their own, and a picture from the engravings that come with Faro. A member who chooses something sees it on their own block screen, the screen a computer or phone shows when it blocks a website. Nothing changes for anyone who doesn't turn it on for themselves.
+- **Nothing is fetched.** The texts and pictures ship with Faro. Your instance downloads nothing and sends nothing anywhere for this.
+- **You can't read it.** What a member chooses is signed with their key and sealed inside their block list, like the list itself. Your instance stores it without being able to read it, or tell whether a member chose anything. Their allies aren't told.
+- **Turning it off later** only stops offering it. A member who has already chosen words can still see and remove them on their Blocking page, and their computers and phones keep showing what the member chose until the member changes it.
+
+Changing this setting is written to the admin log, like the others. Members' allies are not told, because it changes nothing about monitoring.
+
 ### The same tasks with `curl`
 
 Everything above can also be done with `curl`, for example to script it, or with a build of `faro-server` that has no web app. Run these commands on the server itself (or on any Mac or Linux computer). They talk to your instance's real `https://` address, which also proves HTTPS works.

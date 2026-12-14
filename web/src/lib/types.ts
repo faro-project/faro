@@ -71,6 +71,12 @@ export interface Me {
 	own_time_zone: string | null;
 	/** The instance's zone, set by its administrator. */
 	instance_time_zone: string;
+	/**
+	 * The instance offers words and pictures of the member's own choosing
+	 * for their block screen (docs/BLOCKING.md §9.1). Absent on an older
+	 * instance, which doesn't.
+	 */
+	block_screen_words?: boolean;
 }
 
 // ---- Account deletion ------------------------------------------------------
@@ -141,6 +147,11 @@ export interface InstanceSettings {
 	groups: GroupSettings;
 	/** IANA zone: report days for people who haven't picked their own. */
 	time_zone: string;
+	/**
+	 * Members are offered words and pictures of their own for their block
+	 * screen (docs/BLOCKING.md §9.1). Off by default.
+	 */
+	block_screen_words: boolean;
 }
 
 /** `GET /v1/updates`: what the instance's update mirror offers. */
@@ -163,6 +174,7 @@ export interface SettingsPatch {
 	update_channel?: string;
 	groups?: Partial<GroupSettings>;
 	time_zone?: string;
+	block_screen_words?: boolean;
 }
 
 /** `GET /admin/api/overview`: configuration and aggregate counts only. */
