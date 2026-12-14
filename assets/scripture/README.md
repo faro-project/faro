@@ -1,6 +1,6 @@
 # Scripture
 
-Four public-domain English translations of the Bible. A member who chooses a passage for their block screen (docs/BLOCKING.md, "Words and art you chose") types a reference, and the web app fills in the words from here. Nothing here is shown unless the instance offers it and the member turned it on. The web app serves these files itself and loads one book at a time; nothing is fetched from anywhere else.
+Four public-domain English translations of the Bible. A member who chooses a passage for their block screen (docs/BLOCKING.md §9.1) types a reference, and the web app fills in the words from here. Nothing here is shown unless the instance offers it and the member turned it on. The web app serves these files itself and loads one book at a time; nothing is fetched from anywhere else.
 
 | Id | Translation | Books | Source |
 |---|---|---|---|

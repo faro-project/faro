@@ -7,6 +7,27 @@ The Rust crates are the reference implementation. If this document and the code 
 
 Cross-implementation test vectors live in `crates/faro-crypto/tests/data/web-vectors.json`. The Rust test `web_vectors` and the web app's `npm test` both check them, and its `from_web` section holds what the TypeScript code wrapped and signed, which Rust must open and verify. The file's sections for account keys are `account_keys`, `account_safety_code`, `person_endorsement`, `person_status`, `key_rewrap_v2`, `wrapped_keys`, `passkey_copy`, `key_transfer` and `manifest_v4`.
 
+### 12.6 The block screen
+
+What a member chose to see on their own block screen ([BLOCKING.md §9.1](BLOCKING.md#91-words-and-art-the-member-chose)). It is optional, and additive: no existing encoding changes.
+
+```
+BlockScreen { instance_id, member_id, list_version, list_hash, passage, reference, source, art }
+```
+
+- `list_version` and `list_hash` name the exact block list it travels with.
+- `passage` is the words in full, at most 600 characters; empty means none. `reference` (`1 Corinthians 10:13`, at most 80) and `source` (`BSB`, at most 40) are shown under it and may be empty.
+- Each of the three is one line of plain text: no control characters (so no line breaks), none of the invisible or text-direction characters `faro_proto::screen::is_hidden_format_char` lists, and no space at either end.
+- `art` names a set of pictures: `none`, `engravings` or `engravings_no_christ`. It is 1 to 32 bytes of lower-case ASCII letters, digits and `_`, starting with a letter. A set a device doesn't know is `none` on that device.
+
+The member key signs `Canonical("faro/block-screen/v1").str(instance_id).str(member_id).u64(list_version).fixed(list_hash).str(passage).str(reference).str(source).str(art)`.
+
+**Where it travels.** Inside the sealed list (§12.3): the plaintext is the signed list's JSON object with one more member, `screen`, holding `Signed<BlockScreen>` (its fields and `sig`). The list's own fields and signature are unchanged, so a reader that doesn't know `screen` ignores it and reads the list as before. Without a screen there is no such member. The instance can't read it, add it, change it or tell whether there is one, beyond the ciphertext's length.
+
+**Reading it** (`open_block_list_with_screen`, `openBlockListWithScreen`). The list is accepted exactly as in §12.3, whatever `screen` holds. The screen is used only if, after the list was accepted: it parses and passes validation; its signature verifies under the same member key; it names the same instance and member; and its `list_version` and `list_hash` are this list's. Anything else is no screen: the device shows its plain block screen and reports nothing, because a missing screen is also what an older web app sends. A device keeps the screen with the list it came with, and drops it when it takes a newer list.
+
+**Writing it.** The web app signs a new `BlockScreen` every time it issues a list, including the re-issue on approval (§12.3) and a list saved from another page, so a member's words follow their list. Changing only the words or the art is a new list version with the same contents: devices compare the contents, find nothing tightened or loosened, wait for nothing and send no `settings_change`.
+
 ---
 
 ## 1. Principles

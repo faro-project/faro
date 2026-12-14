@@ -1,6 +1,6 @@
 # Art
 
-Pictures a member can choose to see on their block screen, beside the passage they chose (docs/BLOCKING.md, "Words and art you chose"). Nothing here is shown unless the instance offers it and the member turned it on.
+Pictures a member can choose to see on their block screen, beside the passage they chose (docs/BLOCKING.md §9.1). Nothing here is shown unless the instance offers it and the member turned it on.
 
 ## Engravings
 

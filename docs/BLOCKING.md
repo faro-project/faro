@@ -229,6 +229,26 @@ Faro doesn't write browser policies (Chrome's `DnsOverHttpsMode` and the like): 
 - **Go back** with nothing to go back to (a new tab, the first page) does nothing, and the block screen stays; the browser's own window shortcuts (⌘W, Ctrl+W) are not covered. Counting: shown once each time it goes from hidden to shown (so switching away and back counts again); went back once per press.
 - The bypass check (`runtime::bypass`) raises nothing until layer 1 says it is running (`LayerTwo::set_layer1_running`), nor in the 2 minutes after that or a list change, and not for the same host within an hour. The core also folds repeated `filter_bypassed` signals within a minute into one.
 
+### 9.1 Words and art the member chose
+
+A member can choose a passage to read at the moment a site is blocked, and a picture beside it: a verse of Scripture, or words of their own, chosen in a clear-headed hour for the one that isn't. It is opt-in twice: the instance offers it (off by default, an admin setting), and then each member turns it on for themselves on the Blocking page.
+
+**Three rules it keeps.**
+
+1. **It is the member's voice, never Faro's.** The words are shown only on the member's own block screen, under "Words you chose for this moment". Nothing chooses them for the member, and they never appear beside a flag, an alert, a report or a tamper notice, or anywhere an ally reads.
+2. **It tells nobody.** The instance can't read it (it travels inside the sealed list), allies aren't told it exists, and changing it is not a tightening or a loosening: no delay, no event, no alert.
+3. **Everything is bundled.** The translations and the pictures ship with Faro (`assets/scripture`, `assets/art`). Nothing is fetched from anywhere else, so no third party learns that a member reads Scripture, or when a site was blocked.
+
+**What it is.** A `BlockScreen` (PROTOCOL.md §12.6), signed by the member key and sealed beside the list: the passage in full, a reference and a source to show under it (`1 Corinthians 10:13`, `BSB`), and the name of an art set. The web app fills in the words from the translation the member picked, so devices carry no Bible text, and a member can type any words they like instead. A device shows it only if it verifies under the member key it pinned and was made for the list it holds; otherwise it shows the plain block screen. An older device ignores it.
+
+**Art.** Three choices: none, the engravings, or the engravings without depictions of Christ. The pictures are the twelve public-domain engravings in `assets/art/engravings`; the smaller set is the six whose manifest entry says `depicts_christ: false`, which is read strictly (`assets/art/README.md`). A device shows one picture a day, the same on all of a member's devices: the day number (days since 1 January 1970, UTC) modulo the number of pictures in the set, in manifest order. Under it, a caption in the manner of a museum label: title, artist, date.
+
+**Drawing.** The passage is set in the system's serif face, so it reads as another voice than Faro's own words, with the reference and source under it in the interface face. The picture stands beside the card on a wide window and is left out on a narrow one; the words never are. The pictures are amber on graphite and are shown on a graphite plate in a light theme too. On Android the overlay shows the same. On an iPhone the shield takes only a title, a subtitle and buttons, so it shows the words and no picture.
+
+**Shared computers.** Everyone who uses the computer sees its block screen, so the Blocking page says so before the member turns this on.
+
+**In the code.** `faro_proto::screen` (the type and its limits), `faro_crypto::{seal_block_list_with_screen, open_block_list_with_screen}`, `faro_platform::block_screen` (what both desktops draw), `faro-art` (the pictures and which one a day shows).
+
 ---
 
 ## 10. On Android
