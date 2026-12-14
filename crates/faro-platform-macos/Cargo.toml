@@ -138,6 +138,9 @@ tempfile.workspace = true
 
 # The `hidden_window_probe` example opens a window of its own.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The `block_screen_probe` example shows a picture a member can choose.
+faro-art.workspace = true
+faro-proto.workspace = true
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSGraphics",

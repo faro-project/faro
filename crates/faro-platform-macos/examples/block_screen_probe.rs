@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! cargo run -p faro-platform-macos --example block_screen_probe -- [fake|front] [SECONDS] [--whole-screen]
+//!     [--passage TEXT | --long-passage] [--reference TEXT] [--source TEXT] [--art SET]
 //! ```
 //!
 //! * `fake` (default): opens a plain window of the probe's own, titled
@@ -21,6 +22,18 @@
 //!
 //! Every second it also runs the hidden-window check on its own windows,
 //! to show the block screen is ordinary and shareable.
+//!
+//! The words and the picture a member can choose (docs/BLOCKING.md §9.1):
+//! `--passage` and `--reference` and `--source` put words on the screen,
+//! `--long-passage` a passage of the longest length allowed (600
+//! characters), and `--art engravings` or `--art engravings_no_christ` the
+//! day's picture of that set. For example:
+//!
+//! ```text
+//! cargo run -p faro-platform-macos --example block_screen_probe -- fake 60 \
+//!     --passage "No temptation has seized you except what is common to man." \
+//!     --reference "1 Corinthians 10:13" --source BSB --art engravings
+//! ```
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -28,10 +41,13 @@ fn main() {
     use std::time::Duration;
 
     use dispatch2::DispatchQueue;
-    use faro_platform::{BlockScreen, BrowserWindow, ForegroundInfo, Placement, ScreenRect};
+    use faro_platform::{
+        Art, BlockScreen, BrowserWindow, Chosen, ForegroundInfo, Placement, ScreenRect, Words,
+    };
     use faro_platform_macos::block_screen::MacBlockScreen;
     use faro_platform_macos::hidden_windows::{on_screen_windows, read, resolve_process};
     use faro_platform_macos::MacForeground;
+    use faro_proto::screen::ArtSet;
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
@@ -45,9 +61,43 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .unwrap_or_default()
+    };
     let front = args.iter().any(|a| a == "front");
     let whole = args.iter().any(|a| a == "--whole-screen");
-    let secs: u64 = args.iter().find_map(|a| a.parse().ok()).unwrap_or(12);
+    // The first number that isn't a flag's value.
+    let valued = ["--passage", "--reference", "--source", "--art"];
+    let secs: u64 = args
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i == 0 || !valued.contains(&args[i - 1].as_str()))
+        .find_map(|(_, a)| a.parse().ok())
+        .unwrap_or(12);
+    let mut passage = flag("--passage");
+    if args.iter().any(|a| a == "--long-passage") {
+        let sentence = "Words of my own, long enough to fill the card & then some. ";
+        passage = sentence.repeat(11).chars().take(600).collect::<String>();
+        passage = passage.trim_end().to_owned();
+    }
+    let art = flag("--art");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let chosen = Chosen {
+        words: Words::new(&passage, &flag("--reference"), &flag("--source")),
+        art: faro_art::work_for_day(ArtSet::from_name(&art), faro_art::day_of(now_ms)).map(|w| {
+            Art {
+                jpeg: w.jpeg,
+                caption: w.caption(),
+                alt: w.alt.clone(),
+            }
+        }),
+    };
 
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -132,7 +182,7 @@ fn main() {
             };
             match window {
                 Some(w) => {
-                    if let Err(e) = screen.show("example.com", &w, &Default::default()) {
+                    if let Err(e) = screen.show("example.com", &w, &chosen) {
                         eprintln!("show: {e}");
                     }
                 }
