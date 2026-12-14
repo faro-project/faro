@@ -41,7 +41,7 @@
 		type Snapshot
 	} from '#lib/blocking-api.ts';
 	import type { BlockChoice } from '#lib/crypto/proto.ts';
-	import { describeBlockSetting, lagText } from '#lib/feed/block-settings.ts';
+	import { describeBlockSetting, lagText, takeUpText } from '#lib/feed/block-settings.ts';
 	import { whenText } from '#lib/feed/describe.ts';
 	import { ago, dateTime } from '#lib/format.ts';
 	import { instance } from '#lib/instance.svelte.ts';
@@ -390,7 +390,7 @@
 													</span>
 												{/if}
 											</div>
-											{#if lag}<p class="lag small">{lag}</p>{/if}
+											{#if lag}<p class="lag small">{lag} {takeUpText(d.platform)}</p>{/if}
 											{#if reach && !reach.ok}
 												<p class="lag small">
 													Your next list can't be sent to it yet. {reach.reason}

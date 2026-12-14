@@ -254,8 +254,9 @@
 						{#if who}<strong>{who}:</strong>{' '}{/if}{w}
 					</p>{/each}
 				<p class="muted small">
-					A computer takes up a new list within a few minutes of reaching its server. Until it does,
-					the older list is what it blocks.
+					A computer takes up a new list within seconds while it is online, an Android phone while
+					its screen is on (or when it next comes on), and an iPhone within 5 minutes while it is
+					awake. Until it does, the older list is what it blocks.
 				</p>
 			</div>
 		{/if}
