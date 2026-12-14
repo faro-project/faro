@@ -68,7 +68,11 @@ mod tests {
                 "{}",
                 w.id
             );
-            assert!(p.bgra.chunks_exact(4).all(|px| px[3] == 255), "{}", w.id);
+            assert!(
+                p.bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+                "{}",
+                w.id
+            );
         }
     }
 
@@ -79,7 +83,7 @@ mod tests {
         let w = &faro_art::works()[0];
         let p = decode(w.jpeg).unwrap();
         let (mut blue, mut red) = (0u64, 0u64);
-        for px in p.bgra.chunks_exact(4) {
+        for px in p.bgra.as_chunks::<4>().0 {
             blue += u64::from(px[0]);
             red += u64::from(px[2]);
         }
