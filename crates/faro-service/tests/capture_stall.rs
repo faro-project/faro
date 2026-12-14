@@ -427,9 +427,13 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
     s.dev
         .wait("locked", |st| st.capture.state == CaptureState::Locked)
         .await;
-    // The agent resending "locked, in use" every minute.
+    // The agent resending "locked, in use" every minute. The claim is
+    // believed for ten minutes of awake time, which the core counts per
+    // tick and caps at 5 s a tick: on a slow machine the test's clock
+    // outruns the ticks and some of each minute isn't counted. So the clock
+    // may run for up to an hour, and stops as soon as capture resumes.
     let mut st = s.dev.status();
-    for _ in 0..12 {
+    for _ in 0..60 {
         session_state(&s, 0, true);
         st = advance(&s.dev, 60_000, |st| {
             st.capture.state != CaptureState::Locked
