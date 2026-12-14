@@ -32,6 +32,11 @@ const API = process.env.FARO_DEV_API ?? 'http://127.0.0.1:8080';
 // are imported from there (`$brand/faro-icon.svg`), never copied or redrawn.
 const BRAND = fileURLToPath(new URL('../assets/brand', import.meta.url));
 
+// The Scripture texts and the pictures likewise (assets/scripture, assets/art),
+// imported through `$scripture` and `$art` (src/lib/scripture, src/lib/art).
+const SCRIPTURE = fileURLToPath(new URL('../assets/scripture', import.meta.url));
+const ART = fileURLToPath(new URL('../assets/art', import.meta.url));
+
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
 // ---- The app build ---------------------------------------------------------
@@ -152,6 +157,8 @@ export default defineConfig({
 	resolve: {
 		alias: {
 			$brand: BRAND,
+			$scripture: SCRIPTURE,
+			$art: ART,
 			...(APP && {
 				'#platform': here('./src/lib/platform/app.ts'),
 				'#place': here('./src/lib/place/app.ts')
@@ -164,7 +171,7 @@ export default defineConfig({
 		assetsInlineLimit: 0
 	},
 	server: {
-		fs: { allow: [searchForWorkspaceRoot(process.cwd()), BRAND] },
+		fs: { allow: [searchForWorkspaceRoot(process.cwd()), BRAND, SCRIPTURE, ART] },
 		proxy: {
 			// `ws`: live hints (`/v1/live`) are a WebSocket.
 			'/v1': { target: API, ws: true },
