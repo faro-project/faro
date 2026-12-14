@@ -6,7 +6,7 @@ use crate::error::{enroll_err, service_err, state_err};
 use crate::platform::{
     map_tamper, mono_clock, KotlinBootClock, KotlinSecretWrap, MonoClock, Shared, ACCESSIBILITY,
 };
-use crate::status::{android_status, Seen};
+use crate::status::{android_status, clock_warning, Seen};
 use crate::types::{
     AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, BlockFilter, BlockScreenPicture,
     BlockScreenWords, EnrollPreview, EnrolledDevice, FaroAndroidError, FilterListener,
@@ -22,7 +22,7 @@ use faro_proto::api::Platform;
 use faro_proto::body::{GoodbyeReason, TamperSignal};
 use faro_proto::screen::ArtSet;
 use faro_proto::SignPublicKey;
-use faro_service::client::{ClientOptions, InstanceClient};
+use faro_service::client::{device_clock_skew, ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
 use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, EnrollLink};
 use faro_service::runtime::dns::dns_event_bodies;
@@ -33,7 +33,7 @@ use faro_service::{
     ServiceStatus,
 };
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -234,6 +234,12 @@ struct Inner {
     /// On until the app says otherwise: the member is using the phone when
     /// Faro starts, and the first time the screen goes off closes it.
     screen_on: tokio::sync::watch::Sender<bool>,
+    /// What the instance's `Date` taught about this phone's clock, shared by
+    /// every client the core makes for a call (`InstanceClient::with_shared_clock_offset`):
+    /// one made per poll would forget it, and with a clock far enough off
+    /// every poll would be refused (`401 clock_skew`). The status reads it
+    /// while the runtime isn't running.
+    clock_offset: Arc<AtomicI64>,
 }
 
 impl Drop for Inner {
@@ -300,7 +306,8 @@ impl FaroAndroid {
         let i = &self.inner;
         let client =
             InstanceClient::new(link.instance.clone(), i.opts.clock.clone(), &i.opts.client)
-                .map_err(|e| enroll_err(e.into()))?;
+                .map_err(|e| enroll_err(e.into()))?
+                .with_shared_clock_offset(i.clock_offset.clone());
         let info = i.block_on(enroll::discover(&client))?.map_err(enroll_err)?;
         check_instance(&info)?;
         *lock(&i.preview) = Some(Pin {
@@ -420,9 +427,7 @@ impl FaroAndroid {
             Err(e) => return Err(state_err(e)),
         };
         let key = Arc::new(state::load_device_key(&i.dir).map_err(state_err)?);
-        let client =
-            enroll::device_client(&e, key.clone(), i.opts.clock.clone(), &i.opts.client, None)
-                .map_err(enroll_err)?;
+        let client = i.device_client(&e, key.clone())?;
         let dir = i.dir.clone();
         let outcome = i.block_on(async {
             match enroll::poll_endorsement(&client, &e, &key.public()).await? {
@@ -464,8 +469,7 @@ impl FaroAndroid {
             return Ok(ReachOutResult::NotAllowed);
         }
         let key = Arc::new(state::load_device_key(&i.dir).map_err(state_err)?);
-        let client = enroll::device_client(&e, key, i.opts.clock.clone(), &i.opts.client, None)
-            .map_err(enroll_err)?;
+        let client = i.device_client(&e, key)?;
         let result = i.block_on(client.reach_out())?;
         let outcome = ReachOutOutcome::from_result(&result);
         if let Err(e) = &result {
@@ -617,14 +621,18 @@ impl FaroAndroid {
         let log = crate::logging::read_log(&i.data_dir, report::MAX_FILE_BYTES as u64);
         // The core's view first, then the screen's: they should agree, and
         // a report where they don't says so.
-        let s = i.status();
+        let (s, skew) = i.status_and_skew();
         let status = format!(
-            "core: {}\n  enrolled: {}\n  active: {}\n  paused: {}\n  problem: {}\n\nscreen:\n{}\n",
+            "core: {}\n  enrolled: {}\n  active: {}\n  paused: {}\n  problem: {}\n  clock: {}\n\nscreen:\n{}\n",
             s.headline,
             s.enrolled,
             s.active,
             s.paused_until_ms.is_some(),
             s.problem.as_deref().unwrap_or("none"),
+            skew.map_or_else(
+                || "not known to be wrong".to_owned(),
+                faro_ipc::status::clock_skew_words
+            ),
             facts.status
         );
         let tamper = if facts.tamper.trim().is_empty() {
@@ -809,6 +817,7 @@ impl FaroAndroid {
                 filter_listener: Mutex::default(),
                 host: Arc::default(),
                 screen_on: tokio::sync::watch::Sender::new(true),
+                clock_offset: Arc::default(),
             }),
         }))
     }
@@ -1047,6 +1056,20 @@ impl Inner {
             ));
         }
         Ok(tokio::task::block_in_place(|| self.rt().block_on(f)))
+    }
+
+    /// A client for a call of the enrolled phone, keeping what it learns
+    /// about the clock ([`Inner::clock_offset`]).
+    fn device_client(
+        &self,
+        e: &faro_service::state::Enrollment,
+        key: Arc<faro_crypto::SigningKey>,
+    ) -> Result<InstanceClient, FaroAndroidError> {
+        Ok(
+            enroll::device_client(e, key, self.opts.clock.clone(), &self.opts.client, None)
+                .map_err(enroll_err)?
+                .with_shared_clock_offset(self.clock_offset.clone()),
+        )
     }
 
     /// The running runtime's phase, if one runs.
@@ -1291,25 +1314,35 @@ impl Inner {
     }
 
     fn status(&self) -> AndroidStatus {
+        self.status_and_skew().0
+    }
+
+    /// The status, and how far the phone's clock is off the instance's
+    /// when the person should be told (`device - instance`, ms).
+    fn status_and_skew(&self) -> (AndroidStatus, Option<i64>) {
         let Ok(e) = self.dir.enrollment() else {
             let mark = self
                 .dir
                 .read_json::<RetiredMark>(RETIRED_FILE)
                 .ok()
                 .flatten();
-            return android_status(match mark {
+            let st = android_status(match mark {
                 Some(m) if m.keys_lost => &Seen::KeysLost,
                 Some(m) if m.left => &Seen::Left,
                 Some(_) => &Seen::Removed,
                 None => &Seen::NotEnrolled,
             });
+            return (st, None);
         };
         if self.retired.load(Ordering::SeqCst) {
-            return android_status(&Seen::Removed);
+            return (android_status(&Seen::Removed), None);
         }
         let mut run = lock(&self.run);
         self.reap(&mut run);
         let approved = self.approved.load(Ordering::SeqCst);
+        // The runtime's own client learns the clock once it runs; until
+        // then, the core's calls do.
+        let mut skew = device_clock_skew(self.clock_offset.load(Ordering::Relaxed));
         let seen = match &run.handle {
             Some(h) => {
                 let s = h.status();
@@ -1317,7 +1350,11 @@ impl Inner {
                     self.approved.store(true, Ordering::SeqCst);
                 }
                 let report = s.report(run.started_ms, self.opts.clock.wall_ms());
-                Seen::Running(MemberStatus::for_session(&report, SESSION))
+                let m = MemberStatus::for_session(&report, SESSION);
+                if s.heartbeats_sent > 0 || s.last_contact_ms.is_some() {
+                    skew = m.clock_skew_ms;
+                }
+                Seen::Running(m)
             }
             None if approved => Seen::NotRunning {
                 error: run.error.clone(),
@@ -1329,7 +1366,8 @@ impl Inner {
         let mut st = android_status(&seen);
         // Approval is known even while the runtime still says it waits.
         st.active = st.active || (approved && st.problem.as_deref() != Some("removed"));
-        st
+        st.clock_warning = skew.map(|ms| clock_warning(ms, &e.instance_name));
+        (st, skew)
     }
 
     fn report_tamper_now(self: &Arc<Self>, signal: AndroidTamper) {

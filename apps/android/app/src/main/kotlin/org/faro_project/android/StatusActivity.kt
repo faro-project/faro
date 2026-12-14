@@ -119,10 +119,10 @@ class StatusActivity : ComponentActivity() {
         val ui = StatusUi(
             headline = s.headline,
             detail = s.detail,
-            problem = null,
+            problem = s.clockWarning,
             enrolled = s.enrolled,
             approved = s.active,
-            healthy = s.enrolled && s.active && s.problem == null && s.detail == null && step == null,
+            healthy = s.enrolled && s.active && s.problem == null && s.detail == null && s.clockWarning == null && step == null,
             offerEnroll = fix == Fix.Enroll,
             fix = step?.let { org.faro_project.android.ui.FixUi(SetupActions.problemText(this, it), SetupActions.fixLabel(this, it)) },
             protection = if (s.enrolled) protection(setup, list) else emptyList(),
