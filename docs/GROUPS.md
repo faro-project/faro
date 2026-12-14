@@ -395,6 +395,7 @@ Groups are uncapped (decision 7). A facilitator may set a participant limit for 
 | Status dot | Server already knows liveness | Only if shared | Only if shared | No | Allies already see device health |
 | Who is allied with whom | Server already knows (§5.3) | Only if shared | Only if shared | No | As today |
 | Reach out: that it happened, sender, recipients, time | Yes (metadata) | Only if a recipient | Only if a recipient | No | Yes, if a recipient |
+| Reach out: that its sender or a recipient dismissed it, and when | Yes (metadata) | No | No | No | No |
 | Reach-out message | Ciphertext only | Only if a recipient | Only if a recipient | No | Only if a recipient |
 | Check-ins (Phase C): content | Ciphertext only | Only if in the audience | Only if in the audience | No | No |
 | Reports, flags, thumbnails | Never | Never (unless also an ally) | Never (unless also an ally) | Never | As today |
@@ -510,6 +511,8 @@ pairing_suggestions(id, group_id, facilitator_id, user_a, user_b, created_at, di
 
 reach_outs(id, sender_id, group_id NULL, audience[allies|facilitators|people], created_at, sig, blob_ref NULL)
 reach_out_recipients(reach_out_id, recipient_id, answered_at, answer[call|here])
+reach_out_dismissals(reach_out_id, user_id, dismissed_at)     -- the sender or a recipient is done with it
+                                                              -- (migration 0031); private to them
 group_messages(id, kind[reach_out|proposal_note|join_request_note], author_id, group_id,
         message_json, body_json, created_at)   -- signed header and sealed body (PROTOCOL.md §11);
                                                -- note_blob_ref and blob_ref point here
@@ -618,7 +621,10 @@ POST   /v1/me/reach-outs                           {audience?, group_id?, user_i
                                                    left out for a content-free reach out
 POST   /v1/devices/self/reach-out                  {} device-signed: content-free, to the member's allies
 POST   /v1/reach-outs/{id}/answer                  {answer}
-GET    /v1/me/reach-outs                           incoming (others' answer counts) and outgoing (who answered)
+POST   /v1/reach-outs/{id}/dismiss                 the caller (its sender or a recipient) is done with it: kept for the
+                                                   account, told to nobody; 204, idempotent
+GET    /v1/me/reach-outs                           incoming (others' answer counts) and outgoing (who answered), each
+                                                   with the caller's own `dismissed_at_ms`
 GET    /v1/me/message-recipients?for=&audience=&group_id=&user_ids=   who a message goes to, with keys
 GET    /v1/group-messages/{id}                     a signed message, for its author and recipients only
 GET    /v1/me/reach-out-settings                   everyone the caller changed a setting for
@@ -656,7 +662,7 @@ Authorization is checked on every route against `group_participants` (state `act
 - **Find a group:** search and a list of listings. Each listing has **Ask to join**, or shows "Requested" or "Full".
 - **Group page:** the meeting card; "Waiting for you" (proposals, suggestions, safety codes to compare); the roster with search and each person's action menu (*Ask to be my ally*, *Offer to be their ally*, *Partner up*, *Don't let them send me proposals*); the group history; **"What this group can see about me"**; and for facilitators, a **Manage** tab (details, meeting, listing, join requests, invites, facilitators, participant limit).
 - **Allies page:** proposals appear next to email invites, with the origin group as a label ("From Tuesday group").
-- **Reach out:** a button on the home page and on every group page. `/?reach-out` opens it, which is where the native apps send people to choose who or write a message.
+- **Reach out:** a button on the home page and on every group page. `/?reach-out` opens it, which is where the native apps send people to choose who or write a message. The home page lists a reach out, to you or from you, for a week or until the person dismisses it there. A dismissal is the account's, kept by the instance (`reach_out_dismissals`), so it holds in every browser and app the person is signed in on. It is private to them: the sender, the other recipients and the group see nothing of it. "Show earlier reach outs" lists the rest of what the instance keeps (§18).
 - **Language:** plain and warm, never "compliance", "violations" or "reporting on". The ally and member guides get a "Groups" section each.
 
 ---
@@ -664,7 +670,7 @@ Authorization is checked on every route against `group_participants` (state `act
 ## 18. Retention and deletion
 
 - **Proposals:** pruned 90 days after they **expire** (14 days after they were sent), whether they were decided earlier or not. That is deliberate: a decline is then never pruned sooner than an expiry would be, so the cool-down and the privacy of the answer (principle 5) don't depend on when it was decided. **Join requests:** pruned 90 days after they are decided. Encrypted notes go with them.
-- **Reach-outs:** follow the instance's alert retention (default 90 days).
+- **Reach-outs:** follow the instance's alert retention (default 90 days). What people dismissed goes with them.
 - **Check-ins (Phase C):** follow blob retention (default 30 days). Members can choose shorter, as with reports. An epoch key is pruned once no stored item uses it.
 - **Group history and the roster log:** kept while the group exists. Log entries before the latest snapshot may be pruned after 90 days, since a snapshot replaces them for new joiners.
 - **Archived groups:** deleted 30 days after archiving, with their rows, invites, join requests, suggestions, roster log and posts. The admin log keeps the archive entry.

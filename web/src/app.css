@@ -437,11 +437,17 @@ textarea {
 		box-shadow var(--dur-1);
 }
 
-/* Notes and messages are prose people write to each other. */
+/* Notes and messages are prose people write to each other. The corner
+   handle makes one taller only: dragged sideways it grew wider than the card
+   or dialog it is in. It stops growing before it is taller than the window. */
 textarea {
 	font-family: var(--font);
 	font-size: 0.95rem;
 	line-height: 1.5;
+	resize: vertical;
+	max-width: 100%;
+	min-height: 2.6rem;
+	max-height: 70vh;
 }
 
 ::placeholder {

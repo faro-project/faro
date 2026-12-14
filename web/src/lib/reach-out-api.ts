@@ -119,6 +119,14 @@ export function answerReachOut(id: string, answer: Answer): Promise<IncomingReac
 	return api.post<IncomingReachOut>(`/v1/reach-outs/${seg(id)}/answer`, { answer });
 }
 
+/**
+ * You are done with a reach out you sent or received: it leaves your home
+ * page wherever you are signed in. Nobody else is told.
+ */
+export function dismissReachOut(id: string): Promise<void> {
+	return api.post<void>(`/v1/reach-outs/${seg(id)}/dismiss`, {});
+}
+
 export function getMessage(id: string): Promise<MessageView> {
 	return api.get<MessageView>(`/v1/group-messages/${seg(id)}`);
 }

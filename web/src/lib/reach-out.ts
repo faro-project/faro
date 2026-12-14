@@ -83,6 +83,8 @@ export interface IncomingReachOut {
 	my_answered_at_ms: number | null;
 	others_answered: { call: number; here: number };
 	quiet_hours_bypass: boolean;
+	/** When you dismissed it, on any device; null if you haven't. */
+	dismissed_at_ms: number | null;
 }
 
 export interface ReachOutRecipient {
@@ -101,6 +103,8 @@ export interface OutgoingReachOut {
 	signed: boolean;
 	message_id: string | null;
 	recipients: ReachOutRecipient[];
+	/** When you dismissed it, on any device; null if you haven't. */
+	dismissed_at_ms: number | null;
 }
 
 export interface MyReachOuts {
@@ -587,6 +591,32 @@ export function readMessage(
 	} catch {
 		return { status: 'unreadable', text: null, verified: r.verified };
 	}
+}
+
+// ---- The home page's list ---------------------------------------------------------
+
+/**
+ * What a signature says about a message's author, for the mark the pages
+ * show: `own` is a message you signed yourself.
+ */
+export type SignatureMark = Verification | 'own';
+
+/** How long a reach out stays on the home page: it asks to talk soon. */
+export const REACH_OUT_SHOWN_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Whether a reach out is still listed on the home page: until it is a week
+ * old or the person dismisses it. A dismissal is the account's, kept by
+ * the instance (`POST /v1/reach-outs/{id}/dismiss`), so every browser and
+ * app they are signed in on agrees. The instance keeps the reach out for
+ * as long as its alerts (GROUPS.md §18), and "earlier reach outs" on the
+ * page shows the rest.
+ */
+export function shownOnHome(
+	r: { created_at_ms: number; dismissed_at_ms: number | null },
+	now: number
+): boolean {
+	return r.dismissed_at_ms == null && now - r.created_at_ms < REACH_OUT_SHOWN_MS;
 }
 
 // ---- Wording -------------------------------------------------------------------

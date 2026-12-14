@@ -58,7 +58,8 @@ pub fn build(
          check-ins and reach outs is encrypted; the operator cannot read it."
             .to_owned(),
         "Reach outs: who sent one, to which people or group, when, and each person's answer \
-         (\"I'll call\" or \"I'm here\") and when they answered. Also who has asked to hear \
+         (\"I'll call\" or \"I'm here\") and when they answered. Whether its sender or a \
+         recipient dismissed it from their home page, and when. Also who has asked to hear \
          about whose reach outs differently or during quiet hours. Check-ins and replies: \
          who wrote them, in which group and when. Pairing suggestions: which two people a \
          facilitator suggested, in which group."

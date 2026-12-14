@@ -22,7 +22,9 @@ import {
 	othersLine,
 	readMessage,
 	reachOutErrorMessage,
+	REACH_OUT_SHOWN_MS,
 	RecipientError,
+	shownOnHome,
 	unverifiedLine,
 	type CheckedRecipients,
 	type Chosen,
@@ -188,6 +190,16 @@ test('wording', () => {
 	assert.match(reachOutErrorMessage('rate_limited', 429) ?? '', /3 times an hour/);
 	assert.match(reachOutErrorMessage('keys_required', 403) ?? '', /keys/);
 	assert.equal(reachOutErrorMessage('unknown', 400), null);
+});
+
+test('a reach out leaves the home page after a week, or when dismissed', () => {
+	const now = 1_800_000_000_000;
+	const r = { created_at_ms: now - 3600_000, dismissed_at_ms: null };
+	assert.equal(shownOnHome(r, now), true);
+	assert.equal(shownOnHome({ ...r, dismissed_at_ms: now - 60_000 }, now), false, 'dismissed');
+	const old = { created_at_ms: now - REACH_OUT_SHOWN_MS, dismissed_at_ms: null };
+	assert.equal(shownOnHome(old, now), false, 'a week old');
+	assert.equal(shownOnHome({ ...old, created_at_ms: old.created_at_ms + 1 }, now), true);
 });
 
 // ---- A hostile instance's recipient lists -------------------------------------

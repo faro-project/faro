@@ -298,6 +298,8 @@ pub struct ReachOut {
     pub created_at_ms: i64,
     pub signed: bool,
     pub message_id: Option<String>,
+    /// When the viewer dismissed it, if they did.
+    pub dismissed_at_ms: Option<i64>,
 }
 
 /// One recipient's answer.
@@ -320,6 +322,7 @@ fn reach_out_from_row(r: &sqlx::any::AnyRow) -> Result<ReachOut, sqlx::Error> {
         created_at_ms: r.try_get("created_at")?,
         signed: r.try_get::<Option<String>, _>("sig")?.is_some(),
         message_id: r.try_get("blob_ref")?,
+        dismissed_at_ms: r.try_get("dismissed_at")?,
     })
 }
 
@@ -328,12 +331,13 @@ macro_rules! reach_out_select {
         concat!(
             "SELECT o.id, o.sender_id, u.display_name AS sender_name, o.group_id,
                     CASE WHEN gp.user_id IS NULL THEN NULL ELSE g.name END AS group_name,
-                    o.audience, o.created_at, o.sig, o.blob_ref
+                    o.audience, o.created_at, o.sig, o.blob_ref, d.dismissed_at
              FROM reach_outs o
              JOIN users u ON u.id = o.sender_id
              LEFT JOIN accountability_groups g ON g.id = o.group_id
              LEFT JOIN group_participants gp ON gp.group_id = o.group_id
                   AND gp.user_id = $1 AND gp.state = 'active'
+             LEFT JOIN reach_out_dismissals d ON d.reach_out_id = o.id AND d.user_id = $1
              WHERE ",
             $where,
             " ORDER BY o.created_at DESC, o.id LIMIT $2"
@@ -450,8 +454,45 @@ pub async fn answer(
     Ok(Some(first))
 }
 
+/// Record that `user` dismissed a reach out they sent or received (the
+/// first time stands). `false` if it isn't theirs, or there is none.
+pub async fn dismiss(
+    conn: &mut sqlx::AnyConnection,
+    id: &str,
+    user: &UserId,
+    now_ms: i64,
+) -> Result<bool, sqlx::Error> {
+    let theirs = sqlx::query(
+        "SELECT 1 AS x FROM reach_outs o
+         WHERE o.id = $1
+           AND (o.sender_id = $2
+                OR EXISTS (SELECT 1 FROM reach_out_recipients rr
+                           WHERE rr.reach_out_id = o.id AND rr.recipient_id = $2))",
+    )
+    .bind(id)
+    .bind(user.as_str())
+    .fetch_optional(&mut *conn)
+    .await?
+    .is_some();
+    if !theirs {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO reach_out_dismissals (reach_out_id, user_id, dismissed_at)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (reach_out_id, user_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(user.as_str())
+    .bind(now_ms)
+    .execute(&mut *conn)
+    .await?;
+    Ok(true)
+}
+
 /// Forget reach outs received before `before_ms` (alert retention). Their
-/// messages go in [`sweep_unused`].
+/// messages go in [`sweep_unused`], and what people dismissed goes with
+/// them.
 pub async fn prune<'e>(
     e: impl Executor<'e, Database = Any>,
     before_ms: i64,

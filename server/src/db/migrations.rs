@@ -169,6 +169,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "feed_resolved",
                     include_str!("../../migrations/0030_feed_resolved.sql"),
                 ),
+                (
+                    31,
+                    "reach_out_dismissals",
+                    include_str!("../../migrations/0031_reach_out_dismissals.sql"),
+                ),
             ]
         }
     }

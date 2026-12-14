@@ -85,9 +85,9 @@ Uninstalling and removing a computer are separate: do both when you are done wit
 
 ## 1. Get an enrollment link
 
-1. In your Faro web app, open **Computers** and click **Add a computer**.
+1. In your Faro web app, open **Computers** and click **Add a device**.
 2. Unlock your keys if the page asks.
-3. Click **Create an enrollment code**. The page shows a code, and an enrollment link that starts with `faro://enroll`. They work once, for 10 minutes.
+3. Click **Create an enrollment code**. The page shows a code, a QR code for a phone, and **Open in Faro** and **Copy link** for the enrollment link, which starts with `faro://enroll`. They work once, for 10 minutes.
 
 ## 2. Open the link on your computer
 
@@ -275,7 +275,7 @@ Every computer has its own enrollment. Your allies are told about each change.
 - **In the web app,** every signed-in person's **Home** page has a **Struggling?** card with a **Reach out** button. It tells your allies. They get an urgent note, "*Your name* is reaching out", and can answer **I'll call** or **I'm here**. You can add a message. It is encrypted to your allies and signed with your keys; if your keys aren't unlocked, it is sent with no message and marked as one that can't be verified. To reach a group's facilitators, people you choose or the whole group, use the **Struggling?** card on that group's page, which needs the group's verified member list.
 - **From the Faro icon's menu,** **Reach out to my allies…** asks you to confirm, and then your allies get an urgent alert that you're reaching out, with no message. To choose who or write a message, pick **Choose who, or write a message…** in the same window, which opens the web app. On an iPhone it is the **Reach out** button ([The status screen](#7-the-status-screen)).
 - It works once this computer or phone is enrolled and approved, and you can send at most 3 an hour, counting the web app's. Your answers show on your Home page.
-- **When someone reaches out to you,** you see "*Name* is reaching out" on Home and can answer **I'll call** or **I'm here**. Under **Settings → Reach outs** you choose, for each person, whether theirs come right away, in your hourly digest, or are switched off, and whether a reach out may come through your quiet hours. They still show in Faro.
+- **When someone reaches out to you,** you see "*Name* is reaching out" on Home and can answer **I'll call** or **I'm here**. A reach out, to you or from you, stays on Home for a week, or until you choose **Dismiss**. Dismissing is for your account, so it is gone on every device you are signed in on, and nobody else is told. **Show earlier reach outs** under the list brings back the ones your instance still keeps. Under **Settings → Reach outs** you choose, for each person, whether theirs come right away, in your hourly digest, or are switched off, and whether a reach out may come through your quiet hours. They still show in Faro.
 
 **Check-ins** are in groups ([Groups](#groups)). A check-in is a short update you write for your group, usually before a meeting: how it's going from 1 to 5, what went well, and what was hard. It is encrypted in your browser and signed by you, and you choose who can read it: your allies in the group (the default), the facilitators, people you choose, or the whole group. A check-in never sends anyone a notification, and others can reply to you privately.
 
@@ -414,7 +414,7 @@ Setup can't be finished without the Screen Time step and the VPN step. There is 
 
 ### 1. Get an enrollment link
 
-In the Faro web app, open **Computers**, click **Add an iPhone**, unlock your keys if the page asks, and click **Create an enrollment code**. The page shows the enrollment link as a **QR code** and as text. The link starts with `faro://enroll`. It works once, for 10 minutes.
+In the Faro web app, open **Computers**, click **Add a device**, unlock your keys if the page asks, and click **Create an enrollment code**. It is the same button and the same code as for a computer. The page shows the enrollment link as a **QR code**, with **Open in Faro** and **Copy link** beside it. The link starts with `faro://enroll`. It works once, for 10 minutes.
 
 The page makes the QR code in your browser. The link is never sent to another service to draw it.
 

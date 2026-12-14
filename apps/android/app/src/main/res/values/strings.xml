@@ -101,7 +101,7 @@
     <!-- Enrollment -->
     <string name="enroll_title">Add this phone</string>
     <string name="enroll_link_title">Add this phone</string>
-    <string name="enroll_intro">Open the Faro web app, go to Computers and choose Add a computer, then create an enrollment code. On this phone, tap Open in Faro. On another device, copy the link and paste it here.</string>
+    <string name="enroll_intro">Open the Faro web app, go to Computers and choose Add a device, then create an enrollment code. On this phone, tap Open in Faro. On another device, copy the link and paste it here.</string>
     <string name="enroll_link_label">Enrollment link, or your instance\'s address</string>
     <string name="enroll_link_hint">faro://enroll?…</string>
     <string name="enroll_code_label">Code (only with an address)</string>
