@@ -40,6 +40,12 @@ class Session {
 	 * screen (`block_screen_words` in `/v1/me`, docs/BLOCKING.md §9.1).
 	 */
 	blockScreenWords = $state(false);
+	/**
+	 * The instance offers a daily passage of Scripture on Home
+	 * (`daily_passage` in `/v1/me`). Whether this person has it on is kept on
+	 * the device (lib/daily/prefs.ts).
+	 */
+	dailyPassage = $state(false);
 
 	private pending: Promise<User | null> | null = null;
 	/** Bumped by sign-in and sign-out, so an older answer can't undo them. */
@@ -59,6 +65,7 @@ class Session {
 					this.deletion = me.deletion;
 					this.startedAt = me.session_started_at_ms;
 					this.blockScreenWords = me.block_screen_words === true;
+					this.dailyPassage = me.daily_passage === true;
 					this.zones(me);
 				}
 			} catch (e) {
@@ -125,6 +132,7 @@ class Session {
 		this.nameIsDefault = false;
 		this.deletion = null;
 		this.blockScreenWords = false;
+		this.dailyPassage = false;
 		setTimeZone(undefined);
 		this.timeZone = '';
 		this.ownTimeZone = null;

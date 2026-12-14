@@ -242,3 +242,74 @@ async fn block_screen_words_are_off_until_an_admin_offers_them() {
     let r = patch(&t, &admin_s, json!({"block_screen_words": "yes"})).await;
     assert!(r.status.is_client_error(), "{:?}", r.body);
 }
+
+/// The daily passage on Home is offered only when an admin turns it on.
+/// Everyone reads the setting from `/v1/me`. Whether a person has it on is
+/// kept on their device: the instance has nowhere to put it.
+#[tokio::test]
+async fn the_daily_passage_is_off_until_an_admin_offers_it() {
+    let t = TestApp::new().await;
+    let (_admin, admin_s) = t.setup_admin("admin@example.org").await;
+    let (member, member_s, _keys, _dev) = t.active_device().await;
+
+    // Off by default, for the admin and the member alike.
+    let s = t.get("/admin/api/settings", Some(&admin_s)).await;
+    assert_eq!(s.body["daily_passage"], false, "{:?}", s.body);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.body["daily_passage"], false, "{:?}", me.body);
+
+    // A member can't change it for the instance.
+    let r = patch(&t, &member_s, json!({"daily_passage": true})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+
+    // An admin can, it is logged like any setting, and everyone sees it at once.
+    let r = patch(&t, &admin_s, json!({"daily_passage": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["daily_passage"], true);
+    // The block screen's setting is its own.
+    assert_eq!(r.body["block_screen_words"], false);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.body["daily_passage"], true);
+    assert_eq!(me.body["block_screen_words"], false);
+    let log = t.get("/admin/api/log", Some(&admin_s)).await;
+    assert!(
+        log.body
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "settings_changed"
+                && e["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("daily_passage:false>true"))),
+        "{:?}",
+        log.body
+    );
+
+    // Offering it weakens nobody's monitoring: no ally is told.
+    assert!(weakened_alerts(&t.alerts(&member).await).is_empty());
+
+    // `/v1/me` says only that it is offered, never that this person has it
+    // on: there is no field for that, and none can be set.
+    let r = t
+        .call(
+            Method::PATCH,
+            "/v1/me",
+            Some(json!({"daily_passage": true})),
+            Some(&member_s),
+        )
+        .await;
+    assert!(r.status.is_client_error(), "{:?}", r.body);
+
+    // An unrelated patch leaves it as it is, and it can be turned off again.
+    let r = patch(&t, &admin_s, json!({"retention": {"blob_days": 45}})).await;
+    assert_eq!(r.body["daily_passage"], true);
+    let r = patch(&t, &admin_s, json!({"daily_passage": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let me = t.get("/v1/me", Some(&member_s)).await;
+    assert_eq!(me.body["daily_passage"], false);
+
+    // Not a boolean: refused.
+    let r = patch(&t, &admin_s, json!({"daily_passage": "yes"})).await;
+    assert!(r.status.is_client_error(), "{:?}", r.body);
+}

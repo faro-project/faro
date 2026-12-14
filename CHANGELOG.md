@@ -2,6 +2,14 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No signed release exists yet, so these are versions of the code, not downloads. Before the first one, the releases page may have unsigned development builds for testers ([BETA.md](docs/BETA.md#if-you-were-given-a-test-build)). The full history is in the pull requests.
 
+## 0.8.1-beta.1 (in preparation)
+
+The same protocol version as `0.8.0-beta.1`, which was never published, and no database migration. An instance has one more setting, off until an admin turns it on, and an older server or page simply doesn't offer it.
+
+### Added
+
+- **Home can show a passage of Scripture each day.** Home had nothing of the kind. When an admin turns on **A daily passage on Home** in Admin → Settings (off by default, and separate from the block screen setting), Home asks each person once whether to show it. Someone who says yes sees the day's passage above the Struggling? card, with the day's engraving beside it, in the web app and in Faro Ally. The day decides the passage, so everyone who has it on reads the same one, and Faro never chooses it from anything it knows about a person. The 217 passages follow the Western church year: Advent, Christmas, Lent, Holy Week and Easter have their own, and the named days (Christmas Day, Good Friday, Easter Day and eight more) each have one. In Settings, under **Daily passage**, each person picks the translation (the same four), the pictures (all twenty-four, the twelve without depictions of Christ, which is what you get until you choose, or none) and whether the season is named. Those choices are kept in the browser or app, not in the account. Looked at in a browser in light, dark and at phone width; not yet opened in Faro Ally.
+
 ## 0.8.0-beta.1 (in preparation)
 
 The same protocol version as `0.7.5-beta.1`, which was never published, and no database migration. Three things are added to what is signed and sent, and older servers, pages and devices keep working beside them: a block list can carry the member's block screen ([PROTOCOL.md §12.6](docs/PROTOCOL.md)), a device can say that something it reported is back on (§3.7), and the domain list is now version `1.1.0` with one more category. Most of what follows for Android, and all of it for the Mac's and Windows' block screens, is written and compiled but has not yet been run on a phone, a Mac or a PC; each entry says so.

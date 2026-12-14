@@ -20,6 +20,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 10. [Groups](#10-groups)
 11. [If the member uses an iPhone](#11-if-the-member-uses-an-iphone)
 12. [If the member blocks websites on a computer](#12-if-the-member-blocks-websites-on-a-computer)
+13. [A daily passage on Home](#13-a-daily-passage-on-home)
 
 ---
 
@@ -441,3 +442,11 @@ Other things you may see, which aren't alerts:
 
 - **A block list warning** on a computer, when it hasn't yet received the member's latest list ("Mac-X has block list 4; the latest is 5"). It clears once the computer has the new list.
 - **Blocked sites opened** in the daily report: how many times the block screen was shown, and how many times **Go back** was used, per day. It never names a site.
+
+## 13. A daily passage on Home
+
+If the instance offers it, **Home** asks you once whether to show a passage of Scripture there each day, with an engraving beside it. It is the same for allies and members.
+
+- **The day decides the passage.** Everyone on the instance who has it on reads the same one. It has nothing to do with anyone's reports, yours or the member's.
+- **You choose the rest** in **Settings**, under **Daily passage**: on or off, the translation, the pictures (all the engravings, the ones without depictions of Christ, or none) and whether the church season is named.
+- **It is kept on this device,** in this browser or in Faro Ally, not in your account. Nobody is told what you chose.

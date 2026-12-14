@@ -6,6 +6,7 @@
 	import { date } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { RetentionView, RetentionWindows } from '#lib/types.ts';
+	import DailyPassageSettings from '#lib/ui/DailyPassageSettings.svelte';
 	import DeleteAccount from '#lib/ui/DeleteAccount.svelte';
 	import DisplayName from '#lib/ui/DisplayName.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
@@ -188,6 +189,10 @@
 			</h2>
 			<ReachOutSettings />
 		</section>
+
+		{#if session.dailyPassage}
+			<DailyPassageSettings userId={user.id} />
+		{/if}
 
 		<Sessions />
 
