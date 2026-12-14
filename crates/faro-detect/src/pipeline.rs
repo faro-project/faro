@@ -265,6 +265,8 @@ mod tests {
             std::sync::Arc::new(std::sync::Mutex::new(ScriptedClassifier::new(fallback)));
         let mut b = DomainCategorizerBuilder::new();
         b.add_domain("adult.test", Category::Adult).unwrap();
+        b.add_domain("web.archive.test", Category::Workarounds)
+            .unwrap();
         let d = Detector::new(
             &DetectorConfig::default(),
             Shared::boxed(&c),
@@ -324,6 +326,35 @@ mod tests {
         let o = d.process(frame(7, 0), &ContextSignals::default()).unwrap();
         assert!(!o.reused);
         assert_eq!(c.lock().unwrap().calls(), 2);
+    }
+
+    /// A frame on a web archive or a proxy (`workarounds`) is rated
+    /// exactly as the same frame with no website: no flag, no reason, no
+    /// thumbnail, at every image score.
+    #[test]
+    fn a_web_archive_changes_nothing() {
+        let on_archive = ContextSignals {
+            browser: Some(BrowserContext {
+                url: Some("https://web.archive.test/web/2020/https://adult.test/".into()),
+                title: Some("Wayback Machine".into()),
+                incognito: false,
+            }),
+            ..Default::default()
+        };
+        for explicit in [0.05, 0.45, 0.7, 0.95] {
+            let (mut a, _) = detector(scores(&[("explicit", explicit)]));
+            let (mut b, _) = detector(scores(&[("explicit", explicit)]));
+            let seen = a.process(frame(3, 0), &on_archive).unwrap();
+            let bare = b.process(frame(3, 0), &ContextSignals::default()).unwrap();
+            assert_eq!(seen.rating, bare.rating, "{explicit}");
+            assert_eq!(seen.reasons, bare.reasons, "{explicit}");
+            assert_eq!(seen.borderline, bare.borderline, "{explicit}");
+            assert_eq!(seen.thumbnail.is_some(), bare.thumbnail.is_some());
+            assert!(!seen
+                .reasons
+                .iter()
+                .any(|r| r.to_string().contains("workarounds")));
+        }
     }
 
     #[test]

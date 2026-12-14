@@ -21,8 +21,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 /// Number of built-in category bits; custom categories start after these.
-const BUILTIN_BITS: u8 = 4;
-/// Highest custom category index (bits 4..=63).
+const BUILTIN_BITS: u8 = 5;
+/// Highest custom category index (bits 5..=63).
 pub const MAX_CUSTOM_CATEGORY: u8 = 63 - BUILTIN_BITS;
 
 const BUNDLE_MAGIC: &[u8; 8] = b"FARODOM\x01";
@@ -44,7 +44,10 @@ const LOCAL_NAMES: &[&str] = &[
 ];
 
 /// A domain category. Serialised as `"adult"`, `"gambling"`, `"violence"`,
-/// `"proxy_vpn"` or `"custom_N"` (N in `0..=59`).
+/// `"proxy_vpn"`, `"workarounds"` or `"custom_N"` (N in `0..=58`).
+///
+/// Every category but [`Category::Workarounds`] is also a context signal for
+/// detection (§3.5): see [`Category::is_context_signal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Category {
@@ -52,6 +55,12 @@ pub enum Category {
     Gambling,
     Violence,
     ProxyVpn,
+    /// Sites whose purpose is to show other sites: web archives and caches
+    /// (the Wayback Machine, archive.today), web proxies and page
+    /// translators that fetch a page and serve it again (BLOCKING.md §5).
+    /// For blocking only: never a context signal, so visiting one never
+    /// rates a capture or names a reason.
+    Workarounds,
     /// Operator- or member-defined list, index `0..=MAX_CUSTOM_CATEGORY`.
     Custom(u8),
 }
@@ -65,6 +74,7 @@ impl Category {
             Category::Gambling => Some(1),
             Category::Violence => Some(2),
             Category::ProxyVpn => Some(3),
+            Category::Workarounds => Some(4),
             Category::Custom(n) if n <= MAX_CUSTOM_CATEGORY => Some(BUILTIN_BITS + n),
             Category::Custom(_) => None,
         }
@@ -82,9 +92,19 @@ impl Category {
             1 => Some(Category::Gambling),
             2 => Some(Category::Violence),
             3 => Some(Category::ProxyVpn),
+            4 => Some(Category::Workarounds),
             b if b < 64 => Some(Category::Custom(b - BUILTIN_BITS)),
             _ => None,
         }
+    }
+
+    /// Whether a domain in this category says something about what was on
+    /// the screen, so detection may use it as context (§3.5). False only for
+    /// [`Category::Workarounds`]: a web archive or a proxy shows any site,
+    /// so being on one says nothing about the page, and the category exists
+    /// only so a member can block them (BLOCKING.md §5).
+    pub fn is_context_signal(self) -> bool {
+        !matches!(self, Category::Workarounds)
     }
 
     /// Categories present in a bitmask, in bit order.
@@ -103,6 +123,7 @@ impl fmt::Display for Category {
             Category::Gambling => f.write_str("gambling"),
             Category::Violence => f.write_str("violence"),
             Category::ProxyVpn => f.write_str("proxy_vpn"),
+            Category::Workarounds => f.write_str("workarounds"),
             Category::Custom(n) => write!(f, "custom_{n}"),
         }
     }
@@ -116,6 +137,7 @@ impl FromStr for Category {
             "gambling" => Category::Gambling,
             "violence" => Category::Violence,
             "proxy_vpn" => Category::ProxyVpn,
+            "workarounds" => Category::Workarounds,
             _ => {
                 let n = s
                     .strip_prefix("custom_")
@@ -644,6 +666,7 @@ this line has spaces
             Category::Gambling,
             Category::Violence,
             Category::ProxyVpn,
+            Category::Workarounds,
             Category::Custom(0),
             Category::Custom(MAX_CUSTOM_CATEGORY),
         ] {
@@ -651,12 +674,23 @@ this line has spaces
             let j = serde_json::to_string(&c).unwrap();
             assert_eq!(serde_json::from_str::<Category>(&j).unwrap(), c);
         }
-        assert!("custom_60".parse::<Category>().is_err());
+        assert!("custom_59".parse::<Category>().is_err());
         assert!("nope".parse::<Category>().is_err());
-        assert!(Category::Custom(60).bit().is_none());
+        assert!(Category::Custom(59).bit().is_none());
+        assert_eq!(Category::Workarounds.to_string(), "workarounds");
+        assert_eq!(Category::Workarounds.bit(), Some(4));
+        assert_eq!(Category::Custom(0).bit(), Some(5));
         let mut b = DomainCategorizerBuilder::new();
         assert!(b.add_domain("a.test", Category::Custom(200)).is_err());
         assert!(b.set_custom_name(1, "has space").is_err());
+    }
+
+    /// Only `workarounds` is kept out of detection's context signals.
+    #[test]
+    fn only_workarounds_is_not_a_context_signal() {
+        for c in Category::from_mask(u64::MAX) {
+            assert_eq!(c.is_context_signal(), c != Category::Workarounds, "{c}");
+        }
     }
 
     #[test]

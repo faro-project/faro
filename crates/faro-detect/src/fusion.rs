@@ -15,6 +15,7 @@
 //! | domain `adult` alone | medium |
 //! | domain `adult` **and** explicit/suggestive ≥ 0.40 | high |
 //! | other domain categories (gambling, violence, proxy_vpn, custom) | low |
+//! | domain `workarounds` (web archives, proxies) | ignored: blocking only |
 //! | title keyword alone | low |
 //! | app category | low |
 //! | incognito / browser without extension | clean (configurable, **never above low**) |
@@ -172,6 +173,11 @@ impl PolicyConfig {
             if c.bit().is_none() {
                 return Err(DetectError::Config(format!("invalid category {c}")));
             }
+            if !c.is_context_signal() {
+                return Err(DetectError::Config(format!(
+                    "category {c} is for blocking only and can't be rated"
+                )));
+            }
         }
         Ok(())
     }
@@ -283,6 +289,13 @@ impl PolicyEngine {
         }
 
         for f in findings {
+            // `workarounds` is for blocking only (BLOCKING.md §5). The
+            // analyzer never finds it; a finding made some other way is
+            // dropped here too, so it can't rate or name a reason.
+            if matches!(f, ContextFinding::Domain { category, .. } if !category.is_context_signal())
+            {
+                continue;
+            }
             let (source, label, strength) = match f {
                 ContextFinding::Domain { category, label } => {
                     let mut r = c
@@ -424,6 +437,29 @@ mod tests {
         assert_eq!(r.reasons[0].to_string(), "domain:dating");
     }
 
+    /// A `workarounds` finding (a web archive, a proxy) changes nothing:
+    /// no rating, no reason, no borderline, whatever the image says.
+    #[test]
+    fn workarounds_never_rate() {
+        let w = ContextFinding::Domain {
+            category: Category::Workarounds,
+            label: "workarounds".into(),
+        };
+        for scores in [
+            vec![],
+            vec![("explicit", 0.5)],
+            vec![("suggestive", 0.39)],
+            vec![("explicit", 0.95)],
+        ] {
+            assert_eq!(fuse(&scores, std::slice::from_ref(&w)), fuse(&scores, &[]));
+            assert_eq!(
+                fuse(&scores, &[w.clone(), adult()]),
+                fuse(&scores, &[adult()])
+            );
+        }
+        assert_eq!(fuse(&[], &[w]).rating, Rating::Clean);
+    }
+
     #[test]
     fn context_rules() {
         let r = fuse(&[], &[ContextFinding::TitleKeyword("xxx".into())]);
@@ -541,6 +577,17 @@ mod tests {
                 domain_ratings: BTreeMap::from([(Category::Custom(99), Rating::High)]),
                 ..Default::default()
             },
+            PolicyConfig {
+                domain_ratings: BTreeMap::from([(Category::Workarounds, Rating::Low)]),
+                ..Default::default()
+            },
+            PolicyConfig {
+                domain_corroborated_ratings: BTreeMap::from([(
+                    Category::Workarounds,
+                    Rating::High,
+                )]),
+                ..Default::default()
+            },
         ];
         for c in bad {
             assert!(PolicyEngine::new(c).is_err());
@@ -556,12 +603,13 @@ mod tests {
 
     fn finding() -> impl Strategy<Value = ContextFinding> {
         prop_oneof![
-            (0u8..6).prop_map(|b| {
+            (0u8..7).prop_map(|b| {
                 let category = match b {
                     0 => Category::Adult,
                     1 => Category::Gambling,
                     2 => Category::Violence,
                     3 => Category::ProxyVpn,
+                    6 => Category::Workarounds,
                     n => Category::Custom(n),
                 };
                 ContextFinding::Domain {
@@ -587,8 +635,15 @@ mod tests {
             if r.rating > Rating::Clean {
                 prop_assert!(!r.reasons.is_empty());
             }
-            // Every context finding is recorded.
-            prop_assert!(r.reasons.iter().filter(|x| x.source != ReasonSource::Image).count() == findings.len());
+            // Every context finding is recorded, except `workarounds`,
+            // which is for blocking only and changes nothing.
+            let context = findings
+                .iter()
+                .filter(|f| !matches!(f, ContextFinding::Domain { category: Category::Workarounds, .. }))
+                .cloned()
+                .collect::<Vec<_>>();
+            prop_assert!(r.reasons.iter().filter(|x| x.source != ReasonSource::Image).count() == context.len());
+            prop_assert_eq!(&r, &PolicyEngine::default().fuse(&scores, &context));
             let in_unit = |x: &Reason| x.score.is_none_or(|v| (0.0..=1.0).contains(&v));
             prop_assert!(r.reasons.iter().all(in_unit));
             prop_assert!(!r.reasons.iter().any(|x| x.label == "neutral"));

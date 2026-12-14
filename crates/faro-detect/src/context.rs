@@ -156,7 +156,13 @@ impl ContextAnalyzer {
             &self.domains,
             signals.browser.as_ref().and_then(|b| b.url.as_deref()),
         ) {
-            for category in d.categorize_url(url) {
+            // `workarounds` (web archives, proxies) is for blocking only: a
+            // page seen through one says nothing about the page itself.
+            for category in d
+                .categorize_url(url)
+                .into_iter()
+                .filter(|c| c.is_context_signal())
+            {
                 out.push(ContextFinding::Domain {
                     category,
                     label: d.label(category),
@@ -305,6 +311,34 @@ mod tests {
         };
         assert!(a.analyze(&s).is_empty());
         assert!(a.analyze(&ContextSignals::default()).is_empty());
+    }
+
+    /// A web archive or a proxy is never context: on its own it finds
+    /// nothing, and on a site that is also adult only `adult` is found.
+    #[test]
+    fn workarounds_are_never_a_finding() {
+        let mut b = DomainCategorizerBuilder::new();
+        b.add_domain("adult.test", Category::Adult).unwrap();
+        b.add_domain("web.archive.test", Category::Workarounds)
+            .unwrap();
+        b.add_domain("both.test", Category::Adult).unwrap();
+        b.add_domain("both.test", Category::Workarounds).unwrap();
+        let a = ContextAnalyzer::new(&ContextConfig::default(), Some(b.build().unwrap())).unwrap();
+        let at = |url: &str| {
+            a.analyze(&ContextSignals {
+                browser: browser(url, "Wayback Machine", false),
+                ..Default::default()
+            })
+        };
+        assert!(at("https://web.archive.test/web/2020/https://adult.test/").is_empty());
+        assert!(at("https://x.web.archive.test/").is_empty());
+        assert_eq!(
+            at("https://both.test/"),
+            vec![ContextFinding::Domain {
+                category: Category::Adult,
+                label: "adult".into()
+            }]
+        );
     }
 
     #[test]

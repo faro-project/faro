@@ -873,6 +873,8 @@ fn categorizer() -> DomainCategorizer {
     b.add_domain("work-casino.test", Category::Gambling)
         .unwrap();
     b.add_domain("gore.test", Category::Violence).unwrap();
+    b.add_domain("web.archive.test", Category::Workarounds)
+        .unwrap();
     b.build().unwrap()
 }
 
@@ -906,6 +908,24 @@ fn the_union_blocks_both_lists_sites_and_categories() {
         assert!(blocked(&f, name), "{name}");
     }
     assert!(!blocked(&f, "fine.example"));
+}
+
+/// The web list's `workarounds` reaches the tunnel's filter, and blocks web
+/// archives only while one of the lists names it (the iPhone's `adult`
+/// default doesn't bring it).
+#[test]
+fn the_web_lists_workarounds_reach_the_filter() {
+    let off = union(
+        Some(config(&[], &[], &[])),
+        Some(config(&["adult"], &[], &[])),
+    );
+    assert!(!blocked(&off, "web.archive.test"));
+    let on = union(
+        Some(config(&[], &[], &[])),
+        Some(config(&["adult", "workarounds"], &[], &[])),
+    );
+    assert!(blocked(&on, "web.archive.test"));
+    assert!(blocked(&on, "porn.test"));
 }
 
 #[test]
