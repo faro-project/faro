@@ -12,3 +12,9 @@ declare module '$scripture/index.json' {
 	};
 	export default index;
 }
+
+// The passages Home shows, one a day (src/lib/daily/passages.ts).
+declare module '$scripture/daily.json' {
+	const pack: unknown;
+	export default pack;
+}

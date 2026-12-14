@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api, describeError } from '#lib/api.ts';
 	import BlockScreenSettingsForm from '#lib/admin/BlockScreenSettingsForm.svelte';
+	import DailyPassageSettingsForm from '#lib/admin/DailyPassageSettingsForm.svelte';
 	import GroupSettingsForm from '#lib/admin/GroupSettingsForm.svelte';
 	import SettingsForm from '#lib/admin/SettingsForm.svelte';
 	import type { InstanceSettings } from '#lib/types.ts';
@@ -49,5 +50,9 @@
 	<BlockScreenSettingsForm
 		offered={settings.block_screen_words}
 		onsaved={(s) => settings && (settings.block_screen_words = s.block_screen_words)}
+	/>
+	<DailyPassageSettingsForm
+		offered={settings.daily_passage}
+		onsaved={(s) => settings && (settings.daily_passage = s.daily_passage)}
 	/>
 {/if}

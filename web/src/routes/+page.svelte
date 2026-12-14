@@ -12,6 +12,7 @@
 	} from '#lib/keys/pending-invite.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, MyAllies, SetupStatus, SupportedMember } from '#lib/types.ts';
+	import DailyPassage from '#lib/ui/DailyPassage.svelte';
 	import Logo from '#lib/ui/Logo.svelte';
 	import ReachOut from '#lib/ui/ReachOut.svelte';
 	import ReachOuts from '#lib/ui/ReachOuts.svelte';
@@ -162,6 +163,14 @@
 			</p>
 		</div>
 	{/if}
+
+	<DailyPassage
+		userId={u.id}
+		offered={session.dailyPassage}
+		instanceName={instance.info && instance.info.name !== 'Faro'
+			? instance.info.name
+			: 'This instance'}
+	/>
 
 	<section class="card reach-out" aria-labelledby="h-reach">
 		<div class="reach-head">

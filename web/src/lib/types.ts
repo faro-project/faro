@@ -77,6 +77,12 @@ export interface Me {
 	 * instance, which doesn't.
 	 */
 	block_screen_words?: boolean;
+	/**
+	 * The instance offers a daily passage of Scripture and a picture on Home.
+	 * Absent on an older instance, which doesn't. Whether this person has it
+	 * on is kept on their device (lib/daily/prefs.ts), not here.
+	 */
+	daily_passage?: boolean;
 }
 
 // ---- Account deletion ------------------------------------------------------
@@ -152,6 +158,8 @@ export interface InstanceSettings {
 	 * screen (docs/BLOCKING.md §9.1). Off by default.
 	 */
 	block_screen_words: boolean;
+	/** Everyone is offered a daily passage of Scripture on Home. Off by default. */
+	daily_passage: boolean;
 }
 
 /** `GET /v1/updates`: what the instance's update mirror offers. */
@@ -175,6 +183,7 @@ export interface SettingsPatch {
 	groups?: Partial<GroupSettings>;
 	time_zone?: string;
 	block_screen_words?: boolean;
+	daily_passage?: boolean;
 }
 
 /** `GET /admin/api/overview`: configuration and aggregate counts only. */
