@@ -80,7 +80,7 @@ These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPM
 | **Allowed sites** | Domains that a category would block but the member needs (a work site the bundle gets wrong) | None |
 | **Unblock delay** | 24 to 72 hours | 24 hours |
 
-`faro-dnsfilter`'s `Filter::new` already takes exactly this shape (`FilterConfig { categories, block, allow, instance_host }`), and its order of checks applies unchanged: the always-blocked names (DoH bootstrap names), the instance host, the block list, the allow list, then the categories.
+`faro-dnsfilter`'s `Filter::new` already takes exactly this shape (`FilterConfig { categories, block, allow, instance_host }`), and its order of checks applies unchanged: the always-blocked names (DoH bootstrap names), the instance host, the block list, the allow list, then the categories. So an allowed site lifts a category's block only. It never opens part of a site the member blocked by name: with `youtube.com` blocked and `accounts.youtube.com` allowed, `accounts.youtube.com` stays blocked, because a blocked domain blocks its subdomains and the block list is checked first.
 
 ### 5.1 Archive and proxy sites (`workarounds`)
 
@@ -494,6 +494,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 | **A browser extension** | Planned for other reasons (ARCHITECTURE.md §13). It would make layer 2 exact and instant, but members could remove it, and it covers one browser at a time. Layer 2 would use it when it exists. |
 | **Writing browser policies** (Chrome/Edge `DnsOverHttpsMode`, Firefox `policies.json`) | Browsers then say they are managed by an organization, which looks like surveillance. The firewall rules do the same job for known resolvers. |
 | **Blocking by default** on devices already enrolled | Changing what someone's computer does without them choosing it isn't consent-forward. The web app recommends `adult` instead, and offers archive and proxy sites with it (§5.1, D7): ticked or offered, never on until the member saves. |
+| **Answering a blocked name with the address of a "Blocked by Faro" page** | Almost every page is HTTPS. A browser sent to another server for `https://blocked.example` is shown a certificate for the wrong name, so the person gets a certificate warning and not Faro's page, and for many sites (HSTS) not even a way past it. The only way around that is a root certificate of Faro's on the device that can stand in for any site, which Faro must never have. The page people see is layer 2 instead: the block screen over the browser on a computer and on Android (§9, §10), and on an iPhone the Screen Time shield, which only covers what was picked in Apple's picker ([IOS.md](IOS.md)). |
 | **Allies approving an unblock** | Allies can't change anything (§3). The delay plus the urgent alert gives them time to talk, which is the point. |
 
 ---
