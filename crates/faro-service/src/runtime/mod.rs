@@ -27,7 +27,6 @@ mod core;
 pub mod dns;
 mod goodbye;
 pub mod journal;
-#[cfg(not(target_os = "android"))]
 mod live;
 pub mod monthly_notice;
 mod net;
