@@ -8,9 +8,9 @@ use crate::platform::{
 };
 use crate::status::{android_status, Seen};
 use crate::types::{
-    AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, BlockFilter, EnrollPreview,
-    EnrolledDevice, FaroAndroidError, FilterListener, LeaveOutcome, ProblemReport, ReachOutResult,
-    ReportFacts, SessionEvent,
+    AndroidPlatform, AndroidStatus, AndroidTamper, ApprovalState, BlockFilter, BlockScreenPicture,
+    BlockScreenWords, EnrollPreview, EnrolledDevice, FaroAndroidError, FilterListener,
+    LeaveOutcome, ProblemReport, ReachOutResult, ReportFacts, SessionEvent,
 };
 use faro_client::reach_out::{web_reach_out_url, ReachOutOutcome};
 use faro_core::clock::{Clock, SystemClock};
@@ -20,6 +20,7 @@ use faro_ipc::MemberStatus;
 use faro_platform::report;
 use faro_proto::api::Platform;
 use faro_proto::body::{GoodbyeReason, TamperSignal};
+use faro_proto::screen::ArtSet;
 use faro_proto::SignPublicKey;
 use faro_service::client::{ClientOptions, InstanceClient};
 use faro_service::enroll::{self, EndorsementPoll, EnrollError, EnrollParams, InstanceInfo};
@@ -27,7 +28,7 @@ use faro_service::link::{parse_enroll_link, parse_instance_url, EnrollCode, Enro
 use faro_service::runtime::dns::dns_event_bodies;
 use faro_service::state::{self, StateDir, StateError, StateLock, ENDORSEMENT_FILE, LOCK_FILE};
 use faro_service::{
-    say_goodbye, Config, EffectiveFilter, GoodbyeError, GoodbyeOptions, GoodbyeOutcome,
+    say_goodbye, BlockWords, Config, EffectiveFilter, GoodbyeError, GoodbyeOptions, GoodbyeOutcome,
     InProcessFrameSource, Phase, Service, ServiceError, ServiceHandle, ServiceSignals,
     ServiceStatus,
 };
@@ -572,6 +573,18 @@ impl FaroAndroid {
             .is_some_and(|h| h.decide(&host).is_some())
     }
 
+    /// What the member chose to see on their own block screen
+    /// (BLOCKING.md §9.1), for the list in force, with the picture for the
+    /// day of `now_ms` (the same on all their devices): ask when the block
+    /// screen is about to show. `None` while the runtime isn't running, has
+    /// no list, or the list came without words or a picture: then the plain
+    /// block screen. Quick; the picture is compiled in, so nothing is read
+    /// from storage or fetched. Never log what it returns.
+    pub fn block_screen_words(&self, now_ms: i64) -> Option<BlockScreenWords> {
+        let w = self.inner.host.get()?.words()?;
+        Some(block_screen_words(&w, now_ms))
+    }
+
     /// The block screen was drawn: counted for the daily report.
     pub fn block_screen_shown(&self) {
         if let Some(h) = self.inner.host.get() {
@@ -828,6 +841,39 @@ fn block_filter_of(f: &EffectiveFilter) -> BlockFilter {
         allowed: sorted(&f.config.allow),
         instance_host: f.config.instance_host.clone(),
         list_version: f.list_version,
+    }
+}
+
+/// The line under the passage: the reference and the source joined by
+/// " · ", either alone when the other is empty (BLOCKING.md §9.1).
+pub fn attribution(reference: &str, source: &str) -> String {
+    match (reference.is_empty(), source.is_empty()) {
+        (false, false) => format!("{reference} · {source}"),
+        (false, true) => reference.to_owned(),
+        (true, false) => source.to_owned(),
+        (true, true) => String::new(),
+    }
+}
+
+/// What Kotlin sees of the member's words, and the picture `faro-art`
+/// shows on the day of `now_ms`.
+pub fn block_screen_words(w: &BlockWords, now_ms: i64) -> BlockScreenWords {
+    let picture =
+        faro_art::work_for_day(ArtSet::from_name(&w.art), faro_art::day_of(now_ms)).map(|work| {
+            BlockScreenPicture {
+                jpeg: work.jpeg.to_vec(),
+                width: faro_art::WIDTH,
+                height: faro_art::HEIGHT,
+                caption: work.caption(),
+                alt: work.alt.clone(),
+            }
+        });
+    BlockScreenWords {
+        passage: w.passage.clone(),
+        reference: w.reference.clone(),
+        source: w.source.clone(),
+        attribution: attribution(&w.reference, &w.source),
+        picture,
     }
 }
 

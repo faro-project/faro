@@ -43,6 +43,9 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 faro-proto.workspace = true
 faro-crypto.workspace = true
+# The pictures of the member's block screen, compiled in (about 2.8 MB,
+# assets/art/engravings).
+faro-art.workspace = true
 faro-core.workspace = true
 faro-client.workspace = true
 faro-detect.workspace = true
