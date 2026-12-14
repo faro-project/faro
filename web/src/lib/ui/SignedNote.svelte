@@ -27,6 +27,7 @@
 		user,
 		author = null,
 		showMark = true,
+		emptyLine = '',
 		signature = $bindable()
 	}: {
 		messageId: string;
@@ -39,6 +40,11 @@
 		 * The warning about replaced keys is a sentence and is always here.
 		 */
 		showMark?: boolean;
+		/**
+		 * What to say when the message is signed and carries no text (a reach
+		 * out sent with open keys and nothing written). Nothing, when empty.
+		 */
+		emptyLine?: string;
 		/** What the signature says, once the message is open; null until then. */
 		signature?: SignatureMark | null;
 	} = $props();
@@ -155,6 +161,8 @@
 {:else}
 	{#if result.text !== null}
 		<blockquote class="note">{result.text}</blockquote>
+	{:else if emptyLine}
+		<p class="muted small">{emptyLine}</p>
 	{/if}
 	{#if mark === 'changed'}
 		<p class="muted small signed">

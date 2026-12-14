@@ -24,6 +24,7 @@
 		answerLabel,
 		othersLine,
 		shownOnHome,
+		NO_MESSAGE_LINE,
 		UNVERIFIED_LINE,
 		type Answer,
 		type IncomingReachOut,
@@ -180,6 +181,7 @@
 						{user}
 						author={r.from.user_id}
 						showMark={false}
+						emptyLine={NO_MESSAGE_LINE}
 						bind:signature={marks[r.id]}
 					/>
 				{:else}
@@ -254,10 +256,11 @@
 						{user}
 						author={user.id}
 						showMark={false}
+						emptyLine={NO_MESSAGE_LINE}
 						bind:signature={marks[r.id]}
 					/>
 				{:else}
-					<p class="muted small">Sent without a message.</p>
+					<p class="muted small">{NO_MESSAGE_LINE}</p>
 				{/if}
 				{#if answered.length}
 					<ul class="answers">
