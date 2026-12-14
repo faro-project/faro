@@ -4,12 +4,12 @@ What changed in each version, for the people who use and run Faro. The format fo
 
 ## 0.7.4-beta.1 (in preparation)
 
-The same protocol version and database as `0.7.3-beta.1`, which was never published.
+The same protocol version as `0.7.3-beta.1`, which was never published. The server adds one database migration (`0031`, the reach outs a person dismissed) and applies it by itself on start, so a `0.7.3-beta.1` database keeps everything in it.
 
 ### Changed
 
 - **One Add a device on the Computers page.** There were two buttons, **Add a computer** and **Add an iPhone**, that made the same one-time code and showed it differently: the computer's steps had the code but no QR code, the iPhone's the QR code but not the code. There is now one, in the web app and Faro Ally, and it shows the code, the QR code for a phone, and **Open in Faro** and **Copy link** for a computer. The Faro apps for iPhone and Android name the new button.
-- **A reach out leaves Home after a week, or when you dismiss it.** Reach outs to you and from you stayed on the Home page for as long as the instance kept them, 90 days by default. Each now has **Dismiss**, and one that is a week old leaves the list by itself. **Show earlier reach outs** under the list brings them back. A dismissal is remembered on the device it was made on, not on the instance, so another device still shows the reach out until it is a week old.
+- **A reach out leaves Home after a week, or when you dismiss it.** Reach outs to you and from you stayed on the Home page for as long as the instance kept them, 90 days by default. Each now has **Dismiss**, and one that is a week old leaves the list by itself. **Show earlier reach outs** under the list brings them back. A dismissal is for your account: the instance keeps it (`POST /v1/reach-outs/{id}/dismiss`, and `dismissed_at_ms` in `GET /v1/me/reach-outs`), so the reach out is gone on every device you are signed in on. Nobody else is told, and it changes nothing for the person who reached out or the others it went to.
 
 ### Fixed
 

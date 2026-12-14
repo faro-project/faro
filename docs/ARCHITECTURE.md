@@ -380,7 +380,7 @@ The schema is `server/migrations` (`0001_init.sql` to `0026_account_keys.sql`, r
 | Alerts and notifications | `alerts` (with `repeat_count` for coalesced repeats), `notifications`, `notification_prefs` (urgency mode, quiet hours and their time zone) |
 | Liveness and operations | `instance_uptime`, `liveness_episodes`, `retention_overrides`, `worker_status` (one row for each background worker) |
 | Groups | `accountability_groups`, `group_participants`, `group_history`, `group_invites`, `group_notices`, `group_join_requests`, `group_meeting_prefs`, `alliance_proposals`, `proposal_blocks`, `pairing_suggestions` |
-| Group keys and messages | `group_roster_log`, `group_roster_snapshots`, `group_roster_members`, `group_epochs`, `group_epoch_keys`, `group_messages`, `group_message_recipients`, `group_posts`, `group_post_recipients`, `reach_outs`, `reach_out_recipients`, `reach_out_prefs`, `quiet_hours_bypass` |
+| Group keys and messages | `group_roster_log`, `group_roster_snapshots`, `group_roster_members`, `group_epochs`, `group_epoch_keys`, `group_messages`, `group_message_recipients`, `group_posts`, `group_post_recipients`, `reach_outs`, `reach_out_recipients`, `reach_out_dismissals`, `reach_out_prefs`, `quiet_hours_bypass` |
 
 There is no `envelopes` table: a wrapped key is stored with the item it opens, in `event_recipients`, `report_recipients` and the group message and block-list tables. An account's purge removes every row that names the person (§12, and DEVELOPMENT.md invariant 6).
 
