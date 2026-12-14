@@ -67,7 +67,7 @@
 				encrypted so that only this device can open it, and only with {name}. It stops working if {name}
 				is changed on the device, and is deleted when you sign out here.
 			</p>
-			<button class="secondary small" type="button" onclick={turnOff} disabled={busy}>
+			<button class="secondary small wraps" type="button" onclick={turnOff} disabled={busy}>
 				{busy ? 'Turning off…' : `Turn off ${name} and delete the copy`}
 			</button>
 		{:else}
@@ -78,7 +78,7 @@
 					Turning it on asks for {name}.{/if}
 			</p>
 			{#if unlocked}
-				<button class="secondary small" type="button" onclick={turnOn} disabled={busy}>
+				<button class="secondary small wraps" type="button" onclick={turnOn} disabled={busy}>
 					{busy ? 'Turning on…' : `Unlock with ${name} on this device`}
 				</button>
 			{:else}

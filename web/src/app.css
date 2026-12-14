@@ -650,6 +650,18 @@ button.small,
 	font-size: 0.78rem;
 }
 
+/* A label that is a sentence (it names the device's fingerprint check, say)
+ * breaks its line before the button is wider than what holds it. Every other
+ * button keeps its label on one line. */
+button.wraps,
+.button.wraps {
+	max-width: 100%;
+	white-space: normal;
+	text-wrap: balance;
+	padding-top: 0.4rem;
+	padding-bottom: 0.4rem;
+}
+
 button.link {
 	background: none;
 	border: none;

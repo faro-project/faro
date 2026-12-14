@@ -261,7 +261,7 @@
 				<div class="actions">
 					{#if bioOn}
 						<button
-							class="primary"
+							class="primary wraps"
 							type="button"
 							onclick={unlockWithBio}
 							disabled={busy || asking !== null}
