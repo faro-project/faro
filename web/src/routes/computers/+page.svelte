@@ -1,9 +1,10 @@
 <script lang="ts">
 	// The member's computers (ARCHITECTURE.md §7 "Member" steps 2 and 3).
 	//
-	// 1. "Add a computer" creates a one-time code (10 minutes) and shows the
-	//    enrollment link, with `m`, the fingerprint of the member key, taken
-	//    from the *unlocked* key so a server can't swap in its own.
+	// 1. "Add a device" creates a one-time code (10 minutes) and shows it with
+	//    the enrollment link, as a QR code for a phone and as a link for a
+	//    computer. The link carries `m`, the fingerprint of the member key,
+	//    taken from the *unlocked* key so a server can't swap in its own.
 	// 2. The computer enrolls and shows its own key's fingerprint. It appears
 	//    here as waiting; the member compares the fingerprints and approves,
 	//    which signs a device endorsement anchored to the current recipient
@@ -61,8 +62,10 @@
 	let loadError = $state('');
 	let loadedFor = '';
 
-	// What is being added: a computer, or an iPhone (docs/IOS.md §14).
-	let adding = $state<'computer' | 'iphone' | null>(null);
+	// The steps for adding a device are open. They are the same for a
+	// computer and a phone (docs/IOS.md §14): one code, shown every way a
+	// device can take it.
+	let adding = $state(false);
 	let code = $state<EnrollCode | null>(null);
 	let codeBusy = $state(false);
 	let codeError = $state('');
@@ -560,14 +563,11 @@
 
 		<section class="section" aria-labelledby="add">
 			<div class="section-head">
-				<h2 id="add">Add a computer or an iPhone</h2>
+				<h2 id="add">Add a device</h2>
 				{#if !adding && session.hasKeys && !deleting}
 					<div class="actions inline">
-						<button class="primary small" type="button" onclick={() => (adding = 'computer')}>
-							Add a computer
-						</button>
-						<button class="primary small" type="button" onclick={() => (adding = 'iphone')}>
-							Add an iPhone
+						<button class="primary small" type="button" onclick={() => (adding = true)}>
+							Add a device
 						</button>
 					</div>
 				{/if}
@@ -578,207 +578,156 @@
 						<h3>
 							Unlock your keys
 							<Info label="Why your keys are needed">
-								The enrollment link carries your key's fingerprint, so the {adding === 'iphone'
-									? 'iPhone'
-									: 'computer'} can check it is joining your account. It is read from your unlocked keys.
+								The enrollment link carries your key's fingerprint, so the device can check it is
+								joining your account. It is read from your unlocked keys.
 							</Info>
 						</h3>
 						<UnlockKeys {user} />
 					{:else}
-						{#if adding === 'iphone'}
-							<ol class="steps">
-								<li>
-									<strong>Install Faro</strong> on the iPhone from the App Store (or TestFlight in the
-									beta), open it and read the first page.
-								</li>
-								<li>
-									<strong>Get the enrollment link to the iPhone</strong> with a one-time code.
-									{#if !code || remaining === 0}
-										{#if codeError}<div class="notice error" role="alert">
-												<p>{codeError}</p>
-											</div>{/if}
-										<div class="actions inline">
-											<button class="primary" type="button" onclick={newCode} disabled={codeBusy}>
-												{codeBusy
-													? 'Creating…'
-													: code
-														? 'Create a new code'
-														: 'Create an enrollment code'}
-											</button>
+						<ol class="steps">
+							<li>
+								<strong>Install Faro</strong> on the device. On a computer, use the official, project-signed
+								installer. On a phone, install the Faro app (on an iPhone from the App Store, or TestFlight
+								in the beta). The installer, or the app's first page, explains what is monitored.
+							</li>
+							<li>
+								<strong>Enroll it</strong> with a one-time code.
+								{#if !code || remaining === 0}
+									{#if codeError}<div class="notice error" role="alert">
+											<p>{codeError}</p>
+										</div>{/if}
+									<div class="actions inline">
+										<button class="primary" type="button" onclick={newCode} disabled={codeBusy}>
+											{codeBusy
+												? 'Creating…'
+												: code
+													? 'Create a new code'
+													: 'Create an enrollment code'}
+										</button>
+									</div>
+									{#if code}<p class="muted small">The last code expired.</p>{/if}
+								{:else}
+									<p class="code-display big">{code.code}</p>
+									<p class="muted small">Works once, for the next {remainingText}.</p>
+									{#if linkState.error}<div class="notice error" role="alert">
+											<p>{linkState.error}</p>
+										</div>{/if}
+									<div class="ways">
+										<div>
+											<h3>
+												On a phone
+												<Info label="About this QR code">
+													The QR code holds the enrollment link. It is made in {place.here}: the
+													link is never sent anywhere to make it.
+												</Info>
+											</h3>
+											<p class="small">
+												In Faro on the phone, tap <strong>Scan the QR code</strong> and point it at this:
+											</p>
+											<QrCode text={link} label="QR code for the enrollment link" />
 										</div>
-										{#if code}<p class="muted small">The last code expired.</p>{/if}
-									{:else}
-										<p class="muted small">Works once, for the next {remainingText}.</p>
-										{#if linkState.error}<div class="notice error" role="alert">
-												<p>{linkState.error}</p>
-											</div>{/if}
-										<p>
-											In Faro on the iPhone, scan this code with the camera on the link screen:
-											<Info label="About this code">
-												The code is made in {place.here}. The link is never sent anywhere to make
-												it.
-											</Info>
-										</p>
-										<QrCode text={link} label="QR code for the iPhone enrollment link" />
-										<p>Or copy the link and paste it into Faro on the iPhone:</p>
-										<pre class="command"><code>{link}</code></pre>
-										<div class="actions inline">
-											{#if platform.isApp}
-												<!-- The app's window opens no link itself: its core checks
-												     this one and hands it to the system. -->
-												<button class="primary small" type="button" onclick={openInFaro}>
-													Open in Faro
-												</button>
-											{:else}
-												<a class="button primary small" href={link}>Open in Faro</a>
-											{/if}
-											<button
-												class="secondary small"
-												type="button"
-												onclick={() => copy(link, 'link')}
-											>
-												{#if copied === 'link'}
-													<Icon name="check" /> Copied
-												{:else}
-													<Icon name="copy" /> Copy link
-												{/if}
-											</button>
-										</div>
-										{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
-										<p class="muted small">
-											{#if platform.isApp}
-												"Open in Faro" works when you are using Faro Ally on the iPhone itself.
-											{:else}
-												"Open in Faro" works when this page is open on the iPhone itself.
-											{/if}
-										</p>
-									{/if}
-								</li>
-								<li>
-									<strong>Approve it here.</strong> It appears above as waiting, with a fingerprint to
-									compare.
-								</li>
-							</ol>
-						{:else}
-							<ol class="steps">
-								<li>
-									<strong>Install Faro</strong> on the computer from the official, project-signed installer.
-									The installer explains what is monitored.
-								</li>
-								<li>
-									<strong>Enroll it</strong> with a one-time code.
-									{#if !code || remaining === 0}
-										{#if codeError}<div class="notice error" role="alert">
-												<p>{codeError}</p>
-											</div>{/if}
-										<div class="actions inline">
-											<button class="primary" type="button" onclick={newCode} disabled={codeBusy}>
-												{codeBusy
-													? 'Creating…'
-													: code
-														? 'Create a new code'
-														: 'Create an enrollment code'}
-											</button>
-										</div>
-										{#if code}<p class="muted small">The last code expired.</p>{/if}
-									{:else}
-										<p class="code-display big">{code.code}</p>
-										<p class="muted small">Works once, for the next {remainingText}.</p>
-										{#if linkState.error}<div class="notice error" role="alert">
-												<p>{linkState.error}</p>
-											</div>{/if}
-										<p>On the computer, with Faro installed, open the enrollment link:</p>
-										<div class="actions inline">
-											{#if platform.isApp}
-												<!-- The app's window opens no link itself: its core checks
-												     this one and hands it to the system. -->
-												<button class="primary small" type="button" onclick={openInFaro}>
-													Open in Faro
-												</button>
-											{:else}
-												<a class="button primary small" href={link}>Open in Faro</a>
-											{/if}
-											<button
-												class="secondary small"
-												type="button"
-												onclick={() => copy(link, 'link')}
-											>
-												{#if copied === 'link'}
-													<Icon name="check" /> Copied
-												{:else}
-													<Icon name="copy" /> Copy link
-												{/if}
-											</button>
-										</div>
-										{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
-										<p class="muted small">
-											Using another device?
-											<Info label="Enrolling from another device">
-												Copy the link and send it to the computer. There, choose
-												<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on
-												a Mac, the tray icon in the notification area on Windows) and paste it. An administrator
-												of the computer approves: on a Mac with their name and password, on Windows in
-												the administrator prompt.
-											</Info>
-										</p>
-										<details>
-											<summary>Or use a terminal</summary>
-											<p>On a Mac, run this in Terminal:</p>
-											<pre class="command"><code
-													>sudo /Library/Faro/bin/faro-service enroll --link '{link}'</code
-												></pre>
+										<div>
+											<h3>On a computer</h3>
+											<p class="small">With Faro installed, open the enrollment link:</p>
 											<div class="actions inline">
+												{#if platform.isApp}
+													<!-- The app's window opens no link itself: its core checks
+													     this one and hands it to the system. -->
+													<button class="primary small" type="button" onclick={openInFaro}>
+														Open in Faro
+													</button>
+												{:else}
+													<a class="button primary small" href={link}>Open in Faro</a>
+												{/if}
 												<button
 													class="secondary small"
 													type="button"
-													onclick={() =>
-														copy(
-															`sudo /Library/Faro/bin/faro-service enroll --link '${link}'`,
-															'command'
-														)}
+													onclick={() => copy(link, 'link')}
 												>
-													{#if copied === 'command'}
+													{#if copied === 'link'}
 														<Icon name="check" /> Copied
 													{:else}
-														<Icon name="copy" /> Copy command
+														<Icon name="copy" /> Copy link
 													{/if}
 												</button>
 											</div>
-											<p>On Windows, run this in a terminal opened as administrator:</p>
-											<pre class="command"><code
-													>&amp; "C:\Program Files\Faro\faro-service.exe" enroll --link '{link}'</code
-												></pre>
-											<div class="actions inline">
-												<button
-													class="secondary small"
-													type="button"
-													onclick={() =>
-														copy(
-															`& "C:\\Program Files\\Faro\\faro-service.exe" enroll --link '${link}'`,
-															'command-windows'
-														)}
-												>
-													{#if copied === 'command-windows'}
-														<Icon name="check" /> Copied
-													{:else}
-														<Icon name="copy" /> Copy command
-													{/if}
-												</button>
-											</div>
-										</details>
-									{/if}
-								</li>
-								<li>
-									<strong>Approve it here.</strong> It appears above as waiting, with a fingerprint to
-									compare.
-								</li>
-							</ol>
-						{/if}
+											{#if openError}<p class="field-error" role="alert">{openError}</p>{/if}
+											<p class="muted small">
+												{#if platform.isApp}
+													"Open in Faro" works when you are using Faro Ally on the device you are
+													adding, a phone too.
+												{:else}
+													"Open in Faro" works when this page is open on the device you are adding,
+													a phone too.
+												{/if}
+												Adding another device?
+												<Info label="Enrolling from another device">
+													Copy the link and send it to the device. On a computer, choose
+													<strong>Enroll this computer…</strong> from the Faro icon (in the menu bar on
+													a Mac, the tray icon in the notification area on Windows) and paste it, or type
+													this instance's address and the code above. An administrator of the computer
+													approves: on a Mac with their name and password, on Windows in the administrator
+													prompt. On a phone, paste the link into Faro where it asks for one.
+												</Info>
+											</p>
+										</div>
+									</div>
+									<details>
+										<summary>Or use a terminal</summary>
+										<p>On a Mac, run this in Terminal:</p>
+										<pre class="command"><code
+												>sudo /Library/Faro/bin/faro-service enroll --link '{link}'</code
+											></pre>
+										<div class="actions inline">
+											<button
+												class="secondary small"
+												type="button"
+												onclick={() =>
+													copy(
+														`sudo /Library/Faro/bin/faro-service enroll --link '${link}'`,
+														'command'
+													)}
+											>
+												{#if copied === 'command'}
+													<Icon name="check" /> Copied
+												{:else}
+													<Icon name="copy" /> Copy command
+												{/if}
+											</button>
+										</div>
+										<p>On Windows, run this in a terminal opened as administrator:</p>
+										<pre class="command"><code
+												>&amp; "C:\Program Files\Faro\faro-service.exe" enroll --link '{link}'</code
+											></pre>
+										<div class="actions inline">
+											<button
+												class="secondary small"
+												type="button"
+												onclick={() =>
+													copy(
+														`& "C:\\Program Files\\Faro\\faro-service.exe" enroll --link '${link}'`,
+														'command-windows'
+													)}
+											>
+												{#if copied === 'command-windows'}
+													<Icon name="check" /> Copied
+												{:else}
+													<Icon name="copy" /> Copy command
+												{/if}
+											</button>
+										</div>
+									</details>
+								{/if}
+							</li>
+							<li>
+								<strong>Approve it here.</strong> It appears above as waiting, with a fingerprint to compare.
+							</li>
+						</ol>
 						<button
 							class="link"
 							type="button"
 							onclick={() => {
-								adding = null;
+								adding = false;
 								code = null;
 							}}
 						>
@@ -928,6 +877,32 @@
 
 	.command {
 		margin: 0;
+	}
+
+	/* The two ways to hand the code over, side by side where there is room. */
+	.ways {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 1.1rem 2.5rem;
+		margin-top: 0.9rem;
+	}
+
+	.ways > div {
+		flex: 1 1 15rem;
+		min-width: 0;
+	}
+
+	.ways h3 {
+		margin: 0 0 0.3rem;
+	}
+
+	.ways p {
+		margin: 0 0 0.5rem;
+	}
+
+	.ways .actions.inline {
+		margin-top: 0;
+		margin-bottom: 0.6rem;
 	}
 
 	details {

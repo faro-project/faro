@@ -245,7 +245,7 @@ struct LinkView: View {
 
     var body: some View {
         StepPage(title: "Add this phone") {
-            Prose("Open the Faro web app, go to Computers and choose Add an iPhone. It shows a QR code and a link. Scan the code here, or paste the link.")
+            Prose("Open the Faro web app, go to Computers and choose Add a device. It shows a QR code and a link. Scan the code here, or paste the link.")
             ErrorText(message: model.flow.error)
             Button {
                 scanning = true
