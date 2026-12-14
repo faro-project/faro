@@ -11,6 +11,13 @@ import { b64, fromUtf8, unb64Fixed, utf8, type Bytes } from './bytes.ts';
 import { Canonical, hash, hashFromString, hashToString } from './canonical.ts';
 import { isUsableSignKey, isWeakX25519, sign, verify } from './keys.ts';
 import { openItem, sealItem, type EncryptedItem, type SealRecipient } from './seal.ts';
+import {
+	charCount,
+	isPlainLine,
+	MAX_PASSAGE_CHARS,
+	MAX_REFERENCE_CHARS,
+	MAX_SOURCE_CHARS
+} from '../scripture/passage.ts';
 
 export type Signed<T> = T & { sig: string };
 
@@ -771,29 +778,27 @@ export function openBlockList(
 
 /** The JSON member of a sealed list's plaintext that carries the signed screen. */
 export const BLOCK_SCREEN_MEMBER = 'screen';
-/** Longest passage, in characters (Unicode scalar values, as Rust counts). */
-export const MAX_PASSAGE_CHARS = 600;
-/** Longest reference (`1 Corinthians 10:13`), in characters. */
-export const MAX_REFERENCE_CHARS = 80;
-/** Longest source (a translation's short name, such as `BSB`), in characters. */
-export const MAX_SOURCE_CHARS = 40;
+// The limits, the plain-line rule and the art sets live once, beside the
+// Scripture and art they constrain (`scripture/passage.ts`,
+// `art/catalogue.ts`, both plain TypeScript); they mirror
+// `faro_proto::screen` and are re-exported here with the type.
+export {
+	ART_ENGRAVINGS,
+	ART_ENGRAVINGS_NO_CHRIST,
+	ART_NONE,
+	artSetFromName,
+	type ArtSet
+} from '../art/catalogue.ts';
+export {
+	charCount,
+	isHiddenFormatChar,
+	isPlainLine,
+	MAX_PASSAGE_CHARS,
+	MAX_REFERENCE_CHARS,
+	MAX_SOURCE_CHARS
+} from '../scripture/passage.ts';
 /** Longest art set name, in bytes. */
 export const MAX_ART_LEN = 32;
-
-/** `art`: no picture. */
-export const ART_NONE = 'none';
-/** `art`: the bundled engravings, all of them. */
-export const ART_ENGRAVINGS = 'engravings';
-/** `art`: the bundled engravings that don't depict Christ. */
-export const ART_ENGRAVINGS_NO_CHRIST = 'engravings_no_christ';
-
-/** `faro_proto::screen::ArtSet`: the sets this build knows. */
-export type ArtSet = typeof ART_NONE | typeof ART_ENGRAVINGS | typeof ART_ENGRAVINGS_NO_CHRIST;
-
-/** `ArtSet::from_name`: the set `art` names, or `none` for one this build doesn't know. */
-export function artSetOf(art: string): ArtSet {
-	return art === ART_ENGRAVINGS || art === ART_ENGRAVINGS_NO_CHRIST ? art : ART_NONE;
-}
 
 /**
  * `faro_proto::screen::BlockScreen`: what a member chose to see on their own
@@ -815,52 +820,16 @@ export interface BlockScreen {
 }
 
 /**
- * `is_hidden_format_char`: a code point that takes no space or changes the
- * direction of text, which could hide words or make a line read as
- * something else.
+ * A lone UTF-16 surrogate: no Rust string can hold one, and serde_json
+ * refuses the escape `JSON.stringify` writes for it, so a list carrying one
+ * would not open on a device at all.
  */
-export function isHiddenFormatChar(cp: number): boolean {
-	return (
-		cp === 0x00ad || // soft hyphen
-		cp === 0x034f || // combining grapheme joiner
-		cp === 0x061c || // Arabic letter mark
-		cp === 0x115f ||
-		cp === 0x1160 || // Hangul fillers
-		cp === 0x180e || // Mongolian vowel separator
-		(cp >= 0x200b && cp <= 0x200f) || // zero-width space, joiners, LRM, RLM
-		(cp >= 0x2028 && cp <= 0x202e) || // line/paragraph separators, bidi embeddings
-		(cp >= 0x2060 && cp <= 0x206f) || // word joiner, invisible operators, bidi isolates
-		cp === 0x3164 || // Hangul filler
-		(cp >= 0xfe00 && cp <= 0xfe0f) || // variation selectors
-		cp === 0xfeff || // zero-width no-break space
-		cp === 0xffa0 || // halfwidth Hangul filler
-		(cp >= 0xe0000 && cp <= 0xe0fff) // tags and variation selectors supplement
-	);
-}
-
-/** Rust's `char::is_whitespace` (White_Space) and `char::is_control` (Cc). */
-const EDGE_SPACE = /^\p{White_Space}|\p{White_Space}$/u;
-const CONTROL = /\p{Cc}/u;
-
-/**
- * `is_plain_line`: one line of plain text. No control characters (so no
- * line breaks or tabs), no invisible or text-direction characters, no space
- * at either end, and (which a Rust string can't hold) no lone surrogate.
- */
-export function isPlainLine(s: string): boolean {
-	if (typeof s !== 'string' || EDGE_SPACE.test(s) || CONTROL.test(s)) return false;
+function hasLoneSurrogate(s: string): boolean {
 	for (const ch of s) {
 		const cp = ch.codePointAt(0)!;
-		if ((cp >= 0xd800 && cp <= 0xdfff) || isHiddenFormatChar(cp)) return false;
+		if (cp >= 0xd800 && cp <= 0xdfff) return true;
 	}
-	return true;
-}
-
-/** Characters as Rust counts them: Unicode scalar values, not UTF-16 units. */
-function charCount(s: string): number {
-	let n = 0;
-	for (const _ of s) n++;
-	return n;
+	return false;
 }
 
 function checkScreenText(field: string, s: unknown, max: number): string | null {
@@ -868,7 +837,7 @@ function checkScreenText(field: string, s: unknown, max: number): string | null 
 	// Code units first: a string with more than 2·max units has more than max characters.
 	if (s.length > 2 * max || charCount(s) > max)
 		return `the ${field} has more than ${max} characters`;
-	if (!isPlainLine(s)) {
+	if (!isPlainLine(s) || hasLoneSurrogate(s)) {
 		return `the ${field} must be one line of plain text, with no control or invisible characters`;
 	}
 	return null;
