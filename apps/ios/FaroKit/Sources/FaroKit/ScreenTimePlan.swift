@@ -29,6 +29,47 @@ public enum ShieldText {
     public static let title = "Blocked by Faro"
     public static let subtitle = "You chose to block this."
     public static let closeButton = "Close"
+
+    /// The subtitle with the words the member chose for this moment under
+    /// Faro's own line, when there are some (`ShieldWordsFile.read`). The text
+    /// is the core's: the passage and its reference, or the reference alone
+    /// when the passage is too long for a shield.
+    public static func shownSubtitle(words: String?) -> String {
+        guard let words, !words.isEmpty else { return subtitle }
+        return "\(subtitle)\n\n\(words)"
+    }
+}
+
+/// The member's words for the shield, in the app group (`AppGroup.shieldWordsFile`).
+/// The app and the tunnel write what the core gives (`FaroCore.shieldWords`,
+/// which only returns words signed by the member key the phone pinned, for
+/// the web list in force); the shield extension, which can't link the core,
+/// reads it. Never logged.
+public enum ShieldWordsFile {
+    /// The most the shield reads. The core's text is shorter (a passage of
+    /// at most 160 characters with its reference); anything longer was not
+    /// written by it and is ignored.
+    public static let maxBytes = 1024
+
+    /// Leaves `text` for the shield, or removes the file when there are no
+    /// words. Writes only when it changed.
+    public static func save(_ text: String?, group: AppGroup) {
+        let url = group.shieldWordsFile
+        guard let text, !text.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        if read(group: group) == text { return }
+        try? Backups.write(Data(text.utf8), to: url)
+    }
+
+    /// What the shield shows under its subtitle, or `nil`.
+    public static func read(group: AppGroup) -> String? {
+        guard let data = try? Data(contentsOf: group.shieldWordsFile), !data.isEmpty, data.count <= maxBytes,
+              let text = String(data: data, encoding: .utf8)
+        else { return nil }
+        return text
+    }
 }
 
 /// What the "faro" ManagedSettingsStore should hold, worked out from the

@@ -694,7 +694,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         } catch {
             log.error("web block list not synced: \(String(describing: error), privacy: .public)")
         }
+        saveShieldWords()
         applyChoices(force: false)
+    }
+
+    /// Leaves the member's words for the shield (docs/BLOCKING.md §9.1) in
+    /// the app group: the core's, for the web list in force, or none. Never
+    /// logged.
+    private func saveShieldWords() {
+        guard let core, let group else { return }
+        ShieldWordsFile.save((try? core.shieldWords())?.text, group: group)
     }
 
     /// The web list's minute step: the time waited is credited on the boot
@@ -712,6 +721,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, TunnelWork {
         } catch {
             log.error("web block list step failed: \(String(describing: error), privacy: .public)")
         }
+        saveShieldWords()
         applyChoices(force: false)
     }
 

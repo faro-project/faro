@@ -5,7 +5,10 @@ import UIKit
 
 /// The block screen's look and words (docs/IOS.md §6.4). It counts how
 /// often it is shown, never which app or site. Foundation, UIKit and the
-/// Screen Time frameworks only: no Rust core (6 MB limit).
+/// Screen Time frameworks only: no Rust core (6 MB limit). The words the
+/// member chose for this moment (docs/BLOCKING.md §9.1) come from the app
+/// group, where the app and the tunnel leave them (`ShieldWordsFile`); no
+/// picture, since a shield takes none of Faro's choosing.
 final class FaroShieldConfiguration: ShieldConfigurationDataSource {
     override func configuration(shielding application: Application) -> ShieldConfiguration {
         shield()
@@ -24,14 +27,16 @@ final class FaroShieldConfiguration: ShieldConfigurationDataSource {
     }
 
     private func shield() -> ShieldConfiguration {
-        if let group = AppGroup.container(), let counter = try? Counter(group: group, name: CounterName.shieldShown) {
+        let group = AppGroup.container()
+        if let group, let counter = try? Counter(group: group, name: CounterName.shieldShown) {
             _ = try? counter.increment()
         }
+        let words = group.flatMap { ShieldWordsFile.read(group: $0) }
         return ShieldConfiguration(
             backgroundBlurStyle: nil,
             backgroundColor: Palette.background,
             title: ShieldConfiguration.Label(text: ShieldText.title, color: Palette.text),
-            subtitle: ShieldConfiguration.Label(text: ShieldText.subtitle, color: Palette.muted),
+            subtitle: ShieldConfiguration.Label(text: ShieldText.shownSubtitle(words: words), color: Palette.muted),
             primaryButtonLabel: ShieldConfiguration.Label(text: ShieldText.closeButton, color: Palette.accentText),
             primaryButtonBackgroundColor: Palette.accent)
     }
