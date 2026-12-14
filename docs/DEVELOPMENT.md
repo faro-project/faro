@@ -160,7 +160,7 @@ npm run dev         # http://localhost:5173, API proxied to faro-server on :8080
 npm run check       # svelte-check (types)
 npm run lint        # prettier --check; `npm run format` fixes
 npm run build       # web/build, which the next `cargo build -p faro-server` embeds
-npm test            # the crypto port against the Rust test vectors, account keys and their wrapped copies, key transfers, passkey copies, endorsements, and the browser's trust rules
+npm test            # the crypto port against the Rust test vectors, account keys and their wrapped copies, key transfers, passkey copies and the passkey requests against fake authenticators, endorsements, and the browser's trust rules
 npm run vectors     # rewrite the vectors' from_web part after changing web/src/lib/crypto (the web app's side)
 ```
 

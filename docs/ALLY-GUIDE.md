@@ -34,7 +34,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 - **Operator:** the person or people who run your instance. (The admin console is where they work. This guide doesn't say "admin" or "server" for them.)
 - **Passphrase:** like a password, but longer, for example a few unrelated words strung together. You choose it, or leave it out if your device can open your keys another way. It unlocks what the member shares with you.
 - **Recovery code:** a long code Faro makes for you, as a spare key. It always opens your keys. If you forget your passphrase, the recovery code unlocks things instead. You can get a new one in **Settings**.
-- **Passkey:** a way to open your keys in a browser, with your device's own check (such as a fingerprint, face or PIN) instead of typing.
+- **Passkey:** a way to open your keys in a browser, with your device's own check (such as a fingerprint, face or PIN) instead of typing. Save it in your phone's or computer's own passkeys, or on a security key: passkeys kept in some password managers, such as Bitwarden, can't open your keys yet, and Faro says so if you try.
 - **Web filter:** the part of Faro that blocks websites a member chose, on a computer or an iPhone. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals.
 - **Safety code:** the 60 digits (12 groups of 5) that you and the member compare, to make sure the member is approving *you* and not an impostor. You compare one code for the two of you, once. It is the same on both screens. It is not the 16-character **fingerprint** that identifies a key, which you may see under **Settings → Your keys**.
 

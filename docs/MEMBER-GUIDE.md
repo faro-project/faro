@@ -204,7 +204,7 @@ Your keys always have a **recovery code**: 32 letters and numbers, shown once wh
 
 - **Passphrase.** Like a password, longer, and chosen by you. You can leave it out.
 - **Fingerprint or face** (Touch ID or Face ID) in the Faro Ally app, on that device.
-- **Passkey** in a browser. Your device's own check, such as a fingerprint, face or PIN, opens your keys in that browser instead of typing. A passkey doesn't sign you in. Each has a name, such as "Work laptop". Under **Your keys**, **Passkeys** lists them, with **Add a passkey** and **Remove**.
+- **Passkey** in a browser. Your device's own check, such as a fingerprint, face or PIN, opens your keys in that browser instead of typing. A passkey doesn't sign you in. Each has a name, such as "Work laptop". Under **Your keys**, **Passkeys** lists them, with **Add a passkey** and **Remove**. When you're asked where to save a passkey, choose your phone's or computer's own passkeys, or a security key. A passkey kept in a password manager works only if that password manager supports the passkey "PRF" extension. Bitwarden doesn't yet, in its browser extension or on a phone: Faro then says so, doesn't keep the passkey, and you can delete it from Bitwarden. If Bitwarden's browser extension offers to save or use a passkey for Faro, choose its option to use your device or another passkey instead.
 - **Keys from another device.** See [Getting your keys on another device](#getting-your-keys-on-another-device).
 
 Leaving out the passphrase is fine when the device has a fingerprint, face or passkey way in. On a device with none of these and no passphrase, you type the recovery code each time you unlock there.
