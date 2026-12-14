@@ -44,6 +44,12 @@ pub struct InstanceSettings {
     /// it off leaves a member's devices showing what the member signed.
     #[serde(default)]
     pub block_screen_words: bool,
+    /// Whether the instance offers a daily Scripture passage and picture on
+    /// Home (docs/DEVELOPMENT.md, "The daily passage on Home"). Off by default; console
+    /// only. It only decides whether Home offers it: whether a person turned
+    /// it on, and what they chose, stays in their own browser.
+    #[serde(default)]
+    pub daily_passage: bool,
 }
 
 fn utc() -> String {
@@ -271,6 +277,7 @@ pub struct StoredSettings {
     pub retention_before: Option<RetentionBefore>,
     pub time_zone: Option<String>,
     pub block_screen_words: Option<bool>,
+    pub daily_passage: Option<bool>,
 }
 
 /// `PATCH /admin/api/settings` body: any subset of fields.
@@ -285,6 +292,7 @@ pub struct SettingsPatch {
     pub groups: Option<GroupSettingsPatch>,
     pub time_zone: Option<String>,
     pub block_screen_words: Option<bool>,
+    pub daily_passage: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -373,6 +381,9 @@ impl StoredSettings {
         if let Some(v) = p.block_screen_words {
             self.block_screen_words = Some(v);
         }
+        if let Some(v) = p.daily_passage {
+            self.daily_passage = Some(v);
+        }
         if let Some(g) = &p.groups {
             if let Some(v) = g.enabled {
                 self.groups_enabled = Some(v);
@@ -402,7 +413,7 @@ impl StoredSettings {
     /// (open mode needs domains), as are the retention windows with
     /// `retention_before`, which says which of them were shortened.
     #[allow(clippy::type_complexity)]
-    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 11] {
+    fn fields() -> [(&'static str, fn(&mut StoredSettings, &StoredSettings)); 12] {
         [
             ("registration", |t, f| {
                 t.registration_mode = f.registration_mode;
@@ -441,6 +452,9 @@ impl StoredSettings {
             }),
             ("block screen words", |t, f| {
                 t.block_screen_words = f.block_screen_words;
+            }),
+            ("daily passage", |t, f| {
+                t.daily_passage = f.daily_passage;
             }),
         ]
     }
@@ -490,6 +504,7 @@ impl InstanceSettings {
             retention_before: RetentionBefore::default(),
             time_zone: c.instance.time_zone.clone(),
             block_screen_words: false,
+            daily_passage: false,
         }
     }
 
@@ -540,6 +555,7 @@ impl InstanceSettings {
         let mut out = Self::from_config(&c);
         out.retention_before = stored.retention_before.unwrap_or_default();
         out.block_screen_words = stored.block_screen_words.unwrap_or(false);
+        out.daily_passage = stored.daily_passage.unwrap_or(false);
         let g = &mut out.groups;
         if let Some(v) = stored.groups_enabled {
             g.enabled = v;
