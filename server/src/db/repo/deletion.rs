@@ -82,6 +82,7 @@ pub const USER_COLUMNS: &[(&str, &str, Clears)] = &[
     ("group_message_recipients", "recipient_id", Clears::Rows),
     ("reach_outs", "sender_id", Clears::Rows),
     ("reach_out_recipients", "recipient_id", Clears::Rows),
+    ("reach_out_dismissals", "user_id", Clears::Rows),
     ("quiet_hours_bypass", "user_id", Clears::Rows),
     ("quiet_hours_bypass", "sender_id", Clears::Rows),
     ("reach_out_prefs", "user_id", Clears::Rows),
@@ -183,9 +184,11 @@ pub const PURGE_BY_ID: &[&str] = &[
     "DELETE FROM group_epoch_keys WHERE user_id = $1",
     // Reach outs and signed notes (GROUPS.md §18): the person's own reach
     // outs and messages, their copies of others', their answers and their
-    // reach-out settings either way. Notes on other people's proposals and
-    // join requests that went with the person go in the retention pass's
-    // sweep of unused messages (`group_messages::sweep_unused`).
+    // reach-out settings either way, and what they dismissed. Notes on
+    // other people's proposals and join requests that went with the person
+    // go in the retention pass's sweep of unused messages
+    // (`group_messages::sweep_unused`).
+    "DELETE FROM reach_out_dismissals WHERE user_id = $1",
     "DELETE FROM reach_out_recipients WHERE recipient_id = $1",
     "DELETE FROM reach_outs WHERE sender_id = $1",
     "DELETE FROM group_message_recipients WHERE recipient_id = $1",

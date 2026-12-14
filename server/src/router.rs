@@ -273,6 +273,7 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
             get(reach_outs::list_mine).post(reach_outs::create),
         )
         .route("/v1/reach-outs/{id}/answer", post(reach_outs::answer))
+        .route("/v1/reach-outs/{id}/dismiss", post(reach_outs::dismiss))
         .route("/v1/group-messages/{id}", get(reach_outs::get_message))
         .route("/v1/me/reach-out-settings", get(reach_outs::settings))
         .route("/v1/me/feed-notes", put(feed_notes::put))

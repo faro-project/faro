@@ -3,8 +3,8 @@
 //! while the instance can't; forged and misdirected messages refused;
 //! anyone with account keys signs (PROTOCOL.md §11), and the content-free
 //! reach out stays for a sender who sends no message; the 3-an-hour limit; quiet
-//! hours and the per-person bypass; answers; audiences; notes on proposals
-//! and join requests, and who may read them.
+//! hours and the per-person bypass; answers; dismissing; audiences; notes
+//! on proposals and join requests, and who may read them.
 
 mod common;
 
@@ -977,6 +977,111 @@ fn inbox_hints(rx: &mut tokio::sync::broadcast::Receiver<faro_server::live::Hint
     }
     out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     out
+}
+
+async fn dismiss(t: &TestApp, s: &str, id: &str) -> Resp {
+    t.post(&format!("/v1/reach-outs/{id}/dismiss"), json!({}), Some(s))
+        .await
+}
+
+/// Dismissing is the account's, on every device, and nobody else's: the
+/// list says so for the person who dismissed, in any session of theirs,
+/// and the reach out is as it was for everyone else.
+#[tokio::test]
+async fn a_dismissal_is_kept_for_the_account_and_is_private_to_it() {
+    let w = world().await;
+    let t = &w.t;
+    let r = reach_out(t, &w.sam.s, json!({})).await;
+    let id = r.body["id"].as_str().unwrap().to_owned();
+    assert!(mine(t, &w.jo.session).await["incoming"][0]["dismissed_at_ms"].is_null());
+    assert!(mine(t, &w.sam.s).await["outgoing"][0]["dismissed_at_ms"].is_null());
+
+    // Everything the reach out itself sends has gone.
+    t.notify_now().await;
+    t.digest_now().await;
+    t.mailer.clear();
+
+    // A recipient dismisses. Only their own windows are told.
+    let mut rx = t.state.live().subscribe();
+    let at = t.state.now_ms();
+    let r = dismiss(t, &w.jo.session, &id).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert_eq!(inbox_hints(&mut rx), vec![w.jo.id.clone()]);
+    let jo = mine(t, &w.jo.session).await;
+    assert_eq!(jo["incoming"].as_array().unwrap().len(), 1, "still listed");
+    let first = jo["incoming"][0]["dismissed_at_ms"].as_i64().unwrap();
+    assert!(first >= at, "{first} {at}");
+
+    // It is the account's: another session of Jo's sees it too.
+    let (again, other) = t.sign_in("jo@example.org").await;
+    assert_eq!(again, w.jo.id);
+    assert_ne!(other, w.jo.session);
+    assert_eq!(
+        mine(t, &other).await["incoming"][0]["dismissed_at_ms"],
+        first
+    );
+
+    // Nobody else's: Kim and Sam see it as before, and Sam isn't told.
+    assert!(mine(t, &w.kim.session).await["incoming"][0]["dismissed_at_ms"].is_null());
+    let sam = mine(t, &w.sam.s).await;
+    assert!(sam["outgoing"][0]["dismissed_at_ms"].is_null());
+    assert!(sam["outgoing"][0]["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r.get("dismissed_at_ms").is_none()));
+    t.notify_now().await;
+    t.digest_now().await;
+    assert!(t.mail_to(&w.sam.email).is_empty());
+    assert!(t.mail_to(&w.kim.email).is_empty());
+
+    // Again changes nothing: the first time stands.
+    t.clock.advance_ms(HOUR);
+    let r = dismiss(t, &other, &id).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert_eq!(
+        mine(t, &w.jo.session).await["incoming"][0]["dismissed_at_ms"],
+        first
+    );
+
+    // A dismissed reach out can still be answered, and stays dismissed.
+    let r = t
+        .post(
+            &format!("/v1/reach-outs/{id}/answer"),
+            json!({ "answer": "here" }),
+            Some(&w.jo.session),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["dismissed_at_ms"], first);
+
+    // The sender dismisses their own, separately.
+    let r = dismiss(t, &w.sam.s, &id).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert!(mine(t, &w.sam.s).await["outgoing"][0]["dismissed_at_ms"].is_i64());
+    assert!(mine(t, &w.kim.session).await["incoming"][0]["dismissed_at_ms"].is_null());
+
+    // Not theirs, not there, or not signed in: nothing to dismiss.
+    let stranger = person(t, "stranger", false).await;
+    assert_eq!(
+        dismiss(t, &stranger.s, &id).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        dismiss(t, &w.jo.session, "0123456789abcdef0123456789abcdef")
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let r = t
+        .post(&format!("/v1/reach-outs/{id}/dismiss"), json!({}), None)
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM reach_out_dismissals")
+        .fetch_one(t.state.db().pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 2, "Jo's and Sam's");
 }
 
 /// A reach out refreshes the lists of everyone it reaches and of the

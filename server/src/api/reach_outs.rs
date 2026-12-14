@@ -15,6 +15,10 @@
 //!   answers. A recipient sees how many others answered, not who; the
 //!   sender sees who answered.
 //! * `POST /v1/reach-outs/{id}/answer` `{answer: "call" | "here"}`.
+//! * `POST /v1/reach-outs/{id}/dismiss`: the caller is done with a reach
+//!   out they sent or received. It is kept for the account, so the list
+//!   says so (`dismissed_at_ms`) wherever they are signed in; nobody else
+//!   is told and nothing changes for anyone else.
 //! * `GET /v1/group-messages/{id}`: a message, for its author and its
 //!   recipients only (a join-request note: while they facilitate the
 //!   group; a whole-group reach out: anyone in the group now who was in it
@@ -212,6 +216,8 @@ pub struct IncomingReachOut {
     pub others_answered: AnswerCounts,
     /// The caller lets this person's reach outs through quiet hours.
     pub quiet_hours_bypass: bool,
+    /// When the caller dismissed it (`POST /v1/reach-outs/{id}/dismiss`).
+    pub dismissed_at_ms: Option<i64>,
 }
 
 /// Someone a reach out went to, as its sender sees them.
@@ -234,6 +240,8 @@ pub struct OutgoingReachOut {
     pub signed: bool,
     pub message_id: Option<String>,
     pub recipients: Vec<ReachOutRecipient>,
+    /// When the caller dismissed it (`POST /v1/reach-outs/{id}/dismiss`).
+    pub dismissed_at_ms: Option<i64>,
 }
 
 /// `GET /v1/me/reach-outs` response, newest first on each side.
@@ -275,6 +283,7 @@ async fn incoming_view(
         created_at_ms: o.created_at_ms,
         signed: o.signed,
         message_id: o.message_id,
+        dismissed_at_ms: o.dismissed_at_ms,
     })
 }
 
@@ -298,6 +307,7 @@ async fn outgoing_view(conn: &mut sqlx::AnyConnection, o: ReachOut) -> AppResult
         signed: o.signed,
         message_id: o.message_id,
         recipients,
+        dismissed_at_ms: o.dismissed_at_ms,
     })
 }
 
@@ -430,6 +440,27 @@ pub async fn answer(
         state.live().inbox([&sender]);
     }
     Ok(Json(view))
+}
+
+/// `POST /v1/reach-outs/{id}/dismiss`: the caller is done with a reach out
+/// they sent or received, so their home page stops listing it. Kept for
+/// the account, not the browser. Private to the caller: nobody is told,
+/// and the reach out is unchanged for everyone else. Idempotent; the first
+/// time stands.
+pub async fn dismiss(
+    State(state): State<AppState>,
+    s: SessionUser,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    let me = &s.user.id;
+    let mut tx = state.db().begin_write().await?;
+    if !group_messages::dismiss(&mut tx, &id, me, state.now_ms()).await? {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    // Their other windows and apps drop it from the list too.
+    state.live().inbox([me]);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---- Messages ----------------------------------------------------------------------
