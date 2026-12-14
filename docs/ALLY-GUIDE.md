@@ -69,7 +69,7 @@ Until the member approves you, you see nothing about them, and the **Supporting*
 
 What the member shares with you is locked on their computer before it is sent, and only your keys can unlock it. It's unlocked inside your own browser. Your instance never sees your passphrase or your keys, so **nobody can reset them for you**, not even the people who run it.
 
-Your keys always have a **recovery code**. A **passphrase** is optional. Your keys can also open with a fingerprint or face check in the Faro Ally app, with a passkey in a browser, or with keys sent from another device.
+Your keys always have a **recovery code**. A **passphrase** is optional. Your keys can also open with a fingerprint or face check in the Faro Ally app, with a passkey in a browser, or with keys sent from another device. In the app, that check is Touch ID or Face ID on a Mac, iPhone or iPad, Windows Hello on Windows (which also accepts your Windows Hello PIN), and your fingerprint or face on an Android phone with a strong sensor; Linux has none. You turn it on for each device in **Settings**, under **Your keys**. On Windows and Android, turning it on asks for the check once. Adding a fingerprint or face on an Android phone, like changing Touch ID or Face ID, makes the device's copy stop working: unlock another way, then turn it on again.
 
 **Choosing a passphrase:**
 
