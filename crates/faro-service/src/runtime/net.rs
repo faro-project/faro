@@ -25,7 +25,7 @@ use faro_ipc::WireReachOutOutcome;
 use faro_platform::BootClock;
 use faro_proto::api::{DeviceState, HeartbeatResponse};
 use faro_proto::body::TamperSignal;
-use faro_proto::SignedEvent;
+use faro_proto::{EventKind, SignedEvent};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -130,6 +130,9 @@ pub struct Uploader {
     pub deferral: Deferral,
     /// The last event the instance refused for good.
     pub last_refused: Mutex<Option<RefusedEvent>>,
+    /// Seqs of `tamper` events the instance refused because its history
+    /// differs, not yet handed to the core to be written again.
+    pub refused_tamper: Mutex<Vec<u64>>,
 }
 
 /// How long to wait after a `429` without a usable `Retry-After`.
@@ -205,11 +208,38 @@ impl Uploader {
             |acked| self.status.update(|s| s.acked_through = Some(acked)),
             |refused| self.refused(refused),
         )
-        .await?;
-        if let EventsDrained::MovedPast(skip) = drained {
-            moved_past(self.control.as_ref(), &self.status, &skip);
+        .await;
+        if let Ok(EventsDrained::MovedPast(skip)) = &drained {
+            moved_past(self.control.as_ref(), &self.status, skip);
         }
+        // After the pass, so after the chain moved past the instance's
+        // head: written before that, they would be refused again.
+        self.rewrite_refused_tamper();
+        drained?;
         Ok(())
+    }
+
+    /// Hand the core the `tamper` events that were refused because the
+    /// instance's history differs, so that what they said is written again
+    /// (`Core::rewrite_refused_tamper`). Kept for the next pass if the core
+    /// can't take them now.
+    fn rewrite_refused_tamper(&self) {
+        let Some(control) = &self.control else {
+            return;
+        };
+        let mut waiting = self
+            .refused_tamper
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if waiting.is_empty() {
+            return;
+        }
+        match control.try_send(Control::TamperRefused(waiting.clone())) {
+            Ok(()) => waiting.clear(),
+            Err(e) => {
+                tracing::error!(error = %e, "cannot have the refused tamper events rewritten")
+            }
+        }
     }
 
     /// An event the instance will never take (logged by `drain_events`).
@@ -231,6 +261,12 @@ impl Uploader {
                 ),
             );
         });
+        if r.kind == EventKind::Tamper && r.chain_diverged() {
+            self.refused_tamper
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(r.seq);
+        }
         if r.instance_alerted() {
             return;
         }

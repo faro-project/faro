@@ -100,6 +100,22 @@ const CAPTURE_CONTINUATION_MS: u64 = 5_000;
 /// permission revocation).
 const SIGNAL_DEDUPE_MS: u64 = 60_000;
 
+/// How many committed `tamper` events are remembered by seq, to be written
+/// again if the instance refuses them ([`Control::TamperRefused`]).
+const SENT_TAMPER_KEPT: usize = 32;
+
+/// How often one `tamper` event is written again after such a refusal.
+const TAMPER_REWRITES: u8 = 2;
+
+/// A `tamper` event this run committed, and where.
+struct SentTamper {
+    seq: u64,
+    signal: TamperSignal,
+    account: Option<String>,
+    /// Times it has been written again already.
+    rewrites: u8,
+}
+
 /// What makes two tamper signals one report within [`SIGNAL_DEDUPE_MS`]:
 /// the variant and the account, and for the two variants whose detail comes
 /// from a short fixed list, the permission (and `never_granted`) or the
@@ -159,6 +175,19 @@ enum Follow {
     Settings(MemberSettings),
     /// Nothing more than the report's record of the seq.
     Seq,
+    /// A `tamper` event written again after the instance refused it, this
+    /// many times so far ([`Core::rewrite_refused_tamper`]).
+    Rewritten(u8),
+}
+
+impl Follow {
+    /// How often the event this follows has been written again.
+    fn rewrites(&self) -> u8 {
+        match self {
+            Follow::Rewritten(n) => *n,
+            _ => 0,
+        }
+    }
 }
 
 struct Queued {
@@ -434,6 +463,12 @@ pub enum Control {
     /// A tamper signal from a task outside the core (an update package
     /// that failed its signature check).
     Tamper(TamperSignal),
+    /// The instance refused the `tamper` events at these seqs because it
+    /// holds another history there (the event log was lost or put back to
+    /// an older copy, and they were written before the first contact). The
+    /// chain has moved past the instance's head by now: what they said is
+    /// written again there ([`Core::rewrite_refused_tamper`]).
+    TamperRefused(Vec<u64>),
     /// The condition of a tamper signal, reported earlier, has ended (the
     /// DNS filter is on again): a `restored` event (PROTOCOL.md §3.7).
     Restored(TamperSignal),
@@ -572,6 +607,8 @@ pub struct Core {
     accessibility_off_reported: bool,
     seen_permissions: SeenPermissions,
     recent_signals: HashMap<SignalKey, u64>,
+    /// The latest `tamper` events this run committed, oldest first.
+    sent_tamper: VecDeque<SentTamper>,
     /// Awake time the agent has said the system sleeps, since it last
     /// really slept.
     asleep_awake_ms: u64,
@@ -714,6 +751,7 @@ impl Core {
             accessibility_off_reported: false,
             seen_permissions,
             recent_signals: HashMap::new(),
+            sent_tamper: VecDeque::new(),
             asleep_awake_ms: 0,
             claimed_locked: false,
             locked_active_ms: 0,
@@ -786,6 +824,7 @@ impl Core {
             self.note_commit_result(&r);
             match r {
                 Ok((seq, ts)) => {
+                    self.remember_tamper(&body, seq, follow.rewrites());
                     self.apply_follow(follow, seq, ts);
                     return Emitted::Committed(seq, ts);
                 }
@@ -839,6 +878,7 @@ impl Core {
                 Err(CommitFail::Transient) => return,
                 Ok((seq, ts)) => {
                     let q = self.queued.remove(0);
+                    self.remember_tamper(&q.body, seq, q.follow.rewrites());
                     self.apply_follow(q.follow, seq, ts);
                     continue;
                 }
@@ -875,6 +915,60 @@ impl Core {
         }
     }
 
+    /// Remember a committed `tamper` event by its seq
+    /// ([`Self::rewrite_refused_tamper`]).
+    fn remember_tamper(&mut self, body: &EventBody, seq: u64, rewrites: u8) {
+        let EventBody::Tamper { signal, account } = body else {
+            return;
+        };
+        if self.sent_tamper.len() >= SENT_TAMPER_KEPT {
+            self.sent_tamper.pop_front();
+        }
+        self.sent_tamper.push_back(SentTamper {
+            seq,
+            signal: signal.clone(),
+            account: account.clone(),
+            rewrites,
+        });
+    }
+
+    /// The instance refused the `tamper` events at `seqs` because its
+    /// history there differs, and the uploader dropped them. They were
+    /// written to a chain the instance was ahead of (a computer that
+    /// started out of reach after its event log was lost writes "event log
+    /// missing" at a seq the instance holds another event at). Without
+    /// this, what they said would be gone, and allies would hear only what
+    /// the instance says about the chain. The chain head is past the
+    /// instance's by now, so the same signals are committed again there:
+    /// not a new report (no dedupe, latches or counter), the same one.
+    async fn rewrite_refused_tamper(&mut self, seqs: &[u64]) {
+        for seq in seqs {
+            let Some(i) = self.sent_tamper.iter().position(|t| t.seq == *seq) else {
+                continue;
+            };
+            let Some(sent) = self.sent_tamper.remove(i) else {
+                continue;
+            };
+            if sent.rewrites >= TAMPER_REWRITES {
+                tracing::error!(seq, "a tamper event was refused again; not written again");
+                continue;
+            }
+            tracing::warn!(
+                seq,
+                signal = sent.signal.name(),
+                "the instance refused a tamper event its history differs at; writing it again"
+            );
+            let body = EventBody::Tamper {
+                signal: sent.signal,
+                account: sent.account,
+            };
+            // Queued if it cannot be committed now, like the first time.
+            let _ = self
+                .emit_queued(body, Follow::Rewritten(sent.rewrites + 1))
+                .await;
+        }
+    }
+
     fn apply_follow(&mut self, follow: Follow, seq: u64, ts: i64) {
         match follow {
             Follow::Flag(flag) => {
@@ -900,7 +994,7 @@ impl Core {
                 self.journal.seq(seq);
                 self.persist_settings(&new);
             }
-            Follow::Seq => self.journal.seq(seq),
+            Follow::Seq | Follow::Rewritten(_) => self.journal.seq(seq),
         }
     }
 
@@ -2918,6 +3012,7 @@ impl Core {
             }
             Control::ReportZone(name) => self.set_report_zone(&name),
             Control::Tamper(sig) => self.signal(sig).await,
+            Control::TamperRefused(seqs) => self.rewrite_refused_tamper(&seqs).await,
             Control::Restored(sig) => self.restored(&sig, None).await,
             Control::BlockEvents(events, done) => {
                 let committed = self.block_events(events).await;

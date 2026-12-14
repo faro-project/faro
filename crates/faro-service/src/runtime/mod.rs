@@ -825,6 +825,7 @@ impl Service {
             control: Some(control_tx.clone()),
             deferral: Default::default(),
             last_refused: Default::default(),
+            refused_tamper: Default::default(),
         });
         let refresher = Arc::new(ManifestRefresher {
             client: client.clone(),

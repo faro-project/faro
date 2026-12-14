@@ -19,6 +19,7 @@ The same protocol version as `0.8.0-beta.1`, which was never published, and no d
 - **The Android waiting screen shows a problem that lasts.** If checking for approval fails 3 times in a row, the screen now says why and keeps checking. Before, a check that failed every time looked the same as waiting.
 - **A reach out with nothing written says so, however it was sent.** One sent from a computer's block screen said "Sent without a message." One sent from the web app with your keys open and nothing written said nothing at all. Both now say it, and the signed one keeps its signature mark.
 - **"Unlock with your fingerprint or face" fits a narrow phone.** On a phone 360 points wide the button was wider than its card. A button whose label names the device's fingerprint check now breaks its line instead.
+- **A tamper report written to an out-of-date event log is no longer lost.** After a computer's event log was lost or put back to an older copy, a tamper event written before the computer had heard from the instance landed at a position the instance already held another event at. The instance refused it and the computer dropped it, so allies saw only the instance's own alert about the log, not what the computer had said (its "event log missing" report among them). The computer now writes the same report again past the instance's position. Found through a test that failed on a slow Mac runner.
 
 ## 0.8.0-beta.1 (in preparation)
 
