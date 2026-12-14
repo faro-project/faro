@@ -10,7 +10,15 @@ import { wipe, type Bytes } from '../crypto/bytes.ts';
 import { hasPassphrase } from '../crypto/wrapped.ts';
 import type { BioStatus } from '../platform/types.ts';
 import type { MyKeys } from '../types.ts';
-import { bioName, deviceCopy, keysFromCopy, StaleCopyError } from './device-copy.ts';
+import {
+	bioAsksToTurnOn,
+	bioName,
+	bioPlace,
+	bioTitle,
+	deviceCopy,
+	keysFromCopy,
+	StaleCopyError
+} from './device-copy.ts';
 import { keyring, type AccountKeys } from './keyring.svelte.ts';
 import type { MadeKeys } from './wrapping.ts';
 
@@ -37,9 +45,24 @@ class BiometricUnlock {
 		return this.status?.available === 'ready' && this.status.enabled;
 	}
 
-	/** "Touch ID", "Face ID". */
+	/** "Touch ID", "Face ID", "Windows Hello", "your fingerprint or face". */
 	get name(): string {
 		return bioName(this.status?.method ?? null);
+	}
+
+	/** `name`, to start a sentence or a heading. */
+	get title(): string {
+		return bioTitle(this.status?.method ?? null);
+	}
+
+	/** Where the copy is kept: "this device's keychain". */
+	get place(): string {
+		return bioPlace(this.status?.method ?? null);
+	}
+
+	/** Turning it on shows the system's question (Windows, Android). */
+	get asksToTurnOn(): boolean {
+		return bioAsksToTurnOn(this.status?.method ?? null);
 	}
 
 	/** Ask the core. Never fails: without an answer, it isn't offered. */
@@ -135,13 +158,13 @@ export async function keepNewKeys(made: MadeKeys): Promise<KeptKeys> {
 	const name = biometricUnlock.name;
 	try {
 		await biometricUnlock.enable(made.keys);
-		return { noPassphrase: true, bio: name, problem: '' };
+		return { noPassphrase: true, bio: biometricUnlock.title, problem: '' };
 	} catch (e) {
 		const why = e instanceof Error ? e.message : '';
 		return {
 			noPassphrase: true,
 			bio: null,
-			problem: `${name} couldn't be turned on for your keys${why ? ` (${why})` : ''}. Your keys are safe and unlocked now. Before you lock them or quit, turn ${name} on in Settings, or add a passphrase there; otherwise only the recovery code below opens them.`
+			problem: `${biometricUnlock.title} couldn't be turned on for your keys${why ? ` (${why})` : ''}. Your keys are safe and unlocked now. Before you lock them or quit, turn ${name} on in Settings, or add a passphrase there; otherwise only the recovery code below opens them.`
 		};
 	}
 }

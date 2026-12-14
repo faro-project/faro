@@ -240,8 +240,8 @@
 				{#if canBio}
 					<p>
 						<strong>You'll unlock your keys with {biometricUnlock.name}.</strong> There is no
-						passphrase to remember. A copy is kept in this device's keychain, encrypted so that only
-						this device can open it, and only with {biometricUnlock.name}.
+						passphrase to remember. A copy is kept in {biometricUnlock.place}, encrypted so that
+						only this device can open it, and only with {biometricUnlock.name}.
 					</p>
 				{:else}
 					<p>

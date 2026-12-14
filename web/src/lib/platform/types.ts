@@ -64,7 +64,8 @@ export interface BioStatus {
 /**
  * Unlocking keys with the device's fingerprint or face check, in Faro Ally
  * (docs/ALLY-APP.md §9.3). The app's core seals a copy of the unlocked keys
- * to the device's secure hardware and keeps it in the system's keychain;
+ * to the device's secure hardware (the Secure Enclave, Windows Hello's key,
+ * or a key in Android's Keystore) and keeps it in the app's secret store;
  * the copy opens only on this device, after that check. An account has one
  * key set (PROTOCOL.md §4.3), so there is one copy for each account: the
  * 32-byte seed (device-copy.ts). Each fails with an `ApiError` whose `code`
@@ -74,7 +75,11 @@ export interface BioStatus {
 export interface Biometric {
 	/** Asks the person nothing. */
 	status(): Promise<BioStatus>;
-	/** Keep a copy of the keys (`copy`: device-copy.ts). Asks the person nothing. */
+	/**
+	 * Keep a copy of the keys (`copy`: device-copy.ts). Asks nothing on Apple
+	 * devices; on Windows and Android the system asks for the check, and a
+	 * "no" fails with `bio_cancelled`.
+	 */
 	enable(copy: Uint8Array): Promise<BioStatus>;
 	/** Ask for the fingerprint or face; answers with the copy. */
 	unlock(): Promise<Uint8Array<ArrayBuffer>>;
