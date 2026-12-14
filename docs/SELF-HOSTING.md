@@ -596,7 +596,7 @@ Faro Ally is the app for allies, in development and not released. Push is how a 
 relay_url = "https://push.faro-project.org"   # environment: FARO_PUSH_RELAY_URL
 ```
 
-`relay_url` must be an `https://` address with no path, query or user name (`http://` only with `dev = true`). The relay is run by the Faro project, not by you, because only the app's publisher can send to Apple's and Google's push services. **The project's relay is `https://push.faro-project.org`, and for now it is a test service.** It has been up since 2026-12-13 for Android only (it has no key for iPhones yet), no push has been delivered through it to a real phone, and the project hasn't yet published who runs it and what it logs. Faro Ally itself isn't released. Treat this setting as being for testing until the project says otherwise, and don't point it at a relay you don't trust.
+`relay_url` must be an `https://` address with no path, query or user name (`http://` only with `dev = true`). The relay is run by the Faro project, not by you, because only the app's publisher can send to Apple's and Google's push services. **The project's relay is `https://push.faro-project.org`, and for now it is a test service.** It has been up since 2026-12-13 for Android only (it has no key for iPhones yet), pushes have been delivered through it to one test phone only, and the project hasn't yet published who runs it and what it logs. Faro Ally itself isn't released. Treat this setting as being for testing until the project says otherwise, and don't point it at a relay you don't trust.
 
 Push needs two people to say yes. You set `relay_url`, **and** each ally turns push on in the app on their phone.
 
