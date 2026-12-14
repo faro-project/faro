@@ -4,6 +4,8 @@
 
 Every Faro client and every instance checks updates against a **root of trust** that ships inside the software. This runbook makes that root. If it goes wrong, the fix is a manual reinstall on every member's computer, so take your time.
 
+**When to hold it.** Before the first signed release, and before a second instance or anyone you can't tell in person uses Faro. It doesn't have to come before a few testers get a development build: that build ships no root of trust and checks for no updates, so nothing installed before the ceremony trusts any key ([DEVELOPMENT.md, "Development builds for testers"](DEVELOPMENT.md#development-builds-for-testers)). Don't make a quick root to release sooner. The first root a package ships is what its installs trust from then on, and replacing it takes a rotation signed with those same keys, or a reinstall by hand ([6.6](#66-when-something-goes-wrong)).
+
 Background: PROTOCOL.md §8, ARCHITECTURE.md §3.8, and the crate docs in `crates/faro-update/src/lib.rs` (roles, thresholds, expiry, rotation). The tool is `faro-release` (`crates/faro-update/examples/faro-release.rs`).
 
 ## Contents

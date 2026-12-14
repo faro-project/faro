@@ -23,6 +23,7 @@ The same protocol version as `0.7.5-beta.1`, which was never published, and no d
 - **The Blocking page says how soon each device takes up a list.** A device that is behind now says whether it takes the list within seconds (a computer, an Android phone in use) or within 5 minutes (an iPhone while awake).
 - **The Android status screen says what the web filter is really doing.** It said "On" whenever the VPN had been allowed. It now says whether the VPN is connected, whether a block list has reached the phone, whether the filter is using it, and whether Private DNS goes around it. A new Block screen row says whether the "Blocked by Faro" page is on. Not yet run on a phone.
 - **Faro Ally says where it keeps the copy of your keys.** It said "this device's keychain" everywhere. It now names Windows' Credential Manager on Windows and the app's own storage on Android.
+- **A test build says what it is.** Before the first signed release, the project's maintainer may give a few people a development build to test. Its installer now says, on its first page, that its monitoring can be got around, that it does not update itself, and that it is only for someone the project gave it to. [BETA.md](docs/BETA.md#if-you-were-given-a-test-build) says what a tester should expect, and [DEVELOPMENT.md](docs/DEVELOPMENT.md#development-builds-for-testers) how one is handed over and replaced by the first signed release. The key ceremony is still needed before that release, not before a test build.
 
 ### Fixed
 

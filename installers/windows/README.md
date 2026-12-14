@@ -81,7 +81,7 @@ A change of subject (moving between SignPath and Trusted Signing, whose certific
 
 Also `FARO_UPDATE_ROOT` (`release/update-root.json`).
 
-A `-Dev` MSI is unsigned, and its service accepts any program in a signed-in account as the agent and skips the update signature check. Never use one on anyone.
+A `-Dev` MSI is unsigned, and its service accepts any program in a signed-in account as the agent and skips the update signature check. Use one only on a test machine, or give it to a tester who has been told so ([Development builds for testers](../../docs/DEVELOPMENT.md#development-builds-for-testers)).
 
 ## Updates
 
