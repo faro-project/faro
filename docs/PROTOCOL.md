@@ -877,7 +877,7 @@ A member can also reach out from a phone or computer running Faro, with one tap 
 | `429 rate_limited` + `Retry-After` | Already 3 reach outs in the last hour. |
 | `403 account_disabled`, `409 account_deleting` | An admin disabled the account, or it is being deleted. |
 
-Devices send it **once per tap and never retry it**: a retry after a lost answer would alert everyone twice. To choose other people or write a message, the apps open the web app at `{instance}/?reach-out`, which opens its Reach out dialog once the member is signed in (`faro_client::reach_out`).
+Devices send it **once per tap and never retry it**: a retry after a lost answer would alert everyone twice. The one answer a device may send again after is `401 clock_skew` (§6), once, with the timestamp corrected from that answer's `Date`: the instance gives it before it does anything else, so nobody was told. To choose other people or write a message, the apps open the web app at `{instance}/?reach-out`, which opens its Reach out dialog once the member is signed in (`faro_client::reach_out`).
 
 ### 11.6 Notes on your own activity
 

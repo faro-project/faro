@@ -828,7 +828,10 @@ async fn a_phone_whose_clock_is_wrong_is_approved_runs_and_is_told() {
             warning.starts_with(&format!("This phone's clock is {words}.")),
             "{warning}"
         );
-        assert!(warning.contains("Set time automatically"), "{warning}");
+        assert!(
+            warning.contains("switch on the automatic date and time"),
+            "{warning}"
+        );
 
         // The app restarted while waiting: a core that has learned nothing
         // yet. Its first poll is refused for the clock, learns, and is sent

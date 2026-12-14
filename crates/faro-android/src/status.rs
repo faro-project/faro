@@ -63,9 +63,9 @@ fn status(
 pub fn clock_warning(skew_ms: i64, instance_name: &str) -> String {
     format!(
         "This phone's clock is {}. Faro allows for it when it talks to {}, but your allies \
-         will see that the clock is wrong, and other apps may go wrong too. Open Settings \
-         \u{2192} System \u{2192} Date & time, switch on Set time automatically, and \
-         check that the time zone is yours.",
+         will see that the clock is wrong, and other apps may go wrong too. In the phone's \
+         settings, open Date & time, switch on the automatic date and time, and check \
+         that the time zone is yours.",
         clock_skew_words(skew_ms),
         instance(instance_name)
     )
@@ -295,8 +295,8 @@ mod tests {
             clock_warning(-20 * 60_000, "Home"),
             "This phone's clock is about 20 minutes slow. Faro allows for it when it talks to \
              \u{201c}Home\u{201d}, but your allies will see that the clock is wrong, and other \
-             apps may go wrong too. Open Settings \u{2192} System \u{2192} Date & time, \
-             switch on Set time automatically, and check that the time zone is yours."
+             apps may go wrong too. In the phone's settings, open Date & time, switch on the \
+             automatic date and time, and check that the time zone is yours."
         );
         assert!(clock_warning(3 * 3_600_000, "").starts_with(
             "This phone's clock is about 3 hours fast. Faro allows for it when it talks to \
