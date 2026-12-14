@@ -702,7 +702,7 @@ faro-service (root)                         agent (user session)
 
 A release is built, signed and published by `.github/workflows/release.yml`, from a `vX.Y.Z` or `vX.Y.Z-pre` tag on `main`. `.github/workflows/update-timestamp.yml` keeps the published metadata fresh after that. The scripts both use are in `release/`, and the signing tool is `faro-release` (`crates/faro-update/examples/faro-release.rs`). The keys come from the key ceremony ([KEY-CEREMONY.md](KEY-CEREMONY.md)). Root keys never touch CI.
 
-There are two stages. Until the ceremony and the signing setup are done ([What to set up before the first real release](#what-to-set-up-before-the-first-real-release)), there is no release: a dry run's development builds are the only builds, and a few testers may get them by hand ([Development builds for testers](#development-builds-for-testers)). After that, a tag makes a signed release that updates by itself ([Cutting a release](#cutting-a-release)).
+There are two stages. Until the ceremony and the signing setup are done ([What to set up before the first real release](#what-to-set-up-before-the-first-real-release)), there is no release: a dry run's development builds are the only builds, and they go to a few testers, by hand or as a published pre-release ([Development builds for testers](#development-builds-for-testers)). After that, a tag makes a signed release that updates by itself ([Cutting a release](#cutting-a-release)).
 
 ### Where a release goes
 
@@ -771,7 +771,7 @@ It builds everything from `main`, but:
 - the package is the unsigned development package (`--dev`, with a warning in the run): only for a test machine, or for a tester who has been told what it is ([Development builds for testers](#development-builds-for-testers));
 - it signs with throwaway keys made in the job, never the real ones, and as if nothing were published yet;
 - it also builds four development builds that a real release doesn't have yet, for the draft only and never for the update channel: a debug APK of the Android app (signed with a throwaway debug key made on the runner), unsigned builds of Faro Ally, a `.dmg` for Apple Silicon Macs and an installer for 64-bit Windows, and a release APK of Faro Ally for arm64 and x86_64, signed with a throwaway key made in the job (the `android-apk`, `ally` and `ally-android` jobs). If one of them fails, the run fails and the draft is made without it. There is no Linux client and no Faro Ally for Linux to build, and an iPhone app can't be a download;
-- it publishes no layout and no image. It makes a **draft** GitHub Release named `dry-run-<version>-<run>` with the artifacts, `SHA256SUMS` and `update-layout.tar.gz` (the verified layout and its throwaway root, `dry-run-root.json`). It deletes the previous dry-run draft. Never publish it. Its artifacts (which anyone can download from a public repository) are kept for a day at most, and `publish` deletes them once the draft has them.
+- it publishes no layout and no image. It makes a **draft** GitHub pre-release named `dry-run-<version>-<run>` with the artifacts and `SHA256SUMS`, and with notes written for testers (`release/dev-notes.sh`). It deletes the previous dry-run draft, but not one you published. Nothing publishes the draft by itself: whether to is your choice ([Development builds for testers](#development-builds-for-testers)). The builds' copies among the run's artifacts (which anyone signed in can download from a public repository) are deleted once the draft has them. The verified layout and its throwaway root, `dry-run-root.json`, stay for a day as the `update-layout` artifact.
 
 To try changes to `release.yml` or `release/` before merging them, run a dry run of their branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`. Only a real release must come from a tag on `main`.
 
@@ -779,9 +779,9 @@ To try changes to `release.yml` or `release/` before merging them, run a dry run
 
 Before the first signed release, a dry run's builds may go to a few people who agreed to test Faro and have been told what they are getting. The key ceremony doesn't have to come first. A development build ships no root of trust and checks for no updates (its log says "no update root of trust; updates are off"), so nothing a tester installs now trusts any key.
 
-**Who.** People who chose to test, on an instance the maintainer runs, and few enough to tell each one in person. Hold the ceremony and cut a signed release before a second instance, and before anyone you can't tell yourself. Faro's own rule holds as always: only someone who chose it for themselves, on their own computer or phone.
+**Who.** People who chose to test, on an instance the maintainer runs, and few enough to tell each one in person. Hold the ceremony and cut a signed release before a second instance, and before anyone you can't tell yourself. Faro's own rule holds as always: only someone who chose it for themselves, on their own computer or phone. Publishing the builds doesn't widen this. A build does nothing until it is enrolled in an instance, and an instance takes only the people its operator invited.
 
-**What to tell each tester, before they install:**
+**What to tell each tester, before they install.** The draft's notes and [BETA.md](BETA.md#if-you-were-given-a-test-build) say the same:
 
 - **Its monitoring can be got around.** A development build's service accepts any program running in a logged-in account as the agent, so a program can stand in for Faro Agent and report a locked or sleeping screen. The tester and their allies are trying Faro out. They shouldn't rely on its reports as they would on a release's.
 - **It doesn't update itself.** Every new build is a file you send and they install by hand.
@@ -793,9 +793,12 @@ There is no development build for an iPhone: an iPhone app can't be handed over 
 
 **Handing one over.**
 
-1. Run a dry run of `main` ([above](#a-dry-run)) and open the draft release. Only people who can write to the repository see it.
-2. Download the file and `SHA256SUMS`, and send the tester the file itself with its checksum. Give a tester a build of `main` from a dry run, not a CI artifact of a branch.
-3. Never publish the draft, and never put a development build where anyone else can fetch it.
+1. Run a dry run of `main` ([above](#a-dry-run)) and open the draft release. Only people who can write to the repository see a draft. Give testers a build of `main` from a dry run, not a CI artifact of a branch.
+2. Then either:
+   - **send the file.** Download it and `SHA256SUMS`, and send the tester the file itself with its checksum; or
+   - **publish the draft,** so testers download from the project's releases page. The draft is made for it: a pre-release (GitHub never shows it as the latest release), under a `dry-run-…` tag that can't start a release, with notes that say what a development build is. Read the notes, then **Publish release**, or `gh release edit <tag> --draft=false`. Anyone can then download the builds, so check that the notes still say all a stranger needs.
+3. When you publish a newer one, delete the older published one (`gh release delete <tag> --cleanup-tag`). A dry run only deletes drafts.
+4. When the first signed release exists, delete every published development build.
 
 **Moving a tester to the first signed release.** Nobody has done this yet, because no signed release exists. From the code, a development build has to be removed first, not installed over:
 

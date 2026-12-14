@@ -81,15 +81,15 @@ The Windows items below describe the client as built. No Windows package is publ
 
 ### If you were given a test build
 
-Before the first signed release, the Faro project's maintainer may give a few people a **development build** to test. It is a file sent to you directly: its name ends in `-dev.pkg` on a Mac, `-dev-x64.msi` on Windows, or `-android-debug.apk` on Android. Take one only from the maintainer, and only if you agreed to test. What is different about it:
+Before the first signed release, the Faro project gives a few people a **development build** to test. Its name ends in `-dev.pkg` on a Mac, `-dev-x64.msi` on Windows, or `-android-debug.apk` on Android. It comes from the maintainer directly, or from a pre-release called "development builds for testers" on the project's own [releases page](https://github.com/faro-project/faro/releases), and from nowhere else. Install one only if you agreed to test and your instance invited you. What is different about it:
 
 - **It is for trying Faro out, not for relying on it.** A program on the computer can stand in for Faro and hide what is on the screen. Tell your allies it is a test build, so they don't treat its reports as they would a release's.
-- **It doesn't update itself.** The maintainer sends you each new build, and you install it by hand.
+- **It doesn't update itself.** The maintainer tells you when there is a new build, and you install it by hand.
 - **On a Mac, every new build asks for Screen Recording again.** Your allies get "Screen Recording is off" until you allow it ([4.1](#41-alerts-you-may-see-while-a-member-is-setting-up)). macOS may also refuse to open the package because it is unsigned: an administrator allows it in System Settings → Privacy & Security.
 - **On Android, uninstall Faro before you install a new build,** then enroll the phone again. Android won't install one test build over another.
 - **When the first signed release exists, the test build goes.** Uninstall it ([3.8](#38-uninstalling)), install the signed package ([3.1](#31-download-only-the-signed-package)) and enroll again.
 
-Nothing else in this guide changes. Where it says to install only a signed package, a test build from the maintainer is the one exception, and only until there is a signed release.
+Nothing else in this guide changes. Where it says to install only a signed package, a test build from the project is the one exception, and only until there is a signed release.
 
 ---
 
@@ -169,7 +169,7 @@ The order that works best:
 
 Download Faro from **[TO FILL IN: download link for 0.8.0-beta.1]**.
 
-**Only install a signed, notarized package from that link.** The Faro project also makes unsigned test packages for its own testing (their names end in `-dev.pkg`). They are not safe to use on anyone: an unsigned package's service accepts any program running in a logged-in account as its agent. (The signed package's service accepts only the signed agent, and refuses one that isn't running with the hardened runtime.) If someone sends you a Faro package any other way, don't install it. The one exception, until there is a signed release, is a test build the project's maintainer gave you to test ([If you were given a test build](#if-you-were-given-a-test-build)).
+**Only install a signed, notarized package from that link.** The Faro project also makes unsigned test packages for its own testing (their names end in `-dev.pkg`). They are not safe to use on anyone: an unsigned package's service accepts any program running in a logged-in account as its agent. (The signed package's service accepts only the signed agent, and refuses one that isn't running with the hardened runtime.) If someone sends you a Faro package any other way, don't install it. The one exception, until there is a signed release, is a test build from the project that you agreed to test ([If you were given a test build](#if-you-were-given-a-test-build)).
 
 To check the package before you open it, run in Terminal (with the real file name):
 
