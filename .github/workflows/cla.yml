@@ -43,7 +43,9 @@ jobs:
           path-to-signatures: signatures/cla-v1.json
           branch: cla-signatures
           # The maintainer holds the copyright already; bots don't sign.
-          allowlist: isaiah-zimmerman,dependabot[bot],github-actions[bot]
+          # `claude` is the account Claude Code's commits carry when the
+          # maintainer works with it: that work is the maintainer's.
+          allowlist: isaiah-zimmerman,claude,dependabot[bot],github-actions[bot]
           custom-pr-sign-comment: I have read the Faro CLA Document and I hereby sign the CLA
           custom-notsigned-prcomment: >-
             Thank you for your contribution! Before it can be merged, please
