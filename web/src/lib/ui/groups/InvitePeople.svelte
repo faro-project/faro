@@ -285,8 +285,9 @@
 						<div>
 							<div class="row-title"><strong>{i.invited}</strong></div>
 							<div class="row-meta">
-								{#if i.inviter}Invited by {i.inviter.display_name} ·
-								{/if}{date(i.created_at_ms)}
+								{#if i.inviter}Invited by {i.inviter.display_name} ·{' '}{/if}{date(
+									i.created_at_ms
+								)}
 							</div>
 						</div>
 						<span class="chip {i.state === 'accepted' ? 'good' : 'pending'}">

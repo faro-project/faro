@@ -210,8 +210,7 @@
 	{#if f.error}
 		<div class="notice error" role="alert">
 			<p>
-				{#if who}<strong>{who}:</strong>
-				{/if}{f.error}
+				{#if who}<strong>{who}:</strong>{' '}{/if}{f.error}
 			</p>
 		</div>
 	{:else if f.items}
@@ -252,8 +251,7 @@
 		{#if f.lagging.length}
 			<div class="notice warn">
 				{#each f.lagging as w (w)}<p>
-						{#if who}<strong>{who}:</strong>
-						{/if}{w}
+						{#if who}<strong>{who}:</strong>{' '}{/if}{w}
 					</p>{/each}
 				<p class="muted small">
 					A computer takes up a new list within a few minutes of reaching its server. Until it does,
@@ -632,8 +630,10 @@
 									<strong>Daily reports</strong>
 								</div>
 								<div class="row-meta">
-									{#if multi}<span class="who">{f.source.name}</span> ·
-									{/if}{plural(it.rows.length, 'device')}:
+									{#if multi}<span class="who">{f.source.name}</span> ·{' '}{/if}{plural(
+										it.rows.length,
+										'device'
+									)}:
 									{it.rows.map((r) => f.device(r.e.device_id)).join(', ')}
 								</div>
 								<button
