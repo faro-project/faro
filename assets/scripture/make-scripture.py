@@ -71,6 +71,71 @@ def clean(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Psalm titles ("A Psalm of David.", "To the chief Musician, ...") and the
+# Hebrew letters over the parts of Psalm 119 are headings, not words of a
+# verse. The World English Bible's file marks them and they are left out
+# above (SKIP's "d"). The Berean and King James files run them into the
+# verse that follows, so they are taken off here by rule, and the rules are
+# checked: exactly the psalms that have a title lose one, and what is left
+# starts as a sentence does. The Douay-Rheims counts a title as verse 1 or
+# the start of it, as the Vulgate does, so there it stays.
+UNTITLED_PSALMS = {1, 2, 10, 33, 43, 71, 91, 93, 94, 95, 96, 97, 99, 104, 105, 106, 107,
+                   111, 112, 113, 114, 115, 116, 117, 118, 119, 135, 136, 137, 146, 147, 148, 149, 150}
+
+# How a sentence of a Berean title starts.
+BSB_TITLE = re.compile(
+    r"(?:For the choirmaster|With stringed instruments|According to |To the tune of |For Jeduthun\.|"
+    r"To bring remembrance\.|A Psalm|A Miktam|A Maskil|A Shiggaion|A prayer|A song|A love song|"
+    r"Of David|Of Solomon|Of Asaph|Of the sons of Korah|"
+    r"When Nathan the prophet |After Doeg the Edomite |When the Ziphites |When he fought Aram-naharaim )"
+)
+BSB_SENTENCE_END = re.compile(r"\.” |\?” |\. ")
+KJV_TITLE = re.compile(r"(?:To the chief Musician|A Psalm|A Song|A Prayer|Michtam |Maschil |Shiggaion |David’s Psalm )")
+# Where a King James title doesn't end at its first full stop.
+KJV_TITLE_END = {18: "And he said, ", 54: "hide himself with us? "}
+KJV_LETTER = re.compile(r"^[\u05d0-\u05ea] [A-Z]+\. ")
+
+
+def bsb_title(number, text):
+    rest = text
+    if rest.startswith("For the choirmaster: "):  # Psalm 75
+        rest = rest[len("For the choirmaster: "):]
+    while BSB_TITLE.match(rest):
+        end = BSB_SENTENCE_END.search(rest)
+        if end is None:
+            break
+        rest = rest[end.end():]
+    if number == 18 and rest.startswith("He said: "):
+        rest = rest[len("He said: "):]
+    return rest
+
+
+def kjv_title(number, text):
+    if not KJV_TITLE.match(text):
+        return text
+    mark = KJV_TITLE_END.get(number, ". ")
+    at = text.find(mark)
+    return text if at < 0 else text[at + len(mark):]
+
+
+def without_psalm_titles(tid, psalms):
+    cut = {"BSB": bsb_title, "KJV": kjv_title}[tid]
+    if tid == "KJV":
+        letters = 0
+        for j, verse in enumerate(psalms[118]):
+            psalms[118][j], n = KJV_LETTER.subn("", verse)
+            letters += n
+        assert letters == 22, letters
+    for i, verses in enumerate(psalms):
+        number = i + 1
+        rest = cut(number, verses[0])
+        assert (rest != verses[0]) == (number not in UNTITLED_PSALMS), (tid, number, verses[0][:80])
+        assert rest and (rest[0].isupper() or rest[0] == "“"), (tid, number, rest[:40])
+        verses[0] = rest
+    for verses in psalms:
+        assert not any("\u05d0" <= ch <= "\u05ea" for v in verses for ch in v)
+
+
 def from_scrollmapper(path):
     doc = json.load(open(path, encoding="utf-8"))
     by_name = {name: code for code, name in BOOKS}
@@ -173,6 +238,8 @@ def main(src, dst):
         if PINS.get(fname) != digest:
             sys.exit(f"{fname}: SHA-256 {digest} is not the pinned one")
         books = (from_scrollmapper if kind == "scrollmapper" else from_usfx)(os.path.join(src, fname))
+        if tid in ("BSB", "KJV"):
+            without_psalm_titles(tid, books["PSA"])
         os.makedirs(os.path.join(dst, tid), exist_ok=True)
         listed = {}
         for code in CODES:

@@ -36,6 +36,13 @@ test('John 1:5 in the World English Bible', async () => {
 	);
 });
 
+test("a psalm's title is not part of its first verse", async () => {
+	assert.equal(await words('BSB', 'Psalm 23:1'), 'The LORD is my shepherd; I shall not want.');
+	assert.match(await words('KJV', 'Psalm 46:1'), /^God is our refuge and strength/);
+	// Nor is a Hebrew letter over a part of Psalm 119.
+	assert.match(await words('KJV', 'Psalm 119:9'), /^Wherewithal shall a young man/);
+});
+
 test('the Douay-Rheims numbers the Psalms as the Vulgate does', async () => {
 	const r = await scripture().lib.lookup('DRC', 'Psalm 22:1');
 	assert.ok(found(r));
