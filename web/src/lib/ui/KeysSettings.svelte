@@ -127,6 +127,6 @@
 	}
 
 	.idle-lock select {
-		max-width: 24rem;
+		max-width: min(24rem, 100%);
 	}
 </style>

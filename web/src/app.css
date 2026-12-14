@@ -457,8 +457,14 @@ textarea {
 	}
 }
 
+/* A select is as wide as its longest option. On a phone a long one (a time
+   zone, "Only when I lock them or quit the app") is wider than the page, so it
+   never gets wider than what it is in; the chosen option is cut short with an
+   ellipsis, and the open list still shows every option whole. */
 select {
 	width: auto;
+	max-width: 100%;
+	text-overflow: ellipsis;
 	padding: 0.45rem 0.55rem;
 	cursor: pointer;
 }
