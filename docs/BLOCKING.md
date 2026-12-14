@@ -76,11 +76,21 @@ These add to DEVELOPMENT.md's invariants and IOS.md §4, and would join DEVELOPM
 | Choice | Values | Default |
 |---|---|---|
 | **Sites** | Domains. A domain also blocks its subdomains (`example.com` blocks `www.example.com`). Entered as a name or a pasted link; the web app keeps the host only, lower-cased, as IDNA A-labels. At most 2,000 | None |
-| **Categories** | From the signed domain bundle: `adult`, `gambling` (the categories the bundle lists with hosts) | None on existing devices; the web app offers `adult` first and recommends it (§18, P3) |
+| **Categories** | From the signed domain bundle: `adult`, `gambling` and `workarounds` (the categories the bundle lists with hosts; the web app's `OFFERED_CATEGORIES`) | None on existing devices; the web app offers `adult` first and recommends it (§18, P3). `workarounds` is ticked with `adult` on a first list, and offered once to members who already block `adult` (§5.1, D7) |
 | **Allowed sites** | Domains that a category would block but the member needs (a work site the bundle gets wrong) | None |
 | **Unblock delay** | 24 to 72 hours | 24 hours |
 
 `faro-dnsfilter`'s `Filter::new` already takes exactly this shape (`FilterConfig { categories, block, allow, instance_host }`), and its order of checks applies unchanged: the always-blocked names (DoH bootstrap names), the instance host, the block list, the allow list, then the categories.
+
+### 5.1 Archive and proxy sites (`workarounds`)
+
+Some sites exist to show other sites: web archives and caches (the Wayback Machine, archive.today and its mirrors), web proxies, and services that fetch a page and serve it again (a translator's proxy for whole pages, such as `translate.goog`). Through any of them a site blocked by name can still be seen, so the bundle has a category for them, `workarounds` (decided 2026-12-14, D7). The web app calls it **Archive and proxy sites**.
+
+- **The list** is the project's own, `crates/faro-detect/domains/workarounds.txt`, with the rule for inclusion at its top: a site whose main purpose is to show other sites, each entry defensible in one sentence. Not in it: search engines, VPN providers' own sites, the translators' front pages (`translate.google.com`), and hosts that also serve what many sites need (`cdn.ampproject.org`). No upstream list was usable: UT1's `redirector` list is CC BY-SA, which the bundle refuses (§11 of ARCHITECTURE.md).
+- **The Wayback Machine, not archive.org.** Only its hosts are listed (`web.archive.org`, `wayback.archive.org`, `wayback.archive-it.org`). Everything served from `web.archive.org` is blocked with it: archived pages, Save Page Now and the Wayback's search. The rest of archive.org (books, audio, video, software, its download servers) stays open.
+- **Blocking only.** Detection never uses it as context (`Category::is_context_signal`): the context analyzer finds nothing for it and fusion ignores it, so a page seen through an archive is rated as the page alone, and a visit to one never raises a flag or adds a reason to a report. A blocked lookup is counted under `workarounds` like any other category, but its host is not itemised (only `adult` and `gambling` hosts are) and it never makes a burst (only `adult` does).
+- **Never forced** (§17, P3). On a first list the web app ticks it when the member ticks `adult`, and they can untick it before saving. A member whose saved list blocks `adult` but not `workarounds` is asked once on the Blocking page; the answer is remembered in that browser (`web/src/lib/workarounds.ts`), and yes only ticks the box. Nothing changes on a device until the member saves. Turning it off later is a loosening like any other (§7).
+- **Older clients.** A client from before `workarounds` refuses a bundle whose manifest names it (`load_domains` doesn't know the category), so it keeps the list it has and detection doesn't change; a list naming the category is applied without it (an unknown category is left out). A newer client with an older bundle takes the category from the list but finds no sites in it, so it blocks nothing for it until the bundle arrives.
 
 **What counts as loosening:** removing a site, turning a category off, adding an allowed site, and shortening the delay. Lengthening the delay, adding a site, turning a category on and removing an allowed site are tightenings. (The iPhone doesn't gate allowed sites today, `ChoiceDiff` skips `allowedDomains`. The shared version fixes that, §7.)
 
@@ -404,7 +414,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 ## 13. The web app
 
 - **A Blocking page for the member** (`web/src/routes/blocking/+page.svelte`), linked from the member's devices page. It needs the member key unlocked, as approving a device does.
-  - Sites, categories, allowed sites and the delay, with **Save**. Saving signs and seals version n+1 (§6.2).
+  - Sites, categories, allowed sites and the delay, with **Save**. Saving signs and seals version n+1 (§6.2). Each category says what it blocks, and for archive and proxy sites what the member loses (§5.1).
   - For each site that is waiting: **"Unblocks on Mac-X tomorrow at 21:04"**, rebuilt from the devices' own `settings_change` events in the member's feed (the device is the clock, §4 principle 3), with **Keep it blocked**, which saves a list that puts it back.
   - For each device: the version it has, and a warning if it lags.
   - It explains plainly: "Blocking more works within a few minutes. Unblocking waits 24 hours, and your allies are told when you ask."
@@ -468,7 +478,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 | **A network system extension (Mac) or a WFP callout driver (Windows)** | Strongest, but needs a new Apple entitlement and system extension approval, and kernel driver signing. Months of work and blocked on the signing and stewardship question (ARCHITECTURE.md §14). Revisit if K1 or K3 go badly. |
 | **A browser extension** | Planned for other reasons (ARCHITECTURE.md §13). It would make layer 2 exact and instant, but members could remove it, and it covers one browser at a time. Layer 2 would use it when it exists. |
 | **Writing browser policies** (Chrome/Edge `DnsOverHttpsMode`, Firefox `policies.json`) | Browsers then say they are managed by an organization, which looks like surveillance. The firewall rules do the same job for known resolvers. |
-| **Blocking by default** on devices already enrolled | Changing what someone's computer does without them choosing it isn't consent-forward. The web app recommends `adult` instead. |
+| **Blocking by default** on devices already enrolled | Changing what someone's computer does without them choosing it isn't consent-forward. The web app recommends `adult` instead, and offers archive and proxy sites with it (§5.1, D7): ticked or offered, never on until the member saves. |
 | **Allies approving an unblock** | Allies can't change anything (§3). The delay plus the urgent alert gives them time to talk, which is the point. |
 
 ---
@@ -483,6 +493,7 @@ These join §16's list for the Linux phase. LINUX.md's L6, L7 and L9 cover the b
 - **D4. The delay is measured on a clock the member can't set** on computers and Android (§7), not the wall clock (2026-11-28).
 - **D5. `FilterBypassed` is urgent** (2026-11-28), like every `tamper` event: the urgency floor (PROTOCOL.md §3.3) applies and the instance can't tell signals apart. K8 decides how strict the check must be to keep false alerts rare.
 - **D6. Blocking covers every account on the computer** (2026-11-29). Layer 1 does already, since system DNS is shared, and layer 2 does too: the block screen shows in every account's sessions, not only the member's. So a second account isn't a way around it, and the two layers agree in every session, which the bypass check (§10) relies on. Setup, the status menu and the Blocking page say so.
+- **D7. Archive and proxy sites** (2026-12-14). Sites that show other sites (web archives and caches, web proxies, translators' page proxies) get around a block list (Covenant Eyes blocks them by default, which is where the request came from). They are a category of their own, `workarounds`, separate from `adult` and `gambling` so that a visit to the Wayback Machine is never treated as a visit to an adult site (§5.1). It is pre-ticked with `adult` on a first list and offered once to members who already block `adult`, but never on without the member saving a list that names it: P3 and "Blocking by default" (§17) still hold. Turning it off waits the unblock delay and allies are told, as for any category.
 
 ### Proposed (need the maintainer's sign-off)
 

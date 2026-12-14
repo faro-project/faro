@@ -288,7 +288,8 @@ On a Mac or a Windows PC you can block websites for yourself. Blocking is new an
 Open **Blocking** in the web app, from the **Computers** page. Unlock your keys if the page asks. You can choose:
 
 - **Websites to block.** Type a name such as `example.com`, or paste a link. It blocks that site and everything under it.
-- **Kinds of website.** Adult and gambling sites, from a list Faro keeps. Nothing is blocked until you turn a kind on. The page recommends adult sites, but doesn't turn them on for you.
+- **Kinds of website.** Adult sites, gambling sites, and archive and proxy sites, from a list Faro keeps. Nothing is blocked until you turn a kind on and save. The page recommends adult sites, but doesn't turn them on for you.
+  - **Archive and proxy sites** are sites that show you other sites, so a site you block could still be seen through them: web archives such as the Wayback Machine and archive.today, web proxies, and whole pages translated through Google or Bing Translate. Blocking them, you lose the Wayback Machine for research and old links, and translating whole web pages; translating typed text still works, and the rest of archive.org (books, audio, video) stays open. On your first list, ticking adult sites ticks this too, and you can untick it before you save. If your list already blocks adult sites, the page asks you once whether to add it. Being on one of these sites never counts against you in a report: Faro only blocks them.
 - **Websites to allow.** A site that a kind blocks but that you need, such as a work site. A site you block yourself stays blocked.
 - **Wait before unblocking.** From 0 to 72 hours. It starts at 24.
 
