@@ -1,4 +1,4 @@
-// The twelve engravings in `assets/art/engravings`, served by the app itself
+// The twenty-four engravings in `assets/art/engravings`, served by the app itself
 // as hashed files (the pictures are opaque JPEGs made for a graphite #181818
 // plate, in a light theme too). The logic, which mirrors `faro_art`, is in
 // `catalogue.ts`, which tests run against the real manifest.

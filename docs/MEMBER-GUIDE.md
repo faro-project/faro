@@ -320,7 +320,7 @@ If your instance offers it, the Blocking page has a card, **Words for your block
 
 - **A passage of Scripture.** Pick a translation (Berean Standard, World English, King James or Douay-Rheims) and type a reference such as `1 Corinthians 10:13`. The page looks it up in the texts that come with Faro and shows the words. The Douay-Rheims numbers most Psalms one lower than the others.
 - **Your own words**, up to 600 characters, with an optional line saying where they are from.
-- **A picture** beside them, or a picture alone: one of twelve engravings by Dürer and Rembrandt, or the six of them that don't depict Christ. A different one shows each day, the same on all your devices.
+- **A picture** beside them, or a picture alone: one of twenty-four engravings by Dürer and Rembrandt, or the twelve of them that don't depict Christ. A different one shows each day, the same on all your devices.
 
 **Save** signs your choice with your keys and sends it with your list, as a new version with the same sites. Nothing is unblocked or waits, and your allies aren't told: it is yours alone, and the server can't read it. Computers and Android phones show the words and the picture; an iPhone shows the words only, on the sites its own Screen Time shield covers. Everyone who uses a shared computer sees its block screen, and so your words. Turn it off, or remove your words, at any time, even if your instance stops offering it. You need a saved list first.
 

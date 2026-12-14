@@ -1,7 +1,7 @@
 //! The pictures a member can choose for their block screen
 //! (docs/BLOCKING.md §9.1, assets/art/README.md), and which one a day shows.
 //!
-//! The twelve engravings of `assets/art/engravings` are compiled in, with
+//! The twenty-four engravings of `assets/art/engravings` are compiled in, with
 //! their manifest, so a device shows them without a file to install or
 //! anything to fetch. Nothing here is shown unless the member chose an art
 //! set in their own, member-signed `BlockScreen`.
@@ -99,6 +99,42 @@ fn jpeg(file: &str) -> Option<&'static [u8]> {
         "rembrandt-angel-appearing-to-the-shepherds.jpg" => Some(include_bytes!(
             "../../../assets/art/engravings/rembrandt-angel-appearing-to-the-shepherds.jpg"
         )),
+        "rembrandt-blindness-of-tobit.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-blindness-of-tobit.jpg"
+        )),
+        "rembrandt-joseph-telling-his-dreams.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-joseph-telling-his-dreams.jpg"
+        )),
+        "rembrandt-abraham-and-isaac.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-abraham-and-isaac.jpg"
+        )),
+        "rembrandt-triumph-of-mordecai.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-triumph-of-mordecai.jpg"
+        )),
+        "durer-saint-paul.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/durer-saint-paul.jpg"
+        )),
+        "durer-saint-anthony-reading.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/durer-saint-anthony-reading.jpg"
+        )),
+        "rembrandt-christ-preaching.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-christ-preaching.jpg"
+        )),
+        "rembrandt-raising-of-lazarus.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-raising-of-lazarus.jpg"
+        )),
+        "rembrandt-agony-in-the-garden.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-agony-in-the-garden.jpg"
+        )),
+        "rembrandt-christ-and-the-woman-of-samaria.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-christ-and-the-woman-of-samaria.jpg"
+        )),
+        "durer-resurrection.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/durer-resurrection.jpg"
+        )),
+        "rembrandt-abrahams-sacrifice.jpg" => Some(include_bytes!(
+            "../../../assets/art/engravings/rembrandt-abrahams-sacrifice.jpg"
+        )),
         _ => None,
     }
 }
@@ -191,11 +227,11 @@ mod tests {
         let manifest: Manifest = serde_json::from_str(MANIFEST).unwrap();
         assert_eq!((manifest.width, manifest.height), (WIDTH, HEIGHT));
         assert_eq!(works().len(), manifest.works.len());
-        assert_eq!(works().len(), 12);
+        assert_eq!(works().len(), 24);
         let mut ids: Vec<&str> = works().iter().map(|w| w.id.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 12, "ids are unique");
+        assert_eq!(ids.len(), 24, "ids are unique");
         for (w, e) in works().iter().zip(&manifest.works) {
             assert_eq!(e.file, format!("{}.jpg", w.id));
             assert_eq!(jpeg_size(w.jpeg), Some((WIDTH, HEIGHT)), "{}", w.id);
@@ -209,12 +245,13 @@ mod tests {
     #[test]
     fn the_smaller_set_has_no_work_that_depicts_christ() {
         assert!(set(ArtSet::None).is_empty());
-        assert_eq!(set(ArtSet::Engravings).len(), 12);
+        assert_eq!(set(ArtSet::Engravings).len(), 24);
         let small = set(ArtSet::EngravingsNoChrist);
-        assert_eq!(small.len(), 6);
+        assert_eq!(small.len(), 12);
         assert!(small.iter().all(|w| !w.depicts_christ));
         // By name, so that marking one by mistake fails here: these are the
-        // ones found to depict Christ, a crucifix or the dove.
+        // ones found to depict Christ, a crucifix, the dove or the angel of
+        // the LORD.
         for id in [
             "durer-saint-jerome-in-his-study",
             "rembrandt-christ-at-emmaus",
@@ -222,6 +259,12 @@ mod tests {
             "rembrandt-three-crosses",
             "durer-nativity",
             "rembrandt-angel-appearing-to-the-shepherds",
+            "rembrandt-christ-preaching",
+            "rembrandt-raising-of-lazarus",
+            "rembrandt-agony-in-the-garden",
+            "rembrandt-christ-and-the-woman-of-samaria",
+            "durer-resurrection",
+            "rembrandt-abrahams-sacrifice",
         ] {
             assert!(small.iter().all(|w| w.id != id), "{id}");
             assert!(works().iter().any(|w| w.id == id && w.depicts_christ));

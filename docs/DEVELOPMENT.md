@@ -223,8 +223,8 @@ The texts and pictures a member can choose for their block screen ([BLOCKING.md 
 
 - `web/src/lib/scripture/`: `reference.ts` reads a reference a member typed (`1 cor 10.13`, `Jude 24`) and checks it against a translation; `passage.ts` cuts out the words and holds the device's rules for them (`MAX_PASSAGE_CHARS`, `isPlainLine`, which mirror `faro_proto::screen`); `library.ts` ties them together with an injected file fetcher so tests run under Node; `load.ts` is the app's own wiring, with `lookup`, `loadBook` and `translations`.
 - `web/src/lib/art/`: `catalogue.ts` mirrors `faro_art` (the sets, the order, `dayOf`, `workForDay`, `caption`); `engravings.ts` gives it the real manifest and pictures.
-- Only the index (8 KB) and the manifest are in the JavaScript. Each of the 278 book files and 12 pictures is a separate file under `_app/immutable/assets/`, found through `import.meta.glob(…, { query: '?url' })`, and the browser fetches a book the first time it is asked for, from the instance's own origin (the page's CSP allows nothing else). They add about 21 MB to `web/build`, and so to the `faro-server` binary, which embeds it.
-- The licences page lists the four translations and twelve works from the same JSON files, so a new one is credited by adding it to them.
+- Only the index (8 KB) and the manifest are in the JavaScript. Each of the 278 book files and 24 pictures is a separate file under `_app/immutable/assets/`, found through `import.meta.glob(…, { query: '?url' })`, and the browser fetches a book the first time it is asked for, from the instance's own origin (the page's CSP allows nothing else). They add about 24 MB to `web/build`, and so to the `faro-server` binary, which embeds it.
+- The licences page lists the four translations and twenty-four works from the same JSON files, so a new one is credited by adding it to them.
 - Tests read the real files (`npm test`): every book of every translation has the chapter count the index says, and the numbers in `scripture/reference.test.ts` and `art/catalogue.test.ts` are the Rust tests' (`faro-art`, `faro-proto`).
 
 ## Update metadata in tests

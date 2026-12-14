@@ -51,7 +51,7 @@ export const ART_CHOICES: { art: string; label: string; hint?: string }[] = [
 	{
 		art: ART_ENGRAVINGS_NO_CHRIST,
 		label: 'The same, without depictions of Christ',
-		hint: 'For those who prefer no images of Christ: six of the twelve.'
+		hint: 'For those who prefer no images of Christ: twelve of the twenty-four.'
 	}
 ];
 

@@ -46,8 +46,8 @@ test('every work in the manifest has its picture', () => {
 	assert.deepEqual([manifest.width, manifest.height], [720, 960]);
 	const works = cat.works();
 	assert.equal(works.length, manifest.works.length);
-	assert.equal(works.length, 12);
-	assert.equal(new Set(works.map((w) => w.id)).size, 12, 'ids are unique');
+	assert.equal(works.length, 24);
+	assert.equal(new Set(works.map((w) => w.id)).size, 24, 'ids are unique');
 	for (const [w, e] of works.map((w, i) => [w, manifest.works[i]] as const)) {
 		assert.equal(e.file, `${w.id}.jpg`);
 		assert.equal(w.url, `/pictures/${e.file}`);
@@ -61,9 +61,9 @@ test('every work in the manifest has its picture', () => {
 test('the smaller set has no work that depicts Christ', () => {
 	assert.deepEqual(cat.worksOf(ART_NONE), []);
 	assert.deepEqual(cat.worksOf('nonsense'), []);
-	assert.equal(cat.worksOf(ART_ENGRAVINGS).length, 12);
+	assert.equal(cat.worksOf(ART_ENGRAVINGS).length, 24);
 	const small = cat.worksOf(ART_ENGRAVINGS_NO_CHRIST);
-	assert.equal(small.length, 6);
+	assert.equal(small.length, 12);
 	assert.ok(small.every((w) => !w.depictsChrist));
 	// By name, as faro-art's test does, so marking one by mistake fails here.
 	for (const id of [
@@ -72,7 +72,13 @@ test('the smaller set has no work that depicts Christ', () => {
 		'rembrandt-hundred-guilder-print',
 		'rembrandt-three-crosses',
 		'durer-nativity',
-		'rembrandt-angel-appearing-to-the-shepherds'
+		'rembrandt-angel-appearing-to-the-shepherds',
+		'rembrandt-christ-preaching',
+		'rembrandt-raising-of-lazarus',
+		'rembrandt-agony-in-the-garden',
+		'rembrandt-christ-and-the-woman-of-samaria',
+		'durer-resurrection',
+		'rembrandt-abrahams-sacrifice'
 	]) {
 		assert.ok(
 			small.every((w) => w.id !== id),
@@ -97,12 +103,12 @@ test('a day shows one picture and the days go round', () => {
 		}
 	}
 	assert.equal(cat.workForDay(ART_ENGRAVINGS_NO_CHRIST, 20_800)?.depictsChrist, false);
-	// The same answer the Rust gives: 20_800 % 6 = 4 of the smaller set.
+	// The same answer the Rust gives: 20_800 % 12 = 4 of the smaller set.
 	assert.equal(
 		cat.workForDay(ART_ENGRAVINGS_NO_CHRIST, 20_800)?.id,
 		cat.worksOf(ART_ENGRAVINGS_NO_CHRIST)[4].id
 	);
-	assert.equal(cat.workForDay(ART_ENGRAVINGS, 20_800)?.id, cat.works()[20_800 % 12].id);
+	assert.equal(cat.workForDay(ART_ENGRAVINGS, 20_800)?.id, cat.works()[20_800 % 24].id);
 });
 
 test('a caption reads like a label', () => {
