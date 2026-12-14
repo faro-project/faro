@@ -106,6 +106,41 @@
 			{#if today}
 				<p class="reference">{attribution(today.reference, today.source)}</p>
 			{/if}
+			<p class="about">
+				Everyone here with this on reads the same passage today.
+				<a href="{resolve('/settings')}#daily-passage">Passage settings</a>
+			</p>
+			{#if cantKeep}
+				<p class="about">
+					This browser won't let Faro keep your choice, so Home will ask again next time.
+				</p>
+			{/if}
+		</div>
+		{#if picture}
+			<!-- The print with its label under it, as a gallery sets one under a frame. -->
+			<figure>
+				<img src={picture.url} alt={picture.alt} width="168" height="224" />
+				<figcaption>
+					<span class="title">{picture.title}</span>
+					<span class="by">{picture.artist}, {picture.date}</span>
+				</figcaption>
+			</figure>
+		{/if}
+	</section>
+{:else if shown && prefs && day}
+	<section class="daily" class:with-picture={picture} aria-labelledby="daily-when">
+		<div class="words">
+			<p class="when" id="daily-when">
+				<span>Today · {dayName(day)}</span>
+				{#if prefs.season && today?.season}<span class="season">{today.season}</span>{/if}
+			</p>
+			<!-- The room is kept while the words load, so the page below doesn't jump. -->
+			<blockquote class:loading={!today}>
+				{#if today?.text}<p lang="en">{today.text}</p>{/if}
+			</blockquote>
+			{#if today}
+				<p class="reference">{attribution(today.reference, today.source)}</p>
+			{/if}
 			{#if cantKeep}
 				<p class="cant-keep">
 					This browser won't let Faro keep your choice, so Home will ask again next time.
@@ -144,7 +179,7 @@
 	.daily {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		gap: 0.9rem 2rem;
+		gap: 1.25rem 2rem;
 		align-items: center;
 		border-block: 1px solid var(--border);
 		padding: 1.4rem 0.25rem;
@@ -201,7 +236,7 @@
 		color: var(--muted);
 	}
 
-	.cant-keep {
+	.about {
 		margin: 0.9rem 0 0;
 		font-size: 0.82rem;
 		color: var(--muted);
@@ -209,103 +244,68 @@
 
 	figure {
 		margin: 0;
+		width: 10.5rem;
 	}
 
 	/* The pictures are opaque, amber on graphite, made for a dark plate: in
 	   the light theme the plate is a small dark print on the page. */
 	img {
 		display: block;
-		width: 8.25rem;
+		width: 100%;
 		height: auto;
 		border-radius: 3px;
 		background: #181818;
 	}
 
-	/* One quiet line under both. Where the two don't fit side by side, the
-	   label goes to a line of its own, still under the print. */
-	.foot {
-		grid-column: 1 / -1;
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 0.3rem 1.5rem;
-	}
-
-	.about,
-	.label {
-		margin: 0;
-		font-size: 0.82rem;
-		line-height: 1.4;
+	figcaption {
+		margin-top: 0.5rem;
 		color: var(--muted);
 	}
 
-	.label {
-		margin-left: auto;
-		text-align: right;
-	}
-
 	/* The title as a label prints it, in the passage's serif; the artist and
-	   date in the reference's mono. */
+	   date under it in the reference's mono. */
 	.title {
+		display: block;
 		font-family: ui-serif, 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
 		font-style: italic;
+		font-size: 0.78rem;
+		line-height: 1.3;
 		color: var(--text);
 	}
 
 	.by {
-		margin-left: 0.45rem;
+		display: block;
+		margin-top: 0.25rem;
 		font-family: var(--mono);
-		font-size: 0.68rem;
+		font-size: 0.62rem;
+		line-height: 1.4;
 		letter-spacing: 0.02em;
-		white-space: nowrap;
 	}
 
-	/* On a phone the print goes under the words, small, with its label
-	   beside it, and the note comes last. */
+	/* On a phone the print goes under the words, smaller, with its label
+	   beside it. */
 	@media (max-width: 34rem) {
+		.daily.with-picture {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
 		blockquote p {
 			font-size: 1.16rem;
 		}
 
-		.daily.with-picture {
-			grid-template-columns: 5.4rem minmax(0, 1fr);
-			column-gap: 0.8rem;
-		}
-
-		.with-picture .words {
-			grid-column: 1 / -1;
-		}
-
-		.with-picture figure {
-			grid-column: 1;
-			grid-row: 2;
+		figure {
+			width: auto;
+			display: flex;
+			align-items: flex-end;
+			gap: 0.8rem;
 		}
 
 		img {
-			width: 100%;
+			width: 6.5rem;
 		}
 
-		.with-picture .foot {
-			display: contents;
-		}
-
-		.with-picture .label {
-			grid-column: 2;
-			grid-row: 2;
-			align-self: end;
+		figcaption {
 			margin: 0;
-			text-align: left;
-		}
-
-		.with-picture .about {
-			grid-column: 1 / -1;
-			grid-row: 3;
-		}
-
-		.by {
-			display: block;
-			margin: 0.2rem 0 0;
 		}
 	}
 </style>
