@@ -77,6 +77,8 @@ pub mod hidden_windows;
 #[cfg(target_os = "macos")]
 pub mod integrity;
 #[cfg(target_os = "macos")]
+mod keyboard;
+#[cfg(target_os = "macos")]
 pub mod pf;
 #[cfg(target_os = "macos")]
 pub mod service;

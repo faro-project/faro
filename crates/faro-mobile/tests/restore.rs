@@ -8,6 +8,7 @@ mod support;
 use faro_mobile::{
     FaroError, GoodbyeOutcome, HeartbeatState, KeyStore, KeyStoreError, MemoryKeyStore, Tamper,
 };
+use faro_proto::body::{EventBody, TamperSignal};
 use std::sync::Arc;
 use support::{approve, approved_phone, blocking, core_at, Phone, World};
 
@@ -128,8 +129,10 @@ fn copy_group(from: &std::path::Path, to: &std::path::Path) {
 /// event it records before reaching the instance is refused as a rewrite,
 /// and then the chain moves past the instance's head: the phone says why
 /// with an urgent `integrity_failure`, which the instance takes after a
-/// one-seq gap, and everything after it links on. Before, every event
-/// until the old head caught up was refused and dropped.
+/// one-seq gap, and writes the refused `tamper` event's signal again after
+/// it (it used to be dropped, and allies never heard it). Everything after
+/// links on. Before #202, every event until the old head caught up was
+/// refused and dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_put_back_to_an_older_copy_moves_past_the_instance() {
     let w = World::new().await;
@@ -165,7 +168,7 @@ async fn a_phone_put_back_to_an_older_copy_moves_past_the_instance() {
     copy_group(backup.path(), &phone.dir);
     let c = phone.core();
     let (stranded, up, s) = blocking(move || {
-        let stranded = c.record_tamper(Tamper::SettingsCleared).unwrap();
+        let stranded = c.record_tamper(Tamper::ScreenTimeRevoked).unwrap();
         let up = c.upload_pending().unwrap();
         (stranded, up, c.status().unwrap())
     })
@@ -186,11 +189,28 @@ async fn a_phone_put_back_to_an_older_copy_moves_past_the_instance() {
         "{:?}",
         up.warnings
     );
+    // Why the chain skipped, then what the refused event said, once.
     let mut expected = held.clone();
-    expected.push(top as i64 + 2);
+    expected.extend([top as i64 + 2, top as i64 + 3]);
     assert_eq!(w.stored_seqs(&device).await, expected);
-    assert_eq!(s.next_seq, top + 3);
+    assert_eq!(s.next_seq, top + 4);
     assert!(w.alert_kinds().await.iter().any(|k| k == "chain_gap"));
+    let revoked: Vec<u64> = w
+        .events(&device)
+        .await
+        .into_iter()
+        .filter(|(_, _, _, body)| {
+            matches!(
+                body,
+                EventBody::Tamper {
+                    signal: TamperSignal::ScreenTimeRevoked,
+                    ..
+                }
+            )
+        })
+        .map(|(seq, ..)| seq)
+        .collect();
+    assert_eq!(revoked, [top + 3], "written again past the instance's head");
 
     // From here on the chain links on, and a heartbeat moves nothing.
     let c = phone.core();
@@ -200,9 +220,11 @@ async fn a_phone_put_back_to_an_older_copy_moves_past_the_instance() {
         (seq, up, c.heartbeat(HeartbeatState::Active).unwrap())
     })
     .await;
-    assert_eq!(seq, top + 3);
+    assert_eq!(seq, top + 4);
     assert!(up.warnings.is_empty(), "{:?}", up.warnings);
-    assert_eq!(hb.acked_through, Some(top + 3));
+    assert_eq!(hb.acked_through, Some(top + 4));
+    // Nothing is written a second time.
+    assert_eq!(w.stored_seqs(&device).await.len(), expected.len() + 1);
 }
 
 /// Put back to an older copy, the phone's first contact is a heartbeat:

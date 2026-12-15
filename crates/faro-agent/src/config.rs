@@ -27,6 +27,10 @@ pub const DEFAULT_SOCKET_PATH: &str = r"\\.\pipe\faro\agent";
 /// ([`AgentConfig::browser_poll_interval`]).
 pub const DEFAULT_BROWSER_POLL: Duration = Duration::from_millis(500);
 
+/// How long a tab gets to go back before **Go back** closes it
+/// ([`AgentConfig::go_back_wait`]).
+pub const DEFAULT_GO_BACK_WAIT: Duration = Duration::from_millis(1500);
+
 /// The service's idle threshold (`faro_core` scheduler default and the
 /// heartbeat's `idle` state).
 pub const DEFAULT_IDLE_THRESHOLD_SECS: u64 = 300;
@@ -133,6 +137,12 @@ pub struct AgentConfig {
     /// default; the whole display is the fallback if following the window
     /// proves unreliable (spike K6).
     pub block_screen_placement: faro_platform::Placement,
+    /// After **Go back** on the block screen, how long the tab may stay on
+    /// the same address before the agent takes it to have nothing to go
+    /// back to (a link another app opened) and closes it instead
+    /// (docs/BLOCKING.md §9). Long enough for a slow Back to show its new
+    /// address; short enough that the button doesn't seem dead.
+    pub go_back_wait: Duration,
 }
 
 impl AgentConfig {
@@ -152,6 +162,7 @@ impl AgentConfig {
             reach_out_wait: Duration::from_secs(120),
             browser_poll_interval: Some(DEFAULT_BROWSER_POLL),
             block_screen_placement: faro_platform::Placement::FollowWindow,
+            go_back_wait: DEFAULT_GO_BACK_WAIT,
         }
     }
 }

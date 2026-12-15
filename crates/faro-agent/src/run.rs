@@ -296,6 +296,13 @@ struct Screen {
     browser_in_front: bool,
     /// The browser window and host at the last sample.
     last: Option<(String, BrowserWindow)>,
+    /// The front tab's address at the last sample.
+    url: Option<String>,
+    /// [`Self::url`] when **Go back** presses were last taken.
+    url_at_last_look: Option<String>,
+    /// **Go back** was pressed and the tab hasn't been seen to move: when,
+    /// and the address it was on.
+    went_back: Option<(Instant, String)>,
     /// The words the member chose (`BlockWords`), until told otherwise.
     words: Option<Words>,
     /// The art set the member chose; [`ArtSet::None`] for none or one this
@@ -314,6 +321,9 @@ impl Screen {
             shown: false,
             browser_in_front: false,
             last: None,
+            url: None,
+            url_at_last_look: None,
+            went_back: None,
             words: None,
             art_set: ArtSet::None,
             art: None,
@@ -356,12 +366,56 @@ impl Screen {
         }
     }
 
+    /// **Go back** sends the browser its Back shortcut, which does nothing
+    /// in a tab with no earlier page: one another app opened on the blocked
+    /// site. The screen covers the tab strip, so the member would be stuck
+    /// behind it. When the blocked tab (`covered`) is still on the address
+    /// it had before the press once `wait` has passed, close it.
+    ///
+    /// A tab that moved to another address on the same blocked site did go
+    /// back, and stays: the screen still covers it, and the next press
+    /// starts again from the new address.
+    fn close_a_tab_that_cannot_go_back(
+        &mut self,
+        pressed: bool,
+        covered: Option<BrowserWindow>,
+        wait: Duration,
+    ) {
+        // The button was pressed some time since the last call, over the
+        // address seen then: Back may already have moved the tab.
+        let before = std::mem::replace(&mut self.url_at_last_look, self.url.clone());
+        let (Some(window), Some(url)) = (covered, self.url.as_deref()) else {
+            // The tab moved off the blocked site, or another app is in
+            // front: nothing of ours to close.
+            self.went_back = None;
+            return;
+        };
+        match &self.went_back {
+            Some((_, from)) if from != url => self.went_back = None,
+            Some((at, _)) if at.elapsed() >= wait => {
+                tracing::info!("Go back changed nothing: closing the blocked tab");
+                self.draw.close_tab(&window);
+                self.went_back = None;
+                return;
+            }
+            // Still waiting; pressing again doesn't start the wait again.
+            Some(_) => return,
+            None => {}
+        }
+        if pressed && before.as_deref() == Some(url) {
+            self.went_back = Some((Instant::now(), url.to_owned()));
+        }
+    }
+
     /// Back to nothing known: a new connection, or a lost one. The words
     /// too: the service sends them again after `Welcome`.
     fn reset(&mut self) {
         self.hide();
         self.blocked = None;
         self.last = None;
+        self.url = None;
+        self.url_at_last_look = None;
+        self.went_back = None;
         self.choose("", "", "", faro_proto::screen::ART_NONE);
     }
 }
@@ -943,6 +997,9 @@ impl Runtime {
     /// The front app isn't the browser the screen covers.
     fn hide_for_other_app(&mut self) {
         self.screen.last = None;
+        // A press before the person switched away is not acted on when
+        // they come back.
+        self.screen.went_back = None;
         self.screen.hide();
     }
 
@@ -954,6 +1011,7 @@ impl Runtime {
         window: Option<BrowserWindow>,
     ) -> Result<(), Fail> {
         self.screen.browser_in_front = browser.is_some();
+        self.screen.url = browser.and_then(|b| b.url.clone());
         self.screen.last = match (browser.and_then(host_of), window) {
             (Some(host), Some(window)) => Some((host, window)),
             // The tab was read and the window's frame wasn't (a busy
@@ -977,6 +1035,7 @@ impl Runtime {
             }
             _ => None,
         };
+        let covered = covering.as_ref().map(|(_, window)| *window);
         match covering {
             Some((host, window)) => {
                 let chosen = self.screen.chosen(now_ms());
@@ -994,9 +1053,15 @@ impl Runtime {
             }
             None => self.screen.hide(),
         }
-        for _ in 0..self.screen.draw.take_went_back() {
+        let went_back = self.screen.draw.take_went_back();
+        for _ in 0..went_back {
             send(conn, timeout, &AgentMsg::BlockScreenWentBack).await?;
         }
+        self.screen.close_a_tab_that_cannot_go_back(
+            went_back > 0,
+            covered,
+            self.config.go_back_wait,
+        );
         // Pressed twice before the question shows: one question.
         if self.screen.draw.take_reach_out() > 0 {
             tracing::info!("the person chose to reach out from the block screen");

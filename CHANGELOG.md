@@ -2,6 +2,15 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No signed release exists yet, so these are versions of the code, not downloads. Before the first one, the releases page may have unsigned development builds for testers ([BETA.md](docs/BETA.md#if-you-were-given-a-test-build)). The full history is in the pull requests.
 
+## 0.8.2-beta.1 (in preparation)
+
+The same protocol version as `0.8.1-beta.1`, and no database migration. Only the computer and iPhone apps change.
+
+### Fixed
+
+- **Go back on a computer's block screen closes a tab that has nothing to go back to.** A link opened from another app lands in a new tab with no earlier page, so **Go back** did nothing and the block screen stayed over it, tab strip included. When the tab is still on the same address about 2 seconds after the press, Faro now closes it (Ctrl+W on Windows, ⌘W on a Mac). A tab that did go back is left alone. On a Mac, both this and Back now go to the key that types the letter on your keyboard layout, so AZERTY and Dvorak keyboards work too. Not yet tried on a real Mac or Windows computer.
+- **An iPhone's tamper report written to an out-of-date event log is no longer lost.** `0.8.1-beta.1` fixed this for computers and Android phones, which share their upload code. An iPhone has its own: after its event log was put back to an older copy, a tamper event written before the phone had heard from the instance was refused and dropped. The phone now writes it again past the instance's last event, at most twice, as a computer does. Tested against a test instance, not on an iPhone.
+
 ## 0.8.1-beta.1 (in preparation)
 
 The same protocol version as `0.8.0-beta.1`, which was never published, and no database migration. An instance has one more setting, off until an admin turns it on, and an older server or page simply doesn't offer it.

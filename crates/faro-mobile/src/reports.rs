@@ -149,7 +149,16 @@ pub(crate) enum Fact {
     },
     Tamper {
         record: TamperRecord,
+        /// Times its event was written again after the instance refused it
+        /// (`FaroCore::rewrite_refused_tamper`); `record.seq` is where it
+        /// is now.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        rewrites: u8,
     },
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// The shield counters' totals when they were last read.
@@ -230,7 +239,13 @@ impl FaroCore {
 
     /// Mirror a tamper event into the report log.
     pub(crate) fn log_tamper(&self, record: TamperRecord) {
-        self.log_fact(record.ts_ms, &Fact::Tamper { record });
+        self.log_fact(
+            record.ts_ms,
+            &Fact::Tamper {
+                record,
+                rewrites: 0,
+            },
+        );
     }
 
     /// Mirror a pending loosening (asked for, applied or cancelled) into the
@@ -356,7 +371,7 @@ impl FaroCore {
                 Fact::Loosening { text } => {
                     ib.record_loosening(ts, &text);
                 }
-                Fact::Tamper { record } => {
+                Fact::Tamper { record, .. } => {
                     rb.record_tamper(record);
                 }
             }
@@ -612,6 +627,27 @@ impl FaroCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tamper fact an older build stored has no `rewrites`, and one never
+    /// written again is stored as before, so an older build reads it too.
+    #[test]
+    fn a_tamper_fact_reads_and_writes_as_older_builds_stored_it() {
+        let old = r#"{"kind":"tamper","record":{"seq":7,"ts_ms":5,"signal":{"signal":"settings_cleared"}}}"#;
+        let fact: Fact = serde_json::from_str(old).unwrap();
+        let Fact::Tamper { record, rewrites } = &fact else {
+            panic!("{fact:?}");
+        };
+        assert_eq!((record.seq, *rewrites), (Some(7), 0));
+        assert_eq!(serde_json::to_string(&fact).unwrap(), old);
+
+        let again = Fact::Tamper {
+            record: record.clone(),
+            rewrites: 1,
+        };
+        let json = serde_json::to_string(&again).unwrap();
+        assert!(json.contains(r#""rewrites":1"#), "{json}");
+        assert_eq!(serde_json::from_str::<Fact>(&json).unwrap(), again);
+    }
 
     #[test]
     fn the_mark_reads_what_older_builds_stored() {

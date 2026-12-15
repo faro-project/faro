@@ -74,6 +74,11 @@
 //! Alt+Left through `SendInput`, after asking for the browser to be in front
 //! (it already is). `SendInput` goes to the foreground window, which is the
 //! browser because the block screen never activates.
+//!
+//! A tab another app opened has nothing to go back to. The agent sees that
+//! the tab stayed where it was and asks for [`BlockScreen::close_tab`]:
+//! Ctrl+W, sent the same way, and only while the browser the screen covers
+//! is the foreground window.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -109,17 +114,17 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LEFT, VK_MENU,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LEFT, VK_MENU, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
-    GetClientRect, GetMessageW, GetWindowLongPtrW, LoadCursorW, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BS_OWNERDRAW, CREATESTRUCTW,
-    DI_NORMAL, GWLP_USERDATA, HICON, HMENU, HWND_TOPMOST, IDC_HAND, MSG, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CHILD,
+    GetClientRect, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, LoadCursorW, MoveWindow,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BS_OWNERDRAW,
+    CREATESTRUCTW, DI_NORMAL, GWLP_USERDATA, HICON, HMENU, HWND_TOPMOST, IDC_HAND, MSG,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CHILD,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -290,6 +295,20 @@ impl BlockScreen for WinBlockScreen {
 
     fn take_went_back(&mut self) -> u32 {
         self.shared.went_back.swap(0, Ordering::SeqCst)
+    }
+
+    fn close_tab(&mut self, over: &BrowserWindow) {
+        // `SendInput` types into whichever window is in front. The block
+        // screen never activates, so that is still the browser it covers;
+        // if anything else got in front since the agent's last sample,
+        // nothing is sent, and the next **Go back** tries again.
+        // SAFETY: a plain call that reads the foreground window.
+        let front = unsafe { GetForegroundWindow() };
+        if over.handle == 0 || front.0 as usize as u64 != over.handle {
+            tracing::warn!("the browser is no longer in front: its tab is not closed");
+            return;
+        }
+        send_close_tab();
     }
 
     fn take_reach_out(&mut self) -> u32 {
@@ -1307,18 +1326,38 @@ fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 
 /// Alt+Left, to whichever window is in front.
 fn send_back() {
-    let inputs = [
-        key(VK_MENU, KEYBD_EVENT_FLAGS(0)),
-        key(VK_LEFT, KEYEVENTF_EXTENDEDKEY),
-        key(VK_LEFT, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-        key(VK_MENU, KEYEVENTF_KEYUP),
-    ];
+    send_keys(
+        &[
+            key(VK_MENU, KEYBD_EVENT_FLAGS(0)),
+            key(VK_LEFT, KEYEVENTF_EXTENDEDKEY),
+            key(VK_LEFT, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+            key(VK_MENU, KEYEVENTF_KEYUP),
+        ],
+        "Back",
+    );
+}
+
+/// Ctrl+W, to whichever window is in front. A virtual key, so it is the W
+/// of whatever keyboard layout is in use.
+fn send_close_tab() {
+    send_keys(
+        &[
+            key(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
+            key(VK_W, KEYBD_EVENT_FLAGS(0)),
+            key(VK_W, KEYEVENTF_KEYUP),
+            key(VK_CONTROL, KEYEVENTF_KEYUP),
+        ],
+        "Close Tab",
+    );
+}
+
+fn send_keys(inputs: &[INPUT], shortcut: &str) {
     // SAFETY: an array of valid `INPUT`s and their size.
-    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         // SAFETY: reads the thread's last error.
         let e = unsafe { GetLastError() };
-        tracing::warn!(?e, sent, "the Back shortcut was not fully sent");
+        tracing::warn!(?e, sent, shortcut, "the shortcut was not fully sent");
     }
 }
 

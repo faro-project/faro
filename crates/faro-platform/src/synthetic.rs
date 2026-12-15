@@ -258,6 +258,8 @@ pub struct BlockScreenLog {
     pub reach_out: u32,
     /// What the member chose, as the last `show` was given it.
     pub chosen: crate::Chosen,
+    /// The windows whose front tab it was asked to close, oldest first.
+    pub closed: Vec<crate::BrowserWindow>,
 }
 
 /// A [`crate::BlockScreen`] that only records, for tests of the agent.
@@ -318,6 +320,13 @@ impl crate::BlockScreen for SyntheticBlockScreen {
                 .expect("synthetic block screen poisoned")
                 .went_back,
         )
+    }
+    fn close_tab(&mut self, over: &crate::BrowserWindow) {
+        self.0
+            .lock()
+            .expect("synthetic block screen poisoned")
+            .closed
+            .push(*over);
     }
     fn take_reach_out(&mut self) -> u32 {
         std::mem::take(
