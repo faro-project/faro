@@ -64,19 +64,20 @@
 //!
 //! ⌘[ goes to the browser's process with `CGEventPostToPid`, which needs the
 //! Accessibility permission the agent already has for reading the address
-//! bar. The key is the ANSI `[` key by position, which is where Safari,
-//! Chrome, Edge, Brave, Arc and Firefox have Back on a US layout; other
-//! layouts need a real check (BLOCKING.md §16 K8's list of what to try on
-//! devices). Sent to a LibreWolf window that was not in front, it went back
-//! four times out of six: with the browser in front, as it is under the
-//! block screen, it has not been tried.
+//! bar. The key is the one that types `[` on the keyboard layout in use
+//! ([`crate::keyboard`]), or the ANSI `[` key by position on a layout that
+//! has no key for it: that is where Safari, Chrome, Edge, Brave, Arc and
+//! Firefox have Back on a US layout, and other layouts need a real check
+//! (BLOCKING.md §16 K8's list of what to try on devices). Sent to a
+//! LibreWolf window that was not in front, it went back four times out of
+//! six: with the browser in front, as it is under the block screen, it has
+//! not been tried.
 //!
 //! A tab another app opened has nothing to go back to. The agent sees that
 //! the tab stayed where it was and asks for [`BlockScreen::close_tab`]: ⌘W,
-//! sent the same way and by position too (the ANSI `W` key). On a layout
-//! that has another letter there (AZERTY has Z, Dvorak has the comma) the
-//! browser gets that letter's shortcut and the tab stays: the same check
-//! on devices covers it.
+//! sent the same way, on the key that types `W` on the layout in use
+//! (AZERTY has it where a US keyboard has Z, Dvorak where it has the
+//! comma).
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -109,10 +110,13 @@ use faro_platform::{
     Art, BlockScreen, BrowserWindow, Chosen, Placement, PlatformError, Result, ScreenRect,
 };
 
-/// `kVK_ANSI_LeftBracket`.
+use crate::keyboard;
+
+/// `kVK_ANSI_LeftBracket`: where `[` is on a US layout, for a layout with
+/// no key for it ([`keyboard::key_for`]).
 const KEY_LEFT_BRACKET: u16 = 33;
 
-/// `kVK_ANSI_W`.
+/// `kVK_ANSI_W`: where `W` is on a US layout, likewise.
 const KEY_W: u16 = 13;
 
 /// Longest the headline's host may be, so a hostile name can't fill the
@@ -202,7 +206,13 @@ impl BlockScreen for MacBlockScreen {
     }
 
     fn close_tab(&mut self, over: &BrowserWindow) {
-        send_command_key(i32::try_from(over.pid).unwrap_or(0), KEY_W);
+        let pid = i32::try_from(over.pid).unwrap_or(0);
+        // The keyboard layout is read on the main thread.
+        DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                send_command_key(pid, keyboard::key_for(mtm, 'w').unwrap_or(KEY_W));
+            }
+        });
     }
 
     fn take_reach_out(&mut self) -> u32 {
@@ -238,7 +248,11 @@ define_class!(
         // SAFETY: an action method: one object argument, no return value.
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
-            send_command_key(self.ivars().pid.get(), KEY_LEFT_BRACKET);
+            // An action method runs on the main thread.
+            let key = MainThreadMarker::new()
+                .and_then(|mtm| keyboard::key_for(mtm, '['))
+                .unwrap_or(KEY_LEFT_BRACKET);
+            send_command_key(self.ivars().pid.get(), key);
             self.ivars().shared.went_back.fetch_add(1, Ordering::SeqCst);
         }
 
