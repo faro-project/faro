@@ -350,6 +350,12 @@ pub struct HealthReport {
     /// Since when heartbeats fail because the instance can't be reached (a
     /// network error, or a server error from it); `None` once it answers.
     pub unreachable_since_ms: Option<i64>,
+    /// How far this computer's clock is off the instance's, as the
+    /// instance's last answer showed (`computer - instance`, ms: positive
+    /// when the computer is ahead), when it is beyond `ClockGuard`'s
+    /// threshold (`faro_client::client::device_clock_skew`). Requests are
+    /// corrected for it; the person is told to set the clock right.
+    pub clock_skew_ms: Option<i64>,
 }
 
 /// Website blocking on this computer (docs/BLOCKING.md §6, §7): which list
@@ -479,6 +485,9 @@ pub struct MemberStatus {
     pub filter_running: bool,
     /// Why layer 1 is off, if it was reported off ([`DnsReport::off_cause`]).
     pub filter_off_cause: Option<FilterOffCause>,
+    /// This computer's clock is this far off the instance's
+    /// ([`HealthReport::clock_skew_ms`]).
+    pub clock_skew_ms: Option<i64>,
 }
 
 /// The failure reason the agent's refused captures carry.
@@ -551,6 +560,7 @@ impl MemberStatus {
             unblock_delay_hours: report.blocking.delay_hours,
             filter_running: report.dns.running,
             filter_off_cause: report.dns.off_cause,
+            clock_skew_ms: report.health.clock_skew_ms,
         }
     }
 }
@@ -580,6 +590,32 @@ pub fn instance_words(name: &str) -> String {
     }
 }
 
+/// How far and which way a clock is off, for the status words: "about 20
+/// minutes slow", "about 3 hours fast", "more than a year slow". `skew_ms`
+/// is `device - instance` ([`HealthReport::clock_skew_ms`]). Shared by the
+/// computer's status menu and the phone's status screen.
+pub fn clock_skew_words(skew_ms: i64) -> String {
+    const MIN: u64 = 60_000;
+    const HOUR: u64 = 60 * MIN;
+    const DAY: u64 = 24 * HOUR;
+    let way = if skew_ms < 0 { "slow" } else { "fast" };
+    let off = skew_ms.unsigned_abs();
+    let about = |n: u64, unit: &str| {
+        let n = n.max(1);
+        format!("about {n} {unit}{}", if n == 1 { "" } else { "s" })
+    };
+    let amount = if off < 90 * MIN {
+        about((off + MIN / 2) / MIN, "minute")
+    } else if off < 48 * HOUR {
+        about((off + HOUR / 2) / HOUR, "hour")
+    } else if off < 365 * DAY {
+        about((off + DAY / 2) / DAY, "day")
+    } else {
+        "more than a year".to_owned()
+    };
+    format!("{amount} {way}")
+}
+
 /// `s`, cut to at most [`MAX_MEMBER_TEXT`] bytes on a character boundary.
 fn clip(s: &str) -> String {
     let mut end = s.len().min(MAX_MEMBER_TEXT);
@@ -598,6 +634,34 @@ mod tests {
         assert_eq!(instance_words("Hope Church"), "\u{201c}Hope Church\u{201d}");
         assert_eq!(instance_words(""), "your Faro instance");
         assert_eq!(instance_words("  "), "your Faro instance");
+    }
+
+    #[test]
+    fn clock_skew_words_say_how_far_and_which_way() {
+        let min = 60_000;
+        assert_eq!(clock_skew_words(-20 * min), "about 20 minutes slow");
+        assert_eq!(clock_skew_words(20 * min + 20_000), "about 20 minutes fast");
+        assert_eq!(clock_skew_words(-89 * min), "about 89 minutes slow");
+        assert_eq!(clock_skew_words(90 * min), "about 2 hours fast");
+        assert_eq!(clock_skew_words(-30 * 60 * min), "about 30 hours slow");
+        assert_eq!(clock_skew_words(-3 * 24 * 60 * min), "about 3 days slow");
+        assert_eq!(clock_skew_words(i64::MIN), "more than a year slow");
+        assert_eq!(clock_skew_words(i64::MAX), "more than a year fast");
+    }
+
+    #[test]
+    fn a_clock_skew_reaches_every_session() {
+        let report = StatusReport {
+            health: HealthReport {
+                clock_skew_ms: Some(-1_200_000),
+                ..HealthReport::default()
+            },
+            ..StatusReport::default()
+        };
+        assert_eq!(
+            MemberStatus::for_session(&report, "uid:501").clock_skew_ms,
+            Some(-1_200_000)
+        );
     }
 
     #[test]

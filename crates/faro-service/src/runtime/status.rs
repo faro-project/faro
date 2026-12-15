@@ -155,6 +155,10 @@ pub struct ServiceStatus {
     pub last_contact_ms: Option<i64>,
     /// Since when heartbeats fail because the instance can't be reached.
     pub unreachable_since_ms: Option<i64>,
+    /// How far the device clock is off the instance's, once the person
+    /// should be told ([`faro_ipc::status::HealthReport::clock_skew_ms`]):
+    /// set at each heartbeat from what the client learned.
+    pub clock_skew_ms: Option<i64>,
     /// Website blocking: the list in force, the unblocks waiting and
     /// whether the delay clock is paused (runtime/blocking.rs).
     pub blocking: BlockingReport,
@@ -217,6 +221,7 @@ impl ServiceStatus {
                 last_error: self.last_error.as_deref().map(short_reason),
                 last_contact_ms: self.last_contact_ms,
                 unreachable_since_ms: self.unreachable_since_ms,
+                clock_skew_ms: self.clock_skew_ms,
             },
             log_file: crate::logging::log_file().map(str::to_owned),
             instance_name: self.instance_name.clone(),

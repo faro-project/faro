@@ -220,6 +220,7 @@ pub async fn say_goodbye(
         control: None,
         deferral: Default::default(),
         last_refused: Default::default(),
+        refused_tamper: Default::default(),
     };
     let outcome = deliver(&uploader, &outbox, seq, opts.deliver_within).await;
     let Delivered::Refused {

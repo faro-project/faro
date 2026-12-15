@@ -20,6 +20,7 @@
 	import BrandMark from '#lib/ui/BrandMark.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Modal from '#lib/ui/Modal.svelte';
+	import PullRefresh from '#lib/ui/PullRefresh.svelte';
 	import SupportContact from '#lib/ui/SupportContact.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -59,6 +60,20 @@
 			cancelBusy = false;
 		}
 	}
+
+	// Pull down to refresh, in the app: the page is drawn again, so it loads
+	// what it shows again, and the header's counts follow. The window isn't
+	// reloaded, so unlocked keys stay unlocked.
+	let refreshes = $state(0);
+	async function refreshPage() {
+		refreshes += 1;
+		if (session.user) await session.refresh();
+	}
+	// Not on a page that is one step of signing in: drawn again, it would
+	// spend its one-time link or code a second time.
+	let noPullRefresh = $derived(
+		/\/(signin|auth\/verify|app\/add|app\/open)$/.test(page.url.pathname)
+	);
 
 	// The sign-in pages show their own state; a "Sign in" link there is noise.
 	let onSignInPage = $derived(/\/(signin|auth\/verify|app|app\/add)$/.test(page.url.pathname));
@@ -390,8 +405,10 @@
 	{:else if !ready || redirectTo}
 		<p class="muted loading" role="status">Loading…</p>
 	{:else}
-		<!-- Times are formatted in the person's zone: redraw when it changes. -->
-		{#key session.timeZone}
+		{#if platform.isApp && !noPullRefresh}<PullRefresh onrefresh={refreshPage} />{/if}
+		<!-- Times are formatted in the person's zone: redraw when it changes.
+		     A pull down to refresh (the app) draws the page again too. -->
+		{#key `${session.timeZone}|${refreshes}`}
 			{@render children()}
 		{/key}
 	{/if}

@@ -5,7 +5,7 @@
 //! text is tested here. State only: nothing here changes monitoring.
 
 use crate::types::AndroidStatus;
-use faro_ipc::status::{instance_words as instance, CaptureState, ServicePhase};
+use faro_ipc::status::{clock_skew_words, instance_words as instance, CaptureState, ServicePhase};
 use faro_ipc::{MemberStatus, WirePermissionState};
 
 pub use faro_ipc::status::FAILING_AFTER;
@@ -52,7 +52,23 @@ fn status(
         active,
         paused_until_ms: None,
         problem: problem.map(str::to_owned),
+        clock_warning: None,
     }
+}
+
+/// What [`AndroidStatus::clock_warning`] says when this phone's clock is
+/// `skew_ms` off the instance's (`phone - instance`,
+/// `faro_client::client::device_clock_skew`). The phone keeps working: the
+/// core stamps its requests with the instance's time.
+pub fn clock_warning(skew_ms: i64, instance_name: &str) -> String {
+    format!(
+        "This phone's clock is {}. Faro allows for it when it talks to {}, but your allies \
+         will see that the clock is wrong, and other apps may go wrong too. In the phone's \
+         settings, open Date & time, switch on the automatic date and time, and check \
+         that the time zone is yours.",
+        clock_skew_words(skew_ms),
+        instance(instance_name)
+    )
 }
 
 /// The status for `seen`.
@@ -270,5 +286,21 @@ mod tests {
         assert!(!s.enrolled && !s.active);
         let s = android_status(&Seen::NotRunning { error: None });
         assert!(s.active && s.problem.is_none());
+        assert!(s.clock_warning.is_none());
+    }
+
+    #[test]
+    fn a_wrong_clock_says_how_far_which_way_and_what_to_do() {
+        assert_eq!(
+            clock_warning(-20 * 60_000, "Home"),
+            "This phone's clock is about 20 minutes slow. Faro allows for it when it talks to \
+             \u{201c}Home\u{201d}, but your allies will see that the clock is wrong, and other \
+             apps may go wrong too. In the phone's settings, open Date & time, switch on the \
+             automatic date and time, and check that the time zone is yours."
+        );
+        assert!(clock_warning(3 * 3_600_000, "").starts_with(
+            "This phone's clock is about 3 hours fast. Faro allows for it when it talks to \
+             your Faro instance,"
+        ));
     }
 }

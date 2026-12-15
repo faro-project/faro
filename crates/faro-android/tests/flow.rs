@@ -10,7 +10,8 @@ use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
 use std::sync::Arc;
 use support::{
-    blocking, eventually, explicit, phone_core, phone_core_with, FakePhone, World, DEVICE_NAME,
+    blocking, eventually, explicit, phone_core, phone_core_clocked, phone_core_with, FakePhone,
+    World, WrongClock, DEVICE_NAME,
 };
 
 /// Enroll a phone with a link naming the member key and approve it.
@@ -778,4 +779,107 @@ fn walk(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u64)> {
     }
     out.sort();
     out
+}
+
+/// A phone whose clock is 20 minutes slow, or fast, is approved and runs:
+/// the instance refuses requests stamped that far off (`401 clock_skew`),
+/// but the core stamps them with the instance's time, learned from its
+/// `Date` header. Before, a poll made a new client that forgot what the
+/// last one learned, so every poll was refused and the phone waited for
+/// approval for good. The status says the clock is wrong, how far and which
+/// way, from the waiting screen on; the allies are told once it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_whose_clock_is_wrong_is_approved_runs_and_is_told() {
+    support::init_logging();
+    let w = World::new().await;
+    for (off, words) in [
+        (-20 * 60_000, "about 20 minutes slow"),
+        (20 * 60_000, "about 20 minutes fast"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let phone = FakePhone::new();
+        let core = phone_core_clocked(
+            tmp.path(),
+            phone.clone(),
+            Some(explicit),
+            WrongClock::new(off),
+        );
+        let link = w.link(Some(&w.member_key_id())).await;
+        let c = core.clone();
+        let enrolled = blocking(move || {
+            c.preview_enrollment(link.clone())?;
+            c.enroll(link, DEVICE_NAME.into())
+        })
+        .await
+        .expect("enrolled");
+        // Waiting: every poll gets an answer, and the screen says why the
+        // clock matters.
+        for _ in 0..3 {
+            let c = core.clone();
+            assert_eq!(
+                blocking(move || c.poll_approval()).await.unwrap(),
+                ApprovalState::Pending
+            );
+        }
+        let s = core.status();
+        assert_eq!(s.headline, "Waiting for approval in the web app");
+        let warning = s.clock_warning.expect("the clock is wrong");
+        assert!(
+            warning.starts_with(&format!("This phone's clock is {words}.")),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("switch on the automatic date and time"),
+            "{warning}"
+        );
+
+        // The app restarted while waiting: a core that has learned nothing
+        // yet. Its first poll is refused for the clock, learns, and is sent
+        // again within the same call.
+        drop(core);
+        let core = phone_core_clocked(
+            tmp.path(),
+            phone.clone(),
+            Some(explicit),
+            WrongClock::new(off),
+        );
+        assert!(core.status().clock_warning.is_none(), "nothing learned yet");
+        w.endorse(&enrolled.device_id, &enrolled.device_fingerprint)
+            .await;
+        let c = core.clone();
+        assert_eq!(
+            blocking(move || c.poll_approval()).await.unwrap(),
+            ApprovalState::Active
+        );
+        assert!(core.status().clock_warning.is_some());
+
+        // Running: events reach the instance, the status still says so, and
+        // the allies are told the clock is wrong.
+        core.start().unwrap();
+        let dev = enrolled.device_id.clone();
+        let events = eventually("a flag on the instance", async || {
+            let ev = w.events(&dev).await;
+            ev.iter().any(|e| e.1 == EventKind::Flag).then_some(ev)
+        })
+        .await;
+        let clock = events.iter().find(|e| {
+            matches!(
+                &e.3,
+                EventBody::Tamper {
+                    signal: TamperSignal::ClockManipulation { .. },
+                    ..
+                }
+            )
+        });
+        assert!(clock.is_some(), "{events:?}");
+        let s = core.status();
+        assert!(s.active && s.problem.is_none(), "{s:?}");
+        assert!(
+            s.clock_warning
+                .as_deref()
+                .is_some_and(|w| w.contains(words)),
+            "{s:?}"
+        );
+        core.stop();
+    }
 }

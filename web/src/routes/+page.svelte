@@ -13,6 +13,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import type { DeviceSummary, MyAllies, SetupStatus, SupportedMember } from '#lib/types.ts';
 	import DailyPassage from '#lib/ui/DailyPassage.svelte';
+	import PushOffer from '#lib/ui/PushOffer.svelte';
 	import Logo from '#lib/ui/Logo.svelte';
 	import ReachOut from '#lib/ui/ReachOut.svelte';
 	import ReachOuts from '#lib/ui/ReachOuts.svelte';
@@ -163,6 +164,8 @@
 			</p>
 		</div>
 	{/if}
+
+	<PushOffer userId={u.id} />
 
 	<DailyPassage
 		userId={u.id}

@@ -23,11 +23,16 @@
 //!   the offset observed in the instance's `Date` header when that offset is
 //!   large. The instance's ±5 minute window is replay protection, not a
 //!   judgement of the device; a member who sets the clock wrong must not be
-//!   able to stop uploads that way. Clock manipulation itself is detected and
-//!   reported separately (`ClockGuard`, heartbeats).
+//!   able to stop uploads that way. A device call the instance refuses for
+//!   its timestamp (`401 clock_skew`, which it answers before it does
+//!   anything else) is sent once more when that very answer taught a new
+//!   offset, so a wrong clock costs one request, not the call. Clock
+//!   manipulation itself is detected and reported separately (`ClockGuard`,
+//!   heartbeats); [`device_clock_skew`] says when the person should be told
+//!   too.
 
 use crate::enroll::Enrollment;
-use faro_core::clock::Clock;
+use faro_core::clock::{Clock, ClockGuardConfig};
 use faro_core::request::sign_request;
 use faro_crypto::SigningKey;
 use faro_proto::api::{
@@ -65,6 +70,22 @@ pub mod limits {
 /// Clock offsets smaller than this are left uncorrected (`Date` has 1 s
 /// resolution and the instance allows 5 minutes).
 const CORRECT_OFFSET_ABOVE_MS: i64 = 60_000;
+
+/// How far this device's clock is off the instance's (`device - instance`,
+/// ms: positive when the device is ahead), given the offset a client
+/// learned ([`InstanceClient::clock_offset_ms`], `instance - device`), when
+/// it is far enough off for the person to be told: beyond
+/// `faro_core::ClockGuard`'s threshold, the same one at which the device's
+/// allies are told the clock is wrong. `None` otherwise, and while nothing
+/// was learned. Requests are corrected well below it.
+pub fn device_clock_skew(offset_ms: i64) -> Option<i64> {
+    let skew = offset_ms.saturating_neg();
+    (skew.unsigned_abs()
+        > ClockGuardConfig::default()
+            .server_threshold_ms
+            .unsigned_abs())
+    .then_some(skew)
+}
 
 /// Longest error code / message echoed from the instance into logs.
 const MAX_ECHO: usize = 200;
@@ -183,6 +204,13 @@ impl ClientError {
     /// fixes it, but worth saying apart from "no network".
     pub fn is_certificate(&self) -> bool {
         matches!(self, ClientError::Transport(e) if crate::tls::is_certificate_error(e))
+    }
+
+    /// The instance refused a device call for its timestamp
+    /// (`401 clock_skew`, PROTOCOL.md §6): nothing was done.
+    pub fn is_clock_skew(&self) -> bool {
+        matches!(self, ClientError::Api { status, code, .. }
+            if *status == StatusCode::UNAUTHORIZED && code == "clock_skew")
     }
 
     /// The device is still waiting for its member's endorsement.
@@ -368,6 +396,12 @@ impl InstanceClient {
         self.offset_ms.load(Ordering::Relaxed)
     }
 
+    /// How far this device's clock is off the instance's, when the person
+    /// should be told ([`device_clock_skew`]).
+    pub fn device_clock_skew(&self) -> Option<i64> {
+        device_clock_skew(self.clock_offset_ms())
+    }
+
     /// The device wall clock corrected by [`Self::clock_offset_ms`].
     pub fn corrected_wall_ms(&self) -> i64 {
         self.clock.wall_ms().saturating_add(self.clock_offset_ms())
@@ -406,17 +440,37 @@ impl InstanceClient {
         authed: bool,
         limit: usize,
     ) -> Result<Answer, ClientError> {
-        let resp = self
-            .request(method, path, body.unwrap_or_default(), authed)?
-            .send()
-            .await
-            .map_err(ClientError::Transport)?;
+        let mut body = body.unwrap_or_default();
+        let mut again = authed;
+        let resp = loop {
+            // A copy only while a second send may follow.
+            let this = if again {
+                body.clone()
+            } else {
+                std::mem::take(&mut body)
+            };
+            let resp = self
+                .request(method.clone(), path, this, authed)?
+                .send()
+                .await
+                .map_err(ClientError::Transport)?;
+            let learned = self.observe_date(response_date_ms(&resp));
+            if resp.status().is_success() {
+                break resp;
+            }
+            let e = self.api_error(resp).await;
+            // Refused for the timestamp before anything was done, and the
+            // answer taught the offset that fixes it: once more, stamped
+            // right. Never twice, so a broken `Date` can't loop.
+            if again && learned && e.is_clock_skew() {
+                again = false;
+                tracing::info!("the instance refused the device clock; sending again, corrected");
+                continue;
+            }
+            return Err(e);
+        };
         let date_ms = response_date_ms(&resp);
-        self.observe_date(date_ms);
         let status = resp.status();
-        if !status.is_success() {
-            return Err(self.api_error(resp).await);
-        }
         let body = read_limited(resp, limit).await?;
         Ok(Answer {
             status,
@@ -481,9 +535,10 @@ impl InstanceClient {
         }
     }
 
-    pub(crate) fn observe_date(&self, date_ms: Option<i64>) {
+    /// Learn the offset from an answer's `Date`. Returns whether it changed.
+    pub(crate) fn observe_date(&self, date_ms: Option<i64>) -> bool {
         let Some(server_ms) = date_ms else {
-            return;
+            return false;
         };
         let offset = server_ms.saturating_sub(self.clock.wall_ms());
         let applied = if offset.abs() > CORRECT_OFFSET_ABOVE_MS {
@@ -498,6 +553,7 @@ impl InstanceClient {
                 "device clock differs from the instance's; correcting request timestamps"
             );
         }
+        prev != applied
     }
 
     fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>, ClientError> {

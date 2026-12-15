@@ -158,7 +158,7 @@
 
     <!-- Errors from the core (ErrorText) -->
     <string name="error_certificate_title">Couldn\'t verify this instance\'s certificate</string>
-    <string name="error_certificate_body">The address answered, but with a certificate this phone doesn\'t trust, so Faro sent nothing to it. If the address is right, tell your instance\'s operator: the certificate may have expired, or be for another name.</string>
+    <string name="error_certificate_body">The address answered, but with a certificate this phone doesn\'t trust, so Faro sent nothing to it. If the address is right, check that this phone\'s date and time are right, then tell your instance\'s operator: the certificate may have expired, or be for another name.</string>
     <string name="error_network_title">Couldn\'t reach your instance</string>
     <string name="error_network_body">Check that this phone is online and that the address is right, then try again.</string>
     <string name="error_instance_title">Your instance said no</string>

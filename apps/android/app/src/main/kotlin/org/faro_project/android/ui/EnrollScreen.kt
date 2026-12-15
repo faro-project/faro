@@ -26,7 +26,13 @@ sealed class EnrollUi {
         val noScreenLock: Boolean,
     ) : EnrollUi()
     data object Enrolling : EnrollUi()
-    data class Waiting(val fingerprint: String) : EnrollUi()
+    data class Waiting(
+        val fingerprint: String,
+        /** The core's words when this phone's clock is far off the instance's (it keeps working). */
+        val clock: String? = null,
+        /** Several checks in a row failed: the last one's error. Checking goes on. */
+        val failing: ErrorText? = null,
+    ) : EnrollUi()
     data object Approved : EnrollUi()
     data object Refused : EnrollUi()
     data class Failed(val error: ErrorText) : EnrollUi()
@@ -117,6 +123,8 @@ fun EnrollScreen(
         }
         is EnrollUi.Waiting -> StepPage(stringResource(R.string.enroll_waiting_title), 2) {
             Prose(stringResource(R.string.enroll_waiting_body))
+            ui.clock?.let { Notice(NoticeKind.WARN, it) }
+            ui.failing?.let { Notice(NoticeKind.WARN, it.body, detail = it.detail, title = it.title) }
             CodeBox(ui.fingerprint, label = stringResource(R.string.enroll_fingerprint_label))
             Prose(stringResource(R.string.enroll_waiting_compare), muted = true, small = true)
             Working(stringResource(R.string.enroll_waiting_checking))

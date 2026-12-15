@@ -168,9 +168,11 @@ class EnrollActivity : ComponentActivity() {
 
     private fun startPolling() {
         polling?.cancel(false)
+        var failures = 0
         polling = worker.scheduleWithFixedDelay({
             try {
-                when (FaroCore.get(this).pollApproval()) {
+                val core = FaroCore.get(this)
+                when (core.pollApproval()) {
                     ApprovalState.ACTIVE -> {
                         polling?.cancel(false)
                         MonitorService.start(this)
@@ -180,15 +182,33 @@ class EnrollActivity : ComponentActivity() {
                         polling?.cancel(false)
                         runOnUiThread { if (!isDestroyed) ui = EnrollUi.Refused }
                     }
-                    else -> Unit
+                    else -> {
+                        failures = 0
+                        val clock = core.status().clockWarning
+                        runOnUiThread { waiting { it.copy(clock = clock, failing = null) } }
+                    }
                 }
             } catch (e: Exception) {
-                // Try again at the next poll; the instance may be briefly unreachable.
+                // Try again at the next poll; the instance may be briefly unreachable. A failure
+                // that lasts is shown, so waiting never looks like it works when it doesn't.
+                failures++
+                if (failures >= FAILURES_SHOWN) {
+                    val text = ErrorText.of(this, e)
+                    runOnUiThread { waiting { it.copy(failing = text) } }
+                }
             }
         }, POLL_SECONDS, POLL_SECONDS, TimeUnit.SECONDS)
     }
 
+    /** Changes the waiting screen, if it is still the one shown. */
+    private fun waiting(change: (EnrollUi.Waiting) -> EnrollUi.Waiting) {
+        if (isDestroyed) return
+        (ui as? EnrollUi.Waiting)?.let { ui = change(it) }
+    }
+
     private companion object {
         const val POLL_SECONDS = 3L
+        /** About ten seconds of failed checks in a row. */
+        const val FAILURES_SHOWN = 3
     }
 }

@@ -198,6 +198,57 @@ pub fn phone_core(
     phone_core_with(dir, phone, classifier, false, false)
 }
 
+/// The real clock, `offset_ms` off: a phone whose clock was set wrong.
+pub struct WrongClock {
+    real: faro_core::clock::SystemClock,
+    offset_ms: i64,
+}
+
+impl WrongClock {
+    pub fn new(offset_ms: i64) -> Arc<WrongClock> {
+        Arc::new(WrongClock {
+            real: faro_core::clock::SystemClock::new(),
+            offset_ms,
+        })
+    }
+}
+
+impl faro_core::clock::Clock for WrongClock {
+    fn wall_ms(&self) -> i64 {
+        self.real.wall_ms() + self.offset_ms
+    }
+    fn mono_ms(&self) -> u64 {
+        self.real.mono_ms()
+    }
+    fn boot_id(&self) -> String {
+        self.real.boot_id()
+    }
+}
+
+/// [`phone_core`] on `clock` instead of the real one.
+pub fn phone_core_clocked(
+    dir: &std::path::Path,
+    phone: Arc<FakePhone>,
+    classifier: Option<fn() -> Box<dyn faro_detect::Classifier>>,
+    clock: Arc<dyn faro_core::clock::Clock>,
+) -> Arc<FaroAndroid> {
+    let mut opts = AndroidOptions {
+        poll_every: Duration::from_millis(50),
+        tick: Duration::from_millis(50),
+        configure: Some(Arc::new(|c: &mut faro_service::Config| {
+            c.network.endorsement_poll_secs = 1;
+            c.network.upload_interval_secs = 1;
+        })),
+        clock,
+        ..AndroidOptions::default()
+    };
+    opts.client.product = "faro-android-test";
+    if let Some(c) = classifier {
+        opts.classifier = Some(Arc::new(c));
+    }
+    FaroAndroid::with_options(dir.to_owned(), phone, opts).expect("faro opens")
+}
+
 /// [`phone_core`], for an app that is (`model_packaged`,
 /// `domains_packaged`) or isn't built with the image model and the domain
 /// list.

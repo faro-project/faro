@@ -623,6 +623,9 @@ export function shownOnHome(
 
 export const UNVERIFIED_LINE = "Sent through the server. Can't be verified.";
 
+/** A reach out with nothing written: said the same way signed or not. */
+export const NO_MESSAGE_LINE = 'Sent without a message.';
+
 /** "Jo and 2 others said they'll call." for the people a reach out went to. */
 export function othersLine(counts: { call: number; here: number }): string | null {
 	const parts: string[] = [];

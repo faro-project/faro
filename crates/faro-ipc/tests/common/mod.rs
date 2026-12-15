@@ -196,6 +196,7 @@ pub fn all_service_msgs() -> Vec<ServiceMsg> {
         unblock_delay_hours: 24,
         filter_running: false,
         filter_off_cause: Some(FilterOffCause::EncryptedDns),
+        clock_skew_ms: Some(-1_200_000),
     }));
     for o in all_reach_out_outcomes() {
         v.push(ServiceMsg::ReachOutResult(o));
@@ -292,6 +293,7 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
                         FilterOffCause::EncryptedDns,
                         FilterOffCause::ResolverDown,
                     ])),
+                    proptest::option::of(any::<i64>()),
                 ),
             )
         })
@@ -318,6 +320,7 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
                     unblock_delay_hours,
                     filter_running,
                     filter_off_cause,
+                    clock_skew_ms,
                 ),
             )| MemberStatus {
                 service_version,
@@ -340,6 +343,7 @@ fn arb_member_status() -> impl Strategy<Value = MemberStatus> {
                 unblock_delay_hours,
                 filter_running,
                 filter_off_cause,
+                clock_skew_ms,
             },
         )
 }

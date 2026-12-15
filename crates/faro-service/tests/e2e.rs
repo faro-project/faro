@@ -335,6 +335,25 @@ async fn tamper_signals(w: &World, dev: &Device) -> Vec<TamperSignal> {
     out
 }
 
+/// Wait until an ally can read `want` among `dev`'s tamper signals. One look
+/// after [`Device::upload_all`] is not enough where the instance refuses the
+/// first events of a chain it is ahead of: its `acked_through` covers their
+/// seqs before what they said has been written again.
+async fn await_signal(w: &World, dev: &Device, want: &TamperSignal) -> Vec<TamperSignal> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let signals = tamper_signals(w, dev).await;
+        if signals.contains(want) {
+            return signals;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{want:?} never arrived: {signals:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Every `tamper` and `resumed` body of `dev`, as the ally decrypts them,
 /// in `seq` order: what went off and what came back.
 async fn off_and_on(w: &World, dev: &Device) -> Vec<EventBody> {
@@ -1217,11 +1236,71 @@ async fn a_lost_event_log_is_reported_not_silently_restarted() {
         s.phase == Phase::Running && s.tamper_events >= 1
     })
     .await;
-    let signals = tamper_signals(&w, &dev).await;
-    assert!(
-        signals.contains(&TamperSignal::IntegrityFailure {
-            component: faro_service::runtime::OUTBOX_MISSING.into()
-        }),
+    await_signal(
+        &w,
+        &dev,
+        &TamperSignal::IntegrityFailure {
+            component: faro_service::runtime::OUTBOX_MISSING.into(),
+        },
+    )
+    .await;
+    dev.shutdown().await;
+}
+
+/// What a computer says while the instance is out of reach, on a chain the
+/// instance is ahead of (its event log was put back to an older copy, or
+/// lost): the `tamper` event is written at a seq the instance holds another
+/// event at, and refused there as a rewrite. It is written again past the
+/// instance's head (it used to be dropped, and allies heard only what the
+/// instance says about the chain). A lost log's own "event log missing"
+/// takes this path whenever it is written before the first heartbeat's
+/// answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tamper_event_refused_at_a_held_seq_is_written_again() {
+    let mut w = World::new().await;
+    let mut dev = w.active_device(quiet_classifier()).await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    let saved = tempfile::tempdir().expect("tempdir");
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::copy(&f, saved.path().join(f.file_name().expect("name"))).expect("copy");
+    }
+    // More events the instance takes (a boot and a shutdown).
+    dev.start(quiet_classifier());
+    dev.wait("running", |s| {
+        s.phase == Phase::Running && s.last_seq.is_some()
+    })
+    .await;
+    dev.upload_all().await;
+    dev.shutdown().await;
+    let held = *w.stored_seqs(&dev).await.last().expect("stored");
+    // The older copy comes back, and the computer starts out of reach.
+    for f in outbox_files(&dev.state_dir) {
+        std::fs::remove_file(f).expect("remove");
+    }
+    for f in outbox_files(saved.path()) {
+        std::fs::copy(&f, dev.state_dir.join(f.file_name().expect("name"))).expect("restore");
+    }
+    w.stop_server().await;
+    let said = TamperSignal::IntegrityFailure {
+        component: "test: said while out of reach".into(),
+    };
+    dev.script.with(|s| s.tamper.push(said.clone()));
+    dev.start(quiet_classifier());
+    let st = dev
+        .wait("the signal is written", |s| {
+            s.phase == Phase::Running && s.tamper_events >= 1
+        })
+        .await;
+    // Where the instance already holds another event: what this is about.
+    let written = i64::try_from(st.last_seq.expect("committed")).expect("fits");
+    assert!(written <= held, "{written} after {held}");
+
+    w.start_server().await;
+    let signals = await_signal(&w, &dev, &said).await;
+    assert_eq!(
+        signals.iter().filter(|s| **s == said).count(),
+        1,
         "{signals:?}"
     );
     dev.shutdown().await;

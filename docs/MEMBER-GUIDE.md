@@ -170,6 +170,7 @@ Click the Faro icon in the menu bar (the tray icon in the notification area on W
 | **Status: Can't reach** *your instance* | Check that the computer is online. Faro keeps what it records and sends it once your instance answers. |
 | **Status: Faro can't take screenshots** | Restart the computer. If it still says so, tell whoever runs your instance. |
 | **Status: Faro can't see the screen** (Windows only) | Windows has no Screen Recording permission, so this is unexpected, and your allies are told. Restart the PC. If it still says so, tell whoever runs your instance. |
+| **Status: This Mac's clock is wrong** (**This PC's** on Windows) | Switch on the automatic time: on a Mac, **System Settings → General → Date & Time → Set time and date automatically**; on Windows, **Settings → Time & language → Date & time → Set time automatically**. Faro keeps monitoring meanwhile, but your allies are told the clock is wrong. |
 | **Status: Faro stopped sending to** *your instance* | Your instance no longer has the identity this computer was enrolled with. Tell whoever runs your instance. |
 | **Status: The Faro service isn't running** | Restart the computer. If it still says so, tell whoever runs your instance. |
 

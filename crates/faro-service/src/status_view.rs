@@ -474,6 +474,13 @@ impl StatusView {
         if let Some(w) = &h.manifest_warning {
             warnings.push(format!("recipients: {w}"));
         }
+        if let Some(skew) = h.clock_skew_ms {
+            warnings.push(format!(
+                "this computer's clock is {} against the instance's; requests are \
+                 corrected, and allies are told the clock is wrong",
+                faro_ipc::status::clock_skew_words(skew)
+            ));
+        }
         if let Some(e) = &h.last_error {
             warnings.push(format!("last error: {e}"));
         }
@@ -682,6 +689,20 @@ mod tests {
         }
         assert!(!t.contains("Warnings"), "{t}");
         assert!(!t.contains("Thresholds"), "{t}");
+    }
+
+    #[test]
+    fn a_wrong_clock_is_a_warning() {
+        let mut r = report();
+        r.health.clock_skew_ms = Some(20 * 60_000);
+        let t = view(r, true).text(100_000);
+        assert!(
+            t.contains(
+                "Warnings:     this computer's clock is about 20 minutes fast against the \
+                 instance's; requests are corrected, and allies are told the clock is wrong"
+            ),
+            "{t}"
+        );
     }
 
     #[test]

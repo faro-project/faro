@@ -13,6 +13,11 @@
 //! way back would alert everyone twice and use up the limit. When it fails
 //! the person is told, and can tap again.
 //!
+//! One answer is not a lost one: `401 clock_skew`. The instance gives it
+//! for the request's timestamp before it does anything else, so nothing
+//! was sent to anyone, and the client sends the same call once more,
+//! stamped with the instance's time (`InstanceClient::exchange`).
+//!
 //! Every platform shows the same [`ReachOutOutcome`]; the words are each
 //! app's own.
 

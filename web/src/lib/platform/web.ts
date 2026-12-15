@@ -42,6 +42,7 @@ export const platform: Platform = {
 	account: null,
 	biometric: null,
 	secrets: null,
+	push: null,
 	live(emit) {
 		const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
 		const url = `${scheme}//${location.host}${base()}/v1/live`;

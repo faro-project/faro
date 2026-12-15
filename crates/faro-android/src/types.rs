@@ -405,6 +405,11 @@ pub struct AndroidStatus {
     /// the fix: `accessibility_off`, `capture_failing`, `unreachable`,
     /// `identity_mismatch`, `removed`, `left`, `start_failed`.
     pub problem: Option<String>,
+    /// This phone's clock is far off the instance's (beyond
+    /// `faro_core::ClockGuard`'s threshold, the one at which allies are
+    /// told): how far, which way and what to do, in one paragraph for the
+    /// enrollment and status screens. Faro corrects for it meanwhile.
+    pub clock_warning: Option<String>,
 }
 
 /// What the app gathers for a problem report (PARITY.md §5): text the

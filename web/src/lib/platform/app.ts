@@ -350,6 +350,14 @@ export const platform: Platform = {
 	},
 	biometric,
 	secrets,
+	get push() {
+		const a = shownAccount();
+		if (!a || !a.signed_in || a.problem || a.push === 'unavailable') return null;
+		return {
+			on: a.push === 'on',
+			enable: async () => updateAccount(await commands.pushEnable(a.id))
+		};
+	},
 	// The core keeps the connection (on a computer; a phone is told by push)
 	// and sends every account's hints: only the shown account's are this
 	// window's.
