@@ -340,6 +340,16 @@ pub trait BlockScreen: Send {
     /// implementation has already sent the browser its Back shortcut.
     fn take_went_back(&mut self) -> u32;
 
+    /// Close the front tab of `over`, with the browser's own Close Tab
+    /// shortcut. The agent asks for this when **Go back** was pressed and
+    /// the tab stayed where it was: a tab another app opened on the blocked
+    /// site has nothing to go back to, and the block screen covers the tab
+    /// strip, so the member could not close it themselves. Never called
+    /// unless the blocked tab was in front at the last sample.
+    fn close_tab(&mut self, over: &BrowserWindow) {
+        let _ = over;
+    }
+
     /// How many times **Reach out to my allies…** was pressed since the
     /// last call. The agent then asks, as the status menu's item does;
     /// nothing is sent from the block screen itself.
@@ -357,6 +367,9 @@ impl<T: BlockScreen + ?Sized> BlockScreen for Box<T> {
     }
     fn take_went_back(&mut self) -> u32 {
         (**self).take_went_back()
+    }
+    fn close_tab(&mut self, over: &BrowserWindow) {
+        (**self).close_tab(over);
     }
     fn take_reach_out(&mut self) -> u32 {
         (**self).take_reach_out()

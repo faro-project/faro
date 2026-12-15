@@ -1025,6 +1025,18 @@ fn blocked(host: &str) -> ServiceMsg {
     }
 }
 
+/// How long these agents give a tab to go back before closing it.
+const GO_BACK_WAIT: Duration = Duration::from_millis(100);
+
+/// A tab of `host` on `path`.
+fn page(host: &str, path: &str) -> BrowserContext {
+    BrowserContext {
+        url: Some(format!("https://{host}/{path}")),
+        title: None,
+        incognito: false,
+    }
+}
+
 /// An agent with a recording block screen, a slow full poll and the given
 /// fast poll, in front of `host`.
 async fn start_blocking(
@@ -1038,6 +1050,15 @@ async fn start_blocking(
 async fn start_blocking_with(
     fast: Option<Duration>,
     host: &str,
+    sink: impl faro_agent::NoticeSink + 'static,
+) -> (Harness, IpcServer, SyntheticBlockScreen) {
+    start_blocking_tuned(host, |cfg| cfg.browser_poll_interval = fast, sink).await
+}
+
+/// [`start_blocking_with`], with `tune` changing the agent's settings.
+async fn start_blocking_tuned(
+    host: &str,
+    tune: impl FnOnce(&mut AgentConfig),
     sink: impl faro_agent::NoticeSink + 'static,
 ) -> (Harness, IpcServer, SyntheticBlockScreen) {
     let script = Script::new();
@@ -1054,7 +1075,8 @@ async fn start_blocking_with(
     let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
     let mut cfg = config(&path);
     cfg.poll_interval = Duration::from_secs(3600);
-    cfg.browser_poll_interval = fast;
+    cfg.go_back_wait = GO_BACK_WAIT;
+    tune(&mut cfg);
     let screen = SyntheticBlockScreen::default();
     let agent = Agent::new(cfg, script.platform())
         .with_block_screen(screen.clone())
@@ -1086,6 +1108,115 @@ async fn until(what: &str, mut ok: impl FnMut() -> bool) {
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// A tab another app opened on a blocked site has nothing to go back to:
+/// Go back leaves it where it was, so the agent closes it. Each press gets
+/// one try.
+#[tokio::test]
+async fn go_back_closes_a_tab_that_stays_where_it_was() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+    // Covered and left alone: nothing closes a tab but the button.
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    assert_eq!(screen.log().closed, vec![]);
+
+    let pressed = tokio::time::Instant::now();
+    screen.press_go_back(1);
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenWentBack).await;
+    until("the tab to be closed", || !screen.log().closed.is_empty()).await;
+    assert!(
+        pressed.elapsed() >= GO_BACK_WAIT,
+        "the tab gets its time to go back first"
+    );
+    assert_eq!(screen.log().closed, vec![window(100.0)]);
+
+    // The shortcut didn't take (the script's tab is still there): it is
+    // not sent over and over, and the next press tries once more.
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    assert_eq!(screen.log().closed.len(), 1, "one try for one press");
+    screen.press_go_back(2);
+    until("the second try", || screen.log().closed.len() == 2).await;
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    assert_eq!(screen.log().closed.len(), 2, "pressing twice is one try");
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// A tab that did go back is never closed: not one that went to another
+/// page of the blocked site, and not one that left it.
+#[tokio::test]
+async fn go_back_leaves_a_tab_that_moved() {
+    let (h, server, screen) =
+        start_blocking(Some(Duration::from_millis(10)), "blocked.example").await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+
+    // Back to an earlier page of the same site, before the agent looks
+    // again: still covered, and still there.
+    screen.press_go_back(1);
+    h.script
+        .with(|s| s.browser = Some(page("blocked.example", "earlier")));
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::Browser(page("blocked.example", "earlier"))
+    })
+    .await;
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    assert_eq!(screen.log().closed, vec![]);
+    assert!(screen.log().shown.is_some(), "the site is still blocked");
+
+    // Back off the site.
+    screen.press_go_back(1);
+    h.script.with(|s| s.browser = Some(tab("fine.example")));
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    assert_eq!(screen.log().closed, vec![]);
+
+    drop(conn);
+    let _ = h.exit_after_stop().await;
+}
+
+/// Pressed, then another app in front before the tab was looked at again:
+/// coming back to the same tab later closes nothing.
+#[tokio::test]
+async fn go_back_is_forgotten_once_another_app_is_in_front() {
+    let (h, server, screen) = start_blocking_tuned(
+        "blocked.example",
+        |cfg| {
+            // The full poll is what sees the browser come back in front.
+            cfg.poll_interval = Duration::from_millis(20);
+            cfg.browser_poll_interval = Some(Duration::from_millis(10));
+        },
+        |_: &str, _: &str| {},
+    )
+    .await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&blocked("blocked.example")).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::BlockScreenShown).await;
+
+    screen.press_go_back(1);
+    let browser = h.script.with(|s| {
+        s.browser = None;
+        s.app.replace(AppInfo {
+            id: "com.apple.TextEdit".into(),
+            name: None,
+        })
+    });
+    until("the screen to go", || screen.log().shown.is_none()).await;
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    h.script.with(|s| {
+        s.app = browser;
+        s.browser = Some(tab("blocked.example"));
+    });
+    until("the screen to come back", || screen.log().shown.is_some()).await;
+    tokio::time::sleep(GO_BACK_WAIT * 3).await;
+    assert_eq!(screen.log().closed, vec![]);
+    drop(conn);
+    let _ = h.exit_after_stop().await;
 }
 
 /// The screen covers the window while the service says the host is blocked,

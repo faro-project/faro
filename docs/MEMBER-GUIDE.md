@@ -318,7 +318,7 @@ Your allies are also told when the wait is over, or when you cancel it.
 
 ### The block screen
 
-A blocked site doesn't load: the browser says it can't find it. In the browsers Faro can read the address bar of (see [BETA.md](BETA.md#4-known-limitations-and-false-alarms)), Faro also covers the page with a screen that says **Blocked by Faro. You chose to block** *the site*. It has one button, **Go back**, which goes back a page in the browser. The screen goes away when you leave that site.
+A blocked site doesn't load: the browser says it can't find it. In the browsers Faro can read the address bar of (see [BETA.md](BETA.md#4-known-limitations-and-false-alarms)), Faro also covers the page with a screen that says **Blocked by Faro. You chose to block** *the site*. It has one button, **Go back**, which goes back a page in the browser, or closes the tab a moment later when there is no page to go back to (a link you opened from another app). The screen goes away when you leave that site.
 
 Faro also drops encrypted DNS to known public resolvers, so a browser that uses its own secure DNS falls back to Faro's filter. The Faro icon's menu shows whether the web filter is on and whether an unblock is waiting.
 

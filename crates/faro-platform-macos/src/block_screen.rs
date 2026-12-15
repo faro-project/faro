@@ -70,6 +70,13 @@
 //! devices). Sent to a LibreWolf window that was not in front, it went back
 //! four times out of six: with the browser in front, as it is under the
 //! block screen, it has not been tried.
+//!
+//! A tab another app opened has nothing to go back to. The agent sees that
+//! the tab stayed where it was and asks for [`BlockScreen::close_tab`]: ⌘W,
+//! sent the same way and by position too (the ANSI `W` key). On a layout
+//! that has another letter there (AZERTY has Z, Dvorak has the comma) the
+//! browser gets that letter's shortcut and the tab stays: the same check
+//! on devices covers it.
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -104,6 +111,9 @@ use faro_platform::{
 
 /// `kVK_ANSI_LeftBracket`.
 const KEY_LEFT_BRACKET: u16 = 33;
+
+/// `kVK_ANSI_W`.
+const KEY_W: u16 = 13;
 
 /// Longest the headline's host may be, so a hostile name can't fill the
 /// screen. (A DNS name is at most 253 bytes.)
@@ -191,6 +201,10 @@ impl BlockScreen for MacBlockScreen {
         self.shared.went_back.swap(0, Ordering::SeqCst)
     }
 
+    fn close_tab(&mut self, over: &BrowserWindow) {
+        send_command_key(i32::try_from(over.pid).unwrap_or(0), KEY_W);
+    }
+
     fn take_reach_out(&mut self) -> u32 {
         self.shared.reach_out.swap(0, Ordering::SeqCst)
     }
@@ -224,7 +238,7 @@ define_class!(
         // SAFETY: an action method: one object argument, no return value.
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
-            send_back(self.ivars().pid.get());
+            send_command_key(self.ivars().pid.get(), KEY_LEFT_BRACKET);
             self.ivars().shared.went_back.fetch_add(1, Ordering::SeqCst);
         }
 
@@ -247,13 +261,14 @@ impl Target {
     }
 }
 
-/// ⌘[ to the browser's process.
-fn send_back(pid: i32) {
+/// ⌘ and `key` to the browser's process: ⌘[ for Back, ⌘W to close its
+/// front tab.
+fn send_command_key(pid: i32, key: u16) {
     if pid <= 0 {
         return;
     }
     for down in [true, false] {
-        if let Some(event) = CGEvent::new_keyboard_event(None, KEY_LEFT_BRACKET, down) {
+        if let Some(event) = CGEvent::new_keyboard_event(None, key, down) {
             CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
             CGEvent::post_to_pid(pid, Some(&event));
         }
