@@ -2,6 +2,15 @@
 
 What changed in each version, for the people who use and run Faro. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No signed release exists yet, so these are versions of the code, not downloads. Before the first one, the releases page may have unsigned development builds for testers ([BETA.md](docs/BETA.md#if-you-were-given-a-test-build)). The full history is in the pull requests.
 
+## 0.8.2-beta.1 (in preparation)
+
+The same protocol version as `0.8.1-beta.1`, and no database migration. Only the computer and iPhone apps change.
+
+### Fixed
+
+- **Go back on a computer's block screen closes a tab that has nothing to go back to.** A link opened from another app lands in a new tab with no earlier page, so **Go back** did nothing and the block screen stayed over it, tab strip included. When the tab is still on the same address about 2 seconds after the press, Faro now closes it (Ctrl+W on Windows, ⌘W on a Mac). A tab that did go back is left alone. On a Mac, both this and Back now go to the key that types the letter on your keyboard layout, so AZERTY and Dvorak keyboards work too. Not yet tried on a real Mac or Windows computer.
+- **An iPhone's tamper report written to an out-of-date event log is no longer lost.** `0.8.1-beta.1` fixed this for computers and Android phones, which share their upload code. An iPhone has its own: after its event log was put back to an older copy, a tamper event written before the phone had heard from the instance was refused and dropped. The phone now writes it again past the instance's last event, at most twice, as a computer does. Tested against a test instance, not on an iPhone.
+
 ## 0.8.1-beta.1 (in preparation)
 
 The same protocol version as `0.8.0-beta.1`, which was never published, and no database migration. An instance has one more setting, off until an admin turns it on, and an older server or page simply doesn't offer it.
@@ -19,8 +28,7 @@ The same protocol version as `0.8.0-beta.1`, which was never published, and no d
 - **The Android waiting screen shows a problem that lasts.** If checking for approval fails 3 times in a row, the screen now says why and keeps checking. Before, a check that failed every time looked the same as waiting.
 - **A reach out with nothing written says so, however it was sent.** One sent from a computer's block screen said "Sent without a message." One sent from the web app with your keys open and nothing written said nothing at all. Both now say it, and the signed one keeps its signature mark.
 - **"Unlock with your fingerprint or face" fits a narrow phone.** On a phone 360 points wide the button was wider than its card. A button whose label names the device's fingerprint check now breaks its line instead.
-- **Go back on a computer's block screen closes a tab that has nothing to go back to.** A link opened from another app lands in a new tab with no earlier page, so **Go back** did nothing and the block screen stayed over it, tab strip included. When the tab is still on the same address about 2 seconds after the press, Faro now closes it (Ctrl+W on Windows, ⌘W on a Mac). A tab that did go back is left alone. On a Mac, both this and Back now go to the key that types the letter on your keyboard layout, so AZERTY and Dvorak keyboards work too. Not yet tried on a real Mac or Windows computer.
-- **A tamper report written to an out-of-date event log is no longer lost.** After a device's event log was lost or put back to an older copy, a tamper event written before the device had heard from the instance landed at a position the instance already held another event at. The instance refused it and the device dropped it, so allies saw only the instance's own alert about the log, not what the device had said (a computer's "event log missing" report among them). The device now writes the same report again past the instance's position. This covers computers, Android phones (which run the computer service's upload code) and iPhones (an iPhone restored from an older backup of itself). Found through a test that failed on a slow Mac runner.
+- **A tamper report written to an out-of-date event log is no longer lost.** After a computer's event log was lost or put back to an older copy, a tamper event written before the computer had heard from the instance landed at a position the instance already held another event at. The instance refused it and the computer dropped it, so allies saw only the instance's own alert about the log, not what the computer had said (its "event log missing" report among them). The computer now writes the same report again past the instance's position. Found through a test that failed on a slow Mac runner.
 
 ## 0.8.0-beta.1 (in preparation)
 
