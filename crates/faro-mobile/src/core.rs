@@ -2,9 +2,10 @@
 
 use crate::error::FaroError;
 use crate::keys::{self, KeyStore, DEVICE_KEY, DEVICE_TOKEN, INBOX_KEY};
+use crate::reports::Fact;
 use crate::store::{
     self, Store, BUSY_TIMEOUT, CLEARED_WITHOUT_KEYS, CLOCK_SKEW, ENDORSEMENT, ENROLLMENT, LEAVING,
-    MANIFEST_REFUSED,
+    MANIFEST_REFUSED, TAMPER_REFUSED,
 };
 use crate::types::{
     AllyRecord, Approval, BlockedSummaryRecord, Context, CoreStatus, EnrolledDevice,
@@ -28,12 +29,16 @@ use faro_proto::api::SignedRecipientManifest;
 use faro_proto::body::{EventBody, GoodbyeReason, TamperSignal};
 use faro_proto::keys::{key_id, safety_code, DeviceEndorsement, Signed};
 use faro_proto::report::TamperRecord;
-use faro_proto::{SignedEvent, Urgency};
+use faro_proto::{EventKind, SignedEvent, Urgency};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+/// How often one `tamper` event is written again after the instance
+/// refused it because its history differs.
+const TAMPER_REWRITES: u8 = 2;
 
 /// How often, at most, one process re-checks the instance's pinned identity
 /// before talking to it (monotonic time).
@@ -755,29 +760,47 @@ impl FaroCore {
         let mut acked = None;
         // A second pass only after the chain moved past the instance's,
         // to send the event that says why.
+        // A second pass also after a refused `tamper` event was written
+        // again, to send it.
         for _ in 0..2 {
             let mut refused = Vec::new();
+            let mut refused_tamper = Vec::new();
             let drained = self.rt.block_on(uplink::drain_events(
                 &client,
                 &access,
                 |a| acked = Some(a),
                 |r| {
+                    if r.kind == EventKind::Tamper && r.chain_diverged() {
+                        refused_tamper.push(r.seq);
+                    }
                     refused.push(format!(
                         "the instance refused event {} ({}): {}",
                         r.seq, r.kind, r.reason
                     ))
                 },
-            ))?;
-            warnings.extend(refused);
-            let EventsDrained::MovedPast(skip) = drained else {
-                break;
-            };
-            warnings.push(format!(
-                "the instance already held events up to {}; skipped to {}",
-                skip.instance_head,
-                skip.to_seq + 1
             ));
-            self.declare_skip(&skip);
+            // Kept before the pass's own error is looked at: the events are
+            // gone from the outbox either way.
+            self.note_refused_tamper(refused_tamper);
+            let drained = drained?;
+            warnings.extend(refused);
+            let moved = if let EventsDrained::MovedPast(skip) = &drained {
+                warnings.push(format!(
+                    "the instance already held events up to {}; skipped to {}",
+                    skip.instance_head,
+                    skip.to_seq + 1
+                ));
+                self.declare_skip(skip);
+                true
+            } else {
+                false
+            };
+            // After the pass, so after the chain moved past the instance's
+            // head: written before that, they would be refused again.
+            let rewritten = self.rewrite_refused_tamper();
+            if !moved && rewritten == 0 {
+                break;
+            }
         }
         let mut reports = 0u32;
         self.rt.block_on(uplink::drain_reports(
@@ -948,6 +971,113 @@ impl FaroCore {
             }),
             Err(err) => tracing::warn!(%err, "the skipped chain is not recorded"),
         }
+    }
+
+    /// Remember that the instance refused the `tamper` events at `seqs`
+    /// because its history there differs. They are gone from the outbox;
+    /// what they said is still in the report log, and
+    /// [`Self::rewrite_refused_tamper`] writes it again.
+    fn note_refused_tamper(&self, seqs: Vec<u64>) {
+        if seqs.is_empty() {
+            return;
+        }
+        let kept = lock(&self.store).update(TAMPER_REFUSED, |old: Option<Vec<u64>>| {
+            let mut all = old.unwrap_or_default();
+            all.extend(seqs);
+            (Some(all), ())
+        });
+        if let Err(err) = kept {
+            tracing::error!(%err, "the refused tamper events are not kept to be written again");
+        }
+    }
+
+    /// Write again the signals of the `tamper` events the instance refused
+    /// because it holds another history at their seqs. A phone put back to
+    /// an older copy of its app group writes what it sees before its first
+    /// contact at a seq the instance holds another event at; the instance
+    /// refuses it as a rewrite and the uploader drops it. Without this,
+    /// what it said would be gone, and allies would hear only what the
+    /// instance says about the chain. Called once the chain has moved past
+    /// the instance's head. The same report, not a new one: its line in the
+    /// report log moves to the new seq. At most [`TAMPER_REWRITES`] times
+    /// each. One that can't be written now (the keys are locked) waits for
+    /// the next upload. Returns how many were written.
+    fn rewrite_refused_tamper(&self) -> u32 {
+        // Taken in one step, so two processes never both write them.
+        let taken = lock(&self.store).update(TAMPER_REFUSED, |old: Option<Vec<u64>>| {
+            let seqs = old.unwrap_or_default();
+            ((!seqs.is_empty()).then(Vec::new), seqs)
+        });
+        let seqs = match taken {
+            Ok(seqs) => seqs,
+            Err(err) => {
+                tracing::error!(%err, "cannot read the refused tamper events");
+                return 0;
+            }
+        };
+        let mut written = 0;
+        let mut waiting = Vec::new();
+        for seq in seqs {
+            let found =
+                lock(&self.store).newest_fact(|json| match serde_json::from_str::<Fact>(json) {
+                    Ok(Fact::Tamper { record, rewrites }) if record.seq == Some(seq) => {
+                        Some((record, rewrites))
+                    }
+                    _ => None,
+                });
+            let (id, (record, rewrites)) = match found {
+                Ok(Some(found)) => found,
+                Ok(None) => {
+                    tracing::error!(seq, "a refused tamper event is not in the report log");
+                    continue;
+                }
+                Err(err) => {
+                    tracing::error!(%err, seq, "cannot read the report log");
+                    waiting.push(seq);
+                    continue;
+                }
+            };
+            if rewrites >= TAMPER_REWRITES {
+                tracing::error!(seq, "a tamper event was refused again; not written again");
+                continue;
+            }
+            let body = EventBody::Tamper {
+                signal: record.signal.clone(),
+                account: record.account.clone(),
+            };
+            match self.append(&body, Urgency::Urgent) {
+                Ok(new_seq) => {
+                    tracing::warn!(
+                        seq,
+                        new_seq,
+                        signal = record.signal.name(),
+                        "the instance refused a tamper event its history differs at; written again"
+                    );
+                    written += 1;
+                    let fact = Fact::Tamper {
+                        record: TamperRecord {
+                            seq: Some(new_seq),
+                            ..record
+                        },
+                        rewrites: rewrites + 1,
+                    };
+                    let moved = serde_json::to_string(&fact)
+                        .map_err(FaroError::storage)
+                        .and_then(|json| lock(&self.store).set_fact(id, &json));
+                    if let Err(err) = moved {
+                        tracing::warn!(%err, "report log: the rewritten tamper event keeps its old seq");
+                    }
+                }
+                // Leaving: nothing more is recorded but the goodbye.
+                Err(FaroError::Left) => {}
+                Err(err) => {
+                    tracing::warn!(%err, seq, "a refused tamper event is not written again yet");
+                    waiting.push(seq);
+                }
+            }
+        }
+        self.note_refused_tamper(waiting);
+        written
     }
 
     pub(crate) fn leaving(&self) -> Result<Option<Leaving>, FaroError> {

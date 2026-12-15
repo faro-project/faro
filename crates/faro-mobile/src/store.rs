@@ -61,6 +61,10 @@ pub(crate) const MANIFEST_REFUSED: &str = "manifest_refused";
 pub(crate) const CLEARED_WITHOUT_KEYS: &str = "cleared_without_keys";
 /// `integrity_failure` components reported and not seen put right since.
 pub(crate) const INTEGRITY_REPORTED: &str = "integrity_reported";
+/// Seqs of `tamper` events the instance refused because its history
+/// differs, whose signals are still to be written again
+/// (`FaroCore::rewrite_refused_tamper`).
+pub(crate) const TAMPER_REFUSED: &str = "tamper_refused";
 /// The member's web block list as this phone keeps it (`crate::block`):
 /// `faro_core::blocklist::BlockState`, the delay clock, the waiting
 /// unblocks and their events, the choices in force and the signed list,
@@ -380,6 +384,33 @@ impl Store {
         )?;
         let rows = stmt.query_map([since_ms, until_ms], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The newest fact `pick` answers for, as its row id and that answer.
+    pub(crate) fn newest_fact<T>(
+        &self,
+        mut pick: impl FnMut(&str) -> Option<T>,
+    ) -> Result<Option<(i64, T)>, FaroError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, json FROM mobile_report_log ORDER BY id DESC")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let json: String = row.get(1)?;
+            if let Some(found) = pick(&json) {
+                return Ok(Some((row.get(0)?, found)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Replace the fact in row `id`.
+    pub(crate) fn set_fact(&self, id: i64, json: &str) -> Result<(), FaroError> {
+        self.conn.execute(
+            "UPDATE mobile_report_log SET json = ?2 WHERE id = ?1",
+            params![id, json],
+        )?;
+        Ok(())
     }
 
     /// Drop facts older than `before_ms`.
