@@ -352,6 +352,11 @@
 </Gate>
 
 <style>
+	/* The cards after the form keep the gap cards have between them (app.css). */
+	form + .card {
+		margin-top: 1rem;
+	}
+
 	.quiet {
 		display: flex;
 		flex-wrap: wrap;
