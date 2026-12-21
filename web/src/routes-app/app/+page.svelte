@@ -20,6 +20,7 @@
 		updateAccount
 	} from '#lib/platform/app.ts';
 	import type { AppAccount } from '#lib/platform/types.ts';
+	import { PUSH_ANCHOR } from '#lib/notifications.ts';
 	import { PUSH_ERRORS, PUSH_RELAY_NOTE } from '#lib/push.ts';
 
 	let errors = $state<Record<string, string>>({});
@@ -277,6 +278,17 @@
 				</label>
 				<p class="muted small" id="push-{a.id}">
 					{PUSH_RELAY_NOTE}
+				</p>
+				<p class="small">
+					<button
+						class="link"
+						type="button"
+						disabled={busy === a.id}
+						onclick={() =>
+							act(a, () => openAccount(a.id, '/notifications', { hash: `#${PUSH_ANCHOR}` }))}
+					>
+						Choose what a push is sent for
+					</button>
 				</p>
 			{/if}
 

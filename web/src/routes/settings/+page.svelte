@@ -1,7 +1,8 @@
 <script lang="ts">
 	// Account settings: who you are here, your keys (one set, whatever you do),
-	// (for members) how long your history is kept and how you hear about
-	// your own alerts, and deleting your account.
+	// (for members) how long your history is kept, and deleting your account.
+	// How you are notified is on its own page, /notifications, linked first.
+	import { resolve } from '$app/paths';
 	import { api, describeError } from '#lib/api.ts';
 	import { date } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -13,9 +14,7 @@
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
 	import KeysSettings from '#lib/ui/KeysSettings.svelte';
-	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 	import ProposalBlocks from '#lib/ui/groups/ProposalBlocks.svelte';
-	import ReachOutSettings from '#lib/ui/ReachOutSettings.svelte';
 	import Sessions from '#lib/ui/Sessions.svelte';
 	import TimeZoneSettings from '#lib/ui/TimeZoneSettings.svelte';
 
@@ -92,6 +91,14 @@
 		</div>
 
 		<section class="card">
+			<h2>Notifications</h2>
+			<p class="muted">
+				Email and push, quiet hours, exceptions for anyone you hear about, and reach outs.
+			</p>
+			<a href={resolve('/notifications')}>Choose how you hear about people</a>
+		</section>
+
+		<section class="card">
 			<h2>Your account</h2>
 			<DisplayName />
 			<dl class="facts">
@@ -159,12 +166,6 @@
 					<p class="muted loading">Loading…</p>
 				{/if}
 			</form>
-
-			<section class="card">
-				<h2>Emails about your own activity</h2>
-				<p class="muted">You get the same alerts your allies do. Choose how you hear about them.</p>
-				<NotificationPrefs memberId={user.id} about="yourself" />
-			</section>
 		{/if}
 
 		<section class="card">
@@ -176,18 +177,6 @@
 				</Info>
 			</h2>
 			<ProposalBlocks />
-		</section>
-
-		<section class="card">
-			<h2>
-				Reach outs
-				<Info label="About reach outs">
-					When someone reaches out to you, you're told right away, after your quiet hours. For each
-					person you can let their reach outs through quiet hours, move them to the digest, or
-					switch them off.
-				</Info>
-			</h2>
-			<ReachOutSettings />
 		</section>
 
 		{#if session.dailyPassage}

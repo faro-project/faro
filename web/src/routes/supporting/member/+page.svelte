@@ -9,13 +9,13 @@
 	import { api, describeError, seg } from '#lib/api.ts';
 	import FeedView from '#lib/feed/FeedView.svelte';
 	import { date } from '#lib/format.ts';
+	import { exceptionLine, personAnchor } from '#lib/notifications.ts';
 	import { session } from '#lib/session.svelte.ts';
-	import type { SupportedMember } from '#lib/types.ts';
+	import type { NotificationSettings, SupportedMember } from '#lib/types.ts';
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
 	import Gate from '#lib/ui/Gate.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
-	import NotificationPrefs from '#lib/ui/NotificationPrefs.svelte';
 
 	let memberId = $state('');
 	let member = $state<SupportedMember | null>(null);
@@ -47,6 +47,17 @@
 		tab = TABS[next].id;
 		document.getElementById(`tab-${tab}`)?.focus();
 	}
+	/** How the viewer hears about people: loaded when the tab opens. */
+	let notify = $state<NotificationSettings | null>(null);
+	let notifyError = $state('');
+	$effect(() => {
+		if (tab !== 'notifications' || notify) return;
+		notifyError = '';
+		api
+			.get<NotificationSettings>('/v1/me/notification-settings')
+			.then((s) => (notify = s))
+			.catch((e) => (notifyError = describeError(e)));
+	});
 	let leaveDialog = $state<HTMLDialogElement | null>(null);
 	let leaveBusy = $state(false);
 	let leaveError = $state('');
@@ -165,12 +176,22 @@
 				{:else if tab === 'notifications'}
 					<section class="card">
 						<h2>
-							Email notifications about {member.display_name}
-							<Info label="What emails contain">
-								Emails never contain details, only that something happened. Open Faro to read them.
+							Notifications about {member.display_name}
+							<Info label="What notifications contain">
+								Emails and pushes never contain details, only that something happened. Open Faro to
+								read them.
 							</Info>
 						</h2>
-						<NotificationPrefs memberId={member.member_id} about={member.display_name} />
+						{#if notifyError}
+							<div class="notice error" role="alert"><p>{notifyError}</p></div>
+						{:else if !notify}
+							<p class="muted loading" role="status">Loading…</p>
+						{:else}
+							<p>{exceptionLine(notify, member.member_id, member.display_name)}</p>
+							<a href="{resolve('/notifications')}#{personAnchor(member.member_id)}">
+								Change how you hear about {member.display_name}
+							</a>
+						{/if}
 					</section>
 				{:else}
 					<section class="card">

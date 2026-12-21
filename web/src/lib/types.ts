@@ -994,14 +994,63 @@ export interface QuietHours {
 	time_zone?: string;
 }
 
-/** `GET /v1/me/notification-prefs?member_id=` */
-export interface NotificationPrefs {
+/** What a person chose for one urgency: the email, and whether a phone is woken. */
+export interface NotificationChoice {
+	email: DeliveryMode;
+	push: boolean;
+}
+
+/** A choice for each urgency: a default, or an exception for one person. */
+export interface NotificationChoices {
+	urgent: NotificationChoice;
+	normal: NotificationChoice;
+	none: NotificationChoice;
+}
+
+export type NotificationUrgency = keyof NotificationChoices;
+
+/** How the viewer hears about one person instead of the default. */
+export interface NotificationException extends NotificationChoices {
 	member_id: string;
-	urgent: DeliveryMode;
-	normal: DeliveryMode;
-	none: DeliveryMode;
+}
+
+/** Someone the viewer hears about: themself, or a member they support. */
+export interface NotifiedPerson {
+	id: string;
+	display_name: string;
+	you: boolean;
+}
+
+/** One of the viewer's phones with push on. */
+export interface PushPhone {
+	/** The app's own name for itself, as in the sessions list. */
+	label: string | null;
+	platform: 'apns' | 'fcm';
+	since_ms: number;
+	/** The session asking: this phone. */
+	this_session: boolean;
+}
+
+/** `GET /v1/me/notification-settings` */
+export interface NotificationSettings {
+	default: NotificationChoices;
 	quiet_hours: QuietHours | null;
+	exceptions: NotificationException[];
+	/** The viewer first, then each member they support. */
+	people: NotifiedPerson[];
 	tamper_minimum: DeliveryMode;
+	push: { available: boolean; phones: PushPhone[] };
+}
+
+/** A change to one urgency for `PUT /v1/me/notification-settings`. */
+export type NotificationChoicePatch = Partial<NotificationChoice>;
+
+/** `PUT /v1/me/notification-settings`: what is left out keeps its value. */
+export interface NotificationSettingsPatch {
+	default?: Partial<Record<NotificationUrgency, NotificationChoicePatch>>;
+	quiet_hours?: QuietHours | null;
+	/** `null` removes that person's exception. */
+	exceptions?: Record<string, Partial<Record<NotificationUrgency, NotificationChoicePatch>> | null>;
 }
 
 export interface RetentionWindows {
