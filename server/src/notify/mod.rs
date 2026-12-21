@@ -1,7 +1,7 @@
 //! The notifier (§4.1 item 5, §5.4): tells people *that* something happened,
 //! never *what*.
 //!
-//! Three steps, each a function the worker loop calls (and tests call
+//! Four steps, each a function the worker loop calls (and tests call
 //! directly with a [`crate::clock::ManualClock`]):
 //!
 //! 1. [`dispatch`]: fan every new alert (and report) out to its recipients
@@ -27,7 +27,7 @@
 //!    single email once their oldest pending item is an hour old. Checked
 //!    every minute, so the hourly cadence survives restarts (a fixed hourly
 //!    timer would never fire on an instance restarted more often than that).
-//!//! 4. [`send_pushes`]: wake the phones of people who want a push for an
+//! 4. [`send_pushes`]: wake the phones of people who want a push for an
 //!    alert whose email is in the digest or off.
 //!
 //! **Push** ([`crate::push`]) is a choice of its own. A notification owes a
@@ -40,7 +40,6 @@
 //! are not alerts (reach outs and other group notices, admin log entries)
 //! owe a push exactly when they are emailed right away, as before.
 //!
-
 //! **Merged urgent alerts.** The first urgent alert about a member is sent at
 //! once. Further urgent, non-tamper alerts within [`URGENT_MERGE_WINDOW_MS`] of
 //! that email wait and go out together when the window ends (a block list
