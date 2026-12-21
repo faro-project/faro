@@ -19,18 +19,26 @@ import type {
 } from './types.ts';
 
 /** The three rows, in order, with the hints the earlier form had. */
-export const URGENCY_ROWS: { id: NotificationUrgency; label: string; hint: string }[] = [
+/** `spoken` names the row in a screen reader's label for its controls. */
+export const URGENCY_ROWS: {
+	id: NotificationUrgency;
+	label: string;
+	hint: string;
+	spoken: string;
+}[] = [
 	{
 		id: 'urgent',
 		label: 'Urgent',
-		hint: 'Tamper, missed check-ins, high flags, medium flags by default'
+		hint: 'Tamper, missed check-ins, high flags, medium flags by default',
+		spoken: 'urgent alerts'
 	},
 	{
 		id: 'normal',
 		label: 'Normal',
-		hint: 'Settings and ally changes, medium flags if the member chose normal'
+		hint: 'Settings and ally changes, medium flags if the member chose normal',
+		spoken: 'normal alerts'
 	},
-	{ id: 'none', label: 'Everything else', hint: 'Low-rated items' }
+	{ id: 'none', label: 'Everything else', hint: 'Low-rated items', spoken: 'everything else' }
 ];
 
 export const EMAIL_MODES: { v: DeliveryMode; label: string }[] = [

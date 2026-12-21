@@ -31,7 +31,7 @@
 			</span>
 			<span class="pref-controls">
 				<label class="email">
-					<span class="visually-hidden">Email for {row.label.toLowerCase()} alerts {about}</span>
+					<span class="visually-hidden">Email for {row.spoken} {about}</span>
 					<select id="{scope}-{row.id}-email" bind:value={choices[row.id].email}>
 						{#each EMAIL_MODES as m (m.v)}<option value={m.v}>{m.label}</option>{/each}
 					</select>
@@ -39,7 +39,7 @@
 				{#if push}
 					<label class="check push">
 						<input id="{scope}-{row.id}-push" type="checkbox" bind:checked={choices[row.id].push} />
-						Push<span class="visually-hidden"> for {row.label.toLowerCase()} alerts {about}</span>
+						Push<span class="visually-hidden"> for {row.spoken} {about}</span>
 					</label>
 				{/if}
 			</span>

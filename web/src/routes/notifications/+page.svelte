@@ -177,8 +177,8 @@
 					</h2>
 					<p class="muted">
 						For alerts about you and about each member you support, unless you make an exception for
-						them below.{#if showPush}
-							Email and push are separate choices: a push can come without an email.{/if}
+						them below.{#if showPush}{' '}Email and push are separate choices: a push can come
+							without an email.{/if}
 					</p>
 					<NotificationChoiceRows
 						bind:choices={draft.default}
