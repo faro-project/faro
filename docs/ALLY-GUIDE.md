@@ -13,7 +13,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 3. [Your keys and recovery code](#3-your-keys-and-recovery-code)
 4. [Comparing the safety code](#4-comparing-the-safety-code)
 5. [Reading what Faro shows you](#5-reading-what-faro-shows-you)
-6. [Choosing which emails you get](#6-choosing-which-emails-you-get)
+6. [Choosing how you're notified](#6-choosing-how-youre-notified)
 7. [If you want to stop being an ally](#7-if-you-want-to-stop-being-an-ally)
 8. [What the operator can and can't see](#8-what-the-operator-can-and-cant-see)
 9. [Having the conversation](#9-having-the-conversation)
@@ -244,27 +244,29 @@ A missed check-in often just means the laptop was closed, switched off or away f
 
 The member sees exactly what you see, on their own **Activity** page.
 
-## 6. Choosing which emails you get
+## 6. Choosing how you're notified
 
-Open the person's page and click the **Notifications** tab, headed **"Email notifications about *Name*"**. Emails never contain details, only that something happened, for example *"Urgent: new alert for Sam"*. You always sign in to Faro to read what it was. **Right away** means straight away, unless quiet hours hold it, and **Hourly digest** means in the next digest.
+Everything about how Faro tells you is on one page, **Notifications**. Open it from the card at the top of **Settings**, or from a person's page: click the **Notifications** tab, which says whether alerts about them follow your default, and click **Change how you hear about *Name***. Emails and pushes never contain details, only that something happened, for example *"Urgent: new alert for Sam"*. You always sign in to Faro to read what it was.
 
-For each kind of item, choose **Right away**, **Hourly digest** or **Off**:
+**How you hear about people** is your default. It applies to everyone you hear about: each person you support, and yourself. For each kind of item, choose the email, **Email right away**, **Hourly digest** or **No email**, and, if your instance sends push notifications, tick **Push** to have Faro Ally wake your phone. The two are separate: a push can come without an email.
 
 | Row | What it covers | Starts as |
 |---|---|---|
-| **Urgent** | Tamper, missed check-ins, high flags, medium flags | Right away |
-| **Normal** | Settings and ally changes | Hourly digest |
-| **Everything else** | Low-rated items | Off |
+| **Urgent** | Tamper, missed check-ins, high flags, medium flags | Email right away, and push |
+| **Normal** | Settings and ally changes | Hourly digest, no push |
+| **Everything else** | Low-rated items | No email, no push |
 
-The **hourly digest** is one email that gathers up everything waiting, sent an hour after the first item in it.
+**Email right away** means straight away, unless quiet hours hold it. The **hourly digest** is one email that gathers up everything waiting, sent an hour after the first item in it. A push for an item that has no email right away comes on its own, and many items at once make one push, then at most one every two minutes.
 
-Tick **Quiet hours (hold emails until they end)** and pick the times if you don't want emails overnight. Emails that arrive during quiet hours, urgent ones included, wait until the end. The alerts that can't be switched off (below) wait at most 12 hours, however long your quiet hours are. The times are in your browser's time zone when you save them, and they follow daylight-saving changes. If a note says the clocks changed since you saved, save again. Click **Save** when you're done.
+Tick **Hold emails and pushes until quiet hours end** and pick the times if you don't want to hear from Faro overnight. You have one set of quiet hours, for everyone. Emails and pushes that come during them, urgent ones included, wait until the end. The alerts that can't be switched off (below) wait at most 12 hours, however long your quiet hours are. The times are in your browser's time zone when you save them, and they follow daylight-saving changes. If a note says the clocks changed since you saved, save again.
 
-These settings are for this one person. If you support more than one person, set each one separately. Faro only sends email for now; there are no phone notifications yet. Whatever you choose, everything still appears on the **Activity** tab.
+Under **Exceptions**, each person shows **Follows the default**. Click **Make an exception** to choose differently for one person: their rows replace your default for alerts about them. **Remove the exception** puts them back on the default. Click **Save** when you're done: it keeps the default, the quiet hours and the exceptions together.
+
+**Push on your phones** lists the phones where Faro Ally has push turned on. Push is turned on in Faro Ally on the phone itself (the page has the switch when you open it there). If none of your phones has push on, the page says so: your push choices wait until one does. If your instance doesn't send push notifications, the page says that instead, and the push switches aren't shown. Whatever you choose, everything still appears on the **Activity** tab.
 
 ### Why some alerts can't be switched off
 
-If you choose **Off** for **Urgent** or **Normal**, Faro tells you: **"Some alerts can't be switched off: Faro being stopped, removed or interfered with, a computer that stops checking in or isn't sending what it records, missing or unverified records, a computer being removed, an ally being removed or leaving, an account being disabled by an admin, and an account being deleted or its deletion cancelled. With Off, they still arrive in the hourly digest."**
+If you choose **No email** for **Urgent** or **Normal**, Faro tells you: **"Some alerts can't be switched off: Faro being stopped, removed or interfered with, a computer that stops checking in or isn't sending what it records, missing or unverified records, a computer being removed, an ally being removed or leaving, an account being disabled by an admin, and an account being deleted or its deletion cancelled. With No email, they still arrive in the hourly digest, whether push is on or off."** The page's **Always sent** section lists these too.
 
 That's on purpose. If these alerts could be switched off, Faro could be quietly silenced: by accident, or by someone talking you into it. So the most you can do is move them into the hourly digest. These are the ones, by what they say in the list:
 
@@ -361,7 +363,7 @@ Some people using Faro also belong to a **group**: a recovery group, a small gro
 
 ### Reach outs and check-ins
 
-- **Reach outs.** Every signed-in person has a **Struggling?** card on their **Home** page. When a member you support reaches out, you get an urgent alert, **"*Name* is reaching out"**, with no details in the email. Open Faro to see it, and any message they wrote (you can read it only with your passphrase). Answer **I'll call** or **I'm here**. Others who were told see that someone answered, so five people don't all call. They come right away unless you choose otherwise: under **Settings → Reach outs** (a person appears there once you change something for them, for example **Let their reach outs through quiet hours**) you can choose, for each person, right away, in your hourly digest, or off. They always show in Faro, on Home, for a week or until you choose **Dismiss**. Dismissing is for your account, so it is gone on every device you are signed in on, and the person who reached out isn't told. **Show earlier reach outs** brings back the ones your instance still keeps. A reach out is a request for company, not a report: there is no screen content in it.
+- **Reach outs.** Every signed-in person has a **Struggling?** card on their **Home** page. When a member you support reaches out, you get an urgent alert, **"*Name* is reaching out"**, with no details in the email. Open Faro to see it, and any message they wrote (you can read it only with your passphrase). Answer **I'll call** or **I'm here**. Others who were told see that someone answered, so five people don't all call. They come right away unless you choose otherwise: under **Notifications → Reach outs** (a person appears there once you change something for them, for example **Let their reach outs through quiet hours**) you can choose, for each person, right away, in your hourly digest, or off. They always show in Faro, on Home, for a week or until you choose **Dismiss**. Dismissing is for your account, so it is gone on every device you are signed in on, and the person who reached out isn't told. **Show earlier reach outs** brings back the ones your instance still keeps. A reach out is a request for company, not a report: there is no screen content in it.
 - **Check-ins.** In a group, a person can write a short check-in for the people they choose: how it's going from 1 to 5, what went well, what was hard. You see the ones sent to you under **Check-ins** on the group's page, and can reply privately. A check-in never sends a notification, so nobody is alerted that one was written.
 ---
 
@@ -436,7 +438,7 @@ Some members block websites on their own Mac or Windows PC, from their web app. 
 | **Faro's web filter is off on *Mac-X*** | The computer's DNS no longer goes through Faro. The alert says why. Once the filter is seen on again, the computer sends **"*Mac-X*: Faro's web filter is back on"**, and the alert's **Now:** line says since when | "Faro's web filter stopped on your computer. Do you know why?" |
 | **A blocked site was opened on *Mac-X* without going through Faro's web filter** | Something got around the DNS filter: a browser's own secure DNS, a cached name, a proxy | "A site you blocked opened anyway. What happened?" |
 
-The first one is urgent, so it's emailed straight away unless you've chosen a digest for urgent alerts ([section 6](#6-choosing-which-emails-you-get)). When it takes effect, or the member cancels it, you're told, as a normal item. Until the wait is over, the old blocking stays.
+The first one is urgent, so it's emailed straight away unless you've chosen a digest for urgent alerts ([section 6](#6-choosing-how-youre-notified)). When it takes effect, or the member cancels it, you're told, as a normal item. Until the wait is over, the old blocking stays.
 
 Other things you may see, which aren't alerts:
 

@@ -151,10 +151,12 @@ relay_url = "https://push.faro-project.org"   # FARO_PUSH_RELAY_URL
 | `GET /v1/me/push-registration` | App session | `{ available, registered, platform }` |
 | `PUT /v1/me/push-registration` | App session | `{ platform, handle }` → `204`. `409 push_not_configured` when the instance has no relay |
 | `DELETE /v1/me/push-registration` | App session | `204` |
+| `GET /v1/me/notification-settings` | Any session | The default, quiet hours, exceptions, the people the caller hears about, `tamper_minimum`, and `push: { available, phones: [{ label, platform, since_ms, this_session }] }` |
+| `PUT /v1/me/notification-settings` | Any session | Patch-style `{ default?, quiet_hours?, exceptions?: { <member id>: change or null } }` → the same as `GET`. `404` for anyone but the caller and members they have a live link to |
 
 **The instance sends only to the relay in its own configuration.** A client never names a URL.
 
-**When.** Wherever the notifier is about to send an immediate email (`notify::send_immediate`), it first pushes to that recipient's registrations, once per notification (`pushed_at`). So push follows the email's rules exactly: preferences, quiet hours, the two-minute merge window and the tamper floor. It doesn't depend on the email succeeding, so an SMTP outage no longer silences the phone. Digests don't push.
+**When.** Push is a choice of its own, per urgency, in the person's default or their exception for a member (ARCHITECTURE.md §5.4; built in: on for urgent only). A notification whose push is on owes one (`push_due_at`), once (`pushed_at`). With an immediate email, the notifier pushes to that recipient's registrations just before it sends the email (`notify::send_immediate`), so those pushes follow the email's rules: quiet hours, the two-minute merge window and the email interval. With the digest or no email, `notify::send_pushes` wakes the phone on its own after quiet hours (a tamper-class alert held 12 hours at most), at most once per person every two minutes, counting every push they were sent; what comes due meanwhile goes as one wake when the two minutes end. Neither depends on the email succeeding, so an SMTP outage doesn't silence the phone, and a push never takes the place of the email a tamper-class alert always gets. Reach outs, other group notices and admin log notices push exactly when they are emailed right away, as before push was a choice. People make these choices on the Notifications page (`/notifications`); turning push on or off for one phone stays in that phone's app.
 
 **Failure.** A push that fails is logged by code and counted. It never delays or fails the email. `410` from the relay deletes the registration.
 

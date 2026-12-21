@@ -518,7 +518,7 @@ group_messages(id, kind[reach_out|proposal_note|join_request_note], author_id, g
                                                -- note_blob_ref and blob_ref point here
 group_message_recipients(message_id, recipient_id, key_id)
 
-notification_prefs + quiet_hours_bypass(user_id, sender_id)   -- "let Sam's reach outs through"
+notification_quiet_hours + quiet_hours_bypass(user_id, sender_id)   -- "let Sam's reach outs through"
 reach_out_prefs(user_id, sender_id, mode)                      -- a person's reach outs to the digest, or off
 
 ALTER TABLE ally_links ADD COLUMN origin_group_id TEXT NULL;  -- label only, never for authorization

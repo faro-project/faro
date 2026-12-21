@@ -1102,7 +1102,7 @@ So a handle is useless to anyone but the instance it was made for, and an instan
 
 The checks run in that order, and the limits that belong to a phone (6 sends a minute, counted per push address) and to an instance (600 a minute, per identity key) are spent only after the signature verifies. A limit per network address (1,200 sends a minute, 30 handles an hour) covers everything before it.
 
-**The instance** sends one wake per person per notifier pass, before the emails and whatever happens to them, and marks each notification so it is pushed once. A relay that fails or is slow delays nothing: the email is the notification, and the push is a faster way to learn there is one.
+**The instance** sends one wake per person per notifier pass, before the emails and whatever happens to them, and marks each notification so it is pushed once. Whether a notification wakes a phone is the person's own choice for that urgency, separate from its email (ARCHITECTURE.md §5.4): a push that rides an immediate email goes with it, and one whose email is in the digest or off goes on its own, after quiet hours, at most once per person every two minutes. A relay that fails or is slow delays nothing: the email is the notification, and the push is a faster way to learn there is one.
 
 **What the relay and the push service learn:** that a phone has Faro Ally, which instance (by identity key and network address) woke it and when, and whether it was urgent. Not who the person is on the instance, whom they support, which member or device the item is about, or anything from the item.
 
