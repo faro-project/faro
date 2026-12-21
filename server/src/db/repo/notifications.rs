@@ -482,6 +482,19 @@ pub async fn suppress<'e>(
     Ok(())
 }
 
+/// Drop the push a notification still owes, and nothing else: its email
+/// is left to the email's own rules.
+pub async fn drop_push<'e>(
+    e: impl Executor<'e, Database = Any>,
+    id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE notifications SET push_due_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
 /// Hold a push that rides no email until `at_ms` (quiet hours, or the
 /// limit on pushes).
 pub async fn defer_push<'e>(

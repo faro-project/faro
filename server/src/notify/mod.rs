@@ -1328,7 +1328,8 @@ const PUSH_BATCH: i64 = 500;
 /// minutes while it lasts.
 ///
 /// Best effort, like every push: a failure is logged, the notification is
-/// marked pushed anyway, and nothing here touches an email.
+/// marked pushed anyway, and nothing here touches an email (a row that
+/// must not be sent loses its push only; the email passes judge it).
 pub async fn send_pushes(state: &AppState) -> Result<usize, AppError> {
     if state.push_sender().is_none() {
         return Ok(0);
@@ -1348,7 +1349,9 @@ pub async fn send_pushes(state: &AppState) -> Result<usize, AppError> {
     let mut by_recipient: BTreeMap<String, Vec<DueNotification>> = BTreeMap::new();
     for n in batch.rows {
         if undeliverable(&n) {
-            notif::suppress(state.db().pool(), &n.id).await?;
+            // Only the push: the email has its own pass, which judges it
+            // by the same rule.
+            notif::drop_push(state.db().pool(), &n.id).await?;
             continue;
         }
         if let Some(until) = quiet_deferral(state, &mut quiet, &n, now).await? {
