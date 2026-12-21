@@ -409,8 +409,11 @@ pub async fn spawn_all(
                     // new alerts failed.
                     let dispatched = notify::dispatch(&state).await;
                     let sent = notify::send_immediate(&state).await;
+                    // Pushes that ride no email; never in an email's way.
+                    let pushed = notify::send_pushes(&state).await;
                     dispatched?;
-                    sent.map(|_| ())
+                    sent?;
+                    pushed.map(|_| ())
                 }
             },
         ));

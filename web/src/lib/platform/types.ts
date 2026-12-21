@@ -122,6 +122,8 @@ export interface Push {
 	 * Fails with an `ApiError` whose code `PUSH_ERRORS` (push.ts) words.
 	 */
 	enable(): Promise<void>;
+	/** Turn them off for this phone. */
+	disable(): Promise<void>;
 }
 
 /** Pages that only the instance's own website has, never the app. */

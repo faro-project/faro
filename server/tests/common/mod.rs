@@ -1206,7 +1206,7 @@ impl TestApp {
         assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     }
 
-    /// Run the notifier's fan-out and immediate sender once.
+    /// Run the notifier's fan-out, immediate sender and push sender once.
     pub async fn notify_now(&self) {
         faro_server::notify::dispatch(&self.state)
             .await
@@ -1214,6 +1214,9 @@ impl TestApp {
         faro_server::notify::send_immediate(&self.state)
             .await
             .expect("send");
+        faro_server::notify::send_pushes(&self.state)
+            .await
+            .expect("push");
     }
 
     /// Let an hour pass, then run fan-out and the digest sender once.

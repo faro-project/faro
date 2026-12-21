@@ -4,7 +4,11 @@ What changed in each version, for the people who use and run Faro. The format fo
 
 ## 0.8.2-beta.1 (in preparation)
 
-The same protocol version as `0.8.1-beta.1`, and no database migration. Only the computer and iPhone apps change.
+The same protocol version as `0.8.1-beta.1`, with one database migration (`0032`), which keeps everyone's notifications as they were. Besides the instance and the web app, only the computer and iPhone apps change. An older Faro Ally keeps working: it still saves email choices through the old address, and the instance turns them into the new ones.
+
+### Added
+
+- **One Notifications page for how you hear about everyone.** Email choices were set on each person's own page, one person at a time, and a push to your phone came only with an email sent right away. **Notifications**, linked at the top of Settings, now holds one default: for urgent, normal and quiet items, whether an email goes right away, in the hourly digest or not at all, and whether a push goes to your phones. You can make an exception for any one person, yourself included, and one set of quiet hours covers everyone. Push is its own choice: a push can go for something you hear about only in the digest, and an email right away can go without one. A push still says nothing about what happened. A push that comes without an email right away waits until 2 minutes after the last push to that person, and what comes in between goes together as one. Reach outs and the switch for this phone in Faro Ally are on the same page, and the page lists what is always sent. Tamper alerts still always arrive by email, at least in the hourly digest, whatever you choose. The migration keeps what you had: anyone whose choices for a person differed from the defaults gets an exception for that person with the same emails, and a push wherever an email went right away. Where you had quiet hours for more than one person, the ones you set for yourself are kept, or else one member's, taken by a fixed rule (the lowest account id), so check them on the new page. "Emails about your own activity" and "Reach outs" have moved here from Settings. Tested on SQLite with the server's and the web app's tests; the migration is not yet run on Postgres, the page was looked at 360 px wide in a browser against a test instance with no allies, and it was not opened in Faro Ally on a phone.
 
 ### Fixed
 

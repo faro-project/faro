@@ -104,6 +104,117 @@ pub fn effective_mode(stored: Option<Mode>, urgency: Urgency, tamper: bool) -> M
     }
 }
 
+/// Built-in push defaults (§5.4): a phone is woken for urgent alerts only.
+pub fn default_push(u: Urgency) -> bool {
+    u == Urgency::Urgent
+}
+
+/// What a person chose for one urgency: how the email goes, and whether a
+/// phone with Faro Ally is woken. The two are independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Choice {
+    pub email: Mode,
+    pub push: bool,
+}
+
+impl Choice {
+    /// The built-in choice for an urgency.
+    pub fn builtin(u: Urgency) -> Self {
+        Choice {
+            email: default_mode(u),
+            push: default_push(u),
+        }
+    }
+}
+
+/// A choice for each urgency: a person's default, or an exception for one
+/// person they hear about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Choices {
+    pub urgent: Choice,
+    pub normal: Choice,
+    pub none: Choice,
+}
+
+impl Choices {
+    /// What applies when nothing is stored.
+    pub fn builtin() -> Self {
+        Choices {
+            urgent: Choice::builtin(Urgency::Urgent),
+            normal: Choice::builtin(Urgency::Normal),
+            none: Choice::builtin(Urgency::None),
+        }
+    }
+
+    pub fn get(&self, u: Urgency) -> Choice {
+        match u {
+            Urgency::Urgent => self.urgent,
+            Urgency::Normal => self.normal,
+            Urgency::None => self.none,
+        }
+    }
+
+    pub fn set(&mut self, u: Urgency, c: Choice) {
+        match u {
+            Urgency::Urgent => self.urgent = c,
+            Urgency::Normal => self.normal = c,
+            Urgency::None => self.none = c,
+        }
+    }
+}
+
+/// What applies to alerts about one person: their exception if there is
+/// one, else the default. An exception replaces the default whole.
+pub fn resolve(default: Choices, exception: Option<Choices>) -> Choices {
+    exception.unwrap_or(default)
+}
+
+/// How one notification goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delivery {
+    /// The email mode actually used ([`effective_mode`]).
+    pub email: Mode,
+    /// A phone is woken for it.
+    pub push: bool,
+}
+
+impl Delivery {
+    /// The push goes out with the immediate email, as it always has.
+    pub fn push_rides_email(&self) -> bool {
+        self.push && self.email == Mode::Immediate
+    }
+
+    /// The push goes out on its own: the email is in the digest or off.
+    pub fn push_only(&self) -> bool {
+        self.push && self.email != Mode::Immediate
+    }
+}
+
+/// The delivery for an alert or report at `urgency`, given what applies.
+/// `floor` (tamper-class, or the notice to a removed ally): the email can't
+/// be `off` and goes to the digest instead, whatever push does. Push never
+/// takes the place of that email.
+pub fn delivery(choice: Choice, urgency: Urgency, floor: bool) -> Delivery {
+    Delivery {
+        email: effective_mode(Some(choice.email), urgency, floor),
+        push: choice.push,
+    }
+}
+
+/// Pushes that ride no email reach one person at most once per this long.
+/// Emails limit the pushes that ride them (the merge window and
+/// `device_limits.email_interval_secs`); this limits the rest. Every push
+/// the person was sent counts, whether it rode an email or not.
+pub const PUSH_MIN_INTERVAL_MS: i64 = 2 * 60 * 1000;
+
+/// When a push that rides no email may go out, given when the person was
+/// last pushed: `None` to send now, else held until then, when everything
+/// held for them goes out as one wake.
+pub fn push_hold_until(now_ms: i64, last_push_ms: Option<i64>) -> Option<i64> {
+    let at = last_push_ms?.saturating_add(PUSH_MIN_INTERVAL_MS);
+    (at > now_ms).then_some(at)
+}
+
 /// Minutes in a day.
 pub const DAY_MIN: i64 = 24 * 60;
 /// UTC offsets in use range from -12:00 to +14:00.
@@ -305,6 +416,100 @@ mod tests {
             effective_mode(Some(Mode::Immediate), Urgency::Urgent, true),
             Mode::Immediate,
             "an explicit choice other than off is kept"
+        );
+    }
+
+    #[test]
+    fn builtin_choices_wake_a_phone_for_urgent_only() {
+        let b = Choices::builtin();
+        assert_eq!(
+            b.urgent,
+            Choice {
+                email: Mode::Immediate,
+                push: true
+            }
+        );
+        assert_eq!(
+            b.normal,
+            Choice {
+                email: Mode::Digest,
+                push: false
+            }
+        );
+        assert_eq!(
+            b.none,
+            Choice {
+                email: Mode::Off,
+                push: false
+            }
+        );
+        // The same pushes as before push was a choice: wherever the email
+        // goes right away.
+        for u in [Urgency::Urgent, Urgency::Normal, Urgency::None] {
+            assert_eq!(b.get(u).push, b.get(u).email == Mode::Immediate, "{u}");
+        }
+    }
+
+    #[test]
+    fn an_exception_replaces_the_default_whole() {
+        let mut d = Choices::builtin();
+        d.set(
+            Urgency::Normal,
+            Choice {
+                email: Mode::Off,
+                push: true,
+            },
+        );
+        assert_eq!(resolve(d, None), d);
+        let e = Choices::builtin();
+        assert_eq!(resolve(d, Some(e)), e);
+        assert_eq!(resolve(d, Some(e)).get(Urgency::Normal).email, Mode::Digest);
+    }
+
+    #[test]
+    fn push_is_its_own_choice() {
+        let c = |email, push| Choice { email, push };
+        // Push on with an immediate email: it rides the email.
+        let d = delivery(c(Mode::Immediate, true), Urgency::Urgent, false);
+        assert!(d.push_rides_email() && !d.push_only());
+        // Push on with the digest or no email: it goes on its own.
+        for email in [Mode::Digest, Mode::Off] {
+            let d = delivery(c(email, true), Urgency::Normal, false);
+            assert_eq!(d.email, email);
+            assert!(d.push_only() && !d.push_rides_email());
+        }
+        // Push off: no wake, whatever the email does.
+        for email in [Mode::Immediate, Mode::Digest, Mode::Off] {
+            let d = delivery(c(email, false), Urgency::Urgent, false);
+            assert!(!d.push && !d.push_only() && !d.push_rides_email());
+        }
+    }
+
+    #[test]
+    fn push_never_replaces_the_tamper_email() {
+        for push in [false, true] {
+            for email in [Mode::Immediate, Mode::Digest, Mode::Off] {
+                for u in [Urgency::None, Urgency::Normal, Urgency::Urgent] {
+                    let d = delivery(Choice { email, push }, u, true);
+                    assert_ne!(d.email, Mode::Off, "{email:?} push={push} {u}");
+                    assert_eq!(d.push, push);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pushes_that_ride_no_email_are_spaced() {
+        let now = 1_000_000;
+        assert_eq!(push_hold_until(now, None), None);
+        assert_eq!(push_hold_until(now, Some(now - PUSH_MIN_INTERVAL_MS)), None);
+        assert_eq!(
+            push_hold_until(now, Some(now - 1000)),
+            Some(now - 1000 + PUSH_MIN_INTERVAL_MS)
+        );
+        assert_eq!(
+            push_hold_until(now, Some(now)),
+            Some(now + PUSH_MIN_INTERVAL_MS)
         );
     }
 

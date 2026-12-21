@@ -62,6 +62,47 @@ pub async fn delete<'e>(
     Ok(r.rows_affected() == 1)
 }
 
+/// A phone with push on, as its owner sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phone {
+    pub session_hash: String,
+    /// The app's own name for itself (`sessions.label`).
+    pub label: Option<String>,
+    pub platform: PushPlatform,
+    /// When push was turned on (a registration replaced for the same
+    /// session keeps its time).
+    pub created_at_ms: i64,
+}
+
+/// The registrations of a person's live app sessions, oldest first.
+pub async fn phones_of<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+    now_ms: i64,
+) -> Result<Vec<Phone>, sqlx::Error> {
+    sqlx::query(
+        "SELECT p.session_hash, p.platform, p.created_at, s.label
+         FROM push_registrations p
+         JOIN sessions s ON s.id_hash = p.session_hash
+         WHERE p.user_id = $1 AND s.expires_at > $2 AND s.kind = 'app'
+         ORDER BY p.created_at, p.session_hash",
+    )
+    .bind(user.as_str())
+    .bind(now_ms)
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(Phone {
+            session_hash: r.try_get("session_hash")?,
+            label: r.try_get("label")?,
+            platform: parse_col(r, "platform", PushPlatform::parse)?,
+            created_at_ms: r.try_get("created_at")?,
+        })
+    })
+    .collect()
+}
+
 /// A registration to send to.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Target {
@@ -136,10 +177,13 @@ pub async fn mark_notification_pushed<'e>(
     notification_id: &str,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE notifications SET pushed_at = $1 WHERE id = $2 AND pushed_at IS NULL")
-        .bind(now_ms)
-        .bind(notification_id)
-        .execute(e)
-        .await?;
+    sqlx::query(
+        "UPDATE notifications SET pushed_at = $1, push_due_at = NULL
+         WHERE id = $2 AND pushed_at IS NULL",
+    )
+    .bind(now_ms)
+    .bind(notification_id)
+    .execute(e)
+    .await?;
     Ok(())
 }

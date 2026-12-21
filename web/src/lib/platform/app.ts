@@ -103,7 +103,7 @@ export function updateAccount(a: AppAccount) {
  */
 export async function openAccount(
 	account: string,
-	to: '/' | '/invite' | '/settings' | '/supporting/member' = '/',
+	to: '/' | '/invite' | '/settings' | '/supporting/member' | '/notifications' = '/',
 	opts: {
 		seen?: boolean;
 		before?: () => void;
@@ -355,7 +355,8 @@ export const platform: Platform = {
 		if (!a || !a.signed_in || a.problem || a.push === 'unavailable') return null;
 		return {
 			on: a.push === 'on',
-			enable: async () => updateAccount(await commands.pushEnable(a.id))
+			enable: async () => updateAccount(await commands.pushEnable(a.id)),
+			disable: async () => updateAccount(await commands.pushDisable(a.id))
 		};
 	},
 	// The core keeps the connection (on a computer; a phone is told by push)

@@ -174,6 +174,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "reach_out_dismissals",
                     include_str!("../../migrations/0031_reach_out_dismissals.sql"),
                 ),
+                (
+                    32,
+                    "notification_settings",
+                    include_str!("../../migrations/0032_notification_settings.sql"),
+                ),
             ]
         }
     }
@@ -466,6 +471,353 @@ mod tests {
             db.migrate().await,
             Err(crate::db::DbError::ProtocolV1 { accounts: 2 })
         ));
+    }
+
+    /// Migration 32 moves per-member preferences to one default, exceptions
+    /// and one set of quiet hours, with push a choice of its own. Starting
+    /// from rows as version 31 stored them, every pair still gets the same
+    /// email modes and the same pushes (then: a push wherever the email was
+    /// immediate), rows that only repeated the built-in defaults follow the
+    /// default, and quiet hours collapse by the documented rule.
+    #[tokio::test]
+    async fn notification_settings_keep_everyones_delivery() {
+        use crate::db::repo::notifications as notif;
+        use crate::notify::policy::{default_mode, Mode, QuietHours};
+        use faro_proto::{Urgency, UserId};
+        use sqlx::Row;
+        let dir = tempfile::tempdir().unwrap();
+        let url = crate::config::sqlite_url_for(&dir.path().join("v31.db"));
+        let db = crate::db::Db::connect(&url).await.unwrap();
+        migrator_upto(Backend::Sqlite, 31)
+            .await
+            .unwrap()
+            .run(db.pool())
+            .await
+            .unwrap();
+        // (user, member, urgency, mode, quiet start, end, offset, zone)
+        type Old = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<&'static str>,
+        );
+        let chicago = Some("America/Chicago");
+        let old: &[Old] = &[
+            // Ann about herself: only the defaults, with quiet hours.
+            (
+                "usr_a",
+                "usr_a",
+                "urgent",
+                "immediate",
+                Some(1320),
+                Some(420),
+                Some(-360),
+                chicago,
+            ),
+            (
+                "usr_a",
+                "usr_a",
+                "normal",
+                "digest",
+                Some(1320),
+                Some(420),
+                Some(-360),
+                chicago,
+            ),
+            (
+                "usr_a",
+                "usr_a",
+                "none",
+                "off",
+                Some(1320),
+                Some(420),
+                Some(-360),
+                chicago,
+            ),
+            // Ann about Bea: something else, and other quiet hours.
+            (
+                "usr_a",
+                "usr_b",
+                "urgent",
+                "digest",
+                Some(1380),
+                Some(360),
+                Some(0),
+                None,
+            ),
+            (
+                "usr_a",
+                "usr_b",
+                "normal",
+                "immediate",
+                Some(1380),
+                Some(360),
+                Some(0),
+                None,
+            ),
+            (
+                "usr_a",
+                "usr_b",
+                "none",
+                "off",
+                Some(1380),
+                Some(360),
+                Some(0),
+                None,
+            ),
+            // Cal, an ally only: defaults about Bea, an exception about Dee,
+            // quiet hours on both. Bea's id is lower.
+            (
+                "usr_c",
+                "usr_d",
+                "urgent",
+                "off",
+                Some(1200),
+                Some(240),
+                Some(60),
+                None,
+            ),
+            (
+                "usr_c",
+                "usr_d",
+                "normal",
+                "digest",
+                Some(1200),
+                Some(240),
+                Some(60),
+                None,
+            ),
+            (
+                "usr_c",
+                "usr_d",
+                "none",
+                "digest",
+                Some(1200),
+                Some(240),
+                Some(60),
+                None,
+            ),
+            (
+                "usr_c",
+                "usr_b",
+                "urgent",
+                "immediate",
+                Some(1260),
+                Some(300),
+                None,
+                None,
+            ),
+            (
+                "usr_c",
+                "usr_b",
+                "normal",
+                "digest",
+                Some(1260),
+                Some(300),
+                None,
+                None,
+            ),
+            (
+                "usr_c",
+                "usr_b",
+                "none",
+                "off",
+                Some(1260),
+                Some(300),
+                None,
+                None,
+            ),
+            // Eve: one row only, no quiet hours.
+            ("usr_e", "usr_b", "urgent", "off", None, None, None, None),
+            // Fay, without quiet hours on her own rows: Bea's
+            // come next.
+            ("usr_f", "usr_f", "urgent", "digest", None, None, None, None),
+            (
+                "usr_f",
+                "usr_b",
+                "urgent",
+                "immediate",
+                Some(60),
+                Some(120),
+                Some(0),
+                None,
+            ),
+        ];
+        for id in ["usr_a", "usr_b", "usr_c", "usr_d", "usr_e", "usr_f"] {
+            sqlx::query(
+                "INSERT INTO users (id, email, display_name, created_at) VALUES ($1, $2, $1, 1)",
+            )
+            .bind(id)
+            .bind(format!("{id}@x"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        for (user, member, u, mode, start, end, tz, name) in old {
+            sqlx::query(
+                "INSERT INTO notification_prefs (user_id, member_id, urgency, channel, mode,
+                     quiet_start_min, quiet_end_min, tz_offset_min, tz_name)
+                 VALUES ($1, $2, $3, 'email', $4, $5, $6, $7, $8)",
+            )
+            .bind(*user)
+            .bind(*member)
+            .bind(*u)
+            .bind(*mode)
+            .bind(*start)
+            .bind(*end)
+            .bind(*tz)
+            .bind(name.map(str::to_owned))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        // A row for the channel nothing ever read.
+        sqlx::query(
+            "INSERT INTO notification_prefs (user_id, member_id, urgency, channel, mode)
+             VALUES ('usr_e', 'usr_d', 'urgent', 'web_push', 'off')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        // Queued notifications: pending immediate (owed a push), pushed,
+        // in the digest, sent.
+        for (id, status, mode, pushed) in [
+            ("n1", "pending", "immediate", None),
+            ("n2", "pending", "immediate", Some(5)),
+            ("n3", "pending", "digest", None),
+            ("n4", "sent", "immediate", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO notifications (id, recipient_id, channel, urgency, status,
+                     created_at, mode, due_at, next_attempt_at, pushed_at)
+                 VALUES ($1, 'usr_a', 'email', 'urgent', $2, 1, $3, 7, 7, $4)",
+            )
+            .bind(id)
+            .bind(status)
+            .bind(mode)
+            .bind(pushed)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+
+        db.migrate().await.unwrap();
+
+        // Every pair: the same email modes, push exactly where the email
+        // was immediate. Pairs with no rows had the built-in defaults.
+        let pool = db.pool();
+        let people = ["usr_a", "usr_b", "usr_c", "usr_d", "usr_e", "usr_f"];
+        for user in people {
+            for member in people {
+                let c = notif::choices_for(pool, &UserId::new(user), &UserId::new(member))
+                    .await
+                    .unwrap();
+                for u in [Urgency::Urgent, Urgency::Normal, Urgency::None] {
+                    let was = old
+                        .iter()
+                        .find(|o| o.0 == user && o.1 == member && o.2 == u.as_str())
+                        .map_or(default_mode(u), |o| Mode::parse(o.3).unwrap());
+                    let now = c.get(u);
+                    assert_eq!(now.email, was, "{user} about {member}, {u}");
+                    assert_eq!(
+                        now.push,
+                        was == Mode::Immediate,
+                        "{user} about {member}, {u}: push"
+                    );
+                }
+            }
+        }
+        // Rows that only repeated the defaults left no exception.
+        let exceptions: Vec<(String, String)> = sqlx::query(
+            "SELECT DISTINCT user_id, member_id FROM notification_exceptions
+             ORDER BY user_id, member_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get("user_id"), r.get("member_id")))
+        .collect();
+        let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            exceptions,
+            pairs(&[
+                ("usr_a", "usr_b"),
+                ("usr_c", "usr_d"),
+                ("usr_e", "usr_b"),
+                ("usr_f", "usr_f")
+            ])
+        );
+        let n: i64 = sqlx::query("SELECT COUNT(*) AS n FROM notification_exceptions")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(n, 12, "each exception has all three urgencies");
+        let n: i64 = sqlx::query("SELECT COUNT(*) AS n FROM notification_defaults")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(n, 0, "everyone starts on the built-in default");
+
+        // Quiet hours: one set each. Ann's own; Cal's from Bea (lowest
+        // id), the missing offset as 0; Eve none; Fay's own rows had none,
+        // so Bea's.
+        let q = |user: &'static str| {
+            let pool = pool.clone();
+            async move { notif::get_quiet(&pool, &UserId::new(user)).await.unwrap() }
+        };
+        assert_eq!(
+            q("usr_a").await,
+            Some(QuietHours {
+                start_min: 1320,
+                end_min: 420,
+                tz_offset_min: -360,
+                time_zone: Some("America/Chicago".into())
+            })
+        );
+        assert_eq!(
+            q("usr_c").await,
+            Some(QuietHours {
+                start_min: 1260,
+                end_min: 300,
+                tz_offset_min: 0,
+                time_zone: None
+            })
+        );
+        assert_eq!(q("usr_e").await, None);
+        assert_eq!(q("usr_f").await.map(|q| q.start_min), Some(60));
+        assert_eq!(q("usr_b").await, None);
+
+        // Queued notifications keep their push.
+        let owed: Vec<String> =
+            sqlx::query("SELECT id FROM notifications WHERE push_due_at IS NOT NULL ORDER BY id")
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get("id"))
+                .collect();
+        assert_eq!(owed, ["n1"]);
+        let due: i64 = sqlx::query("SELECT push_due_at FROM notifications WHERE id = 'n1'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            .get("push_due_at");
+        assert_eq!(due, 7);
+        assert!(!table_names(&db)
+            .await
+            .iter()
+            .any(|t| t == "notification_prefs"));
     }
 
     #[test]
