@@ -339,6 +339,10 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         )
         // Preferences.
         .route(
+            "/v1/me/notification-settings",
+            get(prefs::get_settings).put(prefs::put_settings),
+        )
+        .route(
             "/v1/me/notification-prefs",
             get(prefs::get_prefs).put(prefs::put_prefs),
         )

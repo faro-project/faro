@@ -7,11 +7,15 @@
 //! 1. [`dispatch`]: fan every new alert (and report) out to its recipients
 //!    (the member, the member's **active** allies, and an alert's extra
 //!    recipient: the ally who was just removed; minus an alert's skip
-//!    recipient: the ally who was just added and is told by a notice). Each recipient's preference
-//!    for that member and urgency picks `immediate`, `digest` or `off`
-//!    (defaults: urgent → immediate, normal → digest, none → never);
-//!    tamper-class alerts cannot be `off` and fall back to `digest`
-//!    ([`policy::effective_mode`]). Quiet hours push the due time out, a
+//!    recipient: the ally who was just added and is told by a notice).
+//!    What applies to a recipient about that member is their exception for
+//!    the member if they made one, else their default
+//!    ([`notif::choices_for`]): per urgency an email mode (`immediate`,
+//!    `digest` or `off`) and a push switch. Built in: urgent → immediate
+//!    and push, normal → digest, none → never, no push for either.
+//!    Tamper-class alerts cannot be `off` and fall back to `digest`
+//!    ([`policy::delivery`]), whatever push does. Quiet hours (one set per
+//!    person, [`notif::get_quiet`]) push the due time out, a
 //!    tamper-class notification's by at most
 //!    [`policy::MAX_TAMPER_QUIET_HOLD_MS`] in all. A tamper-class alert also
 //!    goes to an ally whose link ended after it was raised, and one queued
@@ -23,7 +27,20 @@
 //!    single email once their oldest pending item is an hour old. Checked
 //!    every minute, so the hourly cadence survives restarts (a fixed hourly
 //!    timer would never fire on an instance restarted more often than that).
+//!//! 4. [`send_pushes`]: wake the phones of people who want a push for an
+//!    alert whose email is in the digest or off.
 //!
+//! **Push** ([`crate::push`]) is a choice of its own. A notification owes a
+//! push (`push_due_at`) when the recipient's switch for that urgency is on
+//! and the instance has a relay. With an immediate email the push goes out
+//! with it, so the email's merging and interval limit it, as they always
+//! have. Otherwise [`send_pushes`] sends it after quiet hours, at most one
+//! wake per person per [`policy::PUSH_MIN_INTERVAL_MS`]. A push never
+//! replaces an email, never delays one and never fails one. Notices that
+//! are not alerts (reach outs and other group notices, admin log entries)
+//! owe a push exactly when they are emailed right away, as before.
+//!
+
 //! **Merged urgent alerts.** The first urgent alert about a member is sent at
 //! once. Further urgent, non-tamper alerts within [`URGENT_MERGE_WINDOW_MS`] of
 //! that email wait and go out together when the window ends (a block list
@@ -279,23 +296,28 @@ async fn fan_out(
         }
     }
     let mut created = 0;
+    let can_push = state.push_sender().is_some();
     for r in &recipients {
-        let prefs = notif::get_prefs(&mut *tx, r, member).await?;
+        let choices = notif::choices_for(&mut *tx, r, member).await?;
+        let quiet = notif::get_quiet(&mut *tx, r).await?;
         // Telling a removed ally about their removal cannot be switched off
         // either: that notice is the whole point (§3.7).
         let floor = tamper || extra == Some(r);
-        let mode = policy::effective_mode(prefs.stored_mode(urgency), urgency, floor);
-        let quiet = policy::quiet_until(now, prefs.quiet.as_ref());
+        let d = policy::delivery(choices.get(urgency), urgency, floor);
+        let quiet = policy::quiet_until(now, quiet.as_ref());
         let due = policy::hold_until(now, now, quiet, floor).unwrap_or(now);
+        // An instance without a relay owes nobody a push.
+        let push_due_at_ms = (d.push && can_push).then_some(due);
         if notif::insert(
             &mut *tx,
             &NewNotification {
                 target,
                 recipient: r,
                 urgency,
-                mode: (mode != Mode::Off).then_some(mode),
+                mode: (d.email != Mode::Off).then_some(d.email),
                 due_at_ms: due,
                 now_ms: now,
+                push_due_at_ms,
             },
         )
         .await?
@@ -974,7 +996,7 @@ fn admin_log_text(
 /// ([`crate::groups::QUIET_BYPASS_DETAIL`]).
 async fn quiet_deferral(
     state: &AppState,
-    cache: &mut HashMap<(UserId, UserId), Option<i64>>,
+    cache: &mut HashMap<UserId, Option<i64>>,
     n: &DueNotification,
     now: i64,
 ) -> Result<Option<i64>, AppError> {
@@ -984,14 +1006,13 @@ async fn quiet_deferral(
     }) {
         return Ok(None);
     }
-    let (recipient, member) = (&n.recipient_id, &n.member_id);
-    let key = (recipient.clone(), member.clone());
-    let quiet = match cache.get(&key) {
+    let recipient = &n.recipient_id;
+    let quiet = match cache.get(recipient) {
         Some(v) => *v,
         None => {
-            let prefs = notif::get_prefs(state.db().pool(), recipient, member).await?;
-            let v = policy::quiet_until(now, prefs.quiet.as_ref());
-            cache.insert(key, v);
+            let q = notif::get_quiet(state.db().pool(), recipient).await?;
+            let v = policy::quiet_until(now, q.as_ref());
+            cache.insert(recipient.clone(), v);
             v
         }
     };
@@ -1250,10 +1271,11 @@ pub async fn send_immediate(state: &AppState) -> Result<SendSummary, AppError> {
     Ok(s)
 }
 
-/// Wake the phones of everyone about to be emailed ([`crate::push`]),
-/// once per notification. It runs before the emails so a phone isn't kept
-/// waiting on the mail server, and it never fails the pass: a push is an
-/// extra, and the email is how people are told.
+/// Wake the phones of everyone about to be emailed whose notification owes
+/// a push ([`crate::push`]), once per notification. A notification whose
+/// push is switched off owes none. It runs before the emails so a phone
+/// isn't kept waiting on the mail server, and it never fails the pass: a
+/// push is an extra, and the email is how people are told.
 async fn push_for(state: &AppState, items: &[SendItem], now: i64) {
     if state.push_sender().is_none() {
         return;
@@ -1261,7 +1283,11 @@ async fn push_for(state: &AppState, items: &[SendItem], now: i64) {
     let mut wakes = Vec::new();
     let mut ids = Vec::new();
     for item in items {
-        let fresh: Vec<&DueNotification> = item.rows().into_iter().filter(|n| !n.pushed).collect();
+        let fresh: Vec<&DueNotification> = item
+            .rows()
+            .into_iter()
+            .filter(|n| n.push_owed && !n.pushed)
+            .collect();
         let Some(first) = fresh.first() else { continue };
         wakes.push(crate::push::Wake {
             recipient: first.recipient_id.clone(),
@@ -1282,6 +1308,87 @@ async fn push_for(state: &AppState, items: &[SendItem], now: i64) {
             tracing::error!(error = %e, "cannot record a push");
         }
     }
+}
+
+/// Notifications whose pushes are considered per pass.
+const PUSH_BATCH: i64 = 500;
+
+/// Send the pushes that ride no email: for notifications whose email is in
+/// the digest or off, and whose recipient wants a phone woken for them.
+/// Runs with the immediate sender. Each recipient's quiet hours hold these
+/// as they hold an immediate email (a tamper-class one for at most
+/// [`policy::MAX_TAMPER_QUIET_HOLD_MS`]), and someone who may no longer
+/// hear about the member is not woken ([`undeliverable`]).
+///
+/// **The limit.** One person gets at most one such wake per
+/// [`policy::PUSH_MIN_INTERVAL_MS`], counting every push they were sent
+/// (those that rode an email too). What comes due meanwhile waits until
+/// the interval ends and then goes as one wake, urgent if any of it is.
+/// So a burst of alerts is one push, and then at most one more every two
+/// minutes while it lasts.
+///
+/// Best effort, like every push: a failure is logged, the notification is
+/// marked pushed anyway, and nothing here touches an email.
+pub async fn send_pushes(state: &AppState) -> Result<usize, AppError> {
+    if state.push_sender().is_none() {
+        return Ok(0);
+    }
+    let now = state.now_ms();
+    let batch = notif::push_due(state.db().pool(), now, PUSH_BATCH).await?;
+    for id in &batch.unreadable {
+        tracing::error!(notification = %id, "cannot read a due push; postponed");
+        notif::defer_push(
+            state.db().pool(),
+            id,
+            now.saturating_add(UNREADABLE_RETRY_MS),
+        )
+        .await?;
+    }
+    let mut quiet = HashMap::new();
+    let mut by_recipient: BTreeMap<String, Vec<DueNotification>> = BTreeMap::new();
+    for n in batch.rows {
+        if undeliverable(&n) {
+            notif::suppress(state.db().pool(), &n.id).await?;
+            continue;
+        }
+        if let Some(until) = quiet_deferral(state, &mut quiet, &n, now).await? {
+            notif::defer_push(state.db().pool(), &n.id, until).await?;
+            continue;
+        }
+        by_recipient
+            .entry(n.recipient_id.as_str().to_owned())
+            .or_default()
+            .push(n);
+    }
+    let mut wakes = Vec::new();
+    let mut ids = Vec::new();
+    for rows in by_recipient.into_values() {
+        let recipient = rows[0].recipient_id.clone();
+        let since = now.saturating_sub(policy::PUSH_MIN_INTERVAL_MS);
+        let last = notif::last_pushed(state.db().pool(), &recipient, since).await?;
+        if let Some(until) = policy::push_hold_until(now, last) {
+            for n in &rows {
+                notif::defer_push(state.db().pool(), &n.id, until).await?;
+            }
+            continue;
+        }
+        wakes.push(crate::push::Wake {
+            recipient,
+            urgent: rows.iter().any(|n| n.urgency == Urgency::Urgent),
+        });
+        ids.extend(rows.into_iter().map(|n| n.id));
+    }
+    let woken = wakes.len();
+    if woken > 0 {
+        if let Err(e) = crate::push::wake_all(state, wakes).await {
+            tracing::error!(error = %e, "push pass failed");
+        }
+        for id in &ids {
+            crate::db::repo::push::mark_notification_pushed(state.db().pool(), id, now).await?;
+        }
+    }
+    unreadable_error(batch.unreadable.len())?;
+    Ok(woken)
 }
 
 /// One email for several notifications about the same member.
@@ -1787,6 +1894,7 @@ mod tests {
             admin_log: None,
             group_notice: None,
             pushed: false,
+            push_owed: false,
         }
     }
 

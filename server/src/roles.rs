@@ -70,6 +70,8 @@ pub(crate) async fn tell(
                 mode: Some(Mode::Immediate),
                 due_at_ms: now,
                 now_ms: now,
+                // Woken with the email, as always.
+                push_due_at_ms: Some(now),
             },
         )
         .await?;

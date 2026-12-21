@@ -8,7 +8,7 @@
 
 use super::admin_log::{Action, Via};
 use super::{parse_col, parse_opt_col};
-use crate::notify::policy::{Mode, QuietHours};
+use crate::notify::policy::{Choice, Choices, Mode, QuietHours};
 use crate::tokens::new_hex_id;
 use faro_proto::{DeviceId, Urgency, UserId};
 use sqlx::{Any, Executor, Row};
@@ -33,6 +33,9 @@ pub struct NewNotification<'a> {
     pub mode: Option<Mode>,
     pub due_at_ms: i64,
     pub now_ms: i64,
+    /// A push is owed from this time on: with the email if it is immediate,
+    /// on its own otherwise. `None`: no push.
+    pub push_due_at_ms: Option<i64>,
 }
 
 /// Insert unless this recipient already has a row for this target.
@@ -53,8 +56,8 @@ pub async fn insert<'e>(
     let r = sqlx::query(
         "INSERT INTO notifications (id, alert_id, report_id, admin_log_id, group_notice_id,
                                     recipient_id, channel, urgency, status, attempts,
-                                    created_at, mode, due_at, next_attempt_at)
-         VALUES ($1, $2, $3, $4, $11, $5, 'email', $6, $7, 0, $8, $9, $10, $10)
+                                    created_at, mode, due_at, next_attempt_at, push_due_at)
+         VALUES ($1, $2, $3, $4, $11, $5, 'email', $6, $7, 0, $8, $9, $10, $10, $12)
          ON CONFLICT DO NOTHING",
     )
     .bind(new_hex_id())
@@ -68,6 +71,7 @@ pub async fn insert<'e>(
     .bind(mode.as_str())
     .bind(n.due_at_ms)
     .bind(group_notice_id)
+    .bind(n.push_due_at_ms)
     .execute(e)
     .await?;
     Ok(r.rows_affected() == 1)
@@ -116,6 +120,8 @@ pub struct DueNotification {
     pub group_notice: Option<GroupNoticeInfo>,
     /// The push for this notification already went out ([`crate::push`]).
     pub pushed: bool,
+    /// A push is still owed for it (`push_due_at`).
+    pub push_owed: bool,
 }
 
 /// What a notification about a group needs to word it: never the group.
@@ -210,17 +216,12 @@ pub struct DueBatch {
     pub unreadable: Vec<String>,
 }
 
-/// Due pending notifications of one mode, **round-robin by member**: every
-/// member's oldest row comes before any member's second, so one member's
-/// flood cannot starve the others. Oldest first within a member.
-pub async fn due<'e>(
-    e: impl Executor<'e, Database = Any>,
-    mode: Mode,
-    now_ms: i64,
-    limit: i64,
-) -> Result<DueBatch, sqlx::Error> {
-    let rows = sqlx::query(
+/// The columns and joins [`due`] and [`push_due`] read a due notification
+/// with ([`due_row`]).
+macro_rules! due_select {
+    () => {
         "SELECT n.id, n.recipient_id, n.urgency, n.attempts, n.created_at, n.pushed_at,
+                n.push_due_at,
                 r.email AS recipient_email, r.disabled AS recipient_disabled,
                 COALESCE(a.member_id, rp.member_id, al.user_id, gn.recipient_id) AS member_id,
                 COALESCE(a.device_id, rp.device_id) AS device_id,
@@ -262,18 +263,60 @@ pub async fn due<'e>(
          LEFT JOIN devices d ON d.id = COALESCE(a.device_id, rp.device_id)
          LEFT JOIN users ab ON ab.id = a.about_user_id
          LEFT JOIN users act ON act.id = al.actor_id
-         WHERE n.status = 'pending' AND n.mode = $1 AND n.due_at <= $2
+"
+    };
+}
+
+/// Due pending notifications of one mode, **round-robin by member**: every
+/// member's oldest row comes before any member's second, so one member's
+/// flood cannot starve the others. Oldest first within a member.
+pub async fn due<'e>(
+    e: impl Executor<'e, Database = Any>,
+    mode: Mode,
+    now_ms: i64,
+    limit: i64,
+) -> Result<DueBatch, sqlx::Error> {
+    let rows = sqlx::query(concat!(
+        due_select!(),
+        " WHERE n.status = 'pending' AND n.mode = $1 AND n.due_at <= $2
            AND n.next_attempt_at <= $2
          ORDER BY rn, n.created_at, n.id
-         LIMIT $3",
-    )
+         LIMIT $3"
+    ))
     .bind(mode.as_str())
     .bind(now_ms)
     .bind(limit)
     .fetch_all(e)
     .await?;
+    read_batch(&rows)
+}
+
+/// Notifications whose push is due and rides no email: their email is in
+/// the digest, was switched off, or has gone. A pending immediate email
+/// carries its own push ([`crate::notify::send_immediate`]). Round-robin by
+/// member, as [`due`].
+pub async fn push_due<'e>(
+    e: impl Executor<'e, Database = Any>,
+    now_ms: i64,
+    limit: i64,
+) -> Result<DueBatch, sqlx::Error> {
+    let rows = sqlx::query(concat!(
+        due_select!(),
+        " WHERE n.push_due_at IS NOT NULL AND n.push_due_at <= $1 AND n.pushed_at IS NULL
+           AND NOT (n.status = 'pending' AND n.mode = 'immediate')
+         ORDER BY rn, n.created_at, n.id
+         LIMIT $2"
+    ))
+    .bind(now_ms)
+    .bind(limit)
+    .fetch_all(e)
+    .await?;
+    read_batch(&rows)
+}
+
+fn read_batch(rows: &[sqlx::any::AnyRow]) -> Result<DueBatch, sqlx::Error> {
     let mut batch = DueBatch::default();
-    for r in &rows {
+    for r in rows {
         match due_row(r) {
             Ok(n) => batch.rows.push(n),
             Err(e) => {
@@ -327,6 +370,7 @@ fn due_row(r: &sqlx::any::AnyRow) -> Result<DueNotification, sqlx::Error> {
         alert_created_at_ms: r.try_get("alert_created_at")?,
         admin_log,
         pushed: r.try_get::<Option<i64>, _>("pushed_at")?.is_some(),
+        push_owed: r.try_get::<Option<i64>, _>("push_due_at")?.is_some(),
         group_notice: r
             .try_get::<Option<String>, _>("group_kind")?
             .map(|kind| {
@@ -348,7 +392,7 @@ pub async fn mark_sent<'e>(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE notifications SET status = 'sent', sent_at = $1, attempts = attempts + 1,
-                                  last_error = NULL
+                                  last_error = NULL, push_due_at = NULL
          WHERE id = $2 AND status = 'pending'",
     )
     .bind(now_ms)
@@ -420,17 +464,54 @@ pub async fn defer<'e>(
     Ok(())
 }
 
+/// Drop a notification that must not be sent: its email, and any push it
+/// still owes.
 pub async fn suppress<'e>(
     e: impl Executor<'e, Database = Any>,
     id: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE notifications SET status = 'suppressed' WHERE id = $1 AND status = 'pending'",
+        "UPDATE notifications
+         SET status = CASE WHEN status = 'pending' THEN 'suppressed' ELSE status END,
+             push_due_at = NULL
+         WHERE id = $1",
     )
     .bind(id)
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// Hold a push that rides no email until `at_ms` (quiet hours, or the
+/// limit on pushes).
+pub async fn defer_push<'e>(
+    e: impl Executor<'e, Database = Any>,
+    id: &str,
+    at_ms: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE notifications SET push_due_at = $1 WHERE id = $2 AND push_due_at IS NOT NULL",
+    )
+    .bind(at_ms)
+    .bind(id)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// When `recipient` was last sent a push, if at or after `since_ms`.
+pub async fn last_pushed<'e>(
+    e: impl Executor<'e, Database = Any>,
+    recipient: &UserId,
+    since_ms: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT MAX(pushed_at) FROM notifications WHERE recipient_id = $1 AND pushed_at >= $2",
+    )
+    .bind(recipient.as_str())
+    .bind(since_ms)
+    .fetch_one(e)
+    .await
 }
 
 /// A pending notification about one member (see [`pending_about_member`]).
@@ -443,9 +524,10 @@ pub struct PendingAbout {
 }
 
 /// `recipient`'s pending notifications about `member`'s alerts and reports,
-/// except the notice telling them about their removal itself. When an
-/// ally's link ends, [`crate::notify::link_ended`] suppresses those it
-/// shouldn't send any more.
+/// and those that still owe a push, except the notice telling them about
+/// their removal itself. When an ally's link ends,
+/// [`crate::notify::link_ended`] suppresses those it shouldn't send any
+/// more.
 pub async fn pending_about_member<'e>(
     e: impl Executor<'e, Database = Any>,
     recipient: &UserId,
@@ -456,7 +538,7 @@ pub async fn pending_about_member<'e>(
          FROM notifications n
          LEFT JOIN alerts a ON a.id = n.alert_id
          LEFT JOIN reports rp ON rp.id = n.report_id
-         WHERE n.recipient_id = $1 AND n.status = 'pending'
+         WHERE n.recipient_id = $1 AND (n.status = 'pending' OR n.push_due_at IS NOT NULL)
            AND ((a.member_id = $2
                  AND (a.extra_recipient_id IS NULL OR a.extra_recipient_id <> $1))
                 OR rp.member_id = $2)",
@@ -511,98 +593,220 @@ pub async fn delivery_counts<'e>(
     })
 }
 
-/// One recipient's preferences about one member.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RecipientPrefs {
-    pub urgent: Option<Mode>,
-    pub normal: Option<Mode>,
-    pub none: Option<Mode>,
-    pub quiet: Option<QuietHours>,
+/// A person's stored default, per urgency; the built-in choice where
+/// nothing is stored.
+pub async fn get_default<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+) -> Result<Choices, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT urgency, email_mode, push FROM notification_defaults WHERE user_id = $1",
+    )
+    .bind(user.as_str())
+    .fetch_all(e)
+    .await?;
+    let mut c = Choices::builtin();
+    for r in &rows {
+        let (u, choice) = choice_row(r)?;
+        c.set(u, choice);
+    }
+    Ok(c)
 }
 
-impl RecipientPrefs {
-    /// The stored mode for an urgency (None: use the default).
-    pub fn stored_mode(&self, u: Urgency) -> Option<Mode> {
-        match u {
-            Urgency::Urgent => self.urgent,
-            Urgency::Normal => self.normal,
-            Urgency::None => self.none,
+fn choice_row(r: &sqlx::any::AnyRow) -> Result<(Urgency, Choice), sqlx::Error> {
+    Ok((
+        parse_col(r, "urgency", Urgency::parse)?,
+        Choice {
+            email: parse_col(r, "email_mode", Mode::parse)?,
+            push: r.try_get::<i64, _>("push")? != 0,
+        },
+    ))
+}
+
+/// Every exception `user` has, by member, in member id order. An exception
+/// is stored with all three urgencies; a missing row (which nothing writes)
+/// would take the built-in choice.
+pub async fn exceptions_of<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+) -> Result<Vec<(UserId, Choices)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT member_id, urgency, email_mode, push FROM notification_exceptions
+         WHERE user_id = $1 ORDER BY member_id",
+    )
+    .bind(user.as_str())
+    .fetch_all(e)
+    .await?;
+    let mut out: Vec<(UserId, Choices)> = Vec::new();
+    for r in &rows {
+        let member = UserId::new(r.try_get::<String, _>("member_id")?);
+        let (u, choice) = choice_row(r)?;
+        match out.last_mut() {
+            Some((m, c)) if *m == member => c.set(u, choice),
+            _ => {
+                let mut c = Choices::builtin();
+                c.set(u, choice);
+                out.push((member, c));
+            }
         }
     }
+    Ok(out)
 }
 
-pub async fn get_prefs<'e>(
+/// What applies to `user` hearing about `member`: their exception for
+/// `member` if they have one, else their default. One query.
+pub async fn choices_for<'e>(
     e: impl Executor<'e, Database = Any>,
     user: &UserId,
     member: &UserId,
-) -> Result<RecipientPrefs, sqlx::Error> {
+) -> Result<Choices, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT urgency, mode, quiet_start_min, quiet_end_min, tz_offset_min, tz_name
-         FROM notification_prefs WHERE user_id = $1 AND member_id = $2 AND channel = 'email'",
+        "SELECT 1 AS exception, urgency, email_mode, push FROM notification_exceptions
+         WHERE user_id = $1 AND member_id = $2
+         UNION ALL
+         SELECT 0 AS exception, urgency, email_mode, push FROM notification_defaults
+         WHERE user_id = $1",
     )
     .bind(user.as_str())
     .bind(member.as_str())
     .fetch_all(e)
     .await?;
-    let mut p = RecipientPrefs::default();
+    let mut default = Choices::builtin();
+    let mut exception: Option<Choices> = None;
     for r in &rows {
-        let u = parse_col(r, "urgency", Urgency::parse)?;
-        let m = parse_col(r, "mode", Mode::parse)?;
-        match u {
-            Urgency::Urgent => p.urgent = Some(m),
-            Urgency::Normal => p.normal = Some(m),
-            Urgency::None => p.none = Some(m),
-        }
-        let start: Option<i64> = r.try_get("quiet_start_min")?;
-        let end: Option<i64> = r.try_get("quiet_end_min")?;
-        let tz: Option<i64> = r.try_get("tz_offset_min")?;
-        let tz_name: Option<String> = r.try_get("tz_name")?;
-        if let (Some(s), Some(e)) = (start, end) {
-            let q = QuietHours {
-                start_min: u16::try_from(s).unwrap_or(0),
-                end_min: u16::try_from(e).unwrap_or(0),
-                tz_offset_min: i16::try_from(tz.unwrap_or(0)).unwrap_or(0),
-                time_zone: tz_name,
-            };
-            // Stored values were validated on write; anything else is
-            // corruption and is ignored rather than mis-scheduling mail.
-            if q.is_valid() {
-                p.quiet = Some(q);
-            }
+        let (u, choice) = choice_row(r)?;
+        if r.try_get::<i64, _>("exception")? != 0 {
+            exception
+                .get_or_insert_with(Choices::builtin)
+                .set(u, choice);
+        } else {
+            default.set(u, choice);
         }
     }
-    Ok(p)
+    Ok(crate::notify::policy::resolve(default, exception))
 }
 
-/// Replace a recipient's preferences about a member (all three urgencies
-/// share the quiet hours).
-pub async fn put_prefs(
+/// A person's quiet hours, if they set any. They hold emails and pushes
+/// about everyone alike.
+pub async fn get_quiet<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+) -> Result<Option<QuietHours>, sqlx::Error> {
+    let Some(r) = sqlx::query(
+        "SELECT start_min, end_min, tz_offset_min, tz_name FROM notification_quiet_hours
+         WHERE user_id = $1",
+    )
+    .bind(user.as_str())
+    .fetch_optional(e)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let q = QuietHours {
+        start_min: u16::try_from(r.try_get::<i64, _>("start_min")?).unwrap_or(0),
+        end_min: u16::try_from(r.try_get::<i64, _>("end_min")?).unwrap_or(0),
+        tz_offset_min: i16::try_from(r.try_get::<i64, _>("tz_offset_min")?).unwrap_or(0),
+        time_zone: r.try_get("tz_name")?,
+    };
+    // Stored values were validated on write; anything else is corruption
+    // and is ignored rather than mis-scheduling mail.
+    Ok(q.is_valid().then_some(q))
+}
+
+/// Replace a person's default (all three urgencies).
+pub async fn put_default(
+    conn: &mut sqlx::AnyConnection,
+    user: &UserId,
+    c: &Choices,
+) -> Result<(), sqlx::Error> {
+    for u in [Urgency::Urgent, Urgency::Normal, Urgency::None] {
+        let choice = c.get(u);
+        sqlx::query(
+            "INSERT INTO notification_defaults (user_id, urgency, email_mode, push)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (user_id, urgency) DO UPDATE SET
+                email_mode = excluded.email_mode, push = excluded.push",
+        )
+        .bind(user.as_str())
+        .bind(u.as_str())
+        .bind(choice.email.as_str())
+        .bind(i64::from(choice.push))
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Create or replace `user`'s exception for `member` (all three urgencies).
+pub async fn put_exception(
     conn: &mut sqlx::AnyConnection,
     user: &UserId,
     member: &UserId,
-    modes: [(Urgency, Mode); 3],
-    quiet: Option<QuietHours>,
+    c: &Choices,
 ) -> Result<(), sqlx::Error> {
-    for (u, m) in modes {
+    for u in [Urgency::Urgent, Urgency::Normal, Urgency::None] {
+        let choice = c.get(u);
         sqlx::query(
-            "INSERT INTO notification_prefs (user_id, member_id, urgency, channel, mode,
-                                             quiet_start_min, quiet_end_min, tz_offset_min, tz_name)
-             VALUES ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
-             ON CONFLICT (user_id, member_id, urgency, channel) DO UPDATE SET
-                mode = excluded.mode, quiet_start_min = excluded.quiet_start_min,
-                quiet_end_min = excluded.quiet_end_min, tz_offset_min = excluded.tz_offset_min,
-                tz_name = excluded.tz_name",
+            "INSERT INTO notification_exceptions (user_id, member_id, urgency, email_mode, push)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (user_id, member_id, urgency) DO UPDATE SET
+                email_mode = excluded.email_mode, push = excluded.push",
         )
         .bind(user.as_str())
         .bind(member.as_str())
         .bind(u.as_str())
-        .bind(m.as_str())
-        .bind(quiet.as_ref().map(|q| i64::from(q.start_min)))
-        .bind(quiet.as_ref().map(|q| i64::from(q.end_min)))
-        .bind(quiet.as_ref().map(|q| i64::from(q.tz_offset_min)))
-        .bind(quiet.as_ref().and_then(|q| q.time_zone.clone()))
+        .bind(choice.email.as_str())
+        .bind(i64::from(choice.push))
         .execute(&mut *conn)
         .await?;
+    }
+    Ok(())
+}
+
+/// Remove `user`'s exception for `member`: they follow the default again.
+pub async fn delete_exception<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+    member: &UserId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM notification_exceptions WHERE user_id = $1 AND member_id = $2")
+        .bind(user.as_str())
+        .bind(member.as_str())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Set or clear a person's quiet hours.
+pub async fn put_quiet<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+    quiet: Option<&QuietHours>,
+) -> Result<(), sqlx::Error> {
+    match quiet {
+        None => {
+            sqlx::query("DELETE FROM notification_quiet_hours WHERE user_id = $1")
+                .bind(user.as_str())
+                .execute(e)
+                .await?;
+        }
+        Some(q) => {
+            sqlx::query(
+                "INSERT INTO notification_quiet_hours
+                     (user_id, start_min, end_min, tz_offset_min, tz_name)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id) DO UPDATE SET
+                    start_min = excluded.start_min, end_min = excluded.end_min,
+                    tz_offset_min = excluded.tz_offset_min, tz_name = excluded.tz_name",
+            )
+            .bind(user.as_str())
+            .bind(i64::from(q.start_min))
+            .bind(i64::from(q.end_min))
+            .bind(i64::from(q.tz_offset_min))
+            .bind(q.time_zone.clone())
+            .execute(e)
+            .await?;
+        }
     }
     Ok(())
 }

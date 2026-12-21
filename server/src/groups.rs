@@ -33,17 +33,24 @@ use faro_proto::{Urgency, UserId};
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
 
-/// The mode and due time for a "normal" group notice to `recipient`: their
-/// preference about themself (default: the hourly digest, like any normal
-/// alert), after their quiet hours.
+/// The mode and due time for a "normal" group notice to `recipient`: the
+/// email choice that applies to alerts about themself (their exception for
+/// themself, else their default; built in: the hourly digest, like any
+/// normal alert), after their quiet hours. It wakes a phone when it is
+/// emailed right away, as before push was a choice.
 async fn delivery(
     conn: &mut sqlx::AnyConnection,
     recipient: &UserId,
     now_ms: i64,
 ) -> Result<(Option<Mode>, i64), sqlx::Error> {
-    let prefs = notif::get_prefs(&mut *conn, recipient, recipient).await?;
-    let mode = policy::effective_mode(prefs.stored_mode(Urgency::Normal), Urgency::Normal, false);
-    let due = policy::quiet_until(now_ms, prefs.quiet.as_ref()).unwrap_or(now_ms);
+    let choices = notif::choices_for(&mut *conn, recipient, recipient).await?;
+    let quiet = notif::get_quiet(&mut *conn, recipient).await?;
+    let mode = policy::effective_mode(
+        Some(choices.get(Urgency::Normal).email),
+        Urgency::Normal,
+        false,
+    );
+    let due = policy::quiet_until(now_ms, quiet.as_ref()).unwrap_or(now_ms);
     Ok(((mode != Mode::Off).then_some(mode), due))
 }
 
@@ -280,8 +287,9 @@ pub const QUIET_BYPASS_DETAIL: &str = "quiet_bypass";
 /// `reach_out` to `recipient` about `sender` (GROUPS.md §8.3, decision 4):
 /// **urgent**, immediate by default, and content-free ("*Sam* is reaching
 /// out"). The recipient may have moved `sender`'s reach outs to the digest
-/// or switched them off ([`group_messages::mode_for`]); otherwise their own
-/// choice for urgent notices applies. It waits for the end of their quiet
+/// or switched them off ([`group_messages::mode_for`]); otherwise the email
+/// choice for urgent alerts about themself applies. Sent right away, it
+/// wakes their phone, as before push was a choice. It waits for the end of their quiet
 /// hours unless they let `sender`'s reach outs through. Not tamper-class.
 pub async fn tell_reach_out(
     conn: &mut sqlx::AnyConnection,
@@ -289,16 +297,21 @@ pub async fn tell_reach_out(
     sender: &UserId,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
-    let prefs = notif::get_prefs(&mut *conn, recipient, recipient).await?;
+    let choices = notif::choices_for(&mut *conn, recipient, recipient).await?;
+    let quiet = notif::get_quiet(&mut *conn, recipient).await?;
     let mode = match group_messages::mode_for(&mut *conn, recipient, sender).await? {
         Some(m) => m,
-        None => policy::effective_mode(prefs.stored_mode(Urgency::Urgent), Urgency::Urgent, false),
+        None => policy::effective_mode(
+            Some(choices.get(Urgency::Urgent).email),
+            Urgency::Urgent,
+            false,
+        ),
     };
     let bypass = group_messages::has_bypass(&mut *conn, recipient, sender).await?;
     let due_at_ms = if bypass {
         now_ms
     } else {
-        policy::quiet_until(now_ms, prefs.quiet.as_ref()).unwrap_or(now_ms)
+        policy::quiet_until(now_ms, quiet.as_ref()).unwrap_or(now_ms)
     };
     group_notices::insert(
         conn,

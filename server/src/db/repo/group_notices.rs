@@ -151,6 +151,10 @@ pub async fn insert(
             mode: n.mode,
             due_at_ms: n.due_at_ms,
             now_ms: n.now_ms,
+            // As before push was a choice: a phone is woken when the email
+            // goes right away (ARCHITECTURE.md §5.4).
+            push_due_at_ms: (n.mode == Some(crate::notify::policy::Mode::Immediate))
+                .then_some(n.due_at_ms),
         },
     )
     .await?;
