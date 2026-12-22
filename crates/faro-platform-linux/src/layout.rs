@@ -30,8 +30,6 @@ pub const NOTICES_DIR: &str = "/usr/share/faro/notices";
 /// The table of the system's own session programs the agent checks
 /// (the portal, GNOME Shell, KWin, PipeWire; §5.4).
 pub const SESSION_PROGRAMS: &str = "/usr/share/faro/sessions.toml";
-/// The KWin script (§7.1).
-pub const KWIN_SCRIPT_DIR: &str = "/usr/share/faro/kwin";
 /// The agent's PipeWire client configuration (§5.3).
 pub const PIPEWIRE_CLIENT_CONF: &str = "/usr/share/faro/pipewire/client.conf";
 /// The GNOME Shell extension (§7.1).

@@ -9,6 +9,7 @@
 //! | The conversation on the session bus | `client` |
 //! | The process that makes the call KWin checks | `helper` |
 //! | Rounds, displays, the fallback | this module |
+//! | The app in front, from a script KWin runs | [`front`] |
 //!
 //! **One picture for each screen, when a capture is due.** Nothing is
 //! shown to the member, nothing is held open, and there is no token. The
@@ -61,11 +62,7 @@
 //!
 //! # Not done
 //!
-//! * **The app in front** (§7.1): a KWin script that tells the agent
-//!   which window is active. It belongs in this module, next to the
-//!   capture; until then the session has
-//!   [`crate::unavailable::NoForeground`]. [`rules::is_program`] and
-//!   `client::kwin` are the check it needs of who is calling.
+//! * For the app in front, see [`front`]'s own list.
 //! * A program that holds KWin's name without being KWin is logged, not
 //!   reported (§8.3, task T18), and the table of system programs of §5.4
 //!   (`sessions.toml`) isn't read: [`KWIN_PROGRAMS`] is built in.
@@ -81,6 +78,7 @@
 //! * Run on KWin 5.27.11 only, headless, without the rest of Plasma
 //!   (docs/LINUX.md §19). Never on Plasma 5.24 or 6.
 
+pub mod front;
 pub mod proto;
 pub mod rules;
 

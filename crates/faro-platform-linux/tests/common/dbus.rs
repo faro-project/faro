@@ -527,6 +527,31 @@ impl Stranger {
             .expect("emit");
     }
 
+    /// Its own address on the bus.
+    pub fn address(&self) -> String {
+        self.conn.unique_name().expect("a name").to_string()
+    }
+
+    /// Call a method of `to`'s. The answer's error, if it is one.
+    pub fn call<B>(
+        &self,
+        to: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+        body: &B,
+    ) -> Result<zbus::Message, String>
+    where
+        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        self.rt
+            .block_on(
+                self.conn
+                    .call_method(Some(to), path, Some(interface), method, body),
+            )
+            .map_err(|e| e.to_string())
+    }
+
     /// Send a `Response` for `request` to everyone, as if the portal had.
     pub fn forge_response(&self, request: &str, code: u32) {
         let results: HashMap<&str, Value<'_>> = HashMap::new();

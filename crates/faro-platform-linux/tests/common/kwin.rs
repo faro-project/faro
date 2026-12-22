@@ -1,16 +1,24 @@
 //! A stand-in for KWin on a test's private session bus: its description
-//! of itself, with the list of screens, and `ScreenShot2`.
+//! of itself, with the list of screens, `ScreenShot2`, and `Scripting`.
 //!
 //! It answers as KWin 5.27.11 does (docs/LINUX.md §19): it looks up who
 //! is calling before anything else, answers with the picture's size and
 //! format, and writes the pixels to the pipe afterwards. It can also
 //! refuse, say nothing, stop halfway, and lie about sizes.
+//!
+//! It can't run a script. It reads the file it is given when it is told to
+//! run it, as KWin does, finds in it whom Faro's script calls, and then
+//! makes the calls the script would make. Scripts get KWin 5's numbers: how
+//! many there are already, so that two can clash.
 
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use faro_platform_linux::kde::front;
 use faro_platform_linux::kde::proto::{self, Image};
 use zbus::message::Header;
 use zbus::zvariant::{OwnedValue, Value};
@@ -85,7 +93,34 @@ pub struct State {
     pub callers: Vec<u32>,
     /// Pipe ends of pictures that stall, kept open.
     held: Vec<OwnedFd>,
+    pub scripts: Vec<FakeScript>,
+    /// The file of each `loadScript` that worked so far.
+    pub loads: Vec<PathBuf>,
+    /// How many scripts were unloaded.
+    pub unloads: u32,
+    /// So many more `loadScript` calls find the name still taken, as they
+    /// do for a moment after an unload.
+    pub name_taken: u32,
+    /// Scripts are run and say nothing, as one with a mistake in it.
+    pub mute: bool,
+    /// The window in front: class, desktop file, title, process.
+    pub front: [String; 4],
+    /// Calls to an agent that it refused, or that reached none.
+    pub refused: u32,
 }
+
+#[derive(Debug, Clone)]
+pub struct FakeScript {
+    pub name: String,
+    file: PathBuf,
+    /// Once it runs and is Faro's: the agent it calls, and which load.
+    calls: Option<(String, String)>,
+    told: u64,
+    running: bool,
+}
+
+/// How often a running script repeats itself.
+pub const BEAT: Duration = Duration::from_millis(100);
 
 type Shared = Arc<Mutex<State>>;
 
@@ -201,6 +236,183 @@ impl ScreenShot2 {
     }
 }
 
+fn blank(text: &str, name: &str) -> Option<String> {
+    let start = format!("var {name} = \"");
+    let rest = &text[text.find(&start)? + start.len()..];
+    Some(rest[..rest.find('"')?].to_owned())
+}
+
+/// What the running scripts of Faro's say now, as KWin's connection.
+fn say(state: &Shared, conn: &zbus::Connection) {
+    let calls: Vec<_> = {
+        let mut s = state.lock().unwrap();
+        if s.mute {
+            return;
+        }
+        let front = s.front.clone();
+        s.scripts
+            .iter_mut()
+            .filter(|f| f.running)
+            .filter_map(|f| {
+                let (agent, load) = f.calls.clone()?;
+                f.told += 1;
+                Some((agent, load, f.told.to_string(), front.clone()))
+            })
+            .collect()
+    };
+    for (agent, load, number, [class, desktop, title, pid]) in calls {
+        let (state, conn) = (state.clone(), conn.clone());
+        tokio::spawn(async move {
+            let answer = conn
+                .call_method(
+                    Some(agent.as_str()),
+                    front::AGENT_PATH,
+                    Some(front::AGENT_INTERFACE),
+                    "WindowInFront",
+                    &(load, number, class, desktop, title, pid),
+                )
+                .await;
+            if answer.is_err() {
+                state.lock().unwrap().refused += 1;
+            }
+        });
+    }
+}
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.kde.kwin.Scripting")]
+enum ScriptError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    FileError(String),
+}
+
+/// Run the script called `name`, unless it runs.
+fn run_script(state: &Shared, conn: &zbus::Connection, name: &str) -> Result<(), ScriptError> {
+    {
+        let mut s = state.lock().unwrap();
+        let Some(f) = s.scripts.iter_mut().find(|f| f.name == name && !f.running) else {
+            return Ok(());
+        };
+        let Ok(text) = std::fs::read_to_string(&f.file) else {
+            let file = f.file.display().to_string();
+            s.scripts.retain(|f| f.name != name);
+            return Err(ScriptError::FileError(format!("Could not open {file}")));
+        };
+        f.running = true;
+        f.calls = blank(&text, "AGENT").zip(blank(&text, "LOAD"));
+    }
+    say(state, conn);
+    Ok(())
+}
+
+/// The object of one script, at its number.
+struct Script {
+    state: Shared,
+    name: String,
+}
+
+#[zbus::interface(name = "org.kde.kwin.Script")]
+impl Script {
+    #[zbus(name = "run")]
+    async fn run(&self, #[zbus(connection)] conn: &zbus::Connection) -> Result<(), ScriptError> {
+        run_script(&self.state, conn, &self.name)
+    }
+}
+
+struct Scripting {
+    state: Shared,
+}
+
+#[zbus::interface(name = "org.kde.kwin.Scripting")]
+impl Scripting {
+    #[zbus(name = "loadScript")]
+    async fn load_script(
+        &self,
+        file: String,
+        name: String,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> i32 {
+        let id = {
+            let mut s = self.state.lock().unwrap();
+            if s.name_taken > 0 {
+                s.name_taken -= 1;
+                return -1;
+            }
+            if s.scripts.iter().any(|f| f.name == name) {
+                return -1;
+            }
+            let id = s.scripts.len();
+            s.loads.push(PathBuf::from(&file));
+            s.scripts.push(FakeScript {
+                name: name.clone(),
+                file: file.into(),
+                calls: None,
+                told: 0,
+                running: false,
+            });
+            id
+        };
+        // When another script has this number, the object stays that one's.
+        let _ = conn
+            .object_server()
+            .at(
+                format!("/{id}"),
+                Script {
+                    state: self.state.clone(),
+                    name,
+                },
+            )
+            .await;
+        id as i32
+    }
+
+    #[zbus(name = "unloadScript")]
+    async fn unload_script(
+        &self,
+        name: String,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> bool {
+        let known = {
+            let mut s = self.state.lock().unwrap();
+            let before = s.scripts.len();
+            s.scripts.retain(|f| f.name != name);
+            let known = s.scripts.len() < before;
+            s.unloads += u32::from(known);
+            known
+        };
+        for id in 0..8 {
+            let path = format!("/{id}");
+            let server = conn.object_server();
+            let is_it = match server.interface::<_, Script>(path.as_str()).await {
+                Ok(object) => object.get().await.name == name,
+                Err(_) => false,
+            };
+            if is_it {
+                let _ = server.remove::<Script, _>(path.as_str()).await;
+            }
+        }
+        known
+    }
+
+    #[zbus(name = "isScriptLoaded")]
+    fn is_script_loaded(&self, name: String) -> bool {
+        let s = self.state.lock().unwrap();
+        s.scripts.iter().any(|f| f.name == name)
+    }
+
+    #[zbus(name = "start")]
+    async fn start(&self, #[zbus(connection)] conn: &zbus::Connection) {
+        let names: Vec<String> = {
+            let s = self.state.lock().unwrap();
+            s.scripts.iter().map(|f| f.name.clone()).collect()
+        };
+        for name in names {
+            let _ = run_script(&self.state, conn, &name);
+        }
+    }
+}
+
 pub struct FakeKwin {
     // Dropping it stops the calls that never answer.
     rt: Option<tokio::runtime::Runtime>,
@@ -226,6 +438,13 @@ impl FakeKwin {
             support: None,
             callers: Vec::new(),
             held: Vec::new(),
+            scripts: Vec::new(),
+            loads: Vec::new(),
+            unloads: 0,
+            name_taken: 0,
+            mute: false,
+            front: Default::default(),
+            refused: 0,
         }));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -234,12 +453,19 @@ impl FakeKwin {
             .expect("a runtime");
         let conn = rt
             .block_on(async {
-                let mut b = zbus::connection::Builder::address(bus.address.as_str())?.serve_at(
-                    proto::KWIN_PATH,
-                    Kwin {
-                        state: state.clone(),
-                    },
-                )?;
+                let mut b = zbus::connection::Builder::address(bus.address.as_str())?
+                    .serve_at(
+                        proto::KWIN_PATH,
+                        Kwin {
+                            state: state.clone(),
+                        },
+                    )?
+                    .serve_at(
+                        front::SCRIPTING_PATH,
+                        Scripting {
+                            state: state.clone(),
+                        },
+                    )?;
                 if screenshots {
                     b = b.serve_at(
                         proto::SHOT_PATH,
@@ -251,6 +477,15 @@ impl FakeKwin {
                 b.name(proto::BUS_NAME)?.build().await
             })
             .expect("the stand-in KWin");
+        rt.spawn({
+            let (state, conn) = (state.clone(), conn.clone());
+            async move {
+                loop {
+                    tokio::time::sleep(BEAT).await;
+                    say(&state, &conn);
+                }
+            }
+        });
         FakeKwin {
             rt: Some(rt),
             conn,
@@ -264,6 +499,18 @@ impl FakeKwin {
 
     pub fn behave(&self, screen: usize, behaviour: Behaviour) {
         self.with(|s| s.screens[screen].behaviour = behaviour);
+    }
+
+    /// Another window comes to the front, or this one changed.
+    pub fn front(&self, class: &str, desktop: &str, title: &str, pid: &str) {
+        self.with(|s| s.front = [class, desktop, title, pid].map(str::to_owned));
+        let _in_runtime = self.rt().enter();
+        say(&self.state, &self.conn);
+    }
+
+    /// The scripts loaded now.
+    pub fn loaded(&self) -> Vec<String> {
+        self.with(|s| s.scripts.iter().map(|f| f.name.clone()).collect())
     }
 
     fn rt(&self) -> &tokio::runtime::Runtime {

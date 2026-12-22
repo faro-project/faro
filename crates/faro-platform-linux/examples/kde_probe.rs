@@ -1,5 +1,7 @@
-//! The tool for spike L3 (LINUX.md §18): what the agent would capture in
-//! a KDE Plasma session on Wayland, through KWin's `ScreenShot2`.
+//! The tool for spikes L3 and L7 (LINUX.md §18): what the agent would
+//! capture in a KDE Plasma session on Wayland, through KWin's
+//! `ScreenShot2`, and (`--front`) which app it would say is in front,
+//! through its KWin script.
 //!
 //! It does what the agent does: hides its process as the agent does,
 //! starts itself again as the capture helper for each picture, and goes
@@ -32,7 +34,13 @@
 //!   --repeat N         rounds (default 3)
 //!   --interval SECS    seconds between rounds (default 2)
 //!   --bus ADDRESS      a session bus other than the session's own
+//!   --front SECS       capture nothing; for this long, print the app in
+//!                      front each time it changes, and the length of its
+//!                      window's title
+//!   --titles           with --front: print the title itself
 //! ```
+//!
+//! `--front` needs no desktop file: KWin lets every program load a script.
 //!
 //! What to try (L3): with the desktop file and without it; every monitor,
 //! at mixed scales, rotated, mirrored, one plugged in or out between
@@ -40,6 +48,16 @@
 //! screen, and one that has gone dark. Without the desktop file the first
 //! round fails and the second goes to the portal, which on Ubuntu 24.04
 //! refuses an ordinary user's agent, and so this probe (LINUX.md §19).
+//!
+//! What to try (L7): Plasma 5.24 and 6; windows under Xwayland, Flatpak
+//! and Snap apps, the panel, the desktop itself, no window; a title that
+//! changes; KWin restarted (`kwin_wayland --replace`); the script unloaded
+//! by hand, after which it should be back within about ten seconds:
+//!
+//! ```text
+//! gdbus call --session --dest org.kde.KWin --object-path /Scripting \
+//!   --method org.kde.kwin.Scripting.unloadScript faro-window-in-front
+//! ```
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -65,14 +83,16 @@ fn main() {
 mod probe {
     use std::time::{Duration, Instant};
 
-    use faro_platform::{Frame, RestoreTokens, ScreenCapture, TamperSignals};
-    use faro_platform_linux::kde::{agent_capture, Options};
+    use faro_platform::{ForegroundInfo, Frame, RestoreTokens, ScreenCapture, TamperSignals};
+    use faro_platform_linux::kde::{agent_capture, front, Options};
     use faro_platform_linux::{integrity, portal, SessionKind};
 
     struct Args {
         repeat: u32,
         interval: Duration,
         bus: Option<String>,
+        front: Option<Duration>,
+        titles: bool,
     }
 
     fn parse_args() -> Result<Args, String> {
@@ -80,6 +100,14 @@ mod probe {
             repeat: 3,
             interval: Duration::from_secs(2),
             bus: None,
+            front: None,
+            titles: false,
+        };
+        let seconds = |text: String, name: &str| {
+            text.parse::<f64>()
+                .ok()
+                .and_then(|s| Duration::try_from_secs_f64(s).ok())
+                .ok_or_else(|| format!("{name} needs seconds"))
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -90,13 +118,9 @@ mod probe {
                         .parse()
                         .map_err(|_| "--repeat needs a number".to_owned())?
                 }
-                "--interval" => {
-                    a.interval = value("--interval")?
-                        .parse::<f64>()
-                        .ok()
-                        .and_then(|s| Duration::try_from_secs_f64(s).ok())
-                        .ok_or("--interval needs seconds")?
-                }
+                "--interval" => a.interval = seconds(value("--interval")?, "--interval")?,
+                "--front" => a.front = Some(seconds(value("--front")?, "--front")?),
+                "--titles" => a.titles = true,
                 "--bus" => a.bus = Some(value("--bus")?),
                 other => return Err(format!("unknown option {other}")),
             }
@@ -119,6 +143,38 @@ mod probe {
         (100.0 * lit as f64 / total as f64, sum.map(|s| s / total))
     }
 
+    /// What the agent would say is in front, each time it changes.
+    fn follow_front(args: &Args, how_long: Duration) {
+        let window = front::agent_foreground(front::Options {
+            bus_address: args.bus.clone(),
+            ..front::Options::default()
+        });
+        let started = Instant::now();
+        let mut last = None;
+        while started.elapsed() < how_long {
+            let now = (window.active_app(), window.window_title(), window.pid());
+            if last.as_ref() != Some(&now) {
+                let at = started.elapsed().as_secs_f64();
+                let (app, title, pid) = &now;
+                match app {
+                    Some(app) => println!(
+                        "{at:7.2} s: app {} ({}), process {}, title of {} characters",
+                        app.id,
+                        app.name.as_deref().unwrap_or("no name"),
+                        pid.map_or("unknown".to_owned(), |p| p.to_string()),
+                        title.as_ref().map_or(0, |t| t.chars().count()),
+                    ),
+                    None => println!("{at:7.2} s: no app in front, or KWin's script is silent"),
+                }
+                if args.titles {
+                    println!("           title: {}", title.as_deref().unwrap_or("(none)"));
+                }
+                last = Some(now);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn run() -> Result<(), String> {
         let args = parse_args()?;
         integrity::forbid_dumping().map_err(|e| format!("hiding this process: {e}"))?;
@@ -128,6 +184,10 @@ mod probe {
                 k.capture_backend()
             ),
             None => println!("session: no XDG_SESSION_TYPE in the environment"),
+        }
+        if let Some(how_long) = args.front {
+            follow_front(&args, how_long);
+            return Ok(());
         }
         let mut options = Options::default();
         options.helper.bus_address.clone_from(&args.bus);

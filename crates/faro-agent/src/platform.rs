@@ -146,13 +146,34 @@ enum Request {
 pub struct WorkerGone;
 
 /// Handle to the platform thread. Dropping it lets the thread exit once its
-/// current call returns.
+/// current call returns. On Linux the drop waits up to [`PUT_BACK_LIMIT`]
+/// for that.
 #[derive(Debug)]
 pub struct PlatformWorker {
-    tx: mpsc::Sender<Request>,
-    // Never joined: a capture stuck inside the OS must not block the agent
-    // from exiting. The thread ends when `tx` is dropped.
-    _thread: JoinHandle<()>,
+    /// The thread ends when this is dropped; `None` only while dropping.
+    tx: Option<mpsc::Sender<Request>>,
+    // Never joined without a limit: a capture stuck inside the OS must not
+    // block the agent from exiting.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    thread: JoinHandle<()>,
+}
+
+/// How long an agent that stops waits for its platform to be put away. On
+/// Linux that asks the desktop for something (KWin to unload Faro's script,
+/// the portal to close the share), and the process would otherwise be gone
+/// before it did.
+#[cfg(target_os = "linux")]
+const PUT_BACK_LIMIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[cfg(target_os = "linux")]
+impl Drop for PlatformWorker {
+    fn drop(&mut self) {
+        self.tx = None;
+        let started = std::time::Instant::now();
+        while !self.thread.is_finished() && started.elapsed() < PUT_BACK_LIMIT {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }
 
 impl PlatformWorker {
@@ -165,29 +186,36 @@ impl PlatformWorker {
             .name("faro-platform".into())
             .spawn(move || serve(platform, accessibility, rx))?;
         Ok(PlatformWorker {
-            tx,
-            _thread: thread,
+            tx: Some(tx),
+            thread,
         })
+    }
+
+    fn send(&self, request: Request) -> Result<(), WorkerGone> {
+        self.tx
+            .as_ref()
+            .and_then(|tx| tx.send(request).ok())
+            .ok_or(WorkerGone)
     }
 
     /// Ask for a capture of every display.
     pub fn capture(&self) -> Result<oneshot::Receiver<CaptureOutcome>, WorkerGone> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Request::Capture(tx)).map_err(|_| WorkerGone)?;
+        self.send(Request::Capture(tx))?;
         Ok(rx)
     }
 
     /// Ask for a quick look at the front browser ([`Probe`]).
     pub fn probe(&self) -> Result<oneshot::Receiver<Probe>, WorkerGone> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Request::Probe(tx)).map_err(|_| WorkerGone)?;
+        self.send(Request::Probe(tx))?;
         Ok(rx)
     }
 
     /// Ask for a state observation.
     pub fn observe(&self) -> Result<oneshot::Receiver<Observation>, WorkerGone> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Request::Observe(tx)).map_err(|_| WorkerGone)?;
+        self.send(Request::Observe(tx))?;
         Ok(rx)
     }
 }
@@ -297,6 +325,47 @@ mod tests {
         let debug = format!("{obs:?}");
         assert!(!debug.contains("Untitled"), "title redacted");
         assert!(!debug.contains("example.test"), "URL redacted");
+    }
+
+    /// A platform that takes a moment to put away, or for ever.
+    #[cfg(target_os = "linux")]
+    struct SlowToGo(std::time::Duration, mpsc::Sender<()>);
+
+    #[cfg(target_os = "linux")]
+    impl faro_platform::TamperSignals for SlowToGo {
+        fn poll(&mut self) -> Vec<TamperSignal> {
+            Vec::new()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for SlowToGo {
+        fn drop(&mut self) {
+            std::thread::sleep(self.0);
+            let _ = self.1.send(());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_waits_for_the_platform_but_not_for_ever() {
+        use std::time::{Duration, Instant};
+        let spawn = |takes| {
+            let (gone, went) = mpsc::channel();
+            let platform = AgentPlatform {
+                tamper: Box::new(SlowToGo(takes, gone)),
+                ..Script::new().platform()
+            };
+            (PlatformWorker::spawn(platform, None).unwrap(), went)
+        };
+        let (worker, went) = spawn(Duration::from_millis(200));
+        drop(worker);
+        assert!(went.try_recv().is_ok(), "it was put away first");
+        let (worker, went) = spawn(Duration::from_secs(20));
+        let started = Instant::now();
+        drop(worker);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(went.try_recv().is_err());
     }
 
     #[tokio::test]

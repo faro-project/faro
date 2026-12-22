@@ -41,9 +41,9 @@
 
 use std::time::{Duration, Instant};
 
-use faro_platform::{AppInfo, TamperSignal};
+use faro_platform::TamperSignal;
 
-use crate::x11::props::{clean, MAX_APP_CHARS, MAX_TITLE_CHARS};
+pub use crate::front::Focus;
 
 /// The extension's name on the session bus.
 pub const BUS_NAME: &str = "org.faro-project.Shell";
@@ -64,51 +64,6 @@ pub const PERMISSION: &str = "gnome_shell_extension";
 /// How long the extension must be off before it is reported: longer than
 /// the shell takes to load it at login.
 pub const OFF_AFTER: Duration = Duration::from_secs(10);
-
-/// What the extension says about the window in front.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Focus {
-    pub app_id: String,
-    pub app_name: String,
-    pub title: String,
-    pub pid: u32,
-}
-
-/// Never the title.
-impl std::fmt::Debug for Focus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Focus")
-            .field("app_id", &self.app_id)
-            .field("pid", &self.pid)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Focus {
-    /// Whether any window has the focus.
-    pub fn is_window(&self) -> bool {
-        !self.app_id.is_empty() || !self.title.is_empty() || self.pid != 0
-    }
-
-    /// The app, given the name of the file its process runs (`None` when
-    /// it couldn't be read).
-    pub fn app(&self, exe: Option<&str>) -> Option<AppInfo> {
-        let app_id = clean(&self.app_id, MAX_APP_CHARS);
-        let app_name = clean(&self.app_name, MAX_APP_CHARS);
-        let id = exe
-            .filter(|e| !e.is_empty())
-            .map(str::to_owned)
-            .or_else(|| (!app_id.is_empty()).then(|| app_id.clone()))?;
-        let name = [app_name, app_id].into_iter().find(|n| !n.is_empty());
-        Some(AppInfo { id, name })
-    }
-
-    /// The window's title, cleaned and cut as on the other agents.
-    pub fn window_title(&self) -> Option<String> {
-        let t = clean(&self.title, MAX_TITLE_CHARS);
-        (!t.is_empty()).then_some(t)
-    }
-}
 
 /// When the extension being off is reported (module docs).
 #[derive(Debug)]
@@ -165,9 +120,9 @@ pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
 #[cfg(target_os = "linux")]
 mod backend {
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use faro_platform::{ForegroundInfo, TamperSignals};
+    use faro_platform::TamperSignals;
     use futures_util::StreamExt;
     use tokio::sync::watch;
     use zbus::names::{BusName, OwnedUniqueName};
@@ -175,6 +130,7 @@ mod backend {
     use zbus::{MatchRule, MessageStream};
 
     use super::*;
+    use crate::front::{name_changes, owner_of, pause, FrontWindow, Latest, Worker};
     use crate::layout::{GNOME_EXTENSION_UUID, SHELL_INTERFACE};
 
     /// How the backend is set up. [`Default`] is what the agent uses.
@@ -203,157 +159,62 @@ mod backend {
     const OFF_TICK: Duration = Duration::from_secs(1);
     const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-    #[derive(Default)]
-    struct State {
-        /// The window in front; `None` while the extension isn't answering.
-        focus: Option<Focus>,
-        signals: Vec<TamperSignal>,
+    /// The signals the agent hasn't taken yet.
+    type Signals = Arc<Mutex<Vec<TamperSignal>>>;
+
+    fn lock(signals: &Signals) -> MutexGuard<'_, Vec<TamperSignal>> {
+        signals.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[derive(Default)]
-    struct Shared(Mutex<State>);
-
-    impl Shared {
-        fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-            f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
-        }
-    }
-
-    struct Running {
-        stop: watch::Sender<bool>,
-        thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    }
-
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = self.stop.send(true);
-            let thread = self
-                .thread
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(t) = thread {
-                let _ = t.join();
-            }
-        }
-    }
-
-    /// [`ForegroundInfo`] for GNOME on Wayland.
-    pub struct GnomeForeground {
-        shared: Arc<Shared>,
-        _running: Arc<Running>,
-    }
+    /// [`faro_platform::ForegroundInfo`] for GNOME on Wayland.
+    pub type GnomeForeground = FrontWindow;
 
     /// `permission_revoked` when the extension is off.
     pub struct GnomeTamper {
-        shared: Arc<Shared>,
-        _running: Arc<Running>,
+        signals: Signals,
+        _worker: Arc<Worker>,
     }
 
     /// Start following the window in front. The worker stops when both
     /// halves are dropped.
     pub fn agent_foreground(options: Options) -> (GnomeForeground, GnomeTamper) {
-        let shared = Arc::new(Shared::default());
-        let (stop, stopped) = watch::channel(false);
-        let thread = std::thread::Builder::new()
-            .name("faro-gnome-shell".into())
-            .spawn({
-                let shared = shared.clone();
-                move || worker(&shared, &options, stopped)
-            })
-            .map_err(|e| tracing::error!(error = %e, "cannot start the GNOME Shell thread"))
-            .ok();
-        let running = Arc::new(Running {
-            stop,
-            thread: Mutex::new(thread),
+        let latest = Latest::default();
+        let signals = Signals::default();
+        let worker = Worker::start("faro-gnome-shell", {
+            let (latest, signals) = (latest.clone(), signals.clone());
+            move |stopped| work(latest, signals, options, stopped)
         });
         (
-            GnomeForeground {
-                shared: shared.clone(),
-                _running: running.clone(),
-            },
+            FrontWindow::new(latest, worker.clone()),
             GnomeTamper {
-                shared,
-                _running: running,
+                signals,
+                _worker: worker,
             },
         )
     }
 
-    /// The name of the file `pid` runs.
-    fn program(pid: u32) -> Option<String> {
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-        crate::x11::props::exe_name(&exe)
-    }
-
-    impl ForegroundInfo for GnomeForeground {
-        fn active_app(&self) -> Option<AppInfo> {
-            let focus = self.shared.with(|s| s.focus.clone())?;
-            if !focus.is_window() {
-                return None;
-            }
-            let exe = (focus.pid != 0).then(|| program(focus.pid)).flatten();
-            focus.app(exe.as_deref())
-        }
-
-        fn window_title(&self) -> Option<String> {
-            self.shared
-                .with(|s| s.focus.as_ref().and_then(Focus::window_title))
-        }
-    }
-
     impl TamperSignals for GnomeTamper {
         fn poll(&mut self) -> Vec<TamperSignal> {
-            self.shared.with(|s| std::mem::take(&mut s.signals))
+            std::mem::take(&mut lock(&self.signals))
         }
     }
 
-    fn worker(shared: &Arc<Shared>, options: &Options, mut stopped: watch::Receiver<bool>) {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(e) => {
-                tracing::error!(error = %e, "cannot start the GNOME Shell runtime");
-                return;
+    async fn work(
+        latest: Latest,
+        signals: Signals,
+        options: Options,
+        mut stopped: watch::Receiver<bool>,
+    ) {
+        let mut rule = OffRule::new(options.off_after);
+        while !*stopped.borrow() {
+            if let Err(why) = follow(&latest, &signals, &options, &mut rule, &mut stopped).await {
+                tracing::debug!(%why, "GNOME Shell extension: not following");
             }
-        };
-        rt.block_on(async {
-            let mut rule = OffRule::new(options.off_after);
-            while !*stopped.borrow() {
-                if let Err(why) = follow(shared, options, &mut rule, &mut stopped).await {
-                    tracing::debug!(%why, "GNOME Shell extension: not following");
-                }
-                shared.with(|s| s.focus = None);
-                if pause(&mut stopped, LOOK_AGAIN).await {
-                    break;
-                }
+            latest.set(None);
+            if pause(&mut stopped, LOOK_AGAIN).await {
+                break;
             }
-        });
-    }
-
-    /// Sleeps `d`; true when the backend is being stopped.
-    async fn pause(stopped: &mut watch::Receiver<bool>, d: Duration) -> bool {
-        let stop = tokio::select! {
-            () = tokio::time::sleep(d) => false,
-            _ = stopped.wait_for(|s| *s) => true,
-        };
-        stop || *stopped.borrow()
-    }
-
-    fn name_changes(name: &str) -> Result<MatchRule<'static>, String> {
-        Ok(MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender("org.freedesktop.DBus")
-            .and_then(|b| b.interface("org.freedesktop.DBus"))
-            .and_then(|b| b.member("NameOwnerChanged"))
-            .and_then(|b| b.arg(0, name.to_owned()))
-            .map_err(|e| format!("match rule: {e}"))?
-            .build())
-    }
-
-    async fn owner_of(bus: &zbus::fdo::DBusProxy<'_>, name: &str) -> Option<OwnedUniqueName> {
-        bus.get_name_owner(BusName::try_from(name).ok()?).await.ok()
+        }
     }
 
     /// Whether the bus connection `owner` belongs to a process that runs
@@ -474,7 +335,8 @@ mod backend {
 
     /// One connection to the session bus, for as long as it lasts.
     async fn follow(
-        shared: &Arc<Shared>,
+        latest: &Latest,
+        signals: &Signals,
         options: &Options,
         rule: &mut OffRule,
         stopped: &mut watch::Receiver<bool>,
@@ -534,13 +396,13 @@ mod backend {
                 let ended = watch_focus(
                     &conn,
                     &shell,
-                    shared,
+                    latest,
                     rule,
                     stopped,
                     &mut [&mut shell_changes, &mut name_changes_],
                 )
                 .await;
-                shared.with(|s| s.focus = None);
+                latest.set(None);
                 match ended {
                     Ok(true) => return Ok(()),
                     Ok(false) => {}
@@ -560,7 +422,7 @@ mod backend {
             }
             if let Some(signal) = rule.off(Instant::now(), known) {
                 tracing::warn!("Faro's GNOME Shell extension is off");
-                shared.with(|s| s.signals.push(signal));
+                lock(signals).push(signal);
             }
             tokio::select! {
                 _ = shell_changes.next() => {}
@@ -576,7 +438,7 @@ mod backend {
     async fn watch_focus(
         conn: &zbus::Connection,
         shell: &str,
-        shared: &Arc<Shared>,
+        latest: &Latest,
         rule: &mut OffRule,
         stopped: &mut watch::Receiver<bool>,
         changes: &mut [&mut MessageStream; 2],
@@ -615,14 +477,12 @@ mod backend {
             "following the window in front through Faro's GNOME Shell extension"
         );
         rule.on();
-        shared.with(|s| {
-            s.focus = Some(Focus {
-                app_id,
-                app_name,
-                title,
-                pid,
-            });
-        });
+        latest.set(Some(Focus {
+            app_id,
+            app_name,
+            title,
+            pid,
+        }));
         let [shell_changes, name_changes] = changes;
         loop {
             tokio::select! {
@@ -633,7 +493,7 @@ mod backend {
                     else {
                         continue;
                     };
-                    shared.with(|s| s.focus = Some(Focus { app_id, app_name, title, pid }));
+                    latest.set(Some(Focus { app_id, app_name, title, pid }));
                 }
                 msg = shell_changes.next() => {
                     if !still_held_by(msg, shell) {
@@ -664,51 +524,6 @@ mod backend {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn focus(app_id: &str, app_name: &str, title: &str, pid: u32) -> Focus {
-        Focus {
-            app_id: app_id.into(),
-            app_name: app_name.into(),
-            title: title.into(),
-            pid,
-        }
-    }
-
-    #[test]
-    fn the_app_is_its_program_and_the_desktop_s_name_for_it() {
-        let f = focus("org.gnome.Nautilus", "Files", "Documents", 41);
-        let app = f.app(Some("nautilus")).unwrap();
-        assert_eq!(
-            (app.id.as_str(), app.name.as_deref()),
-            ("nautilus", Some("Files"))
-        );
-        // No desktop file: the app id the window gave.
-        let f = focus("zenity", "", "Shopping list", 41);
-        let app = f.app(Some("zenity")).unwrap();
-        assert_eq!(app.name.as_deref(), Some("zenity"));
-        // A process that can't be read: the app id stands in.
-        let app = focus("org.gnome.Nautilus", "Files", "", 0)
-            .app(None)
-            .unwrap();
-        assert_eq!(app.id, "org.gnome.Nautilus");
-        // A window that says nothing about itself is no app.
-        assert_eq!(focus("", "", "Untitled", 0).app(None), None);
-    }
-
-    #[test]
-    fn texts_are_cleaned_and_cut() {
-        let f = focus("a\nb", "", &"t".repeat(5000), 1);
-        assert_eq!(f.app(None).unwrap().id, "a b");
-        assert_eq!(f.window_title().unwrap().chars().count(), MAX_TITLE_CHARS);
-        assert_eq!(focus("x", "", " \t ", 1).window_title(), None);
-        assert!(!focus("", "", "", 0).is_window());
-    }
-
-    #[test]
-    fn a_title_is_never_in_the_debug_text() {
-        let text = format!("{:?}", focus("app", "App", "a private title", 7));
-        assert!(!text.contains("private"), "{text}");
-    }
 
     #[test]
     fn off_is_reported_once_after_a_while_and_again_after_it_was_on() {
