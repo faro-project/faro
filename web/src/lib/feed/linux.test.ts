@@ -34,6 +34,18 @@ test('screen sharing coming back has its own title', () => {
 	assert.equal(bodyTitle(back, LAPTOP), 'Laptop-X: screen sharing is back on');
 });
 
+test("the GNOME Shell extension turned off says what Faro can't do", () => {
+	const off = tamper({ signal: 'permission_revoked', permission: 'gnome_shell_extension' });
+	assert.equal(bodyTitle(off, LAPTOP), "Faro's GNOME Shell extension is off on Laptop-X");
+	assert.match(describeBody(off)[0], /can't see which app is in front or block websites there/);
+	const back: EventBody = {
+		type: 'restored',
+		signal: 'permission_revoked',
+		permission: 'gnome_shell_extension'
+	};
+	assert.equal(bodyTitle(back, LAPTOP), "Laptop-X: Faro's GNOME Shell extension is back on");
+});
+
 test('a lost restore token says the screen needs approving again', () => {
 	assert.equal(
 		describeTamper({ signal: 'wayland_token_lost' }),

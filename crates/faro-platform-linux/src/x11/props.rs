@@ -53,7 +53,7 @@ fn latin1(bytes: &[u8]) -> String {
 
 /// `s` without control characters or surrounding spaces, cut to `max`
 /// characters.
-fn clean(s: &str, max: usize) -> String {
+pub fn clean(s: &str, max: usize) -> String {
     let kept: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

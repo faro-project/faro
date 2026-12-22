@@ -4,7 +4,9 @@
 //! bus that answers as GNOME's does, and a monitor stream on a private
 //! PipeWire. What a stand-in service on a `faro-ipc` socket would get is
 //! checked: a failed capture while the dialog waits, the restore token
-//! once the person shares, the permission, and the monitor's picture.
+//! once the person shares, the permission, the monitor's picture, and the
+//! app in front with its title (from a stand-in for GNOME Shell with
+//! Faro's extension).
 //!
 //! The service that starts the agent and keeps the token is not part of
 //! this (`faro-service` tests its side); nor is a real desktop.
@@ -17,15 +19,17 @@ use std::time::Duration;
 
 use common::dbus::{Bus, Dialog, FakePortal};
 use common::pw::{Daemon, Picture};
+use common::shell::FakeShell;
 use faro_agent::{Agent, AgentConfig, Backoff, ExitReason, ServiceTrust};
 use faro_ipc::{
     accept_agent, AgentMsg, AllowSameUser, CaptureReason, IpcServer, ServiceConnection, ServiceMsg,
     WirePermissionState, WirePixelFormat, HELLO_TIMEOUT,
 };
 use faro_platform::{AgentPlatform, RestoreTokens, TamperSignal};
+use faro_platform_linux::gnome::{agent_foreground, Options as GnomeOptions};
 use faro_platform_linux::pipewire::Reader;
 use faro_platform_linux::portal::{agent_capture, FrameReader, Options};
-use faro_platform_linux::unavailable::{NoForeground, NoSession};
+use faro_platform_linux::unavailable::NoSession;
 
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -90,11 +94,14 @@ fn the_service_gets_the_token_and_the_shared_screen() {
         .enable_all()
         .build()
         .expect("a runtime");
-    runtime.block_on(agent_and_service(&bus, &pipewire, &portal));
+    // GNOME Shell with Faro's extension on, and a window in front.
+    let shell = FakeShell::start(&bus, true, true);
+    shell.focus("org.gnome.TextEditor", "Text Editor", "Draft", 0);
+    runtime.block_on(agent_and_service(&bus, &pipewire, &portal, &shell));
     assert_eq!(portal.with(|s| s.closed), 1, "the share is closed");
 }
 
-async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal) {
+async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal, shell: &FakeShell) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
     let path = dir.path().join("agent.sock");
@@ -129,9 +136,14 @@ async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal) {
             ..Options::default()
         },
     );
+    let (front, _extension_off) = agent_foreground(GnomeOptions {
+        bus_address: Some(bus.address.clone()),
+        shell_programs: vec![std::env::current_exe().expect("this program")],
+        off_after: Duration::from_secs(10),
+    });
     let platform = AgentPlatform {
         capture: Box::new(screen),
-        foreground: Box::new(NoForeground),
+        foreground: Box::new(front),
         session: Box::new(NoSession),
         tamper: Box::new(tamper),
     };
@@ -232,6 +244,19 @@ async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal) {
     };
     assert_eq!(at(384, 100), [250, 240, 230]);
     assert_eq!(at(384, 400), [20, 30, 40]);
+
+    // Another window comes to the front: the service hears which app,
+    // and its title.
+    tokio::task::block_in_place(|| shell.focus("zenity", "", "Shopping list", 0));
+    let front = recv_until(
+        &mut service,
+        |m| matches!(m, AgentMsg::Foreground { title: Some(t), .. } if t == "Shopping list"),
+    )
+    .await;
+    let AgentMsg::Foreground { app, .. } = front else {
+        unreachable!()
+    };
+    assert_eq!(app.expect("an app").id, "zenity");
 
     stop_tx.send(()).expect("the agent is running");
     let exit = tokio::time::timeout(WAIT, agent)

@@ -1,0 +1,8 @@
+{
+  "uuid": "faro@faro-project.org",
+  "name": "Faro",
+  "description": "Tells Faro's agent which window is in front. It never reads the screen.",
+  "url": "https://github.com/faro-project/faro",
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "session-modes": ["user"]
+}

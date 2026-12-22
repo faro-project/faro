@@ -461,6 +461,8 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 		if (b.signal.permission === 'accessibility_service') return `Accessibility is off on ${device}`;
 		// Linux on Wayland (docs/LINUX.md §8.1).
 		if (b.signal.permission === 'screen_cast') return `Screen sharing is off on ${device}`;
+		if (b.signal.permission === 'gnome_shell_extension')
+			return `Faro's GNOME Shell extension is off on ${device}`;
 		if (b.signal.permission === 'device_admin')
 			return `Faro's uninstall protection is being turned off on ${device}`;
 	}
@@ -476,6 +478,8 @@ function restoredTitle(b: Extract<EventBody, { type: 'restored' }>, device: stri
 		if (b.permission === 'screen_recording') return `${device}: Screen Recording is back on`;
 		if (b.permission === 'accessibility_service') return `${device}: Accessibility is back on`;
 		if (b.permission === 'screen_cast') return `${device}: screen sharing is back on`;
+		if (b.permission === 'gnome_shell_extension')
+			return `${device}: Faro's GNOME Shell extension is back on`;
 		if (b.permission === 'accessibility') return `${device}: Accessibility is back on`;
 		if (b.permission === 'device_admin') return `${device}: Faro's uninstall protection is back on`;
 	}
@@ -500,6 +504,9 @@ export function describeTamper(s: TamperSignal): string {
 				return s.never_granted
 					? "Sharing the screen with Faro hasn't been allowed on this computer, so it can't see the screen."
 					: "Sharing the screen with Faro was declined or stopped, so it can't see the screen.";
+			// Linux on GNOME's Wayland session (docs/LINUX.md §7.1, §8.2).
+			if (s.permission === 'gnome_shell_extension')
+				return "Faro's GNOME Shell extension was turned off, so Faro can't see which app is in front or block websites there.";
 			if (s.permission === 'device_admin')
 				return "Someone asked to turn off Faro's uninstall protection, so the app can now be removed from the phone.";
 			return `A permission Faro needs was turned off (${s.permission.replaceAll('_', ' ')}).`;

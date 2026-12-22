@@ -7,7 +7,8 @@
 //!
 //! * **Allowlist.** Only the signals an agent observes in its own session
 //!   are taken ([`from_agent`]): a permission revoked (`screen_recording` or
-//!   `accessibility`, the macOS agent), a display that keeps failing to
+//!   `accessibility`, the macOS agent; `gnome_shell_extension`, the Linux
+//!   agent), a display that keeps failing to
 //!   capture (`capture_failing`, the macOS and Windows agents' check), a
 //!   window hidden from capture, the Wayland portal token lost, and the
 //!   context signals. The ones only the service can know are refused:
@@ -39,8 +40,11 @@ pub const REFILL: Duration = Duration::from_secs(6);
 /// signal only the service raises.
 pub const REFUSED_COMPONENT: &str = "session agent: sent a signal only the service raises";
 
-/// Permission names an agent may report revoked.
-const AGENT_PERMISSIONS: &[&str] = &["screen_recording", "accessibility"];
+/// Permission names an agent may report revoked. `gnome_shell_extension`
+/// is the Linux agent's, on GNOME (LINUX.md §7.1); a declined screen share
+/// (`screen_cast`) is the service's own conclusion from a failed capture,
+/// never taken from an agent.
+const AGENT_PERMISSIONS: &[&str] = &["screen_recording", "accessibility", "gnome_shell_extension"];
 
 /// `sig` as the service takes it from an agent, or `None` if an agent may
 /// not originate it.
@@ -207,6 +211,20 @@ mod tests {
                 never_granted: false,
             }),
             "never_granted is the service's to decide"
+        );
+        // The Linux agent's, on GNOME.
+        let extension_off = TamperSignal::PermissionRevoked {
+            permission: "gnome_shell_extension".into(),
+            never_granted: false,
+        };
+        assert_eq!(from_agent(extension_off.clone()), Some(extension_off));
+        // A declined screen share is the service's own conclusion.
+        assert_eq!(
+            from_agent(TamperSignal::PermissionRevoked {
+                permission: "screen_cast".into(),
+                never_granted: false,
+            }),
+            None
         );
         let Some(TamperSignal::WindowHiddenFromCapture { app }) =
             from_agent(TamperSignal::WindowHiddenFromCapture {

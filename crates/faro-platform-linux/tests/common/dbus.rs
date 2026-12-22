@@ -507,6 +507,26 @@ impl Stranger {
         Stranger { rt, conn }
     }
 
+    /// Take `name` on the bus.
+    pub fn own_name(&self, name: &str) {
+        self.rt
+            .block_on(self.conn.request_name(name.to_owned()))
+            .expect("the name");
+    }
+
+    /// Send a signal to everyone.
+    pub fn emit<B>(&self, path: &str, interface: &str, member: &str, body: &B)
+    where
+        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        self.rt
+            .block_on(
+                self.conn
+                    .emit_signal(None::<&str>, path, interface, member, body),
+            )
+            .expect("emit");
+    }
+
     /// Send a `Response` for `request` to everyone, as if the portal had.
     pub fn forge_response(&self, request: &str, code: u32) {
         let results: HashMap<&str, Value<'_>> = HashMap::new();

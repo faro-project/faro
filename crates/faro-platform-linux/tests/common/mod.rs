@@ -13,6 +13,7 @@
 
 pub mod dbus;
 pub mod pw;
+pub mod shell;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};

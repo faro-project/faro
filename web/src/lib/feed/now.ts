@@ -246,6 +246,7 @@ function thing(a: Aspect): string {
 	if (p === 'screen_recording') return 'Screen Recording';
 	if (p === 'accessibility_service') return "Faro's accessibility service";
 	if (p === 'screen_cast') return 'Screen sharing';
+	if (p === 'gnome_shell_extension') return "Faro's GNOME Shell extension";
 	if (p === 'accessibility') return 'Accessibility';
 	if (p === 'device_admin') return "Faro's uninstall protection";
 	return p ? `The permission (${p.replaceAll('_', ' ')})` : 'It';

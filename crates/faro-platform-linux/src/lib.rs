@@ -10,6 +10,7 @@
 //! | Which session, which backend | [`desktop`]: `XDG_SESSION_TYPE` and `XDG_CURRENT_DESKTOP` as the service set them | agent |
 //! | An X11 session | [`x11`]: capture over shared memory for each monitor, the window in front, idle and display off | agent |
 //! | GNOME on Wayland (and KDE, for now) | [`portal`]: the screen-cast portal with a restore token, a share held open; [`pipewire`]: the newest picture of each monitor from it | agent |
+//! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection; switched on at the start, reported when off | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
 //! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
@@ -46,6 +47,7 @@ pub mod boot_clock;
 #[cfg(target_os = "linux")]
 pub mod clock_change;
 pub mod desktop;
+pub mod gnome;
 pub mod install_cmd;
 pub mod integrity;
 pub mod journal;
@@ -102,13 +104,26 @@ impl LinuxPlatform {
             Some(CaptureBackend::Portal | CaptureBackend::KwinScreenShot) => {
                 let (capture, tamper) =
                     portal::agent_capture(tokens.clone(), portal::Options::default());
+                // The window in front: Faro's Shell extension on GNOME.
+                // KDE needs a KWin script (task T13), which isn't built.
+                let gnome = kind.is_some_and(|k| k.desktop == desktop::Desktop::Gnome);
+                let (foreground, tamper): (
+                    Box<dyn faro_platform::ForegroundInfo>,
+                    Box<dyn faro_platform::TamperSignals>,
+                ) = if gnome {
+                    let (front, extension_off) = gnome::agent_foreground(gnome::Options::default());
+                    (
+                        Box::new(front),
+                        Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
+                    )
+                } else {
+                    (Box::new(unavailable::NoForeground), Box::new(tamper))
+                };
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
-                    // The window in front needs the Shell extension on
-                    // GNOME and a KWin script on KDE (tasks T14, T13).
-                    foreground: Box::new(unavailable::NoForeground),
+                    foreground,
                     session: session_state(kind),
-                    tamper: Box::new(tamper),
+                    tamper,
                 };
             }
             _ => {}
@@ -130,6 +145,28 @@ impl LinuxPlatform {
             session: session_state(kind),
             tamper: Box::new(unavailable::NoTamper),
         }
+    }
+}
+
+/// The tamper signals of two parts of one session's platform.
+#[cfg(target_os = "linux")]
+struct BothTamper(
+    Box<dyn faro_platform::TamperSignals>,
+    Box<dyn faro_platform::TamperSignals>,
+);
+
+#[cfg(target_os = "linux")]
+impl faro_platform::TamperSignals for BothTamper {
+    fn poll(&mut self) -> Vec<faro_platform::TamperSignal> {
+        let mut all = self.0.poll();
+        all.extend(self.1.poll());
+        all
+    }
+
+    fn poll_restored(&mut self) -> Vec<faro_platform::TamperSignal> {
+        let mut all = self.0.poll_restored();
+        all.extend(self.1.poll_restored());
+        all
     }
 }
 
