@@ -2,7 +2,8 @@
 //! would see through the screen-cast portal, on a real Wayland desktop.
 //!
 //! It shares the screen exactly as the agent does (every monitor, no
-//! pointer, remembered), keeps the share open, and prints for each round
+//! pointer, remembered; hidden from the member's other programs, with the
+//! conversation with the portal in a helper process), keeps the share open, and prints for each round
 //! the frames a capture gives (which monitor, the size after downscaling,
 //! how long the capture took, how much of the picture isn't black and its
 //! average colour), the permission state, and the tamper signals. It
@@ -40,10 +41,17 @@
 //!   "permission denied: screen_cast".
 
 #[cfg(target_os = "linux")]
-fn main() {
-    if let Err(e) = probe::run() {
-        eprintln!("portal_probe: {e}");
-        std::process::exit(2);
+fn main() -> std::process::ExitCode {
+    use faro_platform_linux::portal::helper;
+    if std::env::args().nth(1).as_deref() == Some(helper::SUBCOMMAND) {
+        return helper::run();
+    }
+    match probe::run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("portal_probe: {e}");
+            std::process::ExitCode::from(2)
+        }
     }
 }
 
@@ -61,7 +69,7 @@ mod probe {
 
     use faro_platform::{PermissionState, RestoreTokens, ScreenCapture, TamperSignals};
     use faro_platform_linux::portal::{agent_capture, Options};
-    use faro_platform_linux::SessionKind;
+    use faro_platform_linux::{integrity, SessionKind};
 
     struct Args {
         token_file: Option<PathBuf>,
@@ -180,6 +188,9 @@ mod probe {
 
     pub fn run() -> Result<(), String> {
         let args = parse_args()?;
+        // As the agent does first: an ordinary user's portal sees a hidden
+        // process differently (LINUX.md §6.5).
+        integrity::forbid_dumping().map_err(|e| format!("cannot hide this process: {e}"))?;
         match SessionKind::from_env() {
             Some(k) => println!(
                 "session: {k} (the agent would use {:?})",

@@ -60,6 +60,34 @@ pub const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 /// (the person pressed Stop) and is restored at once.
 pub const SHARE_SETTLED_AFTER: Duration = Duration::from_secs(30);
 
+/// Why the screen isn't shared.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PortalError {
+    /// The session bus can't be reached.
+    #[error("no session bus: {0}")]
+    NoBus(String),
+    /// Nothing owns the portal's name, or it has no screen cast.
+    #[error("no screen-cast portal: {0}")]
+    NoPortal(String),
+    /// The person declined the desktop's dialog, or closed it.
+    #[error("sharing the screen was declined")]
+    Declined,
+    /// The portal failed, or stopped answering.
+    #[error("the screen-cast portal failed: {0}")]
+    Failed(String),
+}
+
+impl PortalError {
+    /// The error as the rules see it.
+    pub fn answer(&self) -> Answer {
+        match self {
+            PortalError::NoBus(_) | PortalError::NoPortal(_) => Answer::Unavailable,
+            PortalError::Declined => Answer::Declined,
+            PortalError::Failed(_) => Answer::Failed,
+        }
+    }
+}
+
 /// How one try to share the screen ended.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -309,5 +337,19 @@ mod tests {
     #[test]
     fn debug_never_prints_the_token() {
         assert!(!format!("{:?}", shared(Some("secret"))).contains("secret"));
+    }
+
+    #[test]
+    fn errors_map_to_what_the_rules_know() {
+        assert_eq!(PortalError::Declined.answer(), Answer::Declined);
+        assert_eq!(
+            PortalError::NoPortal(String::new()).answer(),
+            Answer::Unavailable
+        );
+        assert_eq!(
+            PortalError::NoBus(String::new()).answer(),
+            Answer::Unavailable
+        );
+        assert_eq!(PortalError::Failed(String::new()).answer(), Answer::Failed);
     }
 }

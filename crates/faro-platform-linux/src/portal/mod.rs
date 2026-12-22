@@ -6,7 +6,9 @@
 //! |---|---|
 //! | The portal's names, paths and stream descriptions | [`proto`] |
 //! | What each answer means for the token, the permission and the next try | [`rules`] |
-//! | The conversation on the session bus | [`client`] |
+//! | The process that talks to the portal for the agent | `helper` |
+//! | What the agent and it say to each other | [`wire`], over `channel` |
+//! | The conversation on the session bus, in that process | `client` |
 //! | Reading the shared monitors | [`crate::pipewire`] |
 //! | Keeping a share open, restoring it, capturing from it | this module |
 //!
@@ -19,6 +21,16 @@
 //! (the person pressed Stop in the desktop's indicator, the portal
 //! restarted, PipeWire went away) it is restored at once, and every few
 //! hours it is closed and restored on purpose ([`rules`]).
+//!
+//! **Two processes.** The portal refuses a caller it can't look into,
+//! which the agent is on purpose (LINUX.md §5.3 rule 3). So a helper, the
+//! agent's own program started again, holds the conversation with the
+//! portal while a share is open and hands the agent the PipeWire
+//! connection (see `helper`). The agent keeps everything else: the rules,
+//! the token's way to and from the service, reading PipeWire, looking at
+//! which monitors there are. A helper that can't be started, says
+//! nonsense or says nothing is a share that failed; one that stops is a
+//! share that ended.
 //!
 //! **What the agent reports.**
 //!
@@ -39,13 +51,18 @@
 //! * Faro's own window explaining the dialog before it shows (task T16a).
 //! * The check of who owns the portal's name (§5.4, task T18).
 //! * None of it has run on a person's desktop: see LINUX.md §19 for what
-//!   it was run against.
+//!   it was run against, and as whom.
 
 pub mod proto;
 pub mod rules;
+pub mod wire;
 
 #[cfg(target_os = "linux")]
+pub mod channel;
+#[cfg(target_os = "linux")]
 pub mod client;
+#[cfg(target_os = "linux")]
+pub mod helper;
 
 #[cfg(target_os = "linux")]
 pub use backend::{
@@ -68,8 +85,8 @@ mod backend {
     };
     use tokio::sync::watch;
 
-    use super::client::{Portal, PortalError, Share};
-    use super::rules::{Answer, Rules, RESTORE_CHECK_EVERY, TOKEN_LOST_AFTER};
+    use super::helper::{Helper, Share};
+    use super::rules::{Answer, PortalError, Rules, RESTORE_CHECK_EVERY, TOKEN_LOST_AFTER};
     use super::{proto, PERMISSION};
     use crate::pixels::Scaled;
 
@@ -101,6 +118,8 @@ mod backend {
     pub struct Options {
         /// A bus address in place of the session bus.
         pub bus_address: Option<String>,
+        /// What talks to the portal.
+        pub helper: Helper,
         pub reader: ReaderFactory,
         /// See [`TOKEN_LOST_AFTER`].
         pub token_lost_after: Duration,
@@ -131,6 +150,7 @@ mod backend {
         fn default() -> Self {
             Options {
                 bus_address: None,
+                helper: Helper::default(),
                 reader: Box::new(|remote, nodes| {
                     crate::pipewire::Reader::open(remote, nodes)
                         .map(|r| Box::new(r) as Box<dyn FrameReader>)
@@ -430,18 +450,33 @@ mod backend {
         }
     }
 
+    /// How long the desktop may take to say which monitors there are.
+    const OUTPUTS_LIMIT: Duration = Duration::from_secs(5);
+
     /// The session's monitors that `streams` don't show, as display ids.
     /// None when the monitors aren't looked at or the desktop doesn't
-    /// answer: nothing is guessed.
-    async fn monitors_left_out(
-        portal: &Portal,
-        streams: &[proto::Stream],
-        options: &Options,
-    ) -> Vec<u32> {
+    /// answer: nothing is guessed. Asked on a bus connection of the
+    /// agent's own, made for the question.
+    async fn monitors_left_out(streams: &[proto::Stream], options: &Options) -> Vec<u32> {
         let Outputs::Mutter(shell_programs) = &options.outputs else {
             return Vec::new();
         };
-        match crate::gnome::monitor_positions(portal.connection(), shell_programs).await {
+        let ask = async {
+            let builder = match options.bus_address.as_deref() {
+                None => zbus::connection::Builder::session(),
+                Some(a) => zbus::connection::Builder::address(a),
+            }
+            .map_err(|e| format!("session bus: {e}"))?;
+            let conn = builder
+                .build()
+                .await
+                .map_err(|e| format!("session bus: {e}"))?;
+            crate::gnome::monitor_positions(&conn, shell_programs).await
+        };
+        let answer = tokio::time::timeout(OUTPUTS_LIMIT, ask)
+            .await
+            .unwrap_or_else(|_| Err("no answer in time".into()));
+        match answer {
             Ok(outputs) => {
                 let missing = proto::left_out(&outputs, &proto::usable(streams));
                 if !missing.is_empty() {
@@ -475,42 +510,40 @@ mod backend {
             // The desktop will ask the person: nothing to wait for.
             shared.update(|s| s.restoring = false);
         }
-        let shared_or_not = {
-            let try_share = async {
-                let portal = Portal::connect(options.bus_address.as_deref()).await?;
-                let share = portal
-                    .share(token.as_deref(), options.token_lost_after, || {
-                        if let Some(signal) = rules.unanswered(token.is_some()) {
-                            tracing::warn!(
-                                "the desktop is asking to share the screen again although it had been allowed"
-                            );
-                            shared.update(|s| {
-                                s.signals.push(signal);
-                                s.restoring = false;
-                                s.why =
-                                    "the desktop is asking again whether to share the screen".into();
-                            });
-                        }
-                    })
-                    .await?;
-                Ok::<_, PortalError>((portal, share))
-            };
-            tokio::select! {
-                r = try_share => r,
-                _ = stopped.wait_for(|s| *s) => return Round::Stop,
+        let unanswered = || {
+            if let Some(signal) = rules.unanswered(token.is_some()) {
+                tracing::warn!(
+                    "the desktop is asking to share the screen again although it had been allowed"
+                );
+                shared.update(|s| {
+                    s.signals.push(signal);
+                    s.restoring = false;
+                    s.why = "the desktop is asking again whether to share the screen".into();
+                });
             }
         };
+        let try_share = options.helper.share(
+            options.bus_address.as_deref(),
+            token.as_deref(),
+            options.token_lost_after,
+            unanswered,
+        );
+        let shared_or_not = tokio::select! {
+            r = try_share => r,
+            // The helper goes with the try, and the dialog with it.
+            _ = stopped.wait_for(|s| *s) => return Round::Stop,
+        };
         let opened = match shared_or_not {
-            Ok((portal, mut share)) => match open_reader(&mut share, options) {
-                Ok(open) => Ok((portal, share, open)),
+            Ok(mut share) => match open_reader(&mut share, options) {
+                Ok(open) => Ok((share, open)),
                 Err(e) => {
-                    portal.close(share).await;
+                    share.close().await;
                     Err(PortalError::Failed(e))
                 }
             },
             Err(e) => Err(e),
         };
-        let (portal, mut share, open) = match opened {
+        let (share, open) = match opened {
             Ok(o) => o,
             Err(e) => {
                 let effects = rules.answered(&e.answer());
@@ -541,7 +574,11 @@ mod backend {
             restorable = share.token.is_some(),
             "the screen is shared"
         );
-        let left_out = monitors_left_out(&portal, &share.streams, options).await;
+        let left_out = tokio::select! {
+            l = monitors_left_out(&share.streams, options) => l,
+            // Seen again below, where the share is closed.
+            _ = stopped.wait_for(|s| *s) => Vec::new(),
+        };
         shared.update(|s| {
             s.open = Some(open);
             s.left_out = left_out;
@@ -554,7 +591,7 @@ mod backend {
         // Hold it open.
         let outcome = loop {
             tokio::select! {
-                why = portal.ended(&mut share) => break Some(why.to_owned()),
+                why = share.ended() => break Some(why),
                 stop = pause(stopped, Duration::from_secs(1)) => {
                     if stop {
                         break None;
@@ -572,8 +609,12 @@ mod backend {
             }
             if outputs_checked.elapsed() >= options.outputs_check_every {
                 outputs_checked = Instant::now();
-                let left_out = monitors_left_out(&portal, &share.streams, options).await;
-                shared.update(|s| s.left_out = left_out);
+                tokio::select! {
+                    left_out = monitors_left_out(&share.streams, options) => {
+                        shared.update(|s| s.left_out = left_out);
+                    }
+                    _ = stopped.wait_for(|s| *s) => break None,
+                }
             }
         };
         // Close between captures: the lock waits for one under way.
@@ -587,7 +628,7 @@ mod backend {
         };
         drop(old);
         shared.changed.notify_all();
-        portal.close(share).await;
+        share.close().await;
         match outcome {
             None => Round::Stop,
             Some(why) => {

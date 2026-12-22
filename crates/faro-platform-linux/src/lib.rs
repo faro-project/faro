@@ -10,7 +10,7 @@
 //! | Which session, which backend | [`desktop`]: `XDG_SESSION_TYPE` and `XDG_CURRENT_DESKTOP` as the service set them | agent |
 //! | An X11 session | [`x11`]: capture over shared memory for each monitor, the window in front, idle and display off | agent |
 //! | KDE Plasma on Wayland | [`kde`]: KWin's `ScreenShot2`, one picture per screen, asked for by a helper process; the portal when KWin can't be asked. The app in front from a script the agent has KWin run ([`kde::front`]) | agent |
-//! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open; [`pipewire`]: the newest picture of each monitor from it | agent |
+//! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open, the talking done by a helper process; [`pipewire`]: the newest picture of each monitor from it | agent |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection; switched on at the start, reported when off | agent |
 //! | What both Wayland desktops share for the app in front | [`front`]: from the desktop's words to an app and a title | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |

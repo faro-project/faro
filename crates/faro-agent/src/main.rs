@@ -14,9 +14,11 @@
 //! approval, so the shell never runs inside the agent.
 //!
 //! Linux has the internal `faro-agent kwin-capture`, the short-lived
-//! process that asks KWin for a picture of the screen on KDE. Unlike the
-//! agent it doesn't hide which program it is (`forbid_dumping` below),
-//! because KWin checks that.
+//! process that asks KWin for a picture of the screen on KDE, and
+//! `faro-agent portal-share`, which holds the conversation with the
+//! desktop's screen-share portal while a share is open. Unlike the agent
+//! they don't hide which program they are (`forbid_dumping` below),
+//! because KWin and the portal look at that.
 //!
 //! launchd starts it as `faro-agent run` (see
 //! `faro_platform_macos::LaunchdJob::agent`).
@@ -53,6 +55,8 @@ fn main() -> ExitCode {
         }
         #[cfg(target_os = "linux")]
         Command::KwinCapture => faro_platform_linux::kde::helper::run(),
+        #[cfg(target_os = "linux")]
+        Command::PortalShare => faro_platform_linux::portal::helper::run(),
         #[cfg(windows)]
         Command::OpenUrl { link } => {
             init_logging(false);

@@ -2,7 +2,8 @@
 //! T11b).
 //!
 //! The screen-cast portal answers a share with a PipeWire connection and
-//! one node for each monitor ([`crate::portal`]). This module keeps one
+//! one node for each monitor ([`crate::portal`]; its helper process passes
+//! the connection on, and to PipeWire it stays the portal's). This module keeps one
 //! video stream open on each node and hands out the newest picture when a
 //! capture is due.
 //!

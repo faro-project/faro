@@ -1,18 +1,21 @@
 //! The screen-cast backend against a stand-in portal on a private session
 //! bus (LINUX.md §6.2, §6.5; task T11a): the conversation, the restore
 //! token, and what the agent reports when sharing is declined, lost or
-//! stopped. The monitors' pictures come from a stand-in reader here;
-//! `tests/pipewire_stream.rs` tests the real one.
+//! stopped, and when the helper process that talks to the portal fails.
+//! The helper is real: this test program, started again
+//! ([`portal_share_helper`]). The monitors' pictures come from a stand-in
+//! reader here; `tests/pipewire_stream.rs` tests the real one.
 
 #![cfg(target_os = "linux")]
 
 mod common;
 
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use common::dbus::{wait_until, Bus, Dialog, FakePortal, Monitor, Stranger};
+use common::dbus::{portal_helper, wait_until, Bus, Dialog, FakePortal, Monitor, Stranger};
 use common::shell::FakeShell;
 use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
@@ -34,6 +37,14 @@ const RIGHT: Monitor = Monitor {
     position: (1920, 0),
     size: (1280, 1024),
 };
+
+/// Not a test: what the backend under test starts to talk to the portal.
+/// Run any other way it does nothing.
+#[test]
+#[ignore = "the screen-share helper's process"]
+fn portal_share_helper() {
+    let _ = faro_platform_linux::portal::helper::run();
+}
 
 /// What the stand-in reader does, set by the test.
 #[derive(Default)]
@@ -89,6 +100,7 @@ fn backend(bus: &Bus, held: Option<&str>, change: impl FnOnce(&mut Options)) -> 
     tokens.service_said(held.map(str::to_owned));
     let mut options = Options {
         bus_address: Some(bus.address.clone()),
+        helper: portal_helper(),
         reader: Box::new({
             let reading = reading.clone();
             move |_remote, nodes| {
@@ -326,7 +338,7 @@ fn the_first_capture_waits_for_a_restore_under_way() {
     drop(b);
     let mut b = backend(&bus, None, |_| ());
     portal.wait_for_dialog();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     assert!(b.capture.capture_all_displays().is_err());
     assert!(started.elapsed() < Duration::from_secs(1));
 }
@@ -553,6 +565,7 @@ fn the_backend_waits_for_the_service_s_token_before_asking() {
         tokens.clone(),
         Options {
             bus_address: Some(bus.address.clone()),
+            helper: portal_helper(),
             reader: Box::new({
                 let reading = reading.clone();
                 move |_remote, nodes| {
@@ -573,4 +586,264 @@ fn the_backend_waits_for_the_service_s_token_before_asking() {
         capture.permission_state() == PermissionState::Granted
     });
     assert_eq!(portal.with(|s| s.dialogs), 0);
+}
+
+// ---- The helper process ----
+
+/// Whether `pid` still runs (one that has ended and waits to be collected
+/// doesn't).
+fn runs(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit(')')
+            .next()
+            .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
+    })
+}
+
+fn signal(pid: u32, signal: i32) {
+    // SAFETY: a signal to a process of this test's own.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, signal) }, 0);
+}
+
+/// Capture until it fails for the reason a test wants, and return that.
+fn fails_with(b: &mut Backend, words: &str) {
+    wait_until(&format!("a capture fails with {words:?}"), || {
+        matches!(
+            b.capture.capture_all_displays(),
+            Err(PlatformError::Unavailable(why)) if why.contains(words)
+        )
+    });
+}
+
+/// A program in the helper's place.
+fn instead(o: &mut Options, shell_script: &str) {
+    o.helper.program = "/bin/sh".into();
+    o.helper.args = vec!["-c".into(), shell_script.into()];
+}
+
+#[test]
+fn the_portal_is_asked_by_another_process_that_ends_with_the_share() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| {
+        s.valid_tokens.insert("a-secret-token".to_owned());
+    });
+    let mut b = backend(&bus, Some("a-secret-token"), |_| ());
+    b.wait_for(PermissionState::Granted);
+    assert_eq!(reds(&b.frames()), vec![41]);
+    let helper = portal.with(|s| s.callers.clone());
+    assert_eq!(helper.len(), 1);
+    assert_ne!(helper[0], std::process::id());
+    assert!(runs(helper[0]));
+    // What every program of the member's can read of it: no token, the
+    // one it was given nor the one it got.
+    for file in ["cmdline", "environ"] {
+        let seen = std::fs::read(format!("/proc/{}/{file}", helper[0])).expect(file);
+        assert!(!seen.is_empty());
+        let seen = String::from_utf8_lossy(&seen);
+        assert!(!seen.contains("a-secret-token") && !seen.contains("token-1"));
+    }
+    drop(b);
+    assert!(!runs(helper[0]));
+    assert_eq!(portal.with(|s| (s.closed, s.left)), (1, 0));
+}
+
+#[test]
+fn a_helper_that_cannot_be_started_or_does_nothing_is_a_share_that_failed() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    for (program, words) in [
+        ("/nonexistent/faro-agent", "helper can't be started"),
+        ("/bin/true", "helper"),
+    ] {
+        let mut b = backend(&bus, Some("kept"), |o| {
+            o.helper.program = program.into();
+            o.helper.args.clear();
+        });
+        fails_with(&mut b, words);
+        assert_eq!(b.capture.permission_state(), PermissionState::NotDetermined);
+        assert_eq!(b.tokens.take_outgoing(), None, "the token is kept");
+        assert!(b.tamper.poll().is_empty());
+    }
+    assert!(portal.with(|s| s.callers.is_empty()));
+}
+
+#[test]
+fn a_helper_that_dies_while_the_share_is_open_is_a_share_that_ended() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, |_| ());
+    b.wait_for(PermissionState::Granted);
+    assert_eq!(reds(&b.frames()), vec![41]);
+    // Restored by the token: nobody would answer a dialog.
+    portal.with(|s| s.dialog = Dialog::Wait);
+    signal(portal.with(|s| s.callers[0]), libc::SIGKILL);
+    wait_until("the share is made again", || portal.with(|s| s.shares) == 2);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    assert_eq!(portal.with(|s| s.dialogs), 1, "only the first time");
+    assert_eq!(b.capture.permission_state(), PermissionState::Granted);
+    assert!(b.tamper.poll().is_empty());
+    wait_until("the first session is gone", || portal.open_sessions() == 1);
+}
+
+#[test]
+fn a_helper_that_says_nonsense_is_a_share_that_failed() {
+    let Some(bus) = Bus::start() else { return };
+    let long = "head -c 100000 /dev/zero >&0";
+    for (script, words) in [
+        // Not a message.
+        ("printf garbage >&0; exec sleep 60", "makes no sense"),
+        // Longer than any message; whether it arrives as one packet or as
+        // several is `head`'s business.
+        (long, "helper"),
+        // The end of a share there never was; a share with no connection
+        // to read it from; the dialog twice.
+        ("printf '\\004\\001' >&0; exec sleep 60", "out of turn"),
+        (
+            "printf '\\001' >&0; printf '\\002\\000\\000' >&0; exec sleep 60",
+            "no PipeWire connection",
+        ),
+        (
+            "printf '\\001' >&0; printf '\\001' >&0; exec sleep 60",
+            "out of turn",
+        ),
+    ] {
+        let mut b = backend(&bus, Some("kept"), |o| instead(o, script));
+        fails_with(&mut b, words);
+        assert_eq!(b.reading.opened.load(Ordering::SeqCst), 0, "{script}");
+        assert_eq!(b.capture.permission_state(), PermissionState::NotDetermined);
+        assert_eq!(b.tokens.take_outgoing(), None, "{script}");
+    }
+}
+
+#[test]
+fn a_helper_that_never_answers_is_given_up() {
+    let Some(bus) = Bus::start() else { return };
+    let mut b = backend(&bus, Some("kept"), |o| {
+        instead(o, "exec sleep 60");
+        o.helper.setup_limit = Duration::from_millis(500);
+    });
+    // The first capture waits for a restore, as always, and no longer.
+    let started = Instant::now();
+    fails_with(&mut b, "did not answer in time");
+    assert!(started.elapsed() < Duration::from_secs(6));
+    assert_eq!(b.capture.permission_state(), PermissionState::NotDetermined);
+    assert!(b.tamper.poll().is_empty(), "nobody was asked anything");
+
+    // One that is still within its time doesn't hold up the agent's end.
+    let b = backend(&bus, Some("kept"), |o| instead(o, "exec sleep 60"));
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    drop(b);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_helper_that_hangs_does_not_hold_up_the_end() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, |_| ());
+    b.wait_for(PermissionState::Granted);
+    let helper = portal.with(|s| s.callers[0]);
+    signal(helper, libc::SIGSTOP);
+    // Captures don't need it.
+    assert_eq!(reds(&b.frames()), vec![41]);
+    let started = Instant::now();
+    drop(b);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(!runs(helper));
+    wait_until("the session is gone", || portal.open_sessions() == 0);
+    assert_eq!(portal.with(|s| (s.closed, s.left)), (0, 1));
+}
+
+#[test]
+fn stopping_while_the_dialog_shows_takes_the_dialog_away() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let b = backend(&bus, None, |_| ());
+    portal.wait_for_dialog();
+    let helper = portal.with(|s| s.callers[0]);
+    drop(b);
+    assert!(!runs(helper));
+    wait_until("the session is gone", || portal.open_sessions() == 0);
+}
+
+const AGENT_BUS: &str = "FARO_TEST_AGENT_BUS";
+
+/// Not a test: the agent that
+/// `an_agent_that_is_killed_leaves_no_helper_and_no_share` kills.
+#[test]
+#[ignore = "the process of an agent to be killed"]
+fn agent_to_be_killed() {
+    let Ok(address) = std::env::var(AGENT_BUS) else {
+        return;
+    };
+    let tokens = RestoreTokens::new();
+    tokens.service_said(None);
+    let _agent = agent_capture(
+        tokens,
+        Options {
+            bus_address: Some(address),
+            helper: portal_helper(),
+            reader: Box::new(|_, nodes| {
+                Ok(Box::new(FakeReader {
+                    nodes: nodes.to_vec(),
+                    reading: Arc::default(),
+                }) as Box<dyn FrameReader>)
+            }),
+            ..Options::default()
+        },
+    );
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn an_agent_that_is_killed_leaves_no_helper_and_no_share() {
+    let Some(bus) = Bus::start() else { return };
+    // With the share open, and with the dialog still showing.
+    for dialog in [Dialog::Approve, Dialog::Wait] {
+        let portal = FakePortal::start(&bus, &[LEFT]);
+        portal.with(|s| s.dialog = dialog);
+        let mut command = Command::new(std::env::current_exe().expect("this program"));
+        common::die_with_the_test(&mut command);
+        let mut agent = command
+            .args(["--ignored", "--exact", "agent_to_be_killed"])
+            .env(AGENT_BUS, &bus.address)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("an agent");
+        wait_until("the agent has asked", || {
+            portal.with(|s| s.shares + s.dialogs) > 0
+        });
+        let helper = portal.with(|s| s.callers[0]);
+        assert_ne!(helper, agent.id());
+        assert!(runs(helper));
+        agent.kill().expect("kill the agent");
+        agent.wait().expect("the agent's end");
+        wait_until("the helper is gone", || !runs(helper));
+        wait_until("the session is gone", || portal.open_sessions() == 0);
+        assert_eq!(portal.with(|s| s.closed), 0, "nobody was left to close it");
+    }
+}
+
+#[test]
+fn a_program_that_is_not_the_agent_gets_nothing_from_the_helper() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let helper = portal_helper();
+    let status = Command::new(&helper.program)
+        .args(&helper.args)
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the helper");
+    assert!(status.success(), "the test around it passes");
+    assert!(
+        portal.with(|s| s.callers.is_empty()),
+        "the portal is not asked"
+    );
 }

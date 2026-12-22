@@ -1,7 +1,7 @@
 //! The KDE backend (`faro_platform_linux::kde`) against a stand-in for
 //! KWin, and for the portal it falls back to, on a private session bus.
-//! The capture helper is real: this test program, started again
-//! ([`kwin_capture_helper`]). The real KWin is tried by hand
+//! The two helpers are real: this test program, started again
+//! ([`kwin_capture_helper`], [`portal_share_helper`]). The real KWin is tried by hand
 //! (docs/LINUX.md §19).
 #![cfg(target_os = "linux")]
 
@@ -10,7 +10,7 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::dbus::{wait_until, Bus, FakePortal, Monitor, Stranger};
+use common::dbus::{portal_helper, wait_until, Bus, FakePortal, Monitor, Stranger};
 use common::kwin::{Behaviour, FakeKwin, FakeScreen};
 use common::pixel;
 use faro_platform::{
@@ -35,6 +35,13 @@ const FROM_PORTAL: u8 = 77;
 #[ignore = "the capture helper's process"]
 fn kwin_capture_helper() {
     let _ = faro_platform_linux::kde::helper::run();
+}
+
+/// Not a test: what the portal backend starts to talk to the portal.
+#[test]
+#[ignore = "the screen-share helper's process"]
+fn portal_share_helper() {
+    let _ = faro_platform_linux::portal::helper::run();
 }
 
 /// A reader for the stand-in portal: one plain pixel for each stream.
@@ -76,6 +83,7 @@ fn backend(bus: &Bus, change: impl FnOnce(&mut Options)) -> (KdeCapture, KdeTamp
         ask_again_after: Duration::from_millis(50),
         portal: Box::new(move || portal::Options {
             bus_address: Some(address.to_string()),
+            helper: portal_helper(),
             reader: Box::new(|_, nodes| {
                 Ok(Box::new(PlainReader(nodes.len())) as Box<dyn FrameReader>)
             }),
@@ -277,7 +285,10 @@ fn a_refusal_brings_in_the_portal_and_kwin_takes_over_again() {
     assert_eq!(frames(&mut c).len(), 2);
     assert!(!c.uses_portal());
     assert_eq!(c.permission_state(), PermissionState::NotRequired);
-    wait_until("the share is closed", || portal.with(|s| s.closed) == 1);
+    // At once: the share's helper is gone, not only told to go.
+    assert_eq!(portal.with(|s| s.closed), 1, "the share is closed");
+    let helper = portal.with(|s| s.callers[0]);
+    assert!(!std::path::Path::new(&format!("/proc/{helper}")).exists());
 }
 
 #[test]

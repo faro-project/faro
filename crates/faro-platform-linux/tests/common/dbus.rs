@@ -10,7 +10,11 @@
 //! [`FakePortal`] owns `org.freedesktop.portal.Desktop` and answers as the
 //! real one does, as far as the agent can tell: a request object for each
 //! call, a `Response` signal for each request, restore tokens that work
-//! once, a "dialog" the test answers.
+//! once, a "dialog" the test answers, a session that ends when the
+//! program that opened it leaves the bus.
+//!
+//! The backend talks to it through its real helper process: the test
+//! program itself, started again ([`portal_helper`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -19,7 +23,9 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use faro_platform_linux::portal::helper::Helper;
 use faro_platform_linux::portal::proto;
+use futures_util::StreamExt as _;
 use zbus::message::Header;
 use zbus::zvariant::{Array, OwnedObjectPath, OwnedValue, Signature, StructureBuilder, Value};
 
@@ -99,6 +105,19 @@ impl Drop for Bus {
     }
 }
 
+/// The backend's helper, for a test program that has the ignored test
+/// `portal_share_helper`, which only runs
+/// [`faro_platform_linux::portal::helper::run`].
+pub fn portal_helper() -> Helper {
+    Helper {
+        program: std::env::current_exe().expect("this program"),
+        args: ["--ignored", "--exact", "portal_share_helper"]
+            .map(str::to_owned)
+            .to_vec(),
+        ..Helper::default()
+    }
+}
+
 /// What the stand-in does when it would show its dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialog {
@@ -143,6 +162,10 @@ pub struct State {
     pub shares: u32,
     /// How many sessions the agent closed.
     pub closed: u32,
+    /// How many ended because the program that opened them left the bus.
+    pub left: u32,
+    /// The process that opened each session, in order.
+    pub callers: Vec<u32>,
     /// The request path of the last `Start`.
     pub last_start_request: Option<String>,
     issued: u32,
@@ -263,6 +286,11 @@ impl ScreenCast {
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let who = caller(&header);
         let request = request_of(&header, &options);
+        let pid = zbus::fdo::DBusProxy::new(conn)
+            .await?
+            .get_connection_unix_process_id(who.as_str().try_into().expect("a bus name"))
+            .await?;
+        self.state.lock().unwrap().callers.push(pid);
         let token = text(&options, "session_handle_token").expect("a session token");
         let session = proto::session_path(&who, &token).expect("a session path");
         conn.object_server()
@@ -393,6 +421,30 @@ impl Session {
     }
 }
 
+/// End the sessions of every program that leaves the bus, as the real
+/// portal does.
+async fn forget_who_leaves(conn: &zbus::Connection, state: Shared) {
+    let bus = zbus::fdo::DBusProxy::new(conn).await.expect("the bus");
+    let mut changes = bus
+        .receive_name_owner_changed()
+        .await
+        .expect("name changes");
+    tokio::spawn(async move {
+        while let Some(change) = changes.next().await {
+            let Ok(change) = change.args() else { continue };
+            if change.new_owner().is_some() {
+                continue;
+            }
+            let mut state = state.lock().unwrap();
+            let before = state.sessions.len();
+            state
+                .sessions
+                .retain(|(who, _)| who != change.name().as_str());
+            state.left += (before - state.sessions.len()) as u32;
+        }
+    });
+}
+
 pub struct FakePortal {
     rt: tokio::runtime::Runtime,
     conn: zbus::Connection,
@@ -411,6 +463,8 @@ impl FakePortal {
             dialogs: 0,
             shares: 0,
             closed: 0,
+            left: 0,
+            callers: Vec::new(),
             last_start_request: None,
             issued: 0,
             waiting: None,
@@ -436,7 +490,13 @@ impl FakePortal {
                     .await
             })
             .expect("the stand-in portal");
+        rt.block_on(forget_who_leaves(&conn, state.clone()));
         FakePortal { rt, conn, state }
+    }
+
+    /// How many sessions are open.
+    pub fn open_sessions(&self) -> usize {
+        self.with(|s| s.sessions.len())
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {

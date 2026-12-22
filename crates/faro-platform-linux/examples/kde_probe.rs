@@ -46,8 +46,7 @@
 //! at mixed scales, rotated, mirrored, one plugged in or out between
 //! rounds; whether anything shows on the screen at a capture; a locked
 //! screen, and one that has gone dark. Without the desktop file the first
-//! round fails and the second goes to the portal, which on Ubuntu 24.04
-//! refuses an ordinary user's agent, and so this probe (LINUX.md §19).
+//! round fails and the second goes to the portal, whose dialog shows.
 //!
 //! What to try (L7): Plasma 5.24 and 6; windows under Xwayland, Flatpak
 //! and Snap apps, the panel, the desktop itself, no window; a title that
@@ -61,9 +60,11 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    use faro_platform_linux::kde::helper;
-    if std::env::args().nth(1).as_deref() == Some(helper::SUBCOMMAND) {
-        return helper::run();
+    use faro_platform_linux::{kde, portal};
+    match std::env::args().nth(1).as_deref() {
+        Some(kde::helper::SUBCOMMAND) => return kde::helper::run(),
+        Some(portal::helper::SUBCOMMAND) => return portal::helper::run(),
+        _ => {}
     }
     match probe::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,

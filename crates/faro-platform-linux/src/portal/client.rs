@@ -1,8 +1,10 @@
 //! The conversation with the screen-cast portal on the session bus
-//! (`org.freedesktop.portal.ScreenCast`, docs/LINUX.md §6.2).
+//! (`org.freedesktop.portal.ScreenCast`, docs/LINUX.md §6.2). It is held
+//! by the agent's helper process ([`super::helper`]), which the portal can
+//! look into, and not by the agent.
 //!
 //! ```text
-//! agent                                   xdg-desktop-portal
+//! helper                                  xdg-desktop-portal
 //!   │ CreateSession ─────────────────────────▶│
 //!   │◀───────────── Response: session_handle ─│
 //!   │ SelectSources(monitors, several,        │
@@ -15,16 +17,19 @@
 //! ```
 //!
 //! Every call but the last answers twice: at once with a request object,
-//! and later with that object's `Response` signal. The agent names the
+//! and later with that object's `Response` signal. The helper names the
 //! request itself (a `handle_token`), so it subscribes to the signal
 //! before it calls and can't miss an answer that comes at once.
 //!
 //! **Whose answers count.** Signals are taken only from the bus
 //! connection that owns the portal's name when the conversation starts. A
-//! `Response` any other program on the session bus sends to the agent's
+//! `Response` any other program on the session bus sends to the helper's
 //! request path is not seen. (A member can still replace the portal
 //! itself, which runs as them: §5.4. That is the service's check to make,
 //! task T18.)
+//!
+//! **Limits.** Every call has a time limit but the wait for `Start`'s
+//! answer, which is a person's.
 //!
 //! Nothing here keeps or logs the restore token.
 
@@ -39,38 +44,12 @@ use zbus::zvariant::{Dict, ObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, MessageStream};
 
 use super::proto::{self, Response, Stream};
-use super::rules::Answer;
+use super::rules::PortalError;
+use super::wire::End;
 
-/// How long a request that needs no person may take to answer.
+/// How long a call, or a request that needs no person, may take to
+/// answer.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Why the screen isn't shared.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PortalError {
-    /// The session bus can't be reached.
-    #[error("no session bus: {0}")]
-    NoBus(String),
-    /// Nothing owns the portal's name, or it has no screen cast.
-    #[error("no screen-cast portal: {0}")]
-    NoPortal(String),
-    /// The person declined the desktop's dialog, or closed it.
-    #[error("sharing the screen was declined")]
-    Declined,
-    /// The portal failed, or stopped answering.
-    #[error("the screen-cast portal failed: {0}")]
-    Failed(String),
-}
-
-impl PortalError {
-    /// The error as the rules see it.
-    pub fn answer(&self) -> Answer {
-        match self {
-            PortalError::NoBus(_) | PortalError::NoPortal(_) => Answer::Unavailable,
-            PortalError::Declined => Answer::Declined,
-            PortalError::Failed(_) => Answer::Failed,
-        }
-    }
-}
 
 fn failed(what: &str, e: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(format!("{what}: {e}"))
@@ -202,25 +181,20 @@ impl Portal {
         }
         .map_err(|e| PortalError::NoBus(e.to_string()))?;
         let conn = builder
+            .method_timeout(REQUEST_TIMEOUT)
             .build()
             .await
             .map_err(|e| PortalError::NoBus(e.to_string()))?;
         let unique = conn
             .unique_name()
             .map(|n| n.as_str().to_owned())
-            .ok_or_else(|| PortalError::NoBus("the bus gave the agent no name".into()))?;
+            .ok_or_else(|| PortalError::NoBus("the bus gave no name".into()))?;
         Ok(Portal {
             conn,
             unique,
             pid: std::process::id(),
             next: AtomicU32::new(1),
         })
-    }
-
-    /// The session bus connection, for the backend's other questions to
-    /// the desktop.
-    pub fn connection(&self) -> &zbus::Connection {
-        &self.conn
     }
 
     fn token(&self) -> String {
@@ -285,9 +259,7 @@ impl Portal {
     }
 
     /// Call `method` on the screen cast, which makes a request named
-    /// `token`, and wait for the request's answer. `unanswered` runs once
-    /// if `nudge_after` passes first (the wait then goes on); `timeout`
-    /// ends the wait.
+    /// `token`, and wait for the request's answer, at most `timeout`.
     #[allow(clippy::too_many_arguments)]
     async fn request<B>(
         &self,
@@ -296,15 +268,13 @@ impl Portal {
         token: &str,
         body: &B,
         timeout: Option<Duration>,
-        nudge_after: Option<Duration>,
-        unanswered: &mut (dyn FnMut() + Send),
         gone: &mut MessageStream,
     ) -> Result<Results, PortalError>
     where
         B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType + Sync,
     {
         let path = proto::request_path(&self.unique, token)
-            .ok_or_else(|| failed(method, "the agent's bus name is not a unique name"))?;
+            .ok_or_else(|| failed(method, "this connection's bus name is not a unique name"))?;
         let mut responses = self
             .signals(owner, proto::REQUEST, "Response", &path)
             .await?;
@@ -329,39 +299,25 @@ impl Portal {
             ));
         }
         let wait = async {
-            let nudge = async {
-                match nudge_after {
-                    Some(d) => tokio::time::sleep(d).await,
-                    None => std::future::pending().await,
+            tokio::select! {
+                msg = responses.next() => {
+                    let msg = msg
+                        .ok_or_else(|| failed(method, "the bus connection closed"))?
+                        .map_err(|e| failed(method, e))?;
+                    let (code, results): (u32, Results) = msg
+                        .body()
+                        .deserialize()
+                        .map_err(|e| failed(method, e))?;
+                    match Response::from_code(code) {
+                        Response::Success => Ok(results),
+                        Response::Cancelled => Err(PortalError::Declined),
+                        Response::Other(n) => {
+                            Err(failed(method, format_args!("the request ended with {n}")))
+                        }
+                    }
                 }
-            };
-            tokio::pin!(nudge);
-            let mut nudged = false;
-            loop {
-                tokio::select! {
-                    msg = responses.next() => {
-                        let msg = msg
-                            .ok_or_else(|| failed(method, "the bus connection closed"))?
-                            .map_err(|e| failed(method, e))?;
-                        let (code, results): (u32, Results) = msg
-                            .body()
-                            .deserialize()
-                            .map_err(|e| failed(method, e))?;
-                        return match Response::from_code(code) {
-                            Response::Success => Ok(results),
-                            Response::Cancelled => Err(PortalError::Declined),
-                            Response::Other(n) => {
-                                Err(failed(method, format_args!("the request ended with {n}")))
-                            }
-                        };
-                    }
-                    _ = gone.next() => {
-                        return Err(failed(method, "the portal left the bus before answering"));
-                    }
-                    () = &mut nudge, if !nudged => {
-                        nudged = true;
-                        unanswered();
-                    }
+                _ = gone.next() => {
+                    Err(failed(method, "the portal left the bus before answering"))
                 }
             }
         };
@@ -390,13 +346,12 @@ impl Portal {
     /// Share every monitor. With `restore_token` the desktop restores the
     /// earlier grant without asking, if it still can; otherwise, or
     /// without one, it shows its dialog and this waits for the person, for
-    /// as long as it takes. `unanswered` runs once when `Start` has had no
-    /// answer for `nudge_after` (the dialog is showing).
+    /// as long as it takes. `asking` runs just before `Start` is called:
+    /// until then nobody has been asked anything.
     pub async fn share(
         &self,
         restore_token: Option<&str>,
-        nudge_after: Duration,
-        mut unanswered: impl FnMut() + Send,
+        asking: impl FnOnce(),
     ) -> Result<Share, PortalError> {
         let owner = self.owner().await?;
         let version = self.number("version").await?;
@@ -408,7 +363,6 @@ impl Portal {
         }
         let cursors = self.number("AvailableCursorModes").await.unwrap_or(0);
         let mut owner_changed = self.owner_changes().await?;
-        let mut nothing = || ();
 
         // The session.
         let session_token = self.token();
@@ -423,8 +377,6 @@ impl Portal {
                 &token,
                 &(options,),
                 Some(REQUEST_TIMEOUT),
-                None,
-                &mut nothing,
                 &mut owner_changed,
             )
             .await?;
@@ -444,8 +396,7 @@ impl Portal {
                 version,
                 cursors,
                 restore_token,
-                nudge_after,
-                &mut unanswered,
+                asking,
                 &mut owner_changed,
             )
             .await;
@@ -474,11 +425,9 @@ impl Portal {
         version: u32,
         cursors: u32,
         restore_token: Option<&str>,
-        nudge_after: Duration,
-        unanswered: &mut (dyn FnMut() + Send),
+        asking: impl FnOnce(),
         owner_changed: &mut MessageStream,
     ) -> Result<(Vec<Stream>, Option<String>, OwnedFd), PortalError> {
-        let mut nothing = || ();
         let token = self.token();
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("handle_token", Value::from(token.as_str()));
@@ -499,8 +448,6 @@ impl Portal {
             &token,
             &(session, options),
             Some(REQUEST_TIMEOUT),
-            None,
-            &mut nothing,
             owner_changed,
         )
         .await?;
@@ -508,6 +455,7 @@ impl Portal {
         let token = self.token();
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("handle_token", Value::from(token.as_str()));
+        asking();
         // No parent window: the agent has none.
         let results = self
             .request(
@@ -516,8 +464,6 @@ impl Portal {
                 &token,
                 &(session, "", options),
                 None,
-                Some(nudge_after),
-                unanswered,
                 owner_changed,
             )
             .await?;
@@ -579,10 +525,10 @@ impl Portal {
 
     /// Returns when the desktop ended `share` (the person pressed Stop in
     /// its indicator) or the portal left the bus.
-    pub async fn ended(&self, share: &mut Share) -> &'static str {
+    pub async fn ended(&self, share: &mut Share) -> End {
         tokio::select! {
-            _ = share.closed.next() => "the desktop ended the share",
-            _ = share.owner_changed.next() => "the portal left the bus",
+            _ = share.closed.next() => End::Desktop,
+            _ = share.owner_changed.next() => End::Portal,
         }
     }
 
@@ -662,19 +608,5 @@ mod tests {
         );
         assert!(streams_from(&Value::U32(7)).is_empty());
         assert!(streams_from(&Value::from("streams".to_string())).is_empty());
-    }
-
-    #[test]
-    fn errors_map_to_what_the_rules_know() {
-        assert_eq!(PortalError::Declined.answer(), Answer::Declined);
-        assert_eq!(
-            PortalError::NoPortal(String::new()).answer(),
-            Answer::Unavailable
-        );
-        assert_eq!(
-            PortalError::NoBus(String::new()).answer(),
-            Answer::Unavailable
-        );
-        assert_eq!(PortalError::Failed(String::new()).answer(), Answer::Failed);
     }
 }

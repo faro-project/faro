@@ -66,11 +66,9 @@
 //! * A program that holds KWin's name without being KWin is logged, not
 //!   reported (§8.3, task T18), and the table of system programs of §5.4
 //!   (`sessions.toml`) isn't read: [`KWIN_PROGRAMS`] is built in.
-//! * **The fallback works for no ordinary user on Ubuntu 24.04 yet.** Its
-//!   `xdg-desktop-portal` (1.18.4) refuses a caller whose process it can't
-//!   look into, which the agent's is (LINUX.md §5.3 rule 3): "Unable to
-//!   open /proc/<pid>/root". That is the portal backend's to solve, on
-//!   GNOME too; here every capture then fails, and is reported.
+//! * No share has been completed through KDE's portal. It accepts the
+//!   agent (through the portal backend's own helper process), but its
+//!   dialog came up empty where this was run, without the rest of Plasma.
 //! * On the fallback, a monitor left out of the dialog isn't noticed.
 //! * A screen that is off or locked gives no picture on KWin 5.27 (from
 //!   its source: it draws nothing then), so a capture at such a moment

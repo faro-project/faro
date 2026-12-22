@@ -1,5 +1,6 @@
 //! The agent's real loop in a portal session: `faro_agent::Agent` with the
-//! screen-cast backend, the real portal client and the real PipeWire
+//! screen-cast backend, its real helper process with the real portal
+//! client, and the real PipeWire
 //! reader. Only the desktop is stood in for: a portal on a private session
 //! bus that answers as GNOME's does, and a monitor stream on a private
 //! PipeWire. What a stand-in service on a `faro-ipc` socket would get is
@@ -17,7 +18,7 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use common::dbus::{Bus, Dialog, FakePortal};
+use common::dbus::{portal_helper, Bus, Dialog, FakePortal};
 use common::pw::{Daemon, Picture};
 use common::shell::FakeShell;
 use faro_agent::{Agent, AgentConfig, Backoff, ExitReason, ServiceTrust};
@@ -30,6 +31,13 @@ use faro_platform_linux::gnome::{agent_foreground, Options as GnomeOptions};
 use faro_platform_linux::pipewire::Reader;
 use faro_platform_linux::portal::{agent_capture, FrameReader, Options};
 use faro_platform_linux::unavailable::NoSession;
+
+/// Not a test: what the backend starts to talk to the portal.
+#[test]
+#[ignore = "the screen-share helper's process"]
+fn portal_share_helper() {
+    let _ = faro_platform_linux::portal::helper::run();
+}
 
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -121,6 +129,7 @@ async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal, sh
         tokens.clone(),
         Options {
             bus_address: Some(bus.address.clone()),
+            helper: portal_helper(),
             // The stand-in portal has no PipeWire of its own to hand
             // over: the reader connects to the test's.
             reader: Box::new({

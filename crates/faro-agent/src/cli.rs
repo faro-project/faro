@@ -49,6 +49,13 @@ pub enum Command {
     #[cfg(target_os = "linux")]
     #[command(name = "kwin-capture", hide = true)]
     KwinCapture,
+    /// Linux, internal: hold the conversation with the desktop's
+    /// screen-share portal on the agent's behalf
+    /// (`faro_platform_linux::portal::helper`). The agent starts this,
+    /// because the portal refuses a program it can't look into.
+    #[cfg(target_os = "linux")]
+    #[command(name = "portal-share", hide = true)]
+    PortalShare,
 }
 
 /// `--session`: refused here rather than by the service at every connect.
@@ -124,6 +131,22 @@ mod tests {
         assert_eq!(args.socket, PathBuf::from("/tmp/a.sock"));
         // The subcommand is required.
         assert!(Cli::try_parse_from(["faro-agent", "--socket", "/tmp/a.sock"]).is_err());
+    }
+
+    /// The agent starts its helpers by these names, with nothing else.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_helpers_are_the_commands_the_agent_starts() {
+        use faro_platform_linux::{kde, portal};
+        let parse = |name: &str| Cli::try_parse_from(["faro-agent", name]).unwrap().command;
+        assert!(matches!(
+            parse(kde::helper::SUBCOMMAND),
+            Command::KwinCapture
+        ));
+        assert!(matches!(
+            parse(portal::helper::SUBCOMMAND),
+            Command::PortalShare
+        ));
     }
 
     #[cfg(windows)]
