@@ -667,6 +667,12 @@ fn run_agent(
         }
     };
     let mut agent = Agent::new(config, platform).with_notice_sink(notices);
+    // The screen-cast restore token (LINUX.md §6.5): the capture backend
+    // and the loop that talks to the service share one cell.
+    #[cfg(target_os = "linux")]
+    {
+        agent = agent.with_screen_cast_tokens(screen_cast_tokens().clone());
+    }
     if let Some(probe) = accessibility {
         agent = agent.with_accessibility_probe(probe);
     }
@@ -823,9 +829,19 @@ fn native_platform() -> Result<Platform, String> {
         None => tracing::warn!("no graphical session type in the environment"),
     }
     Ok((
-        faro_platform_linux::LinuxPlatform::agent_platform(kind.as_ref()),
+        faro_platform_linux::LinuxPlatform::agent_platform(kind.as_ref(), screen_cast_tokens()),
         None,
     ))
+}
+
+/// Linux: where the screen-cast restore token is kept while the agent
+/// runs. The service sends what it holds for the account when the agent
+/// connects; the portal backend reads it from here, and leaves each new
+/// token here for the agent's loop to send back.
+#[cfg(target_os = "linux")]
+fn screen_cast_tokens() -> &'static faro_platform::RestoreTokens {
+    static TOKENS: std::sync::OnceLock<faro_platform::RestoreTokens> = std::sync::OnceLock::new();
+    TOKENS.get_or_init(faro_platform::RestoreTokens::new)
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]

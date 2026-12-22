@@ -245,6 +245,7 @@ function thing(a: Aspect): string {
 	const p = a.key.startsWith('permission:') ? a.key.slice('permission:'.length) : '';
 	if (p === 'screen_recording') return 'Screen Recording';
 	if (p === 'accessibility_service') return "Faro's accessibility service";
+	if (p === 'screen_cast') return 'Screen sharing';
 	if (p === 'accessibility') return 'Accessibility';
 	if (p === 'device_admin') return "Faro's uninstall protection";
 	return p ? `The permission (${p.replaceAll('_', ' ')})` : 'It';

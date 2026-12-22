@@ -9,6 +9,8 @@
 //! |---|---|---|
 //! | Which session, which backend | [`desktop`]: `XDG_SESSION_TYPE` and `XDG_CURRENT_DESKTOP` as the service set them | agent |
 //! | An X11 session | [`x11`]: capture over shared memory for each monitor, the window in front, idle and display off | agent |
+//! | GNOME on Wayland (and KDE, for now) | [`portal`]: the screen-cast portal with a restore token, a share held open; [`pipewire`]: the newest picture of each monitor from it | agent |
+//! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
 //! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
@@ -51,8 +53,11 @@ pub mod journal;
 pub mod launch;
 pub mod layout;
 pub mod logind;
+pub mod pipewire;
+pub mod pixels;
 pub mod pkgfile;
 pub mod polkit;
+pub mod portal;
 pub mod procfs;
 pub mod session;
 pub mod unavailable;
@@ -72,16 +77,44 @@ impl LinuxPlatform {
     /// service gave it (`None`: the agent was started outside a graphical
     /// session, or by something other than the service).
     ///
-    /// An X11 session gets the [`x11`] backend, on the display in
-    /// `DISPLAY`. Each backend that this build doesn't have yet is
-    /// [`unavailable`]: capture fails saying why, and the service reports
-    /// `capture_failing` as for any session it can't see.
-    pub fn agent_platform(kind: Option<&SessionKind>) -> faro_platform::AgentPlatform {
+    /// * An X11 session gets the [`x11`] backend, on the display in
+    ///   `DISPLAY`.
+    /// * GNOME on Wayland gets the screen-cast [`portal`] backend, and so
+    ///   does KDE on Wayland until KWin's own capture is built (the
+    ///   portal is KDE's fallback, LINUX.md §6.3). `tokens` is where the
+    ///   restore token arrives from the service and new ones leave: the
+    ///   agent's loop must be given the same handle
+    ///   (`Agent::with_screen_cast_tokens`). The other backends don't
+    ///   use it.
+    /// * Each backend that this build doesn't have yet is
+    ///   [`unavailable`]: capture fails saying why, and the service
+    ///   reports `capture_failing` as for any session it can't see.
+    pub fn agent_platform(
+        kind: Option<&SessionKind>,
+        tokens: &faro_platform::RestoreTokens,
+    ) -> faro_platform::AgentPlatform {
         #[cfg(target_os = "linux")]
-        if kind.is_some_and(|k| k.capture_backend() == CaptureBackend::X11) {
-            let session = std::env::var("XDG_SESSION_ID").ok();
-            return x11::agent_platform(x11::Display::new(None), session.as_deref());
+        match kind.map(SessionKind::capture_backend) {
+            Some(CaptureBackend::X11) => {
+                let session = std::env::var("XDG_SESSION_ID").ok();
+                return x11::agent_platform(x11::Display::new(None), session.as_deref());
+            }
+            Some(CaptureBackend::Portal | CaptureBackend::KwinScreenShot) => {
+                let (capture, tamper) =
+                    portal::agent_capture(tokens.clone(), portal::Options::default());
+                return faro_platform::AgentPlatform {
+                    capture: Box::new(capture),
+                    // The window in front needs the Shell extension on
+                    // GNOME and a KWin script on KDE (tasks T14, T13).
+                    foreground: Box::new(unavailable::NoForeground),
+                    session: session_state(kind),
+                    tamper: Box::new(tamper),
+                };
+            }
+            _ => {}
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = tokens;
         let why = match kind {
             None => "no graphical session type was given to the agent".to_owned(),
             Some(k) => match k.capture_backend() {
@@ -126,10 +159,11 @@ mod tests {
     #[test]
     fn an_unknown_session_gets_a_capture_that_says_why_it_fails() {
         let k = SessionKind::from_vars(Some("wayland"), Some("Hyprland"));
-        let mut p = LinuxPlatform::agent_platform(k.as_ref());
+        let tokens = faro_platform::RestoreTokens::new();
+        let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens);
         let err = p.capture.capture_all_displays().unwrap_err();
         assert!(err.to_string().contains("Hyprland"), "{err}");
-        let mut none = LinuxPlatform::agent_platform(None);
+        let mut none = LinuxPlatform::agent_platform(None, &tokens);
         assert!(none.capture.capture_all_displays().is_err());
     }
 }

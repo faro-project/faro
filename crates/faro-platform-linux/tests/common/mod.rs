@@ -11,6 +11,9 @@
 
 #![allow(dead_code)] // each test file uses its own part
 
+pub mod dbus;
+pub mod pw;
+
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -21,6 +24,21 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+/// Have the kernel stop `command`'s program when the test thread that
+/// starts it is gone, so a test process that crashes leaves no daemon
+/// behind. (A test that ends normally stops its daemons itself.)
+pub fn die_with_the_test(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: `prctl` is async-signal-safe, and nothing else runs between
+    // fork and exec here.
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+}
 
 pub struct Xvfb {
     child: Child,

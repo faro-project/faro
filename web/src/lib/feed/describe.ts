@@ -459,6 +459,8 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 		return `A window was hidden from Faro on ${device}`;
 	if (b.type === 'tamper' && b.signal.signal === 'permission_revoked') {
 		if (b.signal.permission === 'accessibility_service') return `Accessibility is off on ${device}`;
+		// Linux on Wayland (docs/LINUX.md §8.1).
+		if (b.signal.permission === 'screen_cast') return `Screen sharing is off on ${device}`;
 		if (b.signal.permission === 'device_admin')
 			return `Faro's uninstall protection is being turned off on ${device}`;
 	}
@@ -473,6 +475,7 @@ function restoredTitle(b: Extract<EventBody, { type: 'restored' }>, device: stri
 	if (b.signal === 'permission_revoked') {
 		if (b.permission === 'screen_recording') return `${device}: Screen Recording is back on`;
 		if (b.permission === 'accessibility_service') return `${device}: Accessibility is back on`;
+		if (b.permission === 'screen_cast') return `${device}: screen sharing is back on`;
 		if (b.permission === 'accessibility') return `${device}: Accessibility is back on`;
 		if (b.permission === 'device_admin') return `${device}: Faro's uninstall protection is back on`;
 	}
@@ -491,6 +494,12 @@ export function describeTamper(s: TamperSignal): string {
 				return s.never_granted
 					? "Faro's accessibility service isn't on on this phone, so it can't see the screen."
 					: "Faro's accessibility service was turned off, so it can't see the screen.";
+			// Linux on Wayland, where the desktop asks whether Faro may be
+			// shown the screen (docs/LINUX.md §8.1).
+			if (s.permission === 'screen_cast')
+				return s.never_granted
+					? "Sharing the screen with Faro hasn't been allowed on this computer, so it can't see the screen."
+					: "Sharing the screen with Faro was declined or stopped, so it can't see the screen.";
 			if (s.permission === 'device_admin')
 				return "Someone asked to turn off Faro's uninstall protection, so the app can now be removed from the phone.";
 			return `A permission Faro needs was turned off (${s.permission.replaceAll('_', ' ')}).`;

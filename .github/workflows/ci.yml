@@ -96,6 +96,17 @@ jobs:
       - name: Xvfb for the X11 tests
         if: runner.os == 'Linux'
         run: command -v Xvfb || (sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb)
+      # The Linux agent links libpipewire, whose Rust bindings are made at
+      # build time with libclang (crates/faro-platform-linux). Its
+      # screen-cast tests each start a private `dbus-daemon` and a private
+      # `pipewire`; like the X11 tests, in CI they fail without them
+      # instead of skipping.
+      - name: PipeWire and D-Bus for the Linux agent
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libpipewire-0.3-dev libclang-dev pipewire dbus-daemon
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
       # The macOS leak test prints its measurements (permission state, which

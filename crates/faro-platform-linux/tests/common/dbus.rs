@@ -1,0 +1,532 @@
+//! A private session bus for a test, and a stand-in for the screen-cast
+//! portal on it.
+//!
+//! The bus is a `dbus-daemon` with a configuration of the test's own (no
+//! service files, so nothing on the computer is started by a call), in a
+//! temporary directory, stopped when the value is dropped. Without
+//! `dbus-daemon` installed the tests are skipped with a message, except in
+//! CI (`CI` set), where that is a failure.
+//!
+//! [`FakePortal`] owns `org.freedesktop.portal.Desktop` and answers as the
+//! real one does, as far as the agent can tell: a request object for each
+//! call, a `Response` signal for each request, restore tokens that work
+//! once, a "dialog" the test answers.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use faro_platform_linux::portal::proto;
+use zbus::message::Header;
+use zbus::zvariant::{Array, OwnedObjectPath, OwnedValue, Signature, StructureBuilder, Value};
+
+pub struct Bus {
+    child: Child,
+    pub address: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Bus {
+    /// `None` when `dbus-daemon` isn't installed and this isn't CI.
+    pub fn start() -> Option<Bus> {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = dir.path().join("bus.conf");
+        let socket = dir.path().join("bus");
+        std::fs::write(
+            &config,
+            format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={}</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+                socket.display()
+            ),
+        )
+        .expect("the bus configuration");
+        let mut command = Command::new("dbus-daemon");
+        super::die_with_the_test(&mut command);
+        let spawned = command
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--nopidfile", "--print-address=1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "dbus-daemon is not installed, and the portal tests must run in CI"
+                );
+                eprintln!("skipped: dbus-daemon is not installed (apt install dbus-daemon)");
+                return None;
+            }
+            Err(e) => panic!("cannot start dbus-daemon: {e}"),
+        };
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("piped stdout"))
+            .read_line(&mut line)
+            .expect("the bus address");
+        let address = line.trim().to_owned();
+        assert!(
+            address.starts_with("unix:"),
+            "dbus-daemon did not start (it wrote {line:?})"
+        );
+        Some(Bus {
+            child,
+            address,
+            _dir: dir,
+        })
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What the stand-in does when it would show its dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialog {
+    /// The person shares at once.
+    Approve,
+    /// The person declines at once.
+    Decline,
+    /// Nobody answers until the test does ([`FakePortal::answer`]).
+    Wait,
+    /// The portal answers "2": it failed.
+    Fail,
+}
+
+/// One monitor the stand-in shares.
+#[derive(Debug, Clone, Copy)]
+pub struct Monitor {
+    pub node: u32,
+    pub position: (i32, i32),
+    pub size: (i32, i32),
+}
+
+/// What one `SelectSources` asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selected {
+    pub types: Option<u32>,
+    pub multiple: Option<bool>,
+    pub cursor_mode: Option<u32>,
+    pub persist_mode: Option<u32>,
+    pub restore_token: Option<String>,
+}
+
+pub struct State {
+    pub version: u32,
+    pub monitors: Vec<Monitor>,
+    pub dialog: Dialog,
+    /// The tokens that restore without a dialog. Each works once.
+    pub valid_tokens: HashSet<String>,
+    pub selected: Vec<Selected>,
+    /// How many times the dialog was shown.
+    pub dialogs: u32,
+    /// How many shares were started.
+    pub shares: u32,
+    /// How many sessions the agent closed.
+    pub closed: u32,
+    /// The request path of the last `Start`.
+    pub last_start_request: Option<String>,
+    issued: u32,
+    waiting: Option<Waiting>,
+    /// The open sessions: who opened each, and its path.
+    sessions: Vec<(String, String)>,
+    by_session: HashMap<String, Selected>,
+}
+
+struct Waiting {
+    caller: String,
+    request: String,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+struct ScreenCast {
+    state: Shared,
+}
+
+struct Session {
+    state: Shared,
+    path: String,
+}
+
+fn text(options: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+    match &**options.get(key)? {
+        Value::Str(s) => Some(s.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+fn number(options: &HashMap<String, OwnedValue>, key: &str) -> Option<u32> {
+    match &**options.get(key)? {
+        Value::U32(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn caller(header: &Header<'_>) -> String {
+    header.sender().expect("a sender").as_str().to_owned()
+}
+
+fn request_of(header: &Header<'_>, options: &HashMap<String, OwnedValue>) -> String {
+    let token = text(options, "handle_token").expect("a handle_token");
+    proto::request_path(&caller(header), &token).expect("a request path")
+}
+
+async fn respond(
+    conn: &zbus::Connection,
+    to: &str,
+    request: &str,
+    code: u32,
+    results: HashMap<&str, Value<'_>>,
+) {
+    conn.emit_signal(
+        Some(to),
+        request,
+        proto::REQUEST,
+        "Response",
+        &(code, results),
+    )
+    .await
+    .expect("emit Response");
+}
+
+/// The results of a `Start` that shares: the monitors, and a new token if
+/// the interface has them.
+fn share_results(state: &mut State) -> HashMap<&'static str, Value<'static>> {
+    state.shares += 1;
+    let signature = Signature::from_str("(ua{sv})").expect("signature");
+    let mut streams = Array::new(&signature);
+    for m in &state.monitors {
+        let mut props: HashMap<&str, Value<'_>> = HashMap::new();
+        props.insert("position", Value::from(m.position));
+        props.insert("size", Value::from(m.size));
+        props.insert("source_type", Value::from(proto::SOURCE_MONITOR));
+        let entry = StructureBuilder::new()
+            .add_field(m.node)
+            .add_field(props)
+            .build()
+            .expect("a stream");
+        streams.append(Value::Structure(entry)).expect("append");
+    }
+    let mut results = HashMap::new();
+    results.insert("streams", Value::Array(streams));
+    if state.version >= proto::VERSION_WITH_RESTORE {
+        state.issued += 1;
+        let token = format!("token-{}", state.issued);
+        state.valid_tokens.insert(token.clone());
+        results.insert("restore_token", Value::from(token));
+    }
+    results
+}
+
+#[zbus::interface(name = "org.freedesktop.portal.ScreenCast")]
+impl ScreenCast {
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        self.state.lock().unwrap().version
+    }
+
+    #[zbus(property)]
+    fn available_source_types(&self) -> u32 {
+        1 | 2
+    }
+
+    #[zbus(property)]
+    fn available_cursor_modes(&self) -> u32 {
+        1 | 2 | 4
+    }
+
+    async fn create_session(
+        &self,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let who = caller(&header);
+        let request = request_of(&header, &options);
+        let token = text(&options, "session_handle_token").expect("a session token");
+        let session = proto::session_path(&who, &token).expect("a session path");
+        conn.object_server()
+            .at(
+                session.as_str(),
+                Session {
+                    state: self.state.clone(),
+                    path: session.clone(),
+                },
+            )
+            .await
+            .expect("the session object");
+        self.state
+            .lock()
+            .unwrap()
+            .sessions
+            .push((who.clone(), session.clone()));
+        // Before the call returns: an answer this early is only seen by a
+        // caller that subscribed first.
+        let mut results = HashMap::new();
+        results.insert("session_handle", Value::from(session));
+        respond(conn, &who, &request, 0, results).await;
+        Ok(OwnedObjectPath::try_from(request).expect("a path"))
+    }
+
+    async fn select_sources(
+        &self,
+        session: OwnedObjectPath,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let request = request_of(&header, &options);
+        let selected = Selected {
+            types: number(&options, "types"),
+            multiple: match options.get("multiple").map(|v| &**v) {
+                Some(Value::Bool(b)) => Some(*b),
+                _ => None,
+            },
+            cursor_mode: number(&options, "cursor_mode"),
+            persist_mode: number(&options, "persist_mode"),
+            restore_token: text(&options, "restore_token"),
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            state.selected.push(selected.clone());
+            state
+                .by_session
+                .insert(session.as_str().to_owned(), selected);
+        }
+        let conn = conn.clone();
+        let who = caller(&header);
+        let path = request.clone();
+        tokio::spawn(async move {
+            respond(&conn, &who, &path, 0, HashMap::new()).await;
+        });
+        Ok(OwnedObjectPath::try_from(request).expect("a path"))
+    }
+
+    async fn start(
+        &self,
+        session: OwnedObjectPath,
+        _parent_window: String,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let request = request_of(&header, &options);
+        let who = caller(&header);
+        let answer = {
+            let mut state = self.state.lock().unwrap();
+            state.last_start_request = Some(request.clone());
+            let token = state
+                .by_session
+                .get(session.as_str())
+                .and_then(|s| s.restore_token.clone());
+            let restores = token.is_some_and(|t| state.valid_tokens.remove(&t));
+            if restores {
+                Some((0, share_results(&mut state)))
+            } else {
+                // Whatever token there was is no good now.
+                state.dialogs += 1;
+                match state.dialog {
+                    Dialog::Approve => Some((0, share_results(&mut state))),
+                    Dialog::Decline => Some((1, HashMap::new())),
+                    Dialog::Fail => Some((2, HashMap::new())),
+                    Dialog::Wait => {
+                        state.waiting = Some(Waiting {
+                            caller: who.clone(),
+                            request: request.clone(),
+                        });
+                        None
+                    }
+                }
+            }
+        };
+        if let Some((code, results)) = answer {
+            let conn = conn.clone();
+            let path = request.clone();
+            tokio::spawn(async move {
+                respond(&conn, &who, &path, code, results).await;
+            });
+        }
+        Ok(OwnedObjectPath::try_from(request).expect("a path"))
+    }
+
+    #[zbus(name = "OpenPipeWireRemote")]
+    async fn open_pipewire_remote(
+        &self,
+        _session: OwnedObjectPath,
+        _options: HashMap<String, OwnedValue>,
+    ) -> zbus::fdo::Result<zbus::zvariant::OwnedFd> {
+        // Something to hand over; the tests' reader doesn't use it.
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+        Ok(std::os::fd::OwnedFd::from(ours).into())
+    }
+}
+
+#[zbus::interface(name = "org.freedesktop.portal.Session")]
+impl Session {
+    async fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        let before = state.sessions.len();
+        state.sessions.retain(|(_, path)| *path != self.path);
+        if state.sessions.len() < before {
+            state.closed += 1;
+        }
+    }
+}
+
+pub struct FakePortal {
+    rt: tokio::runtime::Runtime,
+    conn: zbus::Connection,
+    pub state: Shared,
+}
+
+impl FakePortal {
+    /// Own the portal's name on `bus`, sharing `monitors`.
+    pub fn start(bus: &Bus, monitors: &[Monitor]) -> FakePortal {
+        let state: Shared = Arc::new(Mutex::new(State {
+            version: 5,
+            monitors: monitors.to_vec(),
+            dialog: Dialog::Approve,
+            valid_tokens: HashSet::new(),
+            selected: Vec::new(),
+            dialogs: 0,
+            shares: 0,
+            closed: 0,
+            last_start_request: None,
+            issued: 0,
+            waiting: None,
+            sessions: Vec::new(),
+            by_session: HashMap::new(),
+        }));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let conn = rt
+            .block_on(async {
+                zbus::connection::Builder::address(bus.address.as_str())?
+                    .serve_at(
+                        proto::OBJECT_PATH,
+                        ScreenCast {
+                            state: state.clone(),
+                        },
+                    )?
+                    .name(proto::BUS_NAME)?
+                    .build()
+                    .await
+            })
+            .expect("the stand-in portal");
+        FakePortal { rt, conn, state }
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+
+    /// Wait until the dialog is showing (a `Start` nobody has answered).
+    pub fn wait_for_dialog(&self) {
+        wait_until("the dialog shows", || self.with(|s| s.waiting.is_some()));
+    }
+
+    /// Answer the dialog that is showing: share, or decline.
+    pub fn answer(&self, share: bool) {
+        let (waiting, code, results) = self.with(|s| {
+            let waiting = s.waiting.take().expect("a dialog is showing");
+            if share {
+                (waiting, 0, share_results(s))
+            } else {
+                (waiting, 1, HashMap::new())
+            }
+        });
+        self.rt.block_on(respond(
+            &self.conn,
+            &waiting.caller,
+            &waiting.request,
+            code,
+            results,
+        ));
+    }
+
+    /// End every open share, as Stop in the desktop's indicator does.
+    pub fn stop_sharing(&self) {
+        let sessions = self.with(|s| std::mem::take(&mut s.sessions));
+        for (who, path) in sessions {
+            let details: HashMap<&str, Value<'_>> = HashMap::new();
+            self.rt
+                .block_on(self.conn.emit_signal(
+                    Some(who.as_str()),
+                    path.as_str(),
+                    proto::SESSION,
+                    "Closed",
+                    &(details,),
+                ))
+                .expect("emit Closed");
+        }
+    }
+}
+
+/// A second program on the bus, which is not the portal.
+pub struct Stranger {
+    rt: tokio::runtime::Runtime,
+    conn: zbus::Connection,
+}
+
+impl Stranger {
+    pub fn connect(bus: &Bus) -> Stranger {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let conn = rt
+            .block_on(async {
+                zbus::connection::Builder::address(bus.address.as_str())?
+                    .build()
+                    .await
+            })
+            .expect("a connection");
+        Stranger { rt, conn }
+    }
+
+    /// Send a `Response` for `request` to everyone, as if the portal had.
+    pub fn forge_response(&self, request: &str, code: u32) {
+        let results: HashMap<&str, Value<'_>> = HashMap::new();
+        self.rt
+            .block_on(self.conn.emit_signal(
+                None::<&str>,
+                request,
+                proto::REQUEST,
+                "Response",
+                &(code, results),
+            ))
+            .expect("emit");
+    }
+}
+
+/// Poll `done` until it holds, for at most ten seconds.
+pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

@@ -23,7 +23,7 @@
 //! session shows it.
 
 pub mod monitors;
-pub mod pixels;
+pub use crate::pixels;
 pub mod props;
 
 #[cfg(target_os = "linux")]

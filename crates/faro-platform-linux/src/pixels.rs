@@ -1,18 +1,21 @@
-//! From the X server's image bytes to a frame's pixels.
+//! From a screen's image bytes to a frame's pixels, for the backends that
+//! read packed RGB: the X server's images ([`crate::x11`]) and the
+//! compositor's PipeWire buffers ([`crate::pipewire`]).
 //!
-//! `GetImage` and `ShmGetImage` return the screen in the server's own
-//! layout (`ZPixmap`): a number of bits for each pixel, a byte order, a
-//! padded row length, and three masks that say where red, green and blue
-//! sit in a pixel. Nearly every desktop is 32 bits a pixel, least
-//! significant byte first, with eight bits a channel (blue, green, red, one
-//! unused byte), and that case is read byte by byte. Anything else the
-//! masks can describe (16-bit 5-6-5, 30-bit deep colour, a most-significant
-//! byte first server) goes through the masks.
+//! An X server returns the screen in its own layout (`ZPixmap`): a number
+//! of bits for each pixel, a byte order, a padded row length, and three
+//! masks that say where red, green and blue sit in a pixel. Nearly every
+//! desktop is 32 bits a pixel, least significant byte first, with eight
+//! bits a channel (blue, green, red, one unused byte), and that case is
+//! read byte by byte. Anything else the masks can describe (16-bit 5-6-5,
+//! 30-bit deep colour, a most-significant byte first server) goes through
+//! the masks. PipeWire's packed formats (`BGRx`, `RGBx` and the like) are
+//! the same thing with the masks known from the format's name.
 //!
 //! [`downscale`] reads those bytes once and writes the frame at its final
 //! size, at most `max_side` on its longest side, as RGBA. So the only full
-//! size copy of the screen is the one the server wrote, which the capture
-//! wipes ([`super::capture`]).
+//! size copy of the screen is the one the display server wrote: the X11
+//! capture wipes its own, and a PipeWire buffer is the compositor's.
 
 use faro_platform::fit_within;
 use zeroize::Zeroizing;

@@ -37,6 +37,11 @@ const ACCOUNTS_DIR: &str = "accounts";
 /// agent sends a handful a day; more is a broken or hostile one.
 pub const WRITES_PER_CONNECTION: u32 = 64;
 
+/// What `permission_revoked` calls the desktop's screen share, which is
+/// also what the agent's capture error says was denied
+/// (`faro_platform_linux::portal::PERMISSION`).
+pub const PERMISSION: &str = "screen_cast";
+
 /// Keeps one restore token per account.
 pub trait ScreenCastTokens: Send + Sync {
     /// The token kept for `account` (its uid as text), if any.
@@ -149,6 +154,30 @@ mod tests {
             .unwrap();
         let files = TokenFiles::new(dir.path());
         (dir, files)
+    }
+
+    /// The service tells a declined share from any other failed capture
+    /// by the permission's name in the agent's `CaptureFailed`, so the
+    /// two crates must name it alike.
+    #[test]
+    fn a_declined_share_reads_as_this_permission() {
+        #[cfg(target_os = "linux")]
+        assert_eq!(PERMISSION, faro_platform_linux::portal::PERMISSION);
+        let refused = faro_platform::PlatformError::PermissionDenied(PERMISSION.into());
+        assert!(refused
+            .to_string()
+            .contains("permission denied: screen_cast"));
+    }
+
+    #[test]
+    fn a_source_with_a_token_store_names_the_screen_share() {
+        use crate::source::FrameSource;
+        let (_dir, files) = store();
+        let plain = crate::source::ipc::IpcFrameSource::new("/tmp/x.sock", []);
+        assert_eq!(plain.capture_permission(), crate::runtime::SCREEN_RECORDING);
+        let linux = crate::source::ipc::IpcFrameSource::new("/tmp/x.sock", [])
+            .with_screen_cast_tokens(std::sync::Arc::new(files));
+        assert_eq!(linux.capture_permission(), PERMISSION);
     }
 
     #[test]

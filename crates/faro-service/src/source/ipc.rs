@@ -2194,6 +2194,17 @@ impl FrameSource for IpcFrameSource {
         "ipc"
     }
 
+    /// With a screen-cast token store this is a Linux service, where the
+    /// one permission an agent's capture can be refused is the desktop's
+    /// screen share (LINUX.md §8.1); an X11 session needs none.
+    fn capture_permission(&self) -> &'static str {
+        if self.screen_cast.is_some() {
+            crate::screen_cast::PERMISSION
+        } else {
+            crate::runtime::SCREEN_RECORDING
+        }
+    }
+
     fn run(self: Box<Self>, io: SourceIo) -> BoxFuture {
         Box::pin((*self).run_inner(io))
     }

@@ -39,6 +39,12 @@ futures-util = { version = "0.3", default-features = false }
 # MIT-SHM for capture, RandR for the monitors, the screen saver extension
 # for idle time, DPMS for display off, X-Resource for a window's process.
 x11rb = { version = "0.14", default-features = false, features = ["shm", "randr", "screensaver", "dpms", "res"] }
+# The screen-cast backend's frame reader (LINUX.md §6.2): PipeWire's own
+# client library, which the agent links (`libpipewire-0.3`, a package
+# dependency). No feature for a newer library is turned on, so it builds
+# against the oldest one supported, Ubuntu 22.04's 0.3.48. Building needs
+# the library's headers and libclang (docs/DEVELOPMENT.md).
+pipewire = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -49,6 +55,10 @@ tempfile.workspace = true
 # stand-in service, to see a captured screen arrive as the service gets it.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { version = "0.14", default-features = false, features = ["randr", "xtest", "dpms"] }
+# The screen-cast backend's tests (tests/portal_fake.rs): a stand-in
+# portal on a private session bus.
+zbus.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }
 faro-agent = { path = "../faro-agent" }
 faro-ipc.workspace = true
 faro-proto.workspace = true

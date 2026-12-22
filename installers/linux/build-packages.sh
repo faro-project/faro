@@ -18,7 +18,10 @@
 # Run it in an `ubuntu:22.04` container (the release job does), so the
 # programs need only Ubuntu 22.04's glibc and run on the newer Fedora and
 # Arch releases too. It needs Rust, a C toolchain, curl, unzip, readelf
-# (binutils) and nFPM (`nfpm` on PATH).
+# (binutils) and nFPM (`nfpm` on PATH). The agent links libpipewire, and
+# its Rust bindings are made at build time with libclang: `pkg-config`,
+# `libpipewire-0.3-dev` and `libclang-dev` too. (Ubuntu 22.04 has
+# PipeWire 0.3.48. The agent has only been built against 1.0.5 so far.)
 #
 # The image model comes from the macOS job's build (--model DIR, holding
 # manifest.json, opennsfw-int8.onnx and NOTICE.txt): its int8 bytes are
