@@ -217,6 +217,12 @@ impl Portal {
         })
     }
 
+    /// The session bus connection, for the backend's other questions to
+    /// the desktop.
+    pub fn connection(&self) -> &zbus::Connection {
+        &self.conn
+    }
+
     fn token(&self) -> String {
         proto::handle_token(self.pid, self.next.fetch_add(1, Ordering::Relaxed))
     }

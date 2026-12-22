@@ -28,13 +28,14 @@
 //! | Declined | fails, "permission denied: screen_cast" | the permission as denied; the service raises `permission_revoked` |
 //! | The dialog is back although a token was held | fails until answered | `wayland_token_lost`, once |
 //! | A monitor's stream gives nothing while another does | the others | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
+//! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME) | the others | `capture_failing`, the same way |
 //! | No portal, or it fails | fails saying why | the service's `capture_stalled` when it lasts |
 //!
 //! **What this does not do yet.**
 //!
-//! * A monitor the person left out of the dialog has no stream, and
-//!   nothing here knows it exists (§6.6 wants it reported as failing;
-//!   Mutter's `DisplayConfig` could say).
+//! * On KDE nothing says which monitors the session has, so a monitor
+//!   left out of the dialog is not noticed there. On GNOME it is
+//!   reported, but the dialog is not brought back to add it (§6.6).
 //! * Faro's own window explaining the dialog before it shows (task T16a).
 //! * The check of who owns the portal's name (§5.4, task T18).
 //! * None of it has run on a person's desktop: see LINUX.md §19 for what
@@ -48,7 +49,7 @@ pub mod client;
 
 #[cfg(target_os = "linux")]
 pub use backend::{
-    agent_capture, FrameReader, Options, PortalCapture, PortalTamper, ReaderFactory,
+    agent_capture, FrameReader, Options, Outputs, PortalCapture, PortalTamper, ReaderFactory,
 };
 
 /// The name of the permission in "permission denied" and in the service's
@@ -108,6 +109,22 @@ mod backend {
         /// How long to wait for the service to say which token it holds
         /// before asking the portal without one.
         pub wait_for_token: Duration,
+        /// Which monitors the session has, to notice one the share leaves
+        /// out.
+        pub outputs: Outputs,
+        /// How often the session's monitors are looked at again while a
+        /// share is open (one may be plugged in).
+        pub outputs_check_every: Duration,
+    }
+
+    /// Where the backend learns which monitors the session has (LINUX.md
+    /// §6.6).
+    pub enum Outputs {
+        /// Nowhere: a monitor left out of the share is not noticed.
+        NotChecked,
+        /// GNOME: Mutter's `DisplayConfig`, from a process that runs one
+        /// of these files.
+        Mutter(Vec<std::path::PathBuf>),
     }
 
     impl Default for Options {
@@ -121,6 +138,8 @@ mod backend {
                 token_lost_after: TOKEN_LOST_AFTER,
                 restore_check_every: RESTORE_CHECK_EVERY,
                 wait_for_token: Duration::from_secs(15),
+                outputs: Outputs::NotChecked,
+                outputs_check_every: Duration::from_secs(30),
             }
         }
     }
@@ -142,6 +161,9 @@ mod backend {
         /// just started and may hold a token, or a share that was open is
         /// being made again): a capture waits a moment for it.
         restoring: bool,
+        /// Monitors of the session the open share doesn't show, as
+        /// display ids: each counts as a display that fails.
+        left_out: Vec<u32>,
         /// Why there is no share, for the capture's error.
         why: String,
         signals: Vec<TamperSignal>,
@@ -213,6 +235,7 @@ mod backend {
                 // connects, a moment before a token can have restored
                 // the share.
                 restoring: true,
+                left_out: Vec::new(),
                 why: "the screen has not been shared yet".into(),
                 signals: Vec::new(),
             }),
@@ -309,6 +332,9 @@ mod backend {
                     first_error.unwrap_or_else(|| "the share has no streams".into()),
                 ));
             }
+            // A monitor the share leaves out is a display that fails
+            // (LINUX.md §6.6), so it is reported like one.
+            failed.extend(state.left_out.iter().filter(|id| !ok.contains(id)));
             self.health.record(&ok, &failed);
             Ok(frames)
         }
@@ -404,6 +430,36 @@ mod backend {
         }
     }
 
+    /// The session's monitors that `streams` don't show, as display ids.
+    /// None when the monitors aren't looked at or the desktop doesn't
+    /// answer: nothing is guessed.
+    async fn monitors_left_out(
+        portal: &Portal,
+        streams: &[proto::Stream],
+        options: &Options,
+    ) -> Vec<u32> {
+        let Outputs::Mutter(shell_programs) = &options.outputs else {
+            return Vec::new();
+        };
+        match crate::gnome::monitor_positions(portal.connection(), shell_programs).await {
+            Ok(outputs) => {
+                let missing = proto::left_out(&outputs, &proto::usable(streams));
+                if !missing.is_empty() {
+                    tracing::warn!(
+                        monitors = outputs.len(),
+                        left_out = missing.len(),
+                        "the screen share leaves a monitor out"
+                    );
+                }
+                missing
+            }
+            Err(why) => {
+                tracing::debug!(%why, "cannot list the session's monitors");
+                Vec::new()
+            }
+        }
+    }
+
     /// One try: share, hold the share open until it ends, say how long to
     /// wait before the next.
     async fn round(
@@ -485,12 +541,15 @@ mod backend {
             restorable = share.token.is_some(),
             "the screen is shared"
         );
+        let left_out = monitors_left_out(&portal, &share.streams, options).await;
         shared.update(|s| {
             s.open = Some(open);
+            s.left_out = left_out;
             s.permission = effects.permission;
             s.restoring = false;
         });
         let since = Instant::now();
+        let mut outputs_checked = Instant::now();
 
         // Hold it open.
         let outcome = loop {
@@ -511,6 +570,11 @@ mod backend {
             if since.elapsed() >= options.restore_check_every {
                 break Some("checking that the share still restores".to_owned());
             }
+            if outputs_checked.elapsed() >= options.outputs_check_every {
+                outputs_checked = Instant::now();
+                let left_out = monitors_left_out(&portal, &share.streams, options).await;
+                shared.update(|s| s.left_out = left_out);
+            }
         };
         // Close between captures: the lock waits for one under way.
         let closing = outcome.is_some();
@@ -518,6 +582,7 @@ mod backend {
             let mut state = shared.lock();
             state.restoring = closing;
             state.why = "the screen share is being restored".into();
+            state.left_out.clear();
             state.open.take()
         };
         drop(old);

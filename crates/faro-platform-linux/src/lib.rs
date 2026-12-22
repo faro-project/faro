@@ -102,11 +102,18 @@ impl LinuxPlatform {
                 return x11::agent_platform(x11::Display::new(None), session.as_deref());
             }
             Some(CaptureBackend::Portal | CaptureBackend::KwinScreenShot) => {
-                let (capture, tamper) =
-                    portal::agent_capture(tokens.clone(), portal::Options::default());
+                let gnome = kind.is_some_and(|k| k.desktop == desktop::Desktop::Gnome);
+                let mut options = portal::Options::default();
+                if gnome {
+                    // GNOME says which monitors there are, so one left
+                    // out of the share is noticed. Not on KDE yet.
+                    options.outputs = portal::Outputs::Mutter(
+                        gnome::SHELL_PROGRAMS.iter().map(Into::into).collect(),
+                    );
+                }
+                let (capture, tamper) = portal::agent_capture(tokens.clone(), options);
                 // The window in front: Faro's Shell extension on GNOME.
                 // KDE needs a KWin script (task T13), which isn't built.
-                let gnome = kind.is_some_and(|k| k.desktop == desktop::Desktop::Gnome);
                 let (foreground, tamper): (
                     Box<dyn faro_platform::ForegroundInfo>,
                     Box<dyn faro_platform::TamperSignals>,

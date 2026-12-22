@@ -158,6 +158,8 @@ impl OffRule {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use backend::monitor_positions;
+#[cfg(target_os = "linux")]
 pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
 
 #[cfg(target_os = "linux")]
@@ -390,6 +392,62 @@ mod backend {
             Ok(Err(e)) => Err(format!("{method}: {e}")),
             Err(_) => Err(format!("{method}: no answer")),
         }
+    }
+
+    /// Mutter's name for the monitor layout (it runs inside GNOME Shell).
+    const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
+    const DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+
+    type MonitorSpec = (String, String, String, String);
+    type Properties = std::collections::HashMap<String, OwnedValue>;
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Properties);
+    type LogicalMonitor = (i32, i32, f64, u32, bool, Vec<MonitorSpec>, Properties);
+    /// `GetCurrentState`'s answer: a serial, the monitors with their
+    /// modes, the logical monitors (the layout), properties.
+    type CurrentState = (
+        u32,
+        Vec<(MonitorSpec, Vec<Mode>, Properties)>,
+        Vec<LogicalMonitor>,
+        Properties,
+    );
+
+    /// Where each of the session's monitors is in GNOME's layout, in the
+    /// coordinates the screen-cast portal uses for its streams; mirrored
+    /// monitors are one entry. Asked of Mutter, which is believed only
+    /// when its name is held by a process that runs one of
+    /// `shell_programs` (LINUX.md §5.4).
+    pub(crate) async fn monitor_positions(
+        conn: &zbus::Connection,
+        shell_programs: &[PathBuf],
+    ) -> Result<Vec<(i32, i32)>, String> {
+        let bus = zbus::fdo::DBusProxy::new(conn)
+            .await
+            .map_err(|e| format!("session bus: {e}"))?;
+        let owner = owner_of(&bus, DISPLAY_CONFIG)
+            .await
+            .ok_or_else(|| format!("nothing owns {DISPLAY_CONFIG}"))?;
+        if !runs_one_of(&bus, &owner, shell_programs).await {
+            return Err(format!(
+                "{DISPLAY_CONFIG} is held by a program that is not GNOME Shell"
+            ));
+        }
+        let call = conn.call_method(
+            Some(owner.as_str()),
+            DISPLAY_CONFIG_PATH,
+            Some(DISPLAY_CONFIG),
+            "GetCurrentState",
+            &(),
+        );
+        let answer = match tokio::time::timeout(CALL_TIMEOUT, call).await {
+            Ok(Ok(m)) => m,
+            Ok(Err(e)) => return Err(format!("GetCurrentState: {e}")),
+            Err(_) => return Err("GetCurrentState: no answer".into()),
+        };
+        let (_serial, _monitors, logical, _properties): CurrentState = answer
+            .body()
+            .deserialize()
+            .map_err(|e| format!("GetCurrentState: {e}"))?;
+        Ok(logical.into_iter().map(|m| (m.0, m.1)).collect())
     }
 
     /// Ask the shell to switch the extension on. Whether the shell knows

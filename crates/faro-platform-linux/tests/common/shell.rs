@@ -27,6 +27,8 @@ pub struct State {
     pub watchers: Vec<String>,
     /// app id, app name, title, pid of the window in front.
     pub focus: (String, String, String, u32),
+    /// Where each monitor is in the layout (Mutter's logical monitors).
+    pub monitors: Vec<(i32, i32)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -59,6 +61,57 @@ impl Extensions {
             info.insert("uuid".to_owned(), Value::from(uuid));
         }
         info
+    }
+}
+
+type MonitorSpec = (String, String, String, String);
+type Properties = HashMap<String, Value<'static>>;
+type Mode = (String, i32, i32, f64, f64, Vec<f64>, Properties);
+type LogicalMonitor = (i32, i32, f64, u32, bool, Vec<MonitorSpec>, Properties);
+type CurrentState = (
+    u32,
+    Vec<(MonitorSpec, Vec<Mode>, Properties)>,
+    Vec<LogicalMonitor>,
+    Properties,
+);
+
+/// Mutter's monitor layout, which the real shell's process answers for.
+struct DisplayConfig {
+    state: Shared,
+}
+
+#[zbus::interface(name = "org.gnome.Mutter.DisplayConfig")]
+impl DisplayConfig {
+    fn get_current_state(&self) -> CurrentState {
+        let spec = |i: usize| -> MonitorSpec {
+            (
+                format!("Meta-{i}"),
+                "MetaVendor".into(),
+                "MetaMonitor".into(),
+                format!("0x{i:06x}"),
+            )
+        };
+        let positions = self.state.lock().unwrap().monitors.clone();
+        let monitors = (0..positions.len())
+            .map(|i| {
+                let mode: Mode = (
+                    "1920x1080@60".into(),
+                    1920,
+                    1080,
+                    60.0,
+                    1.0,
+                    vec![1.0],
+                    HashMap::new(),
+                );
+                (spec(i), vec![mode], HashMap::new())
+            })
+            .collect();
+        let logical = positions
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| (x, y, 1.0, 0, i == 0, vec![spec(i)], HashMap::new()))
+            .collect();
+        (1, monitors, logical, HashMap::new())
     }
 }
 
@@ -112,6 +165,13 @@ impl FakeShell {
                             state: state.clone(),
                         },
                     )?
+                    .serve_at(
+                        "/org/gnome/Mutter/DisplayConfig",
+                        DisplayConfig {
+                            state: state.clone(),
+                        },
+                    )?
+                    .name("org.gnome.Mutter.DisplayConfig")?
                     .name(gnome::SHELL_NAME)?;
                 if on {
                     b = b.name(gnome::BUS_NAME)?;

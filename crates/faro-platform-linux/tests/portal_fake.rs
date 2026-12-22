@@ -13,13 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::dbus::{wait_until, Bus, Dialog, FakePortal, Monitor, Stranger};
+use common::shell::FakeShell;
 use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
     TamperSignals, DISPLAY_FAIL_AFTER,
 };
 use faro_platform_linux::pixels::Scaled;
 use faro_platform_linux::portal::{
-    agent_capture, proto, FrameReader, Options, PortalCapture, PortalTamper,
+    agent_capture, proto, FrameReader, Options, Outputs, PortalCapture, PortalTamper,
 };
 use zeroize::Zeroizing;
 
@@ -328,6 +329,78 @@ fn the_first_capture_waits_for_a_restore_under_way() {
     let started = std::time::Instant::now();
     assert!(b.capture.capture_all_displays().is_err());
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+/// Capture until the tamper source says a display keeps failing.
+fn captures_until_failing(b: &mut Backend) -> bool {
+    for _ in 0..20 {
+        let _ = b.capture.capture_all_displays();
+        let signals = b.tamper.poll();
+        if signals
+            .iter()
+            .any(|s| matches!(s, TamperSignal::CaptureFailing { .. }))
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// The backend, asking the stand-in shell (this program) for the monitors.
+fn with_outputs(o: &mut Options) {
+    o.outputs = Outputs::Mutter(vec![std::env::current_exe().expect("this program")]);
+    o.outputs_check_every = Duration::from_millis(200);
+}
+
+#[test]
+fn a_monitor_left_out_of_the_share_is_a_display_that_fails() {
+    let Some(bus) = Bus::start() else { return };
+    // Two monitors; the member ticks only the left one in the dialog.
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position, RIGHT.position]);
+    let _portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, with_outputs);
+    // The left one is still captured.
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    assert!(
+        captures_until_failing(&mut b),
+        "the right monitor is reported"
+    );
+}
+
+#[test]
+fn a_share_of_every_monitor_reports_nothing() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position, RIGHT.position]);
+    let _portal = FakePortal::start(&bus, &[LEFT, RIGHT]);
+    let mut b = backend(&bus, None, with_outputs);
+    assert_eq!(reds(&b.frames_soon()), vec![41, 42]);
+    assert!(!captures_until_failing(&mut b));
+
+    // A monitor plugged in while the share is open is in no stream.
+    shell.with(|s| s.monitors.push((3200, 0)));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        captures_until_failing(&mut b),
+        "the new monitor is reported"
+    );
+}
+
+#[test]
+fn monitors_nobody_trusted_lists_are_not_guessed() {
+    let Some(bus) = Bus::start() else { return };
+    // The layout comes from a program that is not GNOME Shell: ignored,
+    // and no monitor is called left out.
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position, RIGHT.position]);
+    let _portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, |o| {
+        o.outputs = Outputs::Mutter(vec!["/usr/bin/gnome-shell".into()]);
+    });
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    assert!(!captures_until_failing(&mut b));
 }
 
 #[test]

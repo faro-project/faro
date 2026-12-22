@@ -110,20 +110,54 @@ impl Stream {
     /// Never 0.
     pub fn display_id(&self, index: usize) -> u32 {
         match self.position {
-            Some((x, y)) => {
-                // FNV-1a over the two numbers: any position gives an id,
-                // and two monitors that land on one are told apart by
-                // [`display_ids`].
-                let mut h: u32 = 0x811c_9dc5;
-                for byte in x.to_le_bytes().into_iter().chain(y.to_le_bytes()) {
-                    h = (h ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-                }
-                h.max(1)
-            }
+            Some(position) => position_id(position),
             None => u32::try_from(index)
                 .unwrap_or(u32::MAX - 1)
                 .saturating_add(1),
         }
+    }
+}
+
+/// The display id of a monitor at `position` in the desktop's layout.
+/// FNV-1a over the two numbers: any position gives an id, and two
+/// monitors that land on one are told apart by [`display_ids`]. Never 0.
+pub fn position_id((x, y): (i32, i32)) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for byte in x.to_le_bytes().into_iter().chain(y.to_le_bytes()) {
+        h = (h ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    h.max(1)
+}
+
+/// The monitors of the session that the share doesn't show (LINUX.md
+/// §6.6), as display ids: the dialog lets the member choose only some,
+/// and a monitor plugged in later is in no stream. `outputs` are the
+/// positions of the session's monitors in the desktop's layout, as the
+/// compositor gives them; mirrored monitors are one output.
+///
+/// With a position on every stream, an output is shared when a stream is
+/// at its position. A portal that gives no positions can only be counted:
+/// more outputs than streams leaves the surplus unshared, without saying
+/// which.
+pub fn left_out(outputs: &[(i32, i32)], streams: &[Stream]) -> Vec<u32> {
+    let mut distinct: Vec<(i32, i32)> = Vec::new();
+    for o in outputs {
+        if !distinct.contains(o) {
+            distinct.push(*o);
+        }
+    }
+    let positions: Option<Vec<(i32, i32)>> = streams.iter().map(|s| s.position).collect();
+    match positions {
+        Some(shared) => distinct
+            .into_iter()
+            .filter(|o| !shared.contains(o))
+            .map(position_id)
+            .collect(),
+        None => distinct
+            .into_iter()
+            .skip(streams.len())
+            .map(position_id)
+            .collect(),
     }
 }
 
@@ -156,6 +190,28 @@ pub fn display_ids(streams: &[Stream]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_monitor_no_stream_shows_is_left_out() {
+        let both = [(0, 0), (1920, 0)];
+        let left = stream(1, Some((0, 0)));
+        let right = stream(2, Some((1920, 0)));
+        assert!(left_out(&both, &[left, right]).is_empty());
+        // Only the left one was chosen in the dialog: the right one's id
+        // is the one its stream would have had.
+        assert_eq!(left_out(&both, &[left]), vec![right.display_id(0)]);
+        // Mirrored monitors are one output, and one stream is all of it.
+        assert!(left_out(&[(0, 0), (0, 0)], &[left]).is_empty());
+        // A monitor moved in the layout since the share was made is not
+        // where any stream says: unshared until the share is made again.
+        assert_eq!(left_out(&[(0, 0), (0, 1080)], &[left, right]).len(), 1);
+        // No positions from the portal: only the count can be compared.
+        let unplaced = [stream(1, None), stream(2, None)];
+        assert!(left_out(&both, &unplaced).is_empty());
+        assert_eq!(left_out(&both, &unplaced[..1]).len(), 1);
+        // The compositor not asked (or not answering) says nothing.
+        assert!(left_out(&[], &unplaced).is_empty());
+    }
 
     fn stream(node: u32, position: Option<(i32, i32)>) -> Stream {
         Stream {
