@@ -66,6 +66,7 @@ cargo deny check                                        # licenses, bans, source
 | `faro-platform` | Zeroizing `Frame`, OS traits (system DNS and the encrypted-DNS firewall among them, `dns`), synthetic and fake implementations | `faro-proto` |
 | `faro-platform-macos` | macOS implementation of the platform traits | `faro-platform` |
 | `faro-platform-windows` | Windows implementation of the platform traits: capture, foreground window, browser, session, tamper, the service host and SCM, ACLs, Authenticode, tray UI | `faro-platform` |
+| `faro-platform-linux` | The Linux parts that are written ([LINUX.md §19](LINUX.md#19-phases-and-tasks)): logind sessions, starting agents and their peer check, the boot clock, update packages, and the X11 backend (`x11`: capture, the window in front, idle and display state) | `faro-platform` |
 | `faro-detect` | dHash, classifier, domain categories, fusion, blurred thumbnails | `faro-platform`, `faro-proto` |
 | `faro-dnsfilter` | The on-device DNS filter engine (IOS.md §7, BLOCKING.md §8.1): parses DNS queries from raw IP packets (the iPhone's and Android's tunnels) or bare DNS messages (a computer's resolver), decides with the domain bundle, builds `NXDOMAIN` replies, counts blocked lookups and detects bursts. No I/O, no unsafe code | `faro-detect` |
 | `faro-ipc` | Agent ↔ service protocol and transport (Unix sockets on macOS, named pipes on Windows) | `faro-platform`, `faro-proto` |
@@ -359,6 +360,12 @@ The block screen (`faro_platform_macos::block_screen`, BLOCKING.md §9) is an Ap
 Windows hidden from screen capture (`faro_platform_macos::hidden_windows`) have unit tests for the decision, but reading other apps' capture state needs Screen Recording. `cargo run -p faro-platform-macos --example hidden_window_probe` lists every on-screen window's sharing state, layer, size and owner (never its title), marks the macOS processes that are allowed, and prints the reading and the signal the agent would send. `--hide` first opens a window of its own with `sharingType = .none` and reads the probe's own windows without skipping them, which works without the permission (a process always reads its own windows' real state). To check other apps, run it from a terminal that has Screen Recording.
 
 The boot clock the unblock delay runs on (`faro_platform_macos::boot_clock`, BLOCKING.md §7) has unit tests, and `cargo run -p faro-platform-macos --example boot_clock_probe` prints what it reads: the boot id, the time since boot with sleep (`mach_continuous_time`) and without it (`mach_absolute_time`), and the boot time from the wall clock next to `kern.boottime`. On a Mac that has slept, the first is ahead of the second by the time it slept.
+
+### X11 on Linux
+
+The X11 backend (`faro_platform_linux::x11`, [LINUX.md §6.1](LINUX.md#61-x11)) is tested against a real X server: `crates/faro-platform-linux/tests/x11_xvfb.rs` starts a private Xvfb for each test (on a display number Xvfb picks, so tests run side by side), draws on it with a connection of its own, and reads it back through the backend. `tests/x11_agent.rs` runs the agent's real loop on such a screen, with a stand-in for the service. They need `Xvfb` on the `PATH` (`apt install xvfb`). Without it they print that they were skipped and pass, except in CI (`CI` set), where a missing Xvfb fails them.
+
+Xvfb has no compositing window manager, no DPMS and no logind, so a display switched off and a locked screen are not covered. `cargo run -p faro-platform-linux --example x11_probe -- --repeat 5` prints what the agent would see in the X11 session it is run in: each monitor's frame size and how long the capture took, whether shared memory was used, the app in front (its title only with `--titles`), the idle time and the display's state. It writes no pixels anywhere. That is the tool for spike L14 on a real desktop. To try it without one, Xorg with its dummy driver (`xserver-xorg-video-dummy`) gives real RandR outputs: `xrandr --output DUMMY1 --mode … --right-of DUMMY0` for two monitors, `--same-as` for mirrored ones.
 
 ## The image model
 

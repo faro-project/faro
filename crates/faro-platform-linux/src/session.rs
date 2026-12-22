@@ -5,8 +5,8 @@
 //!   (`XDG_SESSION_ID`, which the service set). GNOME and KDE set it.
 //! * **Idle:** Mutter's `org.gnome.Mutter.IdleMonitor` on GNOME (the
 //!   session bus); elsewhere logind's `IdleHint` and
-//!   `IdleSinceHintMonotonic`, where the desktop sets them. X11's
-//!   XScreenSaver extension belongs to the X11 backend (T9).
+//!   `IdleSinceHintMonotonic`, where the desktop sets them. On X11 the
+//!   server's own idle time is read instead ([`crate::x11::session`]).
 //! * **Sleep:** `CLOCK_BOOTTIME` minus `CLOCK_MONOTONIC` is the time spent
 //!   suspended, which is what `faro_platform::session::SessionSnapshot::
 //!   slept` wants; the shared `SessionWatch` turns it into sleep and wake.
@@ -57,6 +57,8 @@ impl Observed {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use imp::now_slept as slept_now;
 #[cfg(target_os = "linux")]
 pub use imp::LogindSessionState;
 
@@ -117,7 +119,8 @@ mod imp {
         }
     }
 
-    fn now_slept() -> std::time::Duration {
+    /// Time spent suspended since boot, read now.
+    pub(crate) fn now_slept() -> std::time::Duration {
         match (boottime_ms(), monotonic_ms()) {
             (Some(b), Some(m)) => slept(b, m),
             _ => std::time::Duration::ZERO,

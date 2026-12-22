@@ -90,6 +90,12 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The X11 backend's tests each start a private Xvfb
+      # (crates/faro-platform-linux/tests/). The runner image has one; in
+      # CI those tests fail without it instead of skipping.
+      - name: Xvfb for the X11 tests
+        if: runner.os == 'Linux'
+        run: command -v Xvfb || (sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb)
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
       # The macOS leak test prints its measurements (permission state, which

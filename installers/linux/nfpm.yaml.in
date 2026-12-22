@@ -61,8 +61,9 @@ scripts:
 
 # The dependencies of LINUX.md §13.3, in each distribution's names. The
 # GTK 4 and PipeWire libraries are for the agent's windows and the portal
-# capture (tasks T16a and T11b); libxcb for X11 (T9). nf_tables is the
-# kernel's and needs no package.
+# capture (tasks T16a and T11b). X11 needs no library: the agent speaks
+# the X protocol itself (LINUX.md §6.1). nf_tables is the kernel's and
+# needs no package.
 overrides:
   deb:
     depends:
@@ -70,21 +71,18 @@ overrides:
       - polkitd | policykit-1
       - libgtk-4-1
       - libpipewire-0.3-0t64 | libpipewire-0.3-0
-      - libxcb1
   rpm:
     depends:
       - systemd
       - polkit
       - gtk4
       - pipewire-libs
-      - libxcb
   archlinux:
     depends:
       - systemd
       - polkit
       - gtk4
       - libpipewire
-      - libxcb
 
 archlinux:
   packager: "The Faro project <faro@faro-project.org>"

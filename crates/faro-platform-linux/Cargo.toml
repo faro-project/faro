@@ -24,6 +24,9 @@ flate2 = "1"
 tar = "0.4.46"
 ruzstd = "0.9.1"
 
+# A captured image at its final size is wiped when dropped (`x11::pixels`).
+zeroize.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 tracing.workspace = true
@@ -31,6 +34,21 @@ tracing.workspace = true
 zbus.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
 futures-util = { version = "0.3", default-features = false }
+# The X11 backend (LINUX.md §6.1, §7): the X protocol in Rust, with no C
+# library to link, so the agent needs no libxcb at build or run time.
+# MIT-SHM for capture, RandR for the monitors, the screen saver extension
+# for idle time, DPMS for display off, X-Resource for a window's process.
+x11rb = { version = "0.14", default-features = false, features = ["shm", "randr", "screensaver", "dpms", "res"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# The X11 backend's tests on Xvfb (tests/x11_xvfb.rs, tests/x11_agent.rs):
+# a second connection of the test's own to draw with, RandR to define
+# monitors, XTEST to press a key; and the agent's real loop with a
+# stand-in service, to see a captured screen arrive as the service gets it.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.14", default-features = false, features = ["randr", "xtest", "dpms"] }
+faro-agent = { path = "../faro-agent" }
+faro-ipc.workspace = true
+faro-proto.workspace = true

@@ -1,0 +1,119 @@
+//! The X11 backend (LINUX.md §6.1, §7; task T9): what the agent does in a
+//! session whose type is `x11`, on any desktop.
+//!
+//! | Trait | Module | How |
+//! |---|---|---|
+//! | `ScreenCapture` | [`capture`] | `ShmGetImage` of the root window, one frame for each RandR monitor; `GetImage` without shared memory |
+//! | `ForegroundInfo` | [`foreground`] | `_NET_ACTIVE_WINDOW`, the window's `WM_CLASS` and title, its process from the X server |
+//! | `SessionState` | [`session`] | the screen saver extension's idle time, DPMS, logind's lock hint |
+//! | `TamperSignals` | [`X11Tamper`] | a display that keeps failing while others capture |
+//!
+//! The X protocol is spoken in Rust (`x11rb`), so the agent links no X
+//! library. [`pixels`], [`monitors`] and [`props`] are the pure half
+//! (layouts, rectangles, property bytes), compiled and tested on every OS;
+//! the rest needs an X server and is tested on Xvfb (`tests/x11_xvfb.rs`).
+//!
+//! **Not here:** the browser's address (the accessibility bus, LINUX.md
+//! §7.2), the block screen and Go back (§2), and the status icon (§10.2).
+//! Capture, classification, reports and tamper signals don't need them;
+//! website blocking's layer 2 does.
+//!
+//! **What X11 can't promise** (LINUX.md §5.4): any program the member runs
+//! can read, draw over and relabel every window. Faro on X11 sees what the
+//! session shows it.
+
+pub mod monitors;
+pub mod pixels;
+pub mod props;
+
+#[cfg(target_os = "linux")]
+pub mod capture;
+#[cfg(target_os = "linux")]
+mod conn;
+#[cfg(target_os = "linux")]
+pub mod foreground;
+#[cfg(target_os = "linux")]
+pub mod session;
+
+#[cfg(target_os = "linux")]
+pub use capture::X11Capture;
+#[cfg(target_os = "linux")]
+pub use conn::Display;
+#[cfg(target_os = "linux")]
+pub use foreground::X11Foreground;
+#[cfg(target_os = "linux")]
+pub use session::X11Session;
+
+use faro_platform::{DisplayHealth, TamperSignal, TamperSignals};
+
+/// The agent's own tamper signals on X11: a monitor that has failed to
+/// capture [`faro_platform::DISPLAY_FAIL_AFTER`] times in a row while
+/// another captured, reported once as `capture_failing`. Everything else
+/// that can be observed on Linux is the service's to observe (LINUX.md
+/// §8.1).
+#[derive(Debug, Clone, Default)]
+pub struct X11Tamper {
+    displays: DisplayHealth,
+}
+
+impl X11Tamper {
+    /// Reads the failures the capture sharing `displays` records.
+    pub fn new(displays: DisplayHealth) -> X11Tamper {
+        X11Tamper { displays }
+    }
+}
+
+impl TamperSignals for X11Tamper {
+    fn poll(&mut self) -> Vec<TamperSignal> {
+        self.displays
+            .take_edges()
+            .into_iter()
+            .map(|(_, n)| TamperSignal::CaptureFailing {
+                consecutive_failures: n,
+            })
+            .collect()
+    }
+}
+
+/// Everything the agent needs in an X11 session, on `display`.
+/// `logind_session` is the agent's logind session id, for the lock state.
+///
+/// Nothing is opened here: the connection is made at the first capture or
+/// observation, on the thread that makes it, and a display that isn't
+/// there fails each capture saying so.
+#[cfg(target_os = "linux")]
+pub fn agent_platform(
+    display: Display,
+    logind_session: Option<&str>,
+) -> faro_platform::AgentPlatform {
+    let health = DisplayHealth::default();
+    faro_platform::AgentPlatform {
+        capture: Box::new(X11Capture::new(display.clone()).with_health(health.clone())),
+        foreground: Box::new(X11Foreground::new(display.clone())),
+        session: Box::new(X11Session::new(display, logind_session)),
+        tamper: Box::new(X11Tamper::new(health)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faro_platform::DISPLAY_FAIL_AFTER;
+
+    #[test]
+    fn a_display_that_keeps_failing_is_reported_once() {
+        let health = DisplayHealth::default();
+        let mut tamper = X11Tamper::new(health.clone());
+        assert!(tamper.poll().is_empty());
+        for _ in 0..DISPLAY_FAIL_AFTER {
+            health.record(&[70], &[71]);
+        }
+        assert_eq!(
+            tamper.poll(),
+            vec![TamperSignal::CaptureFailing {
+                consecutive_failures: DISPLAY_FAIL_AFTER
+            }]
+        );
+        assert!(tamper.poll().is_empty());
+    }
+}

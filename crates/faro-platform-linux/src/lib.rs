@@ -8,6 +8,7 @@
 //! | Concern | Module | Runs in |
 //! |---|---|---|
 //! | Which session, which backend | [`desktop`]: `XDG_SESSION_TYPE` and `XDG_CURRENT_DESKTOP` as the service set them | agent |
+//! | An X11 session | [`x11`]: capture over shared memory for each monitor, the window in front, idle and display off | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
 //! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
@@ -55,6 +56,7 @@ pub mod polkit;
 pub mod procfs;
 pub mod session;
 pub mod unavailable;
+pub mod x11;
 pub mod xdg;
 
 #[cfg(target_os = "linux")]
@@ -70,10 +72,16 @@ impl LinuxPlatform {
     /// service gave it (`None`: the agent was started outside a graphical
     /// session, or by something other than the service).
     ///
-    /// Each backend that this build doesn't have yet is
+    /// An X11 session gets the [`x11`] backend, on the display in
+    /// `DISPLAY`. Each backend that this build doesn't have yet is
     /// [`unavailable`]: capture fails saying why, and the service reports
     /// `capture_failing` as for any session it can't see.
     pub fn agent_platform(kind: Option<&SessionKind>) -> faro_platform::AgentPlatform {
+        #[cfg(target_os = "linux")]
+        if kind.is_some_and(|k| k.capture_backend() == CaptureBackend::X11) {
+            let session = std::env::var("XDG_SESSION_ID").ok();
+            return x11::agent_platform(x11::Display::new(None), session.as_deref());
+        }
         let why = match kind {
             None => "no graphical session type was given to the agent".to_owned(),
             Some(k) => match k.capture_backend() {

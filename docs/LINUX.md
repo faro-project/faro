@@ -1,9 +1,9 @@
 # Faro: Linux client
 
-**Status:** Design, v0.2 (2026-12-12). Nothing in it is built, and nothing in it has run on a Linux desktop (epic #383). The maintainer set the targets on 2026-12-09 and signed off this document's proposals, P1 to P14, on 2026-12-12 (§21). Each statement below is **decided** or **to be confirmed** (a spike on a real desktop, §18); the questions in §21 "Open" are still open. Facts about GNOME, KDE, wlroots and the portals that could not be checked against their own documentation are spikes, not statements.
+**Status:** Design, v0.2 (2026-12-12). Parts of it are built (§19 "Status"): since 2026-12-22 an X11 session is captured, tested against Xvfb. Nothing in it has run on a Linux desktop (epic #383). The maintainer set the targets on 2026-12-09 and signed off this document's proposals, P1 to P14, on 2026-12-12 (§21). Each statement below is **decided** or **to be confirmed** (a spike on a real desktop, §18); the questions in §21 "Open" are still open. Facts about GNOME, KDE, wlroots and the portals that could not be checked against their own documentation are spikes, not statements.
 **Replaces:** the Linux rows of [ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-per-platform-details), and its "Linux doesn't self-update" (§3.8), now that the proposals in §21 are signed off (those pages are changed when the code lands).
 **Depends on:** the desktop service and agent (ARCHITECTURE.md §3.1 to §3.7), enrollment and member approval (§3.8, §7), the hash chain and heartbeats ([PROTOCOL.md](PROTOCOL.md)), urgency flags and tamper-class alerts (§5.4), the signed update channel ([KEY-CEREMONY.md](KEY-CEREMONY.md)), and website blocking ([BLOCKING.md §10a](BLOCKING.md#10a-on-linux)).
-**What exists today:** logind session parsing in the service (`crates/faro-service/src/source/sessions.rs`), `SO_PEERCRED` in `faro-ipc`, the `WaylandTokenLost` tamper signal with no producer, `Platform::Linux` in `faro-proto` and the web app, and an agent that refuses to run on Linux (`crates/faro-agent/src/main.rs`, `native_platform`). There is no `crates/faro-platform-linux` and no `installers/linux`.
+**What existed when this was written:** logind session parsing in the service (`crates/faro-service/src/source/sessions.rs`), `SO_PEERCRED` in `faro-ipc`, the `WaylandTokenLost` tamper signal with no producer, `Platform::Linux` in `faro-proto` and the web app, and an agent that refused to run on Linux. §19 "Status" says what has been built since, in `crates/faro-platform-linux` and `installers/linux`.
 
 ---
 
@@ -171,7 +171,8 @@ All backends return `Vec<Frame>`, one per display, downscaled to a longest side 
 
 ### 6.1 X11
 
-- **How:** `xcb` with MIT-SHM (`ShmGetImage`) of the root window, cut into one frame per RandR monitor (`RRGetMonitors`), so one display failing is told apart from the others as on a Mac. Without MIT-SHM (a remote X display), plain `GetImage`.
+- **How:** MIT-SHM (`ShmGetImage`) of the root window, cut into one frame per RandR monitor (`RRGetMonitors`), so one display failing is told apart from the others as on a Mac. Without MIT-SHM (a remote X display), plain `GetImage`.
+- **As built** (`crates/faro-platform-linux/src/x11/`): the X protocol is spoken in Rust (the `x11rb` crate), so the agent links no `libxcb`. The shared segment is anonymous memory handed to the server as a file descriptor (MIT-SHM 1.2, which the Xvfb and Xorg of Ubuntu 24.04 have; a server without it gets `GetImage`), wiped after each read. The image is downscaled as it is read. A frame's display id is the monitor's name atom, which the server keeps while it runs. Mirrored monitors are captured once. A server that says it is Xwayland is refused, as a second check behind the session's type.
 - **Consent:** none. `PermissionState::NotRequired`.
 - **Must not run on a Wayland session.** An X11 client on a Wayland session talks to Xwayland and sees only X11 windows. The service passes the session's type (§5.2), and the agent picks its backend from it, never from whether `DISPLAY` is set.
 - **NVIDIA's own driver** and composited desktops: to be confirmed (L14).
@@ -225,7 +226,7 @@ All backends return `Vec<Frame>`, one per display, downscaled to a longest side 
 
 | Session | How | Notes |
 |---|---|---|
-| X11 | `_NET_ACTIVE_WINDOW` on the root window, then the window's `WM_CLASS`, `_NET_WM_NAME` and `_NET_WM_PID`; the app is the executable's name from `/proc/<pid>/exe` | Any client can set these (§5.4) |
+| X11 | `_NET_ACTIVE_WINDOW` on the root window, then the window's `WM_CLASS` and `_NET_WM_NAME`; the app is the executable's name from `/proc/<pid>/exe`. As built, the pid is the X server's own record of the window's process (the X-Resource extension), not `_NET_WM_PID`, which the app sets itself and which, from an app in a pid namespace of its own (a sandbox), names some other process outside it | Any client can set these (§5.4) |
 | GNOME, Wayland | **Faro's GNOME Shell extension** (decided) exports the focused window's app id, title and pid on the session bus | GNOME's own `org.gnome.Shell.Introspect` is refused to ordinary callers since GNOME 41, and `Eval` needs unsafe mode. An extension is the only supported way (L6) |
 | KDE, Wayland | A KWin script the agent loads over D-Bus (`org.kde.kwin.Scripting`) that calls the agent back when the active window changes (`resourceClass`, `caption`, `pid`) | The script API differs between Plasma 5 and 6 (L7) |
 | wlroots | `zwlr_foreign_toplevel_handle_v1`: `app_id`, `title` and the `activated` state | No pid; the app is the `app_id` |
@@ -447,7 +448,7 @@ Identifiers follow the project's reverse-DNS rule: `org.faro-project.*` for the 
 ### 13.3 One build, three packages
 
 - **Built once** (decided), in an `ubuntu:22.04` container on GitHub's `ubuntu-24.04` runner, so the binaries need only Ubuntu 22.04's glibc (2.35) and GTK 4.6 and run on newer Fedora and Arch. Built on the runner itself, they would need the runner's newer glibc and fail on 22.04.
-- **Packaged three times** from the same files with **nFPM**, which writes `.deb`, `.rpm` and Arch packages from one description (its Arch support is to be confirmed in task T20), with each distribution's dependency names: systemd, polkit, GTK 4, PipeWire's client library, libxcb, and the kernel's nf_tables (BLOCKING.md §10a).
+- **Packaged three times** from the same files with **nFPM**, which writes `.deb`, `.rpm` and Arch packages from one description (its Arch support is to be confirmed in task T20), with each distribution's dependency names: systemd, polkit, GTK 4, PipeWire's client library, and the kernel's nf_tables (BLOCKING.md §10a). No X library: the X11 backend speaks the protocol itself (§6.1).
 - **Checked** by a `check-packages.sh` in CI (§17).
 
 ### 13.4 Package scripts
@@ -637,7 +638,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 | T5 | Done, except tmpfiles | `logging.rs` (journal), `cli.rs`'s Linux `run` (integrity loop: file modes, unit drop-ins, the agent's tracer; `timerfd` clock changes; the version floor), `installers/linux/faro-service.service` with its hardening weighed in comments. The unit's `StateDirectory` and `RuntimeDirectory` make tmpfiles unnecessary |
 | T6 | Done, except the fake authority in tests | `polkit.rs` (subject, `CheckAuthorization`, cancel on timeout), `enroll_server.rs` (the subject bound from the socket's peer), `installers/linux/org.faro-project.policy` |
 | T7a, T7b, T8 | Not done | Need BLOCKING.md §10a's spikes (L11, L12) and the netlink and D-Bus backends; not started |
-| T9 | Not done | The X11 backend (capture, foreground, idle, DPMS) is not started |
+| T9 | Done (2026-12-22), run on Xvfb and Xorg's dummy driver, not on a desktop | `x11/`: `capture.rs` (shared memory, one frame per RandR monitor, `GetImage` without it), `foreground.rs` (the window in front, its program and title), `session.rs` (idle time, DPMS, logind's lock hint), `X11Tamper` (a monitor that keeps failing), wired into `LinuxPlatform::agent_platform` for sessions of type `x11`. Tests: `tests/x11_xvfb.rs`, and `tests/x11_agent.rs`, which runs the agent's real loop on an Xvfb screen. Not in T9: the browser's address (T15), the block screen and Go back (T17), the status icon (T16b) |
 | T10 | Done, except the fakes on a private bus | `session.rs`: `LockedHint`, `IdleHint` and `IdleSinceHintMonotonic` for the agent's session, Mutter's `IdleMonitor` on GNOME, sleep from the two clocks through the shared `SessionWatch`; `PrepareForSleep` is not watched (the clocks are the first source). Display off is never reported until L8 |
 | T11a, T11b | Not done | The portal client needs T12; PipeWire needs its C headers to build |
 | T12 | Not done | Changes the IPC messages that the desktop work changes at the same time; left so the two don't conflict |
@@ -646,8 +647,11 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 | T20 | Partly done | `installers/linux/build-packages.sh`, `nfpm.yaml.in`, `fetch-onnxruntime.sh` (pins from ort-sys's `dist.txt`), the `seal-package` example, `release/build-layout.sh` accepting the envelopes, `third-party.sh linux`. Not done: the release workflow job. Never run |
 | T21 | Partly done | `installers/linux/scripts/`, `faro-uninstall`, `check-packages.sh` (container installs). Never run |
 | T22 | Done | `diagnose/linux.rs`: the unit, its journal, the sessions, the packages, the distribution, the agent log, the Desktop from `xdg-user-dirs` |
-| T23, T24 | Not done | The probes need T9 to T11a; the existing `test (linux)` job already builds and tests the crate; the Xvfb, private bus and package jobs are not added |
+| T23 | Partly done | `examples/x11_probe.rs`, for spike L14. The portal and session probes need T10's fakes and T11a |
+| T24 | Partly done | The `test (linux)` job runs the X11 tests on Xvfb. The private bus, network-namespace and package jobs are not added |
 | Wave 2, T28 | Not done | After their spikes |
+
+**What was run for T9 (2026-12-22),** on a Linux computer with no desktop: the tests above against Xvfb (a 24-bit and a 16-bit screen, two monitors defined through RandR, a server that stops and is replaced, the app in front and its title, idle time ended by a key press); by hand with `x11_probe`, Xorg with its dummy driver and two real RandR outputs, side by side (two frames) and mirrored (one); and the release build of `faro-agent` started with the environment the service would give it, against a stand-in for the service, which got the screen as one 768 by 432 frame. With `XDG_SESSION_TYPE=wayland` and the same `DISPLAY`, the agent reported a failed capture and read nothing from the X display. Pointed at Xwayland (23.2, under headless Weston) as if it were an X11 session, the capture was refused, saying the display is Xwayland. **Not run:** anything on a real desktop (L14): a compositing window manager, monitors at different scales, NVIDIA's driver; a display switched off, since neither Xvfb nor the dummy driver can do DPMS; a locked screen (logind's hint needs a desktop); and the agent started by the service itself, which needs root and systemd.
 
 **Assumptions in place of spikes** (each is a comment in the code where it matters):
 
@@ -656,6 +660,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 - **L8** (`session.rs`): GNOME and KDE keep logind's `LockedHint` in step with the lock screen, and Mutter's idle monitor answers the agent.
 - **L10** (`polkit.rs`): `CheckAuthorization` with the agent's process as subject shows the password dialog in the member's session, and the message shows `$(faro.instance)`.
 - **L13** (`boot_clock.rs`): `CLOCK_BOOTTIME` counts every kind of sleep, and `boot_id` changes at every boot.
+- **L14** (`x11/capture.rs`, `x11/session.rs`): reading the root window shows what a compositing window manager draws, on every driver; the desktop's locker sets logind's `LockedHint`, without which a locked X11 screen is captured like any other.
 - **L16** (`logind.rs`): logind lists every graphical session with the right `Type`, `Class`, `Active` and `Remote`.
 - **L12** (`faro-service.service`): the kernel loads nf_tables on the first request, so `ProtectKernelModules=yes` costs nothing (only matters once T8 is built).
 - **L19** (`install_cmd.rs`, `scripts/preremove`): a busy package database shows as dpkg's `fcntl` lock or pacman's `db.lck`; pacman goes on after a failed `pre_remove`.
