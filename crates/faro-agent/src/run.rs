@@ -47,6 +47,15 @@
 //! midnight (UTC) takes the next day's. The words go to the block screen
 //! and nowhere else: never to a notice, the status menu or the log.
 //!
+//! **The screen-cast token** (Linux, docs/LINUX.md §6.5). A capture backend
+//! that shares the screen through the desktop's portal needs the restore
+//! token the service keeps for the account. The loop is the courier
+//! ([`Agent::with_screen_cast_tokens`]): the service's `ScreenCastToken`
+//! goes into the shared [`RestoreTokens`], and a token the backend got from
+//! the desktop goes back to the service, after each capture and each
+//! observation, and again on the next connection if the send failed. The
+//! token is never logged.
+//!
 //! **Reach out.** When the person confirms "Reach out to my allies…" the
 //! UI asks the loop ([`Agent::with_reach_out_requests`]), which sends
 //! `ReachOut` once and waits for the service's `ReachOutResult`, never
@@ -69,7 +78,7 @@ use faro_ipc::{
 };
 use faro_platform::{
     AgentPlatform, AppInfo, Art, BlockScreen, BrowserContext, BrowserWindow, Chosen, NoBlockScreen,
-    PermissionState, TamperSignal, Words,
+    PermissionState, RestoreTokens, TamperSignal, Words,
 };
 use faro_proto::screen::ArtSet;
 use tokio::sync::{mpsc, oneshot};
@@ -124,6 +133,7 @@ pub struct Agent {
     notices: Box<dyn NoticeSink>,
     reach_outs: Option<mpsc::Receiver<()>>,
     block_screen: Box<dyn BlockScreen>,
+    tokens: Option<RestoreTokens>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -144,7 +154,16 @@ impl Agent {
             notices: Box::new(LogNotices),
             reach_outs: None,
             block_screen: Box::new(NoBlockScreen),
+            tokens: None,
         }
+    }
+
+    /// Carry the screen-cast restore token between the service and the
+    /// capture backend that shares `tokens` (see the module docs). Without
+    /// it a `ScreenCastToken` from the service is ignored.
+    pub fn with_screen_cast_tokens(mut self, tokens: RestoreTokens) -> Self {
+        self.tokens = Some(tokens);
+        self
     }
 
     /// Draw the block screen with `screen` (see the module docs). Without
@@ -205,6 +224,7 @@ impl Agent {
             screen: Screen::new(self.block_screen),
             fast,
             probing: None,
+            tokens: self.tokens,
         };
         rt.run(pin!(stop)).await
     }
@@ -283,6 +303,8 @@ struct Runtime {
     fast: Option<Interval>,
     /// The in-flight probe.
     probing: Option<oneshot::Receiver<Probe>>,
+    /// The screen-cast restore token shared with the capture backend.
+    tokens: Option<RestoreTokens>,
 }
 
 /// The block screen as the agent drives it.
@@ -705,6 +727,35 @@ impl Runtime {
         Ok(())
     }
 
+    /// Tell the service a restore token the capture backend got from the
+    /// desktop (or that the old one is gone). A change that can't be sent
+    /// stays for the next connection.
+    async fn flush_token(&mut self, conn: &mut AgentConnection<UnixStream>) -> Result<(), Fail> {
+        let Some(tokens) = &self.tokens else {
+            return Ok(());
+        };
+        let Some(change) = tokens.take_outgoing() else {
+            return Ok(());
+        };
+        if change
+            .as_deref()
+            .is_some_and(|t| !faro_ipc::valid_screen_cast_token(t))
+        {
+            // The service would refuse it, and the connection with it.
+            tracing::warn!("the desktop's screen-cast token is not one the service takes; dropped");
+            return Ok(());
+        }
+        let msg = AgentMsg::ScreenCastToken { token: change };
+        if let Err(e) = send(conn, self.config.send_timeout, &msg).await {
+            if let AgentMsg::ScreenCastToken { token } = msg {
+                tokens.unsent(token);
+            }
+            return Err(e.into());
+        }
+        tracing::debug!("told the service the screen-cast token changed");
+        Ok(())
+    }
+
     async fn serve<F: Future<Output = ()>>(
         &mut self,
         conn: &mut AgentConnection<UnixStream>,
@@ -717,6 +768,7 @@ impl Runtime {
         // Deliver what was queued while disconnected, then sample at once so
         // the service has the full state right after the handshake.
         self.flush_pending(conn).await?;
+        self.flush_token(conn).await?;
         self.poll.reset_immediately();
         loop {
             tokio::select! {
@@ -766,6 +818,16 @@ impl Runtime {
                         // A screen that is up takes them at once.
                         self.update_screen(conn).await?;
                     }
+                    ServiceMsg::ScreenCastToken { token } => {
+                        // Never logged: it is the account's approval.
+                        match &self.tokens {
+                            Some(tokens) => {
+                                tracing::debug!(held = token.is_some(), "the service said which screen-cast token it holds");
+                                tokens.service_said(token);
+                            }
+                            None => tracing::debug!("ignoring a screen-cast token: this session's capture uses none"),
+                        }
+                    }
                     ServiceMsg::ReachOutResult(o) => {
                         if self.reach_out_due.take().is_some() {
                             tracing::info!(outcome = ?o, "the service answered the reach out");
@@ -800,6 +862,7 @@ impl Runtime {
                     capture = None;
                     let out = out.map_err(|_| WorkerGone)?;
                     self.deliver_capture(conn, out, &mut reported).await?;
+                    self.flush_token(conn).await?;
                     if std::mem::take(&mut capture_again) {
                         capture = Some(self.worker.capture()?);
                     }
@@ -808,6 +871,7 @@ impl Runtime {
                     self.observing = None;
                     let obs = obs.map_err(|_| WorkerGone)?;
                     self.report(conn, obs, &mut reported).await?;
+                    self.flush_token(conn).await?;
                 }
                 probe = recv_opt(&mut self.probing) => {
                     self.probing = None;

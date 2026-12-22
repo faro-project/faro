@@ -137,6 +137,10 @@ pub fn all_agent_msgs() -> Vec<AgentMsg> {
     for t in all_tamper_signals() {
         v.push(AgentMsg::Tamper(t));
     }
+    v.push(AgentMsg::ScreenCastToken { token: None });
+    v.push(AgentMsg::ScreenCastToken {
+        token: Some("0b9c3a5e-7a1e-4a53-9a5d-2f1c1f0e7d11".into()),
+    });
     v
 }
 
@@ -212,6 +216,10 @@ pub fn all_service_msgs() -> Vec<ServiceMsg> {
         reference: String::new(),
         source: String::new(),
         art: "none".into(),
+    });
+    v.push(ServiceMsg::ScreenCastToken { token: None });
+    v.push(ServiceMsg::ScreenCastToken {
+        token: Some("0b9c3a5e-7a1e-4a53-9a5d-2f1c1f0e7d11".into()),
     });
     v
 }

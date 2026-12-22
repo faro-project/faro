@@ -116,6 +116,15 @@
 //!   has one enrollment, so it reaches that member's allies, and the log
 //!   names the account it came from. Without a `reach_out` (a source
 //!   driven without a service) the answer is `Unreachable` at once.
+//! * **Screen-cast tokens** (Linux, docs/LINUX.md §6.5). A source given a
+//!   token store ([`IpcFrameSource::with_screen_cast_tokens`]) sends each
+//!   agent its account's restore token right after `Welcome`
+//!   (`ScreenCastToken`, `None` when it keeps none) and keeps the one the
+//!   agent sends back, for that agent's account only: the account is the
+//!   one the service listed for the session, never anything the agent
+//!   says. At most [`WRITES_PER_CONNECTION`] changes are written per
+//!   connection, and a token is never logged. Without a store (macOS,
+//!   Windows) nothing is sent and an agent's token is ignored.
 
 use super::agent_tamper::TamperGate;
 use super::codesign;
@@ -125,6 +134,7 @@ use super::{
     SourceEvent, SourceIo,
 };
 use crate::runtime::BlockWords;
+use crate::screen_cast::{ScreenCastTokens, WRITES_PER_CONNECTION};
 use faro_core::clock::{Clock, SystemClock};
 use faro_ipc::{
     limits, read_agent_hello, welcome_agent, AccountId, AgentHello, AgentMsg, BindOptions,
@@ -269,6 +279,8 @@ pub struct IpcFrameSource {
     /// The clock agents stamp captures with (`faro_agent::identity::mono_ms`
     /// reads the same OS clock as [`SystemClock`]); tests share theirs.
     clock: Arc<dyn Clock>,
+    /// Where each account's screen-cast restore token is kept (Linux).
+    screen_cast: Option<Arc<dyn ScreenCastTokens>>,
 }
 
 impl fmt::Debug for IpcFrameSource {
@@ -301,7 +313,16 @@ impl IpcFrameSource {
             recheck: SESSION_RECHECK,
             check_windows_session: true,
             clock: Arc::new(SystemClock::new()),
+            screen_cast: None,
         }
+    }
+
+    /// Keep each account's screen-cast restore token in `store`, and hand
+    /// it to that account's agents (see the module docs). Linux only: no
+    /// other platform's capture has such a token.
+    pub fn with_screen_cast_tokens(mut self, store: Arc<dyn ScreenCastTokens>) -> Self {
+        self.screen_cast = Some(store);
+        self
     }
 
     /// Read capture request times from `clock` instead of the OS clock
@@ -746,6 +767,9 @@ struct Agent {
     /// The member's words it was last sent on this connection; `None` for
     /// none, which is where every connection starts. Never logged.
     words: Option<BlockWords>,
+    /// How many screen-cast token changes this connection may still have
+    /// written.
+    token_writes: u32,
 }
 
 /// Whether an agent that says it is `agent_version` reads
@@ -883,6 +907,8 @@ enum Handled {
     Violation(String),
     /// The agent asked to reach out.
     ReachOut,
+    /// The agent's screen-cast restore token changed.
+    ScreenCastToken(Option<String>),
 }
 
 /// The running source. See the module docs.
@@ -1358,8 +1384,10 @@ impl Run {
                 host: None,
                 knows_words: knows_block_words(&hello.agent_version),
                 words: None,
+                token_writes: WRITES_PER_CONNECTION,
             },
         );
+        self.offer_token(&hello.session);
         self.offer_status(&hello.session);
         self.emit(SourceEvent::AgentConnected {
             session: hello.session,
@@ -1369,6 +1397,66 @@ impl Run {
         .await?;
         self.report_sessions().await?;
         self.sync_target().await
+    }
+
+    /// The account whose screen-cast token `session`'s agent may read and
+    /// replace: the one the session list gives the session, as the
+    /// directory name the store uses.
+    fn token_account(&self, session: &str) -> Option<String> {
+        self.listed(session).map(|s| s.uid.to_string())
+    }
+
+    /// Send `session`'s new agent the restore token kept for its account
+    /// (`None` when there is none), so it knows whether to restore or to
+    /// ask. Only a source with a token store does (Linux).
+    fn offer_token(&mut self, session: &str) {
+        let Some(store) = self.cfg.screen_cast.clone() else {
+            return;
+        };
+        let Some(account) = self.token_account(session) else {
+            return;
+        };
+        let token = store.load(&account);
+        tracing::debug!(
+            session,
+            held = token.is_some(),
+            "sending the agent its account's screen-cast token"
+        );
+        if let Some(a) = self.agents.get(session) {
+            // The queue is new and empty; a failure means the agent left.
+            let _ = a.tx.try_send(ServiceMsg::ScreenCastToken { token });
+        }
+    }
+
+    /// `session`'s agent got a new restore token from the desktop, or lost
+    /// the one it had (`None`): keep it for the account.
+    fn keep_token(&mut self, session: &str, token: Option<String>) {
+        let Some(store) = self.cfg.screen_cast.clone() else {
+            tracing::debug!(
+                session,
+                "ignoring a screen-cast token: this service keeps none"
+            );
+            return;
+        };
+        let Some(account) = self.token_account(session) else {
+            return;
+        };
+        let Some(a) = self.agents.get_mut(session) else {
+            return;
+        };
+        if a.token_writes == 0 {
+            tracing::debug!(session, "screen-cast token change over the limit; dropped");
+            return;
+        }
+        a.token_writes -= 1;
+        if a.token_writes == 0 {
+            tracing::warn!(
+                session,
+                limit = WRITES_PER_CONNECTION,
+                "agent changed its screen-cast token more often than allowed; ignoring the rest"
+            );
+        }
+        store.save(&account, token.as_deref());
     }
 
     fn session_of(&self, conn_id: u64) -> Option<String> {
@@ -1440,6 +1528,10 @@ impl Run {
                     .await
             }
             Handled::ReachOut => self.start_reach_out(&session).await,
+            Handled::ScreenCastToken(token) => {
+                self.keep_token(&session, token);
+                Ok(())
+            }
         };
         step?;
         if tab.is_some() {
@@ -2062,6 +2154,8 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
         }
         // From any session's agent, not only the one at the screen.
         AgentMsg::ReachOut => Handled::ReachOut,
+        // Already bounded by the codec's `validate`.
+        AgentMsg::ScreenCastToken { token } => Handled::ScreenCastToken(token),
         // Counted in `on_inbound`, which knows whether this agent was told
         // to draw the block screen.
         AgentMsg::BlockScreenShown | AgentMsg::BlockScreenWentBack => Handled::Nothing,
@@ -3854,6 +3948,139 @@ mod tests {
         a2.send(&busy(IN_USE_IDLE_SECS)).await.unwrap();
         h.until(|e| target_is(e, None)).await;
         drop(a2);
+        h.stop().await;
+    }
+    /// A token store in memory, keyed by account id.
+    #[derive(Default)]
+    struct MemoryTokens(Mutex<BTreeMap<String, String>>);
+
+    impl ScreenCastTokens for MemoryTokens {
+        fn load(&self, account: &str) -> Option<String> {
+            self.0.lock().unwrap().get(account).cloned()
+        }
+        fn save(&self, account: &str, token: Option<&str>) {
+            let mut m = self.0.lock().unwrap();
+            match token {
+                Some(t) => m.insert(account.to_owned(), t.to_owned()),
+                None => m.remove(account),
+            };
+        }
+    }
+
+    async fn token_sent(agent: &mut AgentConnection<faro_ipc::ClientStream>) -> Option<String> {
+        match serve_until(agent, |m| matches!(m, ServiceMsg::ScreenCastToken { .. })).await {
+            ServiceMsg::ScreenCastToken { token } => token,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Wait until the store holds `want` for our account.
+    async fn until_kept(store: &MemoryTokens, want: Option<&str>) {
+        let account = own_account().to_string();
+        for _ in 0..400 {
+            if store.load(&account).as_deref() == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the store never held {:?}", want.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_screen_cast_token_is_kept_for_the_account_and_handed_back() {
+        let store = Arc::new(MemoryTokens::default());
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start_with(&logins, Duration::from_secs(30), {
+            let store = store.clone();
+            move |s| s.with_screen_cast_tokens(store)
+        })
+        .await;
+
+        // A new agent is told there is none, so it knows it may ask.
+        let mut agent = h.connect("s1").await;
+        assert_eq!(token_sent(&mut agent).await, None);
+
+        // The token the desktop gave it is kept, and each newer one
+        // replaces it.
+        for t in ["token-1", "token-2"] {
+            agent
+                .send(&AgentMsg::ScreenCastToken {
+                    token: Some(t.into()),
+                })
+                .await
+                .unwrap();
+            until_kept(&store, Some(t)).await;
+        }
+
+        // The next agent of the account gets the latest.
+        drop(agent);
+        h.until(|e| matches!(e, SourceEvent::AgentDisconnected { .. }))
+            .await;
+        let mut agent = h.connect("s1").await;
+        assert_eq!(token_sent(&mut agent).await.as_deref(), Some("token-2"));
+
+        // Losing it forgets it.
+        agent
+            .send(&AgentMsg::ScreenCastToken { token: None })
+            .await
+            .unwrap();
+        until_kept(&store, None).await;
+        h.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_cannot_make_the_service_write_tokens_without_end() {
+        let store = Arc::new(MemoryTokens::default());
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start_with(&logins, Duration::from_secs(30), {
+            let store = store.clone();
+            move |s| s.with_screen_cast_tokens(store)
+        })
+        .await;
+        let mut agent = h.connect("s1").await;
+        assert_eq!(token_sent(&mut agent).await, None);
+        for i in 0..WRITES_PER_CONNECTION + 5 {
+            agent
+                .send(&AgentMsg::ScreenCastToken {
+                    token: Some(format!("token-{i}")),
+                })
+                .await
+                .unwrap();
+        }
+        let last_kept = format!("token-{}", WRITES_PER_CONNECTION - 1);
+        until_kept(&store, Some(&last_kept)).await;
+        // The rest are dropped, and the agent stays connected.
+        agent
+            .send(&AgentMsg::Tamper(faro_proto::body::TamperSignal::VpnActive))
+            .await
+            .unwrap();
+        h.until(|e| matches!(e, SourceEvent::Tamper { .. })).await;
+        assert_eq!(
+            store.load(&own_account().to_string()).as_deref(),
+            Some(last_kept.as_str())
+        );
+        h.stop().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_store_a_token_is_neither_sent_nor_kept() {
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut agent = h.connect("s1").await;
+        agent
+            .send(&AgentMsg::ScreenCastToken {
+                token: Some("token".into()),
+            })
+            .await
+            .unwrap();
+        // Ignored, not a violation: the agent is still served, and the
+        // only messages it gets are pings (`serve_until` refuses others).
+        agent
+            .send(&AgentMsg::Tamper(faro_proto::body::TamperSignal::VpnActive))
+            .await
+            .unwrap();
+        h.until(|e| matches!(e, SourceEvent::Tamper { .. })).await;
+        serve_for(&mut agent, Duration::from_millis(100)).await;
         h.stop().await;
     }
 }

@@ -97,6 +97,20 @@ pub enum AgentMsg {
     /// The person used **Go back** on the block screen. Counted like
     /// [`AgentMsg::BlockScreenShown`].
     BlockScreenWentBack,
+    /// Linux, a Wayland session captured through the screen-cast portal
+    /// (docs/LINUX.md §6.5): the restore token the portal gave the agent
+    /// when the screen was shared, which lets the next agent of this
+    /// account share it again without the desktop asking. The service
+    /// keeps it for the account, in its own state directory, and hands it
+    /// back with [`ServiceMsg::ScreenCastToken`]. Each restore makes a new
+    /// one, so the agent sends it after every start. `None`: the share was
+    /// declined or the token no longer works, so the service forgets the
+    /// one it has.
+    ///
+    /// The token is the account's standing approval to share the screen:
+    /// never logged, on either side. At most
+    /// [`MAX_SCREEN_CAST_TOKEN`] bytes, with no control characters.
+    ScreenCastToken { token: Option<String> },
 }
 
 /// Messages the service sends to the agent.
@@ -157,6 +171,40 @@ pub enum ServiceMsg {
         source: String,
         art: String,
     },
+    /// Linux (docs/LINUX.md §6.5): the screen-cast restore token the
+    /// service holds for this agent's account, or `None` when it holds
+    /// none. Sent once, right after `Welcome`, only by a service that
+    /// keeps tokens (Linux), so the agent of a portal session knows
+    /// whether to restore or to ask before it opens the portal. See
+    /// [`AgentMsg::ScreenCastToken`] for the bounds; never logged.
+    ScreenCastToken { token: Option<String> },
+}
+
+/// The longest screen-cast restore token carried
+/// ([`AgentMsg::ScreenCastToken`]). The portal's are UUIDs (36 bytes).
+pub const MAX_SCREEN_CAST_TOKEN: usize = 256;
+
+/// Whether `token` is one the IPC carries: not empty, at most
+/// [`MAX_SCREEN_CAST_TOKEN`] bytes, no control characters.
+pub fn valid_screen_cast_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_SCREEN_CAST_TOKEN
+        && !token.chars().any(char::is_control)
+}
+
+fn check_screen_cast_token(token: Option<&str>) -> Result<()> {
+    match token {
+        Some(t) if t.len() > MAX_SCREEN_CAST_TOKEN => Err(IpcError::FieldTooLong {
+            field: "screen_cast_token",
+            len: t.len(),
+            max: MAX_SCREEN_CAST_TOKEN,
+        }),
+        Some(t) if !valid_screen_cast_token(t) => Err(IpcError::BadField {
+            field: "screen_cast_token",
+            why: "is empty or holds control characters",
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// What happened to a reach out ([`AgentMsg::ReachOut`]): the wire mirror
@@ -306,6 +354,7 @@ impl AgentMsg {
             AgentMsg::ReachOut => "ReachOut",
             AgentMsg::BlockScreenShown => "BlockScreenShown",
             AgentMsg::BlockScreenWentBack => "BlockScreenWentBack",
+            AgentMsg::ScreenCastToken { .. } => "ScreenCastToken",
         }
     }
 
@@ -342,6 +391,7 @@ impl ServiceMsg {
             ServiceMsg::Blocked { .. } => "Blocked",
             ServiceMsg::Unblocked => "Unblocked",
             ServiceMsg::BlockWords { .. } => "BlockWords",
+            ServiceMsg::ScreenCastToken { .. } => "ScreenCastToken",
         }
     }
 }
@@ -460,6 +510,9 @@ impl WireMessage for AgentMsg {
                 f.check()?;
             }
         }
+        if let AgentMsg::ScreenCastToken { token } = self {
+            check_screen_cast_token(token.as_deref())?;
+        }
         Ok(())
     }
 
@@ -470,6 +523,9 @@ impl WireMessage for AgentMsg {
 
 impl WireMessage for ServiceMsg {
     fn validate(&self) -> Result<()> {
+        if let ServiceMsg::ScreenCastToken { token } = self {
+            check_screen_cast_token(token.as_deref())?;
+        }
         if let ServiceMsg::BlockWords {
             passage,
             reference,
@@ -874,6 +930,47 @@ mod tests {
             ]
             .concat()
         );
+        assert_eq!(
+            postcard::to_allocvec(&AgentMsg::ScreenCastToken { token: None }).unwrap(),
+            vec![14, 0]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::ScreenCastToken {
+                token: Some("ab".into())
+            })
+            .unwrap(),
+            vec![10, 1, 2, b'a', b'b']
+        );
+    }
+
+    #[test]
+    fn screen_cast_tokens_are_bounded() {
+        let agent = |t: Option<&str>| AgentMsg::ScreenCastToken {
+            token: t.map(str::to_owned),
+        };
+        let service = |t: Option<&str>| ServiceMsg::ScreenCastToken {
+            token: t.map(str::to_owned),
+        };
+        let longest = "t".repeat(MAX_SCREEN_CAST_TOKEN);
+        for ok in [None, Some("0b9c3a5e-7a1e"), Some(longest.as_str())] {
+            agent(ok).validate().unwrap();
+            service(ok).validate().unwrap();
+        }
+        let too_long = "t".repeat(MAX_SCREEN_CAST_TOKEN + 1);
+        assert!(matches!(
+            agent(Some(&too_long)).validate(),
+            Err(IpcError::FieldTooLong {
+                field: "screen_cast_token",
+                ..
+            })
+        ));
+        for bad in ["", "a\nb", "a\u{0}"] {
+            assert!(
+                matches!(agent(Some(bad)).validate(), Err(IpcError::BadField { .. })),
+                "{bad:?}"
+            );
+            assert!(service(Some(bad)).validate().is_err(), "{bad:?}");
+        }
     }
 
     fn words(passage: &str, reference: &str, source: &str, art: &str) -> ServiceMsg {

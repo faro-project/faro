@@ -85,8 +85,8 @@ pub use handshake::{
     MAX_HELLO_PAYLOAD_LEN,
 };
 pub use messages::{
-    AgentMsg, CaptureReason, ServiceMsg, ShutdownReason, WireMessage, WirePermissionState,
-    WireReachOutOutcome, WireSessionChange,
+    valid_screen_cast_token, AgentMsg, CaptureReason, ServiceMsg, ShutdownReason, WireMessage,
+    WirePermissionState, WireReachOutOutcome, WireSessionChange, MAX_SCREEN_CAST_TOKEN,
 };
 #[cfg(windows)]
 pub use named_pipe::{BindOptions, IpcClient, IpcServer, PendingConnection};

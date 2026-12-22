@@ -648,6 +648,12 @@ fn default_source(config: &Config) -> Result<Box<dyn FrameSource>, ServiceError>
     let source = crate::source::ipc::IpcFrameSource::new(&config.ipc.socket_path, allowed)
         .with_ping(ping, faro_ipc::DEFAULT_PING_TIMEOUT.min(ping))
         .with_code_requirement(config.ipc.effective_agent_requirement());
+    // A Wayland session shared through the screen-cast portal has a
+    // restore token, which the service keeps per account (LINUX.md §6.5).
+    #[cfg(target_os = "linux")]
+    let source = source.with_screen_cast_tokens(std::sync::Arc::new(
+        crate::screen_cast::TokenFiles::new(&config.state_dir),
+    ));
     // Refuse to start rather than run a service no agent can connect to
     // (or, worse, one any program can pose as the agent to).
     source

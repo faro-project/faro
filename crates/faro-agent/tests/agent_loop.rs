@@ -1636,3 +1636,115 @@ async fn invalid_words_are_never_drawn() {
     drop(conn);
     let _ = h.exit_after_stop().await;
 }
+
+/// The screen-cast restore token (Linux, docs/LINUX.md §6.5): the loop
+/// carries the service's token to the capture backend's cell and the
+/// backend's new one back, and keeps one it could not send for the next
+/// connection.
+#[tokio::test]
+async fn the_screen_cast_token_is_carried_both_ways() {
+    let dir = private_dir();
+    let path = agent_endpoint(&dir);
+    let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
+    let tokens = faro_platform::RestoreTokens::new();
+    let agent =
+        Agent::new(config(&path), Script::new().platform()).with_screen_cast_tokens(tokens.clone());
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let agent = tokio::spawn(agent.run(async move {
+        let _ = stop_rx.await;
+    }));
+
+    let (mut conn, _) = accept(&server).await;
+    assert_eq!(
+        tokens.current(),
+        None,
+        "nothing known before the service says"
+    );
+    conn.send(&ServiceMsg::ScreenCastToken {
+        token: Some("token-1".into()),
+    })
+    .await
+    .unwrap();
+    // The backend sees it within a poll or two.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while tokens.current().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "token never arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(tokens.current(), Some(Some("token-1".into())));
+
+    // The desktop gave the backend a new one: the service hears, once.
+    tokens.replace(Some("token-2".into()));
+    let (before, _) = recv_until(&mut conn, |m| {
+        *m == AgentMsg::ScreenCastToken {
+            token: Some("token-2".into()),
+        }
+    })
+    .await;
+    assert!(!before
+        .iter()
+        .any(|m| matches!(m, AgentMsg::ScreenCastToken { .. })));
+
+    // The service goes away; the token changes meanwhile.
+    drop(conn);
+    drop(server);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokens.replace(Some("token-3".into()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The next service still holds the old one and says so; the agent's
+    // newer one wins and is sent.
+    let server = IpcServer::bind(&path, AllowSameUser).expect("rebind");
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&ServiceMsg::ScreenCastToken {
+        token: Some("token-2".into()),
+    })
+    .await
+    .unwrap();
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::ScreenCastToken {
+            token: Some("token-3".into()),
+        }
+    })
+    .await;
+    assert_eq!(tokens.current(), Some(Some("token-3".into())));
+
+    // A token the service would refuse is dropped, not sent: the
+    // connection stays up.
+    tokens.replace(Some("bad\ntoken".into()));
+    tokens.replace(None);
+    recv_until(&mut conn, |m| {
+        *m == AgentMsg::ScreenCastToken { token: None }
+    })
+    .await;
+
+    let _ = stop_tx.send(());
+    recv_until(&mut conn, |m| matches!(m, AgentMsg::Goodbye)).await;
+    assert_eq!(
+        tokio::time::timeout(WAIT, agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        ExitReason::Stopped
+    );
+}
+
+/// An agent whose capture has no token (every platform but a Linux portal
+/// session) ignores the service's.
+#[tokio::test]
+async fn a_screen_cast_token_nobody_needs_is_ignored() {
+    let (h, server) = Harness::start(Script::new()).await;
+    let (mut conn, _) = accept(&server).await;
+    conn.send(&ServiceMsg::ScreenCastToken {
+        token: Some("token".into()),
+    })
+    .await
+    .unwrap();
+    conn.send(&ServiceMsg::Ping { nonce: 7 }).await.unwrap();
+    recv_until(&mut conn, |m| *m == AgentMsg::Pong { nonce: 7 }).await;
+    assert_eq!(h.exit_after_stop().await.unwrap(), ExitReason::Stopped);
+}

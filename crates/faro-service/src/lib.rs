@@ -71,6 +71,7 @@ pub mod logging;
 pub mod model;
 pub mod program_files;
 pub mod runtime;
+pub mod screen_cast;
 pub mod source;
 pub mod state;
 pub mod status_view;
