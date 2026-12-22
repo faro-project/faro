@@ -9,7 +9,8 @@
 //! |---|---|---|
 //! | Which session, which backend | [`desktop`]: `XDG_SESSION_TYPE` and `XDG_CURRENT_DESKTOP` as the service set them | agent |
 //! | An X11 session | [`x11`]: capture over shared memory for each monitor, the window in front, idle and display off | agent |
-//! | GNOME on Wayland (and KDE, for now) | [`portal`]: the screen-cast portal with a restore token, a share held open; [`pipewire`]: the newest picture of each monitor from it | agent |
+//! | KDE Plasma on Wayland | [`kde`]: KWin's `ScreenShot2`, one picture per screen, asked for by a helper process; the portal when KWin can't be asked | agent |
+//! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open; [`pipewire`]: the newest picture of each monitor from it | agent |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection; switched on at the start, reported when off | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
@@ -51,6 +52,7 @@ pub mod gnome;
 pub mod install_cmd;
 pub mod integrity;
 pub mod journal;
+pub mod kde;
 #[cfg(target_os = "linux")]
 pub mod launch;
 pub mod layout;
@@ -81,13 +83,13 @@ impl LinuxPlatform {
     ///
     /// * An X11 session gets the [`x11`] backend, on the display in
     ///   `DISPLAY`.
-    /// * GNOME on Wayland gets the screen-cast [`portal`] backend, and so
-    ///   does KDE on Wayland until KWin's own capture is built (the
-    ///   portal is KDE's fallback, LINUX.md §6.3). `tokens` is where the
-    ///   restore token arrives from the service and new ones leave: the
-    ///   agent's loop must be given the same handle
-    ///   (`Agent::with_screen_cast_tokens`). The other backends don't
-    ///   use it.
+    /// * GNOME on Wayland gets the screen-cast [`portal`] backend.
+    ///   `tokens` is where the restore token arrives from the service and
+    ///   new ones leave: the agent's loop must be given the same handle
+    ///   (`Agent::with_screen_cast_tokens`).
+    /// * KDE on Wayland gets the [`kde`] backend: KWin's own capture, and
+    ///   the portal (with the same `tokens`) when KWin can't be asked
+    ///   (LINUX.md §6.3). The app in front isn't known there yet.
     /// * Each backend that this build doesn't have yet is
     ///   [`unavailable`]: capture fails saying why, and the service
     ///   reports `capture_failing` as for any session it can't see.
@@ -101,36 +103,33 @@ impl LinuxPlatform {
                 let session = std::env::var("XDG_SESSION_ID").ok();
                 return x11::agent_platform(x11::Display::new(None), session.as_deref());
             }
-            Some(CaptureBackend::Portal | CaptureBackend::KwinScreenShot) => {
-                let gnome = kind.is_some_and(|k| k.desktop == desktop::Desktop::Gnome);
-                let mut options = portal::Options::default();
-                if gnome {
+            Some(CaptureBackend::Portal) => {
+                let options = portal::Options {
                     // GNOME says which monitors there are, so one left
-                    // out of the share is noticed. Not on KDE yet.
-                    options.outputs = portal::Outputs::Mutter(
+                    // out of the share is noticed.
+                    outputs: portal::Outputs::Mutter(
                         gnome::SHELL_PROGRAMS.iter().map(Into::into).collect(),
-                    );
-                }
-                let (capture, tamper) = portal::agent_capture(tokens.clone(), options);
-                // The window in front: Faro's Shell extension on GNOME.
-                // KDE needs a KWin script (task T13), which isn't built.
-                let (foreground, tamper): (
-                    Box<dyn faro_platform::ForegroundInfo>,
-                    Box<dyn faro_platform::TamperSignals>,
-                ) = if gnome {
-                    let (front, extension_off) = gnome::agent_foreground(gnome::Options::default());
-                    (
-                        Box::new(front),
-                        Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
-                    )
-                } else {
-                    (Box::new(unavailable::NoForeground), Box::new(tamper))
+                    ),
+                    ..portal::Options::default()
                 };
+                let (capture, tamper) = portal::agent_capture(tokens.clone(), options);
+                // The window in front: Faro's Shell extension.
+                let (front, extension_off) = gnome::agent_foreground(gnome::Options::default());
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
-                    foreground,
+                    foreground: Box::new(front),
                     session: session_state(kind),
-                    tamper,
+                    tamper: Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
+                };
+            }
+            Some(CaptureBackend::KwinScreenShot) => {
+                let (capture, tamper) = kde::agent_capture(tokens.clone(), kde::Options::default());
+                return faro_platform::AgentPlatform {
+                    capture: Box::new(capture),
+                    // KDE needs a KWin script (task T13), which isn't built.
+                    foreground: Box::new(unavailable::NoForeground),
+                    session: session_state(kind),
+                    tamper: Box::new(tamper),
                 };
             }
             _ => {}

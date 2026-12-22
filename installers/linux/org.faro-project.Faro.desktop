@@ -1,0 +1,14 @@
+# Installed as /usr/share/applications/org.faro-project.Faro.desktop
+# (docs/LINUX.md §13.2). KWin, KDE's compositor, reads it to decide which
+# program may take a picture of the screen without a prompt: the one Exec
+# names, for the interface in the X-KDE line (docs/LINUX.md §6.3).
+# Hidden from the app grid until the agent has a window to show, and with
+# no MimeType until it can open faro: links.
+[Desktop Entry]
+Type=Application
+Name=Faro
+Comment=Shared accountability for this computer
+Exec=/usr/lib/faro/faro-agent
+Terminal=false
+NoDisplay=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

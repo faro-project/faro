@@ -42,6 +42,13 @@ pub enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         args: Vec<String>,
     },
+    /// Linux, internal: ask KWin for one picture of the screen on the
+    /// agent's behalf (`faro_platform_linux::kde::helper`). The agent
+    /// starts this, because KWin can't see which program the agent itself
+    /// is.
+    #[cfg(target_os = "linux")]
+    #[command(name = "kwin-capture", hide = true)]
+    KwinCapture,
 }
 
 /// `--session`: refused here rather than by the service at every connect.

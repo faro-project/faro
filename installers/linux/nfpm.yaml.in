@@ -48,6 +48,10 @@ contents:
   - src: "@STAGE@/usr/share/polkit-1/actions/org.faro-project.policy"
     dst: /usr/share/polkit-1/actions/org.faro-project.policy
     file_info: { mode: 0644, owner: root, group: root }
+  # Lets KWin give the agent the screen (LINUX.md §6.3).
+  - src: "@STAGE@/usr/share/applications/org.faro-project.Faro.desktop"
+    dst: /usr/share/applications/org.faro-project.Faro.desktop
+    file_info: { mode: 0644, owner: root, group: root }
   # The configuration: kept on upgrade when the administrator changed it.
   - src: "@STAGE@/etc/faro/service.toml"
     dst: /etc/faro/service.toml

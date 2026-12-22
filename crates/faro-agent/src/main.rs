@@ -13,6 +13,11 @@
 //! short-lived process that shows the UAC prompt for an administrator's
 //! approval, so the shell never runs inside the agent.
 //!
+//! Linux has the internal `faro-agent kwin-capture`, the short-lived
+//! process that asks KWin for a picture of the screen on KDE. Unlike the
+//! agent it doesn't hide which program it is (`forbid_dumping` below),
+//! because KWin checks that.
+//!
 //! launchd starts it as `faro-agent run` (see
 //! `faro_platform_macos::LaunchdJob::agent`).
 
@@ -46,6 +51,8 @@ fn main() -> ExitCode {
             lock_down();
             run(args)
         }
+        #[cfg(target_os = "linux")]
+        Command::KwinCapture => faro_platform_linux::kde::helper::run(),
         #[cfg(windows)]
         Command::OpenUrl { link } => {
             init_logging(false);

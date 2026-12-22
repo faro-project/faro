@@ -389,6 +389,14 @@ The agent's side of Faro's GNOME Shell extension (`faro_platform_linux::gnome`, 
 
 To run the real extension without a desktop, use the headless GNOME Shell above with two additions: copy `esm/` to `/usr/share/gnome-shell/extensions/faro@faro-project.org` **before** the shell starts (a later copy isn't seen until the next start), with the program under test added to `AGENT_PROGRAMS` in that copy, and start the shell with `--unsafe-mode` so that `org.gnome.Shell.Eval 'Main.overview.hide()'` can leave the overview, where no window has the focus. `cargo run -p faro-platform-linux --example gnome_probe -- --titles` then prints the app in front at each round, and `permission_revoked` ten seconds after `org.gnome.Shell.Extensions.DisableExtension`.
 
+### The screen on KDE (Wayland)
+
+The KWin backend (`faro_platform_linux::kde`, [LINUX.md §6.3](LINUX.md#63-kde-plasma-on-wayland)) is tested against a stand-in for KWin (`tests/common/kwin.rs`, `tests/kde_fake.rs`) on the same private `dbus-daemon`. The helper process that calls KWin is the test program itself, started again, so `kwin_capture_helper` shows as an ignored test.
+
+`cargo run -p faro-platform-linux --example kde_probe` does in the session it is run in what the agent does, and prints each frame's display, size and average colour, how long the round took, and whether KWin or the portal gave it. It writes no pixels. KWin answers only a program that a desktop file in `/usr/share/applications` names; the example's own documentation has the file to install, and to remove afterwards. That is the tool for spike L3.
+
+To try it with no desktop, KWin runs headless: on a private session bus, `kwin_wayland --virtual --width 1280 --height 720 --output-count 2`, with a logind session from `dbusmock` as for GNOME above. **Run it as an ordinary user, not as root:** as root the checks that depend on `/proc` always pass, and hide the problems a member would have. Set `XDG_MENU_PREFIX=kf5-` if `kbuildsycoca5` finds no applications. In a container, `kwin_wayland` may not start ("Operation not permitted") because of its file capability (`getcap`); one the container has, such as `cap_sys_nice`, can take its place. `KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` in KWin's environment turns its check off. This shows nothing about a locked or sleeping screen, or real graphics.
+
 ## The image model
 
 The beta's image classifier is **OpenNSFW** (Yahoo, BSD-2-Clause; ARCHITECTURE.md §3.5, [research/model-licenses.md](research/model-licenses.md)). The project converts it from Yahoo's own Caffe files. Nothing in the repository holds weights: `crates/faro-detect/models/opennsfw/build.sh` makes the model every time a package is built.

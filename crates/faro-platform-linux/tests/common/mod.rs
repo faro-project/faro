@@ -12,6 +12,7 @@
 #![allow(dead_code)] // each test file uses its own part
 
 pub mod dbus;
+pub mod kwin;
 pub mod pw;
 pub mod shell;
 

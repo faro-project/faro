@@ -37,6 +37,7 @@ done
 [ "$(readlink /usr/bin/faro-service)" = /usr/lib/faro/faro-service ] || fail "/usr/bin/faro-service is not the link"
 for f in /usr/lib/systemd/system/faro-service.service \
          /usr/share/polkit-1/actions/org.faro-project.policy \
+         /usr/share/applications/org.faro-project.Faro.desktop \
          /usr/share/faro/models/opennsfw/manifest.json \
          /usr/share/faro/domains/domains.manifest.json \
          /usr/share/faro/pipewire/client.conf \
@@ -59,7 +60,8 @@ cat > "$checks/removed.sh" <<'EOF'
 set -eu
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for p in /usr/lib/faro /usr/bin/faro-service /usr/lib/systemd/system/faro-service.service \
-         /usr/share/polkit-1/actions/org.faro-project.policy; do
+         /usr/share/polkit-1/actions/org.faro-project.policy \
+         /usr/share/applications/org.faro-project.Faro.desktop; do
     [ ! -e "$p" ] || fail "$p is still there after the removal"
 done
 echo "removed: ok"

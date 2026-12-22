@@ -134,7 +134,8 @@ done
 echo "==> staging"
 install -d -m 755 "$stage/usr/lib/faro" "$stage/usr/share/faro/models/opennsfw" \
     "$stage/usr/share/faro/domains" "$stage/usr/share/faro/notices" "$stage/usr/share/faro/pipewire" \
-    "$stage/usr/lib/systemd/system" "$stage/usr/share/polkit-1/actions" "$stage/etc/faro"
+    "$stage/usr/lib/systemd/system" "$stage/usr/share/polkit-1/actions" "$stage/usr/share/applications" \
+    "$stage/etc/faro"
 install -m 755 "$bin/faro-service" "$bin/faro-agent" "$stage/usr/lib/faro/"
 install -m 755 "$here/faro-uninstall" "$stage/usr/lib/faro/faro-uninstall"
 install -m 644 "$model/manifest.json" "$model/opennsfw-int8.onnx" "$stage/usr/share/faro/models/opennsfw/"
@@ -147,6 +148,7 @@ install -m 644 "$work/notices/third-party.txt" "$stage/usr/share/faro/notices/th
 install -m 644 "$here/pipewire-client.conf" "$stage/usr/share/faro/pipewire/client.conf"
 install -m 644 "$here/faro-service.service" "$stage/usr/lib/systemd/system/faro-service.service"
 install -m 644 "$here/org.faro-project.policy" "$stage/usr/share/polkit-1/actions/org.faro-project.policy"
+install -m 644 "$here/org.faro-project.Faro.desktop" "$stage/usr/share/applications/org.faro-project.Faro.desktop"
 if [[ -n "${FARO_UPDATE_ROOT:-}" ]]; then
     install -m 644 "$FARO_UPDATE_ROOT" "$stage/usr/share/faro/update-root.json"
 fi
