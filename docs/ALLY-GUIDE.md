@@ -61,7 +61,7 @@ Either way, it only works for the email address the member typed, for 7 days, an
    - Type **Your name** as the member knows you. They see it when they approve you, and the member signs it into the list of people their devices report to, so their iPhone shows it too. If you change your name later, their phone shows the new one after the member next changes their allies.
    - Click **Accept *Name*'s invitation**.
 6. **Answer one question, or compare the safety code.** The page now says **"Invitation accepted"**.
-   - **If you opened a private link,** it asks **"Did *Name* send you this link themself?"** It means the invitation link you opened first, not the email you got to sign in. Choose **Yes** only if *Name* sent it to you in a message or showed you the code, then click **Continue**. The page says **"You're done, and there is nothing to compare."** If it came in an email, even one with their name on it, choose **No**. If you can't remember, choose **I'm not sure**. Neither is a problem: you compare a safety code instead.
+   - **If you opened a private link,** it asks **"Did “*Name*” send you this link themself?"** The name is in quotation marks because it is only what your instance says the member is called. The question means the invitation link you opened first, not the email you got to sign in. Choose **Yes** only if *Name* sent it to you in a message or showed you the code, then click **Continue**. The page says **"You're done, and there is nothing to compare."** If it came in an email, even one with their name on it, choose **No**. If you can't remember, choose **I'm not sure**. Neither is a problem: you compare a safety code instead. The member may approve you before you have. Compare it all the same: until you do, what you see of them is marked as unconfirmed.
    - **If Faro emailed you the invitation,** or you chose **No** or **I'm not sure**, the page shows a long row of numbers. That is the safety code. See [section 4](#4-comparing-the-safety-code).
 7. **Wait for the member to approve you.** Faro emails you when they do.
 
@@ -79,12 +79,12 @@ Until the member approves you, you see nothing about them, and the **Supporting*
 
 ### If the page says "Stop here"
 
-After you accept with a private link, Faro checks that the link and your instance agree about whose keys are the member's. If they don't, the page says **"Stop here"** and **"This link doesn't match the keys this server lists for *Name*."** Nothing was signed or sent with your keys.
+After you accept with a private link, Faro checks that the link and your instance agree about whose keys are the member's. If they don't, the page says **"Stop here"** and **"This link doesn't match the keys this server lists for “*Name*”."** Nothing was signed with your keys. The page also takes your acceptance back, so you aren't left waiting for approval.
 
-1. **Don't go on.** Close the page.
+1. **Don't go on.** Check that the page says **"Your acceptance was withdrawn"**. If it says it couldn't be, click **Try to withdraw again**.
 2. **Tell the member, in person or on a call.** Don't use Faro or email for this. Read them what the page said.
-3. **Ask them not to approve you yet,** even if their **Allies** page offers it.
-4. **Find out why together.** There is one harmless reason: the member replaced their keys after making the link. If they did, they can click **Decline** next to your name and invite you again with a new link. If they didn't, someone may have changed the link, or your instance may be giving you the wrong keys for them. Until you know, don't trust anything your instance shows you as theirs.
+   If the page couldn't take your acceptance back, also ask them not to approve you, and to click **Decline** next to your name.
+3. **Find out why together.** There is one harmless reason: the member replaced their keys after sending the link. If they did, ask them for a new invitation, and start again with that link. If they didn't, someone may have changed the link, or your instance may be giving you the wrong keys for them. Until you know, don't trust anything your instance shows you as theirs.
 
 ## 3. Your keys and recovery code
 
@@ -147,22 +147,23 @@ If you only want to stop being someone's ally, you can do that without your keys
 
 When you accept, the member has to approve you. Before they do, Faro makes sure that the person they are approving is really you, and that nobody (not even someone who broke into the instance) has slipped in their own key instead. There are two ways, and you need only one of them.
 
-- **A private link.** If the member sent you the link themself, and you answered **Yes** when the page asked, you're done. You can skip the rest of this section. The link carried a secret that your instance never saw, so it stands in for the comparison. That works only because the link came straight from the member. If the people who run your instance could read it on the way, for example in an email, it would prove nothing.
+- **A private link.** If the member sent you the link themself, and you answered **Yes** when the page asked, you're done. You can skip the rest of this section. The link carried a secret that your instance never saw, so it stands in for the comparison. That works only because the link came straight from the member. If the people who run your instance could read it on the way, for example in an email, it would prove nothing. And it can't tell you who was really writing: if someone had taken over the member's phone or messenger account, a link from there would look the same. If you have any doubt, compare the safety code too. You can do that at any time.
 - **A safety code:** 12 groups of 5 numbers that both of your screens show. You compare it when:
   - Faro emailed you the invitation;
   - you answered **No** or **I'm not sure**, or closed the page before you answered;
   - the page says your instance didn't take the proof from your link;
   - you became someone's ally through a group ([section 10](#10-groups));
-  - you or the member replaced your keys.
+  - you or the member replaced your keys;
+  - the member's page asks them for it.
 
-If you opened a private link but are comparing anyway, **tell the member first**. Their page may offer to approve you with no code. Ask them to click **Compare the safety code instead**, because once they have approved you, their Allies page no longer shows the code.
+If you opened a private link and are comparing anyway, the member may approve you before you have compared. That's fine for them, because the link proved your keys to them. It didn't prove theirs to you, so compare the code with them all the same, before or after they approve you.
 
 To compare the code:
 
 1. **Meet in person or call each other.** Don't send the code by email or text message: the point is to hear it from each other.
 2. **Read your code out loud.** You find it on the **"Invitation accepted"** page, on the **Supporting** page under **Waiting for approval** (unlock your keys first if it asks), or later in the **Safety code** tab on the member's page.
-3. **The member checks it** against the code on their screen (on their **Allies** page, under **Compare codes and approve** or **Compare the safety code instead**), ticks that it is the same, and clicks **Approve *your name***.
-4. **On your side, click We compared it and it matches.** The code then shows **✓ Checked**. From then on Faro shows **Keys checked** beside their name wherever you are linked, and they see the same beside yours. It counts on every device you use. A private link does the same.
+3. **The member checks it** against the code on their screen on their **Allies** page. While you wait, it's under **Compare codes and approve** or **Compare the safety code instead**: they tick that it is the same and click **Approve *your name***. Once they have approved you, it's under **Safety code** beside your name.
+4. **On your side, click We compared it and it matches.** The code then shows **✓ Checked**. From then on Faro shows **Keys checked** beside their name wherever you are linked, and it counts on every device you use. If you answered **Yes** about a private link, you see the same without comparing.
 
 You compare one code for the two of you. If you are each other's ally, you compare it once, not twice.
 

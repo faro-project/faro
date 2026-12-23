@@ -326,7 +326,7 @@ Facilitators can still invite people directly. A listed group's name is visible 
 
 ### 10.1 Phases A and B need no new cryptography
 
-Alliances formed in groups go through the existing invite-accept and approve paths, so they inherit member-signed manifests and safety codes unchanged. A compromised or curious operator who forges a group, a roster entry, a listing or a proposal can at most get someone to a `pending` link. Making it active still needs the member's signature over a key they compared in person. That is the same position as an operator who forges an email invite today.
+Alliances formed in groups go through the existing invite-accept and approve paths, so they inherit member-signed manifests and safety codes unchanged. A compromised or curious operator who forges a group, a roster entry, a listing or a proposal can at most get someone to a `pending` link. Making it active still needs the member's signature over a key they checked, by comparing the safety code or, if the two were already linked, by an earlier check. That is the same position as an operator who forges an email invite today.
 
 ### 10.2 Signed, encrypted messages
 

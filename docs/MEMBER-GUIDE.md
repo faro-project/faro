@@ -17,7 +17,7 @@ These guides use the same words everywhere:
 | **Your keys** | The keys Faro makes for you in the web app, once, the first time something needs them. They approve your allies and your computers, and nobody else can use them. |
 | **Enrollment link** | The link the web app makes to add a computer or phone. The QR code holds the same link. It works once, for 10 minutes. It carries a secret that your instance is never sent, so your web app can tell that a device really had your link. Treat it like a key while it works. |
 | **Fingerprint** | The 16 letters and numbers that identify one key. If you added a device with the enrollment link or QR code, there is normally nothing to compare. Otherwise you compare the **device key fingerprint** (a computer's or phone's key) on the device with the one in the web app, to check that the key you approve is the one you mean. |
-| **Safety code** | Only the 60 digits (12 groups of 5) that you and an ally compare out loud, in person or on a call. It is the same on both screens. You compare it before you approve an ally, unless they accepted with a private link you sent them yourself ([Inviting an ally](#inviting-an-ally)). You do this once for each pair of people. After that Faro shows **Keys checked** beside their name. |
+| **Safety code** | Only the 60 digits (12 groups of 5) that you and an ally compare out loud, in person or on a call. It is the same on both screens. You compare it before you approve an ally, unless they accepted with a private link you sent them yourself ([Inviting an ally](#inviting-an-ally)). You do this once for each pair of people, and you can look at the code again at any time: click **Safety code** next to an ally's name on your **Allies** page. Once you have checked someone's keys, by a link or a code, Faro shows **Keys checked** beside their name. |
 | **Recipient list** | The list of allies your computers send reports to, signed with your keys. |
 | **Blurred picture** | The small, heavily blurred image that goes with a flagged moment. |
 | **Web filter** | The part of Faro that blocks the websites you chose. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals. |
@@ -88,16 +88,16 @@ Uninstalling and removing a computer are separate: do both when you are done wit
 
 1. In your Faro web app, open **Computers** and click **Add a device**.
 2. Unlock your keys if the page asks.
-3. The page shows a code, a QR code for a phone, and **Open in Faro** and **Copy link** for the enrollment link, which starts with `faro://enroll`. They work once, for 10 minutes. If they run out, click **Create a new code**.
+3. The page shows a code, a QR code for a phone, and **Open in Faro** and **Copy link** for the enrollment link, which starts with `faro://enroll`. They work once, for 10 minutes. If they run out, click **Create a new code**. Beside the link, under **This device will send its reports to**, is the list of people who will see this device's reports: you and your allies. Check it now, before the device uses the link.
 4. **Keep the page open** until the computer appears on it. Then the page can approve the computer by itself ([step 5](#5-get-the-computer-approved)).
 
-**Treat the link and the QR code like a key while they work.** Until your own device has used it, anyone who gets the link can add a device of theirs to your account, and the web app approves it without asking you to compare anything. So send the link only to yourself, and don't show the QR code to anyone else.
+**Treat the link and the QR code like a key while they work.** Until your own device has used it, anyone who gets the link can add a device of theirs to your account, and the web app approves it without asking you to compare anything. So send the link only to yourself, not by email, and don't show the QR code to anyone else.
 
 ## 2. Open the link on your computer
 
 - **If the web app is open on this computer:** click **Open in Faro** (Mac).
 - **On Windows:** click the link in the web app. It opens the running Faro Agent.
-- **If it is open on another device** (a phone, say): click **Copy link** and send the link to the computer, for example in a message to yourself. Don't email it if the people who run your instance may be able to read your email. On a Mac, click the Faro icon in the menu bar, choose **Enroll this computer…**, paste the link into the first field and click **Continue**. You can also type your Faro address in the first field and the code in the second, but then you compare a fingerprint at the end. On Windows, the tray icon's menu has the same **Enroll this computer…** item.
+- **If it is open on another device** (a phone, say): click **Copy link** and send the link to the computer, for example in a message to yourself. Don't email it: the people who run your instance may be able to read your email. On a Mac, click the Faro icon in the menu bar, choose **Enroll this computer…**, paste the link into the first field and click **Continue**. You can also type your Faro address in the first field and the code in the second, but then you compare a fingerprint at the end. On Windows, the tray icon's menu has the same **Enroll this computer…** item.
 
 ## 3. Check and confirm
 
@@ -129,35 +129,41 @@ Faro shows **"This computer is enrolled"** and says what happens next. That depe
 
 **If you used the link** (opened it or pasted it):
 
-- **The page you made the link on is still open.** You do nothing. Within a few seconds the page says that the computer was added, by name, and shows the list of people it will encrypt to: you and your allies. Look at both. If you didn't just set up that computer, click **Remove…** next to it under **Monitored computers** (your allies get an alert that a computer was removed, so tell them why). If someone on the list shouldn't be there, check your **Allies** page.
-- **You closed or reloaded the page.** Open **Computers**. The computer is under **Waiting for your approval**. If the button says **Unlock to approve**, click it and unlock your keys. Check that it is your computer and that the list of people is right, then click **Approve**. There is no fingerprint to compare. If you didn't set the computer up, or you removed it before, click **Not mine**. This works for a day after the link expired. After that, the page asks you to compare the fingerprint.
+- **The page you made the link on is still open.** You do nothing. Within a few seconds the page says that the computer was added, by name, and shows the list of people it will encrypt to: you and your allies. Look at both. If you didn't just set up that computer, or your own computer says **The code didn't work**, someone else used the link first: click **Remove…** next to the one that was added, under **Monitored computers** (your allies get an alert that a computer was removed, so tell them why). If someone on the list shouldn't be there, check your **Allies** page.
+- **You closed or reloaded the page, or used the link at the very last minute.** The page adds a computer by itself only until about two minutes after the link runs out. Open **Computers**. The computer is under **Waiting for your approval**. If the button says **Unlock to approve**, click it and unlock your keys. Check that it is your computer and that the list of people is right, then click **Approve**. There is no fingerprint to compare. If you didn't set the computer up, or you removed it before, click **Not mine**. This works for a day after the link expired. After that, the page asks you to compare the fingerprint.
+- **The page is open but didn't approve the computer, because your list of people isn't the one it showed beside the link.** That is normal if you approved or removed an ally in the meantime. Read the list carefully, then click **Approve**. If it names someone who shouldn't be there, don't approve.
 
-**If you typed the code,** or the computer has an older version of Faro, or the web app can't confirm that the computer had your link, you compare a fingerprint:
+**If you typed the code,** used a terminal, or the computer has an older version of Faro, or the web app can't confirm that the computer had your link, you compare a fingerprint:
 
 1. Open **Computers** in the web app, find the computer under **Waiting for your approval**, click **Review and approve**, and unlock your keys if the page asks.
 2. The page shows a **device key fingerprint** of 16 letters and numbers. Check that it is exactly the one on the computer. Then tick **The fingerprint on the computer is the same, and so is the list above**, and click **Approve** *name*. If it differs, or you didn't just set up this computer, click **Not mine** and don't approve.
 3. If the page says the key it lists for the computer changed while you were looking, the tick clears. Check the new fingerprint against the computer again.
 
+**If the page warns you about a waiting computer,** take it seriously:
+
+- **"Something is wrong with this device"** or **"Something is wrong here"**: the computer's key doesn't fit your link, or two devices say they used the same link. Approve only a computer in front of you that shows exactly the fingerprint on the page. Click **Not mine** for any other.
+- **It says you already approved the device, removed it or chose "Not mine"**, and it is waiting again: don't approve it unless you know why.
+
 **Either way,** if the computer also asks you to check a **member key fingerprint**, compare it with the **Fingerprint** under **Your keys** on your **Settings** page. If they differ, don't approve the computer, and remove it if it is already approved.
 
 Monitoring starts within a minute of the approval. The first time, macOS asks every account on the Mac to let **Faro Agent** record the screen. Windows asks for no such permission ([BETA.md](BETA.md#35-screen-recording-and-accessibility)).
 
-**Why no comparison after a link?** The comparison is there so that your instance can't put a key of its own in place of your computer's. The link does the same job: it carries a secret from your browser straight to the computer, and your instance never sees it. That is only as good as the link stays private, which is why you treat it like a key.
+**Why no comparison after a link?** The comparison is there so that your instance can't put a key of its own in place of your computer's. The link does the same job: it carries a secret from your browser straight to the computer, and your instance never sees it. One thing is different. Comparing also shows you when someone else has used your link, because the fingerprints don't match. The link can't tell you that: whoever uses it first is let in. So keep the link private, and look at the name of what was added.
 
 ## If something goes wrong
 
 | Faro says | What to do |
 |---|---|
-| The code didn't work | Each enrollment code works once and expires after 10 minutes. Create a new one and start again. If you hadn't used the code yourself, look at your **Computers** page: someone else may have. Remove any device you don't recognise. |
+| The code didn't work | Each enrollment code works once and expires after 10 minutes. If you didn't use it yourself, someone else may have: open **Computers** and remove any device you don't recognise. Then create a new code and try again. |
 | Faro can't reach your instance | Check that the computer is online and the address is right. |
 | Not approved (Mac) | Nothing changed. Try again when an administrator can type their password. |
 | Enrolling needs an administrator (Windows) | The UAC prompt or the **Faro: allow enrollment?** box was cancelled, or answered No. Nothing changed. Choose **Enroll** again and have an administrator approve both. |
 | Enrollment stopped to keep you safe | The instance answered with a key that doesn't match your link. Don't continue. Remove the new computer in the web app if it appears there, and tell whoever runs your instance. |
-| This computer can't be enrolled from here | An administrator can enroll it in Terminal instead: `sudo /Library/Faro/bin/faro-service enroll --link '…'` with your link. On Windows, an administrator can run `& "C:\Program Files\Faro\faro-service.exe" enroll --link '…'` in a terminal opened as administrator, with your link. |
+| This computer can't be enrolled from here | An administrator can enroll it in Terminal instead: `sudo /Library/Faro/bin/faro-service enroll --link '…'`. Copy the whole command from the **Computers** page, under **Or use a terminal**, rather than pasting your own link: the link in it leaves out the secret, because other people on the computer could see it there, so you compare the fingerprint afterwards ([step 5](#5-get-the-computer-approved)). On Windows, an administrator can run `& "C:\Program Files\Faro\faro-service.exe" enroll --link '…'` in a terminal opened as administrator; the page has that command too. |
 | Faro can't see one of your windows | An app (it names it) keeps a window out of screenshots and screen recordings, so Faro can't check it, and your allies are told which app. Close the window if you don't need it, or turn off the app's setting that hides its windows from screen sharing, if it has one. |
 | Nothing happens when you click the link | Restart the computer, or log out and in again, and try again. If it still doesn't open, use **Enroll this computer…** from the Faro icon (in the menu bar on a Mac, the tray icon on Windows) and paste the link. |
 
-If you used the link and the web app still asks for a fingerprint, compare it as [step 5](#5-get-the-computer-approved) describes. The usual reasons are an older version of Faro on the device, a link that expired more than a day ago, or keys you have replaced since. If the fingerprints differ, don't approve.
+If you used the link and the web app still asks for a fingerprint, compare it as [step 5](#5-get-the-computer-approved) describes. The page may say why. The usual reasons are the command from **Or use a terminal**, an older version of Faro on the device, a link that expired more than a day ago, or keys you have replaced since. If the fingerprints differ, don't approve.
 
 ### Faro's logs
 
@@ -275,16 +281,18 @@ Set up your keys first. In the web app, open **Allies** and find **Invite an all
 
 1. Click **Make the link**, and unlock your keys if the page asks.
 2. The page shows a private link as a QR code, with **Copy link** and, on some devices, **Share…**. Send it in a text or a messenger, or let them scan the code in person. **Don't put it in an email.** The link is what proves your ally's keys are theirs, and the people who run your instance may be able to read mail.
-3. The page can't show the link again once you close it. It works for 7 days, only for the address you typed. If you need another, invite them again.
+3. The page can't show the link again once you close it or your keys lock. It works for 7 days, only for the address you typed. If you need another, invite them again.
 
-**Email it for me.** Click **Send invitation**, and Faro emails them. An invitation sent this way can't prove their keys, so the two of you compare a safety code before you approve them. **Copy the link**, which the page offers afterwards, gives you that same link: sending it yourself doesn't save you the comparison.
+**Email it for me.** Click **Send invitation**, and Faro emails them. An invitation sent this way can't prove their keys, so the two of you compare a safety code before you approve them. **Copy the link**, which the page offers afterwards, gives you that same link, to pass on if the email doesn't arrive. Only the address you typed can use it, and you still compare the code.
 
 **Then approve them.** They accept by signing in with that address, and Faro emails you. Open **Allies** and look under **Waiting for your approval**. If the button says **Unlock to approve**, click it and unlock your keys.
 
-- **If they used your private link,** the page says there is no code to compare. Check the list of people your computers will encrypt to, then click **Approve** *name*. You can click **Compare the safety code instead** if you would rather. Do that if they tell you Faro is showing them a safety code.
-- **Otherwise,** click **Compare codes and approve**. Ask them to read you their safety code, in person or on a call, not by email or text. If it is exactly the one on your screen, tick that it is the same and click **Approve** *name*.
+- **If they used your private link,** the page names the **email address** you made the link for, and says there is no code to compare. Check that it is the person you invited, and check the list of people your computers will encrypt to. Then click **Approve** *their address*. Someone marked **New key** in that list has a different key from the one you approved before: ask them why first. If you removed or declined this person before, don't approve them. You can click **Compare the safety code instead** if you would rather. If they tell you Faro is showing them a safety code, compare it with them, now or after you approve.
+- **Otherwise,** click **Compare codes and approve**. Ask them to read you their safety code, in person or on a call, not by email or text. If it is exactly the one on your screen, tick that it is the same and click **Approve** *name*. The page also asks for this when more than two weeks have passed since you made the private link, when their key isn't the one you approved before, and when something is wrong, such as two people who say they used the same link. Read what it says before you go on.
 
-If they tell you that Faro said **Stop here**, don't approve them yet. [The ally guide](ALLY-GUIDE.md#if-the-page-says-stop-here) says what it means and what to do.
+**What the code tells you that a link doesn't.** Reading the code to each other means you hear that it's really them, right now. A private link shows only that whoever accepted had your link and, as far as your instance says, that email address. It can't show that someone else got the link first. If you want to be sure, or something seems odd, compare the code: before you approve, or at any time after. Click **Safety code** next to their name under **Allies**, and they read theirs to you.
+
+If they tell you that Faro said **Stop here**, don't approve them if they are still waiting. If you replaced your keys after you sent the link, that is the reason: invite them again. If you didn't, find out why first. [The ally guide](ALLY-GUIDE.md#if-the-page-says-stop-here) says what it means and what to do.
 
 They see only what happens after you approve them. Send them the [ally guide](ALLY-GUIDE.md).
 
@@ -475,13 +483,13 @@ Setup can't be finished without the Screen Time step and the VPN step. There is 
 
 In the Faro web app, open **Computers**, click **Add a device**, and unlock your keys if the page asks. It is the same button and the same code as for a computer. The page shows the enrollment link as a **QR code**, with **Open in Faro** and **Copy link** beside it. The link starts with `faro://enroll`. It works once, for 10 minutes. Keep the page open until the phone appears on it.
 
-The page makes the QR code in your browser. The link is never sent to another service to draw it. Treat the link and the QR code like a key while they work: anyone who uses them before your phone does can add a device of theirs to your account, without a fingerprint check.
+The page makes the QR code in your browser. The link is never sent to another service to draw it. Beside it is the list of people this phone will report to: check it. Treat the link and the QR code like a key while they work: anyone who uses them before your phone does can add a device of theirs to your account, without a fingerprint check.
 
 ### 2. Open the link on the iPhone
 
 - **Scan the QR code.** In the Faro app, on the **Add this phone** screen, tap **Scan the QR code** and point the phone's camera at the code on your screen.
 - **If the web app is open on the iPhone,** tap **Open in Faro** instead.
-- **Otherwise,** copy the link and send it to the phone, for example in a message to yourself. Don't email it if the people who run your instance may be able to read your email. Then, in the Faro app, paste it into the box on the **Add this phone** screen and tap **Use this link**.
+- **Otherwise,** copy the link and send it to the phone, for example in a message to yourself. Don't email it: the people who run your instance may be able to read your email. Then, in the Faro app, paste it into the box on the **Add this phone** screen and tap **Use this link**.
 
 If Faro says **That isn't a Faro enrollment link**, check that the link starts with `faro://enroll`, and copy it again.
 
@@ -492,6 +500,8 @@ Faro shows **Is this your instance?**, with the **Name**, **Address** and **Inst
 If the link doesn't name your keys, Faro says so. Then compare the fingerprint of your keys with the one under **Your keys** in your web app's **Settings** when the phone shows it, in step 4.
 
 Next, **Name this phone**. The name appears in the web app and in your allies' reports. Tap **Add this phone**.
+
+If Faro says the code didn't work and you didn't use it yourself, someone else may have. Open **Computers** in the web app, remove any device you don't recognise, and make a new code.
 
 ### 4. Wait for approval
 
@@ -539,7 +549,7 @@ Near the top, under **Struggling?**, the **Reach out** button tells your allies 
 - **Choose who, or write a message** opens the web app's Reach out page instead, and sends nothing from the phone.
 - Faro sends at most 3 reach outs an hour, counting the ones from the web app. If you have no allies yet, or the phone can't reach your instance, Faro says so and nothing is sent.
 
-Under **Never out of sight**, **Who Faro reports to** lists your allies. It shows each ally by the name you signed and a safety code, and says how many there are. The safety code belongs to the two of you. If you compared codes before you approved that ally, it is the same code. Your web app shows it only while an ally is waiting for your approval, and the ally can still read it on their **Safety code** tab. **Next monthly notice** shows when the next reminder is due. If notifications for Faro are off, the reminder can't appear. You can still open the same list from this screen.
+Under **Never out of sight**, **Who Faro reports to** lists your allies. It shows each ally by the name you signed and a safety code, and says how many there are. The safety code belongs to the two of you. You can compare it at any time, whether or not you did before you approved them. Your web app shows the same code on the **Allies** page when you click **Safety code** next to the ally's name, and the ally has it on their **Safety code** tab. **Next monthly notice** shows when the next reminder is due. If notifications for Faro are off, the reminder can't appear. You can still open the same list from this screen.
 
 ### 8. Choose what is blocked
 
