@@ -172,7 +172,7 @@ async function takeLink() {
 	// Kept as /invite keeps one across a sign-in (pending-invite.ts), in that
 	// account's store; the page reads it from there.
 	await openAccount(link.account, '/invite', {
-		before: () => savePendingInvite(link.token, null)
+		before: () => savePendingInvite(link.token, null, 'ally', link.own)
 	});
 }
 

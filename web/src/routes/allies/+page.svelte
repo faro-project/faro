@@ -1,9 +1,15 @@
 <script lang="ts">
 	// The member's allies (ARCHITECTURE.md §5.2 steps 1, 2 and 4; §7 step 4).
 	//
-	// * Invite by email. The invitee signs in with that address, creates
-	//   their keys (if they have none) in their own browser and accepts.
-	// * They then wait here. The member and the ally compare one safety code
+	// * Invite an address. The member sends the link themself, with a secret
+	//   this page adds and the instance never sees (invite-link.ts,
+	//   docs/PROTOCOL.md §5.3), or the instance emails it without one. The
+	//   invitee signs in with that address, creates their keys (if they have
+	//   none) in their own browser and accepts.
+	// * Someone who accepted with the member's own link has proved their key
+	//   with its secret: there is no code to compare, and the member approves
+	//   them with one click (`approvalWay`). Approval is never automatic.
+	// * Anyone else waits here. The member and the ally compare one safety code
 	//   over their two signing keys (the member's from the unlocked keys, not
 	//   from the server); if it matches, approving signs a record that the
 	//   member compared the ally and the next recipient list with the ally
@@ -21,24 +27,32 @@
 	//   unless the member ticks the new name the server shows, so phones can
 	//   name allies without trusting the server (PROTOCOL.md §5.1).
 
+	import { platform } from '#platform';
+	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
+	import { b64 } from '#lib/crypto/bytes.ts';
+	import { makeLinkSecret } from '#lib/crypto/link-proof.ts';
 	import type { RecipientManifest, Signed } from '#lib/crypto/proto.ts';
 	import { ago, date, dateTime } from '#lib/format.ts';
 	import { joinNames } from '#lib/groups.ts';
 	import { instance } from '#lib/instance.svelte.ts';
+	import { buildInviteLink } from '#lib/invite-link.ts';
 	import {
 		approvalManifest,
+		approvalWay,
 		approveAlly,
 		approveErrorMessage,
-		codeForAlly
+		BY_LINK,
+		codeForAlly,
+		type ApprovalWay
 	} from '#lib/keys/approve.ts';
 	import { beginReview, isTicked, keyToApprove, type KeyReview } from '#lib/keys/compared.ts';
 	import { endorsements } from '#lib/keys/endorsements.svelte.ts';
 	import { keyring, type AccountKeys } from '#lib/keys/keyring.svelte.ts';
 	import { nameChanges, namesToSign, planNext, type NameChange } from '#lib/keys/manifest-trust.ts';
 	import { ensureManifest, signAndSend } from '#lib/keys/manifests.ts';
-	import type { PersonStatus } from '#lib/keys/person.ts';
+	import { CompareError, endorsementOf, type PersonStatus } from '#lib/keys/person.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { AllyLink, InviteCreated, MyAllies } from '#lib/types.ts';
 	import ComparePerson from '#lib/ui/ComparePerson.svelte';
@@ -47,6 +61,7 @@
 	import Icon from '#lib/ui/Icon.svelte';
 	import Info from '#lib/ui/Info.svelte';
 	import PersonMark from '#lib/ui/PersonMark.svelte';
+	import QrCode from '#lib/ui/QrCode.svelte';
 	import RecipientList from '#lib/ui/RecipientList.svelte';
 	import UnlockKeys from '#lib/ui/UnlockKeys.svelte';
 
@@ -60,6 +75,27 @@
 	let inviteBusy = $state(false);
 	let inviteError = $state('');
 	let invited = $state<InviteCreated[]>([]);
+	/** How the invitation travels: the member sends the link, or the instance emails it. */
+	let sendBy = $state<'self' | 'email'>('self');
+	/**
+	 * The private link just made. Kept in this page's memory only: it can't
+	 * be shown again, because the instance never has the member's part.
+	 */
+	let made = $state<{ email: string; link: string; alsoEmailed: boolean } | null>(null);
+	/** "Make the link" was clicked with the keys locked. */
+	let wantsLink = $state(false);
+	let canShare = $state(false);
+	onMount(() => {
+		canShare = typeof navigator.share === 'function';
+	});
+
+	/** How long an invitation works, by this browser's own clock (§5.3). */
+	const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+
+	/** The waiting ally whose "Unlock to approve" was clicked. */
+	let unlocking = $state<string | null>(null);
+	/** The waiting ally whose one-click approval failed, for the error beside it. */
+	let failedLink = $state<string | null>(null);
 
 	/**
 	 * The pending ally being reviewed, and the key the member ticked "the
@@ -131,25 +167,93 @@
 			inviteError = 'Enter an email address.';
 			return;
 		}
+		if (sendBy === 'self') {
+			await makeLink(email);
+			return;
+		}
 		inviteBusy = true;
 		try {
 			const created = await api.post<InviteCreated>('/v1/me/invites', { email });
 			invited = [created, ...invited.filter((i) => i.email !== created.email)];
 			inviteEmail = '';
 		} catch (err) {
-			const codes: Record<string, string> = {
-				cannot_invite_self: "You can't be your own ally.",
-				already_linked: `${email} is already your ally, or has accepted an invitation.`,
-				too_many_allies: 'You have the most allies one person can have (32).',
-				too_many_invites:
-					'You have 20 invitations waiting. Wait until some are accepted or expire (after 7 days).',
-				invalid_email: 'The server could not read this email address.'
-			};
-			inviteError =
-				err instanceof ApiError && codes[err.code] ? codes[err.code] : describeError(err);
+			inviteError = inviteMessage(err, email);
 		} finally {
 			inviteBusy = false;
 		}
+	}
+
+	/**
+	 * Create the invitation without an email, and add this browser's part to
+	 * its link. The secret and the key go into the link and nowhere else.
+	 */
+	async function makeLink(email: string) {
+		const keys = keysOrNull();
+		const inst = instance.info;
+		if (!keys || !inst) {
+			if (keys) {
+				inviteError = 'Faro has not finished loading. Try again in a moment.';
+				return;
+			}
+			// Shown under the form; unlocking them goes on from here.
+			wantsLink = true;
+			unlocking = null;
+			review = null;
+			return;
+		}
+		wantsLink = false;
+		inviteBusy = true;
+		made = null;
+		try {
+			const created = await api.post<InviteCreated>('/v1/me/invites', {
+				email,
+				send_email: false
+			});
+			// This browser's own clock, never the instance's `expires_at_ms`:
+			// the time the proof counts for hangs on it.
+			const secret = makeLinkSecret(keys, 'invite', inst.instance_id, Date.now() + INVITE_MS);
+			try {
+				made = {
+					email,
+					link: buildInviteLink(platform.instanceOrigin(), created.invite_url, {
+						s: secret.toText(),
+						m: b64(keys.signPk)
+					}),
+					alsoEmailed: created.emailed !== false
+				};
+			} finally {
+				secret.forget();
+			}
+			inviteEmail = '';
+		} catch (err) {
+			inviteError =
+				err instanceof Error && !(err instanceof ApiError)
+					? err.message
+					: inviteMessage(err, email);
+		} finally {
+			inviteBusy = false;
+		}
+	}
+
+	async function share(link: string) {
+		try {
+			await navigator.share({ url: link });
+		} catch {
+			// Closed without sending: the link is still on the page.
+		}
+	}
+
+	function inviteMessage(err: unknown, email: string): string {
+		const codes: Record<string, string> = {
+			cannot_invite_self: "You can't be your own ally.",
+			already_linked: `${email} is already your ally, or has accepted an invitation.`,
+			too_many_allies: 'You have the most allies one person can have (32).',
+			too_many_invites:
+				'You have 20 invitations waiting. Wait until some are accepted or expire (after 7 days).',
+			invalid_email: 'The server could not read this email address.',
+			keys_required: 'Set up your keys first.'
+		};
+		return err instanceof ApiError && codes[err.code] ? codes[err.code] : describeError(err);
 	}
 
 	// While the account is being deleted, nothing new joins it (§12).
@@ -182,6 +286,40 @@
 		if (!k || k.userId !== session.user?.id || !inst) return null;
 		return endorsements.status(inst, k, a.ally_id, a.ally_keys);
 	}
+
+	/**
+	 * The recipient list still names them from before they left or replaced
+	 * their keys: the list is signed without them first.
+	 */
+	function stillListed(a: AllyLink): boolean {
+		return !!mine?.manifest?.departed.includes(a.ally_id);
+	}
+
+	/** How `a` is approved: by the private link they used, or by comparing. */
+	function wayFor(a: AllyLink): ApprovalWay {
+		const me = session.user?.id;
+		const k = keyring.keys?.userId === me ? keyring.keys : null;
+		const existing = me ? endorsementOf(endorsements.list, me, a.ally_id) : null;
+		return approvalWay(k, instance.info?.instance_id, a, existing);
+	}
+
+	function compare(a: AllyLink) {
+		review = beginReview(a.ally_id, a.ally_keys?.sign_pubkey);
+		unlocking = null;
+		wantsLink = false;
+		failedLink = null;
+		actionError = '';
+		done = '';
+	}
+
+	// Unlocked for someone whose proof turned out not to count: go on to the
+	// comparison they would have been offered.
+	$effect(() => {
+		const a = pending.find((p) => p.ally_id === unlocking);
+		if (!a || wayFor(a) === 'unlock') return;
+		if (wayFor(a) === 'compare') compare(a);
+		unlocking = null;
+	});
 
 	async function loadBase() {
 		const keys = keysOrNull();
@@ -238,6 +376,46 @@
 		return base ? planNext(base, { kind: 'remove', ids: new Set(ids) }, names) : null;
 	}
 
+	/**
+	 * Approve someone who accepted with the private link. The proof is checked
+	 * again against the key in the list this page has now (`planApproval`
+	 * does it once more for the key it signs); if it no longer holds, the
+	 * member compares the code.
+	 */
+	async function approveByLink(a: AllyLink) {
+		const keys = keysOrNull();
+		const inst = instance.info;
+		if (!keys || !inst || !base) return;
+		const now = mine?.allies.find((x) => x.ally_id === a.ally_id && x.state === 'pending');
+		busy = true;
+		actionError = '';
+		failedLink = null;
+		try {
+			if (!now) throw new CompareError('This ally is no longer waiting. Reload the page.');
+			await approveAlly(keys, inst.instance_id, now, base, BY_LINK, names);
+			done = `${a.display_name} is now your ally. Your computers start encrypting to them within a few minutes.`;
+			settled(a.ally_id);
+			resetBase();
+			await load();
+		} catch (e) {
+			if (now && wayFor(now) !== 'link') compare(now);
+			else failedLink = a.ally_id;
+			actionError = message(e);
+			resetBase(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** Approved: no longer waiting, before the lists are fetched again. */
+	function settled(id: string) {
+		if (!mine) return;
+		mine = {
+			...mine,
+			allies: mine.allies.map((a) => (a.ally_id === id ? { ...a, state: 'active' } : a))
+		};
+	}
+
 	async function approve(a: AllyLink) {
 		const keys = keysOrNull();
 		const inst = instance.info;
@@ -250,6 +428,7 @@
 		try {
 			await approveAlly(keys, inst.instance_id, a, base, shown, names);
 			done = `${a.display_name} is now your ally. Your computers start encrypting to them within a few minutes.`;
+			settled(a.ally_id);
 			review = null;
 			resetBase();
 			await load();
@@ -357,7 +536,7 @@
 		</div>
 
 		{#if done}<div class="notice ok" role="status"><p>{done}</p></div>{/if}
-		{#if actionError && !reviewing}<div class="notice error" role="alert">
+		{#if actionError && !reviewing && !failedLink}<div class="notice error" role="alert">
 				<p>{actionError}</p>
 			</div>{/if}
 
@@ -371,9 +550,7 @@
 		{:else if !session.hasKeys}
 			<div class="notice info">
 				<p>
-					You can invite allies now; to approve them, first <a href={resolve('/keys')}>
-						set up your keys
-					</a>.
+					To invite allies and approve them, first <a href={resolve('/keys')}>set up your keys</a>.
 				</p>
 			</div>
 		{/if}
@@ -425,6 +602,13 @@
 				<h2 id="waiting">Waiting for your approval</h2>
 				<ul class="rows">
 					{#each pending as a (a.ally_id)}
+						{@const way = wayFor(a)}
+						{@const byLink =
+							way === 'link' &&
+							!stillListed(a) &&
+							reviewing !== a.ally_id &&
+							!deleting &&
+							!a.deletion_purge_after_ms}
 						<li>
 							<div class="row-main">
 								<div>
@@ -450,26 +634,79 @@
 									</div>
 								</div>
 								<div class="row-actions">
-									{#if rekeyedListed.includes(a)}
+									{#if stillListed(a)}
 										<span class="muted small">Sign your updated list above first</span>
 									{:else if reviewing !== a.ally_id && !deleting && !a.deletion_purge_after_ms}
-										<button
-											class="primary small"
-											type="button"
-											onclick={() => {
-												review = beginReview(a.ally_id, a.ally_keys?.sign_pubkey);
-												actionError = '';
-												done = '';
-											}}
-										>
-											Compare codes and approve
-										</button>
+										{#if way === 'compare'}
+											<button class="primary small" type="button" onclick={() => compare(a)}>
+												Compare codes and approve
+											</button>
+										{:else if way === 'unlock' && unlocking !== a.ally_id}
+											<button
+												class="primary small"
+												type="button"
+												onclick={() => {
+													unlocking = a.ally_id;
+													wantsLink = false;
+													review = null;
+													actionError = '';
+													done = '';
+												}}
+											>
+												Unlock to approve
+											</button>
+										{/if}
 									{/if}
 									<button class="secondary small" type="button" onclick={() => confirmRemove(a)}>
 										Decline
 									</button>
 								</div>
 							</div>
+							{#if way === 'unlock' && unlocking === a.ally_id && !deleting}
+								<div class="review"><UnlockKeys {user} /></div>
+							{/if}
+							{#if byLink}
+								<div class="review">
+									<p>
+										{a.display_name} accepted with the private link you sent, so there is no code to compare.
+									</p>
+									{#if base}
+										{@const list = approvalManifest(
+											base,
+											instance.info?.instance_id ?? '',
+											a,
+											names
+										)}
+										<RecipientList
+											title="Your recipient list with {a.display_name}"
+											{list}
+											{base}
+											changes={changesFor(list)}
+											bind:accepted
+										/>
+									{:else if baseError}
+										{@render listError()}
+									{:else}
+										<p class="muted" role="status">Checking your recipient list…</p>
+									{/if}
+									{#if actionError && failedLink === a.ally_id}
+										<div class="notice error" role="alert"><p>{actionError}</p></div>
+									{/if}
+									<div class="actions">
+										<button
+											class="primary"
+											type="button"
+											disabled={busy || !base}
+											onclick={() => approveByLink(a)}
+										>
+											{busy ? 'Approving…' : `Approve ${a.display_name}`}
+										</button>
+										<button class="link small" type="button" onclick={() => compare(a)}>
+											Compare the safety code instead
+										</button>
+									</div>
+								</div>
+							{/if}
 							{#if reviewing === a.ally_id && !deleting}
 								<div class="review">
 									<UnlockKeys {user}>
@@ -601,30 +838,117 @@
 		</section>
 
 		{#if !deleting}
-			<form class="card section" onsubmit={invite} novalidate>
-				<h2>
+			<section class="card section" aria-labelledby="invite">
+				<h2 id="invite">
 					Invite an ally
 					<Info label="How inviting works">
-						They get an email invitation, valid for 7 days, and accept it by signing in with that
-						address. You approve them after comparing a safety code.
+						They open your invitation, valid for 7 days, and accept it by signing in with the
+						address you give here. Then you approve them on this page.
 					</Info>
 				</h2>
-				<div class="invite-row">
-					<label class="visually-hidden" for="ally-email">Ally's email address</label>
-					<input
-						id="ally-email"
-						type="email"
-						placeholder="name@example.org"
-						bind:value={inviteEmail}
-						autocomplete="off"
-						aria-invalid={inviteError ? 'true' : undefined}
-						aria-describedby={inviteError ? 'ally-email-error' : undefined}
-					/>
-					<button class="primary" type="submit" disabled={inviteBusy}>
-						{inviteBusy ? 'Sending…' : 'Send invitation'}
-					</button>
-				</div>
-				{#if inviteError}<span class="field-error" id="ally-email-error">{inviteError}</span>{/if}
+				<form onsubmit={invite} novalidate>
+					<div class="field">
+						<label for="ally-email">Their email address</label>
+						<input
+							id="ally-email"
+							type="email"
+							placeholder="name@example.org"
+							bind:value={inviteEmail}
+							autocomplete="off"
+							aria-invalid={inviteError ? 'true' : undefined}
+							aria-describedby={inviteError ? 'ally-email-error' : undefined}
+						/>
+						{#if inviteError}<span class="field-error" id="ally-email-error">
+								{inviteError}
+							</span>{/if}
+					</div>
+					<fieldset class="send-by">
+						<legend>How the invitation reaches them</legend>
+						<label class="check">
+							<input type="radio" name="send-by" value="self" bind:group={sendBy} />
+							<span>
+								I'll send the link myself
+								<span class="hint">
+									In a text or a messenger, or as a QR code they scan. There is no code to compare
+									afterwards.
+								</span>
+							</span>
+						</label>
+						<label class="check">
+							<input type="radio" name="send-by" value="email" bind:group={sendBy} />
+							<span>
+								Email it for me
+								<span class="hint">
+									Faro emails them the invitation. The two of you compare a safety code before you
+									approve them.
+								</span>
+							</span>
+						</label>
+					</fieldset>
+					{#if sendBy === 'email'}
+						<button class="primary" type="submit" disabled={inviteBusy}>
+							{inviteBusy ? 'Sending…' : 'Send invitation'}
+						</button>
+					{:else if !wantsLink}
+						<button class="primary" type="submit" disabled={inviteBusy}>
+							{inviteBusy ? 'Making the link…' : 'Make the link'}
+						</button>
+					{/if}
+				</form>
+				{#if sendBy === 'self' && wantsLink}
+					<div class="invite-keys">
+						<p class="muted small">The link is made with your keys.</p>
+						<UnlockKeys {user} onunlocked={() => void makeLink(inviteEmail.trim())} />
+					</div>
+				{/if}
+				{#if made}
+					<div class="made" aria-live="polite">
+						<h3>The link for {made.email}</h3>
+						{#if made.alsoEmailed}
+							<div class="notice warn">
+								<p>
+									This server emailed {made.email} an invitation too. Ask them to open the link you send,
+									not the one in the email. If they use the email, you compare a safety code.
+								</p>
+							</div>
+						{/if}
+						<p>
+							Send it in a text or a messenger, or let them scan it in person. Don't put it in an
+							email: this link is what proves your ally's keys are theirs, and the people who run
+							this server may be able to read mail.
+						</p>
+						<QrCode text={made.link} label="QR code for the invitation link" />
+						<div class="actions">
+							{#if canShare}
+								<button
+									class="primary small"
+									type="button"
+									onclick={() => made && share(made.link)}
+								>
+									Share…
+								</button>
+							{/if}
+							<button
+								class="{canShare ? 'secondary' : 'primary'} small"
+								type="button"
+								onclick={() => made && copy(made.link)}
+							>
+								{#if copied === made.link}
+									<Icon name="check" /> Copied
+								{:else}
+									<Icon name="copy" /> Copy link
+								{/if}
+							</button>
+							<button class="secondary small" type="button" onclick={() => (made = null)}>
+								Done
+							</button>
+						</div>
+						<p class="muted small">
+							It works for 7 days, for {made.email} only. This page can't show it again once you close
+							it. If you need another, invite them again: that makes a new link.
+						</p>
+					</div>
+				{/if}
 				{#if invited.length}
 					<ul class="sent" aria-live="polite">
 						{#each invited as i (i.email)}
@@ -651,7 +975,7 @@
 						</Info>
 					</p>
 				{/if}
-			</form>
+			</section>
 		{/if}
 	{/snippet}
 </Gate>
@@ -739,15 +1063,23 @@
 		border-top: 1px dashed var(--border);
 	}
 
-	.invite-row {
-		display: flex;
+	.send-by {
+		display: grid;
 		gap: 0.6rem;
-		flex-wrap: wrap;
 	}
 
-	.invite-row input {
-		flex: 1 1 14rem;
-		width: auto;
+	.invite-keys {
+		margin-top: 1rem;
+	}
+
+	.made {
+		margin-top: 1.25rem;
+		padding-top: 1.25rem;
+		border-top: 1px dashed var(--border);
+	}
+
+	.made .actions + p {
+		margin: 0.75rem 0 0;
 	}
 
 	.sent {

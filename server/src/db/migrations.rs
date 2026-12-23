@@ -179,6 +179,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "notification_settings",
                     include_str!("../../migrations/0032_notification_settings.sql"),
                 ),
+                (
+                    34,
+                    "ally_link_proof",
+                    include_str!("../../migrations/0034_ally_link_proof.sql"),
+                ),
             ]
         }
     }

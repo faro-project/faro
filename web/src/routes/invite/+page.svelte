@@ -1,5 +1,6 @@
 <script lang="ts">
-	// Where invitation emails link: /invite#token=….
+	// Where invitations link: /invite#token=…, and for a link the member sent
+	// themself /invite#token=…&s=…&m=… (docs/PROTOCOL.md §5.3).
 	//
 	// Looks the invitation up (GET /v1/invites/{token}) to say who sent it.
 	//
@@ -13,9 +14,15 @@
 	//   first invitation and opens them after that. `POST
 	//   /v1/invites/{token}/accept` carries no key. Afterwards the page shows
 	//   the safety code to compare with the member.
+	// * With the member's own part in the link, the page first checks that the
+	//   instance serves the member's key the link names, and stops if not. Then
+	//   it proves this account's key to the member, and asks whether the
+	//   member sent the link themself. A yes takes the place of the comparison
+	//   (keys/invite-accept.ts decides what is shown).
 	//
-	// The token leaves the address bar as soon as the page loads. It is kept
-	// in localStorage across the sign-in (see pending-invite.ts).
+	// The token, `s` and `m` leave the address bar as soon as the page loads.
+	// They are kept in localStorage across the sign-in (see pending-invite.ts).
+	// `s` is never sent anywhere.
 
 	import { platform } from '#platform';
 	import { onMount } from 'svelte';
@@ -23,7 +30,18 @@
 	import { resolve } from '$app/paths';
 	import { api, ApiError, describeError, seg } from '#lib/api.ts';
 	import { date } from '#lib/format.ts';
-	import { isRandomToken, tokenFromHash } from '#lib/link-token.ts';
+	import { instance } from '#lib/instance.svelte.ts';
+	import { parseInviteFragment, type InvitePrivate } from '#lib/invite-link.ts';
+	import { endorsements } from '#lib/keys/endorsements.svelte.ts';
+	import {
+		acceptStep,
+		checkInviter,
+		makeInviteProof,
+		type AcceptState
+	} from '#lib/keys/invite-accept.ts';
+	import { keyring } from '#lib/keys/keyring.svelte.ts';
+	import { CompareError } from '#lib/keys/person.ts';
+	import { isRandomToken } from '#lib/link-token.ts';
 	import {
 		clearPendingInvite,
 		pendingInvite,
@@ -42,6 +60,8 @@
 	let error = $state('');
 
 	let token = '';
+	/** What the member's own link added to the token, if it was one. */
+	let own = $state.raw<InvitePrivate | null>(null);
 
 	// Ally acceptance.
 	let namer = $state<ReturnType<typeof DisplayName> | null>(null);
@@ -50,15 +70,42 @@
 	/** Set once the instance stored the acceptance, whatever fails after. */
 	let done = $state(false);
 	let accepted = $state<SupportedMember | null>(null);
+	let memberId = '';
+
+	// After accepting from a link the member sent themself.
+	let inviter = $state<AcceptState['inviter']>('checking');
+	let proof = $state<AcceptState['proof']>('sending');
+	/** This account's endorsement of the member's key is signed. */
+	let verified = $state(false);
+	let answer = $state<AcceptState['answer']>(null);
+	let choice = $state<'yes' | 'no' | 'unsure' | null>(null);
+	let answerError = $state('');
+	let step = $derived(acceptStep({ private: !!own, inviter, proof, verified, answer }));
 
 	async function load() {
-		// Keep the token out of the address bar (and history), but in memory
-		// so "Try again" still has it.
+		// Keep the link's secrets out of the address bar (and history), but in
+		// memory so "Try again" still has them.
 		if (location.hash) {
-			token = tokenFromHash(location.hash);
+			({ token, own } = parseInviteFragment(location.hash));
+			// Another link opened in this tab starts again: nothing found out
+			// about the last one counts for it.
+			done = false;
+			accepted = null;
+			memberId = '';
+			inviter = 'checking';
+			proof = 'sending';
+			verified = false;
+			answer = null;
+			choice = null;
+			acceptError = '';
+			answerError = '';
 			history.replaceState(history.state, '', location.pathname + location.search);
 		}
-		if (!token) token = pendingInvite()?.token ?? '';
+		if (!token) {
+			const kept = pendingInvite();
+			token = kept?.token ?? '';
+			own = kept?.own ?? null;
+		}
 		view = 'loading';
 		if (!token) {
 			view = 'missing';
@@ -71,7 +118,7 @@
 		try {
 			info = await api.get<InviteInfo>(`/v1/invites/${seg(token)}`);
 			view = 'ok';
-			if (info.kind === 'ally') savePendingInvite(token, info.email);
+			if (info.kind === 'ally') savePendingInvite(token, info.email, 'ally', own);
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) {
 				clearPendingInvite();
@@ -96,13 +143,68 @@
 		!!info && !!session.user && session.user.email.toLowerCase() === info.email.toLowerCase()
 	);
 
-	async function showAccepted(memberId: string | null) {
+	async function showAccepted() {
+		inviter = 'checking';
+		await session.refresh().catch(() => {});
 		try {
-			await session.refresh();
 			const members = await api.get<SupportedMember[]>('/v1/ally/members');
 			accepted = members.find((m) => m.member_id === memberId) ?? null;
 		} catch {
 			// The page links to People you support, which shows the code too.
+		}
+		if (own) await checkLink(own);
+	}
+
+	/**
+	 * The member sent this link with their key and a secret in it: check the
+	 * key the instance serves for them, and only then prove this account's.
+	 */
+	async function checkLink(link: InvitePrivate) {
+		const inst = instance.info?.instance_id;
+		if (!accepted || !inst) {
+			inviter = 'failed';
+			return;
+		}
+		inviter = checkInviter(inst, memberId, link, accepted.member_keys);
+		if (inviter !== 'match') return;
+		const keys = keyring.for(session.user?.id);
+		try {
+			if (!keys) throw new Error('the keys are locked');
+			await endorsements.load(keys.userId).catch(() => {});
+			verified = endorsements.status(inst, keys, memberId, accepted.member_keys) === 'verified';
+			await api.put(
+				`/v1/ally/members/${seg(memberId)}/link-proof`,
+				makeInviteProof(keys, inst, memberId, link)
+			);
+			proof = 'stored';
+		} catch {
+			// An older instance, say. The two compare the safety code instead.
+			proof = 'failed';
+		}
+	}
+
+	/** The answer to whether the member sent the link themself. */
+	async function answerSent(e: SubmitEvent) {
+		e.preventDefault();
+		if (!choice) return;
+		if (choice !== 'yes') {
+			answer = choice;
+			return;
+		}
+		const keys = keyring.for(session.user?.id);
+		const inst = instance.info?.instance_id;
+		if (!keys || !inst || !accepted || !own) return;
+		busy = true;
+		answerError = '';
+		try {
+			// `own.m`, the key in the link: refused if another one is served.
+			await endorsements.endorse(keys, inst, memberId, accepted.member_keys, own.m);
+			answer = 'yes';
+			verified = true;
+		} catch (err) {
+			answerError = err instanceof CompareError ? err.message : describeError(err);
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -137,7 +239,8 @@
 			const res = await api.post<InviteAccepted>(`/v1/invites/${seg(token)}/accept`, {});
 			done = true;
 			clearPendingInvite();
-			void showAccepted(res.member_id);
+			memberId = res.member_id;
+			void showAccepted();
 		} catch (err) {
 			acceptError = acceptMessage(err);
 		} finally {
@@ -164,7 +267,7 @@
 		await session.signOut().catch(() => {});
 	}
 
-	/** Stop coming back here after signing in; the email link still works. */
+	/** Stop coming back here after signing in; the invitation link still works. */
 	async function notNow() {
 		clearPendingInvite();
 		await goto(resolve('/'));
@@ -181,7 +284,11 @@
 	<p class="muted" role="status">Opening the invitation…</p>
 {:else if view === 'ok' && info}
 	<h1>
-		{done ? 'Invitation accepted' : `You're invited to ${info.instance_name}`}
+		{done && own && step === 'stop'
+			? 'Stop here'
+			: done
+				? 'Invitation accepted'
+				: `You're invited to ${info.instance_name}`}
 	</h1>
 	{#if info.kind === 'member' && done}
 		<section class="card">
@@ -230,8 +337,95 @@
 				</div>
 			{/if}
 		</section>
+	{:else if done && own && step === 'stop'}
+		<section class="card">
+			<div class="notice error" role="alert">
+				<p>
+					<strong>
+						This link doesn't match the keys this server lists for {info.inviter_display_name}.
+					</strong>
+					The link you opened names one set of keys, and the server gave you another.
+				</p>
+			</div>
+			<p>
+				Don't go on. Tell {info.inviter_display_name}, in person or on a call, that the link they
+				sent didn't match. Until you two know why, don't trust anything this server shows you as
+				theirs. Nothing was signed or sent with your keys.
+			</p>
+		</section>
+	{:else if done && own && step === 'checking'}
+		<section class="card">
+			<p class="muted" role="status">Checking the link…</p>
+		</section>
+	{:else if done && own && step === 'retry'}
+		<section class="card">
+			<p>
+				You accepted <strong>{info.inviter_display_name}</strong>'s invitation, but the link
+				couldn't be checked just now.
+			</p>
+			<div class="actions">
+				<button class="primary" type="button" onclick={showAccepted}>Check again</button>
+			</div>
+		</section>
+	{:else if done && own && step === 'ask' && session.user}
+		<section class="card">
+			<p>You accepted <strong>{info.inviter_display_name}</strong>'s invitation. One question:</p>
+			<UnlockKeys user={session.user}>
+				<form onsubmit={answerSent}>
+					<fieldset class="choices">
+						<legend>Did {info.inviter_display_name} send you this link themself?</legend>
+						<p class="muted small">
+							That means {info.inviter_display_name} sent it in a message, or showed you a code to scan.
+							It's about the invitation link you opened first, not the email you got to sign in.
+						</p>
+						<label class="check">
+							<input type="radio" name="sent" value="yes" bind:group={choice} />
+							Yes, {info.inviter_display_name} sent it to me in a message, or showed me the code
+						</label>
+						<label class="check">
+							<input type="radio" name="sent" value="no" bind:group={choice} />
+							No, it came in an email, even one with {info.inviter_display_name}'s name on it, or
+							some other way
+						</label>
+						<label class="check">
+							<input type="radio" name="sent" value="unsure" bind:group={choice} />
+							I'm not sure
+						</label>
+					</fieldset>
+					<p class="muted small">
+						Why ask? Whoever runs this server could send you a link of their own that names the
+						wrong keys. They can't do that to a link {info.inviter_display_name} gave you. If you're not
+						sure, say so: you compare a safety code instead.
+					</p>
+					{#if answerError}<div class="notice error" role="alert"><p>{answerError}</p></div>{/if}
+					<div class="actions">
+						<button class="primary" type="submit" disabled={!choice || busy}>
+							{busy ? 'Saving…' : 'Continue'}
+						</button>
+					</div>
+				</form>
+			</UnlockKeys>
+		</section>
+	{:else if done && own && step === 'settled'}
+		<section class="card">
+			<p>
+				You're done, and there is nothing to compare. <strong>{info.inviter_display_name}</strong> approves
+				you next. Faro emails you when they do, and then you can see what they share.
+			</p>
+			<div class="actions">
+				<a class="button secondary" href={resolve('/supporting')}>People you support</a>
+			</div>
+		</section>
 	{:else if accepted}
 		<section class="card">
+			{#if own && proof === 'failed'}
+				<div class="notice info">
+					<p>
+						This server didn't take the proof from your link, so the two of you compare a safety
+						code instead.
+					</p>
+				</div>
+			{/if}
 			<p>
 				You accepted <strong>{info.inviter_display_name}</strong>'s invitation. Before you see
 				anything, they approve you, after you both compare this safety code.
@@ -242,6 +436,12 @@
 					served={accepted.member_keys}
 					viewer={session.user}
 				/>
+				{#if own && proof === 'stored'}
+					<p class="muted small">
+						{info.inviter_display_name} finds the code on their Allies page, under “Compare the safety
+						code instead”.
+					</p>
+				{/if}
 			{/if}
 			<div class="actions">
 				<a class="button secondary" href={resolve('/supporting')}>People you support</a>
@@ -315,7 +515,7 @@
 			<p class="muted small not-now">
 				Not ready to decide?
 				<button class="link" type="button" onclick={notNow}>Not now</button>
-				The link in the email keeps working until {date(info.expires_at_ms)}.
+				Your invitation link keeps working until {date(info.expires_at_ms)}.
 			</p>
 		</section>
 	{/if}
@@ -332,8 +532,8 @@
 	<h1>Open the link from your invitation</h1>
 	<section class="card">
 		<p>
-			This page opens the invitation in the link you were emailed, and that link is missing here.
-			Open it again from the email.
+			This page opens the invitation in the link you were sent, and that link is missing here. Open
+			it again from the message or email it came in.
 		</p>
 	</section>
 {:else}
@@ -345,6 +545,15 @@
 <style>
 	h1 {
 		margin-bottom: 1rem;
+	}
+
+	.choices {
+		display: grid;
+		gap: 0.6rem;
+	}
+
+	.choices p {
+		margin: 0;
 	}
 
 	.not-now {

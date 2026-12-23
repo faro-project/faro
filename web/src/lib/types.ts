@@ -314,7 +314,10 @@ export interface AdminLogEntry {
 export interface InviteCreated {
 	email: string;
 	expires_at_ms: number;
+	/** The link without the member's own part (invite-link.ts). */
 	invite_url: string;
+	/** Whether the instance emails it; missing from one too old to be told not to. */
+	emailed?: boolean;
 }
 
 /** `GET /v1/invites/{token}` */
@@ -565,6 +568,11 @@ export interface AllyLink {
 	 * again, after a new comparison.
 	 */
 	rekeyed_at_ms?: number | null;
+	/**
+	 * While they wait: their proof that they held the private link this
+	 * member sent (PROTOCOL.md §5.3). Check it (`approvalWay`) before use.
+	 */
+	link_proof?: LinkProof | null;
 }
 
 export interface ManifestStatus {

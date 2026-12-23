@@ -1,6 +1,7 @@
 <script lang="ts">
-	// The small mark beside a person's name: whether this account has
-	// compared safety codes with them (docs/PROTOCOL.md §5.2). One component
+	// The small mark beside a person's name: whether this account has checked
+	// their keys, by comparing safety codes (docs/PROTOCOL.md §5.2) or through
+	// a private invitation link (§5.3). One component
 	// for every list, so the three states read the same everywhere. It loads
 	// the account's comparisons itself, and shows nothing until they have
 	// loaded or while the keys that read them are locked.
@@ -53,7 +54,7 @@
 </script>
 
 {#if status === 'verified'}
-	<span class="chip good"><Icon name="check" /> Code checked</span>
+	<span class="chip good"><Icon name="check" /> Keys checked</span>
 {:else if status === 'changed'}
 	<span class="chip urgent"><Icon name="alert" /> Keys replaced</span>
 {:else if status === 'unverified'}
