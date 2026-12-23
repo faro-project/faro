@@ -25,6 +25,14 @@ test('builds the link from the server link and the member key', () => {
 	);
 });
 
+test('a link for a command line has no secret and everything else', () => {
+	assert.equal(
+		buildEnrollLink(ORIGIN, url(`${ORIGIN}/`), KEY, null),
+		`faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=7Q2K-M9XD&m=${KEY}`
+	);
+	assert.throws(() => buildEnrollLink(ORIGIN, `${url(`${ORIGIN}/`)}&s=${S}`, KEY, null));
+});
+
 test('keeps a path prefix on the instance URL', () => {
 	const l = new URL(buildEnrollLink(ORIGIN, url(`${ORIGIN}/faro`), KEY, S));
 	assert.equal(l.searchParams.get('i'), `${ORIGIN}/faro`);

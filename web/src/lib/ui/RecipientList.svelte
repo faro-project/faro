@@ -1,15 +1,15 @@
 <script lang="ts">
 	// The recipient list the page is about to sign, or to anchor a new
 	// computer to, shown before the member confirms (PROTOCOL.md §5.1, "The
-	// member's web app"): each person's signed name and key id, who is new
-	// and who is dropped. Names the server now shows differently from the
+	// member's web app"): each person's signed name and key id, who is new,
+	// who has a new key and who is dropped. Names the server now shows differently from the
 	// last signed list are offered as changes; they are signed only if the
 	// member ticks them (`accepted`, by ally id), so the server can't rename
 	// or swap anyone's name on its own.
 	import { unb64 } from '../crypto/bytes.ts';
 	import { formatKeyId, keyId } from '../crypto/keys.ts';
 	import { sanitizeAllyName, type RecipientManifest } from '../crypto/proto.ts';
-	import type { NameChange } from '../keys/manifest-trust.ts';
+	import { listMarks, type NameChange } from '../keys/manifest-trust.ts';
 
 	let {
 		title,
@@ -38,7 +38,7 @@
 		}
 	}
 
-	let before = $derived(new Set(base?.allies.map((a) => a.ally_id) ?? []));
+	let marks = $derived(listMarks(base, list));
 	let after = $derived(new Set(list.allies.map((a) => a.ally_id)));
 	let dropped = $derived(base?.allies.filter((a) => !after.has(a.ally_id)) ?? []);
 
@@ -62,7 +62,8 @@
 			<li>
 				<span class="who">
 					{#if name}{name}{:else}<em>No name</em>{/if}
-					{#if base && !before.has(a.ally_id)}<span class="chip good">New</span>{/if}
+					{#if marks.get(a.ally_id) === 'new'}<span class="chip good">New</span>
+					{:else if marks.get(a.ally_id) === 'new-key'}<span class="chip urgent">New key</span>{/if}
 				</span>
 				<code class="kid" title="Key id">{kid(a.enc_pubkey)}</code>
 			</li>

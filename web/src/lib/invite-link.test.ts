@@ -13,7 +13,7 @@ const ORIGIN = 'https://faro.example.org';
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE';
 const keys = accountKeysFromSeed('usr_member', new Uint8Array(32).fill(1));
 const own = {
-	s: makeLinkSecret(keys, 'invite', 'inst_a', 2_000, 1_000).toText(),
+	s: makeLinkSecret(keys, { invite: 'pat@example.org' }, 'inst_a', 2_000, 1_000).toText(),
 	m: b64(keys.signPk)
 };
 const url = `${ORIGIN}/invite#token=${TOKEN}`;

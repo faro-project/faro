@@ -13,8 +13,13 @@
 //!
 //! ```text
 //! root = BLAKE3-derive-key("faro link proof root v1", account seed)
-//! k    = BLAKE3-keyed(root, Canonical("faro/link-secret/v1").str(purpose)
-//!          .str(instance_id).str(account_id).fixed(nonce).i64(expires_at_ms))
+//! k    = BLAKE3-keyed(root, input)
+//!   enroll: input = Canonical("faro/link-secret/v1").str("enroll")
+//!             .str(instance_id).str(account_id)
+//!             .fixed(nonce).i64(expires_at_ms)
+//!   invite: input = Canonical("faro/link-secret/v1").str("invite")
+//!             .str(instance_id).str(account_id).str(invited_email)
+//!             .fixed(nonce).i64(expires_at_ms)
 //! link = base64url(nonce ‖ expires_at_ms (8 bytes, big-endian) ‖ k)
 //! tag  = BLAKE3-keyed(k, statement)
 //!   enroll: Canonical("faro/enroll-proof/v1").str(instance_id)
@@ -22,9 +27,14 @@
 //!   invite: Canonical("faro/invite-proof/v1").str(instance_id)
 //!             .str(member_id).str(ally_id).fixed(ally_sign_pubkey)
 //! ```
+//!
+//! An invitation's secret names the address it was made for, as the instance
+//! normalises it. So a proof made with the link sent to one person is worth
+//! nothing for anyone else who waits, whoever serves it.
 
 use crate::{random_bytes, AccountSeed, CryptoError};
 use faro_proto::api::LinkProof;
+use faro_proto::email::normalize_email;
 use faro_proto::encoding::{b64_decode, b64_encode, Canonical};
 use faro_proto::{InstanceId, LinkNonce, LinkTag, SignPublicKey, UserId};
 use subtle::ConstantTimeEq;
@@ -40,7 +50,7 @@ pub const LINK_PROOF_ROOT_CONTEXT: &str = "faro link proof root v1";
 /// member may open their computers page only the next day.
 pub const ENROLL_PROOF_GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long after its link expired an invitation proof still counts.
-pub const INVITE_PROOF_GRACE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub const INVITE_PROOF_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The latest expiry a link can carry: 2^53 - 1, the largest integer the
 /// web app reads from JSON (PROTOCOL.md §2).
@@ -48,19 +58,23 @@ const MAX_EXPIRES_AT_MS: i64 = (1 << 53) - 1;
 
 /// What a link is for. A secret made for one is worth nothing for the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkPurpose {
+pub enum LinkPurpose<'a> {
     /// `faro://enroll?…&s=<secret>`: a device.
     Enroll,
     /// `https://<instance>/invite#…&s=<secret>`: an ally.
-    Invite,
+    Invite {
+        /// The address the invitation is for. Normalised here, as the
+        /// instance does it ([`normalize_email`]).
+        email: &'a str,
+    },
 }
 
-impl LinkPurpose {
+impl LinkPurpose<'_> {
     /// The purpose as the secret's derivation names it.
     pub fn as_str(self) -> &'static str {
         match self {
             LinkPurpose::Enroll => "enroll",
-            LinkPurpose::Invite => "invite",
+            LinkPurpose::Invite { .. } => "invite",
         }
     }
 
@@ -68,7 +82,7 @@ impl LinkPurpose {
     pub fn grace_ms(self) -> i64 {
         match self {
             LinkPurpose::Enroll => ENROLL_PROOF_GRACE_MS,
-            LinkPurpose::Invite => INVITE_PROOF_GRACE_MS,
+            LinkPurpose::Invite { .. } => INVITE_PROOF_GRACE_MS,
         }
     }
 }
@@ -222,7 +236,8 @@ fn invite_statement(
         .finish()
 }
 
-/// The secret of the account's link with this nonce and expiry.
+/// The secret of the account's link with this nonce and expiry. `None` when
+/// the invited address isn't one the instance could have invited.
 fn derive(
     seed: &AccountSeed,
     purpose: LinkPurpose,
@@ -230,27 +245,30 @@ fn derive(
     account: &UserId,
     nonce: LinkNonce,
     expires_at_ms: i64,
-) -> LinkSecret {
+) -> Option<LinkSecret> {
     let root = Zeroizing::new(blake3::derive_key(LINK_PROOF_ROOT_CONTEXT, seed.as_bytes()));
     let input = Canonical::new(TAG_LINK_SECRET)
         .str(purpose.as_str())
         .str(instance.as_str())
-        .str(account.as_str())
-        .fixed(nonce.as_bytes())
-        .i64(expires_at_ms)
-        .finish();
-    LinkSecret {
+        .str(account.as_str());
+    let input = match purpose {
+        LinkPurpose::Enroll => input,
+        LinkPurpose::Invite { email } => input.str(&normalize_email(email)?),
+    };
+    let input = input.fixed(nonce.as_bytes()).i64(expires_at_ms).finish();
+    Some(LinkSecret {
         nonce,
         expires_at_ms,
         k: Zeroizing::new(*blake3::keyed_hash(&root, &input).as_bytes()),
-    }
+    })
 }
 
 /// Make the secret for a new link, with a fresh nonce. `seed` and `account`
 /// are the member's own. `expires_at_ms` must be later than `now_ms`: pass
 /// `now_ms` plus how long such a link works (10 minutes for a code, 7 days
 /// for an invitation), not the expiry the instance answered with, which
-/// could be years ahead and lengthen the freshness window.
+/// could be years ahead and lengthen the freshness window. An invitation's
+/// address must be one the instance accepts.
 pub fn make_link_secret(
     seed: &AccountSeed,
     purpose: LinkPurpose,
@@ -265,14 +283,8 @@ pub fn make_link_secret(
         ));
     }
     let nonce = LinkNonce(random_bytes());
-    Ok(derive(
-        seed,
-        purpose,
-        instance,
-        account,
-        nonce,
-        expires_at_ms,
-    ))
+    derive(seed, purpose, instance, account, nonce, expires_at_ms)
+        .ok_or_else(|| CryptoError::Invalid("not an email address".into()))
 }
 
 /// Check `proof` against `statement`: the tag first, in constant time, then
@@ -286,15 +298,17 @@ fn check(
     proof: &LinkProof,
     now_ms: i64,
 ) -> LinkProofStatus {
-    let want = derive(
+    let Some(secret) = derive(
         seed,
         purpose,
         instance,
         account,
         proof.nonce,
         proof.expires_at_ms,
-    )
-    .prove(statement);
+    ) else {
+        return LinkProofStatus::Invalid;
+    };
+    let want = secret.prove(statement);
     if !bool::from(want.tag.as_bytes().ct_eq(proof.tag.as_bytes())) {
         return LinkProofStatus::Invalid;
     }
@@ -329,20 +343,23 @@ pub fn verify_enroll_proof(
 
 /// Whether `proof` shows that someone who held one of this account's
 /// invitation links is the account `ally` with the signing key `ally_key`,
-/// both as the instance serves them. `seed`, `instance` and `account` (the
+/// and that the link was made for `email`: the ally's id, key and address
+/// are all as the instance serves them. `seed`, `instance` and `account` (the
 /// statement's `member_id`) are the member's own.
+#[allow(clippy::too_many_arguments)] // Each is something the proof is bound to.
 pub fn verify_invite_proof(
     seed: &AccountSeed,
     instance: &InstanceId,
     account: &UserId,
     ally: &UserId,
+    email: &str,
     ally_key: &SignPublicKey,
     proof: &LinkProof,
     now_ms: i64,
 ) -> LinkProofStatus {
     check(
         seed,
-        LinkPurpose::Invite,
+        LinkPurpose::Invite { email },
         instance,
         account,
         &invite_statement(instance, account, ally, ally_key),
@@ -359,6 +376,8 @@ mod tests {
     const NOW: i64 = 1_790_000_000_000;
     const EXPIRES: i64 = NOW + 600_000;
     const KEY: SignPublicKey = SignPublicKey([8; 32]);
+    const BOB: &str = "bob@example.org";
+    const INVITE: LinkPurpose = LinkPurpose::Invite { email: BOB };
 
     fn seed() -> AccountSeed {
         AccountSeed::from_bytes(&[7; 32])
@@ -383,7 +402,7 @@ mod tests {
         verify_enroll_proof(&seed(), &inst(), &me(), &KEY, p, now)
     }
     fn invite(p: &LinkProof, now: i64) -> LinkProofStatus {
-        verify_invite_proof(&seed(), &inst(), &me(), &ally(), &KEY, p, now)
+        verify_invite_proof(&seed(), &inst(), &me(), &ally(), BOB, &KEY, p, now)
     }
 
     #[test]
@@ -395,10 +414,10 @@ mod tests {
         assert_eq!(enroll(&p, EXPIRES + 24 * 3_600_000), Valid);
         assert_eq!(enroll(&p, EXPIRES + 24 * 3_600_000 + 1), Expired);
 
-        let p = link(LinkPurpose::Invite).invite_proof(&inst(), &me(), &ally(), &KEY);
+        let p = link(INVITE).invite_proof(&inst(), &me(), &ally(), &KEY);
         assert_eq!(invite(&p, NOW), Valid);
-        assert_eq!(invite(&p, EXPIRES + 30 * 24 * 3_600_000), Valid);
-        assert_eq!(invite(&p, EXPIRES + 30 * 24 * 3_600_000 + 1), Expired);
+        assert_eq!(invite(&p, EXPIRES + 7 * 24 * 3_600_000), Valid);
+        assert_eq!(invite(&p, EXPIRES + 7 * 24 * 3_600_000 + 1), Expired);
     }
 
     #[test]
@@ -421,11 +440,11 @@ mod tests {
 
     #[test]
     fn an_invite_proof_is_for_one_account_instance_ally_and_key() {
-        let l = link(LinkPurpose::Invite);
+        let l = link(INVITE);
         let p = l.invite_proof(&inst(), &me(), &ally(), &KEY);
         let v = |s: &AccountSeed, i: &str, a: &str, b: &str, k: [u8; 32]| {
             let (i, a, b) = (InstanceId::new(i), UserId::new(a), UserId::new(b));
-            verify_invite_proof(s, &i, &a, &b, &SignPublicKey(k), &p, NOW)
+            verify_invite_proof(s, &i, &a, &b, BOB, &SignPublicKey(k), &p, NOW)
         };
         assert_eq!(v(&seed(), "inst_a", "usr_a", "usr_b", [8; 32]), Valid);
         assert_eq!(v(&seed(), "inst_a", "usr_a", "usr_b", [9; 32]), Invalid);
@@ -446,9 +465,35 @@ mod tests {
         }
     }
 
+    /// Two people are invited, and the first makes a proof that names the
+    /// second's account with a key of her own.
+    #[test]
+    fn a_link_sent_to_one_person_proves_nothing_for_another() {
+        let v = |email: &str, p: &LinkProof| {
+            verify_invite_proof(&seed(), &inst(), &me(), &ally(), email, &KEY, p, NOW)
+        };
+        let olga = link(LinkPurpose::Invite {
+            email: "olga@example.org",
+        });
+        let p = olga.invite_proof(&inst(), &me(), &ally(), &KEY);
+        assert_eq!(v(BOB, &p), Invalid);
+        assert_eq!(v("olga@example.org", &p), Valid);
+        // However it was typed, and as the instance serves it.
+        let typed = link(LinkPurpose::Invite {
+            email: "  Bob@Example.ORG ",
+        });
+        let p = typed.invite_proof(&inst(), &me(), &ally(), &KEY);
+        assert_eq!(v(BOB, &p), Valid);
+        for not_one in ["", "bob", "bob@example.org x"] {
+            assert_eq!(v(not_one, &p), Invalid);
+            let purpose = LinkPurpose::Invite { email: not_one };
+            assert!(make_link_secret(&seed(), purpose, &inst(), &me(), EXPIRES, NOW).is_err());
+        }
+    }
+
     #[test]
     fn a_link_of_one_purpose_proves_nothing_for_the_other() {
-        let p = link(LinkPurpose::Invite).enroll_proof(&inst(), &KEY);
+        let p = link(INVITE).enroll_proof(&inst(), &KEY);
         assert_eq!(enroll(&p, NOW), Invalid);
         let p = link(LinkPurpose::Enroll).invite_proof(&inst(), &me(), &ally(), &KEY);
         assert_eq!(invite(&p, NOW), Invalid);

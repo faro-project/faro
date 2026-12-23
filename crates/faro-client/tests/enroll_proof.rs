@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use faro_client::client::{ClientOptions, InstanceClient};
-use faro_client::enroll::{discover, register, Enrollment, Registration};
+use faro_client::enroll::{discover, register, EnrollError, Enrollment, Registration};
 use faro_client::link::{parse_enroll_link, EnrollLink};
 use faro_core::ManualClock;
 use faro_crypto::{
@@ -217,4 +217,58 @@ async fn an_older_record_reads_as_without_a_proof() {
         .remove("link_proof_sent")
         .unwrap();
     assert_eq!(serde_json::from_value::<Enrollment>(v).unwrap(), e);
+}
+
+/// A refused code can mean that somebody else used the link first, so what
+/// the person reads says where to look.
+#[tokio::test]
+async fn a_refused_code_says_to_look_for_an_unknown_device() {
+    let s = Stub::start().await;
+    let refusing = Router::new()
+        .route(
+            "/v1/devices/enroll",
+            post(async || {
+                let body = serde_json::json!({
+                    "error": "invalid_enroll_code", "message": "authentication failed"
+                });
+                (axum::http::StatusCode::UNAUTHORIZED, Json(body))
+            }),
+        )
+        .into_make_service();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, refusing).await.unwrap() });
+
+    let client = |base: &str| {
+        InstanceClient::new(
+            base.parse().unwrap(),
+            Arc::new(ManualClock::new(NOW_MS, 0)),
+            &ClientOptions::default(),
+        )
+        .unwrap()
+    };
+    let info = discover(&client(&s.base)).await.unwrap();
+    let link = s.link(None);
+    let e = register(
+        &client(&base),
+        &info,
+        &Registration {
+            code: &link.code,
+            device_pubkey: SigningKey::generate().public(),
+            platform: Platform::Linux,
+            device_name: "Laptop",
+            client_version: "0",
+            member_key: None,
+            link_secret: None,
+            now_ms: NOW_MS,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, EnrollError::CodeRefused), "{e:?}");
+    let words = e.to_string();
+    assert!(
+        words.contains("Open Computers in the Faro web app and remove any device"),
+        "{words}"
+    );
 }

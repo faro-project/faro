@@ -57,7 +57,7 @@ pub(crate) fn enroll_err(e: EnrollError) -> FaroAndroidError {
         EnrollError::State(e) => state_err(e),
         EnrollError::Outbox(e) => outbox_err(e),
         EnrollError::DeviceName(_) => FaroAndroidError::Invalid(m),
-        EnrollError::InvalidInstance(_) => FaroAndroidError::Instance(m),
+        EnrollError::CodeRefused | EnrollError::InvalidInstance(_) => FaroAndroidError::Instance(m),
         EnrollError::DeviceRemoved => FaroAndroidError::State(m),
         EnrollError::Declined
         | EnrollError::InvalidResponse(_)

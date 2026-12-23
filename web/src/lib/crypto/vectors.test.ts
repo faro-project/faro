@@ -84,6 +84,7 @@ import {
 	openKeyTransfer,
 	sealKeyTransfer
 } from './transfer.ts';
+import { normalizeEmail } from './email.ts';
 import {
 	LINK_PROOF_ROOT_CONTEXT,
 	parseLinkSecret,
@@ -671,7 +672,15 @@ test('link proofs from Rust', () => {
 		const got =
 			c.purpose === 'enroll'
 				? verifyEnrollProof(me, c.instance_id, c.sign_pubkey, c.proof, c.now_ms)
-				: verifyInviteProof(me, c.instance_id, c.ally_id, c.sign_pubkey, c.proof, c.now_ms);
+				: verifyInviteProof(
+						me,
+						c.instance_id,
+						c.ally_id,
+						c.email,
+						c.sign_pubkey,
+						c.proof,
+						c.now_ms
+					);
 		assert.equal(got, c.status, c.name);
 	}
 });
@@ -700,6 +709,16 @@ test('passkey copies from Rust open with their PRF output', () => {
 	assert.throws(() =>
 		openPasskeyCopy(moved, unhex(p.prf_output_hex), V.ids.instance, p.account_id)
 	);
+});
+
+test('email addresses are normalised exactly as in Rust', () => {
+	assert.ok(V.emails.length > 20);
+	for (const v of V.emails as { input_hex: string; output: string | null }[]) {
+		// `fromUtf8` drops a leading U+FEFF.
+		const input = new TextDecoder('utf-8', { ignoreBOM: true }).decode(unhex(v.input_hex));
+		assert.equal(normalizeEmail(input), v.output, JSON.stringify(input));
+	}
+	assert.equal(normalizeEmail(V.link_proof.invite.typed_email), V.link_proof.invite.email);
 });
 
 test('ally names are sanitized exactly as in Rust', () => {

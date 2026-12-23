@@ -58,5 +58,5 @@
 {:else if status === 'changed'}
 	<span class="chip urgent"><Icon name="alert" /> Keys replaced</span>
 {:else if status === 'unverified'}
-	<span class="chip pending">Not compared yet</span>
+	<span class="chip pending">Not checked yet</span>
 {/if}

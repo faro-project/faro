@@ -33,7 +33,12 @@
 //!
 //! Every type here is bounded by [`WireMessage::validate`], and the one-time
 //! code, the link's secret and the authorization bytes never appear in
-//! `Debug` output. Fields and variants are only ever appended.
+//! `Debug` output.
+//!
+//! **Both sides must be the same version.** The codec refuses a payload with
+//! bytes left over or missing ([`crate::codec`]), so an agent and a service
+//! that disagree about a field here can't talk to each other. They come in
+//! one installer.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -198,7 +203,7 @@ pub struct EnrollStatus {
     /// The member has approved the computer in the web app.
     pub endorsed: bool,
     /// Enrolling sent a link proof (PROTOCOL.md §5.3), so the web app can
-    /// approve the computer without a comparison. Appended last.
+    /// approve the computer without a comparison.
     #[serde(default)]
     pub link_proof_sent: bool,
 }
@@ -239,7 +244,7 @@ pub struct EnrollDone {
     pub member_key_checked: bool,
     /// The computer sent a link proof (PROTOCOL.md §5.3): the web app
     /// approves it without a comparison, by itself if the page that made
-    /// the link is still open. Appended last.
+    /// the link is still open.
     #[serde(default)]
     pub link_proof_sent: bool,
 }

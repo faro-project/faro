@@ -163,8 +163,11 @@ async fn the_member_can_check_the_proof_the_ally_stored() {
     let inst = t.instance_id();
     let now = t.clock_ms();
     let seed = &mkeys.seed;
-    let secret =
-        make_link_secret(seed, LinkPurpose::Invite, &inst, &member, now + WEEK, now).unwrap();
+    // For the address as the member typed it; the instance serves its own form.
+    let purpose = LinkPurpose::Invite {
+        email: " Pat@Elsewhere.net",
+    };
+    let secret = make_link_secret(seed, purpose, &inst, &member, now + WEEK, now).unwrap();
     let proof = secret.invite_proof(&inst, &member, &pat, &pkeys.sign.public());
     let r = put_proof(&t, &member, json!(proof), Some(&pat_s)).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
@@ -181,6 +184,7 @@ async fn the_member_can_check_the_proof_the_ally_stored() {
             &inst,
             &member,
             &pat,
+            e["email"].as_str().unwrap(),
             &keys.sign.public(),
             &served,
             now,

@@ -8,7 +8,13 @@ import { test } from 'node:test';
 import { accountKeysFromSeed, accountPublicKeys, type AccountKeys } from '../crypto/account.ts';
 import { b64 } from '../crypto/bytes.ts';
 import { makeLinkSecret, verifyInviteProof } from '../crypto/link-proof.ts';
-import { acceptStep, checkInviter, makeInviteProof, type AcceptState } from './invite-accept.ts';
+import {
+	acceptStep,
+	checkInviter,
+	makeInviteProof,
+	withdrawAcceptance,
+	type AcceptState
+} from './invite-accept.ts';
 
 const INST = 'inst_test';
 const keysOf = (id: string, n: number) => accountKeysFromSeed(id, new Uint8Array(32).fill(n));
@@ -17,8 +23,9 @@ const sam = keysOf('usr_sam', 1);
 const fake = keysOf('usr_sam', 9);
 const pat = keysOf('usr_pat', 2);
 const pub = (k: AccountKeys) => accountPublicKeys(k, INST, 1000);
+const PAT = 'pat@example.org';
 const own = {
-	s: makeLinkSecret(sam, 'invite', INST, 2_000, 1_000).toText(),
+	s: makeLinkSecret(sam, { invite: PAT }, INST, 2_000, 1_000).toText(),
 	m: b64(sam.signPk)
 };
 
@@ -36,9 +43,26 @@ test('the served key must be the one in the link, with a binding that checks out
 
 test('the proof is for this account and this member', () => {
 	const proof = makeInviteProof(pat, INST, 'usr_sam', own);
-	assert.equal(verifyInviteProof(sam, INST, 'usr_pat', b64(pat.signPk), proof, 1_500), 'valid');
-	assert.equal(verifyInviteProof(sam, INST, 'usr_pat', b64(fake.signPk), proof, 1_500), 'invalid');
+	assert.equal(
+		verifyInviteProof(sam, INST, 'usr_pat', PAT, b64(pat.signPk), proof, 1_500),
+		'valid'
+	);
+	assert.equal(
+		verifyInviteProof(sam, INST, 'usr_pat', PAT, b64(fake.signPk), proof, 1_500),
+		'invalid'
+	);
 	assert.ok(!JSON.stringify(proof).includes(own.s.slice(-40)), 'the secret stays here');
+});
+
+test('an acceptance is taken back, and one that is gone counts as taken back', async () => {
+	let asked = 0;
+	assert.equal(await withdrawAcceptance(async () => asked++), 'withdrawn');
+	assert.equal(asked, 1);
+	const fails = (e: unknown) => withdrawAcceptance(() => Promise.reject(e));
+	assert.equal(await fails({ status: 404 }), 'withdrawn');
+	assert.equal(await fails({ status: 500 }), 'failed');
+	assert.equal(await fails(new TypeError('offline')), 'failed');
+	assert.equal(await fails(null), 'failed');
 });
 
 test('what the page shows after accepting', () => {

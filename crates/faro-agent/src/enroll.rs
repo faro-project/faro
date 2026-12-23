@@ -315,8 +315,9 @@ pub fn failure_screen(kind: FailureKind, detail: &str) -> Screen {
         ),
         FailureKind::WrongCode => Screen::new(
             "The code didn't work",
-            "Each code works once and expires. Make a new one on the Computers page of \
-             your Faro web app and try again.",
+            "Each code works once and expires. If you didn't use it yourself, someone else \
+             may have: open Computers in your Faro web app and remove any device you don't \
+             recognise. Then make a new one there and try again.",
         ),
         FailureKind::AlreadyEnrolled => {
             Screen::new("This computer is already enrolled", "Nothing was changed.")
@@ -727,7 +728,12 @@ mod tests {
             assert!(s.body.ends_with("Details: the detail"), "{kind:?}");
             assert!(!failure_screen(kind, " ").body.contains("Details"));
         }
-        assert!(failure_screen(WrongCode, "").body.contains("new one"));
+        let wrong = failure_screen(WrongCode, "").body;
+        assert!(wrong.contains("new one"));
+        assert!(
+            wrong.contains("remove any device you don't recognise"),
+            "{wrong}"
+        );
         assert!(failure_screen(NotApproved, "")
             .body
             .contains("Nothing was changed"));

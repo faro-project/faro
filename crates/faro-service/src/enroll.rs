@@ -50,6 +50,9 @@ pub use faro_client::enroll::{
 pub enum EnrollError {
     #[error(transparent)]
     Client(#[from] ClientError),
+    /// See [`shared::EnrollError::CodeRefused`], whose words these are.
+    #[error("{}", shared::EnrollError::CodeRefused)]
+    CodeRefused,
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
@@ -74,6 +77,7 @@ impl From<shared::EnrollError> for EnrollError {
     fn from(e: shared::EnrollError) -> Self {
         match e {
             shared::EnrollError::Client(e) => EnrollError::Client(e),
+            shared::EnrollError::CodeRefused => EnrollError::CodeRefused,
             shared::EnrollError::Outbox(e) => EnrollError::Outbox(e),
             shared::EnrollError::InvalidInstance(m) => EnrollError::InvalidInstance(m),
             shared::EnrollError::InvalidResponse(m) => EnrollError::InvalidResponse(m),

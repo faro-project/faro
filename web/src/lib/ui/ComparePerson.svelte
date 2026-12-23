@@ -100,8 +100,8 @@
 		{#if status === 'keys_replaced'}
 			<div class="notice error" role="alert">
 				<p>
-					<strong>{person.name} replaced their keys</strong> since you compared safety codes. Unless they
-					told you they did, ask them before trusting anything from them, and compare the new code below.
+					<strong>{person.name} replaced their keys</strong> since you checked them. Unless they told
+					you they did, ask them before trusting anything from them, and compare the new code below.
 				</p>
 			</div>
 		{/if}

@@ -3,7 +3,8 @@
 // carried `m`, the member's signing key, and `s`, the link secret.
 //
 // 1. The key the instance serves for the member must be `m`. If it isn't,
-//    the client stops (`checkInviter`).
+//    the client stops (`checkInviter`) and takes the acceptance back
+//    (`withdrawAcceptance`).
 // 2. The client proves its own key to the member with `s`
 //    (`makeInviteProof`).
 // 3. It asks whether the member sent the link themself. That `m` matches
@@ -48,6 +49,23 @@ export function makeInviteProof(
 		return secret.inviteProof(instanceId, memberId, keys.userId, keys.signPk);
 	} finally {
 		secret.forget();
+	}
+}
+
+/**
+ * Take back an acceptance after a mismatch, so that nothing goes on from it:
+ * the member no longer sees this account waiting, and the ally's own pages
+ * no longer offer a code to compare. `leave` is the request; best effort. A
+ * link that is already gone counts as withdrawn.
+ */
+export async function withdrawAcceptance(
+	leave: () => Promise<unknown>
+): Promise<'withdrawn' | 'failed'> {
+	try {
+		await leave();
+		return 'withdrawn';
+	} catch (e) {
+		return (e as { status?: unknown } | null)?.status === 404 ? 'withdrawn' : 'failed';
 	}
 }
 

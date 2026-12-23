@@ -6,11 +6,12 @@
 	//    computer. The link carries `m`, the fingerprint of the member key,
 	//    taken from the *unlocked* key so a server can't swap in its own, and
 	//    `s`, a secret made from the account's seed (PROTOCOL.md §5.3), which
-	//    the server is never sent.
+	//    the server is never sent. The recipient list is shown beside it.
 	// 2. The computer enrolls and appears here as waiting, with its proof
 	//    that it held that secret. `keys/enroll-verdict.ts` decides what
 	//    happens next: a proof from a link this page made is approved at once
-	//    and said so, one from another link of the member's takes a click, and
+	//    and said so, if the list to sign is still the one shown beside the
+	//    link; one from another link of the member's takes a click; and
 	//    without a valid proof the member compares the key fingerprints.
 	//    Approving signs a device endorsement anchored to the current
 	//    recipient list (`min_manifest`). That list is checked against the
@@ -52,7 +53,19 @@
 		setTick,
 		type KeyReview
 	} from '#lib/keys/compared.ts';
-	import { enrollVerdict, provenKey, type EnrollVerdict } from '#lib/keys/enroll-verdict.ts';
+	import {
+		ALONE_GRACE_MS,
+		answered,
+		enrollVerdicts,
+		linkMade,
+		listed,
+		mayApproveAlone,
+		NO_LINKS,
+		provenKey,
+		spend,
+		type EnrollVerdict,
+		type PageLinks
+	} from '#lib/keys/enroll-verdict.ts';
 	import { keyring, type AccountKeys } from '#lib/keys/keyring.svelte.ts';
 	import { ensureManifest } from '#lib/keys/manifests.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -78,8 +91,12 @@
 		code: string;
 		/** Empty when it couldn't be built, with the reason in `error`. */
 		link: string;
+		/** The same without the secret, for the terminal commands. */
+		commandLink: string;
 		error: string;
 		nonce: string;
+		/** The recipient list shown beside the link. */
+		list: RecipientManifest;
 		/** By this browser's clock, never the instance's. */
 		expiresAtMs: number;
 		/** By the instance's clock, to compare with `enrolled_at_ms`. */
@@ -92,9 +109,8 @@
 	}
 	/** How long a code works (`ENROLL_CODE_TTL_MS` in the instance). */
 	const CODE_TTL_MS = 10 * 60 * 1000;
-	/** Look for new computers this often, and this long after a code expired. */
+	/** Look for new computers this often, until `ALONE_GRACE_MS` after a code expired. */
 	const POLL_MS = 3000;
-	const POLL_AFTER_MS = 2 * 60 * 1000;
 	let offer = $state.raw<Offer | null>(null);
 	let codeBusy = $state(false);
 	let codeError = $state('');
@@ -121,16 +137,14 @@
 	let anchorError = $state('');
 
 	/**
-	 * The nonces of the links made on this page that nothing was approved
-	 * with yet. In memory only: after a reload the member is asked.
+	 * The links made on this page, and the devices it already has an answer
+	 * for. In memory only: after a reload the member is asked.
 	 */
-	let unused = $state.raw<ReadonlySet<string>>(new Set());
+	let links = $state.raw<PageLinks>(NO_LINKS);
 	/** Computers this page approved by itself, and the list each encrypts to. */
 	let added = $state.raw<{ device: DeviceSummary; list: RecipientManifest; note: string }[]>([]);
 	/** The key each waiting computer was first listed with here (#226). */
 	const firstKeys = new Map<string, string>();
-	/** Computers the member chose "Not mine" for: never approved by itself. */
-	const notMine = new Set<string>();
 
 	let removeDialog = $state<HTMLDialogElement | null>(null);
 	let removing = $state<DeviceSummary | null>(null);
@@ -167,6 +181,7 @@
 			) {
 				offer = { ...o, used: true };
 			}
+			links = listed(links, list);
 			devices = list;
 		} catch (e) {
 			loadError = describeError(e);
@@ -180,10 +195,14 @@
 			// Nothing made for one account is offered to another.
 			adding = false;
 			offer = null;
-			unused = new Set();
+			links = NO_LINKS;
+			firstKeys.clear();
 			added = [];
 			review = null;
 			anchor = null;
+			anchorError = '';
+			approveErrors = {};
+			done = '';
 			void load();
 		}
 	});
@@ -278,22 +297,19 @@
 	);
 
 	/** What happens with each waiting computer. */
-	let verdicts = $derived(
-		new Map<string, EnrollVerdict>(
-			pending.map((d) => [
-				d.device_id,
-				d.device_id === approvingAlone
-					? 'auto'
-					: enrollVerdict(
-							d,
-							instance.info ? myKeys : null,
-							instance.info?.instance_id ?? '',
-							unused,
-							now
-						)
-			])
-		)
-	);
+	let verdicts = $derived.by(() => {
+		const all = enrollVerdicts(
+			pending,
+			instance.info ? myKeys : null,
+			instance.info?.instance_id ?? '',
+			links,
+			now
+		);
+		// Its link is spent as soon as the approval starts.
+		if (approvingAlone) all.set(approvingAlone, { way: 'auto', again: false });
+		return all;
+	});
+	const NO_PROOF: EnrollVerdict = { way: 'compare', again: false };
 
 	let codeUsed = $derived(!!offer?.used);
 	let remaining = $derived(offer ? Math.max(0, offer.expiresAtMs - now) : 0);
@@ -324,14 +340,14 @@
 		codeError = '';
 		try {
 			// A computer can't start without a recipient list to bootstrap from.
-			await ensureManifest(keys, inst.instance_id);
+			const list = await ensureManifest(keys, inst.instance_id);
 			// The link's expiry goes into its secret and bounds how long a proof
 			// counts, so it comes from this clock, not from the instance's answer.
 			const expiresAtMs = Date.now() + CODE_TTL_MS;
 			const code = await api.post<EnrollCode>('/v1/me/enroll-codes');
-			offer = makeOffer(keys, inst.instance_id, code, expiresAtMs);
+			offer = makeOffer(keys, inst.instance_id, code, expiresAtMs, list);
 			now = Date.now();
-			pollUntil = expiresAtMs + POLL_AFTER_MS;
+			pollUntil = expiresAtMs + ALONE_GRACE_MS;
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'too_many_codes') {
 				codeError = 'You have 5 unused codes. Wait 10 minutes for them to expire.';
@@ -348,12 +364,14 @@
 		keys: AccountKeys,
 		instanceId: string,
 		code: EnrollCode,
-		expiresAtMs: number
+		expiresAtMs: number,
+		list: RecipientManifest
 	): Offer {
 		const secret = makeLinkSecret(keys, 'enroll', instanceId, expiresAtMs);
 		const o = {
 			code: code.code,
 			nonce: secret.nonce,
+			list,
 			expiresAtMs,
 			madeAtMs: code.expires_at_ms - CODE_TTL_MS,
 			used: false
@@ -361,18 +379,16 @@
 		try {
 			// Built here, not from the server's `enroll_url`: the server must not
 			// be able to choose the fingerprint the device checks (#179).
-			const link = buildEnrollLink(
-				platform.instanceOrigin(),
-				code.enroll_url,
-				keyId(keys.signPk),
-				secret.toText()
-			);
-			unused = new Set([...unused, secret.nonce]);
-			return { ...o, link, error: '' };
+			const build = (s: string | null) =>
+				buildEnrollLink(platform.instanceOrigin(), code.enroll_url, keyId(keys.signPk), s);
+			const [link, commandLink] = [build(secret.toText()), build(null)];
+			links = linkMade(links, secret.nonce, expiresAtMs, list);
+			return { ...o, link, commandLink, error: '' };
 		} catch (e) {
 			return {
 				...o,
 				link: '',
+				commandLink: '',
 				error: e instanceof Error ? e.message : 'Could not build the link.'
 			};
 		} finally {
@@ -445,7 +461,7 @@
 
 	// Once the keys are unlocked, fetch and check the list to show.
 	let showsAnchor = $derived(
-		!deleting && !!myKeys && (!!review || [...verdicts.values()].includes('one-click'))
+		!deleting && !!myKeys && (!!review || [...verdicts.values()].some((v) => v.way === 'one-click'))
 	);
 	$effect(() => {
 		if (showsAnchor && !anchor && !anchorError && !anchorBusy) {
@@ -498,6 +514,10 @@
 
 	/** After an approval: put away what it finished, and show the new list. */
 	async function approved(d: DeviceSummary) {
+		links = answered(links, d);
+		// Not waiting any more, whether or not the list can be fetched again.
+		devices =
+			devices?.map((x) => (x.device_id === d.device_id ? { ...x, status: 'active' } : x)) ?? null;
 		if (review?.id === d.device_id) review = null;
 		if (codeUsed) {
 			adding = false;
@@ -536,15 +556,11 @@
 		}
 	}
 
-	/** Never approve with this link by itself (again). */
-	function spend(nonce: string | undefined) {
-		if (nonce && unused.has(nonce)) unused = new Set([...unused].filter((n) => n !== nonce));
-	}
-
 	/**
 	 * Approve a computer whose link proof stands in for the comparison
 	 * (PROTOCOL.md §5.3): by itself (`alone`), or at the member's click. If it
-	 * fails, the link is spent all the same, so the member is asked next.
+	 * fails, or the list to sign isn't the one shown beside the link, the link
+	 * is spent all the same, so the member is asked next.
 	 */
 	async function approveProven(d: DeviceSummary, alone: boolean) {
 		const keys = keyring.for(session.user?.id);
@@ -554,15 +570,25 @@
 		if (approving || !keys || !inst || (!alone && !shown)) return;
 		approving = d.device_id;
 		approvingAlone = alone ? d.device_id : null;
-		spend(d.link_proof?.nonce);
+		const nonce = d.link_proof?.nonce;
+		const made = nonce === undefined ? undefined : links.links.get(nonce);
+		links = spend(links, nonce);
 		setError(d.device_id, '');
 		if (!alone) done = '';
 		try {
 			const m = shown ?? (await ensureManifest(keys, inst.instance_id));
-			if (alone && notMine.has(d.device_id)) return;
+			// "Not mine", meanwhile.
+			if (alone && links.answered.has(d.sign_pubkey)) return;
+			if (alone && !mayApproveAlone(made, m, Date.now())) {
+				anchor = m;
+				anchorError = '';
+				throw new Error(
+					'This page did not approve it by itself, because your recipient list is not the one shown beside the link. Check the list here before you approve.'
+				);
+			}
 			const latest = pending.find((x) => x.device_id === d.device_id);
 			if (!latest) return;
-			const devicePk = provenKey(d, latest, keys, inst.instance_id, Date.now());
+			const devicePk = provenKey(d, pending, keys, inst.instance_id, Date.now());
 			if (!devicePk) {
 				throw new Error(
 					keyring.keys === keys
@@ -585,7 +611,7 @@
 	// A computer that proved it had a link made on this page needs no answer.
 	$effect(() => {
 		if (approving || deleting) return;
-		const d = pending.find((x) => verdicts.get(x.device_id) === 'auto');
+		const d = pending.find((x) => verdicts.get(x.device_id)?.way === 'auto');
 		if (d) untrack(() => void approveProven(d, true));
 	});
 
@@ -619,12 +645,9 @@
 	}
 
 	function confirmRemove(d: DeviceSummary) {
-		// "Not mine" is an answer: the page no longer approves it by itself,
-		// even if the server lists it again.
-		if (d.status !== 'active') {
-			notMine.add(d.device_id);
-			spend(d.link_proof?.nonce);
-		}
+		// An answer, "Not mine" included: the page never approves this key by
+		// itself again, even if the server lists it as waiting once more.
+		links = answered(links, d);
 		removing = d;
 		removeError = '';
 		removeDialog?.showModal();
@@ -687,7 +710,10 @@
 					it had the link made on this page, so there is no fingerprint to compare. It starts
 					monitoring within a minute.{a.note}
 				</p>
-				<p>If you didn't just set it up, remove it below.</p>
+				<p>
+					If you didn't just set it up, remove it below. If your own device says the code didn't
+					work or was already used, someone else used the link first: remove this one.
+				</p>
 			</div>
 			<RecipientList title="{a.device.name} will encrypt to" list={a.list} settled />
 		{/each}
@@ -719,7 +745,7 @@
 				<h2 id="waiting">Waiting for your approval</h2>
 				<ul class="rows">
 					{#each pending as d (d.device_id)}
-						{@const verdict = verdicts.get(d.device_id) ?? 'compare'}
+						{@const { way, reason, again } = verdicts.get(d.device_id) ?? NO_PROOF}
 						{@const reviewing = review?.id === d.device_id && !deleting}
 						<li>
 							<div class="row-main">
@@ -736,9 +762,9 @@
 									</div>
 								</div>
 								<div class="row-actions">
-									{#if !reviewing && !deleting && (verdict === 'locked' || verdict === 'compare')}
+									{#if !reviewing && !deleting && (way === 'locked' || way === 'compare')}
 										<button class="primary small" type="button" onclick={() => startApprove(d)}>
-											{verdict === 'locked' ? 'Unlock to approve' : 'Review and approve'}
+											{way === 'locked' ? 'Unlock to approve' : 'Review and approve'}
 										</button>
 									{/if}
 									<button class="secondary small" type="button" onclick={() => confirmRemove(d)}>
@@ -746,13 +772,42 @@
 									</button>
 								</div>
 							</div>
+							{#if !deleting}
+								{#if reason === 'swapped'}
+									<div class="notice error" role="alert">
+										<p>
+											<strong>Something is wrong with this device.</strong> It sent a proof from a link
+											made on this page, but the proof doesn't fit the key this server lists for it. Someone
+											may have put another key in its place. Don't approve it unless the fingerprint it
+											shows is exactly the same.
+										</p>
+									</div>
+								{:else if reason === 'shared'}
+									<div class="notice error" role="alert">
+										<p>
+											<strong>Something is wrong here.</strong> Two waiting devices say they used the
+											same link, and a link works only once. Don't approve either of them unless the fingerprint
+											it shows is exactly the same.
+										</p>
+									</div>
+								{/if}
+								{#if again}
+									<div class="notice warn" role="alert">
+										<p>
+											You already approved this device, removed it or chose "Not mine" for it on
+											this page, and this server lists it as waiting again. Don't approve it unless
+											you know why.
+										</p>
+									</div>
+								{/if}
+							{/if}
 							{#if deleting}
 								<!-- Nothing new joins the account. -->
-							{:else if verdict === 'auto'}
+							{:else if way === 'auto'}
 								<div class="approve">
 									<p class="muted" role="status">It had the link made on this page. Adding it…</p>
 								</div>
-							{:else if verdict === 'one-click'}
+							{:else if way === 'one-click'}
 								<div class="approve">
 									<p>
 										<strong>{d.name}</strong> used an enrollment link made with your keys, so there is
@@ -806,6 +861,17 @@
 													didn't set this computer up again just now, choose "Not mine".
 												</p>
 											</div>
+										{/if}
+										{#if reason === 'expired'}
+											<p>
+												It used your enrollment link, but too long ago for that to count, so compare
+												its fingerprint.
+											</p>
+										{:else if reason === 'invalid'}
+											<p>
+												It sent a proof that it used your enrollment link, but the proof didn't
+												check out, so compare its fingerprint.
+											</p>
 										{/if}
 										<p>
 											On <strong>{d.name}</strong>, Faro showed a <em>device key fingerprint</em> when
@@ -916,6 +982,7 @@
 											<p>{offer.error}</p>
 										</div>{/if}
 									{#if link}
+										<RecipientList title="This device will send its reports to" list={offer.list} />
 										<div class="ways">
 											<div>
 												<h3>
@@ -978,15 +1045,20 @@
 												</p>
 												<p class="muted small">
 													Until the code is used, anyone who has this link can add a device to your
-													account. Send it only to yourself.
+													account. Send it only to yourself, and not by email.
 												</p>
 											</div>
 										</div>
 										<details>
 											<summary>Or use a terminal</summary>
+											<p class="muted small">
+												These commands leave out the link's secret, because other people on the
+												computer could see it there, so you compare a fingerprint on this page
+												afterwards.
+											</p>
 											<p>On a Mac, run this in Terminal:</p>
 											<pre class="command"><code
-													>sudo /Library/Faro/bin/faro-service enroll --link '{link}'</code
+													>sudo /Library/Faro/bin/faro-service enroll --link '{offer.commandLink}'</code
 												></pre>
 											<div class="actions inline">
 												<button
@@ -994,7 +1066,7 @@
 													type="button"
 													onclick={() =>
 														copy(
-															`sudo /Library/Faro/bin/faro-service enroll --link '${link}'`,
+															`sudo /Library/Faro/bin/faro-service enroll --link '${offer?.commandLink}'`,
 															'command'
 														)}
 												>
@@ -1007,7 +1079,7 @@
 											</div>
 											<p>On Windows, run this in a terminal opened as administrator:</p>
 											<pre class="command"><code
-													>&amp; "C:\Program Files\Faro\faro-service.exe" enroll --link '{link}'</code
+													>&amp; "C:\Program Files\Faro\faro-service.exe" enroll --link '{offer.commandLink}'</code
 												></pre>
 											<div class="actions inline">
 												<button
@@ -1015,7 +1087,7 @@
 													type="button"
 													onclick={() =>
 														copy(
-															`& "C:\\Program Files\\Faro\\faro-service.exe" enroll --link '${link}'`,
+															`& "C:\\Program Files\\Faro\\faro-service.exe" enroll --link '${offer?.commandLink}'`,
 															'command-windows'
 														)}
 												>
@@ -1034,8 +1106,8 @@
 								<strong>Keep this page open</strong> until the device appears. If it used the link
 								or the QR code, this page adds it by itself and tells you. If you close the page
 								first, open Computers later and choose <strong>Approve</strong>. If you typed the
-								code, or the device has an older version of Faro, this page shows a fingerprint to
-								compare instead.
+								code, used a terminal, or the device has an older version of Faro, this page shows a
+								fingerprint to compare instead.
 							</li>
 						</ol>
 						<button class="link" type="button" onclick={() => (adding = false)}> Done </button>

@@ -53,6 +53,7 @@ use faro_proto::block::{
 use faro_proto::body::{
     BlurredThumbnail, MAX_THUMBNAIL_PNG, MAX_THUMBNAIL_SIDE, MAX_THUMBNAIL_TRANSFORM,
 };
+use faro_proto::email::normalize_email;
 use faro_proto::encoding::{b64_decode, b64_encode};
 use faro_proto::group::{
     body_aad as message_body_aad, epoch_wrap_aad, GroupMessage, GroupMessageKind, MessageRecipient,
@@ -326,6 +327,9 @@ fn key_transfer_payload(t_pk: &EncPublicKey, check: &str, seed: &[u8; 32]) -> Ve
 /// The nonces and expiry of the link proof vectors.
 const ENROLL_NONCE: [u8; 16] = [0x8a; 16];
 const INVITE_NONCE: [u8; 16] = [0x8b; 16];
+/// The address of the invitation, as typed and as the instance keeps it.
+const INVITE_TYPED: &str = " Ally.A@Example.ORG";
+const INVITE_EMAIL: &str = "ally.a@example.org";
 const LINK_EXPIRES: i64 = 1_790_000_600_000;
 
 /// The link proofs (PROTOCOL.md §5.3). The root, each link's key and the
@@ -336,21 +340,24 @@ fn link_proof_vectors() -> Value {
     let root = blake3::derive_key("faro link proof root v1", &MEMBER_SEED);
     let ally_key = account(&ALLY_A_SEED).sign_pubkey();
     let device_key = device_sign().public();
-    let link = |purpose: &str, nonce: [u8; 16]| {
+    let link = |purpose: &str, email: Option<&str>, nonce: [u8; 16]| {
         let input = canonical("faro/link-secret/v1")
             .str(purpose)
             .str(INSTANCE)
-            .str(MEMBER)
-            .fixed(&nonce)
-            .i64(LINK_EXPIRES)
-            .finish();
+            .str(MEMBER);
+        // An invitation's secret names the invited address too.
+        let input = match email {
+            None => input,
+            Some(email) => input.str(email),
+        };
+        let input = input.fixed(&nonce).i64(LINK_EXPIRES).finish();
         let key = *blake3::keyed_hash(&root, &input).as_bytes();
         let text = b64_encode(&[&nonce[..], &LINK_EXPIRES.to_be_bytes(), &key].concat());
         (input, key, text)
     };
     let inst = InstanceId::new(INSTANCE);
-    let (enroll_input, enroll_key, enroll_text) = link("enroll", ENROLL_NONCE);
-    let (invite_input, invite_key, invite_text) = link("invite", INVITE_NONCE);
+    let (enroll_input, enroll_key, enroll_text) = link("enroll", None, ENROLL_NONCE);
+    let (invite_input, invite_key, invite_text) = link("invite", Some(INVITE_EMAIL), INVITE_NONCE);
     let enroll = LinkSecret::parse(&enroll_text)
         .unwrap()
         .enroll_proof(&inst, &device_key);
@@ -371,11 +378,15 @@ fn link_proof_vectors() -> Value {
             "sign_pubkey": key, "proof": proof, "now_ms": now, "status": want,
         })
     };
+    let invite_to =
+        |name: &str, email: &str, ally: &str, key, proof: &LinkProof, now: i64, want: &str| {
+            json!({
+                "name": name, "purpose": "invite", "instance_id": INSTANCE, "ally_id": ally,
+                "email": email, "sign_pubkey": key, "proof": proof, "now_ms": now, "status": want,
+            })
+        };
     let invite_case = |name: &str, ally: &str, key, proof: &LinkProof, now: i64, want: &str| {
-        json!({
-            "name": name, "purpose": "invite", "instance_id": INSTANCE, "ally_id": ally,
-            "sign_pubkey": key, "proof": proof, "now_ms": now, "status": want,
-        })
+        invite_to(name, INVITE_EMAIL, ally, key, proof, now, want)
     };
     let end = LINK_EXPIRES;
     json!({
@@ -399,6 +410,8 @@ fn link_proof_vectors() -> Value {
             "key_input_hex": hex::encode(invite_input),
             "key_hex": hex::encode(invite_key),
             "text": invite_text,
+            "typed_email": INVITE_TYPED,
+            "email": INVITE_EMAIL,
             "ally_id": ALLY_A,
             "ally_sign_pubkey": ally_key,
             "statement_hex": hex::encode(
@@ -416,8 +429,11 @@ fn link_proof_vectors() -> Value {
             enroll_case("a stretched expiry", INSTANCE, device_key, &later, end, "invalid"),
             enroll_case("an invite proof", INSTANCE, ally_key, &invite, end, "invalid"),
             invite_case("invite", ALLY_A, ally_key, &invite, end, "valid"),
-            invite_case("invite, last moment", ALLY_A, ally_key, &invite, end + 30 * DAY, "valid"),
-            invite_case("invite, too late", ALLY_A, ally_key, &invite, end + 30 * DAY + 1, "expired"),
+            invite_case("invite, last moment", ALLY_A, ally_key, &invite, end + 7 * DAY, "valid"),
+            invite_case("invite, too late", ALLY_A, ally_key, &invite, end + 7 * DAY + 1, "expired"),
+            invite_to("invite, the address as typed", INVITE_TYPED, ALLY_A, ally_key, &invite, end, "valid"),
+            invite_to("a link made for another address", "ally.b@example.org", ALLY_A, ally_key, &invite, end, "invalid"),
+            invite_to("not an address", "", ALLY_A, ally_key, &invite, end, "invalid"),
             invite_case("another ally", ALLY_B, ally_key, &invite, end, "invalid"),
             invite_case("another ally key", ALLY_A, device_key, &invite, end, "invalid"),
             invite_case("an enroll proof", ALLY_A, device_key, &enroll, end, "invalid"),
@@ -435,7 +451,8 @@ fn link_proof_status(seed: &AccountSeed, me: &UserId, c: &Value) -> LinkProofSta
         "enroll" => verify_enroll_proof(seed, &inst, me, &key, &proof, now),
         "invite" => {
             let ally = UserId::new(c["ally_id"].as_str().unwrap());
-            verify_invite_proof(seed, &inst, me, &ally, &key, &proof, now)
+            let email = c["email"].as_str().unwrap();
+            verify_invite_proof(seed, &inst, me, &ally, email, &key, &proof, now)
         }
         other => panic!("{other}"),
     }
@@ -504,6 +521,46 @@ fn person_status_cases() -> Value {
             .collect(),
     )
 }
+
+/// Inputs for `normalize_email`: the web app's `normalizeEmail` must do the
+/// same with each, since an invitation link's secret names the address
+/// (PROTOCOL.md §5.3).
+const EMAILS: &[&str] = &[
+    "sam@example.org",
+    "  Sam.Lee+Faro@Example.ORG\t\n",
+    // White space Rust and JavaScript trim, and some only one of them does.
+    "\u{a0}sam@example.org\u{2003}",
+    "\u{85}sam@example.org\u{85}",
+    "\u{feff}sam@example.org",
+    // Lowercasing beyond ASCII.
+    "ÉMILIE@example.org",
+    "ΟΔΟΣ@example.org",
+    "\u{130}pek@example.org",
+    "\u{212a}im@example.org",
+    "sam@EXAMPLE-2.org",
+    "sam@\u{212a}.org",
+    "a@b.c",
+    "\"a@b\"@example.org",
+    "",
+    "sam",
+    "@example.org",
+    "sam@",
+    "sam@localhost",
+    "sam@.c",
+    "sam@example..org",
+    "sam@.example.org",
+    "sam@example.org.",
+    "sam@exam_ple.org",
+    "sam@éxample.org",
+    "sa m@example.org",
+    "sa\u{0}m@example.org",
+    "sa\u{9f}m@example.org",
+    "sam@example.org, pat@example.org",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.org",
+    "éééééééééééééééééééééééééééééééé@example.org",
+    "éééééééééééééééééééééééééééééééééa@example.org",
+];
 
 /// Inputs for `sanitize_ally_name`: the web app's `sanitizeAllyName` must
 /// produce exactly what Rust does for each.
@@ -1440,6 +1497,10 @@ fn generate() -> Value {
         "ally_names": ALLY_NAMES
             .iter()
             .map(|n| json!({ "input_hex": hex::encode(n), "output": sanitize_ally_name(n) }))
+            .collect::<Vec<_>>(),
+        "emails": EMAILS
+            .iter()
+            .map(|e| json!({ "input_hex": hex::encode(e), "output": normalize_email(e) }))
             .collect::<Vec<_>>(),
         "device_endorsement": {
             "signed": signed_json(de.clone(), ms.sign(&de)),

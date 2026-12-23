@@ -23,6 +23,8 @@ export {
 	approvalWay,
 	BY_LINK,
 	codeForAlly,
+	linkShared,
+	listedWithOtherKey,
 	planApproval,
 	type ApprovalTarget,
 	type ApprovalWay,
@@ -33,8 +35,9 @@ export {
 /**
  * Approve `ally`: their endorsement (this account's existing one if it
  * verifies, else a new one for `shown`: the key whose code the member just
- * confirmed, or `BY_LINK` for the key the ally's link proof names) and the recipient list with them added (`base` and `names`,
- * the list the page showed). `existing` defaults to this account's loaded
+ * confirmed, or `BY_LINK` for the key the ally's link proof names) and the
+ * recipient list with them added (`base` and `names`, the list the page
+ * showed). `existing` defaults to this account's loaded
  * endorsement of the ally (endorsements.svelte.ts). Throws on failure; see
  * [approveErrorMessage].
  */

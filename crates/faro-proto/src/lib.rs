@@ -16,6 +16,7 @@ pub mod api;
 pub mod block;
 pub mod body;
 pub mod crockford;
+pub mod email;
 pub mod encoding;
 pub mod event;
 pub mod group;

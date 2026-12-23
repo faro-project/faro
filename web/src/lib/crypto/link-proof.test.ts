@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { accountKeysFromSeed, wipeAccountKeys } from './account.ts';
 import { b64, unb64 } from './bytes.ts';
+import { normalizeEmail } from './email.ts';
 import {
 	ENROLL_PROOF_GRACE_MS,
 	INVITE_PROOF_GRACE_MS,
@@ -14,6 +15,7 @@ import {
 	LINK_SECRET_TEXT_LEN,
 	makeLinkSecret,
 	parseLinkSecret,
+	sharedNonces,
 	verifyEnrollProof,
 	verifyInviteProof,
 	type LinkProof,
@@ -24,6 +26,8 @@ const NOW = 1_790_000_000_000;
 const EXPIRES = NOW + 600_000;
 const INST = 'inst_a';
 const ALLY = 'usr_b';
+const BOB = 'bob@example.org';
+const INVITE = { invite: BOB };
 const me = accountKeysFromSeed('usr_a', new Uint8Array(32).fill(7));
 const sameIdOtherSeed = accountKeysFromSeed('usr_a', new Uint8Array(32).fill(6));
 const sameSeedOtherId = accountKeysFromSeed('usr_c', new Uint8Array(32).fill(7));
@@ -43,7 +47,7 @@ function link(purpose: LinkPurpose) {
 
 test('proofs verify until the grace ends', () => {
 	assert.equal(ENROLL_PROOF_GRACE_MS, 86_400_000);
-	assert.equal(INVITE_PROOF_GRACE_MS, 2_592_000_000);
+	assert.equal(INVITE_PROOF_GRACE_MS, 604_800_000);
 	const l = link('enroll');
 	const e = l.enrollProof(INST, pk);
 	assert.equal(e.nonce, l.nonce);
@@ -53,8 +57,8 @@ test('proofs verify until the grace ends', () => {
 	assert.equal(enroll(EXPIRES + ENROLL_PROOF_GRACE_MS), 'valid');
 	assert.equal(enroll(EXPIRES + ENROLL_PROOF_GRACE_MS + 1), 'expired');
 
-	const i = link('invite').inviteProof(INST, me.userId, ALLY, pk);
-	const invite = (now: number) => verifyInviteProof(me, INST, ALLY, PK, i, now);
+	const i = link(INVITE).inviteProof(INST, me.userId, ALLY, pk);
+	const invite = (now: number) => verifyInviteProof(me, INST, ALLY, BOB, PK, i, now);
 	assert.equal(invite(NOW), 'valid');
 	assert.equal(invite(EXPIRES + INVITE_PROOF_GRACE_MS), 'valid');
 	assert.equal(invite(EXPIRES + INVITE_PROOF_GRACE_MS + 1), 'expired');
@@ -73,14 +77,14 @@ test('an enroll proof is for one account, instance and key', () => {
 });
 
 test('an invite proof is for one account, instance, ally and key', () => {
-	const l = link('invite');
+	const l = link(INVITE);
 	const p = l.inviteProof(INST, me.userId, ALLY, pk);
-	assert.equal(verifyInviteProof(me, INST, ALLY, PK, p, NOW), 'valid');
-	assert.equal(verifyInviteProof(me, INST, ALLY, b64(pk2), p, NOW), 'invalid');
-	assert.equal(verifyInviteProof(me, INST, 'usr_d', PK, p, NOW), 'invalid');
-	assert.equal(verifyInviteProof(me, 'inst_b', ALLY, PK, p, NOW), 'invalid');
-	assert.equal(verifyInviteProof(sameIdOtherSeed, INST, ALLY, PK, p, NOW), 'invalid');
-	assert.equal(verifyInviteProof(sameSeedOtherId, INST, ALLY, PK, p, NOW), 'invalid');
+	assert.equal(verifyInviteProof(me, INST, ALLY, BOB, PK, p, NOW), 'valid');
+	assert.equal(verifyInviteProof(me, INST, ALLY, BOB, b64(pk2), p, NOW), 'invalid');
+	assert.equal(verifyInviteProof(me, INST, 'usr_d', BOB, PK, p, NOW), 'invalid');
+	assert.equal(verifyInviteProof(me, 'inst_b', ALLY, BOB, PK, p, NOW), 'invalid');
+	assert.equal(verifyInviteProof(sameIdOtherSeed, INST, ALLY, BOB, PK, p, NOW), 'invalid');
+	assert.equal(verifyInviteProof(sameSeedOtherId, INST, ALLY, BOB, PK, p, NOW), 'invalid');
 	// The holder named another instance, member, ally or key.
 	for (const q of [
 		l.inviteProof('inst_b', me.userId, ALLY, pk),
@@ -88,15 +92,43 @@ test('an invite proof is for one account, instance, ally and key', () => {
 		l.inviteProof(INST, me.userId, 'usr_d', pk),
 		l.inviteProof(INST, me.userId, ALLY, pk2)
 	]) {
-		assert.equal(verifyInviteProof(me, INST, ALLY, PK, q, NOW), 'invalid');
+		assert.equal(verifyInviteProof(me, INST, ALLY, BOB, PK, q, NOW), 'invalid');
 	}
 });
 
+// Two people are invited, and the first makes a proof that names the
+// second's account with a key of her own.
+test('a link sent to one person proves nothing for another', () => {
+	const check = (email: string, p: LinkProof) =>
+		verifyInviteProof(me, INST, ALLY, email, PK, p, NOW);
+	const olga = link({ invite: 'olga@example.org' }).inviteProof(INST, me.userId, ALLY, pk);
+	assert.equal(check(BOB, olga), 'invalid');
+	assert.equal(check('olga@example.org', olga), 'valid');
+	// However it was typed.
+	const bob = link({ invite: '  Bob@Example.ORG ' }).inviteProof(INST, me.userId, ALLY, pk);
+	assert.equal(check(BOB, bob), 'valid');
+	for (const bad of ['', 'bob', 'bob@example.org x', undefined as unknown as string]) {
+		assert.equal(check(bad, bob), 'invalid');
+		assert.throws(() => makeLinkSecret(me, { invite: bad }, INST, EXPIRES, NOW));
+	}
+	assert.equal(normalizeEmail('a\ud800@example.org'), null);
+});
+
+test('a nonce that two of those waiting carry is found', () => {
+	const at = (nonce: unknown) => ({
+		link_proof: { nonce, expires_at_ms: 1, tag: '' } as LinkProof
+	});
+	assert.deepEqual([...sharedNonces([])], []);
+	assert.deepEqual([...sharedNonces([at('a'), at('b'), {}, { link_proof: null }, {}])], []);
+	assert.deepEqual([...sharedNonces([at('a'), at('b'), at('a'), at('a')])], ['a']);
+	assert.deepEqual([...sharedNonces([at(undefined), at(undefined)])], []);
+});
+
 test('a link of one purpose proves nothing for the other', () => {
-	const e = link('invite').enrollProof(INST, pk);
+	const e = link(INVITE).enrollProof(INST, pk);
 	assert.equal(verifyEnrollProof(me, INST, PK, e, NOW), 'invalid');
 	const i = link('enroll').inviteProof(INST, me.userId, ALLY, pk);
-	assert.equal(verifyInviteProof(me, INST, ALLY, PK, i, NOW), 'invalid');
+	assert.equal(verifyInviteProof(me, INST, ALLY, BOB, PK, i, NOW), 'invalid');
 });
 
 test('a changed or malformed proof is invalid, even when it is late', () => {

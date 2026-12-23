@@ -51,6 +51,11 @@ pub const MAX_INSTANCE_NAME: usize = 100;
 pub enum EnrollError {
     #[error(transparent)]
     Client(#[from] ClientError),
+    /// The instance refused the code: unknown, used or expired, which it
+    /// doesn't tell apart. A used one can mean that somebody else got the
+    /// link first, so the words say where to look (PROTOCOL.md §5.3).
+    #[error("the code didn't work: each code works once, for 10 minutes. If you didn't use it yourself, someone else may have. Open Computers in the Faro web app and remove any device you don't recognise, then make a new code")]
+    CodeRefused,
     #[error(transparent)]
     Outbox(#[from] OutboxError),
     #[error("the instance's discovery document is not acceptable: {0}")]
@@ -238,7 +243,12 @@ pub async fn register(
         client_version: reg.client_version.to_owned(),
         link_proof,
     };
-    let resp = client.enroll(&req).await?;
+    let resp = client.enroll(&req).await.map_err(|e| match e {
+        ClientError::Api { ref code, .. } if code == "invalid_enroll_code" => {
+            EnrollError::CodeRefused
+        }
+        e => e.into(),
+    })?;
     if resp.instance_id != info.well_known.instance_id {
         return Err(EnrollError::InvalidResponse(
             "instance id differs from the discovery document".into(),
