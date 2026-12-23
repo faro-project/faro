@@ -5,8 +5,8 @@
 // signed, and the member-signed endorsement of each device. Here, in order:
 //
 // 1. each device's endorsement against the member's signing key, which the
-//    viewer holds themselves (the member) or compared by safety code (an
-//    ally), never only because the server said so;
+//    viewer holds themselves (the member) or checked by safety code or
+//    private link (an ally), never only because the server said so;
 // 2. each item's header signature against its endorsed device key, and the
 //    feed's plain fields against the header;
 // 3. once its content is fetched, the ciphertext against the header's
@@ -44,7 +44,7 @@ import type { ChainLink, DailyReport, FeedEntry } from '../types.ts';
 
 /**
  * Where the member key came from: the viewer's own (`own`), one an ally
- * compared by safety code (`checked`), one the server reports that the
+ * checked by safety code or private link (`checked`), one the server reports that the
  * ally hasn't compared (`unchecked`), or the one the ally compared although
  * the server now reports another (`changed`).
  */
@@ -56,8 +56,8 @@ export interface MemberKey {
 }
 
 /**
- * The key an ally checks against: the one they compared by safety code if
- * they did (even when the server now reports another), else the server's,
+ * The key an ally checks against: the one they checked by safety code or
+ * private link if they did (even when the server now reports another), else the server's,
  * marked unchecked.
  */
 export function allyMemberKey(served: string | null, compared: string | null): MemberKey | null {

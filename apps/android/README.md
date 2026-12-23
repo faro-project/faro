@@ -100,8 +100,8 @@ look healthy while it checks less.
 ## Setting up a phone
 
 1. Install the APK and open Faro.
-2. In your Faro web app open Computers, choose Add a device and create an enrollment code. On the
-   phone tap Open in Faro, or copy the link, choose "Enroll this phone" in Faro and paste it (or the
+2. In your Faro web app open Computers, choose Add a device, and keep the page open. On the phone tap
+   Open in Faro, or choose "Enroll this phone" in Faro and scan the QR code or paste the link (or the
    address and the code). Check the instance name, then confirm with your screen lock.
 3. If the page you made the link on is still open, it approves the phone by itself. Otherwise open
    Computers in the web app and choose Approve. If you typed the address and the code, or the web app

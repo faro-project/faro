@@ -77,8 +77,8 @@ Our server stores the following. Some of it is shown to our admins in Faro's adm
 | What | Details | Shown in the admin console? |
 |---|---|---|
 | **Your account** | Your email address, the name you chose, your roles (member, ally, admin), when the account was created, when you last signed in, and whether it is disabled or being deleted | Yes |
-| **Who is connected to whom** | Which members have which allies, invitations, and the member's signed list of allies over time | No, but it is in the database |
-| **Your computers and phones** (members) | Each device's name (its computer name, unless you chose another at setup), its operating system, the Faro version, when it was added and approved, when it last checked in, and what it last reported (for example in use, idle, locked, asleep or shutting down) | Partly: the number of devices each person has and when they last checked in |
+| **Who is connected to whom** | Which members have which allies, invitations, the member's signed list of allies over time, and, while an ally waits for approval, a proof that they used the member's private link. We can't check the proof or learn the link's secret from it | No, but it is in the database |
+| **Your computers and phones** (members) | Each device's name (its computer name, unless you chose another at setup), its operating system, the Faro version, when it was added and approved, when it last checked in, and what it last reported (for example in use, idle, locked, asleep or shutting down). If it was added with an enrollment link, also a proof that it had that link, which we can't check or learn the link's secret from | Partly: the number of devices each person has and when they last checked in |
 | **Activity records** | For each thing a computer reports: when it happened, what *kind* of thing it was (for example a flag, a tamper signal, a settings change or a pause) and how urgent it was (none, normal or urgent), plus a digital signature. Not what it was about | No, but it is in the database |
 | **Encrypted reports and details** | The encrypted contents described in section 3, with their size and when they arrived. We can't read them | Only total storage used |
 | **Alerts** | Alerts raised by computers or by the server itself (for example a computer that stopped checking in, missing records, or an account being disabled or deleted), with when they happened and how urgent they were | No, but it is in the database |
@@ -113,7 +113,7 @@ Faro sends email for sign-in links, invitations and notifications. Emails never 
 - **Reach outs:** when someone reaches out to a person, they are emailed "*Name* is reaching out on *instance*", with a line asking them to open Faro. It never says what was written or names a group.
 - **Groups:** invitations, meeting reminders (if the person asked for email) and group notices. They never name the group; they say something like "a group on our instance". Group notices follow each person's notification choices.
 - **Account changes:** when an account is disabled, re-enabled, being deleted, or a deletion is cancelled, the email says so in words, names the people concerned and gives the dates.
-- **Invitations:** the name of the person who invited you and our instance's name.
+- **Invitations:** the name of the person who invited you and our instance's name. If a member chooses to send an ally the link themself, we email the ally no invitation. We email the member when the ally accepts.
 - **Sign-in links:** a link that works once, for 15 minutes.
 
 ### Push notifications to the Faro Ally app
@@ -160,7 +160,7 @@ Faro deletes old data automatically, once a day. These are our settings:
 
 ## 7. Who can see your information
 
-- **The allies a member chose.** They can unlock and read the member's reports and alerts, from the time the member approved them. Members approve each ally themselves. Faro asks them to compare a safety code with the ally first, in person or on a call.
+- **The allies a member chose.** They can unlock and read the member's reports and alerts, from the time the member approved them. Members approve each ally themselves. Faro first makes sure that the ally's keys are really theirs: through a private link the member sent the ally themself, or by asking the two of them to compare a safety code, in person or on a call. A private link proves this only if we couldn't read it on the way, which is why Faro tells members not to send it by email.
 - **The member.** A member sees everything their allies see about them.
 - **Other allies of the same member.** Allies may see each other's names, for example when an ally is added, removed or deletes their account.
 - **Members you are an ally for** see your name and email address.

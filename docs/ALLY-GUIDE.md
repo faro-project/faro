@@ -24,7 +24,7 @@ That last part is the point. Faro exists to make honest conversations easier, no
 
 ---
 
-*Checked against the code on 2026-11-29, for `0.1.1-beta.1`.*
+*Checked against the code on 2026-11-29, for `0.1.1-beta.1`. Sections 2 and 4 were checked again on 2026-12-23, for `0.8.2-beta.1`.*
 
 ## 1. A few words you'll see
 
@@ -37,14 +37,20 @@ That last part is the point. Faro exists to make honest conversations easier, no
 - **Recovery code:** a long code Faro makes for you, as a spare key. It always opens your keys. If you forget your passphrase, the recovery code unlocks things instead. You can get a new one in **Settings**.
 - **Passkey:** a way to open your keys in a browser, with your device's own check (such as a fingerprint, face or PIN) instead of typing. Save it in your phone's or computer's own passkeys, or on a security key: passkeys kept in some password managers, such as Bitwarden, can't open your keys yet, and Faro says so if you try.
 - **Web filter:** the part of Faro that blocks websites a member chose, on a computer or an iPhone. It answers the device's name lookups (DNS: the step where a browser turns `example.com` into an address) and refuses blocked names. A **blocked lookup** is one of those refusals.
-- **Safety code:** the 60 digits (12 groups of 5) that you and the member compare, to make sure the member is approving *you* and not an impostor. You compare one code for the two of you, once. It is the same on both screens. It is not the 16-character **fingerprint** that identifies a key, which you may see under **Settings → Your keys**.
+- **Private link:** an invitation link the member sends you themself, in a text or a messenger, or as a QR code you scan. It proves to each of you that the other's keys are real, so there is usually nothing to compare.
+- **Safety code:** the 60 digits (12 groups of 5) that you and the member compare when you didn't use a private link, to make sure the member is approving *you* and not an impostor. You compare one code for the two of you, once. It is the same on both screens. It is not the 16-character **fingerprint** that identifies a key, which you may see under **Settings → Your keys**.
 
 ## 2. Accepting the invitation
 
-You'll get an email with the subject **"*Name* invited you to be their ally on *instance*"**. Sometimes the member sends you the link themselves instead. Either way, it only works for the email address it was sent to, for 7 days, and only once.
+The invitation reaches you in one of two ways:
 
-1. **Open the link** in the email. The page says **"You're invited to *instance*"**.
-2. **Sign in.** Click **Sign in with *your email***, then **Email me a sign-in link**. There is no password: Faro emails you a link instead. Open that link within 15 minutes, on the same computer and browser. The page it opens says you opened a sign-in link: click **Sign in** on it. That brings you back to the invitation. (If it doesn't, open the invitation link from the first email again.)
+- **The member sends you a private link themself,** in a text or a messenger, or as a QR code you scan with your phone. Keep that link to yourself, and don't put it in an email.
+- **Faro emails you,** with the subject **"*Name* invited you to be their ally on *instance*"**.
+
+Either way, it only works for the email address the member typed, for 7 days, and only once. If you have both, use the one the member sent you themself.
+
+1. **Open the link** in the message or email, or scan the code. The page says **"You're invited to *instance*"**.
+2. **Sign in.** Click **Sign in with *your email***, then **Email me a sign-in link**. There is no password: Faro emails you a link instead. Open that link within 15 minutes, on the same computer and browser. The page it opens says you opened a sign-in link: click **Sign in** on it. That brings you back to the invitation. (If it doesn't, open the invitation link again: the one you started from, not the sign-in email.)
 3. **Make your keys.** The first time, the page shows **"Make your keys"**. Read [section 3](#3-your-keys-and-recovery-code) first. Choose how your keys open:
    - A **Passphrase**, typed twice (under **Type it again**). It must be at least 10 characters.
    - Or, if this device has a fingerprint or face check in the Faro Ally app, or a passkey in a browser, click the link that says so, for example **Use a passkey instead, with no passphrase**. Then no passphrase is needed.
@@ -54,7 +60,10 @@ You'll get an email with the subject **"*Name* invited you to be their ally on *
 5. **Accept.** The page now shows **Your name** and the button **Accept *Name*'s invitation**:
    - Type **Your name** as the member knows you. They see it when they approve you, and the member signs it into the list of people their devices report to, so their iPhone shows it too. If you change your name later, their phone shows the new one after the member next changes their allies.
    - Click **Accept *Name*'s invitation**.
-6. **Compare the safety code** with the member. The page now says **"Invitation accepted"** and shows a long row of numbers. See [section 4](#4-comparing-the-safety-code).
+6. **Answer one question, or compare the safety code.** The page now says **"Invitation accepted"**.
+   - **If you opened a private link,** it asks **"Did *Name* send you this link themself?"** It means the invitation link you opened first, not the email you got to sign in. Choose **Yes** only if *Name* sent it to you in a message or showed you the code, then click **Continue**. The page says **"You're done, and there is nothing to compare."** If it came in an email, even one with their name on it, choose **No**. If you can't remember, choose **I'm not sure**. Neither is a problem: you compare a safety code instead.
+   - **If Faro emailed you the invitation,** or you chose **No** or **I'm not sure**, the page shows a long row of numbers. That is the safety code. See [section 4](#4-comparing-the-safety-code).
+7. **Wait for the member to approve you.** Faro emails you when they do.
 
 Until the member approves you, you see nothing about them, and the **Supporting** page lists them under **Waiting for approval**.
 
@@ -65,6 +74,17 @@ Until the member approves you, you see nothing about them, and the **Supporting*
 - **"You're signed in as … but this invitation is for …"**: you signed in with a different email address. Click **Sign out and switch** and sign in with the address the invitation was sent to.
 - **"This invitation no longer works"**: it expired, was already used, or the link was cut short when copying it. Ask the member to send a new one.
 - **No sign-in email?** Check your spam folder. On the sign-in page, **Send another link** tries again.
+- **You closed the page before you answered the question?** Faro doesn't ask it again. Compare the safety code instead ([section 4](#4-comparing-the-safety-code)).
+- **"…the link couldn't be checked just now"**: click **Check again**.
+
+### If the page says "Stop here"
+
+After you accept with a private link, Faro checks that the link and your instance agree about whose keys are the member's. If they don't, the page says **"Stop here"** and **"This link doesn't match the keys this server lists for *Name*."** Nothing was signed or sent with your keys.
+
+1. **Don't go on.** Close the page.
+2. **Tell the member, in person or on a call.** Don't use Faro or email for this. Read them what the page said.
+3. **Ask them not to approve you yet,** even if their **Allies** page offers it.
+4. **Find out why together.** There is one harmless reason: the member replaced their keys after making the link. If they did, they can click **Decline** next to your name and invite you again with a new link. If they didn't, someone may have changed the link, or your instance may be giving you the wrong keys for them. Until you know, don't trust anything your instance shows you as theirs.
 
 ## 3. Your keys and recovery code
 
@@ -109,7 +129,7 @@ If you lose your recovery code and every other way to open your keys (your passp
 2. Open **Settings** and find **Replace lost keys** (the unlock screen links to it too, under **Lost your recovery code too?**). Click **Replace my keys…** and read what it will do.
 3. **Confirm it's you.** Click **Confirm it's you**. Faro emails you a sign-in link, because this needs a sign-in from the last 10 minutes. Open it, and you're back on the same card.
 4. **Choose how the new keys are locked:** a passphrase, or none. Tick the box that says you can't unlock your keys, and click **Replace my keys**. Faro shows a **new recovery code** once. Save it, tick **I have saved my recovery code somewhere safe**, and click **Continue**.
-5. **Compare safety codes again** with each member ([section 4](#4-comparing-the-safety-code)). Your code is new, because your keys are. It's on **People you support**, under **Waiting for approval**. When a member has approved you, you see what they share from then on.
+5. **Compare safety codes again** with each member ([section 4](#4-comparing-the-safety-code)). Your code is new, because your keys are. New keys always need this, even if you first accepted with a private link. It's on **People you support**, under **Waiting for approval**. When a member has approved you, you see what they share from then on.
 
 What happens when you replace your keys:
 
@@ -125,12 +145,24 @@ If you only want to stop being someone's ally, you can do that without your keys
 
 ## 4. Comparing the safety code
 
-When you accept, the member has to approve you. Before they do, the two of you compare a **safety code**: 12 groups of 5 numbers that both of your screens show. If the numbers match, the member knows the person they are approving is really you, and that nobody (not even someone who broke into the instance) has slipped in their own key instead.
+When you accept, the member has to approve you. Before they do, Faro makes sure that the person they are approving is really you, and that nobody (not even someone who broke into the instance) has slipped in their own key instead. There are two ways, and you need only one of them.
+
+- **A private link.** If the member sent you the link themself, and you answered **Yes** when the page asked, you're done. You can skip the rest of this section. The link carried a secret that your instance never saw, so it stands in for the comparison. That works only because the link came straight from the member. If the people who run your instance could read it on the way, for example in an email, it would prove nothing.
+- **A safety code:** 12 groups of 5 numbers that both of your screens show. You compare it when:
+  - Faro emailed you the invitation;
+  - you answered **No** or **I'm not sure**, or closed the page before you answered;
+  - the page says your instance didn't take the proof from your link;
+  - you became someone's ally through a group ([section 10](#10-groups));
+  - you or the member replaced your keys.
+
+If you opened a private link but are comparing anyway, **tell the member first**. Their page may offer to approve you with no code. Ask them to click **Compare the safety code instead**, because once they have approved you, their Allies page no longer shows the code.
+
+To compare the code:
 
 1. **Meet in person or call each other.** Don't send the code by email or text message: the point is to hear it from each other.
 2. **Read your code out loud.** You find it on the **"Invitation accepted"** page, on the **Supporting** page under **Waiting for approval** (unlock your keys first if it asks), or later in the **Safety code** tab on the member's page.
-3. **The member checks it** against the code on their screen (on their **Allies** page, under **Compare codes and approve**), ticks that it is the same, and clicks **Approve *your name***.
-4. **On your side, click We compared it and it matches.** The code then shows **✓ Checked**. From then on you are shown as verified to each other everywhere: as an ally, as the person they support, in groups and on messages. It counts on every device you use.
+3. **The member checks it** against the code on their screen (on their **Allies** page, under **Compare codes and approve** or **Compare the safety code instead**), ticks that it is the same, and clicks **Approve *your name***.
+4. **On your side, click We compared it and it matches.** The code then shows **✓ Checked**. From then on Faro shows **Keys checked** beside their name wherever you are linked, and they see the same beside yours. It counts on every device you use. A private link does the same.
 
 You compare one code for the two of you. If you are each other's ally, you compare it once, not twice.
 
@@ -157,10 +189,10 @@ You only see things from after the member approved you. Older items say **"Not s
 
 ### Is it really from their computer?
 
-Each computer signs what it sends, and the member's key vouches for each computer. Your browser checks every item against the key you compared in the safety code ([section 4](#4-comparing-the-safety-code)), so your instance can't make up an item, change one, or quietly drop one without it showing:
+Each computer signs what it sends, and the member's key vouches for each computer. Your browser checks every item against the member's key, which you checked with a private link or a safety code ([section 4](#4-comparing-the-safety-code)), so your instance can't make up an item, change one, or quietly drop one without it showing:
 
 - **✓ Every event and report below is signed by one of their computers, and their history has no gaps** means everything checked out.
-- **Unconfirmed** next to items, and a note at the top, means you haven't compared safety codes with this person yet. The items may be real, but nothing proves your instance didn't make them up. Compare the codes.
+- **Unconfirmed** next to items, and a note at the top, means you haven't checked this person's keys yet, with a private link or a safety code. The items may be real, but nothing proves your instance didn't make them up. Compare the safety code: yours is in the **Safety code** tab.
 - **Not verified** means the item isn't what the member's computer signed. Its details aren't shown. Ask the member, and tell whoever runs the server.
 - **The history the server provided has gaps** lists events from a computer that are missing, or that your instance holds but didn't list. A computer that couldn't send for a long time can lose events too; your instance then also shows a **chain gap** alert. A **chain gap** alert after your instance was restored from a backup is also expected: the operator should have warned you. Either way, it is worth a conversation.
 
