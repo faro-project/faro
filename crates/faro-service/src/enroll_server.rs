@@ -260,7 +260,12 @@ fn fail(kind: FailureKind, detail: impl Into<String>) -> Refused {
 }
 
 fn failure(e: &EnrollError) -> Refused {
-    fail(failure_kind(e), e.to_string())
+    let detail = match e {
+        // The agent says it in its own words; a detail would repeat them.
+        EnrollError::CodeRefused => String::new(),
+        e => e.to_string(),
+    };
+    fail(failure_kind(e), detail)
 }
 
 impl EnrollService {
@@ -561,9 +566,6 @@ impl EnrollService {
 pub fn failure_kind(e: &EnrollError) -> FailureKind {
     match e {
         EnrollError::Client(c) => match c {
-            ClientError::Api { code, .. } if code == "invalid_enroll_code" => {
-                FailureKind::WrongCode
-            }
             ClientError::Api { status, .. } if *status == StatusCode::UNAUTHORIZED => {
                 FailureKind::WrongCode
             }
@@ -575,6 +577,7 @@ pub fn failure_kind(e: &EnrollError) -> FailureKind {
             ClientError::Json(_) | ClientError::TooLarge { .. } => FailureKind::NotFaro,
             _ => FailureKind::Failed,
         },
+        EnrollError::CodeRefused => FailureKind::WrongCode,
         EnrollError::InvalidInstance(_) => FailureKind::NotFaro,
         EnrollError::Declined => FailureKind::InstanceChanged,
         EnrollError::MemberKeyMismatch { .. } => FailureKind::MemberKeyMismatch,
@@ -935,7 +938,7 @@ mod tests {
             })
         };
         assert_eq!(
-            failure_kind(&api(401, "invalid_enroll_code")),
+            failure_kind(&EnrollError::CodeRefused),
             FailureKind::WrongCode
         );
         assert_eq!(failure_kind(&api(503, "x")), FailureKind::Unreachable);
