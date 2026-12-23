@@ -24,8 +24,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Enrolls this phone: a `faro://enroll?...` link (tapped, or pasted with an address and code), the
- * instance's name for the member to confirm, the screen lock, the device's fingerprint to compare in
- * the web app, then waiting for approval. A QR code the web app shows can be scanned instead of pasting the link.
+ * instance's name for the member to confirm, the screen lock, then waiting for approval in the web app,
+ * which needs the device's fingerprint compared only when the link carried no secret (PROTOCOL.md §5.3).
+ * A QR code the web app shows can be scanned instead of pasting the link.
  *
  * The Rust core does the work (`preview_enrollment`, `enroll`, `poll_approval`); these calls use the
  * network, so they run on a worker thread.
@@ -158,7 +159,11 @@ class EnrollActivity : ComponentActivity() {
                 val device = FaroCore.get(this).enroll(link, name)
                 Leaving.clear(this)
                 MonitorService.start(this)
-                runOnUiThread { if (!isDestroyed) ui = EnrollUi.Waiting(device.deviceFingerprint) }
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        ui = EnrollUi.Waiting(device.deviceFingerprint, linkProofSent = device.linkProofSent)
+                    }
+                }
                 startPolling()
             } catch (e: Exception) {
                 runOnUiThread { if (!isDestroyed) ui = EnrollUi.Failed(ErrorText.of(this, e)) }

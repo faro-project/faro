@@ -45,6 +45,7 @@ fn enrollment(member: &SigningKey) -> Enrollment {
         member_sign_pubkey: member.public(),
         device_name: "iPhone".into(),
         enrolled_at_ms: T0,
+        link_proof_sent: false,
     }
 }
 

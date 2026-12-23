@@ -40,6 +40,62 @@ async fn approved(
     (core, enrolled.device_id)
 }
 
+/// `link` with the secret the member's browser would add (`s`).
+fn with_secret(w: &World, link: &str) -> String {
+    let now = faro_core::Clock::wall_ms(&faro_core::SystemClock::new());
+    let s = faro_crypto::make_link_secret(
+        &w.member_keys.seed,
+        faro_crypto::LinkPurpose::Enroll,
+        &w.t.instance_id(),
+        &w.member,
+        now + 600_000,
+        now,
+    )
+    .unwrap();
+    format!("{link}&s={}", *s.to_text())
+}
+
+/// A link with a secret (`s`) sends a link proof, and the status then asks
+/// for no comparison, also after the app restarts and while the runtime
+/// waits. Without one, the member is told to compare.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_secret_makes_the_phone_send_a_proof() {
+    let w = World::new().await;
+    for sent in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let phone = FakePhone::new();
+        let core = phone_core(tmp.path(), phone.clone(), Some(explicit));
+        let mut link = w.link(Some(&w.member_key_id())).await;
+        if sent {
+            link = with_secret(&w, &link);
+        }
+        let c = core.clone();
+        let enrolled = blocking(move || {
+            c.preview_enrollment(link.clone())?;
+            c.enroll(link, DEVICE_NAME.into())
+        })
+        .await
+        .expect("enrolls");
+        assert_eq!(enrolled.link_proof_sent, sent);
+        let check = |core: &faro_android::FaroAndroid| {
+            let s = core.status();
+            assert_eq!(s.headline, "Waiting for approval in the web app");
+            let d = s.detail.unwrap();
+            assert_eq!(d.contains("choose Approve"), sent, "{d}");
+            assert_eq!(d.contains("the same key fingerprint"), !sent, "{d}");
+        };
+        check(&core);
+        drop(core);
+        let core = phone_core(tmp.path(), phone, Some(explicit));
+        check(&core);
+        core.start().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        check(&core);
+        let c = core.clone();
+        blocking(move || c.stop()).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enrolls_as_android_monitors_and_uploads_urgent_tamper() {
     support::init_logging();

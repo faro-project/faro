@@ -20,6 +20,16 @@ final class EnrollLinkTests: XCTestCase {
         XCTAssertEqual(link.code, "7Q2K-M9XD")
     }
 
+    func testKeepsTheLinkSecretForTheCore() throws {
+        let long = good + "&s=" + String(repeating: "A", count: 75)
+        XCTAssertEqual(try XCTUnwrap(EnrollLink(long)).text, long)
+        XCTAssertEqual(EnrollLinkFinder.find(in: "Here: \(long) thanks")?.text, long)
+        // Cut short in copying: the core enrolls without it.
+        XCTAssertNotNil(EnrollLink(good + "&s=AAAA"))
+        // Given twice: refused, as the core does.
+        XCTAssertNil(EnrollLink(long + "&s=AAAA"))
+    }
+
     func testRefusesWhatIsNotAnEnrollLink() {
         let bad = [
             "", "hello", "https://faro.example.org",
@@ -43,6 +53,30 @@ final class EnrollLinkTests: XCTestCase {
     func testFindsALinkInPastedText() {
         XCTAssertEqual(EnrollLinkFinder.find(in: "Here: \(good) thanks")?.code, "7Q2K-M9XD")
         XCTAssertNil(EnrollLinkFinder.find(in: "no link here"))
+    }
+}
+
+final class ApprovalTextTests: XCTestCase {
+    func testWithoutALinkProofTheMemberCompares() {
+        for checked in [true, false] {
+            let t = ApprovalText(linkProofSent: false, memberKeyChecked: checked)
+            XCTAssertEqual(t.title, "Waiting for you to approve")
+            XCTAssertTrue(t.compare.hasPrefix("Before you approve, check"))
+            XCTAssertTrue(t.showsMemberKey)
+        }
+    }
+
+    func testWithALinkProofNothingHasToBeCompared() {
+        let t = ApprovalText(linkProofSent: true, memberKeyChecked: true)
+        XCTAssertEqual(t.title, "Waiting for approval")
+        XCTAssertTrue(t.body.contains("by itself"))
+        XCTAssertTrue(t.body.contains("choose Approve"))
+        XCTAssertEqual(t.compare, "You only need this if the web app asks for a fingerprint.")
+        XCTAssertFalse(t.showsMemberKey)
+        // The member key is a check of its own, which the proof doesn't replace.
+        let unchecked = ApprovalText(linkProofSent: true, memberKeyChecked: false)
+        XCTAssertTrue(unchecked.showsMemberKey)
+        XCTAssertTrue(unchecked.compare.contains("Do check that the member key fingerprint"))
     }
 }
 

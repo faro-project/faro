@@ -402,6 +402,7 @@ async fn full_lifecycle_against_mock_instance() {
         client: ClientOptions::default(),
         // No `m` in the link: the CLI would show the safety code instead.
         member_key: None,
+        link_secret: None,
     };
     let mut shown = None;
     let enrollment = enroll::enroll(&dir, Arc::new(clock.clone()), &params, |info| {
@@ -722,6 +723,7 @@ async fn events_survive_a_failing_outbox() {
         device_name: "Test Laptop".into(),
         client: ClientOptions::default(),
         member_key: None,
+        link_secret: None,
     };
     enroll::enroll(&dir, Arc::new(clock.clone()), &params, |_| true)
         .await
@@ -934,6 +936,7 @@ async fn a_crashed_runs_timeline_reaches_the_report() {
         device_name: "Test Laptop".into(),
         client: ClientOptions::default(),
         member_key: None,
+        link_secret: None,
     };
     enroll::enroll(&dir, Arc::new(clock.clone()), &params, |_| true)
         .await

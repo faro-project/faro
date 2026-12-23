@@ -38,14 +38,16 @@ fn status(enrolled: bool) -> EnrollResponse {
         instance_name: enrolled.then(|| "Sam's Faro".into()),
         instance_url: enrolled.then(|| "https://faro.example.org/".into()),
         endorsed: false,
+        link_proof_sent: false,
     })
 }
 
-fn enrolled() -> EnrollResponse {
+fn enrolled(link_proof_sent: bool) -> EnrollResponse {
     EnrollResponse::Enrolled(EnrollDone {
         device_fingerprint: "0123456789abcdef".into(),
         member_fingerprint: "fedcba9876543210".into(),
         member_key_checked: true,
+        link_proof_sent,
     })
 }
 
@@ -175,7 +177,7 @@ fn run(svc: &FakeService, ui: &FakeUi, auth: &FakeAuthorizer, link: Option<&str>
 
 #[test]
 fn a_link_is_confirmed_then_enrolled_with_the_confirmed_identity() {
-    let svc = FakeService::start(vec![EnrollResponse::Preview(preview()), enrolled()]);
+    let svc = FakeService::start(vec![EnrollResponse::Preview(preview()), enrolled(false)]);
     let ui = FakeUi {
         confirm_answer: true,
         ..FakeUi::default()
@@ -209,6 +211,43 @@ fn a_link_is_confirmed_then_enrolled_with_the_confirmed_identity() {
         .starts_with("confirm [Enroll]: Enroll this computer with \u{201c}Sam's Faro\u{201d}?"));
     assert!(log[2].starts_with("message: This computer is enrolled"));
     assert!(log[2].contains("0123456789abcdef"));
+    assert!(log[2].contains("Before you approve, check"), "{}", log[2]);
+}
+
+/// A link with a secret (`s`) reaches the service whole, and the result
+/// asks for no comparison.
+#[test]
+fn a_link_with_a_secret_is_passed_on_whole_and_needs_no_comparison() {
+    let link = format!("{LINK}&m=0123456789abcdef&s={}", "A".repeat(75));
+    for pasted in [false, true] {
+        let mut answers = vec![EnrollResponse::Preview(preview()), enrolled(true)];
+        if pasted {
+            answers.insert(0, status(false));
+        }
+        let svc = FakeService::start(answers);
+        let ui = FakeUi {
+            pastes: RefCell::new([Some((format!(" {link}\n"), String::new()))].into()),
+            confirm_answer: true,
+            ..FakeUi::default()
+        };
+        let opened = (!pasted).then_some(link.as_str());
+        run(&svc, &ui, &FakeAuthorizer::default(), opened);
+        let reqs = svc.requests();
+        let targets: Vec<_> = reqs
+            .iter()
+            .filter_map(|r| match r {
+                EnrollRequest::Preview(t) | EnrollRequest::Enroll { target: t, .. } => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [&EnrollTarget::Link(link.clone()); 2]);
+        let log = ui.log.borrow();
+        let last = log.last().unwrap();
+        assert!(last.starts_with("message: This computer is enrolled"));
+        assert!(last.contains("choose Approve"), "{last}");
+        assert!(!last.contains("Before you approve"), "{last}");
+        assert!(last.contains("0123456789abcdef"), "{last}");
+    }
 }
 
 /// #255: an opened link may come from any web page. Until the person has

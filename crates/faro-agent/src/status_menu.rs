@@ -52,7 +52,12 @@ pub enum Enrollment {
     /// The computer is not enrolled: Faro monitors nothing.
     NotEnrolled,
     /// Enrolled, waiting for the member to approve it in the web app.
-    AwaitingApproval { name: String, url: String },
+    /// `link_proof_sent`: the web app can do so without a comparison.
+    AwaitingApproval {
+        name: String,
+        url: String,
+        link_proof_sent: bool,
+    },
     /// Enrolled and approved, but the agent's connection isn't up (the
     /// service is starting, or something is wrong).
     Approved { name: String, url: String },
@@ -70,7 +75,11 @@ impl Enrollment {
         let url = s.instance_url.clone().unwrap_or_default();
         match (s.enrolled, s.endorsed) {
             (false, _) => Enrollment::NotEnrolled,
-            (true, false) => Enrollment::AwaitingApproval { name, url },
+            (true, false) => Enrollment::AwaitingApproval {
+                name,
+                url,
+                link_proof_sent: s.link_proof_sent,
+            },
             (true, true) => Enrollment::Approved { name, url },
         }
     }
@@ -505,8 +514,26 @@ fn not_connected(e: &Enrollment) -> StatusMenu {
                 )),
             )
         },
-        Enrollment::AwaitingApproval { name, url } => {
+        Enrollment::AwaitingApproval {
+            name,
+            url,
+            link_proof_sent,
+        } => {
             let computers = web_app_url(url, "computers");
+            let how = if *link_proof_sent {
+                format!(
+                    "If the Faro page you made the link on is still open, it approves this \
+                     {COMPUTER} by itself within a few seconds. Otherwise, open the Computers \
+                     page of the web app and choose Approve. If it asks for a fingerprint, \
+                     compare it with the one this {COMPUTER} showed. Monitoring starts once the \
+                     computer is approved."
+                )
+            } else {
+                format!(
+                    "Open the Computers page of the web app, check that it shows the same code \
+                     this {COMPUTER} showed, and approve the computer. Monitoring starts then."
+                )
+            };
             StatusMenu {
                 fix: computers.clone().map(|url| Fix {
                     label: "Open the Computers Page\u{2026}".to_owned(),
@@ -516,9 +543,7 @@ fn not_connected(e: &Enrollment) -> StatusMenu {
                 ..plain(
                     "Waiting for approval in the web app",
                     Some(format!(
-                        "This {COMPUTER} is enrolled with {}. Open the Computers page of the \
-                         web app, check that it shows the same code this {COMPUTER} showed, \
-                         and approve the computer. Monitoring starts then.",
+                        "This {COMPUTER} is enrolled with {}. {how}",
                         instance(name)
                     )),
                 )
@@ -589,7 +614,7 @@ pub fn about(agent_version: &str, seen: &Seen) -> About {
             (m.instance_name.as_str(), m.instance_url.as_str())
         }
         Seen::NotConnected(
-            Enrollment::AwaitingApproval { name, url } | Enrollment::Approved { name, url },
+            Enrollment::AwaitingApproval { name, url, .. } | Enrollment::Approved { name, url },
         ) => (name.as_str(), url.as_str()),
         _ => ("", ""),
     };
@@ -1001,6 +1026,7 @@ mod tests {
             instance_name: enrolled.then(|| "Sam's Faro".into()),
             instance_url: enrolled.then(|| "https://faro.example.org".into()),
             endorsed,
+            link_proof_sent: false,
         }
     }
 
@@ -1016,7 +1042,20 @@ mod tests {
 
         let s = e(Ok(&enroll(true, false)));
         assert_eq!(s.line, "Waiting for approval in the web app");
-        assert!(s.hint.unwrap().contains("\u{201c}Sam's Faro\u{201d}"));
+        let hint = s.hint.unwrap();
+        assert!(hint.contains("\u{201c}Sam's Faro\u{201d}"));
+        assert!(hint.contains("the same code"), "{hint}");
+        let with_proof = EnrollStatus {
+            link_proof_sent: true,
+            ..enroll(true, false)
+        };
+        let p = e(Ok(&with_proof));
+        assert_eq!(p.line, s.line);
+        assert_eq!(p.fix, s.fix);
+        let hint = p.hint.unwrap();
+        assert!(hint.contains("approves this"), "{hint}");
+        assert!(hint.contains("choose Approve"), "{hint}");
+        assert!(!hint.contains("the same code"), "{hint}");
         assert_eq!(
             s.fix.unwrap().url,
             "https://faro.example.org/computers".to_owned()

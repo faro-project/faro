@@ -207,6 +207,7 @@ impl FaroCore {
                 device_name: &name,
                 client_version: env!("CARGO_PKG_VERSION"),
                 member_key: link.member_key.as_deref(),
+                link_secret: link.link_secret.as_ref(),
                 now_ms: self.clock.wall_ms(),
             },
         ))?;
@@ -231,6 +232,7 @@ impl FaroCore {
             device_fingerprint: shared::key_fingerprint(&key.public()),
             member_fingerprint: shared::key_fingerprint(&enrollment.member_sign_pubkey),
             instance_name: enrollment.instance_name.clone(),
+            link_proof_sent: enrollment.link_proof_sent,
         })
     }
 
