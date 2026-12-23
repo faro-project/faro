@@ -56,8 +56,8 @@ pub struct DeviceRow {
     pub last_hash: Option<Hash32>,
     /// The highest block list version the device has reported applying.
     pub block_list_applied: Option<u64>,
-    /// `LinkProof` JSON the device sent when it enrolled, if any. For its
-    /// owner only.
+    /// `LinkProof` JSON the device sent when it enrolled, if any, while it
+    /// waits for approval. For its owner only.
     pub link_proof: Option<String>,
 }
 
@@ -189,7 +189,8 @@ pub async fn activate<'e>(
     now_ms: i64,
 ) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
-        "UPDATE devices SET status = 'active', member_sig = $1, endorsed_at = $2
+        "UPDATE devices SET status = 'active', member_sig = $1, endorsed_at = $2,
+             link_proof = NULL
          WHERE id = $3 AND owner_user_id = $4 AND status = 'pending_endorsement'",
     )
     .bind(endorsement_json)
@@ -327,7 +328,7 @@ pub async fn remove<'e>(
     now_ms: i64,
 ) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
-        "UPDATE devices SET status = 'removed', removed_at = $1
+        "UPDATE devices SET status = 'removed', removed_at = $1, link_proof = NULL
          WHERE id = $2 AND owner_user_id = $3 AND status <> 'removed'",
     )
     .bind(now_ms)

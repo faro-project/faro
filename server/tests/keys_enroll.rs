@@ -299,8 +299,8 @@ async fn enrollment_validates_input_without_burning_the_code() {
     assert_eq!(r.error_code(), "device_key_in_use");
 }
 
-/// PROTOCOL.md §5.3: the instance keeps a device's link proof and serves it,
-/// as it came, to the device's owner only.
+/// PROTOCOL.md §5.3: the instance keeps a waiting device's link proof and
+/// serves it, as it came, to the device's owner only.
 #[tokio::test]
 async fn a_link_proof_is_served_to_the_devices_owner_only() {
     let t = TestApp::new().await;
@@ -354,11 +354,32 @@ async fn a_link_proof_is_served_to_the_devices_owner_only() {
         ),
         faro_crypto::LinkProofStatus::Valid
     );
-    // It stays after the approval, with the device still the owner's.
+    // It has done its work once the device is approved, and it goes.
+    let stored = "SELECT COUNT(*) FROM devices WHERE link_proof IS NOT NULL";
+    assert_eq!(count(&t.state, stored).await, 1);
     assert_eq!(t.endorse(&dev, &keys, &s).await.status, StatusCode::OK);
     let list = t.get("/v1/me/devices", Some(&s)).await;
     assert_eq!(list.body[0]["status"], "active");
-    assert_eq!(list.body[0]["link_proof"], json!(proof));
+    assert!(list.body[0].get("link_proof").is_none());
+    assert_eq!(count(&t.state, stored).await, 0);
+
+    // The same when the member turns a waiting device away.
+    let code = t.enroll_code(&s).await;
+    let r = t
+        .post(
+            "/v1/devices/enroll",
+            json!({"enroll_code": code, "sign_pubkey": SigningKey::generate().public(),
+                   "platform": "macos", "device_name": "Turned away", "client_version": "0.1.0",
+                   "link_proof": proof}),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(count(&t.state, stored).await, 1);
+    let path = format!("/v1/me/devices/{}", r.body["device_id"].as_str().unwrap());
+    let r = t.call(Method::DELETE, &path, None, Some(&s)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    assert_eq!(count(&t.state, stored).await, 0);
 
     // Nobody else: not another member, not the device itself.
     let r = t.get("/v1/me/devices", Some(&pat_s)).await;

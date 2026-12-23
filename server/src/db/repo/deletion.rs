@@ -309,7 +309,7 @@ pub async fn retire_devices(
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE devices SET status = 'removed', removed_at = $2
+        "UPDATE devices SET status = 'removed', removed_at = $2, link_proof = NULL
          WHERE owner_user_id = $1 AND status <> 'removed'",
     )
     .bind(owner.as_str())

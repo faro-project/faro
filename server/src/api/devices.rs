@@ -236,8 +236,9 @@ pub struct DeviceSummary {
     pub platform: Platform,
     pub status: String,
     pub sign_pubkey: SignPublicKey,
-    /// Fingerprint the member compares with the one the device displays
-    /// before endorsing, so the instance cannot slip in its own device key.
+    /// The key's fingerprint. A member whose browser has no valid link proof
+    /// for the device compares it with the one the device displays before
+    /// endorsing, so the instance cannot slip in its own device key.
     pub key_id: String,
     pub enrolled_at_ms: i64,
     pub last_seen_at_ms: Option<i64>,
@@ -261,8 +262,8 @@ pub struct DeviceSummary {
     /// under the member's current key, or names something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_name: Option<Signed<DeviceName>>,
-    /// The link proof the device sent when it enrolled (PROTOCOL.md §5.3),
-    /// absent when it sent none. Only `GET /v1/me/devices` fills it, and the
+    /// While the device waits: the link proof it sent when it enrolled
+    /// (PROTOCOL.md §5.3), absent when it sent none. Only `GET /v1/me/devices` fills it, and the
     /// instance vouches for nothing in it: the member's browser checks it
     /// against `sign_pubkey` before approving without a comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
