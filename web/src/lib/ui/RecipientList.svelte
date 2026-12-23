@@ -16,6 +16,7 @@
 		list,
 		base = null,
 		changes = [],
+		settled = false,
 		accepted = $bindable(new Set<string>())
 	}: {
 		title: string;
@@ -24,6 +25,8 @@
 		/** The list it is built on, to mark who is new and who is dropped. */
 		base?: RecipientManifest | null;
 		changes?: NameChange[];
+		/** The computer is already added: there is nothing left to stop. */
+		settled?: boolean;
 		accepted?: Set<string>;
 	} = $props();
 
@@ -79,7 +82,9 @@
 	</ul>
 	<p class="muted small">
 		Version {list.version}. Key ids are the first characters of each person's key; your allies see
-		theirs in Faro. If someone here shouldn't be, or someone is missing, don't go on.
+		theirs in Faro. If someone here shouldn't be, or someone is missing, {settled
+			? 'check your Allies page'
+			: "don't go on"}.
 	</p>
 	{#if changes.length}
 		<div class="changes">

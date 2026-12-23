@@ -526,6 +526,12 @@ export interface DeviceSummary {
 	 * the member's key or names something else.
 	 */
 	signed_name?: Signed<DeviceName>;
+	/**
+	 * The proof the device sent that it held the enrollment link's secret
+	 * (PROTOCOL.md §5.3); absent when it sent none. Not trusted until
+	 * `verifyEnrollProof` passes for `sign_pubkey` (`keys/enroll-verdict.ts`).
+	 */
+	link_proof?: LinkProof;
 }
 
 /** `POST /v1/me/enroll-codes` */

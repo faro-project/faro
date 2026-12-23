@@ -591,6 +591,8 @@ The member sends the invitation link themself. The instance must never be given 
 
 A device sends its proof as the optional `link_proof` field of `POST /v1/devices/enroll`. A device whose link had no `s` leaves the field out, and an instance that doesn't know the field ignores it. The route that carries an invitation proof is defined with the ally routes. The instance can't check a proof, so it stores it and serves it to the member as it came.
 
+The instance keeps an enrollment proof with the device it enrolled and serves it in `GET /v1/me/devices` as that device's `link_proof`, to the device's owner and to nobody else. The field is absent when the device sent no proof. A `link_proof` that doesn't parse is refused with the whole enrollment request, and the code stays unused.
+
 **Checking one.** Only the member's client can, because only it can make `k` again (`faro_crypto::verify_enroll_proof` and `verify_invite_proof`; `verifyEnrollProof` and `verifyInviteProof` in the web app). It uses its own seed, account id and instance id, the `nonce` and `expires_at_ms` in the proof, and the key (and the ally's id) that the instance serves now:
 
 1. It computes `k` and the tag again and compares the tag in constant time. If they differ, the proof is **invalid**.

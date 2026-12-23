@@ -299,6 +299,115 @@ async fn enrollment_validates_input_without_burning_the_code() {
     assert_eq!(r.error_code(), "device_key_in_use");
 }
 
+/// PROTOCOL.md §5.3: the instance keeps a device's link proof and serves it,
+/// as it came, to the device's owner only.
+#[tokio::test]
+async fn a_link_proof_is_served_to_the_devices_owner_only() {
+    let t = TestApp::new().await;
+    let (member, s) = t.sign_in("sam@example.org").await;
+    let keys = t.create_member_keys(&member, &s).await;
+    let (pat, pat_s) = t.sign_in("pat@example.org").await;
+    t.create_member_keys(&pat, &pat_s).await;
+
+    let secret = faro_crypto::make_link_secret(
+        &keys.seed,
+        faro_crypto::LinkPurpose::Enroll,
+        &t.instance_id(),
+        &member,
+        t.clock_ms() + 600_000,
+        t.clock_ms(),
+    )
+    .unwrap();
+    let key = SigningKey::generate();
+    let proof = secret.enroll_proof(&t.instance_id(), &key.public());
+    let code = t.enroll_code(&s).await;
+    let r = t
+        .post(
+            "/v1/devices/enroll",
+            json!({"enroll_code": code, "sign_pubkey": key.public(), "platform": "macos",
+                   "device_name": "With a proof", "client_version": "0.1.0",
+                   "link_proof": proof}),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert!(r.body.get("link_proof").is_none());
+    let id = faro_proto::DeviceId::new(r.body["device_id"].as_str().unwrap());
+    let dev = TestDevice::new(
+        key,
+        serde_json::from_value(r.body).unwrap(),
+        t.instance_id(),
+        keys.enc.public(),
+    );
+
+    // The owner gets exactly what the device sent, and it still verifies.
+    let list = t.get("/v1/me/devices", Some(&s)).await;
+    assert_eq!(list.body[0]["link_proof"], json!(proof));
+    assert_eq!(
+        faro_crypto::verify_enroll_proof(
+            &keys.seed,
+            &t.instance_id(),
+            &member,
+            &dev.key.public(),
+            &serde_json::from_value(list.body[0]["link_proof"].clone()).unwrap(),
+            t.clock_ms(),
+        ),
+        faro_crypto::LinkProofStatus::Valid
+    );
+    // It stays after the approval, with the device still the owner's.
+    assert_eq!(t.endorse(&dev, &keys, &s).await.status, StatusCode::OK);
+    let list = t.get("/v1/me/devices", Some(&s)).await;
+    assert_eq!(list.body[0]["status"], "active");
+    assert_eq!(list.body[0]["link_proof"], json!(proof));
+
+    // Nobody else: not another member, not the device itself.
+    let r = t.get("/v1/me/devices", Some(&pat_s)).await;
+    assert_eq!(r.body, json!([]));
+    let me = t
+        .device_call(&dev, Method::GET, "/v1/devices/self", b"")
+        .await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert!(!me.body.to_string().contains("link_proof"));
+    assert_eq!(me.body["device_id"], json!(id));
+}
+
+/// Without a proof (an older device, or a link that carried no secret)
+/// nothing changes. A malformed one is refused with the request, and doesn't
+/// use the code up.
+#[tokio::test]
+async fn enrollment_without_a_link_proof_and_with_a_malformed_one() {
+    let t = TestApp::new().await;
+    let (member, s) = t.sign_in("sam@example.org").await;
+    let keys = t.create_member_keys(&member, &s).await;
+    let code = t.enroll_code(&s).await;
+    let b64 = |n: usize| faro_proto::encoding::b64_encode(&vec![7; n]);
+    for bad in [
+        json!("a string"),
+        json!({"nonce": b64(15), "expires_at_ms": 5, "tag": b64(32)}),
+        json!({"nonce": b64(16), "expires_at_ms": 5, "tag": b64(33)}),
+        json!({"nonce": b64(16), "expires_at_ms": "5", "tag": b64(32)}),
+        json!({"nonce": b64(16), "tag": b64(32)}),
+    ] {
+        let r = t
+            .post(
+                "/v1/devices/enroll",
+                json!({"enroll_code": code, "sign_pubkey": SigningKey::generate().public(),
+                       "platform": "macos", "device_name": "Mac", "client_version": "0.1.0",
+                       "link_proof": bad}),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(t.get("/v1/me/devices", Some(&s)).await.body, json!([]));
+
+    let dev = t.enroll(&code, &keys.enc).await;
+    let list = t.get("/v1/me/devices", Some(&s)).await;
+    assert_eq!(list.body[0]["device_id"], json!(dev.id));
+    assert!(list.body[0].get("link_proof").is_none());
+    assert_eq!(t.endorse(&dev, &keys, &s).await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn an_iphone_enrolls_and_is_listed_as_ios() {
     let t = TestApp::new().await;
