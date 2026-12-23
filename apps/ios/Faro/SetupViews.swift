@@ -347,13 +347,21 @@ struct DeviceNameView: View {
 struct WaitingView: View {
     @EnvironmentObject var model: AppModel
 
+    private var words: ApprovalText {
+        ApprovalText(
+            linkProofSent: model.enrolledDevice?.linkProofSent ?? false,
+            memberKeyChecked: model.preview?.linkNamesMemberKey ?? false)
+    }
+
     var body: some View {
-        StepPage(title: "Waiting for you to approve") {
-            Prose("This phone is added but doesn't count yet. Open the Faro web app on a computer and approve it there.")
+        StepPage(title: words.title) {
+            Prose(words.body)
             if let d = model.enrolledDevice {
                 LabelledCode(label: "Device key fingerprint", code: d.deviceFingerprint)
-                LabelledCode(label: "Member key fingerprint", code: d.memberFingerprint)
-                Prose("Before you approve, check that the web app shows the same device key fingerprint, and that the member key fingerprint matches the one under Your keys in Settings.", muted: true)
+                if words.showsMemberKey {
+                    LabelledCode(label: "Member key fingerprint", code: d.memberFingerprint)
+                }
+                Prose(words.compare, muted: true)
             }
             ErrorText(message: model.flow.error)
             Working(text: "Checking every few seconds")

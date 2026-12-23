@@ -147,11 +147,15 @@
     <string name="enroll_waiting_body">This phone is added but doesn\'t count yet. Open the Faro web app, go to Computers, and approve it there.</string>
     <string name="enroll_fingerprint_label">This phone\'s key fingerprint</string>
     <string name="enroll_waiting_compare">Check that the web app shows the same device key fingerprint before you approve.</string>
+    <!-- After a link that carried a secret: the web app approves the phone without a comparison -->
+    <string name="enroll_waiting_proof_title">Waiting for approval</string>
+    <string name="enroll_waiting_proof_body">This phone is added. If the Faro page you made the link on is still open, it approves this phone by itself within a few seconds. Otherwise, open Computers in the Faro web app and choose Approve.</string>
+    <string name="enroll_waiting_proof_compare">You only need this if the web app asks for a fingerprint.</string>
     <string name="enroll_waiting_checking">Checking every few seconds</string>
     <string name="enroll_refused_title">The phone wasn\'t approved</string>
     <string name="enroll_refused_body">It was refused or removed in the web app, so Faro monitors nothing on this phone. To try again, create a new enrollment code.</string>
     <string name="enroll_approved_title">Approved</string>
-    <string name="enroll_approved_notice">You approved this phone. Monitoring has started.</string>
+    <string name="enroll_approved_notice">This phone is approved. Monitoring has started.</string>
     <string name="enroll_approved_body">Faro needs a few permissions to do its job. Each one only turns something on.</string>
     <string name="enroll_continue_setup">Continue to setup</string>
     <string name="enroll_try_again">Try again</string>

@@ -345,6 +345,7 @@ mod tests {
             Seen::NotConnected(Enrollment::AwaitingApproval {
                 name: "x".into(),
                 url: URL.into(),
+                link_proof_sent: false,
             }),
             Seen::NotConnected(Enrollment::Approved {
                 name: "x".into(),

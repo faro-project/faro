@@ -686,6 +686,25 @@ mod tests {
         );
     }
 
+    /// An enrollment link goes whole, with its code and its secret (`s`),
+    /// wherever in the link they are and whatever ends it.
+    #[test]
+    fn an_enrollment_link_leaves_nothing() {
+        let s = format!("AbC-_{}", "x".repeat(70));
+        for line in [
+            format!("open faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-1234&m=0123456789abcdef&s={s}"),
+            format!("link=faro://enroll?s={s}&i=https://faro.example.org&c=ABCD-1234 refused"),
+            format!("link=\"FARO://enroll?i=x&c=ABCD-1234&s={s}\","),
+            format!("Some(faro://enroll?i=x&c=ABCD-1234&s={s})"),
+        ] {
+            for r in [r(), Redactor::new(None), Redactor::new(Some("enroll"))] {
+                let t = r.text(&line);
+                assert!(!t.contains("AbC-_") && !t.contains("xxxx"), "{t}");
+                assert!(!t.contains("ABCD-1234"), "{t}");
+            }
+        }
+    }
+
     #[test]
     fn emails_hosts_and_ips_go() {
         let t = r().text(

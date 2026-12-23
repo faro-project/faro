@@ -509,6 +509,7 @@ async fn a_heartbeat_ack_deletes_nothing() {
         member_sign_pubkey: SignPublicKey([2; 32]),
         device_name: "Laptop".into(),
         enrolled_at_ms: 1,
+        link_proof_sent: false,
     };
     let key = SigningKey::generate();
     let clock = SystemClock::new();

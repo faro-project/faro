@@ -35,11 +35,16 @@ pub struct InstancePreview {
 pub struct EnrolledDevice {
     pub device_id: String,
     /// The device key's fingerprint, which the member's web app shows for
-    /// the pending device: the member compares the two before approving.
+    /// the pending device: the member compares the two before approving,
+    /// unless a link proof does it for them.
     pub device_fingerprint: String,
     /// The pinned member key's fingerprint (the safety code).
     pub member_fingerprint: String,
     pub instance_name: String,
+    /// The device sent a link proof (PROTOCOL.md §5.3): the web app approves
+    /// it without a comparison, by itself if the page that made the link is
+    /// still open. `false` for a link without a secret (`s`).
+    pub link_proof_sent: bool,
 }
 
 /// Where approval stands.
