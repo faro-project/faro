@@ -325,8 +325,10 @@ impl FaroAndroid {
     /// [`Self::preview_enrollment`] (which must come first, for the same
     /// instance): it must still answer with the identity shown. Creates
     /// the device key, registers as `android`, pins the member key (the
-    /// link's `m`, when it has one) and returns the device fingerprint the
-    /// member compares in the web app. The device then waits for approval.
+    /// link's `m`, when it has one) and returns the device fingerprint, and whether
+    /// the link had a secret with which the device proved its key (PROTOCOL.md
+    /// §5.3): if not, the member compares the fingerprint in the web app. The
+    /// device then waits for approval.
     pub fn enroll(
         &self,
         link: String,

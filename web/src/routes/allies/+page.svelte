@@ -8,7 +8,9 @@
 	//   none) in their own browser and accepts.
 	// * Someone who accepted with the member's own link has proved their key
 	//   with its secret: there is no code to compare, and the member approves
-	//   them with one click (`approvalWay`). Approval is never automatic.
+	//   them with one click (`approvalWay`). Approval is never automatic. The
+	//   secret is tied to the address the member typed, and the row leads with
+	//   that address: the name beside it is the server's word.
 	// * Anyone else waits here. The member and the ally compare one safety code
 	//   over their two signing keys (the member's from the unlocked keys, not
 	//   from the server); if it matches, approving signs a record that the
@@ -37,6 +39,7 @@
 	import { ago, date, dateTime } from '#lib/format.ts';
 	import { joinNames } from '#lib/groups.ts';
 	import { instance } from '#lib/instance.svelte.ts';
+	import { quotedName } from '#lib/quoted-name.ts';
 	import { buildInviteLink } from '#lib/invite-link.ts';
 	import {
 		approvalManifest,
@@ -45,6 +48,8 @@
 		approveErrorMessage,
 		BY_LINK,
 		codeForAlly,
+		linkShared,
+		listedWithOtherKey,
 		type ApprovalWay
 	} from '#lib/keys/approve.ts';
 	import { beginReview, isTicked, keyToApprove, type KeyReview } from '#lib/keys/compared.ts';
@@ -82,6 +87,8 @@
 	 * be shown again, because the instance never has the member's part.
 	 */
 	let made = $state<{ email: string; link: string; alsoEmailed: boolean } | null>(null);
+	/** The ally whose safety code is shown in the list of allies. */
+	let codeShown = $state<string | null>(null);
 	/** "Make the link" was clicked with the keys locked. */
 	let wantsLink = $state(false);
 	let canShare = $state(false);
@@ -121,8 +128,12 @@
 
 	async function load() {
 		loadError = '';
+		const who = session.user?.id;
 		try {
-			mine = await api.get<MyAllies>('/v1/me/allies');
+			const list = await api.get<MyAllies>('/v1/me/allies');
+			// Another member signed in meanwhile.
+			if (session.user?.id !== who) return;
+			mine = list;
 			if (mine.allies.some((a) => a.origin_group_id)) {
 				api
 					.get<{ id: string; name: string }[]>('/v1/groups')
@@ -138,8 +149,33 @@
 		const u = session.user;
 		if (u?.roles.member && u.id !== loadedFor) {
 			loadedFor = u.id;
+			// Nothing of one account is left for another that signs in here.
+			mine = null;
+			groupNames = {};
+			inviteEmail = '';
+			inviteError = '';
+			invited = [];
+			made = null;
+			wantsLink = false;
+			unlocking = null;
+			failedLink = null;
+			codeShown = null;
+			review = null;
+			actionError = '';
+			done = '';
+			removeDialog?.close();
+			removing = null;
+			base = null;
+			baseError = '';
+			accepted = new Set();
 			void load();
 		}
+	});
+
+	// The link proves who someone is, so it goes when the keys lock or the
+	// account changes.
+	$effect(() => {
+		if (!keyring.keys || keyring.keys.userId !== session.user?.id) made = null;
 	});
 
 	let pending = $derived(mine?.allies.filter((a) => a.state === 'pending') ?? []);
@@ -211,7 +247,18 @@
 			});
 			// This browser's own clock, never the instance's `expires_at_ms`:
 			// the time the proof counts for hangs on it.
-			const secret = makeLinkSecret(keys, 'invite', inst.instance_id, Date.now() + INVITE_MS);
+			if (session.user?.id !== keys.userId) return;
+			if (keysOrNull() !== keys) {
+				throw new Error(
+					'Your keys were locked before the link was made. Unlock them and make it again.'
+				);
+			}
+			const secret = makeLinkSecret(
+				keys,
+				{ invite: email },
+				inst.instance_id,
+				Date.now() + INVITE_MS
+			);
 			try {
 				made = {
 					email,
@@ -300,7 +347,7 @@
 		const me = session.user?.id;
 		const k = keyring.keys?.userId === me ? keyring.keys : null;
 		const existing = me ? endorsementOf(endorsements.list, me, a.ally_id) : null;
-		return approvalWay(k, instance.info?.instance_id, a, existing);
+		return approvalWay(k, instance.info?.instance_id, a, existing, { base, waiting: pending });
 	}
 
 	function compare(a: AllyLink) {
@@ -392,6 +439,12 @@
 		failedLink = null;
 		try {
 			if (!now) throw new CompareError('This ally is no longer waiting. Reload the page.');
+			// Again, with everyone who waits now.
+			if (wayFor(now) !== 'link') {
+				throw new CompareError(
+					"The private link doesn't prove this ally's keys any more. Compare the safety code with them instead."
+				);
+			}
 			await approveAlly(keys, inst.instance_id, now, base, BY_LINK, names);
 			done = `${a.display_name} is now your ally. Your computers start encrypting to them within a few minutes.`;
 			settled(a.ally_id);
@@ -613,7 +666,8 @@
 							<div class="row-main">
 								<div>
 									<div class="row-title">
-										<strong>{a.display_name}</strong>
+										<!-- The name is the server's word; the link was made for the address. -->
+										<strong>{byLink ? a.email : a.display_name}</strong>
 										<span class="chip pending">
 											{a.rekeyed_at_ms
 												? 'Replaced their keys'
@@ -629,7 +683,7 @@
 										{/if}
 									</div>
 									<div class="row-meta stamp">
-										{a.email} ·
+										{byLink ? quotedName(a.display_name, 'No name') : a.email} ·
 										<span title={dateTime(a.created_at_ms)}>{ago(a.created_at_ms)}</span>
 									</div>
 								</div>
@@ -662,13 +716,33 @@
 									</button>
 								</div>
 							</div>
+							{#if linkShared(a, pending)}
+								<div class="notice error" role="alert">
+									<p>
+										<strong>Something is wrong here.</strong> Two people who wait say they used the same
+										private link, and a link is for one person. Don't approve either of them until you
+										have compared the safety code with them, in person or on a call.
+									</p>
+								</div>
+							{:else if a.link_proof && !a.rekeyed_at_ms && !stillListed(a) && listedWithOtherKey(a, base)}
+								<div class="notice warn" role="alert">
+									<p>
+										The recipient list you signed last names {a.display_name} with another key. Their
+										key is new, so compare the safety code with them before you approve.
+									</p>
+								</div>
+							{/if}
 							{#if way === 'unlock' && unlocking === a.ally_id && !deleting}
 								<div class="review"><UnlockKeys {user} /></div>
 							{/if}
 							{#if byLink}
 								<div class="review">
 									<p>
-										{a.display_name} accepted with the private link you sent, so there is no code to compare.
+										<strong>{a.email}</strong> accepted with the private link you made for that address,
+										so there is no code to compare.
+									</p>
+									<p class="muted small">
+										If you removed or declined this person before, don't approve them.
 									</p>
 									{#if base}
 										{@const list = approvalManifest(
@@ -678,7 +752,7 @@
 											names
 										)}
 										<RecipientList
-											title="Your recipient list with {a.display_name}"
+											title="Your recipient list with {a.email}"
 											{list}
 											{base}
 											changes={changesFor(list)}
@@ -699,7 +773,7 @@
 											disabled={busy || !base}
 											onclick={() => approveByLink(a)}
 										>
-											{busy ? 'Approving…' : `Approve ${a.display_name}`}
+											{busy ? 'Approving…' : `Approve ${a.email}`}
 										</button>
 										<button class="link small" type="button" onclick={() => compare(a)}>
 											Compare the safety code instead
@@ -827,10 +901,29 @@
 										</div>
 									{/if}
 								</div>
-								<button class="secondary small" type="button" onclick={() => confirmRemove(a)}>
-									Remove…
-								</button>
+								<div class="row-actions">
+									<button
+										class="secondary small"
+										type="button"
+										aria-expanded={codeShown === a.ally_id}
+										onclick={() => (codeShown = codeShown === a.ally_id ? null : a.ally_id)}
+									>
+										{codeShown === a.ally_id ? 'Hide safety code' : 'Safety code'}
+									</button>
+									<button class="secondary small" type="button" onclick={() => confirmRemove(a)}>
+										Remove…
+									</button>
+								</div>
 							</div>
+							{#if codeShown === a.ally_id}
+								<div class="review">
+									<ComparePerson
+										person={{ id: a.ally_id, name: a.display_name }}
+										served={a.ally_keys}
+										viewer={user}
+									/>
+								</div>
+							{/if}
 						</li>
 					{/each}
 				</ul>
@@ -945,7 +1038,7 @@
 						</div>
 						<p class="muted small">
 							It works for 7 days, for {made.email} only. This page can't show it again once you close
-							it. If you need another, invite them again: that makes a new link.
+							it or your keys lock. If you need another, invite them again: that makes a new link.
 						</p>
 					</div>
 				{/if}
@@ -969,10 +1062,9 @@
 						{/each}
 					</ul>
 					<p class="muted small">
-						Sharing the link another way is safe.
-						<Info label="Why sharing the link is safe">
-							Only {invited.length === 1 ? 'that address' : 'those addresses'} can accept it.
-						</Info>
+						You can pass on {invited.length === 1 ? 'this link' : 'these links'} another way too. Only
+						the invited address can use a link, and the two of you still compare a safety code before
+						you approve them.
 					</p>
 				{/if}
 			</section>

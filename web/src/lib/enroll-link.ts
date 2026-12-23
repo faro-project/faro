@@ -18,7 +18,8 @@ const KEY_ID_RE = /^[0-9a-f]{16}$/;
 /**
  * Builds `faro://enroll?i=<instance URL>&c=<code>&m=<member key id>&s=<secret>`
  * from the server's `enroll_url`, the member's key fingerprint and the link's
- * secret as text (`LinkSecret.toText`). The server's link is
+ * secret as text (`LinkSecret.toText`). With no secret (null) the link has no
+ * `s`: for a command line, which other people on the computer can see. The server's link is
  * accepted only if it is a plain `faro://enroll` link with no fragment, no
  * `m` or `s`, one `i` and one `c`, and `i` is on this page's own origin. Throws an
  * Error with a message for the member otherwise.
@@ -27,14 +28,14 @@ export function buildEnrollLink(
 	pageOrigin: string,
 	enrollUrl: string,
 	memberKeyId: string,
-	secret: string
+	secret: string | null
 ): string {
 	const bad = () => new Error('The server sent an unexpected enrollment link.');
 	if (!KEY_ID_RE.test(memberKeyId)) {
 		throw new Error('Your key fingerprint is not in the expected form.');
 	}
 	// Throws unless it is exactly what a device will read.
-	parseLinkSecret(secret).forget();
+	if (secret !== null) parseLinkSecret(secret).forget();
 	if (enrollUrl.includes('#')) throw bad();
 	let src: URL;
 	try {
@@ -68,6 +69,6 @@ export function buildEnrollLink(
 	link.searchParams.set('i', inst.href);
 	link.searchParams.set('c', cs[0]);
 	link.searchParams.set('m', memberKeyId);
-	link.searchParams.set('s', secret);
+	if (secret !== null) link.searchParams.set('s', secret);
 	return link.toString();
 }

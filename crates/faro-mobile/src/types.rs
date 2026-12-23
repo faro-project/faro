@@ -147,9 +147,10 @@ pub struct AllyRecord {
     /// for an ally whose name was empty. Never from the instance.
     pub name: Option<String>,
     /// The safety code of the member's signing key and this ally's signing
-    /// key: the code
-    /// the member and the ally compared when the ally was approved, which
-    /// the member's web app shows next to the ally's name.
+    /// key: the one the two of them can compare. They may have done so when
+    /// the ally was approved, or a link proof stood in for it (PROTOCOL.md
+    /// §5.3). The member's web app shows the same code on its Allies page,
+    /// under "Safety code" beside the ally's name.
     pub safety_code: String,
 }
 

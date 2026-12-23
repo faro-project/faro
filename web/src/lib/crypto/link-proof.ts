@@ -12,19 +12,29 @@
 // the MAC (`verifyEnrollProof`, `verifyInviteProof`).
 //
 //   root = BLAKE3-derive-key("faro link proof root v1", account seed)
-//   k    = BLAKE3-keyed(root, Canonical("faro/link-secret/v1").str(purpose)
-//            .str(instance_id).str(account_id).fixed(nonce).i64(expires_at_ms))
+//   k    = BLAKE3-keyed(root, input)
+//     enroll: input = Canonical("faro/link-secret/v1").str("enroll")
+//               .str(instance_id).str(account_id)
+//               .fixed(nonce).i64(expires_at_ms)
+//     invite: input = Canonical("faro/link-secret/v1").str("invite")
+//               .str(instance_id).str(account_id).str(invited_email)
+//               .fixed(nonce).i64(expires_at_ms)
 //   link = base64url(nonce ‖ expires_at_ms (8 bytes, big-endian) ‖ k)
 //   tag  = BLAKE3-keyed(k, statement)
 //     enroll: Canonical("faro/enroll-proof/v1").str(instance_id)
 //               .fixed(device_sign_pubkey)
 //     invite: Canonical("faro/invite-proof/v1").str(instance_id)
 //               .str(member_id).str(ally_id).fixed(ally_sign_pubkey)
+//
+// An invitation's secret names the address it was made for, as the instance
+// normalises it (email.ts). So a proof made with the link sent to one person
+// is worth nothing for anyone else who waits, whoever serves it.
 
 import { blake3 } from '@noble/hashes/blake3.js';
 import { deriveKey, SEED_LEN, type AccountKeys } from './account.ts';
 import { b64, concat, equal, randomBytes, unb64, unb64Fixed, wipe, type Bytes } from './bytes.ts';
 import { Canonical } from './canonical.ts';
+import { normalizeEmail } from './email.ts';
 
 const TAG_LINK_SECRET = 'faro/link-secret/v1';
 const TAG_ENROLL_PROOF = 'faro/enroll-proof/v1';
@@ -35,7 +45,7 @@ export const LINK_PROOF_ROOT_CONTEXT = 'faro link proof root v1';
 /** How long after its link expired an enrollment proof still counts. */
 export const ENROLL_PROOF_GRACE_MS = 24 * 60 * 60 * 1000;
 /** How long after its link expired an invitation proof still counts. */
-export const INVITE_PROOF_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+export const INVITE_PROOF_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const NONCE_LEN = 16;
 const KEY_LEN = 32;
@@ -44,13 +54,11 @@ export const LINK_SECRET_LEN = NONCE_LEN + 8 + KEY_LEN;
 /** Characters of a link secret in a link. */
 export const LINK_SECRET_TEXT_LEN = 75;
 
-/** What a link is for. A secret made for one is worth nothing for the other. */
-export type LinkPurpose = 'enroll' | 'invite';
-
-const GRACE_MS: Record<LinkPurpose, number> = {
-	enroll: ENROLL_PROOF_GRACE_MS,
-	invite: INVITE_PROOF_GRACE_MS
-};
+/**
+ * What a link is for: a device, or the person with an address (normalised
+ * here). A secret made for one is worth nothing for another.
+ */
+export type LinkPurpose = 'enroll' | { invite: string };
 
 /**
  * `faro_proto::api::LinkProof`: proof that whoever redeemed a link held its
@@ -230,13 +238,16 @@ function deriveLinkKey(
 	if (keys.seed.length !== SEED_LEN || keys.seed.every((b) => b === 0)) {
 		throw new Error('the account keys are locked');
 	}
-	const input = new Canonical(TAG_LINK_SECRET)
-		.str(purpose)
+	const c = new Canonical(TAG_LINK_SECRET)
+		.str(purpose === 'enroll' ? 'enroll' : 'invite')
 		.str(instanceId)
-		.str(keys.userId)
-		.fixed(nonce)
-		.i64(expiresAtMs)
-		.finish();
+		.str(keys.userId);
+	if (purpose !== 'enroll') {
+		const email = normalizeEmail(purpose.invite);
+		if (email === null) throw new Error('not an email address');
+		c.str(email);
+	}
+	const input = c.fixed(nonce).i64(expiresAtMs).finish();
 	const root = deriveKey(LINK_PROOF_ROOT_CONTEXT, keys.seed);
 	try {
 		return blake3(input, { key: root }) as Bytes;
@@ -251,7 +262,8 @@ function deriveLinkKey(
  * pass `now` plus how long such a link works (10 minutes for a code, 7 days
  * for an invitation), not the expiry the instance answered with, which could
  * be years ahead and lengthen the freshness window. Throws when it isn't
- * later, or when the keys were locked. Call it once for each link: every
+ * later, when the keys were locked, or when an invitation's address isn't one
+ * the instance accepts. Call it once for each link: every
  * call makes another secret.
  */
 export function makeLinkSecret(
@@ -289,7 +301,8 @@ function check(
 		const tag = unb64Fixed(proof.tag, 32);
 		k = deriveLinkKey(keys, purpose, instanceId, nonce, proof.expires_at_ms);
 		if (!equal(blake3(statement(), { key: k }), tag)) return 'invalid';
-		return now <= proof.expires_at_ms + GRACE_MS[purpose] ? 'valid' : 'expired';
+		const grace = purpose === 'enroll' ? ENROLL_PROOF_GRACE_MS : INVITE_PROOF_GRACE_MS;
+		return now <= proof.expires_at_ms + grace ? 'valid' : 'expired';
 	} catch {
 		return 'invalid';
 	} finally {
@@ -317,18 +330,39 @@ export function verifyEnrollProof(
 /**
  * `verify_invite_proof`: whether `proof` shows that someone who held one of
  * this account's invitation links is the account `allyId` with the signing
- * key `allySignPk` (base64url), both as the instance serves them. The
+ * key `allySignPk` (base64url), and that the link was made for `email`: the
+ * id, key and address are all as the instance serves them. The
  * statement's `member_id` is `keys.userId`, the member's own.
  */
 export function verifyInviteProof(
 	keys: LinkKeys,
 	instanceId: string,
 	allyId: string,
+	email: string,
 	allySignPk: string,
 	proof: LinkProof | null | undefined,
 	now = Date.now()
 ): LinkProofStatus {
 	const statement = () =>
 		inviteStatement(instanceId, keys.userId, allyId, unb64Fixed(allySignPk, 32));
-	return check(keys, 'invite', instanceId, statement, proof, now);
+	return check(keys, { invite: email }, instanceId, statement, proof, now);
+}
+
+/**
+ * The nonces that more than one of `waiting` carries in its proof. Each link
+ * works once, so an honest instance never lists the same nonce for two:
+ * neither may be approved on its proof.
+ */
+export function sharedNonces(
+	waiting: Iterable<{ link_proof?: LinkProof | null }>
+): ReadonlySet<string> {
+	const once = new Set<string>();
+	const shared = new Set<string>();
+	for (const { link_proof } of waiting) {
+		const n = link_proof?.nonce;
+		if (typeof n !== 'string') continue;
+		if (once.has(n)) shared.add(n);
+		once.add(n);
+	}
+	return shared;
 }

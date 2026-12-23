@@ -98,7 +98,7 @@ export function deviceKeys(
 			out.set(
 				id,
 				key.trust === 'changed'
-					? 'the computer was not approved with the key you compared'
+					? 'the computer was not approved with the key you checked'
 					: 'the computer was not approved with the member’s key'
 			);
 		} else if (e.instance_id !== instanceId || e.member_id !== memberId || e.device_id !== id) {

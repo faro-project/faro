@@ -21,7 +21,7 @@ import {
 	sealGroupMessageToEpoch
 } from '../src/lib/crypto/group.ts';
 import { encPublicKey, sign } from '../src/lib/crypto/keys.ts';
-import { makeLinkSecret } from '../src/lib/crypto/link-proof.ts';
+import { makeLinkSecret, type LinkPurpose } from '../src/lib/crypto/link-proof.ts';
 import { deriveWrapKey, wrapSecret, wrapWithKey } from '../src/lib/crypto/passphrase.ts';
 import {
 	ART_ENGRAVINGS_NO_CHRIST,
@@ -143,10 +143,11 @@ const transferSealed = sealKeyTransfer(
 // An enrollment and an invitation link made here, and the proofs a device
 // and ally A make with them (§5.3).
 const linkExpires = 1_790_000_600_000;
-const linkFor = (purpose: 'enroll' | 'invite') =>
+const linkFor = (purpose: LinkPurpose) =>
 	makeLinkSecret(account, purpose, ids.instance, linkExpires, linkExpires - 600_000);
+const linkEmail = 'Web.Ally@Example.org';
 const enrollLink = linkFor('enroll');
-const inviteLink = linkFor('invite');
+const inviteLink = linkFor({ invite: linkEmail });
 const linkDevicePk = v.link_proof.enroll.device_sign_pubkey;
 const linkAllyPk = rustAccount(ids.ally_a).sign_pubkey;
 
@@ -356,6 +357,7 @@ v.from_web = {
 				text: inviteLink.toText(),
 				instance_id: ids.instance,
 				ally_id: ids.ally_a,
+				email: linkEmail,
 				sign_pubkey: linkAllyPk,
 				proof: inviteLink.inviteProof(ids.instance, WEB, ids.ally_a, unb64(linkAllyPk)),
 				now_ms: linkExpires

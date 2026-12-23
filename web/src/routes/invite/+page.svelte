@@ -15,7 +15,8 @@
 	//   /v1/invites/{token}/accept` carries no key. Afterwards the page shows
 	//   the safety code to compare with the member.
 	// * With the member's own part in the link, the page first checks that the
-	//   instance serves the member's key the link names, and stops if not. Then
+	//   instance serves the member's key the link names. If not, it stops and
+	//   takes the acceptance back. Then
 	//   it proves this account's key to the member, and asks whether the
 	//   member sent the link themself. A yes takes the place of the comparison
 	//   (keys/invite-accept.ts decides what is shown).
@@ -37,10 +38,12 @@
 		acceptStep,
 		checkInviter,
 		makeInviteProof,
+		withdrawAcceptance,
 		type AcceptState
 	} from '#lib/keys/invite-accept.ts';
 	import { keyring } from '#lib/keys/keyring.svelte.ts';
 	import { CompareError } from '#lib/keys/person.ts';
+	import { quotedName } from '#lib/quoted-name.ts';
 	import { isRandomToken } from '#lib/link-token.ts';
 	import {
 		clearPendingInvite,
@@ -80,7 +83,12 @@
 	let answer = $state<AcceptState['answer']>(null);
 	let choice = $state<'yes' | 'no' | 'unsure' | null>(null);
 	let answerError = $state('');
+	/** Taking the acceptance back after a mismatch. */
+	let withdrawal = $state<'under way' | 'withdrawn' | 'failed'>('under way');
 	let step = $derived(acceptStep({ private: !!own, inviter, proof, verified, answer }));
+
+	/** The inviter's name, which is the server's word, for the sentences that ask or warn. */
+	let who = $derived(quotedName(info?.inviter_display_name ?? ''));
 
 	async function load() {
 		// Keep the link's secrets out of the address bar (and history), but in
@@ -99,6 +107,7 @@
 			choice = null;
 			acceptError = '';
 			answerError = '';
+			withdrawal = 'under way';
 			history.replaceState(history.state, '', location.pathname + location.search);
 		}
 		if (!token) {
@@ -166,6 +175,7 @@
 			return;
 		}
 		inviter = checkInviter(inst, memberId, link, accepted.member_keys);
+		if (inviter === 'mismatch') await withdraw();
 		if (inviter !== 'match') return;
 		const keys = keyring.for(session.user?.id);
 		try {
@@ -181,6 +191,13 @@
 			// An older instance, say. The two compare the safety code instead.
 			proof = 'failed';
 		}
+	}
+
+	/** After a mismatch: don't stay waiting for approval by someone unknown. */
+	async function withdraw() {
+		withdrawal = 'under way';
+		withdrawal = await withdrawAcceptance(() => api.delete(`/v1/ally/members/${seg(memberId)}`));
+		await session.refresh().catch(() => {});
 	}
 
 	/** The answer to whether the member sent the link themself. */
@@ -342,16 +359,33 @@
 			<div class="notice error" role="alert">
 				<p>
 					<strong>
-						This link doesn't match the keys this server lists for {info.inviter_display_name}.
+						This link doesn't match the keys this server lists for {who}.
 					</strong>
 					The link you opened names one set of keys, and the server gave you another.
 				</p>
 			</div>
 			<p>
-				Don't go on. Tell {info.inviter_display_name}, in person or on a call, that the link they
-				sent didn't match. Until you two know why, don't trust anything this server shows you as
+				Don't go on. Tell {who}, in person or on a call, that the link they sent didn't match. This
+				also happens if they replaced their keys after sending the link; either way, ask them for a
+				new invitation. Until you two know why, don't trust anything this server shows you as
 				theirs. Nothing was signed or sent with your keys.
 			</p>
+			{#if withdrawal === 'withdrawn'}
+				<p role="status">
+					Your acceptance was withdrawn, so you're no longer waiting for {who} to approve you.
+				</p>
+			{:else if withdrawal === 'failed'}
+				<div class="notice warn" role="alert">
+					<p>
+						Your acceptance couldn't be withdrawn just now, so {who} may still see you waiting for approval.
+					</p>
+				</div>
+				<div class="actions">
+					<button class="secondary" type="button" onclick={withdraw}>Try to withdraw again</button>
+				</div>
+			{:else}
+				<p class="muted" role="status">Withdrawing your acceptance…</p>
+			{/if}
 		</section>
 	{:else if done && own && step === 'checking'}
 		<section class="card">
@@ -373,19 +407,18 @@
 			<UnlockKeys user={session.user}>
 				<form onsubmit={answerSent}>
 					<fieldset class="choices">
-						<legend>Did {info.inviter_display_name} send you this link themself?</legend>
+						<legend>Did {who} send you this link themself?</legend>
 						<p class="muted small">
-							That means {info.inviter_display_name} sent it in a message, or showed you a code to scan.
-							It's about the invitation link you opened first, not the email you got to sign in.
+							That means {who} sent it in a message, or showed you a code to scan. It's about the invitation
+							link you opened first, not the email you got to sign in.
 						</p>
 						<label class="check">
 							<input type="radio" name="sent" value="yes" bind:group={choice} />
-							Yes, {info.inviter_display_name} sent it to me in a message, or showed me the code
+							Yes, {who} sent it to me in a message, or showed me the code
 						</label>
 						<label class="check">
 							<input type="radio" name="sent" value="no" bind:group={choice} />
-							No, it came in an email, even one with {info.inviter_display_name}'s name on it, or
-							some other way
+							No, it came in an email, even one with the name {who} on it, or some other way
 						</label>
 						<label class="check">
 							<input type="radio" name="sent" value="unsure" bind:group={choice} />
@@ -394,8 +427,8 @@
 					</fieldset>
 					<p class="muted small">
 						Why ask? Whoever runs this server could send you a link of their own that names the
-						wrong keys. They can't do that to a link {info.inviter_display_name} gave you. If you're not
-						sure, say so: you compare a safety code instead.
+						wrong keys. They can't do that to a link {who} gave you. If you're not sure, say so: you compare
+						a safety code instead.
 					</p>
 					{#if answerError}<div class="notice error" role="alert"><p>{answerError}</p></div>{/if}
 					<div class="actions">
@@ -426,10 +459,20 @@
 					</p>
 				</div>
 			{/if}
-			<p>
-				You accepted <strong>{info.inviter_display_name}</strong>'s invitation. Before you see
-				anything, they approve you, after you both compare this safety code.
-			</p>
+			{#if own && proof === 'stored'}
+				<p>
+					You accepted <strong>{info.inviter_display_name}</strong>'s invitation. They approve you
+					next, and they may do it without this safety code, because the link proved your keys to
+					them. It didn't prove theirs to you: until the two of you compare the code, what you see
+					of {info.inviter_display_name}
+					stays unconfirmed.
+				</p>
+			{:else}
+				<p>
+					You accepted <strong>{info.inviter_display_name}</strong>'s invitation. Before you see
+					anything, they approve you, after you both compare this safety code.
+				</p>
+			{/if}
 			{#if session.user}
 				<ComparePerson
 					person={{ id: accepted.member_id, name: accepted.display_name }}
@@ -438,8 +481,9 @@
 				/>
 				{#if own && proof === 'stored'}
 					<p class="muted small">
-						{info.inviter_display_name} finds the code on their Allies page, under “Compare the safety
-						code instead”.
+						{info.inviter_display_name} finds the code on their Allies page: under “Compare the safety
+						code instead” while you wait, and under “Safety code” beside your name once they have approved
+						you.
 					</p>
 				{/if}
 			{/if}

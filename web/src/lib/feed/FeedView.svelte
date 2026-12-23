@@ -222,7 +222,7 @@
 					{#if !secret}
 						Nothing here can be checked until you unlock your keys.
 					{:else if !f.comparisonsLoaded}
-						{f.loadError || 'Loading what you compared…'}
+						{f.loadError || 'Loading whose keys you checked…'}
 					{:else}
 						Nothing here can be checked yet: this person hasn't set up their keys, so their
 						computers' signatures can't be confirmed.
@@ -234,7 +234,7 @@
 				<p>
 					<strong>{who ? `${who}: not` : 'Not'} confirmed yet.</strong> These items are signed by
 					computers approved with the key the server reports for this person, but you haven't
-					compared safety codes, so the server could have made them up. Compare safety codes (the
+					checked that key, so the server could have made them up. Compare safety codes (the
 					<em>Safety code</em> tab{multi ? ' of this person, under Supporting' : ''}) to confirm
 					them.
 				</p>
@@ -242,9 +242,9 @@
 		{:else if f.memberKey?.trust === 'changed'}
 			<div class="notice error" role="alert">
 				<p>
-					<strong>{who || 'This person'} replaced their keys</strong> since you compared safety codes.
-					Items are checked against the keys you compared, so anything signed with the new one shows as
-					not verified until you compare the new code.
+					<strong>{who || 'This person'} replaced their keys</strong> since you checked them. Items are
+					checked against the old keys, so anything signed with the new one shows as not verified until
+					you compare the new safety code.
 				</p>
 			</div>
 		{/if}
@@ -431,7 +431,7 @@
 					{#if v.status === 'failed'}<span class="chip off">Not verified</span>
 					{:else if v.status === 'unconfirmed'}<span
 							class="chip pending"
-							title="Signed by a computer approved with a key you haven't compared by safety code"
+							title="Signed by a computer approved with a key you haven't checked"
 						>
 							Unconfirmed
 						</span>{/if}
@@ -516,7 +516,7 @@
 							{#if x.status === 'ok' && (x.trust === 'own' || x.trust === 'checked')}
 								<Info icon="check" tone="ok" label="Signed by {f.own ? 'you' : f.source.name}">
 									Signed by {f.own ? 'you' : f.source.name}{x.trust === 'checked'
-										? ', whose keys you checked with a safety code'
+										? ', whose keys you checked'
 										: ''}. The server can't read or change it.
 								</Info>
 							{/if}
