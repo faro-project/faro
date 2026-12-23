@@ -11,9 +11,10 @@ import type {
 } from './crypto/proto.ts';
 import type { EncryptedItem } from './crypto/seal.ts';
 import type { SealedGroupMessage } from './crypto/group.ts';
+import type { LinkProof } from './crypto/link-proof.ts';
 import type { EventHeader, ReportHeader } from './crypto/event.ts';
 
-export type { AccountPublicKeys, EncryptedItem, ManifestRef, RecipientManifest, Signed };
+export type { AccountPublicKeys, EncryptedItem, LinkProof, ManifestRef, RecipientManifest, Signed };
 
 // Wire types for the JSON API the web app uses. Hand-written for now; they
 // mirror the serde types in server/src/api and crates/faro-proto (the plan in

@@ -11,6 +11,7 @@
 //! | Key wrap to each recipient, key transfers | `crypto_box_seal` (libsodium-compatible sealed box) |
 //! | Passphrase / recovery-code wrapping | Argon2id → XChaCha20-Poly1305 |
 //! | Passkey copies | `BLAKE3-derive-key` of the PRF output → XChaCha20-Poly1305 |
+//! | Link secrets and link proofs (PROTOCOL.md §5.3) | keyed BLAKE3 |
 //! | Hashing | BLAKE3 |
 //!
 //! Sealed boxes and Argon2id (p = 1) are byte-compatible with libsodium. The
@@ -23,6 +24,7 @@ mod block;
 pub mod chain;
 mod group;
 mod keycheck;
+mod link_proof;
 mod passphrase;
 pub mod roster;
 mod seal;
@@ -44,6 +46,10 @@ pub use group::{
     seal_group_message_to_epoch, verify_group_message,
 };
 pub use keycheck::{is_weak_x25519, validate_enc_pubkey, validate_sign_pubkey};
+pub use link_proof::{
+    make_link_secret, verify_enroll_proof, verify_invite_proof, LinkProofStatus, LinkPurpose,
+    LinkSecret, ENROLL_PROOF_GRACE_MS, INVITE_PROOF_GRACE_MS, LINK_PROOF_ROOT_CONTEXT,
+};
 pub use passphrase::{
     generate_recovery_code, normalize_recovery_code, passphrase_bytes, unwrap_secret,
     unwrap_with_passphrase, wrap_secret, KdfParams, WrappedSecret,

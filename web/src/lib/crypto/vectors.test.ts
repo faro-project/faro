@@ -84,6 +84,12 @@ import {
 	openKeyTransfer,
 	sealKeyTransfer
 } from './transfer.ts';
+import {
+	LINK_PROOF_ROOT_CONTEXT,
+	parseLinkSecret,
+	verifyEnrollProof,
+	verifyInviteProof
+} from './link-proof.ts';
 import { DecryptError, openItem, sealItem, sealOpen, sealTo, type EncryptedItem } from './seal.ts';
 import {
 	checkInBytes,
@@ -641,6 +647,33 @@ test('key transfers from Rust open, and wait for the digits', () => {
 	// The payload sealKeyTransfer makes is the one Rust pins.
 	const mine = sealKeyTransfer(V.ids.instance, t.account_id, tPk, t.check, unhex(t.seed_hex));
 	assert.equal(hex(sealOpen(mine, tSecret)), t.payload_hex);
+});
+
+test('link proofs from Rust', () => {
+	const l = V.link_proof;
+	const me = accountKeysFromSeed(l.account_id, unhex(l.seed_hex));
+	assert.equal(hex(deriveKey(LINK_PROOF_ROOT_CONTEXT, unhex(l.seed_hex))), l.root_hex);
+	for (const purpose of ['enroll', 'invite'] as const) {
+		const p = l[purpose];
+		const secret = parseLinkSecret(p.text);
+		assert.equal(secret.toText(), p.text);
+		assert.equal(hex(unb64(secret.nonce)), p.nonce_hex);
+		assert.equal(secret.expiresAtMs, l.expires_at_ms);
+		assert.equal(hex(unb64(p.text).subarray(24)), p.key_hex);
+		// The proof made here is the one Rust makes.
+		const mine =
+			purpose === 'enroll'
+				? secret.enrollProof(V.ids.instance, unb64(p.device_sign_pubkey))
+				: secret.inviteProof(V.ids.instance, l.account_id, p.ally_id, unb64(p.ally_sign_pubkey));
+		assert.deepEqual(mine, p.proof);
+	}
+	for (const c of l.status) {
+		const got =
+			c.purpose === 'enroll'
+				? verifyEnrollProof(me, c.instance_id, c.sign_pubkey, c.proof, c.now_ms)
+				: verifyInviteProof(me, c.instance_id, c.ally_id, c.sign_pubkey, c.proof, c.now_ms);
+		assert.equal(got, c.status, c.name);
+	}
 });
 
 test('passkey copies from Rust open with their PRF output', () => {

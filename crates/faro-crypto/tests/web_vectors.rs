@@ -23,8 +23,8 @@
 //!
 //! Protocol version 2 (PROTOCOL.md §15) added the account key vectors
 //! (`account_keys`, `manifest_v4`, `person_endorsement`, `person_status`,
-//! `key_rewrap_v2`, `wrapped_keys`, `key_transfer`, `passkey_copy`), made
-//! with keys derived from account seeds. Structures that didn't change
+//! `key_rewrap_v2`, `wrapped_keys`, `key_transfer`, `passkey_copy`, and
+//! later `link_proof`, §5.3), made with keys derived from account seeds. Structures that didn't change
 //! (events, items, block lists, group messages, the device endorsement)
 //! keep the fixed keys of `keys` and their exact vectors.
 
@@ -41,10 +41,12 @@ use faro_crypto::{
     open_group_message_with_epoch, open_item, open_key_transfer, passkey_copy_aad,
     passphrase_bytes, person_status, seal_block_list, seal_block_list_with_screen,
     seal_group_message, seal_group_message_to_epoch, seal_item, seal_key_transfer, seal_to,
-    unwrap_secret, unwrap_with_passphrase, validate_manifest_keys, verify, verify_group_message,
-    verify_inbox_key, verify_signed, wrap_secret, AccountKeys, AccountSeed, EncryptionKeypair,
-    KdfParams, PasskeyCopy, PersonStatus, Recipient, SigningKey, WrappedKeys, WrappedSecret,
+    unwrap_secret, unwrap_with_passphrase, validate_manifest_keys, verify, verify_enroll_proof,
+    verify_group_message, verify_inbox_key, verify_invite_proof, verify_signed, wrap_secret,
+    AccountKeys, AccountSeed, EncryptionKeypair, KdfParams, LinkProofStatus, LinkSecret,
+    PasskeyCopy, PersonStatus, Recipient, SigningKey, WrappedKeys, WrappedSecret,
 };
+use faro_proto::api::LinkProof;
 use faro_proto::block::{
     block_list_aad, device_recipient, BlockList, DeviceInboxKey, SealedBlockList,
 };
@@ -319,6 +321,124 @@ fn key_transfer_payload(t_pk: &EncPublicKey, check: &str, seed: &[u8; 32]) -> Ve
         .str(check)
         .fixed(seed)
         .finish()
+}
+
+/// The nonces and expiry of the link proof vectors.
+const ENROLL_NONCE: [u8; 16] = [0x8a; 16];
+const INVITE_NONCE: [u8; 16] = [0x8b; 16];
+const LINK_EXPIRES: i64 = 1_790_000_600_000;
+
+/// The link proofs (PROTOCOL.md §5.3). The root, each link's key and the
+/// statements are built by hand, so the vector pins them independently of
+/// `make_link_secret` and the verifiers.
+fn link_proof_vectors() -> Value {
+    let canonical = faro_proto::encoding::Canonical::new;
+    let root = blake3::derive_key("faro link proof root v1", &MEMBER_SEED);
+    let ally_key = account(&ALLY_A_SEED).sign_pubkey();
+    let device_key = device_sign().public();
+    let link = |purpose: &str, nonce: [u8; 16]| {
+        let input = canonical("faro/link-secret/v1")
+            .str(purpose)
+            .str(INSTANCE)
+            .str(MEMBER)
+            .fixed(&nonce)
+            .i64(LINK_EXPIRES)
+            .finish();
+        let key = *blake3::keyed_hash(&root, &input).as_bytes();
+        let text = b64_encode(&[&nonce[..], &LINK_EXPIRES.to_be_bytes(), &key].concat());
+        (input, key, text)
+    };
+    let inst = InstanceId::new(INSTANCE);
+    let (enroll_input, enroll_key, enroll_text) = link("enroll", ENROLL_NONCE);
+    let (invite_input, invite_key, invite_text) = link("invite", INVITE_NONCE);
+    let enroll = LinkSecret::parse(&enroll_text)
+        .unwrap()
+        .enroll_proof(&inst, &device_key);
+    let invite = LinkSecret::parse(&invite_text).unwrap().invite_proof(
+        &inst,
+        &UserId::new(MEMBER),
+        &UserId::new(ALLY_A),
+        &ally_key,
+    );
+    let later = LinkProof {
+        expires_at_ms: LINK_EXPIRES + 1,
+        ..enroll
+    };
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let enroll_case = |name: &str, instance: &str, key, proof: &LinkProof, now: i64, want: &str| {
+        json!({
+            "name": name, "purpose": "enroll", "instance_id": instance,
+            "sign_pubkey": key, "proof": proof, "now_ms": now, "status": want,
+        })
+    };
+    let invite_case = |name: &str, ally: &str, key, proof: &LinkProof, now: i64, want: &str| {
+        json!({
+            "name": name, "purpose": "invite", "instance_id": INSTANCE, "ally_id": ally,
+            "sign_pubkey": key, "proof": proof, "now_ms": now, "status": want,
+        })
+    };
+    let end = LINK_EXPIRES;
+    json!({
+        "account_id": MEMBER,
+        "seed_hex": hex::encode(MEMBER_SEED),
+        "root_hex": hex::encode(root),
+        "expires_at_ms": LINK_EXPIRES,
+        "enroll": {
+            "nonce_hex": hex::encode(ENROLL_NONCE),
+            "key_input_hex": hex::encode(enroll_input),
+            "key_hex": hex::encode(enroll_key),
+            "text": enroll_text,
+            "device_sign_pubkey": device_key,
+            "statement_hex": hex::encode(
+                canonical("faro/enroll-proof/v1").str(INSTANCE).fixed(device_key.as_bytes()).finish()
+            ),
+            "proof": enroll,
+        },
+        "invite": {
+            "nonce_hex": hex::encode(INVITE_NONCE),
+            "key_input_hex": hex::encode(invite_input),
+            "key_hex": hex::encode(invite_key),
+            "text": invite_text,
+            "ally_id": ALLY_A,
+            "ally_sign_pubkey": ally_key,
+            "statement_hex": hex::encode(
+                canonical("faro/invite-proof/v1")
+                    .str(INSTANCE).str(MEMBER).str(ALLY_A).fixed(ally_key.as_bytes()).finish()
+            ),
+            "proof": invite,
+        },
+        "status": [
+            enroll_case("enroll", INSTANCE, device_key, &enroll, end, "valid"),
+            enroll_case("enroll, last moment", INSTANCE, device_key, &enroll, end + DAY, "valid"),
+            enroll_case("enroll, too late", INSTANCE, device_key, &enroll, end + DAY + 1, "expired"),
+            enroll_case("another device key", INSTANCE, ally_key, &enroll, end, "invalid"),
+            enroll_case("another instance", "inst_other", device_key, &enroll, end, "invalid"),
+            enroll_case("a stretched expiry", INSTANCE, device_key, &later, end, "invalid"),
+            enroll_case("an invite proof", INSTANCE, ally_key, &invite, end, "invalid"),
+            invite_case("invite", ALLY_A, ally_key, &invite, end, "valid"),
+            invite_case("invite, last moment", ALLY_A, ally_key, &invite, end + 30 * DAY, "valid"),
+            invite_case("invite, too late", ALLY_A, ally_key, &invite, end + 30 * DAY + 1, "expired"),
+            invite_case("another ally", ALLY_B, ally_key, &invite, end, "invalid"),
+            invite_case("another ally key", ALLY_A, device_key, &invite, end, "invalid"),
+            invite_case("an enroll proof", ALLY_A, device_key, &enroll, end, "invalid"),
+        ],
+    })
+}
+
+/// What the client of the account `me` makes of one case of a link proof.
+fn link_proof_status(seed: &AccountSeed, me: &UserId, c: &Value) -> LinkProofStatus {
+    let inst = InstanceId::new(c["instance_id"].as_str().unwrap());
+    let key = serde_json::from_value(c["sign_pubkey"].clone()).unwrap();
+    let proof: LinkProof = serde_json::from_value(c["proof"].clone()).unwrap();
+    let now = c["now_ms"].as_i64().unwrap();
+    match c["purpose"].as_str().unwrap() {
+        "enroll" => verify_enroll_proof(seed, &inst, me, &key, &proof, now),
+        "invite" => {
+            let ally = UserId::new(c["ally_id"].as_str().unwrap());
+            verify_invite_proof(seed, &inst, me, &ally, &key, &proof, now)
+        }
+        other => panic!("{other}"),
+    }
 }
 
 /// Cases for `person_status` (PROTOCOL.md §5.2): what the member sees for
@@ -1128,6 +1248,7 @@ fn account_vectors() -> Value {
             "seed_hex": hex::encode(MEMBER_SEED),
             "copy": copy,
         },
+        "link_proof": link_proof_vectors(),
     })
 }
 
@@ -1792,6 +1913,37 @@ fn check_account_vectors(v: &Value) {
     assert_eq!(seed.as_bytes().as_slice(), h(t, "/seed_hex").as_slice());
     AccountKeys::open(seed, &inst, &member, &stored).unwrap();
 
+    // The link proofs: each link's key and tag by hand from the bytes the
+    // vector gives, and what the member's client makes of each case.
+    let l = &v["link_proof"];
+    let key = |v: &Value, at: &str| -> [u8; 32] { h(v, at).try_into().unwrap() };
+    assert_eq!(
+        blake3::derive_key("faro link proof root v1", &h(l, "/seed_hex")),
+        key(l, "/root_hex")
+    );
+    for purpose in ["enroll", "invite"] {
+        let p = &l[purpose];
+        let k = blake3::keyed_hash(&key(l, "/root_hex"), &h(p, "/key_input_hex"));
+        assert_eq!(*k.as_bytes(), key(p, "/key_hex"));
+        let tag = blake3::keyed_hash(k.as_bytes(), &h(p, "/statement_hex"));
+        assert_eq!(tag.as_bytes().as_slice(), b(p, "/proof/tag").as_slice());
+        let secret = LinkSecret::parse(s(p, "/text")).unwrap();
+        assert_eq!(&*secret.to_text(), s(p, "/text"));
+        assert_eq!(secret.nonce().as_bytes().as_slice(), h(p, "/nonce_hex"));
+        assert_eq!(Some(secret.expires_at_ms()), l["expires_at_ms"].as_i64());
+    }
+    let seed = AccountSeed::from_slice(&h(l, "/seed_hex")).unwrap();
+    for c in l["status"].as_array().unwrap() {
+        let status = link_proof_status(&seed, &member, c);
+        let want = match s(c, "/status") {
+            "valid" => LinkProofStatus::Valid,
+            "expired" => LinkProofStatus::Expired,
+            "invalid" => LinkProofStatus::Invalid,
+            other => panic!("{other}"),
+        };
+        assert_eq!(status, want, "{}", s(c, "/name"));
+    }
+
     // The passkey copy opens with its PRF output, and by hand with the key
     // and associated data the vector gives.
     let p = &v["passkey_copy"];
@@ -1944,6 +2096,25 @@ fn check_from_web(v: &Value) {
         let opened = open_key_transfer(&tk, &b(t, "/sealed"), &inst, &account_id).unwrap();
         let seed = opened.confirm(s(t, "/check")).unwrap();
         assert_eq!(seed.as_bytes().as_slice(), h(t, "/seed_hex").as_slice());
+    }
+    // Links the web app made and proofs it made with them: this crate reads
+    // the links, makes the same proofs and accepts them.
+    if let Some(l) = web.get("link_proof") {
+        let account_id = UserId::new(s(l, "/account_id"));
+        let seed = AccountSeed::from_slice(&h(l, "/seed_hex")).unwrap();
+        for c in l["cases"].as_array().unwrap() {
+            let secret = LinkSecret::parse(s(c, "/text")).unwrap();
+            let key = serde_json::from_value(c["sign_pubkey"].clone()).unwrap();
+            let proof = match s(c, "/purpose") {
+                "enroll" => secret.enroll_proof(&inst, &key),
+                _ => secret.invite_proof(&inst, &account_id, &UserId::new(s(c, "/ally_id")), &key),
+            };
+            assert_eq!(serde_json::to_value(proof).unwrap(), c["proof"]);
+            assert_eq!(
+                link_proof_status(&seed, &account_id, c),
+                LinkProofStatus::Valid
+            );
+        }
     }
     // A passkey copy the web app made from a PRF output.
     if let Some(p) = web.get("passkey_copy") {

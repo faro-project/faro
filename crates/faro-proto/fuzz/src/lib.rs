@@ -11,8 +11,9 @@ use faro_proto::api::{
     is_well_formed_key_transfer_id, request_signing_bytes, ApiError, ApproveAllyRequest,
     DeviceEndorseRequest, DeviceState, EnrollRequest, EnrollResponse, EventResult,
     EventsBatchRequest, EventsBatchResponse, FeedItem, Heartbeat, HeartbeatResponse, KeyTransfer,
-    MemberKeysResponse, MyEndorsements, MyKeys, Platform, ReplaceKeysResponse, ServerAlertKind,
-    SignedHeartbeat, SignedRecipientManifest, UpdatesInfo, WellKnown, KEY_TRANSFER_ID_LEN,
+    LinkProof, MemberKeysResponse, MyEndorsements, MyKeys, Platform, ReplaceKeysResponse,
+    ServerAlertKind, SignedHeartbeat, SignedRecipientManifest, UpdatesInfo, WellKnown,
+    KEY_TRANSFER_ID_LEN,
 };
 use faro_proto::block::{BlockList, DeviceInboxKey, SealedBlockList};
 use faro_proto::body::{
@@ -40,7 +41,7 @@ use faro_proto::roster::{
 };
 use faro_proto::{
     genesis_hash, DeviceId, EncPublicKey, EncryptedItem, Envelope, EventKind, Hash32, InstanceId,
-    Nonce24, SignPublicKey, Signature, SignedEvent, Urgency, UserId,
+    LinkNonce, LinkTag, Nonce24, SignPublicKey, Signature, SignedEvent, Urgency, UserId,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1099,6 +1100,11 @@ pub fn seeds() -> Vec<(&'static str, String, Vec<u8>)> {
                 platform: Platform::Macos,
                 device_name: "Laptop".into(),
                 client_version: "1.0.0".into(),
+                link_proof: Some(LinkProof {
+                    nonce: LinkNonce([1; 16]),
+                    expires_at_ms: 1_790_000_000_000,
+                    tag: LinkTag([2; 32]),
+                }),
             },
         ),
         api(

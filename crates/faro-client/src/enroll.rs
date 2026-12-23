@@ -220,6 +220,7 @@ pub async fn register(
         platform: reg.platform,
         device_name: reg.device_name.to_owned(),
         client_version: reg.client_version.to_owned(),
+        link_proof: None,
     };
     let resp = client.enroll(&req).await?;
     if resp.instance_id != info.well_known.instance_id {
