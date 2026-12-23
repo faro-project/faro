@@ -962,8 +962,8 @@
 							<span>
 								I'll send the link myself
 								<span class="hint">
-									In a text or a messenger, or as a QR code they scan. There is no code to compare
-									afterwards.
+									In a text or a messenger, or as a QR code they scan. Usually there is no code to
+									compare afterwards.
 								</span>
 							</span>
 						</label>

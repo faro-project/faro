@@ -115,7 +115,8 @@
 		{#if status === 'verified'}
 			<p class="small">
 				<span class="chip good"><Icon name="check" /> Checked</span> You have checked {person.name}'s
-				keys. It counts on every device you use.
+				keys, with this code or with a link they sent you or you sent them. It counts on every
+				device you use. You can still compare the code with them at any time.
 			</p>
 		{:else}
 			{#if keyChanged(review, shown)}

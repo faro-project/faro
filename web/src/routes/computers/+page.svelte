@@ -583,7 +583,7 @@
 				anchor = m;
 				anchorError = '';
 				throw new Error(
-					'This page did not approve it by itself, because your recipient list is not the one shown beside the link. Check the list here before you approve.'
+					'This page did not approve it by itself, because your recipient list is not the one shown beside the link. That happens when you add or remove an ally meanwhile. Check the list here before you approve.'
 				);
 			}
 			const latest = pending.find((x) => x.device_id === d.device_id);
@@ -712,7 +712,8 @@
 				</p>
 				<p>
 					If you didn't just set it up, remove it below. If your own device says the code didn't
-					work or was already used, someone else used the link first: remove this one.
+					work or was already used, someone else used the link first: remove this one. Removing a
+					computer tells your allies.
 				</p>
 			</div>
 			<RecipientList title="{a.device.name} will encrypt to" list={a.list} settled />
@@ -787,7 +788,8 @@
 										<p>
 											<strong>Something is wrong here.</strong> Two waiting devices say they used the
 											same link, and a link works only once. Don't approve either of them unless the fingerprint
-											it shows is exactly the same.
+											it shows is exactly the same. Choose "Not mine" for any device that isn't in front
+											of you.
 										</p>
 									</div>
 								{/if}
