@@ -195,6 +195,26 @@ fn a_shell_that_is_not_the_system_s_is_not_believed() {
 }
 
 #[test]
+fn an_agent_the_extension_refuses_asks_again_without_hurry() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, true, true);
+    shell.focus("zenity", "", "Shopping list", 0);
+    shell.with(|s| s.refuses = true);
+    let (front, mut tamper) = backend(&bus);
+    wait_until("the extension was asked", || {
+        shell.with(|s| s.watch_calls) == 1
+    });
+    settle();
+    assert_eq!(shell.with(|s| s.watch_calls), 1, "asked again at once");
+    assert_eq!(title(&front), None);
+    assert!(tamper.poll().is_empty(), "nobody turned it off");
+    // Taken for the agent from now on (its scope has been made).
+    shell.with(|s| s.refuses = false);
+    wait_until("the window is known", || title(&front).is_some());
+    assert_eq!(shell.with(|s| s.watch_calls), 2);
+}
+
+#[test]
 fn a_shell_that_starts_later_is_found() {
     let Some(bus) = Bus::start() else { return };
     let (front, _tamper) = backend(&bus);

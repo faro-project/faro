@@ -12,6 +12,15 @@
 //!   ([`SHELL_PROGRAMS`], §5.4). An extension lives in the shell's process
 //!   and uses its connection, so a program of the member's that takes the
 //!   name is told apart. Changes are taken from that connection only.
+//! * **Who the extension answers.** Only an agent the service started, so
+//!   that window titles don't become readable by every program in the
+//!   session. It can't look at which file the agent runs, because the
+//!   agent hides that (`PR_SET_DUMPABLE`, §5.3 rule 3) and GNOME Shell runs
+//!   as the member. It looks at the agent's control group, where only root
+//!   can put a process ([`crate::procfs::is_agent_group`]), and that the
+//!   caller hides itself, which the helpers the agent starts in the same
+//!   group don't. An agent started by hand is refused ([`REFUSED`]); the
+//!   agent says so in its log and asks again every few seconds.
 //! * **Switched on by the agent** when the agent starts and when the shell
 //!   does (`EnableExtension`). Not switched back on each time it goes off:
 //!   the member may turn it off, and that is reported.
@@ -32,6 +41,9 @@
 //! * "Back on" is not reported: the agent has no message for it, so the
 //!   ally's notice stays until the next revoked permission of this name
 //!   is cleared some other way.
+//! * Being refused is only logged. It isn't the member turning the
+//!   extension off; it can happen where `/proc` is mounted with `hidepid`,
+//!   which hides the agent's control group too.
 //! * A program that holds the extension's name without being the shell is
 //!   logged, not reported (§8.3, task T18).
 //! * The table of system programs the package is to carry
@@ -59,6 +71,9 @@ pub const SHELL_PATH: &str = "/org/gnome/Shell";
 pub const SHELL_EXTENSIONS: &str = "org.gnome.Shell.Extensions";
 /// The files GNOME Shell runs from on the distributions Faro supports.
 pub const SHELL_PROGRAMS: &[&str] = &["/usr/bin/gnome-shell"];
+/// The error the extension answers a caller with that is not an agent the
+/// service started.
+pub const REFUSED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 /// The `permission` of the `permission_revoked` signal.
 pub const PERMISSION: &str = "gnome_shell_extension";
 /// How long the extension must be off before it is reported: longer than
@@ -364,6 +379,8 @@ mod backend {
         // The shell the extension was last switched on in.
         let mut asked: Option<OwnedUniqueName> = None;
         let mut known = false;
+        // Whether the log says already that the extension refuses.
+        let mut refused = false;
         loop {
             if *stopped.borrow() {
                 return Ok(());
@@ -405,8 +422,29 @@ mod backend {
                 latest.set(None);
                 match ended {
                     Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(why) => tracing::debug!(%why, "GNOME Shell extension: stopped answering"),
+                    Ok(false) => {
+                        refused = false;
+                        continue;
+                    }
+                    Err(NotFollowed::Refused) if !refused => {
+                        refused = true;
+                        tracing::warn!(
+                            "Faro's GNOME Shell extension refuses this agent: it answers only one \
+                             the service started, in a systemd scope of its own; asking again"
+                        );
+                    }
+                    Err(NotFollowed::Refused) => {}
+                    Err(NotFollowed::Failed(why)) => {
+                        tracing::debug!(%why, "GNOME Shell extension: not answering");
+                    }
+                }
+                // It is there and doesn't answer: not asked again at once,
+                // which would keep the shell busy.
+                tokio::select! {
+                    _ = shell_changes.next() => {}
+                    _ = name_changes_.next() => {}
+                    () = tokio::time::sleep(LOOK_AGAIN) => {}
+                    _ = stopped.wait_for(|s| *s) => return Ok(()),
                 }
                 continue;
             }
@@ -433,6 +471,19 @@ mod backend {
         }
     }
 
+    /// Why [`watch_focus`] didn't get to follow.
+    enum NotFollowed {
+        /// The extension doesn't take this process for the agent.
+        Refused,
+        Failed(String),
+    }
+
+    impl From<String> for NotFollowed {
+        fn from(why: String) -> Self {
+            NotFollowed::Failed(why)
+        }
+    }
+
     /// Follow the window in front until the extension or the shell leaves
     /// the bus (`Ok(false)`) or the backend is stopped (`Ok(true)`).
     async fn watch_focus(
@@ -442,7 +493,7 @@ mod backend {
         rule: &mut OffRule,
         stopped: &mut watch::Receiver<bool>,
         changes: &mut [&mut MessageStream; 2],
-    ) -> Result<bool, String> {
+    ) -> Result<bool, NotFollowed> {
         // Changes are taken from the shell's own connection only, and
         // subscribed to before asking, so none is missed.
         let focus_rule = MatchRule::builder()
@@ -465,8 +516,11 @@ mod backend {
         );
         let answer = match tokio::time::timeout(CALL_TIMEOUT, call).await {
             Ok(Ok(m)) => m,
-            Ok(Err(e)) => return Err(format!("Watch: {e}")),
-            Err(_) => return Err("Watch: no answer".into()),
+            Ok(Err(zbus::Error::MethodError(name, _, _))) if name.as_str() == REFUSED => {
+                return Err(NotFollowed::Refused)
+            }
+            Ok(Err(e)) => return Err(format!("Watch: {e}").into()),
+            Err(_) => return Err("Watch: no answer".to_owned().into()),
         };
         let (version, app_id, app_name, title, pid): (u32, String, String, String, u32) = answer
             .body()

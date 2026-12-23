@@ -11,8 +11,15 @@
 
 const {Gio, GLib, Shell} = imports.gi;
 
-// The programs answered: the agent the package installs.
-const AGENT_PROGRAMS = ['/usr/lib/faro/faro-agent'];
+// The control groups a caller must be in to be answered, as the kernel
+// writes them: the scope the service has systemd put each agent in, and
+// the service's own, where an agent is before that and stays if systemd
+// can't make the scope. The first belongs to root and is outside
+// user@UID.service, the only part of the tree the member's own programs
+// may move processes in. `crates/faro-platform-linux/src/procfs.rs` has the
+// same two, and a test holds them together.
+const AGENT_SCOPE = '/user.slice/user-{uid}.slice/faro-agent-{session}.scope';
+const SERVICE_GROUP = '/system.slice/faro-service.service';
 
 const BUS_NAME = 'org.faro-project.Shell';
 const OBJECT_PATH = '/org/faro_project/Shell';
@@ -43,6 +50,33 @@ const INTERFACE_XML = `<node>
 
 function cut(text) {
     return typeof text === 'string' ? text.slice(0, MAX_TEXT) : '';
+}
+
+// Whether /proc/PID/cgroup says `text` for an agent the service started for
+// user `uid`. The whole path must match: the member can make groups of any
+// name inside their own part of the tree. Only the unified (cgroup v2) line
+// counts, which every supported system has.
+function isAgentGroup(text, uid) {
+    const line = text.split('\n').find(l => l.startsWith('0::'));
+    if (line === undefined)
+        return false;
+    const path = line.slice(3);
+    if (path === SERVICE_GROUP)
+        return true;
+    const [before, after] = AGENT_SCOPE.replace('{uid}', `${uid}`).split('{session}');
+    return path.startsWith(before) && path.endsWith(after) &&
+        /^[0-9A-Za-z]+$/.test(path.slice(before.length, -after.length));
+}
+
+// Whether process `pid` hides which file it runs. One that has gone, or
+// that can be read, doesn't.
+function hidesItself(pid) {
+    try {
+        GLib.file_read_link(`/proc/${pid}/exe`);
+        return false;
+    } catch (e) {
+        return e.matches(GLib.FileError, GLib.FileError.ACCES);
+    }
 }
 
 class Focus {
@@ -122,15 +156,19 @@ class Focus {
         this._last = null;
     }
 
-    // Whether the caller runs the installed agent.
+    // Whether the caller is an agent Faro's service started. The bus knows
+    // the process that opened the connection; if that has gone, passed its
+    // connection on, and the agent was then given its number, the wrong
+    // caller is answered. Nothing here can tell (docs/LINUX.md §7.1).
     _isAgent(sender) {
         try {
             const [pid] = this._bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
                 'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
                 new GLib.Variant('(s)', [sender]), new GLib.VariantType('(u)'),
                 Gio.DBusCallFlags.NONE, 1000, null).deepUnpack();
-            const program = GLib.file_read_link(`/proc/${pid}/exe`);
-            return AGENT_PROGRAMS.includes(program);
+            const [, group] = GLib.file_get_contents(`/proc/${pid}/cgroup`);
+            return isAgentGroup(new TextDecoder().decode(group), new Gio.Credentials().get_unix_user()) &&
+                hidesItself(pid);
         } catch (e) {
             return false;
         }
@@ -142,7 +180,13 @@ class Focus {
         const sender = invocation.get_sender();
         if (!this._isAgent(sender)) {
             invocation.return_dbus_error('org.freedesktop.DBus.Error.AccessDenied',
-                'only Faro\'s agent is answered');
+                'only the agent Faro\'s service started is answered');
+            return;
+        }
+        // One at a time: nobody takes the agent's place while it is there.
+        if (this._watcher && this._watcher !== sender) {
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.LimitsExceeded',
+                'another program is being told already');
             return;
         }
         this._forgetWatcher();

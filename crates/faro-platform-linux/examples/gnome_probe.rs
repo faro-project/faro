@@ -14,9 +14,22 @@
 //!   --shell PATH       the file GNOME Shell runs from (default /usr/bin/gnome-shell)
 //! ```
 //!
-//! The extension answers only the installed agent. To try this probe, the
-//! copy of the extension under test must name the probe's own file in its
-//! `AGENT_PROGRAMS` (the probe prints that path).
+//! The extension answers only an agent the service started: a process that
+//! hides itself, as this probe does first, and that is in a control group
+//! where only root can put one (LINUX.md §7.1). Until then it refuses, and
+//! the probe asks again every five seconds. So start it with a high
+//! `--repeat`, and do as root what the service does for an agent, with the
+//! pid the probe prints:
+//!
+//! ```text
+//! sudo busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+//!   org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
+//!   faro-agent-probe.scope fail 2 PIDs au 1 PID Slice s user-UID.slice 0
+//! ```
+//!
+//! (That call has not been run: the computer this was written on has no
+//! systemd. There, root made the control group by hand,
+//! docs/DEVELOPMENT.md.)
 //!
 //! What to try (L6): install the extension system-wide and see whether the
 //! shell knows it before logging out; GNOME 42 (`legacy/`) and 45 or later
@@ -70,9 +83,16 @@ mod probe {
                 other => return Err(format!("unknown option {other}")),
             }
         }
-        if let Ok(me) = std::env::current_exe() {
-            println!("this probe: {}", me.display());
-        }
+        // As the agent does: the extension answers nobody who doesn't.
+        faro_platform_linux::integrity::forbid_dumping()
+            .map_err(|e| format!("cannot hide this process: {e}"))?;
+        let pid = std::process::id();
+        let group = faro_platform_linux::procfs::cgroup(pid).unwrap_or_default();
+        let unified = group.lines().find_map(|l| l.strip_prefix("0::"));
+        println!(
+            "this probe: pid {pid}, control group {}",
+            unified.unwrap_or("unknown")
+        );
         let (front, mut tamper) = agent_foreground(options);
         for round in 1..=repeat {
             std::thread::sleep(interval);

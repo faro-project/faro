@@ -23,7 +23,11 @@ pub struct State {
     pub known: bool,
     /// `EnableExtension` calls so far.
     pub enable_calls: u32,
-    /// The connections that called `Watch`.
+    /// `Watch` is refused, as for a caller that isn't the agent.
+    pub refuses: bool,
+    /// `Watch` calls so far, refused ones too.
+    pub watch_calls: u32,
+    /// The connections `Watch` answered.
     pub watchers: Vec<String>,
     /// app id, app name, title, pid of the window in front.
     pub focus: (String, String, String, u32),
@@ -121,13 +125,20 @@ struct Extension {
 
 #[zbus::interface(name = "org.faro_project.Shell1")]
 impl Extension {
-    fn watch(&self, #[zbus(header)] header: Header<'_>) -> (u32, String, String, String, u32) {
+    fn watch(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<(u32, String, String, String, u32)> {
         let mut s = self.state.lock().unwrap();
+        s.watch_calls += 1;
+        if s.refuses {
+            return Err(zbus::fdo::Error::AccessDenied("not the agent".into()));
+        }
         if let Some(sender) = header.sender() {
             s.watchers.push(sender.to_string());
         }
         let (id, name, title, pid) = s.focus.clone();
-        (gnome::VERSION, id, name, title, pid)
+        Ok((gnome::VERSION, id, name, title, pid))
     }
 }
 

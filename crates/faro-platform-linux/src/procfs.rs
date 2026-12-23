@@ -80,9 +80,42 @@ pub fn in_agent_scope(cgroup: &str, session: &str) -> bool {
         .any(|p| p.trim_end() == scope || p.trim_end().ends_with(&scope))
 }
 
-/// The transient scope the service puts a session's agent in.
+/// The transient scope the service puts a session's agent in. A logind
+/// session id is letters and digits only, so nothing in it is escaped.
 pub fn agent_scope_name(session: &str) -> String {
     format!("faro-agent-{session}.scope")
+}
+
+/// The control group of [`agent_scope_name`]'s scope, for the account
+/// `{uid}` and the session `{session}`, as `/proc/<pid>/cgroup` names it.
+/// It belongs to root and lies outside `user@<uid>.service`, the part of
+/// the tree that is the member's own to arrange.
+pub const AGENT_SCOPE_GROUP: &str = "/user.slice/user-{uid}.slice/faro-agent-{session}.scope";
+/// The service's own control group. An agent is in it until systemd has
+/// made its scope, and stays there if systemd can't
+/// (`launch::move_to_scope`).
+pub const SERVICE_GROUP: &str = "/system.slice/faro-service.service";
+
+/// Whether `/proc/<pid>/cgroup` says `text` for an agent the service
+/// started for account `uid`: a place only root can put a process in.
+///
+/// Faro's GNOME Shell extension knows the agent by this (LINUX.md §7.1).
+/// It runs its own copy, `isAgentGroup`; `tests/gnome_extension.rs` holds
+/// the two together. The whole path must match, because the member can
+/// make groups of any name below `user@<uid>.service`. Only the unified
+/// (cgroup v2) line counts.
+pub fn is_agent_group(text: &str, uid: u32) -> bool {
+    let Some(path) = text.split('\n').find_map(|l| l.strip_prefix("0::")) else {
+        return false;
+    };
+    if path == SERVICE_GROUP {
+        return true;
+    }
+    let scope = AGENT_SCOPE_GROUP.replace("{uid}", &uid.to_string());
+    scope
+        .split_once("{session}")
+        .and_then(|(before, after)| path.strip_prefix(before)?.strip_suffix(after))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 #[cfg(target_os = "linux")]
@@ -176,6 +209,28 @@ mod tests {
         );
         assert_eq!(parse_fdinfo_pid("Pid:\t-1\n"), Some(-1));
         assert_eq!(parse_fdinfo_pid("pos:\t0\n"), None);
+    }
+
+    #[test]
+    fn the_agent_group_is_where_the_scope_is_made() {
+        for session in ["2", "c1"] {
+            assert_eq!(
+                AGENT_SCOPE_GROUP
+                    .replace("{uid}", "1000")
+                    .replace("{session}", session),
+                format!("/user.slice/user-1000.slice/{}", agent_scope_name(session))
+            );
+        }
+        assert_eq!(
+            SERVICE_GROUP,
+            format!("/system.slice/{}", crate::layout::UNIT_NAME)
+        );
+        // `tests/gnome_extension.rs` has the full table of cases.
+        assert!(is_agent_group(
+            "0::/user.slice/user-1000.slice/faro-agent-2.scope\n",
+            1000
+        ));
+        assert!(!is_agent_group("", 1000));
     }
 
     #[test]
