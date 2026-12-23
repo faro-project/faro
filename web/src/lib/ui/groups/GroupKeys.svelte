@@ -293,7 +293,7 @@
 								{:else if check}
 									{@const v = verificationOf(check.status)}
 									{#if v === 'verified'}
-										<span class="chip good">Code checked</span>
+										<span class="chip good">Keys checked</span>
 									{:else if v === 'changed'}
 										<span class="chip urgent">Keys replaced</span>
 										<span class="small">

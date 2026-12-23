@@ -589,7 +589,7 @@ The member sends the invitation link themself. The instance must never be given 
 
 `instance_id` is the one in the discovery document the client is using. The device's statement names neither the device's id nor the member, because the device makes it before the instance has told it either; `k` already names the member's account.
 
-A device sends its proof as the optional `link_proof` field of `POST /v1/devices/enroll`. A device whose link had no `s` leaves the field out, and an instance that doesn't know the field ignores it. The route that carries an invitation proof is defined with the ally routes. The instance can't check a proof, so it stores it and serves it to the member as it came.
+A device sends its proof as the optional `link_proof` field of `POST /v1/devices/enroll`. A device whose link had no `s` leaves the field out, and an instance that doesn't know the field ignores it. An ally's client stores an invitation proof with the route under "Invitations" below. The instance can't check a proof, so it stores it and serves it to the member as it came.
 
 The instance keeps an enrollment proof with the device it enrolled and serves it in `GET /v1/me/devices` as that device's `link_proof`, to the device's owner and to nobody else. The field is absent when the device sent no proof. A `link_proof` that doesn't parse is refused with the whole enrollment request, and the code stays unused.
 
@@ -612,6 +612,28 @@ The instance keeps an enrollment proof with the device it enrolled and serves it
 - **It proves who holds the link, not who the person is.** The member knows whom they sent it to. The safety code is still there for a pair who want to compare it.
 - **It proves the ally's key to the member, not the member's key to the ally.** `m` is only as good as the ally's knowledge that the link came from the member. An instance that sends someone a link of its own making can put its own key into `m`. A different key is always a reason to stop. The same key is a reason to trust it only when the ally knows the member sent the link.
 - **It can be shown again.** A proof names a key, not a moment. Until the window ends, the instance can present a device or an ally the member has since removed as waiting again, with the same key and the same proof, and the check passes again. A client that approves without asking the person must therefore accept each `nonce` only once, and ask before it approves a key the member removed.
+
+**Invitations.** What the instance and the two clients do with an invitation link that has a proof in it. An invitation without `s` and `m` works as before: the two people compare the safety code.
+
+| Route | |
+|---|---|
+| `POST /v1/me/invites` | `{email, send_email}`. `send_email` is optional and `true` when left out; with `false` the instance makes the invitation and emails nothing. Answers `{email, expires_at_ms, invite_url, emailed}`: `invite_url` has the token only, and `emailed` says whether it is being emailed. An instance older than link proofs ignores `send_email`, emails the invitation all the same and leaves `emailed` out |
+| `PUT /v1/ally/members/{member_id}/link-proof` | A `LinkProof`, from the ally, for their own link to that member. `204`. The instance checks its shape only (`400 invalid_json`, or `400 invalid_link_proof` for an `expires_at_ms` outside 1 to `2^53 - 1`). `404` without a live link; `409 not_pending` once the link is approved, and for a link that took the place of one whose keys were replaced (§4.3). The ally can replace it while the link waits |
+| `GET /v1/me/allies` | Each waiting ally's entry has their `link_proof` as they sent it, if they sent one. Nobody but that member is served it, the ally included |
+
+The instance drops a proof when the link is approved or ends, and when either of the two replaces their keys. Storing one never makes a link active: only the approve route of §5.2 does.
+
+*The member's client, making the link.* It creates the invitation with `send_email: false`, then puts the link together itself. It takes `invite_url` only if that is on the instance's own origin, at the path `/invite` (under any prefix the instance has), with no query and a fragment that is exactly one well-formed `token`; an `s` or an `m` from the instance is refused. It adds `s` and `m`, and sends neither to the instance in any request. If `emailed` isn't `false`, it tells the member that an invitation was emailed too. An invitation stays bound to one address, so someone else who gets the link can't accept with it. The link can't be shown again: inviting the address again makes another link, and the earlier ones work until they expire or one of them is accepted.
+
+*The ally's client.* It takes `s` and `m` out of the address with the token, and keeps and clears them with it. If one of them is missing, repeated or malformed, it treats the link as one with neither. Accepting is as in §4.3. Once the instance has stored the acceptance:
+
+1. It gets the member's keys as the instance serves them. If the signing key isn't `m`, byte for byte, or the encryption key's binding doesn't verify, it **stops**. It says that the link doesn't match the keys the instance lists for the member and that the ally should tell the member. It sends no proof and signs nothing, and it doesn't offer the safety code as a way on.
+2. It makes the proof from its own unlocked signing key and stores it with the route above. If that fails, the member has no proof to check, so it shows the safety code.
+3. It asks the ally whether the member sent them this link themself, in a message or by showing a code to scan. No answer is selected beforehand. **Yes** signs the ally's `PersonEndorsement` of the member for the key `m`, the record that confirming a comparison signs (§5.2), and there is nothing to compare. **No** and **not sure** sign nothing and show the safety code.
+
+The question is needed because step 1 only shows that the instance and the link agree, and an instance that made the link itself would agree with it: it can email someone a link with a key of its own as `m`, and serve that key as the member's. Only the ally knows whether the link came from the member. For the ally, that answer takes the place of comparing the code.
+
+*The member's client, approving.* With the account unlocked, it checks each waiting ally's proof for the ally's id and signing key as served. If the proof is **valid**, the ally's keys are bound to each other (§4.3), the link didn't take the place of one whose keys were replaced, and the member has no endorsement of another key of this ally, it asks for no comparison: it shows the next recipient list and one button. It checks the proof again for the key it signs, immediately before signing. If the proof no longer holds, it asks for the comparison. In every other case it asks for the comparison from the start. The member always clicks, because a proof can be shown again (see "What it can't do" above), and can always choose to compare the code instead. The approval is the one of §5.2, unchanged.
 
 ## 6. Device request authentication
 

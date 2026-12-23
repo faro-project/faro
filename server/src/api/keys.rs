@@ -388,6 +388,9 @@ pub async fn replace_my_keys(
             .await?;
         note(&l.ally_id, &|e| e.was_my_ally = true);
     }
+    // A link still waiting stays, but not a proof made for the old keys
+    // (PROTOCOL.md §5.3).
+    allies::clear_link_proofs(&mut *tx, me).await?;
 
     // 3. Every device goes: each pinned the old signing key.
     let mut removed_devices = 0usize;

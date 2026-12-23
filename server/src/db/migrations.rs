@@ -184,6 +184,11 @@ fn sources(backend: Backend) -> Vec<(i64, &'static str, &'static str)> {
                     "device_link_proof",
                     include_str!("../../migrations/0033_device_link_proof.sql"),
                 ),
+                (
+                    34,
+                    "ally_link_proof",
+                    include_str!("../../migrations/0034_ally_link_proof.sql"),
+                ),
             ]
         }
     }

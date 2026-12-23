@@ -298,7 +298,9 @@ export type ManifestChange =
 /**
  * The next version after `base` with `change`, each remaining ally named
  * as `names` says (default: the name `base` signed). This is both what the
- * page shows before signing and what it signs.
+ * page shows before signing and what it signs. Nobody is listed twice: adding
+ * someone `base` already names (they were just approved, here or in another
+ * tab, and the page's list of who waits is older) takes their place in it.
  */
 export function planNext(
 	base: RecipientManifest,
@@ -306,7 +308,10 @@ export function planNext(
 	names: ReadonlyMap<string, string> = new Map(),
 	now?: number
 ): RecipientManifest {
-	const removed = change.kind === 'remove' ? change.ids : new Set<string>();
+	const removed =
+		change.kind === 'remove'
+			? change.ids
+			: new Set<string>(change.kind === 'add' ? [change.ally.ally_id] : []);
 	const allies: ManifestAlly[] = base.allies
 		.filter((a) => !removed.has(a.ally_id))
 		.map((a) => ({

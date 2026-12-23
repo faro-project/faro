@@ -441,7 +441,8 @@ async fn an_offer_uses_the_current_key_and_a_partnership_starts_both_links() {
 /// GROUPS.md principle 2 and §19: no route other than
 /// `POST /v1/me/allies/{ally_id}/approve` moves an `ally_links` row to
 /// `active`. Every proposal route, and the group leave, remove and archive
-/// routes, is exercised, and the links are checked after each.
+/// routes, and an ally's link proof, is exercised, and the links are
+/// checked after each.
 #[tokio::test]
 async fn no_route_but_approve_activates_a_link() {
     let w = world().await;
@@ -473,6 +474,21 @@ async fn no_route_but_approve_activates_a_link() {
     mine(t, a).await;
     still_none!();
     assert_eq!(accept(t, b, &req).await.status, StatusCode::CREATED);
+    still_none!();
+    // The waiting ally's link proof (PROTOCOL.md §5.3) is only kept.
+    let r = t
+        .call(
+            Method::PUT,
+            &format!("/v1/ally/members/{}/link-proof", a.id),
+            Some(json!({
+                "nonce": "A".repeat(22),
+                "expires_at_ms": 1,
+                "tag": "A".repeat(43),
+            })),
+            Some(&b.s),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
     still_none!();
     assert_eq!(accept(t, a, &off).await.status, StatusCode::CREATED);
     still_none!();

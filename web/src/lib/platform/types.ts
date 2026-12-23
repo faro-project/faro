@@ -283,6 +283,8 @@ export type PendingLink =
 			/** Without a trailing slash. */
 			instance_url: string;
 			token: string;
+			/** The member's key and link secret, if they sent the link themself (PROTOCOL.md §5.3). */
+			own: { s: string; m: string } | null;
 	  }
 	| {
 			/** A click on a notification: open a member's feed. */

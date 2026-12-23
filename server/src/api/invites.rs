@@ -5,7 +5,12 @@
 //!    `POST /v1/me/invites {email}` (`409 keys_required` without keys). The
 //!    invite token (256-bit, stored hashed, 7 days) is emailed as
 //!    `<public_url>/invite#token=…` (a URL fragment, so the page load never
-//!    reaches access logs or `Referer`).
+//!    reaches access logs or `Referer`). With `send_email: false` nothing is
+//!    emailed: the member's browser adds a secret of its own to the link,
+//!    which this instance never sees, and the member sends it themself
+//!    (PROTOCOL.md §5.3). Either way the answer has the link without a
+//!    secret. Inviting an address again makes another link; the earlier ones
+//!    keep working until they expire.
 //! 2. The invitee opens the link: `GET /v1/invites/{token}` shows who
 //!    invited them and on which instance. That call has the token in its
 //!    **path**, so a reverse proxy's access log records it (and the accept
@@ -18,9 +23,11 @@
 //!    (`PUT /v1/me/keys`), and accept: `POST /v1/invites/{token}/accept`
 //!    with `{}`. It carries no key: the ally's keys are their account keys,
 //!    and an account without them gets `409 keys_required`. The link is now
-//!    `pending`.
-//! 4. The member compares safety codes with the ally and signs an
-//!    endorsement of the ally's signing key (see [`crate::api::allies`]).
+//!    `pending`. An ally whose link had the member's secret then stores a
+//!    proof of it (`PUT /v1/ally/members/{member_id}/link-proof`).
+//! 4. The member checks that proof, or compares safety codes with the ally
+//!    when there is none, and signs an endorsement of the ally's signing key
+//!    (see [`crate::api::allies`]).
 //!
 //! Only the invited address can accept: possession of the link alone is not
 //! enough, so an intercepted or forwarded invite cannot be used by someone
@@ -56,15 +63,28 @@ pub const MAX_ALLIES: i64 = faro_proto::keys::MAX_MANIFEST_ALLIES as i64;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateInvite {
     pub email: String,
+    /// `false`: the member sends the link themself, and this instance emails
+    /// nothing. An instance older than this field ignores it and emails.
+    #[serde(default = "yes")]
+    pub send_email: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InviteCreated {
     pub email: String,
     pub expires_at_ms: i64,
-    /// Also emailed. Returned so the member can share it another way if
-    /// email is slow; only the invited address can accept it.
+    /// The link that is emailed, or that the member's browser adds its
+    /// secret to (PROTOCOL.md §5.3). Only the invited address can accept it.
     pub invite_url: String,
+    /// Whether the invitation is being emailed, so the member's page can
+    /// tell when an instance ignored `send_email: false` (an older one
+    /// leaves this out).
+    #[serde(default = "yes")]
+    pub emailed: bool,
 }
 
 /// What [`MAX_LIVE_INVITES`] counts: unused, unexpired email invitations
@@ -83,13 +103,14 @@ fn invite_url(state: &AppState, token: &str) -> String {
     format!("{}/invite#token={token}", state.config().public_url)
 }
 
-/// Create, store and email an invite. Shared by the member (ally invites)
-/// and admin (member invites) endpoints.
+/// Create, store and (unless told not to) email an invite. Shared by the
+/// member (ally invites) and admin (member invites) endpoints.
 pub(crate) async fn create(
     state: &AppState,
     inviter: &users::User,
     kind: InviteKind,
     email: &str,
+    send_email: bool,
 ) -> AppResult<InviteCreated> {
     // Nobody new joins through someone whose account is being deleted.
     if inviter.deletion.is_some() {
@@ -120,7 +141,16 @@ pub(crate) async fn create(
     )
     .await?;
 
-    let url = invite_url(state, &token);
+    let created = InviteCreated {
+        email: email.to_owned(),
+        expires_at_ms,
+        invite_url: invite_url(state, &token),
+        emailed: send_email,
+    };
+    if !send_email {
+        return Ok(created);
+    }
+    let url = &created.invite_url;
     let instance = &state.config().instance.name;
     let public_url = &state.config().public_url;
     let inviter_name = &inviter.display_name;
@@ -156,11 +186,7 @@ pub(crate) async fn create(
         text,
     };
     crate::mailer::send_detached(&state.mailer(), mail, "invitation");
-    Ok(InviteCreated {
-        email: email.to_owned(),
-        expires_at_ms,
-        invite_url: url,
-    })
+    Ok(created)
 }
 
 /// `POST /v1/me/invites`: a member invites an ally.
@@ -198,7 +224,7 @@ pub async fn create_ally_invite(
             ));
         }
     }
-    let created = create(&state, &s.user, InviteKind::Ally, &email).await?;
+    let created = create(&state, &s.user, InviteKind::Ally, &email, req.send_email).await?;
     tracing::info!(member = %s.user.id, "ally invitation created");
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -297,8 +323,9 @@ pub async fn accept(
         &member,
         format!("{} accepted your invitation", s.user.display_name),
         format!(
-            "{} accepted your invitation to be your ally on {}. Open Faro, compare safety \
-             codes with them, and approve them to start sharing.",
+            "{} accepted your invitation to be your ally on {}. Open Faro to approve \
+             them and start sharing. It says there whether you have a safety code to compare \
+             with them first.",
             s.user.display_name,
             state.config().instance.name
         ),

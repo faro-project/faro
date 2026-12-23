@@ -10,6 +10,9 @@
 //!   and ally can compare it in person, and checks the binding before it
 //!   uses the encryption key. The server deliberately does not compute the
 //!   code: a code computed by the party it is meant to check proves nothing.
+//!   A waiting ally who opened the member's private link has a `link_proof`
+//!   here too, which the browser checks and which then stands in for the
+//!   code (PROTOCOL.md §5.3).
 //! * `POST …/{ally_id}/approve` takes `{endorsement, manifest}`
 //!   ([`ApproveAllyRequest`]): the member's `PersonEndorsement` of the ally,
 //!   which must name this instance, the caller as signer, that ally as
@@ -34,14 +37,19 @@
 //!
 //! Ally side (`/v1/ally/members…`): list the members one supports, each
 //! with their account keys (`member_keys`), and leave (`DELETE`), which
-//! tells the member and the remaining allies.
+//! tells the member and the remaining allies. `PUT …/{member_id}/link-proof`
+//! keeps the ally's [`LinkProof`] on their own link while it waits
+//! ([`put_link_proof`]). The instance can't check one: it looks at the shape,
+//! serves it to that member and to nobody else, and drops it when the link is
+//! approved or ends and when either of the two replaces their keys. It never
+//! changes what a link is or who can see anything.
 //!
 //! **Either side replacing lost keys** ([`super::keys::replace_my_keys`])
 //! ends an active link as an ally who left would, and a pending link takes
 //! its place at once, marked `rekeyed_at`: the active link ends with an
 //! `ally_removed` alert (detail `rekeyed:{account}`, the account that
 //! replaced its keys). Nothing is shared with the new keys until the member
-//! compares the new safety code and approves, exactly as for a new ally.
+//! compares the new safety code and approves. Such a link takes no link proof.
 //!
 //! **Leaving cannot update the manifest.** Only the member can sign one, so
 //! when an ally leaves the link ends at once (feed and blob access stop with
@@ -67,7 +75,7 @@ use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use faro_proto::api::{ApproveAllyRequest, ServerAlertKind, SignedRecipientManifest};
+use faro_proto::api::{ApproveAllyRequest, LinkProof, ServerAlertKind, SignedRecipientManifest};
 use faro_proto::keys::{AccountPublicKeys, ManifestRef};
 use faro_proto::UserId;
 use serde::{Deserialize, Serialize};
@@ -95,6 +103,11 @@ pub struct AllyLink {
     /// approve again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekeyed_at_ms: Option<i64>,
+    /// While the ally waits: their proof that they held the caller's private
+    /// invitation link (PROTOCOL.md §5.3), as they sent it. Only the
+    /// caller's own client can check it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_proof: Option<LinkProof>,
 }
 
 /// `GET /v1/me/allies` response.
@@ -120,6 +133,7 @@ impl From<LinkView> for AllyLink {
             deletion_purge_after_ms: v.other_deletion_purge_after_ms,
             origin_group_id: v.origin_group_id,
             rekeyed_at_ms: v.rekeyed_at_ms,
+            link_proof: v.link_proof,
         }
     }
 }
@@ -455,6 +469,50 @@ pub async fn list_my_members(
             })
             .collect(),
     ))
+}
+
+/// The largest integer every client reads exactly (PROTOCOL.md §2).
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+/// `PUT /v1/ally/members/{member_id}/link-proof` with a [`LinkProof`]: the
+/// caller, waiting for that member's approval, shows they held the private
+/// link the member sent (PROTOCOL.md §5.3).
+///
+/// Only the shape is checked. The caller can replace it while the link
+/// waits, so there is never more than one. `404` without a live link to the
+/// member; `409 not_pending` once it is approved, or when it took the place
+/// of a link whose keys were replaced.
+pub async fn put_link_proof(
+    State(state): State<AppState>,
+    Path(member): Path<String>,
+    s: SessionUser,
+    ApiJson(proof): ApiJson<LinkProof>,
+) -> AppResult<StatusCode> {
+    s.require_not_being_deleted()?;
+    let member = super::parse_user(member)?;
+    let ally = &s.user.id;
+    if !(1..=MAX_SAFE_INTEGER).contains(&proof.expires_at_ms) {
+        return Err(AppError::bad_request(
+            "invalid_link_proof",
+            "the link proof has no usable expiry",
+        ));
+    }
+    let json = serde_json::to_string(&proof)
+        .map_err(|_| AppError::internal("cannot serialize link proof"))?;
+    let mut tx = state.db().begin_write().await?;
+    if !allies::set_link_proof(&mut *tx, &member, ally, &json).await? {
+        return Err(match allies::live_state(&mut *tx, &member, ally).await? {
+            None => AppError::NotFound,
+            Some(_) => AppError::conflict(
+                "not_pending",
+                "this link is not waiting for an approval that a link proof could settle",
+            ),
+        });
+    }
+    tx.commit().await?;
+    state.live().links([&member]);
+    tracing::info!(member = %member, ally = %ally, "ally sent a link proof");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /v1/ally/members/{member_id}`: the caller stops being an ally.

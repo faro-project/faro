@@ -240,7 +240,7 @@ pub async fn invite_member(
     // The invite is written on its own, not in a transaction of ours: check
     // again just before it (the body has been read by now).
     s.recheck_admin(state.db().pool()).await?;
-    let created = super::invites::create(&state, &s.user, InviteKind::Member, &email).await?;
+    let created = super::invites::create(&state, &s.user, InviteKind::Member, &email, true).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 

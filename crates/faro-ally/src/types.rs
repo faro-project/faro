@@ -2,6 +2,7 @@
 //! types (apps/ally/README.md). Everything here is `snake_case` JSON.
 
 use crate::error::CoreError;
+use crate::link::InvitePrivate;
 use crate::secrets::SecretPlace;
 use faro_proto::push::{PushEnvironment, PushPlatform};
 use serde::{Deserialize, Serialize};
@@ -139,6 +140,9 @@ pub enum PendingLink {
         /// Without a trailing slash.
         instance_url: String,
         token: String,
+        /// The member's key and the link secret, if they sent the link
+        /// themself (PROTOCOL.md §5.3).
+        own: Option<InvitePrivate>,
     },
     /// A click on a notification: open a member's feed (ALLY-APP.md §12).
     Open {
