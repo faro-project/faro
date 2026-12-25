@@ -52,7 +52,10 @@
 //!   target is the session at the screen, unless it reports it is not in use
 //!   while another session is, then the first of those (a locked console
 //!   with a Screen Sharing session in use: #210), so the schedule follows
-//!   the person who is working. A session that has told nothing yet counts
+//!   the person who is working. On Linux a session switched away from is
+//!   never in use, whatever its agent says ([`sessions::Place`]), and with
+//!   several seats the one at `seat0` comes first. A session that has told
+//!   nothing yet counts
 //!   as in use only if it is the one at the screen. Tamper signals are
 //!   forwarded from every agent, labelled with the account, but only those
 //!   an agent may originate, bounded and rate-limited per connection
@@ -959,6 +962,10 @@ impl Run {
         if let Some(mut list) = (self.cfg.sessions)() {
             list.sort_by(|a, b| a.id.cmp(&b.id));
             list.dedup_by(|a, b| a.id == b.id);
+            // The main screen first: several sessions can be at a screen at
+            // once on Linux (one per seat), and here and in the core the
+            // first of them counts.
+            list.sort_by_key(|s| s.place);
             for s in &mut list {
                 s.account = account_label(&s.account);
             }
@@ -1097,9 +1104,10 @@ impl Run {
             .iter()
             .find(|s| s.active && self.agents.contains_key(&s.id));
         // The session at the screen, unless it has said it is not in use
-        // while another session has said it is.
+        // while another session has said it is, and can be.
         let busy_elsewhere = self.sessions.iter().find(|s| {
             Some(&s.id) != at_screen.map(|a| &a.id)
+                && s.may_be_in_use()
                 && self.agents.contains_key(&s.id)
                 && in_use_state(&s.id) == Some(true)
         });
@@ -1107,7 +1115,7 @@ impl Run {
             (Some(a), Some(b)) if in_use_state(&a.id) == Some(false) => Some(b),
             (Some(a), _) => Some(a),
             // Nobody is at the screen (the login window, which isn't
-            // listed): a session in use over Screen Sharing is captured. A
+            // listed): a session in use over the network is captured. A
             // session at the screen that has no agent is not made up for by
             // another: that is tamper, and nothing is captured.
             (None, Some(b)) if !self.sessions.iter().any(|s| s.active) => Some(b),
@@ -1685,6 +1693,7 @@ impl Run {
                         **id != session
                             && a.capture.is_none_or(|r| r.first.is_some())
                             && a.cached.in_use() == Some(true)
+                            && self.listed(id).is_some_and(SessionEntry::may_be_in_use)
                     })
                     .map(|(id, _)| id.clone())
                     .collect();
@@ -2232,6 +2241,7 @@ mod tests {
         assert!(windows_peer_ok(None, "wts:3", true).is_err());
     }
 
+    use super::super::sessions::Place;
     use faro_ipc::{hello, AgentConnection, IpcClient, WireFrame, WirePixelFormat};
 
     fn own_account() -> AccountId {
@@ -2262,7 +2272,17 @@ mod tests {
                 uid: own_account(),
                 account: format!("acct-{id}"),
                 active,
+                place: Place::Anywhere,
             });
+        }
+        /// As on Linux, where each session has a place.
+        fn placed(sessions: &[(&str, bool, Place)]) -> Logins {
+            let l = Logins::default();
+            for (id, active, place) in sessions {
+                l.log_in(id, *active);
+                l.0.lock().unwrap().last_mut().expect("just added").place = *place;
+            }
+            l
         }
         fn log_out(&self, id: &str) {
             self.0.lock().unwrap().retain(|s| s.id != id);
@@ -2589,6 +2609,7 @@ mod tests {
             uid: own_account() + 1,
             account: "acct-theirs".into(),
             active: false,
+            place: Place::Anywhere,
         });
         let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
         let mut impostor = IpcClient::connect(&h.sock).await.unwrap();
@@ -3170,6 +3191,151 @@ mod tests {
             serve_until(a, |m| matches!(m, ServiceMsg::ShowNotice { .. })).await;
         }
         drop((a1, a2));
+        h.stop().await;
+    }
+
+    async fn says(agent: &mut AgentConnection<faro_ipc::ClientStream>, idle_secs: u64) {
+        agent
+            .send(&AgentMsg::Session {
+                idle_secs,
+                locked: false,
+                display_asleep: false,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn capture_now(h: &Harness) {
+        let scheduled = faro_ipc::CaptureReason::Scheduled;
+        let command = SourceCommand::CaptureNow(scheduled);
+        h.cmd.send(command).await.unwrap();
+    }
+
+    /// The id of the next target the core is given.
+    async fn next_target(h: &mut Harness) -> Option<String> {
+        match h
+            .until(|e| matches!(e, SourceEvent::CaptureTarget(_)))
+            .await
+        {
+            SourceEvent::CaptureTarget(t) => t.map(|t| t.session),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Nothing is said about the target for a while (several rechecks of
+    /// the session list).
+    async fn target_stays(h: &mut Harness) {
+        let quiet = tokio::time::timeout(Duration::from_millis(400), next_target(h)).await;
+        assert!(quiet.is_err(), "the target changed to {quiet:?}");
+    }
+
+    /// Linux: someone at the screen and someone over the network, both in
+    /// use. The one at the screen is captured, whichever has the lower id
+    /// and whichever agent connects first; the other once the one at the
+    /// screen pauses.
+    #[tokio::test]
+    async fn the_seat_comes_before_a_remote_session() {
+        for (here, remote) in [("s2", "s1"), ("s1", "s2")] {
+            let logins = Logins::placed(&[
+                (here, true, Place::MainSeat),
+                (remote, false, Place::NoSeat),
+            ]);
+            let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+            let mut r = h.connect(remote).await;
+            says(&mut r, 0).await;
+            let mut a = h.connect(here).await;
+            assert_eq!(next_target(&mut h).await.as_deref(), Some(here));
+            says(&mut a, 0).await;
+            target_stays(&mut h).await;
+            // The other one is in use, so it is captured along.
+            capture_now(&h).await;
+            serve_until(&mut a, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+            serve_until(&mut r, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+            says(&mut a, 3600).await;
+            assert_eq!(next_target(&mut h).await.as_deref(), Some(remote));
+            drop((a, r));
+            h.stop().await;
+        }
+    }
+
+    /// Linux: only a remote session, with the login screen (which isn't
+    /// listed) at the computer. It is captured while it is in use.
+    #[tokio::test]
+    async fn a_remote_session_alone_is_captured_while_in_use() {
+        let logins = Logins::placed(&[("s1", false, Place::NoSeat)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut a = h.connect("s1").await;
+        target_stays(&mut h).await;
+        says(&mut a, 0).await;
+        assert_eq!(next_target(&mut h).await.as_deref(), Some("s1"));
+        // Someone sits down at the computer, whose agent never comes: that
+        // is tamper, and the remote session doesn't make up for it.
+        logins.log_in("s0", true);
+        logins.0.lock().unwrap().last_mut().unwrap().place = Place::MainSeat;
+        assert_eq!(next_target(&mut h).await, None);
+        drop(a);
+        h.stop().await;
+    }
+
+    /// Linux: a session switched away from is not in use, whatever its
+    /// agent says (a desktop with a wrong idle time says 0 for ever), not
+    /// when the one at the screen pauses and not at the login screen.
+    #[tokio::test]
+    async fn a_session_switched_away_from_is_never_in_use() {
+        let logins = Logins::placed(&[
+            ("s1", false, Place::MainSeat),
+            ("s2", true, Place::MainSeat),
+        ]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut away = h.connect("s1").await;
+        says(&mut away, 0).await;
+        let mut here = h.connect("s2").await;
+        assert_eq!(next_target(&mut h).await.as_deref(), Some("s2"));
+        // It isn't captured along either.
+        capture_now(&h).await;
+        serve_until(&mut here, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        let quiet = serve_until(&mut away, |m| {
+            assert!(!matches!(m, ServiceMsg::CaptureNow { .. }), "captured");
+            false
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(300), quiet).await;
+        says(&mut here, 3600).await;
+        target_stays(&mut h).await;
+        logins.switch_to("the login screen");
+        assert_eq!(next_target(&mut h).await, None);
+        target_stays(&mut h).await;
+        logins.switch_to("s1");
+        assert_eq!(next_target(&mut h).await.as_deref(), Some("s1"));
+        drop((away, here));
+        h.stop().await;
+    }
+
+    /// Linux: two seats, each with its own screen and someone at it. The
+    /// main one is captured, also when the other has the lower id, and the
+    /// core lists it first; the other one while the main one is paused.
+    #[tokio::test]
+    async fn the_main_seat_comes_before_another() {
+        let logins = Logins::placed(&[
+            ("s1", true, Place::OtherSeat),
+            ("s2", true, Place::MainSeat),
+        ]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let mut main = h.connect("s2").await;
+        assert_eq!(next_target(&mut h).await.as_deref(), Some("s2"));
+        let mut other = h.connect("s1").await;
+        match h.until(|e| matches!(e, SourceEvent::Sessions(_))).await {
+            SourceEvent::Sessions(s) => {
+                let ids: Vec<_> = s.iter().map(|s| s.id.as_str()).collect();
+                assert_eq!(ids, ["s2", "s1"]);
+            }
+            _ => unreachable!(),
+        }
+        says(&mut other, 0).await;
+        says(&mut main, 0).await;
+        target_stays(&mut h).await;
+        says(&mut main, 3600).await;
+        assert_eq!(next_target(&mut h).await.as_deref(), Some("s1"));
+        drop((main, other));
         h.stop().await;
     }
 

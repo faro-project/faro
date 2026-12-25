@@ -39,6 +39,43 @@ pub struct SessionEntry {
     pub account: String,
     /// At the screen right now (the console user, or an active seat).
     pub active: bool,
+    /// Where the session is, as far as the choice of whom to capture needs
+    /// to know.
+    pub place: Place,
+}
+
+impl SessionEntry {
+    /// Whether an agent here that reports someone at work may be right: the
+    /// session is at a screen, or it is one that can be used without being
+    /// at one ([`Place::in_use_off_screen`]).
+    pub fn may_be_in_use(&self) -> bool {
+        self.active || self.place.in_use_off_screen()
+    }
+}
+
+/// Where a session is. The order is the order of choice between sessions
+/// that are at a screen at the same time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Place {
+    /// The operating system has one screen, and a session that isn't at it
+    /// may be in use over the network (macOS Screen Sharing, a Windows
+    /// remote desktop): what each agent says decides.
+    Anywhere,
+    /// Linux: at the computer's own screen and keyboard (`seat0`).
+    MainSeat,
+    /// Linux: at a second seat (a screen and keyboard of its own).
+    OtherSeat,
+    /// Linux: at no seat (GNOME Remote Login, xrdp).
+    NoSeat,
+}
+
+impl Place {
+    /// Whether a session here that isn't at the screen may be in use all
+    /// the same. One of a seat was switched away from: nobody sees it, and
+    /// its desktop has stopped drawing, whatever its agent says.
+    pub fn in_use_off_screen(self) -> bool {
+        matches!(self, Place::Anywhere | Place::NoSeat)
+    }
 }
 
 /// Lists sessions. `None` means the lookup failed (the caller keeps the
@@ -86,6 +123,7 @@ pub fn own_session() -> SessionEntry {
         uid: crate::win::own_account(),
         account,
         active: true,
+        place: Place::Anywhere,
     }
 }
 
@@ -120,6 +158,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
             uid,
             account: s.user.clone(),
             active: s.active(),
+            place: Place::Anywhere,
         });
     }
     Some(out)
@@ -139,6 +178,7 @@ pub fn own_session() -> SessionEntry {
         uid,
         account,
         active: true,
+        place: Place::Anywhere,
     }
 }
 
@@ -163,6 +203,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
                     uid,
                     account: s.user,
                     active: s.active,
+                    place: Place::Anywhere,
                 })
             })
             .collect(),
@@ -174,18 +215,34 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
 /// bus is lost.
 #[cfg(target_os = "linux")]
 fn os_sessions() -> Option<Vec<SessionEntry>> {
-    let all = crate::linux::logind()?.sessions()?;
-    Some(
-        faro_platform_linux::logind::graphical_sessions(&all)
-            .into_iter()
-            .map(|s| SessionEntry {
+    Some(entries(&crate::linux::logind()?.sessions()?))
+}
+
+/// logind's sessions as the service sees them. `active` is stricter than
+/// logind's `Active`: logind calls a session without a seat active for as
+/// long as it lives, so a remote session would count as "at the screen" of
+/// a computer someone else is sitting at. Here it is one that may be in use
+/// elsewhere, as one over Screen Sharing is on a Mac.
+#[cfg(target_os = "linux")]
+fn entries(all: &[faro_platform_linux::logind::LogindSession]) -> Vec<SessionEntry> {
+    faro_platform_linux::logind::graphical_sessions(all)
+        .into_iter()
+        .map(|s| {
+            let place = match s.seat.as_str() {
+                _ if s.remote => Place::NoSeat,
+                "" => Place::NoSeat,
+                "seat0" => Place::MainSeat,
+                _ => Place::OtherSeat,
+            };
+            SessionEntry {
                 id: s.service_id(),
                 uid: s.uid,
                 account: s.account(),
-                active: s.active,
-            })
-            .collect(),
-    )
+                active: s.active && place != Place::NoSeat,
+                place,
+            }
+        })
+        .collect()
 }
 
 /// Other Unix systems have no session list Faro can read.
@@ -207,5 +264,43 @@ mod tests {
         #[cfg(windows)]
         assert!(s.id.starts_with("wts:"), "{}", s.id);
         assert!(s.active && !s.account.is_empty());
+    }
+    /// Sessions as logind has them become places and "at the screen".
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_is_at_the_screen_only_on_a_seat() {
+        use faro_platform_linux::logind::LogindSession;
+        let session = |id: &str, seat: &str, active: bool, remote: bool| LogindSession {
+            id: id.into(),
+            uid: 1000,
+            user: format!("user-{id}"),
+            kind: "wayland".into(),
+            class: "user".into(),
+            state: if active { "active" } else { "online" }.into(),
+            active,
+            remote,
+            seat: seat.into(),
+            ..Default::default()
+        };
+        let got: Vec<_> = entries(&[
+            session("2", "seat0", true, false),
+            session("3", "seat0", false, false),
+            session("4", "seat1", true, false),
+            // logind says "active" of both.
+            session("5", "", true, true),
+            session("6", "", true, false),
+        ])
+        .into_iter()
+        .map(|s| (s.id, s.account, s.active, s.place))
+        .collect();
+        let want = [
+            ("2", true, Place::MainSeat),
+            ("3", false, Place::MainSeat),
+            ("4", true, Place::OtherSeat),
+            ("5", false, Place::NoSeat),
+            ("6", false, Place::NoSeat),
+        ]
+        .map(|(id, active, place)| (format!("logind:{id}"), format!("user-{id}"), active, place));
+        assert_eq!(got, want);
     }
 }

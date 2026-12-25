@@ -29,7 +29,7 @@ use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
 use faro_service::runtime::{ABSENCE_RERAISE_MS, ABSENT_IN_WINDOW_MS, AGENT_ABSENT_MS};
 use faro_service::source::ipc::IpcFrameSource;
-use faro_service::source::sessions::SessionEntry;
+use faro_service::source::sessions::{Place, SessionEntry};
 use faro_service::{AgentSpawn, Phase};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -64,6 +64,7 @@ impl Logins {
             uid: own_account(),
             account: account.into(),
             active,
+            place: Place::Anywhere,
         });
     }
     fn log_out(&self, account: &str) {

@@ -350,9 +350,10 @@ Built on the logind code that exists, moved to D-Bus (§5.2):
 | Situation | What Faro does |
 |---|---|
 | One account at the screen | One agent, captured |
-| Several accounts logged in, one at the screen (GDM or SDDM user switching) | One agent per graphical session. Captures go to the active session on seat0, as the console on a Mac. The design for capturing every session in use (#210) applies when it is built |
+| Several accounts logged in, one at the screen (GDM or SDDM user switching) | One agent per graphical session. Captures go to the active session on `seat0`, as the console on a Mac. A session switched away from is never taken for one in use, whatever its agent says: its desktop has stopped drawing. |
 | One account with two graphical sessions (at the screen and over GNOME Remote Login) | Two agents, one per session (§5.2) |
-| A remote session (xrdp, GNOME Remote Login) | An agent, `remote_desktop` as context. Whether the portal dialog can be answered in a headless GNOME session is spike L16 |
+| A remote session (xrdp, GNOME Remote Login) | An agent, `remote_desktop` as context. logind calls a session without a seat active for as long as it lives; Faro counts it as "not at the screen, perhaps in use". While someone uses it, it is captured along with the session at the screen (#210), and it leads while that one pauses or the login screen is at the computer (`Place` in `source/sessions.rs`), as one over Screen Sharing on a Mac. Whether the portal dialog can be answered in a headless GNOME session is spike L16 |
+| Two seats, each with a screen and someone at it | An agent for each. `seat0`'s active session leads; the other seat's is captured along while it is in use |
 | A text console (Ctrl+Alt+F3) or SSH | Not graphical: no agent and no capture. A known gap, as on a Mac (Terminal over SSH) |
 | A graphical session as root | Skipped today (`uid == 0` in `group_logind_sessions`). GDM and SDDM refuse root logins by default. Open question (§21) |
 | An X server or nested compositor the user starts (`Xephyr`, `Xvfb`, a VNC server) | Shown on screen inside a session: captured like any window. Viewed from another device: not a logind session, so not captured; a VNC server the user runs is `remote_desktop` context |
