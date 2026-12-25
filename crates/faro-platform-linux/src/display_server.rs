@@ -42,8 +42,11 @@
 //!
 //! **Limits.** A compositor told to use a socket name of another kind
 //! (`weston --socket=x`), or a program that draws on the console with no
-//! display server at all, isn't found. Reading another user's `/proc/<pid>/fd`
-//! takes root, which the service is.
+//! display server at all, isn't found. Nor is a program that listens and then
+//! moves to another network namespace (`unshare(CLONE_NEWNET)`): the kernel
+//! lists its socket only in the namespace it was made in, and only the one the
+//! process is in now is read. No display server does that by itself. Reading
+//! another user's `/proc/<pid>/fd` takes root, which the service is.
 
 /// The kind of display server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -694,9 +697,10 @@ mod proc_tests {
     }
 
     /// A compositor in a network namespace of its own (`unshare -Urn`)
-    /// isn't in the service's `/proc/net/unix`.
+    /// isn't in the service's `/proc/net/unix`. (One that moves there after
+    /// it began to listen isn't found: the module docs, "Limits".)
     #[test]
-    fn a_namespace_of_its_own_hides_nothing() {
+    fn a_compositor_started_in_a_namespace_of_its_own() {
         let f = Fake::new(&[]);
         f.process(100, 1000, SESSION, &["socket:[5]"]);
         let dir = f.dir.path().join("110");
