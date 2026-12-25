@@ -415,7 +415,7 @@ To try it with no desktop: `rigs/rig.sh kwin`, with `RIG_SETUP='allow_capture /p
 2. Suspend for ten minutes and note how much `slept` grew. After a hibernation, run it again and compare the boot id.
 3. With the screen unlocked, `busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b true`: `hint` becomes true and `locked` stays false. Set it back with `false`.
 
-`session_probe --sessions` lists logind's sessions once, with type, class, state, seat, whether each is at the screen or remote, and whether it would get an agent; no account names. That is for spike L16: try it while a second account is signed in, over SSH, and after switching users. Run it with `sudo` if a desktop was started from a text console.
+`session_probe --sessions` lists logind's sessions once, with type, class, state, seat, whether each is at the screen or remote, and whether it would get an agent; no account names. That is for spike L16: try it while a second account is signed in, over SSH, and after switching users. Run it with `sudo` if a desktop was started from a text console. It has only been run with one stand-in session, and not as root.
 
 With no desktop: `GNOME_LOCK=1 rigs/rig.sh gnome …` gives GNOME Shell a lock screen (`org.gnome.ScreenSaver.Lock`, and `SetActive false` to unlock), and `KDE_LOCK=1 rigs/rig.sh kwin …` leaves KWin's on ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)).
 
