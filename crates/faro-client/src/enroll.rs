@@ -19,7 +19,9 @@
 //!   the instance name.
 //! * [`register`] checks the enrollment response: same instance as
 //!   discovered, well-formed ids, a usable member key, the member key named
-//!   by the link's `m` if there is one, and a sane token.
+//!   by the link's `m` if there is one, and a sane token. When the link
+//!   carried a secret (`s`) it also sends the proof that lets the member
+//!   approve this device's key without comparing it (PROTOCOL.md §5.3).
 //! * [`verify_endorsement`] accepts only an endorsement signed by the
 //!   member key pinned at enrollment, for exactly this device and key.
 //! * [`bootstrap_from_endorsement`] seeds the recipient manifest no lower
@@ -31,7 +33,7 @@
 use crate::client::{ClientError, DeviceCredentials, InstanceClient};
 use crate::link::EnrollCode;
 use faro_core::{ManifestAnchor, Outbox, OutboxError, RecipientSet};
-use faro_crypto::verify_signed;
+use faro_crypto::{verify_signed, LinkSecret};
 use faro_proto::api::{
     EnrollRequest, Platform, SignedRecipientManifest, WellKnown, PROTOCOL_VERSION,
 };
@@ -49,6 +51,11 @@ pub const MAX_INSTANCE_NAME: usize = 100;
 pub enum EnrollError {
     #[error(transparent)]
     Client(#[from] ClientError),
+    /// The instance refused the code: unknown, used or expired, which it
+    /// doesn't tell apart. A used one can mean that somebody else got the
+    /// link first, so the words say where to look (PROTOCOL.md §5.3).
+    #[error("the code didn't work: each code works once, for 10 minutes. If you didn't use it yourself, someone else may have. Open Computers in the Faro web app and remove any device you don't recognise, then make a new code")]
+    CodeRefused,
     #[error(transparent)]
     Outbox(#[from] OutboxError),
     #[error("the instance's discovery document is not acceptable: {0}")]
@@ -100,6 +107,12 @@ pub struct Enrollment {
     pub member_sign_pubkey: SignPublicKey,
     pub device_name: String,
     pub enrolled_at_ms: i64,
+    /// Whether enrolling sent a link proof (PROTOCOL.md §5.3), so the
+    /// member's web app may approve this device without a comparison. Only
+    /// chooses words on screens. `false` in records older than link proofs.
+    /// The link's secret itself is never kept.
+    #[serde(default)]
+    pub link_proof_sent: bool,
 }
 
 impl fmt::Debug for Enrollment {
@@ -137,7 +150,7 @@ pub struct InstanceInfo {
 ///
 /// - the device key, which the web app shows for the pending device: the
 ///   member compares the two before endorsing, so the instance cannot slip
-///   in its own key;
+///   in its own key (unless a link proof already told their browser);
 /// - the member signing key pinned at enrollment: the safety code the
 ///   member compares with their web app, and the value of an enrollment
 ///   link's `m` parameter.
@@ -202,6 +215,10 @@ pub struct Registration<'a> {
     /// [`crate::link::parse_member_key_id`]). When set, an enrollment
     /// response naming any other member key is refused.
     pub member_key: Option<&'a str>,
+    /// The secret from the enrollment link (`s`), if it carried one: proves
+    /// to the member that `device_pubkey` came from whoever held the link.
+    /// Used once, here, and never sent or stored.
+    pub link_secret: Option<&'a LinkSecret>,
     /// The device's wall clock, recorded as `enrolled_at_ms`.
     pub now_ms: i64,
 }
@@ -214,14 +231,24 @@ pub async fn register(
     info: &InstanceInfo,
     reg: &Registration<'_>,
 ) -> Result<Enrollment, EnrollError> {
+    let link_proof = reg
+        .link_secret
+        .map(|s| s.enroll_proof(&info.well_known.instance_id, &reg.device_pubkey));
+    let link_proof_sent = link_proof.is_some();
     let req = EnrollRequest {
         enroll_code: reg.code.display_form(),
         sign_pubkey: reg.device_pubkey,
         platform: reg.platform,
         device_name: reg.device_name.to_owned(),
         client_version: reg.client_version.to_owned(),
+        link_proof,
     };
-    let resp = client.enroll(&req).await?;
+    let resp = client.enroll(&req).await.map_err(|e| match e {
+        ClientError::Api { ref code, .. } if code == "invalid_enroll_code" => {
+            EnrollError::CodeRefused
+        }
+        e => e.into(),
+    })?;
     if resp.instance_id != info.well_known.instance_id {
         return Err(EnrollError::InvalidResponse(
             "instance id differs from the discovery document".into(),
@@ -262,6 +289,7 @@ pub async fn register(
         member_sign_pubkey: resp.member_sign_pubkey,
         device_name: reg.device_name.to_owned(),
         enrolled_at_ms: reg.now_ms,
+        link_proof_sent,
     })
 }
 
@@ -466,6 +494,7 @@ mod tests {
             member_sign_pubkey: member.public(),
             device_name: "Laptop".into(),
             enrolled_at_ms: 1,
+            link_proof_sent: false,
         };
         Fixture {
             member,

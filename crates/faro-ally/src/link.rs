@@ -3,7 +3,7 @@
 //! | Link | Means |
 //! |---|---|
 //! | `faro-ally://signin?i=<instance>#t=<token>` | Finish a sign-in this app started |
-//! | `faro-ally://invite?i=<instance>#token=<token>` | Open an invitation |
+//! | `faro-ally://invite?i=<instance>#token=<token>[&s=<secret>&m=<key>]` | Open an invitation; `s` and `m` as in a link the member sent themself (PROTOCOL.md §5.3) |
 //! | `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]` | A click on a desktop notification: open a member's feed |
 //! | `https://<instance>/auth/verify#token=<token>` | The emailed sign-in link, pasted |
 //!
@@ -13,6 +13,7 @@
 //! decides, and a link never acts without a screen the person confirms.
 
 use faro_client::link::parse_instance_url;
+use serde::Serialize;
 use url::Url;
 
 /// Longest link accepted.
@@ -21,6 +22,38 @@ pub const MAX_LINK_LEN: usize = 2048;
 pub const SCHEME: &str = "faro-ally";
 /// The web app's path for an emailed sign-in link.
 const VERIFY_PATH: &str = "auth/verify";
+
+/// What a member's client adds to an invitation link it makes
+/// (PROTOCOL.md §5.3). The app only carries it to its own invitation page,
+/// which checks it and never sends `s` anywhere. `Debug` leaves `s` out.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct InvitePrivate {
+    /// The link secret, [`LINK_SECRET_LEN`] characters.
+    pub s: String,
+    /// The member's 32-byte signing key, base64url.
+    pub m: String,
+}
+
+impl std::fmt::Debug for InvitePrivate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitePrivate")
+            .field("m", &self.m)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Characters of a link secret (PROTOCOL.md §5.3): 56 bytes, base64url.
+const LINK_SECRET_LEN: usize = 75;
+/// Characters of a 32-byte key, base64url.
+const KEY_LEN: usize = 43;
+
+/// Exactly `len` characters of base64url. The page (or the client an
+/// enrollment link is for) decodes it and checks the rest.
+fn is_b64url(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
@@ -31,6 +64,8 @@ pub enum Link {
     Invite {
         instance: Url,
         token: String,
+        /// What the member's own link adds to the token, if it is one.
+        own: Option<InvitePrivate>,
     },
     /// Open a member's feed. Any page or program can fire this link, so the
     /// core acts on it only for an instance and member it already knows,
@@ -84,9 +119,7 @@ pub enum LinkError {
 /// Whether `s` could be a token the instance issued: unpadded base64url of
 /// a sensible length. Says nothing about whether it works.
 pub fn is_token_shaped(s: &str) -> bool {
-    (16..=128).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    (16..=128).contains(&s.len()) && is_b64url(s, s.len())
 }
 
 /// An instance address a person typed or a link carried, normalized to end
@@ -125,17 +158,24 @@ pub fn external_url(s: &str) -> Result<Url, LinkError> {
 const ENROLL_SCHEME: &str = "faro";
 
 /// The one link of Faro's client the pages may open: the enrollment link a
-/// member makes on **Computers** (`faro://enroll?i=…&c=…&m=…`), so "Open in
-/// Faro" works on the computer or phone being added. It must be exactly
-/// what the client's own parser takes, with the member key's fingerprint
-/// and nothing else: no credentials, port, path, fragment or extra
+/// member makes on **Computers** (`faro://enroll?i=…&c=…&m=…[&s=…]`), so
+/// "Open in Faro" works on the computer or phone being added. It must be
+/// exactly what the client's own parser takes, with the member key's
+/// fingerprint, at most one link secret (`s`, PROTOCOL.md §5.3) in its exact
+/// length, and nothing else: no credentials, port, path, fragment or extra
 /// parameter. Opening it enrolls nothing by itself: the client shows the
 /// instance and asks the person (and, on a computer, an administrator).
 fn enroll_url(s: &str, url: Url) -> Result<Url, LinkError> {
     let link = faro_client::link::parse_enroll_link(s).map_err(|_| LinkError::NotALink)?;
-    let only_known = url
-        .query_pairs()
-        .all(|(k, _)| matches!(k.as_ref(), "i" | "c" | "m"));
+    let mut secrets = 0;
+    let only_known = url.query_pairs().all(|(k, v)| match k.as_ref() {
+        "i" | "c" | "m" => true,
+        "s" => {
+            secrets += 1;
+            secrets == 1 && is_b64url(&v, LINK_SECRET_LEN)
+        }
+        _ => false,
+    });
     if link.member_key.is_none()
         || !only_known
         || !url.username().is_empty()
@@ -199,12 +239,47 @@ fn parse_app(url: &Url, dev: bool) -> Result<Link, LinkError> {
             instance,
             token: token("t")?,
         }),
-        Some("invite") => Ok(Link::Invite {
-            instance,
-            token: token("token")?,
-        }),
+        Some("invite") => {
+            let (token, own) = parse_invite_fragment(fragment)?;
+            Ok(Link::Invite {
+                instance,
+                token,
+                own,
+            })
+        }
         _ => Err(LinkError::NotALink),
     }
+}
+
+/// `token=<token>`, or `token=<token>&s=<secret>&m=<key>`: in that order,
+/// each once, both of the last two or neither, and nothing else.
+fn parse_invite_fragment(fragment: &str) -> Result<(String, Option<InvitePrivate>), LinkError> {
+    let mut parts = fragment.split('&');
+    let mut value = |name: &str| {
+        parts
+            .next()
+            .map(|p| {
+                p.strip_prefix(name)
+                    .and_then(|r| r.strip_prefix('='))
+                    .ok_or(LinkError::Malformed)
+            })
+            .transpose()
+    };
+    let token = value("token")?.ok_or(LinkError::Malformed)?;
+    let own = match (value("s")?, value("m")?) {
+        (None, None) => None,
+        (Some(s), Some(m)) if is_b64url(s, LINK_SECRET_LEN) && is_b64url(m, KEY_LEN) => {
+            Some(InvitePrivate {
+                s: s.to_owned(),
+                m: m.to_owned(),
+            })
+        }
+        _ => return Err(LinkError::Malformed),
+    };
+    if parts.next().is_some() || !is_token_shaped(token) {
+        return Err(LinkError::Malformed);
+    }
+    Ok((token.to_owned(), own))
 }
 
 /// `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]`: each parameter
@@ -290,7 +365,8 @@ mod tests {
             l,
             Link::Invite {
                 instance: Url::parse("https://faro.example.org/faro/").unwrap(),
-                token: T.into()
+                token: T.into(),
+                own: None
             }
         );
         // The emailed link, at the root and under a path.
@@ -358,6 +434,83 @@ mod tests {
         ];
         for b in bad {
             assert!(parse(&b, false).is_err(), "{b}");
+        }
+    }
+
+    /// A link secret's and a key's worth of base64url.
+    fn secret() -> String {
+        "aB-_9".repeat(15)
+    }
+
+    #[test]
+    fn an_invitation_the_member_sent_themself() {
+        let (s, m) = (secret(), T);
+        let i = "faro-ally://invite?i=https%3A%2F%2Fa.example";
+        let l = parse(&format!("{i}#token={T}&s={s}&m={m}"), false).unwrap();
+        assert_eq!(
+            l,
+            Link::Invite {
+                instance: Url::parse("https://a.example/").unwrap(),
+                token: T.into(),
+                own: Some(InvitePrivate {
+                    s: s.clone(),
+                    m: m.into()
+                })
+            }
+        );
+        // The secret never shows in a log line.
+        assert!(!format!("{l:?}").contains(&s));
+        for bad in [
+            // One without the other, repeated, reordered, or something else.
+            format!("{i}#token={T}&s={s}"),
+            format!("{i}#token={T}&m={m}"),
+            format!("{i}#token={T}&m={m}&s={s}"),
+            format!("{i}#s={s}&m={m}&token={T}"),
+            format!("{i}#s={s}&m={m}"),
+            format!("{i}#token={T}&s={s}&s={s}&m={m}"),
+            format!("{i}#token={T}&s={s}&m={m}&m={m}"),
+            format!("{i}#token={T}&s={s}&m={m}&x=1"),
+            format!("{i}#token={T}&s={s}&m={m}&"),
+            format!("{i}#token={T}&"),
+            // The wrong length or alphabet.
+            format!("{i}#token={T}&s={s}A&m={m}"),
+            format!("{i}#token={T}&s={}&m={m}", &s[1..]),
+            format!("{i}#token={T}&s={s}&m={}", &m[1..]),
+            format!("{i}#token={T}&s={s}&m={m}A"),
+            format!("{i}#token={T}&s={}%41&m={m}", &s[3..]),
+            format!("{i}#token={T}&s={}.&m={m}", &s[1..]),
+            // Where a server would see it, or on another link.
+            format!("{i}&s={s}&m={m}#token={T}"),
+            format!("faro-ally://signin?i=https%3A%2F%2Fa.example#t={T}&s={s}&m={m}"),
+            // Pasted: still only the emailed sign-in link.
+            format!("https://a.example/invite#token={T}&s={s}&m={m}"),
+            format!("https://a.example/invite#token={T}"),
+            format!("https://a.example/auth/verify#token={T}&s={s}&m={m}"),
+        ] {
+            assert!(parse(&bad, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_enrollment_link_may_carry_one_link_secret() {
+        let s = secret();
+        let l = "faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&m=0123456789abcdef";
+        assert!(external_url(&format!("{l}&s={s}")).is_ok());
+        for bad in [
+            format!("{l}&s="),
+            format!("{l}&s"),
+            format!("{l}&s={}", &s[1..]),
+            format!("{l}&s={s}A"),
+            format!("{l}&s={}%2B", &s[1..]),
+            format!("{l}&s={}.", &s[1..]),
+            format!("{l}&s={s}&s={s}"),
+            format!("{l}&S={s}"),
+            format!("{l}&s={s}&x=1"),
+            format!("{l}#s={s}"),
+            // The fingerprint is still needed.
+            format!("faro://enroll?i=https%3A%2F%2Ffaro.example.org%2F&c=ABCD-EFGH&s={s}"),
+        ] {
+            assert!(external_url(&bad).is_err(), "{bad}");
         }
     }
 

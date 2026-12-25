@@ -408,7 +408,7 @@ test('the member key: compared, unconfirmed, changed', () => {
 	const swapped = allyMemberKey(served, other)!;
 	const [r] = check(d.entries, swapped);
 	assert.equal(r.status, 'failed');
-	assert.match((r as { reason: string }).reason, /key you compared/);
+	assert.match((r as { reason: string }).reason, /key you checked/);
 	// No key at all (locked): nothing is claimed either way.
 	assert.equal(check(d.entries, null)[0].status, 'unchecked');
 });

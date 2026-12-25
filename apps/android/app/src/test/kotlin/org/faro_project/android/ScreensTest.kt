@@ -149,6 +149,11 @@ class ScreensTest {
     }
 
     @Test
+    fun enrollWaitingWithLinkProof() = both {
+        EnrollScreen(EnrollUi.Waiting("3F9A21CE77B05D4E", linkProofSent = true), EnrollActions())
+    }
+
+    @Test
     fun setupAccessibility() = both {
         SetupScreen(SetupStep.ACCESSIBILITY, SetupStepActions())
     }

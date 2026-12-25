@@ -33,7 +33,7 @@ use crate::state::{self, Enrollment, StateDir, StateError, ENDORSEMENT_FILE, ENR
 use faro_client::enroll as shared;
 use faro_core::clock::Clock;
 use faro_core::{Outbox, OutboxError};
-use faro_crypto::SigningKey;
+use faro_crypto::{LinkSecret, SigningKey};
 use faro_proto::api::Platform;
 use faro_proto::keys::{DeviceEndorsement, Signed};
 use faro_proto::SignPublicKey;
@@ -50,6 +50,9 @@ pub use faro_client::enroll::{
 pub enum EnrollError {
     #[error(transparent)]
     Client(#[from] ClientError),
+    /// See [`shared::EnrollError::CodeRefused`], whose words these are.
+    #[error("{}", shared::EnrollError::CodeRefused)]
+    CodeRefused,
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
@@ -74,6 +77,7 @@ impl From<shared::EnrollError> for EnrollError {
     fn from(e: shared::EnrollError) -> Self {
         match e {
             shared::EnrollError::Client(e) => EnrollError::Client(e),
+            shared::EnrollError::CodeRefused => EnrollError::CodeRefused,
             shared::EnrollError::Outbox(e) => EnrollError::Outbox(e),
             shared::EnrollError::InvalidInstance(m) => EnrollError::InvalidInstance(m),
             shared::EnrollError::InvalidResponse(m) => EnrollError::InvalidResponse(m),
@@ -140,6 +144,10 @@ pub struct EnrollParams {
     /// [`crate::link::parse_member_key_id`]). When set, an enrollment
     /// response naming any other member key is refused.
     pub member_key: Option<String>,
+    /// The secret from the enrollment link (`s`), if it carried one: the
+    /// device sends a proof made with it, never the secret
+    /// (PROTOCOL.md §5.3).
+    pub link_secret: Option<LinkSecret>,
 }
 
 /// Enroll this device: discover and confirm the instance, generate the
@@ -190,6 +198,7 @@ pub async fn enroll_as(
             device_name: &params.device_name,
             client_version: env!("CARGO_PKG_VERSION"),
             member_key: params.member_key.as_deref(),
+            link_secret: params.link_secret.as_ref(),
             now_ms: clock.wall_ms(),
         },
     )

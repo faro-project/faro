@@ -188,6 +188,10 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route("/v1/me/allies/{ally_id}/approve", post(allies::approve))
         .route("/v1/ally/members", get(allies::list_my_members))
         .route("/v1/ally/members/{member_id}", delete(allies::leave))
+        .route(
+            "/v1/ally/members/{member_id}/link-proof",
+            put(allies::put_link_proof),
+        )
         .route("/v1/ally/feed", get(feed::get_feed))
         .route("/v1/ally/summary", get(summary::get))
         .route("/v1/ally/chain", get(feed::get_chain))

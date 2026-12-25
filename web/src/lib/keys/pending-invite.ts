@@ -9,6 +9,10 @@
 // The token alone is not enough to accept: the server also requires a
 // session for the invited address.
 //
+// A link the member sent themself also carries their key and the link secret
+// (invite-link.ts, PROTOCOL.md §5.3). They are kept with the token, in the
+// same entry, and go when it goes. They never leave this browser.
+//
 // Group invitations (GROUPS.md §8.7) are kept the same way, under their own
 // key. Looking one up needs a session for the invited address, so the page
 // saves it before it knows whose it is (`email` null). It records the address
@@ -16,6 +20,7 @@
 // isn't there, so it isn't offered to a sign-in with another address after
 // that.
 
+import { invitePrivate, type InvitePrivate } from '../invite-link.ts';
 import { localStore } from '../storage.ts';
 
 export type InviteKind = 'ally' | 'group';
@@ -30,11 +35,21 @@ export interface PendingInvite {
 	token: string;
 	/** The invited address; null if saved by an older version of the page. */
 	email: string | null;
+	/** What the member's own link added to the token, if it was one. */
+	own?: InvitePrivate | null;
 }
 
-export function savePendingInvite(token: string, email: string | null, kind: InviteKind = 'ally') {
+export function savePendingInvite(
+	token: string,
+	email: string | null,
+	kind: InviteKind = 'ally',
+	own: InvitePrivate | null = null
+) {
 	try {
-		localStore()?.setItem(KEYS[kind], JSON.stringify({ token, email, saved_at: Date.now() }));
+		localStore()?.setItem(
+			KEYS[kind],
+			JSON.stringify({ token, email, saved_at: Date.now(), ...(own && { s: own.s, m: own.m }) })
+		);
 	} catch {
 		// No storage: the person opens the invitation link again after signing in.
 	}
@@ -44,13 +59,17 @@ export function pendingInvite(kind: InviteKind = 'ally'): PendingInvite | null {
 	try {
 		const raw = localStore()?.getItem(KEYS[kind]);
 		if (!raw) return null;
-		const v = JSON.parse(raw) as { token?: unknown; email?: unknown; saved_at?: unknown };
+		const v = JSON.parse(raw) as Record<string, unknown>;
 		if (typeof v.token !== 'string' || typeof v.saved_at !== 'number') return null;
 		if (Date.now() - v.saved_at > MAX_AGE_MS) {
 			clearPendingInvite(kind);
 			return null;
 		}
-		return { token: v.token, email: typeof v.email === 'string' ? v.email : null };
+		return {
+			token: v.token,
+			email: typeof v.email === 'string' ? v.email : null,
+			own: invitePrivate(v.s, v.m)
+		};
 	} catch {
 		return null;
 	}

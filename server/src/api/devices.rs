@@ -5,10 +5,14 @@
 //!    `XXXX-XXXX`, valid 10 minutes.
 //! 2. The device generates its Ed25519 key and calls `POST /v1/devices/enroll`
 //!    with the code. It receives a device token and the member's signing key
-//!    (which it pins). The device is `pending_endorsement`.
+//!    (which it pins). The device is `pending_endorsement`. If its
+//!    enrollment link carried a secret, it sends a [`LinkProof`] too
+//!    (PROTOCOL.md §5.3), which is stored and served to the member as it
+//!    came: only the member's browser can check it.
 //! 3. The member's browser lists the pending device (`GET /v1/me/devices`),
-//!    the member compares the key fingerprint with the one the device shows,
-//!    and the browser signs a [`DeviceEndorsement`] with the member's
+//!    and checks the device's link proof against its key. Without a valid
+//!    one, the member compares the key fingerprint with the one the device
+//!    shows. Then the browser signs a [`DeviceEndorsement`] with the member's
 //!    account signing key:
 //!    `POST /v1/devices/{id}/endorse`. The device becomes `active`.
 //!    The endorsement's `min_manifest` must be the member's latest recipient
@@ -38,7 +42,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use faro_crypto::random_bytes;
-use faro_proto::api::{EnrollRequest, EnrollResponse, Platform, ServerAlertKind};
+use faro_proto::api::{EnrollRequest, EnrollResponse, LinkProof, Platform, ServerAlertKind};
 use faro_proto::block::DeviceInboxKey;
 use faro_proto::keys::{key_id, DeviceEndorsement, DeviceName, ManifestRef, Signed};
 use faro_proto::{DeviceId, SignPublicKey, UserId};
@@ -175,6 +179,12 @@ pub async fn enroll(
             "this device key is already enrolled",
         ));
     }
+    let link_proof = req
+        .link_proof
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| AppError::internal("cannot serialize link proof"))?;
     let device_id = DeviceId::from_random(&random_bytes::<16>());
     let token = new_token();
     let insert = devices::insert(
@@ -187,6 +197,7 @@ pub async fn enroll(
             client_version: &req.client_version,
             sign_pubkey: &req.sign_pubkey,
             token_hash: &state.hasher().hash(TokenPurpose::Device, &token),
+            link_proof,
             now_ms: now,
         },
     )
@@ -225,8 +236,9 @@ pub struct DeviceSummary {
     pub platform: Platform,
     pub status: String,
     pub sign_pubkey: SignPublicKey,
-    /// Fingerprint the member compares with the one the device displays
-    /// before endorsing, so the instance cannot slip in its own device key.
+    /// The key's fingerprint. A member whose browser has no valid link proof
+    /// for the device compares it with the one the device displays before
+    /// endorsing, so the instance cannot slip in its own device key.
     pub key_id: String,
     pub enrolled_at_ms: i64,
     pub last_seen_at_ms: Option<i64>,
@@ -250,6 +262,12 @@ pub struct DeviceSummary {
     /// under the member's current key, or names something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_name: Option<Signed<DeviceName>>,
+    /// While the device waits: the link proof it sent when it enrolled
+    /// (PROTOCOL.md §5.3), absent when it sent none. Only `GET /v1/me/devices` fills it, and the
+    /// instance vouches for nothing in it: the member's browser checks it
+    /// against `sign_pubkey` before approving without a comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_proof: Option<LinkProof>,
 }
 
 impl From<&DeviceRow> for DeviceSummary {
@@ -257,6 +275,7 @@ impl From<&DeviceRow> for DeviceSummary {
         DeviceSummary {
             inbox_key: None,
             signed_name: None,
+            link_proof: None,
             block_list_applied: d.block_list_applied,
             block_list_version: None,
             device_id: d.id.clone(),
@@ -293,6 +312,10 @@ pub async fn list_my_devices(
             .map(|d| DeviceSummary {
                 inbox_key: keys.remove(&d.id),
                 signed_name: names.remove(&d.id),
+                link_proof: d
+                    .link_proof
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str(json).ok()),
                 block_list_version: latest,
                 ..DeviceSummary::from(d)
             })

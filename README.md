@@ -14,7 +14,7 @@ There is no central Faro service. A church, a college, a small group or one pers
 
 - **No unblurred image is ever stored, by anyone,** including the member's own device. Frames exist only in memory long enough to classify and blur, and are then zeroized.
 - **The instance is an encrypted mailbox.** It stores ciphertext plus the minimal metadata it needs for routing, liveness and notification timing. It never runs ML or decrypts anything.
-- **Members control the keys.** Devices only encrypt to ally keys signed by the member, so neither the operator nor an attacker who breaks into the server can add an eavesdropper.
+- **Members control the keys.** Devices only encrypt to ally keys signed by the member, so neither the operator nor an attacker who breaks into the server can add an eavesdropper. The member approves each ally after checking that the key is really theirs: through a private link the member sends themself, which the operator must not see, or by comparing a safety code.
 - **Tamper-evident, not tamper-proof.** Every event is signed and hash-chained. Allies are told when monitoring stops, gets tampered with, or has events removed, or at least see the computer stop checking in. Someone with administrator rights on their own computer can still switch Faro off.
 - **Updates are signed by the project,** not the instance, so a compromised instance can't push code to clients. The signing and checking code is built, but the project's root key hasn't been created and no release is published, so no client has been updated this way yet ([STATUS.md](docs/STATUS.md)).
 

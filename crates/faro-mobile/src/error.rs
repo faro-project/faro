@@ -172,7 +172,7 @@ impl From<EnrollError> for FaroError {
             EnrollError::DeviceRemoved => FaroError::Retired {
                 message: e.to_string(),
             },
-            EnrollError::InvalidInstance(_) => FaroError::Instance {
+            EnrollError::CodeRefused | EnrollError::InvalidInstance(_) => FaroError::Instance {
                 message: e.to_string(),
             },
             EnrollError::InvalidResponse(_)

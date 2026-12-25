@@ -167,8 +167,8 @@
 	{#if mark === 'changed'}
 		<p class="muted small signed">
 			<span class="warn">
-				Signed with keys that aren't the ones you checked with {view.author.display_name}. They
-				replaced their keys; compare safety codes again to be sure.
+				Signed with keys that aren't the ones you checked for {view.author.display_name}. They
+				replaced their keys; compare safety codes with them to be sure.
 			</span>
 		</p>
 	{:else if showMark && mark}

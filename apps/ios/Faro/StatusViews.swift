@@ -276,7 +276,7 @@ struct NoticeView: View {
                             .padding(.vertical, 2)
                         }
                     }
-                    Text("This list comes from the one you signed in the web app, names included, so the instance can't add anyone to it or change what they are called. Each safety code is the one you compared with that ally before you approved them. The web app shows it only while an ally is waiting for your approval. You can change your allies there at any time.")
+                    Text("This list comes from the one you signed in the web app, names included, so the instance can't add anyone to it or change what they are called. Each safety code is the one you and that ally can compare to check each other's keys. The web app shows the same code on the Allies page, under Safety code beside the ally's name. You can change your allies there at any time.")
                         .font(.footnote).foregroundStyle(Theme.muted)
                     LabeledContent(
                         "Signed",

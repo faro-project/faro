@@ -56,6 +56,9 @@ pub struct DeviceRow {
     pub last_hash: Option<Hash32>,
     /// The highest block list version the device has reported applying.
     pub block_list_applied: Option<u64>,
+    /// `LinkProof` JSON the device sent when it enrolled, if any, while it
+    /// waits for approval. For its owner only.
+    pub link_proof: Option<String>,
 }
 
 /// The column list every device read selects, as a macro so that queries
@@ -64,7 +67,8 @@ pub struct DeviceRow {
 macro_rules! columns {
     () => {
         "id, owner_user_id, platform, name, sign_pubkey, status, member_sig,
-         enrolled_at, last_seen_at, last_seq, last_hash, block_list_applied"
+         enrolled_at, last_seen_at, last_seq, last_hash, block_list_applied,
+         link_proof"
     };
 }
 
@@ -88,6 +92,7 @@ fn from_row(row: &AnyRow) -> Result<DeviceRow, sqlx::Error> {
             .try_get::<Option<i64>, _>("block_list_applied")?
             .map(to_u64)
             .transpose()?,
+        link_proof: row.try_get("link_proof")?,
     })
 }
 
@@ -99,6 +104,8 @@ pub struct NewDevice<'a> {
     pub client_version: &'a str,
     pub sign_pubkey: &'a SignPublicKey,
     pub token_hash: &'a str,
+    /// `LinkProof` JSON, stored as sent.
+    pub link_proof: Option<String>,
     pub now_ms: i64,
 }
 
@@ -108,8 +115,8 @@ pub async fn insert<'e>(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO devices (id, owner_user_id, platform, name, client_version, sign_pubkey,
-                              token_hash, status, enrolled_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending_endorsement', $8)",
+                              token_hash, status, enrolled_at, link_proof)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending_endorsement', $8, $9)",
     )
     .bind(d.id.as_str())
     .bind(d.owner_user_id.as_str())
@@ -119,6 +126,7 @@ pub async fn insert<'e>(
     .bind(d.sign_pubkey.to_b64())
     .bind(d.token_hash)
     .bind(d.now_ms)
+    .bind(d.link_proof.clone())
     .execute(e)
     .await?;
     Ok(())
@@ -181,7 +189,8 @@ pub async fn activate<'e>(
     now_ms: i64,
 ) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
-        "UPDATE devices SET status = 'active', member_sig = $1, endorsed_at = $2
+        "UPDATE devices SET status = 'active', member_sig = $1, endorsed_at = $2,
+             link_proof = NULL
          WHERE id = $3 AND owner_user_id = $4 AND status = 'pending_endorsement'",
     )
     .bind(endorsement_json)
@@ -319,7 +328,7 @@ pub async fn remove<'e>(
     now_ms: i64,
 ) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
-        "UPDATE devices SET status = 'removed', removed_at = $1
+        "UPDATE devices SET status = 'removed', removed_at = $1, link_proof = NULL
          WHERE id = $2 AND owner_user_id = $3 AND status <> 'removed'",
     )
     .bind(now_ms)

@@ -16,6 +16,7 @@ pub mod api;
 pub mod block;
 pub mod body;
 pub mod crockford;
+pub mod email;
 pub mod encoding;
 pub mod event;
 pub mod group;
@@ -26,7 +27,7 @@ pub mod report;
 pub mod roster;
 pub mod screen;
 
-pub use encoding::{EncPublicKey, Hash32, Nonce24, SignPublicKey, Signature};
+pub use encoding::{EncPublicKey, Hash32, LinkNonce, LinkTag, Nonce24, SignPublicKey, Signature};
 pub use event::{
     body_aad, genesis_hash, EncryptedItem, Envelope, EventHeader, EventKind, SignedEvent, Urgency,
     EVENT_HEADER_VERSION,

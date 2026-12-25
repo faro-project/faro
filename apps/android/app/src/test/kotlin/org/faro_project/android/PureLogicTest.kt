@@ -32,6 +32,9 @@ class EnrollQrTest {
         val link = "faro://enroll?i=https%3A%2F%2Ffaro.example&c=7Q2K-M9XD"
         assertEquals(link, EnrollLink.fromQr(link))
         assertEquals(link, EnrollLink.fromQr("  $link\n"))
+        // With the member key and the link's secret, whole.
+        val full = "$link&m=0123456789abcdef&s=" + "aB3-_".repeat(15)
+        assertEquals(full, EnrollLink.fromQr(full))
         assertEquals(null, EnrollLink.fromQr("https://faro.example/enroll"))
         assertEquals(null, EnrollLink.fromQr("faro://other?x=1"))
         assertEquals(null, EnrollLink.fromQr("faro://enroll?i=a b"))
@@ -122,6 +125,8 @@ class EnrollLinkTest {
             EnrollLink.Built.Link("faro://enroll?i=x&c=y"),
             EnrollLink.build(" faro://enroll?i=x&c=y ", ""),
         )
+        val full = "faro://enroll?i=x&c=y&m=0123456789abcdef&s=" + "aB3-_".repeat(15)
+        assertEquals(EnrollLink.Built.Link(full), EnrollLink.build(full, ""))
     }
 
     @Test fun addressAndCodeMakeALink() {

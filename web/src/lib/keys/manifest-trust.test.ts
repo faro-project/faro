@@ -291,3 +291,14 @@ test('after the keys are replaced, the lists start again at version 1 (§4.3)', 
 	);
 	rejects(() => acceptServed(v3, fresh, INST, store), 'invalid', /signature/);
 });
+
+test('adding someone the list already names replaces their entry', () => {
+	const { v1 } = history();
+	const base = sign(planNext(v1, { kind: 'add', ally: PAT }, undefined, 2000));
+	const again = planNext(base, { kind: 'add', ally: { ...PAT, name: 'Pat again' } });
+	assert.equal(again.allies.filter((a) => a.ally_id === PAT.ally_id).length, 1);
+	assert.equal(again.allies.length, base.allies.length);
+	assert.equal(again.allies.find((a) => a.ally_id === PAT.ally_id)?.name, 'Pat again');
+	// Still the version after the whole list it was built on.
+	assert.deepEqual(again.prev_hash, planNext(base, { kind: 'same' }).prev_hash);
+});

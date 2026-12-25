@@ -40,6 +40,7 @@ use crate::enroll::{self, EnrollError, EnrollParams, InstanceInfo};
 use crate::link::{self, EnrollCode};
 use crate::state::{self, StateDir, StateError};
 use faro_core::clock::{Clock, SystemClock};
+use faro_crypto::LinkSecret;
 use faro_ipc::{
     EnrollDone, EnrollPreview, EnrollRequest, EnrollResponse, EnrollStatus, EnrollTarget,
     FailureKind, AUTHORIZATION_LEN,
@@ -248,6 +249,7 @@ struct Target {
     instance: Url,
     code: EnrollCode,
     member_key: Option<String>,
+    link_secret: Option<LinkSecret>,
 }
 
 /// A failure answer. Boxed: the response type is large.
@@ -258,7 +260,12 @@ fn fail(kind: FailureKind, detail: impl Into<String>) -> Refused {
 }
 
 fn failure(e: &EnrollError) -> Refused {
-    fail(failure_kind(e), e.to_string())
+    let detail = match e {
+        // The agent says it in its own words; a detail would repeat them.
+        EnrollError::CodeRefused => String::new(),
+        e => e.to_string(),
+    };
+    fail(failure_kind(e), detail)
 }
 
 impl EnrollService {
@@ -387,12 +394,14 @@ impl EnrollService {
                 instance_name: Some(e.instance_name.clone()),
                 instance_url: Some(e.instance_url.clone()),
                 endorsed: matches!(dir.endorsement(), Ok(Some(_))),
+                link_proof_sent: e.link_proof_sent,
             },
             Err(StateError::NotEnrolled) => EnrollStatus {
                 enrolled: false,
                 instance_name: None,
                 instance_url: None,
                 endorsed: false,
+                link_proof_sent: false,
             },
             Err(e) => return Err(fail(FailureKind::Failed, e.to_string())),
         };
@@ -421,12 +430,14 @@ impl EnrollService {
                     instance: l.instance,
                     code: l.code,
                     member_key: l.member_key,
+                    link_secret: l.link_secret,
                 })
             }
             EnrollTarget::Manual { instance, code } => Ok(Target {
                 instance: link::parse_instance_url(instance).map_err(bad)?,
                 code: EnrollCode::parse(code).map_err(bad)?,
                 member_key: None,
+                link_secret: None,
             }),
         }
     }
@@ -532,6 +543,7 @@ impl EnrollService {
             device_name,
             client: self.client.clone(),
             member_key: t.member_key,
+            link_secret: t.link_secret,
         };
         let member_key_checked = params.member_key.is_some();
         // The CLI's enrollment, pinning and member-key check; its confirm
@@ -545,6 +557,7 @@ impl EnrollService {
             device_fingerprint: enroll::key_fingerprint(&key.public()),
             member_fingerprint: enroll::key_fingerprint(&enrollment.member_sign_pubkey),
             member_key_checked,
+            link_proof_sent: enrollment.link_proof_sent,
         }))
     }
 }
@@ -553,9 +566,6 @@ impl EnrollService {
 pub fn failure_kind(e: &EnrollError) -> FailureKind {
     match e {
         EnrollError::Client(c) => match c {
-            ClientError::Api { code, .. } if code == "invalid_enroll_code" => {
-                FailureKind::WrongCode
-            }
             ClientError::Api { status, .. } if *status == StatusCode::UNAUTHORIZED => {
                 FailureKind::WrongCode
             }
@@ -567,6 +577,7 @@ pub fn failure_kind(e: &EnrollError) -> FailureKind {
             ClientError::Json(_) | ClientError::TooLarge { .. } => FailureKind::NotFaro,
             _ => FailureKind::Failed,
         },
+        EnrollError::CodeRefused => FailureKind::WrongCode,
         EnrollError::InvalidInstance(_) => FailureKind::NotFaro,
         EnrollError::Declined => FailureKind::InstanceChanged,
         EnrollError::MemberKeyMismatch { .. } => FailureKind::MemberKeyMismatch,
@@ -927,7 +938,7 @@ mod tests {
             })
         };
         assert_eq!(
-            failure_kind(&api(401, "invalid_enroll_code")),
+            failure_kind(&EnrollError::CodeRefused),
             FailureKind::WrongCode
         );
         assert_eq!(failure_kind(&api(503, "x")), FailureKind::Unreachable);

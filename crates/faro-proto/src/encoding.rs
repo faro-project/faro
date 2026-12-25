@@ -127,6 +127,17 @@ fixed_bytes!(
     Nonce24,
     24
 );
+fixed_bytes!(
+    /// The random nonce of a link secret (PROTOCOL.md §5.3).
+    LinkNonce,
+    16
+);
+fixed_bytes!(
+    /// The tag of a [`LinkProof`](crate::api::LinkProof) (PROTOCOL.md §5.3).
+    /// `==` is not constant time: check a tag only with `faro_crypto`.
+    LinkTag,
+    32
+);
 
 /// A BLAKE3-256 digest. Serialized as `"b3:<64 lowercase hex chars>"`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

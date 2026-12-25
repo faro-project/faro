@@ -1,11 +1,13 @@
 import FaroKit
 import Foundation
 
-/// An enrollment link, `faro://enroll?i=<instance URL>&c=<code>[&m=<member key id>]`
+/// An enrollment link,
+/// `faro://enroll?i=<instance URL>&c=<code>[&m=<member key id>][&s=<link secret>]`
 /// (docs/IOS.md §14, ARCHITECTURE.md §3.8). This parses only enough for the
 /// app to decide what it was handed: a link from the camera, from the `faro`
 /// URL scheme or from the pasteboard. The Rust core parses it again,
-/// strictly, before anything is sent anywhere.
+/// strictly, before anything is sent anywhere. The link secret (`s`,
+/// PROTOCOL.md §5.3) is the core's business: it stays in `text`.
 public struct EnrollLink: Equatable, Sendable {
     /// The link as the core takes it, trimmed.
     public let text: String
@@ -28,7 +30,7 @@ public struct EnrollLink: Equatable, Sendable {
         else { return nil }
         let items = parts.queryItems ?? []
         // A parameter given twice is refused, as the core does.
-        for name in ["i", "c", "m"] where items.filter({ $0.name == name }).count > 1 {
+        for name in ["i", "c", "m", "s"] where items.filter({ $0.name == name }).count > 1 {
             return nil
         }
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }

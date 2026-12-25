@@ -154,6 +154,7 @@ mod tests {
             member_sign_pubkey: key.public(),
             device_name: "Laptop".into(),
             enrolled_at_ms: 1,
+            link_proof_sent: false,
         }
     }
 

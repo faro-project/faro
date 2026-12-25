@@ -32,7 +32,13 @@
 //! dialog, produce one.
 //!
 //! Every type here is bounded by [`WireMessage::validate`], and the one-time
-//! code and the authorization bytes never appear in `Debug` output.
+//! code, the link's secret and the authorization bytes never appear in
+//! `Debug` output.
+//!
+//! **Both sides must be the same version.** The codec refuses a payload with
+//! bytes left over or missing ([`crate::codec`]), so an agent and a service
+//! that disagree about a field here can't talk to each other. They come in
+//! one installer.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -97,7 +103,7 @@ pub fn resolve_enroll_socket(agent_base: &Path, account: AccountId) -> PathBuf {
 /// parsers); the agent never interprets them.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnrollTarget {
-    /// A `faro://enroll?i=…&c=…[&m=…]` link.
+    /// A `faro://enroll?i=…&c=…[&m=…][&s=…]` link.
     Link(String),
     /// An instance address and the one-time code shown next to it.
     Manual { instance: String, code: String },
@@ -105,7 +111,8 @@ pub enum EnrollTarget {
 
 impl fmt::Debug for EnrollTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // A link carries the one-time code, so neither form is printed.
+        // A link carries the one-time code and the link's secret, so neither
+        // form is printed.
         match self {
             EnrollTarget::Link(_) => f.write_str("Link(..)"),
             EnrollTarget::Manual { instance, .. } => f
@@ -195,6 +202,10 @@ pub struct EnrollStatus {
     pub instance_url: Option<String>,
     /// The member has approved the computer in the web app.
     pub endorsed: bool,
+    /// Enrolling sent a link proof (PROTOCOL.md §5.3), so the web app can
+    /// approve the computer without a comparison.
+    #[serde(default)]
+    pub link_proof_sent: bool,
 }
 
 /// What enrolling would do, for the person to confirm.
@@ -231,6 +242,11 @@ pub struct EnrollDone {
     /// The member key was checked against the link's `m`. If not, the
     /// person compares `member_fingerprint` with their web app.
     pub member_key_checked: bool,
+    /// The computer sent a link proof (PROTOCOL.md §5.3): the web app
+    /// approves it without a comparison, by itself if the page that made
+    /// the link is still open.
+    #[serde(default)]
+    pub link_proof_sent: bool,
 }
 
 /// Why a request failed, for the agent to pick its words.
@@ -412,7 +428,7 @@ mod tests {
         vec![
             EnrollRequest::Status,
             EnrollRequest::Preview(EnrollTarget::Link(
-                "faro://enroll?i=https%3A%2F%2Fa.example&c=ABCD-1234".into(),
+                "faro://enroll?i=https%3A%2F%2Fa.example&c=ABCD-1234&s=SECRETSECRET".into(),
             )),
             EnrollRequest::Enroll {
                 target: EnrollTarget::Manual {
@@ -437,6 +453,7 @@ mod tests {
                 instance_name: Some("Example".into()),
                 instance_url: Some("https://a.example/".into()),
                 endorsed: false,
+                link_proof_sent: true,
             }),
             EnrollResponse::Preview(EnrollPreview {
                 instance_name: "Example".into(),
@@ -452,6 +469,7 @@ mod tests {
                 device_fingerprint: "0123456789abcdef".into(),
                 member_fingerprint: "fedcba9876543210".into(),
                 member_key_checked: true,
+                link_proof_sent: true,
             }),
             EnrollResponse::failed(FailureKind::WrongCode, "nope"),
             EnrollResponse::Approved,
@@ -474,7 +492,7 @@ mod tests {
     fn debug_hides_the_code_and_the_authorization() {
         for r in requests() {
             let d = format!("{r:?}");
-            assert!(!d.contains("ABCD"), "{d}");
+            assert!(!d.contains("ABCD") && !d.contains("SECRET"), "{d}");
             assert!(!d.contains("9, 9"), "{d}");
         }
         let d = format!(

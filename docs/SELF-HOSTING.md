@@ -850,6 +850,7 @@ In short:
 - **You can see** account names and email addresses, who is connected to whom, device names and when they last checked in, *when* events happen and their kind and urgency (but not their content), delivery problems, storage use, and network addresses (kept only in memory, for rate limiting).
 - **You cannot read** reports, timelines, thumbnails, web addresses visited, or what triggered an alert: those are encrypted on members' computers, and only their chosen allies can decrypt them. Your server never has the keys. (Anything that goes through the web app depends on the one limit below.)
 - **You cannot** enroll a computer for someone else, make yourself someone's ally, or hide events from allies. Faro is for people who choose accountability for themselves; it must not be used to monitor anyone who hasn't opted in.
+- **If you also run your members' email,** know that allies are best invited with a link the member sends themself, by text, messenger or QR code. That link proves the ally's keys to the member, but only if you couldn't have read it on the way, so Faro asks members not to email it. Invitations that Faro emails carry no such proof, and the two people compare a safety code instead.
 - **One honest limit:** members and allies who use the web app in a browser trust the operator not to tamper with the code the server sends them. The notice says so too, and Faro Ally, an app for allies that is in development and not released, is meant for those who don't want to rely on that.
 
 Responsibilities that come with running an instance:

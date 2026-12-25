@@ -35,7 +35,7 @@ Faro Ally ships on macOS, Windows, Linux, iPhone and Android, with the same feat
 | **Supported systems** | macOS 13 or later | Windows 10 22H2 and 11, x64 | Ubuntu 22.04+, supported Fedora releases, Arch; GNOME and KDE, Wayland and X11; x86_64 (decided, D10 and O7) | iOS 16 or later | Android 11 (API 30) or later (decided; today's build still allows Android 7, API 24) |
 | **Web view** | WKWebView | WebView2 | WebKitGTK, the distribution's (`webkit2gtk-4.1`) | WKWebView | Android System WebView |
 | **Sign in by emailed link**, the button and a pasted link (§8, D6) | Available | Available | Available | Available | Available |
-| **Invitation links** (§12) | Available | Available | Available | Available | Available |
+| **Invitation links** (§12: the app takes them, but nothing makes them yet) | Available | Available | Available | Available | Available |
 | **Where the session token is kept** (§9.6) | Keychain | Credential Manager | Secret Service (GNOME Keyring, KWallet). **Difference:** a file only the user can read when no Secret Service runs, and the app says so | Keychain | A file encrypted with a key in the Android Keystore |
 | **Unlock with passphrase or recovery code** | Available | Available | Available | Available | Available |
 | **Unlock with fingerprint or face** (§9.3) | Touch ID | **Difference:** Windows Hello, which always also accepts the Hello PIN | **Not available** (decided, D11): nothing on Linux releases a key only after a fingerprint match in hardware the app can't talk past | Face ID, Touch ID | A Class 3 ("strong") fingerprint or face sensor. **Difference:** turning it on asks once |
@@ -569,7 +569,7 @@ So on Windows and Linux the gain is against the disk, not against software the p
 |---|---|---|
 | Sign-in, accounts | A | New (§7, §8) |
 | `/supporting`, `/supporting/member` | A | The feed, reports, notifications tab, safety code, leaving |
-| `/invite` (ally invitations) | A | Makes or unlocks the account's keys and accepts. Opened by a link (§12) |
+| `/invite` (ally invitations) | A | Makes or unlocks the account's keys and accepts. Opened by a link (§12), which nothing makes yet |
 | `/settings` | A | Name, fingerprints, passphrase and recovery code, the fingerprint or face copy, sending and receiving keys, replacing lost keys, sessions, deleting the account |
 | `/groups`, reach outs and check-ins | A | An ally answers a reach out here (GROUPS.md §8.3) |
 | `/privacy`, `/licenses` | A | The instance's notice, as text; the app's own notices |
@@ -609,8 +609,10 @@ The app registers `faro-ally://`. The Faro client keeps `faro://`.
 | Link | From | Does |
 |---|---|---|
 | `faro-ally://signin?i=<instance>#t=<token>` | The **Open Faro Ally** button on `/auth/verify` | Finishes a sign-in this app started (§8.1) |
-| `faro-ally://invite?i=<instance>#token=<token>` | An **Open in Faro Ally** link on the web invitation page | Opens the invitation in the app, adding the instance first (§7) |
+| `faro-ally://invite?i=<instance>#token=<token>[&s=<secret>&m=<key>]` | Nothing yet: an **Open in Faro Ally** link on the web invitation page is planned, not built | Opens the invitation in the app, adding the instance first (§7). `s` and `m` are the member's part of a private link (PROTOCOL.md §5.3) |
 | `faro-ally://open?i=<instance>&member=<id>[&n=<nonce>]` | A click on a desktop notification (§11). Design, decided P17 | Opens a member's feed. Emails keep their `https` links |
+
+**Invitations today.** The app understands `faro-ally://invite`, private links included, but nothing makes such a link. An invitation, emailed or sent by the member themself, is an `https` link to the instance, so it opens in a browser, and the app doesn't take it pasted either. Someone who uses the app accepts in the browser and then sees the member in the app.
 
 Every link is parsed in the core by one strict parser, as `faro-client`'s `link.rs` parses `faro://enroll`, and fuzzed as the wire and IPC parsers are: `https` instance URLs only, no credentials in the URL, known parameters once each. Secrets ride in the fragment, as the sign-in link's do today. A link never does anything without a screen the person confirms, and a link naming an instance the app doesn't know always shows the instance's name and address first.
 
@@ -698,7 +700,7 @@ Nothing here changes a signed structure, a domain-separation tag or anything a d
 | `server/src/auth/session.rs` | A bearer extractor beside the cookie one; kinds kept apart; `/admin/api/` refuses app sessions |
 | `server/src/api/` | `GET /v1/me/sessions`, `DELETE /v1/me/sessions/{id}`; `GET /v1/ally/summary` |
 | `server/src/api/well_known.rs` | Nothing. The app reads `server_version` and offers app sign-in only where the instance has it |
-| `web/` | The transport and store behind `lib/platform`; the `app` build; **Open Faro Ally** on `/auth/verify`; **Open in Faro Ally** on `/invite`; **Where you're signed in** in Settings |
+| `web/` | The transport and store behind `lib/platform`; the `app` build; **Open Faro Ally** on `/auth/verify`; **Open in Faro Ally** on `/invite` (not built); **Where you're signed in** in Settings |
 | `crates/faro-update`, `release/` | Skipping a target of an unknown kind; the `ally` kind; the app's targets in the layout |
 | `docs/` | ALLY-GUIDE.md (a section on the app), SELF-HOSTING.md (nothing to configure; what operators will see in the session list), ARCHITECTURE.md §4.5 and §5.3, STATUS.md |
 

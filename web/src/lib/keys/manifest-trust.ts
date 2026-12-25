@@ -289,6 +289,27 @@ export function namesToSign(
 	);
 }
 
+/**
+ * How each ally in `list` differs from the list it is built on: `new` if
+ * `base` doesn't name them, `new-key` if it names them with other keys.
+ */
+export function listMarks(
+	base: RecipientManifest | null | undefined,
+	list: RecipientManifest
+): Map<string, 'new' | 'new-key'> {
+	const marks = new Map<string, 'new' | 'new-key'>();
+	if (!base) return marks;
+	const before = new Map(base.allies.map((a) => [a.ally_id, a]));
+	for (const a of list.allies) {
+		const b = before.get(a.ally_id);
+		if (!b) marks.set(a.ally_id, 'new');
+		else if (b.sign_pubkey !== a.sign_pubkey || b.enc_pubkey !== a.enc_pubkey) {
+			marks.set(a.ally_id, 'new-key');
+		}
+	}
+	return marks;
+}
+
 /** How the next list differs from the one it is built on. */
 export type ManifestChange =
 	| { kind: 'add'; ally: ManifestAlly }
@@ -298,7 +319,9 @@ export type ManifestChange =
 /**
  * The next version after `base` with `change`, each remaining ally named
  * as `names` says (default: the name `base` signed). This is both what the
- * page shows before signing and what it signs.
+ * page shows before signing and what it signs. Nobody is listed twice: adding
+ * someone `base` already names (they were just approved, here or in another
+ * tab, and the page's list of who waits is older) takes their place in it.
  */
 export function planNext(
 	base: RecipientManifest,
@@ -306,7 +329,10 @@ export function planNext(
 	names: ReadonlyMap<string, string> = new Map(),
 	now?: number
 ): RecipientManifest {
-	const removed = change.kind === 'remove' ? change.ids : new Set<string>();
+	const removed =
+		change.kind === 'remove'
+			? change.ids
+			: new Set<string>(change.kind === 'add' ? [change.ally.ally_id] : []);
 	const allies: ManifestAlly[] = base.allies
 		.filter((a) => !removed.has(a.ally_id))
 		.map((a) => ({

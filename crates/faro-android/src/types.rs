@@ -315,8 +315,13 @@ pub struct EnrollPreview {
 pub struct EnrolledDevice {
     pub device_id: String,
     /// The device key's fingerprint, which the member compares with the
-    /// one the web app shows before approving.
+    /// one the web app shows before approving, unless a link proof does it
+    /// for them.
     pub device_fingerprint: String,
+    /// The device sent a link proof (PROTOCOL.md §5.3): the web app approves
+    /// it without a comparison, by itself if the page that made the link is
+    /// still open. `false` for a link without a secret (`s`).
+    pub link_proof_sent: bool,
 }
 
 /// The member's decision on this device.

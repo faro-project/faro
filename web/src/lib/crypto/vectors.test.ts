@@ -84,6 +84,13 @@ import {
 	openKeyTransfer,
 	sealKeyTransfer
 } from './transfer.ts';
+import { normalizeEmail } from './email.ts';
+import {
+	LINK_PROOF_ROOT_CONTEXT,
+	parseLinkSecret,
+	verifyEnrollProof,
+	verifyInviteProof
+} from './link-proof.ts';
 import { DecryptError, openItem, sealItem, sealOpen, sealTo, type EncryptedItem } from './seal.ts';
 import {
 	checkInBytes,
@@ -643,6 +650,41 @@ test('key transfers from Rust open, and wait for the digits', () => {
 	assert.equal(hex(sealOpen(mine, tSecret)), t.payload_hex);
 });
 
+test('link proofs from Rust', () => {
+	const l = V.link_proof;
+	const me = accountKeysFromSeed(l.account_id, unhex(l.seed_hex));
+	assert.equal(hex(deriveKey(LINK_PROOF_ROOT_CONTEXT, unhex(l.seed_hex))), l.root_hex);
+	for (const purpose of ['enroll', 'invite'] as const) {
+		const p = l[purpose];
+		const secret = parseLinkSecret(p.text);
+		assert.equal(secret.toText(), p.text);
+		assert.equal(hex(unb64(secret.nonce)), p.nonce_hex);
+		assert.equal(secret.expiresAtMs, l.expires_at_ms);
+		assert.equal(hex(unb64(p.text).subarray(24)), p.key_hex);
+		// The proof made here is the one Rust makes.
+		const mine =
+			purpose === 'enroll'
+				? secret.enrollProof(V.ids.instance, unb64(p.device_sign_pubkey))
+				: secret.inviteProof(V.ids.instance, l.account_id, p.ally_id, unb64(p.ally_sign_pubkey));
+		assert.deepEqual(mine, p.proof);
+	}
+	for (const c of l.status) {
+		const got =
+			c.purpose === 'enroll'
+				? verifyEnrollProof(me, c.instance_id, c.sign_pubkey, c.proof, c.now_ms)
+				: verifyInviteProof(
+						me,
+						c.instance_id,
+						c.ally_id,
+						c.email,
+						c.sign_pubkey,
+						c.proof,
+						c.now_ms
+					);
+		assert.equal(got, c.status, c.name);
+	}
+});
+
 test('passkey copies from Rust open with their PRF output', () => {
 	const p = V.passkey_copy;
 	const credId = unb64(p.copy.credential_id);
@@ -667,6 +709,16 @@ test('passkey copies from Rust open with their PRF output', () => {
 	assert.throws(() =>
 		openPasskeyCopy(moved, unhex(p.prf_output_hex), V.ids.instance, p.account_id)
 	);
+});
+
+test('email addresses are normalised exactly as in Rust', () => {
+	assert.ok(V.emails.length > 20);
+	for (const v of V.emails as { input_hex: string; output: string | null }[]) {
+		// `fromUtf8` drops a leading U+FEFF.
+		const input = new TextDecoder('utf-8', { ignoreBOM: true }).decode(unhex(v.input_hex));
+		assert.equal(normalizeEmail(input), v.output, JSON.stringify(input));
+	}
+	assert.equal(normalizeEmail(V.link_proof.invite.typed_email), V.link_proof.invite.email);
 });
 
 test('ally names are sanitized exactly as in Rust', () => {

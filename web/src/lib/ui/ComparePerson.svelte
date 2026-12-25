@@ -100,8 +100,8 @@
 		{#if status === 'keys_replaced'}
 			<div class="notice error" role="alert">
 				<p>
-					<strong>{person.name} replaced their keys</strong> since you compared safety codes. Unless they
-					told you they did, ask them before trusting anything from them, and compare the new code below.
+					<strong>{person.name} replaced their keys</strong> since you checked them. Unless they told
+					you they did, ask them before trusting anything from them, and compare the new code below.
 				</p>
 			</div>
 		{/if}
@@ -114,8 +114,9 @@
 		</p>
 		{#if status === 'verified'}
 			<p class="small">
-				<span class="chip good"><Icon name="check" /> Checked</span> You compared this code with {person.name}.
-				It counts on every device you use.
+				<span class="chip good"><Icon name="check" /> Checked</span> You have checked {person.name}'s
+				keys, with this code or with a link they sent you or you sent them. It counts on every
+				device you use. You can still compare the code with them at any time.
 			</p>
 		{:else}
 			{#if keyChanged(review, shown)}

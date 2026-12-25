@@ -4,7 +4,7 @@
 //! base32) and a link or QR code:
 //!
 //! ```text
-//! faro://enroll?i=https%3A%2F%2Ffaro.example.org&c=7Q2K-M9XD[&m=<member key id>]
+//! faro://enroll?i=https%3A%2F%2Ffaro.example.org&c=7Q2K-M9XD[&m=<member key id>][&s=<link secret>]
 //! ```
 //!
 //! Nothing in the link is trusted beyond "which instance to ask" and, when
@@ -21,14 +21,23 @@
 //! (which holds the key); the device refuses an enrollment whose member key
 //! does not match it. Without `m` the device shows the member key's
 //! fingerprint as a safety code for the member to compare instead.
+//!
+//! **`s` binds this device's key** the other way (PROTOCOL.md §5.3): the
+//! member's browser made it and never sent it to the instance, and the
+//! device proves with it that its own key came from someone who held the
+//! link ([`LinkSecret::enroll_proof`], sent by [`crate::enroll::register`]).
+//! The member then approves the device without comparing its fingerprint.
+//! Without `s` the member compares, as before. A link is as secret as its
+//! code and its `s`: never log one.
 
+use faro_crypto::LinkSecret;
 use std::fmt;
 use url::Url;
 
 /// Longest instance URL accepted.
 pub const MAX_INSTANCE_URL_LEN: usize = 2048;
 
-/// Longest link accepted (a real one is ~100 bytes).
+/// Longest link accepted (a real one is ~200 bytes).
 pub const MAX_LINK_LEN: usize = faro_proto::api::MAX_ENROLL_LINK_LEN;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -109,13 +118,19 @@ pub struct EnrollLink {
     pub code: EnrollCode,
     /// The member key's `key_id`, if the link carries one (`m`).
     pub member_key: Option<String>,
+    /// The link's secret, if it carries a well-formed one (`s`). Never
+    /// stored, logged or sent.
+    pub link_secret: Option<LinkSecret>,
 }
 
-/// Parse `faro://enroll?i=<instance url>&c=<code>[&m=<member key id>]`.
+/// Parse
+/// `faro://enroll?i=<instance url>&c=<code>[&m=<member key id>][&s=<link secret>]`.
 ///
 /// Unknown parameters are ignored so later link versions (for example one
 /// carrying a manifest anchor) still enroll on older clients; `i` and `c`
-/// must each appear exactly once.
+/// must each appear exactly once, `m` and `s` at most once. A malformed `s`
+/// counts as none: a link cut short in copying still enrolls, and the
+/// member compares the fingerprint.
 pub fn parse_enroll_link(s: &str) -> Result<EnrollLink, LinkError> {
     let s = s.trim();
     if s.len() > MAX_LINK_LEN {
@@ -141,11 +156,13 @@ pub fn parse_enroll_link(s: &str) -> Result<EnrollLink, LinkError> {
     let mut instance = None;
     let mut code = None;
     let mut member = None;
+    let mut secret = None;
     for (k, v) in url.query_pairs() {
         let (slot, name) = match k.as_ref() {
             "i" => (&mut instance, "i"),
             "c" => (&mut code, "c"),
             "m" => (&mut member, "m"),
+            "s" => (&mut secret, "s"),
             _ => continue,
         };
         if slot.replace(v.into_owned()).is_some() {
@@ -155,10 +172,12 @@ pub fn parse_enroll_link(s: &str) -> Result<EnrollLink, LinkError> {
     let instance = parse_instance_url(&instance.ok_or(LinkError::Missing("i"))?)?;
     let code = EnrollCode::parse(&code.ok_or(LinkError::Missing("c"))?)?;
     let member_key = member.as_deref().map(parse_member_key_id).transpose()?;
+    let link_secret = secret.as_deref().and_then(|s| LinkSecret::parse(s).ok());
     Ok(EnrollLink {
         instance,
         code,
         member_key,
+        link_secret,
     })
 }
 
@@ -303,6 +322,74 @@ mod tests {
             parse_member_key_id("0123 4567-89ab cdef").unwrap(),
             "0123456789abcdef"
         );
+    }
+
+    fn secret_text() -> String {
+        use faro_proto::{InstanceId, UserId};
+        faro_crypto::make_link_secret(
+            &faro_crypto::AccountSeed::generate(),
+            faro_crypto::LinkPurpose::Enroll,
+            &InstanceId::new("inst_a"),
+            &UserId::new("usr_m"),
+            2_000,
+            1_000,
+        )
+        .unwrap()
+        .to_text()
+        .to_string()
+    }
+
+    #[test]
+    fn link_secret_parameter() {
+        let base = "faro://enroll?i=https://a.example/&c=ABCD-1234&m=0123456789abcdef";
+        let s = secret_text();
+        let l = parse_enroll_link(&format!("{base}&s={s}")).unwrap();
+        assert_eq!(l.link_secret, Some(LinkSecret::parse(&s).unwrap()));
+        assert_eq!(l.member_key.as_deref(), Some("0123456789abcdef"));
+        // In any place, and copied with white space around the link.
+        let first = format!("  faro://enroll?s={s}&i=https://a.example/&c=ABCD-1234\n");
+        assert!(parse_enroll_link(&first).unwrap().link_secret.is_some());
+        // No secret in a link without one.
+        assert_eq!(parse_enroll_link(base).unwrap().link_secret, None);
+
+        // Nothing of the secret or the code in debug output.
+        let d = format!("{l:?}");
+        assert!(d.contains("LinkSecret(..)"), "{d}");
+        assert!(!d.contains(&s[..12]) && !d.contains("ABCD"), "{d}");
+    }
+
+    /// A link cut short in copying still enrolls, without a proof.
+    #[test]
+    fn a_malformed_link_secret_counts_as_none() {
+        let s = secret_text();
+        for bad in [
+            String::new(),
+            s[..74].to_owned(),
+            s[..10].to_owned(),
+            format!("{s}A"),
+            format!("{}!", &s[..74]),
+            format!("{}+", &s[..74]),
+            format!("{}%20", &s[..74]),
+            "A".repeat(75),
+        ] {
+            let link = format!("faro://enroll?i=https://a.example/&c=ABCD-1234&s={bad}");
+            let l = parse_enroll_link(&link).unwrap();
+            assert_eq!(l.link_secret, None, "{bad}");
+            assert_eq!(l.code.display_form(), "ABCD-1234");
+        }
+    }
+
+    #[test]
+    fn a_repeated_link_secret_is_refused() {
+        let s = secret_text();
+        for twice in [format!("s={s}&s={s}"), format!("s={s}&s="), "s=&s=".into()] {
+            assert_eq!(
+                parse_enroll_link(&format!(
+                    "faro://enroll?i=https://a.example/&c=ABCD-1234&{twice}"
+                )),
+                Err(LinkError::Duplicate("s"))
+            );
+        }
     }
 
     #[test]
