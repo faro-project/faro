@@ -197,14 +197,15 @@ fn a_display_that_is_not_there_fails_every_capture_saying_so() {
 
 #[test]
 fn a_server_that_went_away_fails_and_its_successor_is_captured() {
-    let Some((server, conn, _root)) = two_colours() else {
+    // Not a number the server picks (it takes the lowest free one): between
+    // the two servers the other tests' would take it.
+    let name = format!(":{}", 1000 + std::process::id() % 10_000);
+    let Some(server) = Xvfb::start_on("1600x900x24", &name) else {
         return;
     };
-    let name = server.display.clone();
     let mut capture = X11Capture::new(display(&server));
     assert_eq!(capture.capture_all_displays().expect("capture").len(), 1);
 
-    drop(conn);
     server.stop();
     assert!(
         capture.capture_all_displays().is_err(),
