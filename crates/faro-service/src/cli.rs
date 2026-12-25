@@ -1419,6 +1419,8 @@ mod linux_service {
         let (sig_tx, sig_rx) = tokio::sync::oneshot::channel();
         let mut sig_rx = Some(sig_rx);
         let mut signals: Option<crate::ServiceSignals> = None;
+        let stopping_too = stopping.clone();
+        let mut told = false;
         // Seen before the service was enrolled and running: kept until it is.
         // The account is `None` where there is none to name.
         let mut pending: Vec<(TamperSignal, Option<String>)> = Vec::new();
@@ -1464,6 +1466,17 @@ mod linux_service {
                     pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
                     signals = Some(s);
                     sig_rx = None;
+                },
+                // It can also stop on its own, to be started again: no
+                // agent is started for what is left of it either.
+                () = async {
+                    match &signals {
+                        Some(s) => s.stopping().await,
+                        None => std::future::pending().await,
+                    }
+                }, if !told => {
+                    stopping_too.stop();
+                    told = true;
                 },
                 Some(ev) = events.recv() => match ev {
                     LauncherEvent::Traced { account, component, .. } => {

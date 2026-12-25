@@ -623,12 +623,19 @@ async fn tamper_at(w: &World, dev: &Device, seq: u64) -> TamperSignal {
 async fn the_capture_side_ending_is_reported_and_stops_the_service() {
     let mut s = setup().await;
     let before = s.dev.status().last_seq.expect("boot");
+    // What the Linux launcher of the agents goes by.
+    let signals = s.dev.signals.clone().expect("signals");
+    let stopping = tokio::spawn(async move { signals.stopping().await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!stopping.is_finished(), "it runs");
     s.end
         .take()
         .expect("end")
         .send(())
         .expect("capture side running");
     let r = s.dev.exited().await;
+    let told = tokio::time::timeout(Duration::from_secs(1), stopping).await;
+    told.expect("told that the service stops").unwrap();
     assert!(
         matches!(r, Err(faro_service::ServiceError::CaptureStopped)),
         "{r:?}"

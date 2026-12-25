@@ -570,6 +570,7 @@ impl ServiceBuilder {
             status,
             status_rx,
             control_tx,
+            stopping: watch::Sender::new(false),
             control_rx,
             pokes: Pokes::default(),
             updater,
@@ -696,6 +697,8 @@ pub struct Service {
     status: StatusTx,
     status_rx: watch::Receiver<ServiceStatus>,
     control_tx: mpsc::Sender<Control>,
+    /// Set when it stops ([`ServiceSignals::stopping`]).
+    stopping: watch::Sender<bool>,
     control_rx: mpsc::Receiver<Control>,
     pokes: Pokes,
     updater: Option<ClientUpdater>,
@@ -754,6 +757,7 @@ impl Service {
     pub fn signals(&self) -> ServiceSignals {
         ServiceSignals {
             control: self.control_tx.clone(),
+            stopping: self.stopping.subscribe(),
         }
     }
 
@@ -780,6 +784,7 @@ impl Service {
             status,
             status_rx,
             control_tx,
+            stopping: stop_tx,
             mut control_rx,
             pokes,
             updater,
@@ -797,7 +802,7 @@ impl Service {
         let swaps: Arc<Swaps> = artifacts.swaps();
         let dns_filter = block_links.filter.clone();
         tokio::pin!(shutdown);
-        let (stop_tx, stop_rx) = watch::channel(false);
+        let stop_rx = stop_tx.subscribe();
         // Layer 2: the block screen's decisions, counts and bypass check.
         let layer_two = screen::LayerTwo::new(
             block_links.filter.clone(),
@@ -1307,9 +1312,18 @@ async fn activate_once(
 #[derive(Debug, Clone)]
 pub struct ServiceSignals {
     control: mpsc::Sender<Control>,
+    stopping: watch::Receiver<bool>,
 }
 
 impl ServiceSignals {
+    /// Returns once the service stops or has stopped, for whatever reason:
+    /// it was asked to, or its capture side ended and it is to be started
+    /// again. The last uploads can still take a while after that.
+    pub async fn stopping(&self) {
+        // An error: the service is gone.
+        let _ = self.stopping.clone().wait_for(|s| *s).await;
+    }
+
     /// The system clock was set: check it against the monotonic clock now
     /// (`ClockManipulation`, §3.7).
     pub fn clock_changed(&self) {
