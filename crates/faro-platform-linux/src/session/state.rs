@@ -169,32 +169,38 @@ impl Board {
         self.inside.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn hints(&self, h: Hints) {
+    /// What was read, and the clocks, read while nobody else can change it:
+    /// two threads look, and one that read the clocks before a sleep must
+    /// not be heard after one that read them later.
+    fn now(&self) -> (MutexGuard<'_, Inside>, Clocks) {
+        let inside = self.lock();
         let now = (self.clock)();
-        let mut inside = self.lock();
+        (inside, now)
+    }
+
+    pub(super) fn hints(&self, h: Hints) {
+        let (mut inside, now) = self.now();
         inside.read.logind = Some((h, now.monotonic_ms));
         self.settle(&mut inside, now);
     }
 
     pub(super) fn word(&self, w: Word) {
-        let now = (self.clock)();
-        let mut inside = self.lock();
+        let (mut inside, now) = self.now();
         inside.read.desktop = Some((w, now.monotonic_ms));
         self.settle(&mut inside, now);
     }
 
     /// logind's `PrepareForSleep(start)`.
     pub(super) fn prepare_for_sleep(&self, start: bool) {
-        let now = (self.clock)();
-        let mut inside = self.lock();
+        let (mut inside, now) = self.now();
         inside.sleep.prepare(start, now);
         self.settle(&mut inside, now);
     }
 
     /// Nothing new was read: time alone changes the state, too.
     pub(super) fn tick(&self) {
-        let now = (self.clock)();
-        self.settle(&mut self.lock(), now);
+        let (mut inside, now) = self.now();
+        self.settle(&mut inside, now);
     }
 
     /// Whether `side` has given no good read for so long that what it said
@@ -311,8 +317,7 @@ impl LogindSessionState {
     }
 
     pub fn observed(&self) -> Observed {
-        let clocks = (self.board.clock)();
-        let mut inside = self.board.lock();
+        let (mut inside, clocks) = self.board.now();
         let judged = self.board.settle(&mut inside, clocks);
         Observed {
             judged,
@@ -330,8 +335,7 @@ impl LogindSessionState {
     }
 
     fn look(&self) -> (Judged, Vec<SessionChange>) {
-        let now = (self.board.clock)();
-        let mut inside = self.board.lock();
+        let (mut inside, now) = self.board.now();
         let judged = self.board.settle(&mut inside, now);
         (judged, inside.sleep.take())
     }

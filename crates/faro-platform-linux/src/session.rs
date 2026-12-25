@@ -262,7 +262,9 @@ impl SleepRule {
     pub fn look(&mut self, now: Clocks) {
         let slept = now.slept();
         let grown = slept.saturating_sub(self.slept) >= SLEEP_DETECTION_THRESHOLD;
-        self.slept = slept;
+        // Never down: clocks read earlier, or a hair apart, would show the
+        // same sleep again.
+        self.slept = self.slept.max(slept);
         match self.falling_asleep {
             // The sleep logind spoke of.
             Some(_) if grown => {}
@@ -514,6 +516,18 @@ mod tests {
         // Slept before it could read "about to sleep", which it reads first.
         r.prepare(true, clocks(100_000, 200_000));
         r.prepare(false, clocks(100_001, 200_000));
+        assert_eq!(r.take(), vec![SystemSleep, SystemWake]);
+    }
+
+    #[test]
+    fn clocks_read_before_a_sleep_do_not_show_it_again() {
+        let mut r = SleepRule::new(clocks(1_000, 0));
+        r.look(clocks(2_000, 60_000));
+        r.look(clocks(1_999, 0));
+        r.look(clocks(2_001, 60_000));
+        assert_eq!(r.take(), vec![SystemSleep, SystemWake]);
+        // The next one is seen all the same.
+        r.look(clocks(3_000, 70_000));
         assert_eq!(r.take(), vec![SystemSleep, SystemWake]);
     }
 

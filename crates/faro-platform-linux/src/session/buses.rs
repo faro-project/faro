@@ -2,7 +2,7 @@
 //! session bus, each on its own, again and again.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use tokio::sync::watch;
@@ -126,6 +126,7 @@ async fn follow_logind(
         system: true,
         conn: None,
     };
+    let mut forged = Seldom::default();
     // Goes with the connection.
     let mut sleeps: Option<MessageStream> = None;
     while !*stopped.borrow() {
@@ -177,7 +178,7 @@ async fn follow_logind(
                 m = signal => match m {
                     Some(Ok(m)) => {
                         if let Some(conn) = &link.conn {
-                            sleep_signal(board, conn, &m, options.round_limit).await;
+                            sleep_signal(board, conn, &m, options.round_limit, &mut forged).await;
                         }
                     }
                     // The connection is gone.
@@ -205,9 +206,32 @@ async fn sleep_signals(conn: &zbus::Connection) -> Result<MessageStream, String>
         .map_err(|e| format!("subscribing: {e}"))
 }
 
+/// Keeps a line that any program can cause from filling the log.
+#[derive(Default)]
+struct Seldom(Option<Instant>);
+
+impl Seldom {
+    const EVERY: Duration = Duration::from_secs(600);
+
+    /// Whether to log it at `now`.
+    fn say(&mut self, now: Instant) -> bool {
+        let due = self.0.is_none_or(|at| now - at >= Self::EVERY);
+        if due {
+            self.0 = Some(now);
+        }
+        due
+    }
+}
+
 /// A `PrepareForSleep`, if logind sent it: any program may send a signal to
 /// one connection, and the match rule's sender doesn't keep that out.
-async fn sleep_signal(board: &Board, conn: &zbus::Connection, m: &Message, limit: Duration) {
+async fn sleep_signal(
+    board: &Board,
+    conn: &zbus::Connection,
+    m: &Message,
+    limit: Duration,
+    forged: &mut Seldom,
+) {
     let Ok(start) = m.body().deserialize::<bool>() else {
         return;
     };
@@ -219,7 +243,9 @@ async fn sleep_signal(board: &Board, conn: &zbus::Connection, m: &Message, limit
     if owner.is_none()
         || owner.as_ref().map(|o| o.as_str()) != m.header().sender().map(|s| s.as_str())
     {
-        tracing::warn!("a PrepareForSleep that logind didn't send");
+        if forged.say(Instant::now()) {
+            tracing::warn!("a PrepareForSleep that logind didn't send (more are not logged)");
+        }
         return;
     }
     tracing::debug!(start, "logind: PrepareForSleep");
@@ -577,6 +603,15 @@ async fn runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_anyone_can_cause_is_logged_seldom() {
+        let (mut seldom, t0) = (Seldom::default(), Instant::now());
+        assert!(seldom.say(t0));
+        assert!(!seldom.say(t0));
+        assert!(!seldom.say(t0 + Seldom::EVERY - Duration::from_millis(1)));
+        assert!(seldom.say(t0 + Seldom::EVERY));
+    }
 
     #[test]
     fn a_display_without_power_saving_is_on() {
