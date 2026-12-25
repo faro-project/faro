@@ -416,8 +416,11 @@ sudo crates/faro-platform-linux/rigs/rig.sh kwin gdbus introspect --session --de
 The scripts' own comments have the settings, the packages they need (Ubuntu 24.04) and the pitfalls. What matters most:
 
 - **The desktop and what you run in it belong to an ordinary user** (`RIG_USER`, by default `ubuntu`, made for the run if there is none), and root is refused. The portal, GNOME Shell and KWin look at their callers in `/proc`; root may see every process there and a member may not, so a run as root passes where a member's fails. That hid for a while that the portal refused the agent.
-- **Nothing on the computer changes.** `rigs/sandbox.sh` gives the run its own `/usr`, `/etc`, `/var/lib` (copies that go to memory), `/run`, `/tmp`, home, control groups and processes. A rig that is killed leaves no process and no file. The network is the computer's own.
-- **One at a time:** a second one is refused.
+- **Nothing on the computer changes.** `rigs/sandbox.sh` gives the run its own `/usr`, `/etc`, `/var/lib` (copies that go to memory), `/run`, `/tmp`, home, control groups, processes and network. A rig that is killed outright leaves no process, only an empty control group (`faro-rig-<pid>`), which the next run removes.
+- **The network is `127.0.0.1` alone.** X servers and D-Bus also listen at names that belong to the network and not to `/tmp`; so the rig's `:0` doesn't clash with your desktop's, and nothing in the rig can connect to yours. A test that needs a site must serve it itself.
+- **One at a time on a computer,** whichever checkout it is from: a second one is refused, by a lock on `/run/faro-rig.lock` (an empty file, which stays until a restart).
+
+`sudo crates/faro-platform-linux/rigs/test.sh` checks these last three in a few seconds.
 
 To see what the agent sends to the service, by hand:
 
@@ -454,7 +457,15 @@ sudo crates/faro-service/tests/linux_session.sh            # x11, kwin and gnome
 sudo crates/faro-service/tests/linux_session.sh gnome      # one of them
 ```
 
-It needs what the rigs need, and runs in `rigs/sandbox.sh`. Every program's output stays in `target/linux-session/<desktop>/`. `cargo test` lists the three tests as ignored; run by themselves they refuse to start.
+It needs what the rigs need, and runs in `rigs/sandbox.sh`. Every program's output stays in `target/linux-session/<desktop>/`. A desktop that isn't done after 30 minutes is stopped, and fails.
+
+`sudo` runs `cargo` as root too, which often has none on its `PATH`, and what root builds in `target/` is root's afterwards. To build as yourself:
+
+```sh
+sudo CARGO="sudo -H -u $USER $(command -v cargo)" crates/faro-service/tests/linux_session.sh
+```
+
+`cargo test` lists the three tests as ignored; run by themselves they refuse to start.
 
 **How the X server passes.** The service starts an agent only on the system's own `Xorg` for a session at a seat, never on an `Xvfb`, which a member could point it at ([LINUX.md §5.2](LINUX.md)). The rig installs a copy of Xvfb, as root's file, under the name `/usr/lib/faro-rig/Xorg`. Only root can do that, and root could replace the service itself, so nothing in the shipped programs has a switch for the test.
 
