@@ -367,7 +367,7 @@ The boot clock the unblock delay runs on (`faro_platform_macos::boot_clock`, BLO
 
 The X11 backend (`faro_platform_linux::x11`, [LINUX.md §6.1](LINUX.md#61-x11)) is tested against a real X server: `crates/faro-platform-linux/tests/x11_xvfb.rs` starts a private Xvfb for each test (on a display number Xvfb picks, so tests run side by side), draws on it with a connection of its own, and reads it back through the backend. `tests/x11_agent.rs` runs the agent's real loop on such a screen, with a stand-in for the service. They need `Xvfb` on the `PATH` (`apt install xvfb`). Without it they print that they were skipped and pass, except in CI (`CI` set), where a missing Xvfb fails them.
 
-Xvfb has no compositing window manager, no DPMS and no logind, so a display switched off and a locked screen are not covered. `cargo run -p faro-platform-linux --example x11_probe -- --repeat 5` prints what the agent would see in the X11 session it is run in: each monitor's frame size and how long the capture took, whether shared memory was used, the app in front (its title only with `--titles`), the idle time and the display's state. It writes no pixels anywhere. That is the tool for spike L14 on a real desktop. To try it without one, Xorg with its dummy driver (`xserver-xorg-video-dummy`) gives real RandR outputs: `xrandr --output DUMMY1 --mode … --right-of DUMMY0` for two monitors, `--same-as` for mirrored ones.
+Xvfb has no compositing window manager and no DPMS; `tests/x11_dpms.rs` has a stand-in X server for a display that is switched off. `cargo run -p faro-platform-linux --example x11_probe -- --repeat 5` prints what the agent would see in the X11 session it is run in: each monitor's frame size and how long the capture took, whether shared memory was used, the app in front (its title only with `--titles`), the idle time and the display's state. It writes no pixels anywhere. That is the tool for spike L14 on a real desktop. To try it without one, Xorg with its dummy driver (`xserver-xorg-video-dummy`) gives real RandR outputs: `xrandr --output DUMMY1 --mode … --right-of DUMMY0` for two monitors, `--same-as` for mirrored ones.
 
 ### The session list on Linux
 
@@ -387,7 +387,7 @@ They need `dbus-daemon` and `pipewire` on the `PATH` (`apt install dbus-daemon p
 
 `cargo run -p faro-platform-linux --example portal_probe -- --token-file /tmp/faro-token --repeat 3` does in the session it is run in what the agent does: hides itself, and through the helper asks the desktop to share the screen (restoring with the token in the file, if there is one), prints how long that took, whether a dialog was left unanswered, each frame's size, how much of it is not black and its average colour, and keeps the new token in the file (mode 0600). It never prints the token and writes no pixels. Run twice, it shows whether the second share needs a dialog. That is the tool for spikes L1, L2, L4 and L15 on a real desktop.
 
-To try it with no desktop: `rigs/rig.sh gnome` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). It shows nothing about logging out, a real monitor, locking or sleep.
+To try it with no desktop: `rigs/rig.sh gnome` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). It shows nothing about logging out, a real monitor or sleep.
 
 ### The app in front on GNOME (Wayland)
 
@@ -404,6 +404,20 @@ The KWin backend (`faro_platform_linux::kde`, [LINUX.md §6.3](LINUX.md#63-kde-p
 `cargo run -p faro-platform-linux --example kde_probe` does in the session it is run in what the agent does, and prints each frame's display, size and average colour, how long the round took, and whether KWin or the portal gave it. It writes no pixels. KWin answers only a program that a desktop file in `/usr/share/applications` names; the example's own documentation has the file to install, and to remove afterwards. That is the tool for spike L3. With `--front 60` it captures nothing and prints for a minute the app in front each time it changes (its title only with `--titles`), which needs no desktop file: the tool for spike L7. `gdbus call --session --dest org.kde.KWin --object-path /Scripting --method org.kde.kwin.Scripting.unloadScript faro-window-in-front` takes the script away; it should be back within about ten seconds. What a script prints or gets wrong is in KWin's own log.
 
 To try it with no desktop: `rigs/rig.sh kwin`, with `RIG_SETUP='allow_capture /path/of/kde_probe'` for the desktop file, or `KWIN_ENV=KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` to turn KWin's check off ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). In a container, `kwin_wayland` may not start ("Operation not permitted") because of its file capability (`getcap`); one the container has, such as `cap_sys_nice`, can take its place. This shows nothing about a locked or sleeping screen, or real graphics.
+
+### Lock, idle, display and sleep (Linux)
+
+`crates/faro-platform-linux/tests/session_fake.rs` runs the agent's session state against stand-ins for logind, GNOME Shell, KWin and screen savers on private buses, and once the agent's real loop. It needs `dbus-daemon` on the `PATH`.
+
+`cargo run -p faro-platform-linux --example session_probe`, run as yourself in a terminal of the desktop, prints a line each time something changes: whether the agent takes the session as locked, what logind's hint and the desktop each say, the idle time and where it is from, whether the display is off, and the time spent asleep, with the computer's boot id first. It is the tool for spikes L8 and L13. What to try:
+
+1. Lock the screen and unlock it; let it lock by itself; let the display go dark.
+2. Suspend for ten minutes and note how much `slept` grew. After a hibernation, run it again and compare the boot id.
+3. With the screen unlocked, `busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b true`: `hint` becomes true and `locked` stays false. Set it back with `false`.
+
+`session_probe --sessions` lists logind's sessions once, with type, class, state, seat, whether each is at the screen or remote, and whether it would get an agent; no account names. That is for spike L16: try it while a second account is signed in, over SSH, and after switching users. Run it with `sudo` if a desktop was started from a text console.
+
+With no desktop: `GNOME_LOCK=1 rigs/rig.sh gnome …` gives GNOME Shell a lock screen (`org.gnome.ScreenSaver.Lock`, and `SetActive false` to unlock), and `KDE_LOCK=1 rigs/rig.sh kwin …` leaves KWin's on ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)).
 
 ### The rigs: a desktop with no screen (Linux)
 
