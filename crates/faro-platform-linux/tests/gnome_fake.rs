@@ -224,3 +224,32 @@ fn a_shell_that_starts_later_is_found() {
     wait_until("the window is known", || title(&front).is_some());
     assert_eq!(shell.with(|s| s.enable_calls), 1);
 }
+
+#[test]
+fn a_session_bus_that_goes_away_is_not_the_extension_turned_off() {
+    let Some(mut bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, true, true);
+    shell.focus("zenity", "", "Shopping list", 0);
+    let (front, mut tamper) = agent_foreground(Options {
+        bus_address: Some(bus.lasting_address()),
+        shell_programs: vec![std::env::current_exe().expect("this program")],
+        off_after: OFF_AFTER,
+    });
+    wait_until("the window is known", || title(&front).is_some());
+
+    // As at a logout: the desktop is gone, and the agent still there.
+    bus.stop();
+    drop(shell);
+    wait_until("the window is forgotten", || title(&front).is_none());
+    settle();
+    assert_eq!(tamper.poll(), [], "nobody turned it off");
+
+    // A bus in its place is used, and what happens there is reported.
+    bus.start_again();
+    let shell = FakeShell::start(&bus, true, true);
+    shell.focus("zenity", "", "Shopping list", 0);
+    wait_until("the window is known again", || title(&front).is_some());
+    assert_eq!(tamper.poll(), []);
+    shell.turn_off();
+    wait_until("it is reported", || !tamper.poll().is_empty());
+}

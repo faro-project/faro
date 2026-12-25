@@ -29,7 +29,11 @@
 //!   `permission_revoked` with [`PERMISSION`], once for each time it goes
 //!   off. A shell that has never heard of the extension (not installed,
 //!   or installed since the member logged in, which GNOME only sees at the
-//!   next login) is not reported: nothing was turned off.
+//!   next login) is not reported: nothing was turned off. Nor is a session
+//!   bus that is gone: at a logout the desktop can end well before logind
+//!   says that the session has, and nobody can be asked. The time without a
+//!   bus doesn't count, and a new bus is looked for. (Where someone ended
+//!   the bus on purpose, GNOME Shell ends with it, and captures fail.)
 //! * **The app** is named as on X11: its id is the file its process runs
 //!   (`/proc/<pid>/exe`), which the window can't choose, else the app id
 //!   the window gave; its name is the desktop's name for the app, else
@@ -105,6 +109,11 @@ impl OffRule {
         self.was_on = true;
         self.off_since = None;
         self.reported = false;
+    }
+
+    /// There is no bus to ask on: neither on nor off.
+    pub fn unknown(&mut self) {
+        self.off_since = None;
     }
 
     /// The extension doesn't answer at `now`. `known`: the shell lists it.
@@ -224,6 +233,7 @@ mod backend {
         while !*stopped.borrow() {
             if let Err(why) = follow(&latest, &signals, &options, &mut rule, &mut stopped).await {
                 tracing::debug!(%why, "GNOME Shell extension: not following");
+                rule.unknown();
             }
             latest.set(None);
             if pause(&mut stopped, LOOK_AGAIN).await {
@@ -348,7 +358,19 @@ mod backend {
             .is_some_and(|info| !info.is_empty())
     }
 
-    /// One connection to the session bus, for as long as it lasts.
+    /// What waiting for a change of a name came to: an error once the bus is
+    /// gone. A dead connection ends every wait at once, and says of every
+    /// name that nobody has it.
+    fn changed(msg: Option<zbus::Result<zbus::Message>>) -> Result<(), String> {
+        match msg {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => Err(format!("the session bus is gone: {e}")),
+            None => Err("the session bus is gone".into()),
+        }
+    }
+
+    /// One connection to the session bus, for as long as it lasts: an error
+    /// once it is gone.
     async fn follow(
         latest: &Latest,
         signals: &Signals,
@@ -441,8 +463,8 @@ mod backend {
                 // It is there and doesn't answer: not asked again at once,
                 // which would keep the shell busy.
                 tokio::select! {
-                    _ = shell_changes.next() => {}
-                    _ = name_changes_.next() => {}
+                    msg = shell_changes.next() => changed(msg)?,
+                    msg = name_changes_.next() => changed(msg)?,
                     () = tokio::time::sleep(LOOK_AGAIN) => {}
                     _ = stopped.wait_for(|s| *s) => return Ok(()),
                 }
@@ -463,8 +485,8 @@ mod backend {
                 lock(signals).push(signal);
             }
             tokio::select! {
-                _ = shell_changes.next() => {}
-                _ = name_changes_.next() => {}
+                msg = shell_changes.next() => changed(msg)?,
+                msg = name_changes_.next() => changed(msg)?,
                 () = tokio::time::sleep(OFF_TICK) => {}
                 _ = stopped.wait_for(|s| *s) => return Ok(()),
             }
@@ -596,6 +618,23 @@ mod tests {
         rule.on();
         assert_eq!(rule.off(t0 + s(70), false), None);
         assert!(rule.off(t0 + s(80), false).is_some());
+    }
+
+    #[test]
+    fn the_time_without_a_bus_does_not_count() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut rule = OffRule::new(s(10));
+        rule.on();
+        assert_eq!(rule.off(t0, true), None);
+        rule.unknown();
+        assert_eq!(rule.off(t0 + s(60), true), None);
+        assert_eq!(rule.off(t0 + s(69), true), None);
+        assert!(rule.off(t0 + s(70), true).is_some());
+        // Reported already: a new bus is no reason to say it again.
+        rule.unknown();
+        assert_eq!(rule.off(t0 + s(90), true), None);
+        assert_eq!(rule.off(t0 + s(120), true), None);
     }
 
     #[test]
