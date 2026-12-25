@@ -13,8 +13,10 @@
 //!   service starts itself (LINUX.md §5.2, `source::linux_agents`). A
 //!   session is `logind:<id>`; the list is logind's over D-Bus
 //!   (`faro_platform_linux::logind`, watched by `crate::linux::logind`):
-//!   sessions of type `x11` or `wayland`, class `user`, not closing, not
-//!   root's.
+//!   sessions of type `x11` or `wayland` and class `user`, and any other in
+//!   which a display server is found running (a desktop started from a text
+//!   console). Root's are listed and never get an agent, so that they are
+//!   reported as unmonitored.
 //! * **Windows** has one Terminal Services (WTS) session per logon, at the
 //!   console or over RDP, and per account switched away from. A session is
 //!   `wts:<id>`; the list comes from `faro_platform_windows::service::
@@ -26,7 +28,8 @@
 use faro_ipc::AccountId;
 use std::sync::Arc;
 
-/// One interactive session that should have an agent.
+/// One interactive session that should have an agent: without one it is
+/// reported (`unmonitored_user_session`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEntry {
     /// What the agent sends as `session` in `Hello` (`uid:<uid>`, or
@@ -210,8 +213,8 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
     )
 }
 
-/// Every graphical logind session that gets an agent, from the watcher's
-/// last good listing. `None` until the first listing, or while the system
+/// Every logind session that must have an agent or be reported, from the
+/// watcher's last good listing. `None` until the first listing, or while the system
 /// bus is lost.
 #[cfg(target_os = "linux")]
 fn os_sessions() -> Option<Vec<SessionEntry>> {
@@ -225,7 +228,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
 /// elsewhere, as one over Screen Sharing is on a Mac.
 #[cfg(target_os = "linux")]
 fn entries(all: &[faro_platform_linux::logind::LogindSession]) -> Vec<SessionEntry> {
-    faro_platform_linux::logind::graphical_sessions(all)
+    faro_platform_linux::logind::reported_sessions(all)
         .into_iter()
         .map(|s| {
             let place = match s.seat.as_str() {
@@ -302,5 +305,46 @@ mod tests {
         ]
         .map(|(id, active, place)| (format!("logind:{id}"), format!("user-{id}"), active, place));
         assert_eq!(got, want);
+    }
+
+    /// A desktop of root's gets no agent (`logind::graphical_sessions`, what
+    /// the launcher starts agents for), and is listed all the same: without
+    /// an agent it is reported. A text console is neither.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn roots_desktop_is_listed_without_an_agent() {
+        use faro_platform_linux::display_server::{DisplayKind, DisplayServer};
+        use faro_platform_linux::logind::{graphical_sessions, LogindSession};
+        let mut root = LogindSession {
+            id: "3".into(),
+            uid: 0,
+            user: "root".into(),
+            kind: "tty".into(),
+            class: "user".into(),
+            state: "active".into(),
+            active: true,
+            seat: "seat0".into(),
+            ..Default::default()
+        };
+        assert_eq!(entries(std::slice::from_ref(&root)), []);
+        root.display_server = Some(DisplayServer {
+            pid: 300,
+            uid: 0,
+            started: 1,
+            kind: DisplayKind::X11,
+            address: ":0".into(),
+        });
+        let all = [root];
+        assert_eq!(graphical_sessions(&all), []);
+        assert_eq!(
+            entries(&all),
+            [SessionEntry {
+                id: "logind:3".into(),
+                uid: 0,
+                account: "root".into(),
+                active: true,
+                place: Place::MainSeat,
+            }]
+        );
     }
 }

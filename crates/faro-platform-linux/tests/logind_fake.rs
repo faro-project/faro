@@ -1,7 +1,8 @@
 //! The service's list of logind sessions (`logind.rs`), against a stand-in
 //! logind on a private bus (`common/login1.rs`): what is listed, how soon a
 //! change is seen, and that trouble with logind or the bus is never taken
-//! for "nobody is logged in". No real logind takes part.
+//! for "nobody is logged in"; and what becomes of a session logind doesn't call
+//! graphical when a display server runs in it. No real logind takes part.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -10,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use common::dbus::Bus;
 use common::login1::{FakeLogind, Session, Trouble};
-use faro_platform_linux::logind::{graphical_sessions, LogindSession, WatchOptions, Watcher};
+use faro_platform_linux::display_server::{DisplayKind, Proc};
+use faro_platform_linux::logind::{
+    graphical_sessions, reported_sessions, LogindSession, WatchOptions, Watcher,
+};
 use zbus::zvariant::Value;
 
 /// Long enough for anything that should happen, on a slow machine.
@@ -24,6 +28,7 @@ fn options(bus: &Bus) -> WatchOptions {
         reconnect: Duration::from_millis(50),
         debounce: Duration::from_millis(20),
         timeout: Duration::from_secs(5),
+        proc: Proc::default(),
     }
 }
 
@@ -241,4 +246,210 @@ async fn a_flood_of_signals_does_not_stop_the_watcher() {
     // One listing answers many signals.
     let listings = logind.listings() - before;
     assert!(listings < 250, "{listings} listings for 501 signals");
+}
+
+/// A process in a made-up `/proc`: in this control group, and listening on
+/// this display socket.
+fn listener(proc: &std::path::Path, pid: u32, group: &str, socket: &str) {
+    let dir = proc.join(pid.to_string());
+    for d in ["fd", "net"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::os::unix::fs::symlink("socket:[7]", dir.join("fd/3")).unwrap();
+    let zeros = "0 ".repeat(18);
+    for (file, text) in [
+        ("stat", format!("{pid} (x) S {zeros}{pid} 1")),
+        ("status", "TracerPid:\t0\nUid:\t0\t0\t0\t0\n".into()),
+        (
+            "net/unix",
+            format!("0: 00000002 00000000 00010000 0001 01 7 {socket}\n"),
+        ),
+        // Last: without it the process isn't looked at.
+        ("cgroup", format!("0::{group}\n")),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+/// A member signs in on a text console and starts a desktop there, and so
+/// does root: logind says nothing about it, and sends no signal. The
+/// member's session gets an agent while the desktop runs; root's is listed,
+/// without one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desktop_started_from_a_text_console_is_found() {
+    let Some(bus) = Bus::start() else { return };
+    let proc = tempfile::tempdir().unwrap();
+    let logind = FakeLogind::start(&bus.address).await;
+    logind.already(Session::new("3", 1000, "alex", "tty"));
+    logind.already(Session::new("4", 0, "root", "tty").in_background());
+    let watcher = Watcher::spawn_with(WatchOptions {
+        relist: Duration::from_millis(30),
+        proc: Proc::at(proc.path()),
+        ..options(&bus)
+    })
+    .unwrap();
+    let list = until(&watcher, "a listing", Option::is_some).await;
+    assert_eq!(reported_sessions(list.as_ref().unwrap()), []);
+
+    let alex = "/user.slice/user-1000.slice/session-3.scope";
+    listener(proc.path(), 200, alex, "/run/user/1000/wayland-1");
+    let root = "/user.slice/user-0.slice/session-4.scope";
+    listener(proc.path(), 300, root, "/tmp/.X11-unix/X1");
+    let list = until(&watcher, "both desktops", |l| {
+        reported_sessions(l.as_deref().unwrap_or_default()).len() == 2
+    })
+    .await
+    .unwrap();
+    let graphical = graphical_sessions(&list);
+    assert_eq!(graphical.len(), 1);
+    assert_eq!(
+        (graphical[0].id.as_str(), graphical[0].kind.as_str()),
+        ("3", "wayland")
+    );
+    let found = graphical[0].display_server.as_ref().unwrap();
+    assert_eq!(
+        (found.pid, found.kind, found.address.as_str()),
+        (200, DisplayKind::Wayland, "/run/user/1000/wayland-1")
+    );
+    assert_eq!(reported_sessions(&list)[1].user, "root");
+
+    // Back to the console.
+    std::fs::remove_dir_all(proc.path().join("200")).unwrap();
+    until(&watcher, "no desktop of alex's", |l| {
+        l.is_some() && agents(l).is_empty()
+    })
+    .await;
+}
+
+/// The control groups systemd would have made, made by hand and removed
+/// again with everything in them.
+struct Groups {
+    root: std::path::PathBuf,
+    made: Vec<std::path::PathBuf>,
+}
+
+impl Groups {
+    fn new() -> Groups {
+        let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
+        let root = mounts
+            .lines()
+            .find_map(|l| {
+                let mut f = l.split(' ');
+                let (_, path, kind) = (f.next()?, f.next()?, f.next()?);
+                (kind == "cgroup2").then(|| path.into())
+            })
+            .expect("a cgroup2 mount");
+        Groups {
+            root,
+            made: Vec::new(),
+        }
+    }
+
+    /// Put process `pid` into `path`.
+    fn put(&mut self, pid: u32, path: &str) {
+        let mut dir = self.root.clone();
+        for part in path.trim_start_matches('/').split('/') {
+            dir.push(part);
+            if !dir.exists() {
+                std::fs::create_dir(&dir).expect("make a control group");
+                self.made.push(dir.clone());
+            }
+        }
+        std::fs::write(dir.join("cgroup.procs"), pid.to_string()).expect("move the process");
+    }
+}
+
+impl Drop for Groups {
+    fn drop(&mut self) {
+        for dir in self.made.iter().rev() {
+            for _ in 0..100 {
+                if std::fs::remove_dir(dir).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // SAFETY: the pid is this value's own child, not yet waited for.
+        unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+        let _ = self.0.wait();
+    }
+}
+
+/// Real display servers, in the real `/proc`: `Xvfb` and a headless
+/// `weston`, each as `nobody`, in control groups named as systemd names
+/// them for a session and for the user's manager. Needs root (for the
+/// groups, and because only root may look into another user's processes).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs root, a writable cgroup2 tree, Xvfb and weston"]
+async fn real_display_servers_are_found_in_their_groups() {
+    use std::os::unix::process::CommandExt as _;
+    const NOBODY: u32 = 65534;
+    let Some(bus) = Bus::start() else { return };
+    let runtime = tempfile::tempdir().unwrap();
+    std::os::unix::fs::chown(runtime.path(), Some(NOBODY), Some(NOBODY)).unwrap();
+    let mut groups = Groups::new();
+    let mut start = |program: &str, args: &[&str], group: &str| {
+        let mut c = std::process::Command::new(program);
+        common::die_with_the_test(&mut c);
+        c.args(args)
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .uid(NOBODY)
+            .gid(NOBODY);
+        let child = Running(c.spawn().expect(program));
+        groups.put(child.0.id(), group);
+        child
+    };
+    let slice = "/user.slice/user-65534.slice";
+    let logind = FakeLogind::start(&bus.address).await;
+    logind.already(Session::new("c91", NOBODY, "nobody", "tty"));
+    let watcher = Watcher::spawn_with(WatchOptions {
+        relist: Duration::from_millis(100),
+        ..options(&bus)
+    })
+    .unwrap();
+    let list = until(&watcher, "a listing", Option::is_some).await;
+    assert_eq!(agents(&list), Vec::<String>::new());
+
+    let is = |l: &List, pid: u32, kind: &str| {
+        graphical_sessions(l.as_deref().unwrap_or_default())
+            .first()
+            .is_some_and(|s| s.kind == kind && s.display_server.as_ref().unwrap().pid == pid)
+    };
+    let xvfb = start(
+        "Xvfb",
+        &[":91", "-nolisten", "tcp"],
+        &format!("{slice}/session-c91.scope"),
+    );
+    let list = until(&watcher, "Xvfb", |l| is(l, xvfb.0.id(), "x11")).await;
+    let found = list.unwrap()[0].display_server.clone().unwrap();
+    assert_eq!((found.uid, found.address.as_str()), (NOBODY, ":91"));
+    drop(xvfb);
+    until(&watcher, "the console", |l| {
+        l.is_some() && agents(l).is_empty()
+    })
+    .await;
+
+    let weston = start(
+        "weston",
+        &[
+            "--backend=headless-backend.so",
+            "--socket=wayland-91",
+            "--idle-time=0",
+        ],
+        &format!("{slice}/user@65534.service"),
+    );
+    let list = until(&watcher, "weston", |l| is(l, weston.0.id(), "wayland")).await;
+    let found = list.unwrap()[0].display_server.clone().unwrap();
+    let socket = runtime.path().join("wayland-91");
+    assert_eq!(found.address, socket.display().to_string());
 }

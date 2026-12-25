@@ -115,8 +115,8 @@ WantedBy=multi-user.target
 
 **Chosen (decided): the service starts the agents itself,** as the Windows service does (`crates/faro-service/src/source/win_agents.rs`). A new `source/linux_agents.rs` does the same on Linux:
 
-1. It lists sessions from logind over D-Bus (`org.freedesktop.login1`), not from `/run/systemd/sessions/`, whose files say "This is private data. Do not parse." The code that exists parses them and groups them by uid; it moves to D-Bus and keeps its rules (graphical, class `user`, not closing). It follows `SessionNew`, `SessionRemoved` and each session's `PropertiesChanged`.
-2. For each graphical session (type `x11` or `wayland`, class `user`), it reads the session's `Type`, `Desktop`, `Display`, `Remote` and `User`, and the display variables from the user's systemd manager environment (`WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY`, `XDG_CURRENT_DESKTOP`, `LANG`), which GNOME and KDE put there at login (L5). Each is checked: a Wayland socket must be in that user's `/run/user/<uid>`, an X display must have its socket in `/tmp/.X11-unix`, an `XAUTHORITY` must be a regular file the user owns.
+1. It lists sessions from logind over D-Bus (`org.freedesktop.login1`), not from `/run/systemd/sessions/`, whose files say "This is private data. Do not parse." The code that exists parses them and groups them by uid; it moves to D-Bus and keeps its rules (graphical, class `user`, not closing). It follows `SessionNew`, `SessionRemoved` and each session's `PropertiesChanged`, and takes those signals off the connection at once: a member can cause any number of them. A read that fails makes the list "not known", never shorter, because a session missing from it has its agent stopped.
+2. For each graphical session (type `x11` or `wayland`, class `user`, or one in which a display server is found: §9), it reads the session's `Type`, `Desktop`, `Display`, `Remote` and `User`, and the display variables from the user's systemd manager environment (`WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY`, `XDG_CURRENT_DESKTOP`, `LANG`), which GNOME and KDE put there at login (L5). Each is checked: a Wayland socket must be in that user's `/run/user/<uid>`, an X display must have its socket in `/tmp/.X11-unix`, an `XAUTHORITY` must be a regular file the user owns.
 3. It forks, drops to the user (`setgroups`, `setresgid`, `setresuid`), sets that environment and nothing else (§5.3), and runs `/usr/lib/faro/faro-agent run --session logind:<id>`. It asks systemd to put the process in its own scope in the user's slice (`StartTransientUnit`, `faro-agent-<session>.scope` in `user-<uid>.slice`), so it outlives a service restart and is counted against the user. Whether the portal accepts calls from a process placed like this, and which application it names, is spike L4.
 4. It keeps a **pidfd** for each agent, so it sees an exit at once and a pid can't be recycled under it, and records the pid for the session. A killed agent is started again after a short, growing delay, and its absence is what the IPC source reports (§8), as on Windows.
 5. When a session ends, it stops that session's agent. At its own start, an agent already running (the service restarted) is not adopted: like Windows, it is stopped and replaced, because the service has no pidfd it can trust for it.
@@ -298,7 +298,7 @@ There is no browser extension (decided, out of scope). Without one, the only gen
 | Signal | On Linux, produced by | How |
 |---|---|---|
 | Missed check-in | Instance | Unchanged |
-| `unmonitored_user_session` | Service | A graphical logind session of class `user` with no connected agent for 90 s, counted as today |
+| `unmonitored_user_session` | Service | A graphical logind session (§9: by logind's word, or because a display server runs in it) with no connected agent for 90 s, counted as today. Root's desktop always is one: it gets no agent |
 | `agent_killed_repeatedly` | Service | The launcher's pidfds (§5.2) |
 | `capture_failing` | Service, and the agent's per-display check | As today. Also a monitor the portal stream doesn't cover (§6.6) |
 | `permission_revoked` | Agent | `screen_cast` (portal declined), `gnome_shell_extension`, `accessibility` (§7.2). New permission strings, not new variants: no wire change, new words in the web app |
@@ -355,8 +355,17 @@ Built on the logind code that exists, moved to D-Bus (§5.2):
 | A remote session (xrdp, GNOME Remote Login) | An agent, `remote_desktop` as context. logind calls a session without a seat active for as long as it lives; Faro counts it as "not at the screen, perhaps in use". While someone uses it, it is captured along with the session at the screen (#210), and it leads while that one pauses or the login screen is at the computer (`Place` in `source/sessions.rs`), as one over Screen Sharing on a Mac. Whether the portal dialog can be answered in a headless GNOME session is spike L16 |
 | Two seats, each with a screen and someone at it | An agent for each. `seat0`'s active session leads; the other seat's is captured along while it is in use |
 | A text console (Ctrl+Alt+F3) or SSH | Not graphical: no agent and no capture. A known gap, as on a Mac (Terminal over SSH) |
-| A graphical session as root | Skipped today (`uid == 0` in `group_logind_sessions`). GDM and SDDM refuse root logins by default. Open question (§21) |
+| A desktop started from a text console (`startx`, `sway`, `startplasma-wayland`), or a session the login program gave another type or class | logind calls it `tty` (or whatever it was told). The service looks for a display server in it, and treats it as a graphical session of the kind it finds: see below |
+| A graphical session as root | No agent: `unmonitored_user_session` for `root` after 90 s. GDM and SDDM refuse root logins by default, so in practice this is `startx` as root |
 | An X server or nested compositor the user starts (`Xephyr`, `Xvfb`, a VNC server) | Shown on screen inside a session: captured like any window. Viewed from another device: not a logind session, so not captured; a VNC server the user runs is `remote_desktop` context |
+
+**Finding a display server** (`display_server.rs`, `logind.rs`). logind repeats the type and class the login program gave it, and a member can influence both (`~/.pam_environment`, where the login program reads it). So a session on a seat that isn't plainly an ordinary user's graphical one is looked into each time the list is read (every five seconds, since starting a desktop makes no signal):
+
+- **What:** a process that listens on a Wayland socket (`wayland-…`) or an X socket (`/tmp/.X11-unix/X…`), from `/proc/<pid>/net/unix` and `/proc/<pid>/fd`.
+- **Where:** in the session's own control group (`session-<id>.scope`), whoever owns the process (`sudo startx`), or in the user's systemd manager (`user@<uid>.service`), where GNOME and Plasma may put their compositor. The manager serves all of a user's sessions: what runs there is put down to a session only when no ordinary graphical session of that user explains it.
+- **Which,** where there are several: the one with the graphics card open, then the oldest.
+- **Not looked into:** a login screen (class `greeter` or `lock-screen`), unless it belongs to a person's account; a session without a seat, which goes by logind's word.
+- **Known limits:** a compositor told to name its socket otherwise; a program that draws on the console with no display server; a second desktop started in the user's manager while an ordinary one of the same user is logged in. An `Xvfb` that someone runs on a text console (a developer's tests) counts as a display server.
 
 Events carry the account's short name as today (ARCHITECTURE.md §3.6).
 
@@ -664,7 +673,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 | Task | Status | Where |
 |---|---|---|
 | T1 | Done | `faro-platform-linux` (`layout`, `boot_clock`, `desktop`, `unavailable`), `runtime/blocking.rs`, the agent's `native_platform` |
-| T2 | Done | `logind.rs` (D-Bus list and watcher, per-session rules and tests); `source/sessions.rs` reads it instead of `/run/systemd/sessions` |
+| T2 | Done; run against a stand-in logind since 2026-12-25, never against a real one | `logind.rs` (D-Bus list and watcher, per-session rules and tests), `display_server.rs` (a desktop in a session logind doesn't call graphical); `source/sessions.rs` reads it instead of `/run/systemd/sessions` |
 | T3 | Done | `source/linux_agents.rs` (one agent per session, back-off, replace a found agent), `launch.rs` (as the user, `setsid`, the checked environment of `agent_env.rs`, a transient scope, pidfds); started from `cli.rs`'s Linux `run` |
 | T4 | Done, except `SO_PEERPIDFD` | `PeerPolicy::Spawned` in `source/ipc.rs` and `linux.rs` (recorded pid, the running file, its modes, `TracerPid`); `PR_SET_DUMPABLE` in the agent. The kernel's peer pid is compared with the recorded one; a pidfd from the socket is not used yet. The tests with a created user under `sudo` need a Linux runner |
 | T5 | Done, except tmpfiles | `logging.rs` (journal), `cli.rs`'s Linux `run` (integrity loop: file modes, unit drop-ins, the agent's tracer; `timerfd` clock changes; the version floor), `installers/linux/faro-service.service` with its hardening weighed in comments. The unit's `StateDirectory` and `RuntimeDirectory` make tmpfiles unnecessary |
@@ -762,6 +771,15 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 
 **Not run:** anything on a person's desktop, so most of L1 is still open: logging out and in, a reboot, a monitor plugged in or out, lock and unlock, suspend and wake, **Stop** in GNOME's indicator (the headless shell has none), a GNOME update. Whether any of those makes `wayland_token_lost` a false alarm is unknown, and the ten-minute rule of §6.5 is not built. Not L4 either: the agent ran in the session's own environment, not started by the service into its scope, and which name the dialog shows for it was not looked at (since then it was, for an agent started by hand: none; see the portal helper's runs). No share on KDE (L2; see T13's runs), or on any other portal backend, on a compositor that sends GPU buffers, or with two real monitors (L15; two monitors were tried on the test PipeWire only). The agent was built against PipeWire 1.0.5; the package build's Ubuntu 22.04 has 0.3.48, not tried. The macOS and Windows builds of the changed crates (`faro-ipc`, `faro-platform`, `faro-platform-linux`, `faro-agent`, `faro-service`) were type-checked only (`cargo check --all-targets` for `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, warnings as errors, with a stand-in C compiler): not linked, and their tests not run.
 
+**What was run for the session list (2026-12-25),** on the same computer, which has no logind and no systemd:
+
+- **Tests** (`tests/logind_fake.rs`, with a stand-in logind on a private bus, as `nobody`): the first listing; sessions that start, end, are switched away from, change their type or close; one that ends while it is read; a read that fails or lacks a property; a logind that stops answering; the bus replaced by another; a desktop that starts and stops on a text console, in a made-up `/proc`. **500 signals in a row stopped the watcher as it was before, for good,** with the old list still served as good; so did a logind that didn't answer. Both, and the failed read, fail on the old code.
+- **Real display servers, by hand as root** (`real_display_servers_are_found_in_their_groups`, ignored in CI): `Xvfb` and a headless `weston` as `nobody`, in control groups made by hand and named as systemd names them.
+- **The service's own program,** `faro-service diagnose --print` as root, with `python-dbusmock`'s logind: nothing for three text consoles; with a headless KWin 5.27 started in one and root's `Xvfb` in another, `type=wayland`, `agent=expected` and `type=x11`, `agent=never (root's)`; nothing again once both had stopped.
+- **The choice of whom to capture** and **what counts as the screen share being revoked,** with stand-in agents and a scripted source (`source/ipc.rs`, `tests/capture_stall.rs`).
+
+**Not run for it:** a real logind, so the type, class, seat and signals of a real `startx`, `sway` or Plasma from a text console, and of remote sessions (L16), are from documentation; user switching in GDM or SDDM; a second seat; an agent started in such a session (it needs the display's address from the display server, which the launcher doesn't take yet, so until then the session is reported as unmonitored unless the user's systemd manager names the display); the 90-second signal for root's desktop from end to end (its two halves are tested).
+
 **Assumptions in place of spikes** (each is a comment in the code where it matters):
 
 - **L4** (`launch.rs`, `portal/helper.rs`): the helper of an agent started by root with `setresuid` into `faro-agent-<session>.scope` in the user's slice is accepted by the portal, as one started by hand is.
@@ -826,7 +844,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 
 ### Open
 
-- **Graphical sessions as root:** monitor them too (an agent running as root in root's session), or leave them out as today? GDM and SDDM refuse them by default.
+- **Graphical sessions as root:** built as "no agent, reported as unmonitored" (§9). Is that enough, or should an agent run as root in root's session? GDM and SDDM refuse them by default.
 - **Lock the GNOME extension on** with a dconf lock, at the price of the member's other extensions?
 - **The DRM cross-check** (L22): worth building later, given that it needs per-driver work?
 - **Is a capture path partly run by the member** (§5.4, §16) acceptable for the beta, with the limit stated in the ally guide?

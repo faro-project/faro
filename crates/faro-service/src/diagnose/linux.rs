@@ -101,8 +101,9 @@ pub fn service_text() -> String {
 }
 
 /// The graphical sessions as logind lists them: id, type, class, state,
-/// desktop and whether it is remote. Not the account (the status names
-/// the accounts that have agents) and not the seat's devices.
+/// seat, desktop, whether it is remote and whether it gets an agent. Not the
+/// account (the status names the accounts that have agents) and not the
+/// seat's devices.
 fn sessions() -> String {
     let mut o = String::from("Graphical sessions (logind):\n");
     let Some(watcher) = crate::linux::logind() else {
@@ -120,25 +121,34 @@ fn sessions() -> String {
         None => o.push_str("  (logind didn't answer)\n"),
         Some(all) => {
             let mut any = false;
-            for s in all
-                .iter()
-                .filter(|s| faro_platform_linux::logind::wants_agent(s))
-            {
+            for s in faro_platform_linux::logind::reported_sessions(&all) {
                 any = true;
                 let _ = writeln!(
                     o,
-                    "  {}  type={} class={} state={} active={} remote={} locked={} desktop={}",
+                    "  {}  type={} class={} state={} active={} seat={} remote={} locked={} desktop={} agent={}{}",
                     s.service_id(),
                     s.kind,
                     s.class,
                     s.state,
                     s.active,
+                    if s.seat.is_empty() { "-" } else { &s.seat },
                     s.remote,
                     s.locked,
                     if s.desktop.is_empty() {
                         "-"
                     } else {
                         s.desktop.as_str()
+                    },
+                    if faro_platform_linux::logind::wants_agent(&s) {
+                        "expected"
+                    } else {
+                        "never (root's)"
+                    },
+                    // The type is then what was found, not logind's.
+                    if s.display_server.is_some() {
+                        " (found by its display server)"
+                    } else {
+                        ""
                     }
                 );
             }

@@ -17,7 +17,7 @@
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
 //! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
-//! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched | service |
+//! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched; [`display_server`]: what runs in a session logind doesn't call graphical | service |
 //! | Starting agents | [`launch`] (as the user, a scope, a pidfd) with the environment of [`agent_env`] | service |
 //! | The peer check | [`procfs`] (`TracerPid`, the running file) and [`integrity`] (who can change Faro's files) | service |
 //! | Enrollment approval | [`polkit`]: `org.faro-project.enroll`, the agent's process as the subject | service |
@@ -49,6 +49,7 @@ pub mod boot_clock;
 #[cfg(target_os = "linux")]
 pub mod clock_change;
 pub mod desktop;
+pub mod display_server;
 pub mod front;
 pub mod gnome;
 pub mod install_cmd;

@@ -7,11 +7,28 @@
 //! are digits, or `c` and digits). A user with a session at the screen and
 //! one over GNOME Remote Login has two.
 //!
-//! **Which sessions** ([`wants_agent`]): type `x11` or `wayland`, class
-//! `user` (not a greeter or lock screen), not `closing` (the user logged
-//! out and only lingering processes remain), not root's (GDM and SDDM
-//! refuse root logins by default; whether to monitor one is open, LINUX.md
-//! §21).
+//! **Which sessions.** logind says a session's type and class, and that is
+//! enough for the usual one: type `x11` or `wayland`, class `user`, not
+//! root's. It gets an agent ([`wants_agent`]). But logind only repeats what
+//! the login program said, so a session on a seat with any other type or
+//! class, and every session of root's, is looked into ([`needs_a_look`]):
+//! if a display server runs in it ([`crate::display_server`]), someone has a
+//! desktop there, whatever it is called.
+//!
+//! | A session | with a display server | without |
+//! |---|---|---|
+//! | from a text console (`startx`, `sway`), or of an odd type or class | an agent, for the kind that was found | nothing: a text console is a known gap |
+//! | root's | no agent, but listed ([`must_be_reported`]), so that `unmonitored_user_session` is raised | nothing |
+//!
+//! Never: a greeter or lock screen (except one that belongs to a person's
+//! account: nobody's login screen runs as them), and a session that is
+//! `closing` (the user logged out and only lingering processes remain). A
+//! session without a seat goes by logind's word alone.
+//!
+//! GNOME and Plasma may run their compositor in the user's own systemd
+//! manager, which all of the user's sessions share. Such a display server is
+//! put down to a session only when no ordinary graphical session of the same
+//! user explains it ([`attach_display_servers`]).
 //!
 //! **Watching** ([`Watcher`], Linux only): a thread of its own holds a
 //! system-bus connection, lists the sessions, and lists them again at once
@@ -31,6 +48,9 @@
 //!   replies are not read either. Any member can make logind send signals
 //!   quickly (their own session's `SetLockedHint`), so a task of its own
 //!   takes them off the queues and only notes that there was one.
+
+use crate::display_server::{DisplayServer, Home};
+use std::collections::BTreeMap;
 
 /// One logind session, with the properties Faro reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -60,6 +80,10 @@ pub struct LogindSession {
     pub leader: u32,
     /// `LockedHint`, where the desktop sets it (LINUX.md §7.3).
     pub locked: bool,
+    /// The display server found running in it, for a session logind's
+    /// words don't settle ([`needs_a_look`]). `None` for the usual
+    /// graphical session, where nobody looked.
+    pub display_server: Option<DisplayServer>,
 }
 
 impl LogindSession {
@@ -90,26 +114,125 @@ pub fn parse_service_id(s: &str) -> Option<&str> {
     s.strip_prefix("logind:").filter(|id| valid_session_id(id))
 }
 
-/// Whether a session gets an agent. See the module docs.
+/// logind's words are enough: an ordinary user's graphical session.
 ///
 /// Spike L16 (not run): logind lists every graphical session, including
 /// one behind a user switch and a remote one (GNOME Remote Login, xrdp),
 /// with the right `Type`, `Class`, `Active` and `Remote`. A remote session
 /// gets an agent like a local one; what capture works there is L16's
 /// other question.
-pub fn wants_agent(s: &LogindSession) -> bool {
-    matches!(s.kind.as_str(), "x11" | "wayland")
-        && s.class == "user"
-        && s.state != "closing"
-        && s.uid != 0
-        && valid_session_id(&s.id)
+fn plainly_graphical(s: &LogindSession) -> bool {
+    matches!(s.kind.as_str(), "x11" | "wayland") && s.class == "user" && s.uid != 0
 }
 
-/// The sessions that get an agent, ordered by id so the list is stable.
-pub fn graphical_sessions(all: &[LogindSession]) -> Vec<LogindSession> {
-    let mut out: Vec<LogindSession> = all.iter().filter(|s| wants_agent(s)).cloned().collect();
+/// Whether `uid` is a person's account, not a system one and not one of
+/// systemd's temporary ones (61184 to 65519, or GDM's 60578 to 60705 for its
+/// login screens). 1000 is where every supported distribution starts;
+/// systemd's managed homes end at 60513, and accounts from a directory are
+/// far above.
+fn is_a_person(uid: u32) -> bool {
+    matches!(uid, 1000..=60513 | 65536..)
+}
+
+fn has_ended(s: &LogindSession) -> bool {
+    s.state == "closing" || !valid_session_id(&s.id)
+}
+
+/// Whether only what runs in the session tells if it is graphical. See the
+/// module docs.
+pub fn needs_a_look(s: &LogindSession) -> bool {
+    let login_screen = matches!(s.class.as_str(), "greeter" | "lock-screen");
+    !has_ended(s)
+        && !s.seat.is_empty()
+        && !plainly_graphical(s)
+        && (!login_screen || is_a_person(s.uid))
+}
+
+/// Whether a session gets an agent. See the module docs.
+pub fn wants_agent(s: &LogindSession) -> bool {
+    !has_ended(s) && s.uid != 0 && (plainly_graphical(s) || s.display_server.is_some())
+}
+
+/// Whether someone has a desktop in the session, so that allies are told if
+/// no agent answers there: every session that gets an agent, and root's.
+pub fn must_be_reported(s: &LogindSession) -> bool {
+    wants_agent(s) || (!has_ended(s) && s.display_server.is_some())
+}
+
+/// The sessions `keep` picks, ordered by id so the list is stable, each with
+/// the type of the display server found in it.
+fn pick(all: &[LogindSession], keep: fn(&LogindSession) -> bool) -> Vec<LogindSession> {
+    let mut out: Vec<LogindSession> = all.iter().filter(|s| keep(s)).cloned().collect();
+    for s in &mut out {
+        if let Some(d) = &s.display_server {
+            s.kind = d.kind.session_type().to_owned();
+        }
+    }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
+}
+
+/// The sessions that get an agent. `kind` is `x11` or `wayland` for each,
+/// also where logind says something else.
+pub fn graphical_sessions(all: &[LogindSession]) -> Vec<LogindSession> {
+    pick(all, wants_agent)
+}
+
+/// The sessions that must have an agent or be reported
+/// ([`must_be_reported`]): [`graphical_sessions`] and root's.
+pub fn reported_sessions(all: &[LogindSession]) -> Vec<LogindSession> {
+    pick(all, must_be_reported)
+}
+
+/// Put each display server that was found down to a session.
+///
+/// One in a session's own control group is that session's. One in the
+/// user's systemd manager could be any of theirs: an ordinary graphical
+/// session explains it; otherwise it goes to one of those that
+/// [`needs_a_look`]: the one it was put down to in `before` (the last list),
+/// so that switching between two text consoles doesn't move it, else the one
+/// at the screen, else the first.
+pub fn attach_display_servers(
+    all: &mut [LogindSession],
+    mut found: BTreeMap<Home, DisplayServer>,
+    before: &[LogindSession],
+) {
+    for s in all.iter_mut().filter(|s| needs_a_look(s)) {
+        s.display_server = found.remove(&home(s));
+    }
+    for (home, server) in found {
+        let Home::Manager { uid } = home else {
+            continue;
+        };
+        if all
+            .iter()
+            .any(|s| s.uid == uid && plainly_graphical(s) && !has_ended(s))
+        {
+            continue;
+        }
+        let had_it = |s: &LogindSession| {
+            before.iter().any(|b| {
+                b.id == s.id
+                    && b.display_server
+                        .as_ref()
+                        .is_some_and(|d| (d.pid, d.started) == (server.pid, server.started))
+            })
+        };
+        let theirs = all
+            .iter_mut()
+            .filter(|s| s.uid == uid && needs_a_look(s) && s.display_server.is_none());
+        if let Some(s) = theirs.min_by_key(|s| (!had_it(s), !s.active)) {
+            s.display_server = Some(server);
+        }
+    }
+}
+
+/// The session's own control group.
+fn home(s: &LogindSession) -> Home {
+    Home::Session {
+        uid: s.uid,
+        id: s.id.clone(),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -117,7 +240,8 @@ pub use imp::{list_sessions, WatchOptions, Watcher};
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::LogindSession;
+    use super::{attach_display_servers, needs_a_look, LogindSession};
+    use crate::display_server::{Home, Proc};
     use futures_util::StreamExt as _;
     use std::collections::HashMap;
     use std::future::Future;
@@ -148,6 +272,8 @@ mod imp {
         /// How long connecting, or one listing, may take. After that the
         /// list counts as not known.
         pub timeout: Duration,
+        /// Where to look for display servers: `/proc`.
+        pub proc: Proc,
     }
 
     impl Default for WatchOptions {
@@ -158,6 +284,7 @@ mod imp {
                 reconnect: Duration::from_secs(5),
                 debounce: Duration::from_millis(200),
                 timeout: Duration::from_secs(5),
+                proc: Proc::default(),
             }
         }
     }
@@ -248,7 +375,32 @@ mod imp {
             id,
             uid,
             user,
+            display_server: None,
         })
+    }
+
+    /// Look for a display server in the sessions of `list` that
+    /// [`needs_a_look`]. `before` is the last list.
+    fn look_into(list: &mut [LogindSession], before: &[LogindSession], proc: &Proc) {
+        let homes: Vec<Home> = list
+            .iter()
+            .filter(|s| needs_a_look(s))
+            .flat_map(|s| [super::home(s), Home::Manager { uid: s.uid }])
+            .collect();
+        let mut found = proc.display_servers(&homes.iter().cloned().collect());
+        // One that was there and still runs is still there, though this
+        // look missed its socket: the launcher stops the agent of a session
+        // that is no longer graphical.
+        for home in homes {
+            if found.contains_key(&home) {
+                continue;
+            }
+            let known = before.iter().filter_map(|b| b.display_server.as_ref());
+            if let Some(d) = known.into_iter().find(|d| proc.still_runs(d, &home)) {
+                found.insert(home, d.clone());
+            }
+        }
+        attach_display_servers(list, found, before);
     }
 
     /// The last good session list, kept up to date by a thread of its own.
@@ -400,13 +552,15 @@ mod imp {
         let news = Arc::new(Notify::new());
         let mut draining = Task(tokio::spawn(drain(signals, news.clone())));
         loop {
-            let list = within(options.timeout, list_sessions(&conn)).await?;
-            let changed = {
-                let mut l = last.lock().unwrap_or_else(PoisonError::into_inner);
-                let changed = l.as_ref() != Some(&list);
-                *l = Some(list);
-                changed
-            };
+            let mut list = within(options.timeout, list_sessions(&conn)).await?;
+            let before = last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            look_into(
+                &mut list,
+                before.as_deref().unwrap_or_default(),
+                &options.proc,
+            );
+            let changed = before.as_ref() != Some(&list);
+            *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(list);
             if changed {
                 tx.send_modify(|n| *n = n.wrapping_add(1));
             }
@@ -426,6 +580,7 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display_server::DisplayKind;
 
     fn session(
         id: &str,
@@ -480,5 +635,161 @@ mod tests {
             session("", 1000, "", "x11", "user", "online").account(),
             "uid:1000"
         );
+    }
+
+    fn on_seat(mut s: LogindSession) -> LogindSession {
+        s.seat = "seat0".into();
+        s
+    }
+
+    fn server(pid: u32, kind: DisplayKind) -> DisplayServer {
+        DisplayServer {
+            pid,
+            uid: 1000,
+            started: u64::from(pid),
+            kind,
+            address: ":1".into(),
+        }
+    }
+
+    /// Which sessions are looked into, and what each becomes when a display
+    /// server is found there.
+    #[test]
+    fn sessions_logind_does_not_call_graphical() {
+        let tty = session("3", 1000, "alex", "tty", "user", "active");
+        assert!(!needs_a_look(&tty), "no seat: over SSH");
+        // (session, looked into, gets an agent, is reported)
+        for (s, look, agent, report) in [
+            (tty, true, true, true),
+            (
+                session("3", 1000, "alex", "wayland", "user", "active"),
+                false,
+                true,
+                true,
+            ),
+            // Odd words for a member's own desktop.
+            (
+                session("3", 1000, "alex", "mir", "user", "online"),
+                true,
+                true,
+                true,
+            ),
+            (
+                session("3", 1000, "alex", "x11", "background", "online"),
+                true,
+                true,
+                true,
+            ),
+            (
+                session("3", 1000, "alex", "wayland", "greeter", "active"),
+                true,
+                true,
+                true,
+            ),
+            (
+                session("3", 1000, "alex", "tty", "user", "closing"),
+                false,
+                false,
+                false,
+            ),
+            // Root's: never an agent.
+            (
+                session("3", 0, "root", "tty", "user", "active"),
+                true,
+                false,
+                true,
+            ),
+            (
+                session("3", 0, "root", "x11", "user-early", "active"),
+                true,
+                false,
+                true,
+            ),
+            // Real login screens: GDM's, its newer temporary accounts', SDDM's.
+            (
+                session("c1", 120, "gdm", "wayland", "greeter", "active"),
+                false,
+                false,
+                false,
+            ),
+            (
+                session("c1", 60578, "gdm-greeter", "wayland", "greeter", "active"),
+                false,
+                false,
+                false,
+            ),
+            (
+                session("c1", 989, "sddm", "x11", "lock-screen", "active"),
+                false,
+                false,
+                false,
+            ),
+        ] {
+            let mut all = [on_seat(s)];
+            assert_eq!(needs_a_look(&all[0]), look, "{all:?}");
+            if look {
+                assert!(!must_be_reported(&all[0]), "nothing found: {all:?}");
+            }
+            let found = BTreeMap::from([(home(&all[0]), server(77, DisplayKind::X11))]);
+            attach_display_servers(&mut all, found, &[]);
+            assert_eq!(all[0].display_server.is_some(), look, "{all:?}");
+            assert_eq!(
+                graphical_sessions(&all).len(),
+                usize::from(agent),
+                "{all:?}"
+            );
+            assert_eq!(
+                reported_sessions(&all).len(),
+                usize::from(report),
+                "{all:?}"
+            );
+            if look && agent {
+                assert_eq!(graphical_sessions(&all)[0].kind, "x11");
+            }
+        }
+    }
+
+    /// A compositor in the user's systemd manager belongs to one of the
+    /// user's sessions, and stays with it.
+    #[test]
+    fn a_compositor_in_the_users_manager_goes_to_one_session() {
+        let found = || {
+            BTreeMap::from([(
+                Home::Manager { uid: 1000 },
+                server(77, DisplayKind::Wayland),
+            )])
+        };
+        let with = |all: &[LogindSession]| -> Vec<String> {
+            let mut ids = Vec::new();
+            for s in all {
+                if s.display_server.is_some() {
+                    ids.push(s.id.clone());
+                }
+            }
+            ids
+        };
+        let mut all = [
+            on_seat(session("3", 1000, "alex", "tty", "user", "online")),
+            on_seat(session("4", 1000, "alex", "tty", "user", "active")),
+            on_seat(session("5", 1001, "bea", "tty", "user", "online")),
+        ];
+        attach_display_servers(&mut all, found(), &[]);
+        assert_eq!(with(&all), ["4"], "the one at the screen");
+        assert_eq!(graphical_sessions(&all)[0].kind, "wayland");
+        // alex goes to the other console.
+        let before = all.clone();
+        for s in &mut all {
+            s.active = s.id == "3";
+            s.display_server = None;
+        }
+        attach_display_servers(&mut all, found(), &before);
+        assert_eq!(with(&all), ["4"], "still the same");
+        // An ordinary graphical session explains it.
+        let mut all = [
+            on_seat(session("2", 1000, "alex", "wayland", "user", "online")),
+            on_seat(session("4", 1000, "alex", "tty", "user", "active")),
+        ];
+        attach_display_servers(&mut all, found(), &[]);
+        assert_eq!(with(&all), Vec::<String>::new());
     }
 }
