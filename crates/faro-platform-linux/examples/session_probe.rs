@@ -63,6 +63,7 @@ mod probe {
     use faro_platform_linux::session::{
         Desktop, IdleSource, LogindSessionState, Observed, Options,
     };
+    use faro_platform_linux::wayland;
     use faro_platform_linux::x11::{Display, X11Session};
 
     /// The session's state, as the agent has it in this kind of session.
@@ -207,13 +208,20 @@ mod probe {
         let mut state = match (kind.kind, &kind.desktop) {
             (SessionType::X11, _) => State::X11(X11Session::new(Display::new(None), Some(session))),
             (SessionType::Wayland, desktop) => {
-                let desktop = match desktop {
-                    Kind::Gnome => Desktop::gnome(),
-                    Kind::Kde => Desktop::kwin(),
-                    _ => Desktop::Unknown,
+                let (desktop, compositor) = match desktop {
+                    Kind::Gnome => (Desktop::gnome(), None),
+                    Kind::Kde => {
+                        let watch = wayland::Watch::start(wayland::Options::new());
+                        (Desktop::kwin(), Some(watch))
+                    }
+                    _ => (Desktop::Unknown, None),
+                };
+                let options = Options {
+                    compositor,
+                    ..Options::new(desktop)
                 };
                 State::Wayland(
-                    LogindSessionState::start(session, Options::new(desktop))
+                    LogindSessionState::start(session, options)
                         .ok_or("that is no logind session id")?,
                 )
             }

@@ -70,6 +70,14 @@ pub async fn find(
     conn: &zbus::Connection,
     programs: &[PathBuf],
 ) -> Result<OwnedUniqueName, KwinError> {
+    find_process(conn, programs).await.map(|(owner, _)| owner)
+}
+
+/// [`find`], and the process it is.
+pub async fn find_process(
+    conn: &zbus::Connection,
+    programs: &[PathBuf],
+) -> Result<(OwnedUniqueName, u32), KwinError> {
     let bus = zbus::fdo::DBusProxy::new(conn)
         .await
         .map_err(|e| error("session bus", &e))?;
@@ -85,7 +93,14 @@ pub async fn find(
     if !is_program(&process(pid), programs) {
         return Err(KwinError::Unusable(NOT_KWIN.into()));
     }
-    Ok(owner)
+    Ok((owner, pid))
+}
+
+/// Whether process `parent` runs one of `wrappers` and started KWin's
+/// process `kwin`.
+pub fn started_by(kwin: u32, parent: u32, wrappers: &[PathBuf]) -> bool {
+    crate::procfs::status(kwin).is_some_and(|s| s.ppid == parent)
+        && is_program(&process(parent), wrappers)
 }
 
 /// The session's screens, from KWin's description of itself.

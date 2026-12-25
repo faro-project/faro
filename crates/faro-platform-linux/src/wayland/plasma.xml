@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The parts of two of KWin's Wayland interfaces that the agent speaks:
+     names, numbers and arguments, as KWin defines them, described in the
+     agent's own words. KDE's own files are under the LGPL, and the crate
+     that holds them builds them in; Faro takes only permissive parts
+     (deny.toml). Requests and events count from 0 in the order they stand
+     here, so none may be left out or moved. -->
+<protocol name="faro_plasma">
+  <interface name="org_kde_kwin_dpms_manager" version="1">
+    <request name="get">
+      <arg name="id" type="new_id" interface="org_kde_kwin_dpms"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+  </interface>
+  <interface name="org_kde_kwin_dpms" version="1">
+    <request name="set">
+      <arg name="mode" type="uint"/>
+    </request>
+    <request name="release" type="destructor"/>
+    <event name="supported">
+      <arg name="supported" type="uint"/>
+    </event>
+    <event name="mode">
+      <arg name="mode" type="uint"/>
+    </event>
+    <event name="done"/>
+  </interface>
+  <interface name="org_kde_kwin_idle" version="1">
+    <request name="get_idle_timeout">
+      <arg name="id" type="new_id" interface="org_kde_kwin_idle_timeout"/>
+      <arg name="seat" type="object" interface="wl_seat"/>
+      <arg name="timeout" type="uint"/>
+    </request>
+  </interface>
+  <interface name="org_kde_kwin_idle_timeout" version="1">
+    <request name="release" type="destructor"/>
+    <request name="simulate_user_activity"/>
+    <event name="idle"/>
+    <event name="resumed"/>
+  </interface>
+</protocol>

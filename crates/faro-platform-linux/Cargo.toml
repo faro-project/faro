@@ -39,6 +39,15 @@ futures-util = { version = "0.3", default-features = false }
 # MIT-SHM for capture, RandR for the monitors, the screen saver extension
 # for idle time, DPMS for display off, X-Resource for a window's process.
 x11rb = { version = "0.14", default-features = false, features = ["shm", "randr", "screensaver", "dpms", "res"] }
+# What the agent asks of a Wayland compositor itself (LINUX.md §7.3): idle
+# time and dark screens. The protocol in Rust, without the feature that
+# links libwayland. The scanner makes code of KWin's two interfaces from
+# `src/wayland/plasma.xml` when this is built.
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-scanner = "0.31.10"
+wayland-backend = "0.3.17"
+bitflags = "2"
 # The screen-cast backend's frame reader (LINUX.md §6.2): PipeWire's own
 # client library, which the agent links (`libpipewire-0.3`, a package
 # dependency). No feature for a newer library is turned on, so it builds
@@ -61,6 +70,9 @@ zbus.workspace = true
 # Message bodies of any type, for the stand-in logind (tests/common/login1.rs).
 serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }
+# The stand-in compositor (tests/common/wayland.rs).
+wayland-server = "0.31.14"
+wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
 faro-agent = { path = "../faro-agent" }
 faro-ipc.workspace = true
 faro-proto.workspace = true

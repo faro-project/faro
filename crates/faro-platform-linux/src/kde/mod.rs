@@ -49,6 +49,10 @@
 //! failed (no answer in time, a picture that can't be read) never brings
 //! the portal up: it is a failed capture.
 //!
+//! **A screen that is off** is left out of the round (KWin says which are,
+//! [`crate::wayland`]): no picture, and no failure. When all are, the
+//! session's display is off, and the service asks for nothing.
+//!
 //! **What the agent reports.** Each failed round is a failed capture. A
 //! screen that fails [`faro_platform::DISPLAY_FAIL_AFTER`] times in a row
 //! while another is captured is `capture_failing`, as in the other
@@ -70,9 +74,8 @@
 //!   agent (through the portal backend's own helper process), but its
 //!   dialog came up empty where this was run, without the rest of Plasma.
 //! * On the fallback, a monitor left out of the dialog isn't noticed.
-//! * A screen that is off or locked gives no picture on KWin 5.27 (from
-//!   its source: it draws nothing then), so a capture at such a moment
-//!   fails after the time limit. The lock is the service's to know (L8).
+//! * KWin 5.27 gives no picture while the screen is locked, so a capture
+//!   then fails after the time limit. The lock is the service's to know.
 //! * Run on KWin 5.27.11 only, headless, without the rest of Plasma
 //!   (docs/LINUX.md §19). Never on Plasma 5.24 or 6.
 
@@ -91,6 +94,9 @@ pub use backend::{agent_capture, KdeCapture, KdeTamper, Options};
 /// The files KWin runs from in a Wayland session, on the distributions
 /// Faro supports.
 pub const KWIN_PROGRAMS: &[&str] = &["/usr/bin/kwin_wayland"];
+/// What starts KWin in a Plasma session, and again when it crashes. It makes
+/// the Wayland socket and hands it down.
+pub const KWIN_WRAPPERS: &[&str] = &["/usr/bin/kwin_wayland_wrapper"];
 
 #[cfg(target_os = "linux")]
 mod backend {
@@ -109,6 +115,7 @@ mod backend {
     use super::{client, KWIN_PROGRAMS};
     use crate::pixels::Scaled;
     use crate::portal::{self, PortalCapture, PortalTamper};
+    use crate::wayland::Watch;
 
     /// How the backend is set up. [`Options::default`] is what the agent
     /// uses; tests change the bus, the programs and the waits.
@@ -129,6 +136,8 @@ mod backend {
         pub kwin_again_every: Duration,
         /// How the portal backend is set up, each time it takes over.
         pub portal: Box<dyn Fn() -> portal::Options + Send>,
+        /// Knows which screens are off. `None`: every one counts as on.
+        pub watch: Option<Watch>,
     }
 
     impl Default for Options {
@@ -142,6 +151,7 @@ mod backend {
                 ask_again_after: ASK_AGAIN_AFTER,
                 kwin_again_every: KWIN_AGAIN_EVERY,
                 portal: Box::new(portal::Options::default),
+                watch: None,
             }
         }
     }
@@ -215,8 +225,17 @@ mod backend {
             self.portal.is_some()
         }
 
-        /// One picture of every screen. An error when there is none at
-        /// all.
+        /// Whether KWin says that `screen` is off.
+        fn is_dark(&self, screen: &proto::Screen) -> bool {
+            self.options.watch.as_ref().is_some_and(|w| {
+                w.dark_screens()
+                    .iter()
+                    .any(|d| d.is(&screen.name, screen.position))
+            })
+        }
+
+        /// One picture of every screen that isn't off. An error when there
+        /// is none at all.
         async fn round(&self) -> Result<Vec<Frame>, KwinError> {
             let o = &self.options;
             let (kwin, screens) = tokio::time::timeout(o.picture_limit, async {
@@ -231,7 +250,13 @@ mod backend {
             let started = Instant::now();
             let (mut frames, mut ok, mut failed) = (Vec::new(), Vec::new(), Vec::new());
             let mut first_error = None;
+            let mut dark = 0;
             for (screen, id) in screens.iter().zip(proto::display_ids(&screens)) {
+                // KWin draws nothing on it, so asking only costs time.
+                if self.is_dark(screen) {
+                    dark += 1;
+                    continue;
+                }
                 let limit = o
                     .round_limit
                     .saturating_sub(started.elapsed())
@@ -248,6 +273,8 @@ mod backend {
                     }
                     // It is this program KWin refuses, not this screen.
                     Err(e @ KwinError::Unusable(_)) if frames.is_empty() => return Err(e),
+                    // It went dark while it was asked for.
+                    Err(_) if self.is_dark(screen) => dark += 1,
                     Err(e) => {
                         tracing::debug!(monitor = id, screen = %screen.name, error = %e, "no picture of a monitor");
                         failed.push(id);
@@ -258,6 +285,11 @@ mod backend {
             self.health.record(&ok, &failed);
             match first_error {
                 Some(e) if frames.is_empty() => Err(e),
+                // The service learns that the display is off within seconds,
+                // and stops asking.
+                None if frames.is_empty() && dark > 0 => {
+                    Err(KwinError::Failed("every screen is off".into()))
+                }
                 _ => Ok(frames),
             }
         }

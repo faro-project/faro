@@ -16,6 +16,7 @@ pub mod kwin;
 pub mod login1;
 pub mod pw;
 pub mod shell;
+pub mod wayland;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};

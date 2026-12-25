@@ -13,9 +13,10 @@
 //! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open, the talking done by a helper process; [`pipewire`]: the newest picture of each monitor from it | agent |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection; switched on at the start, reported when off | agent |
 //! | What both Wayland desktops share for the app in front | [`front`]: from the desktop's words to an app and a title | agent |
+//! | Idle time and dark screens on KDE | [`wayland`]: the agent's own connection to KWin | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
-//! | Idle, locked, display off, asleep | [`session`]: logind's hints as the desktop confirms them, Mutter's idle monitor and display, logind's sleep signal and the two clocks | agent |
+//! | Idle, locked, display off, asleep | [`session`]: logind's hints as the desktop confirms them, Mutter's idle monitor and display, what KWin tells [`wayland`], logind's sleep signal and the two clocks | agent |
 //! | The agent's log | `agent_log`: `~/.local/state/faro/faro-agent.log` | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
 //! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched; [`display_server`]: what runs in a session logind doesn't call graphical | service |
@@ -74,6 +75,7 @@ pub mod procfs;
 pub mod session;
 pub mod session_display;
 pub mod unavailable;
+pub mod wayland;
 pub mod x11;
 pub mod xdg;
 
@@ -127,19 +129,25 @@ impl LinuxPlatform {
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
                     foreground: Box::new(front),
-                    session: session_state(kind),
+                    session: session_state(kind, None),
                     tamper: Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
                 };
             }
             Some(CaptureBackend::KwinScreenShot) => {
-                let (capture, tamper) = kde::agent_capture(tokens.clone(), kde::Options::default());
+                // Idle time and dark screens, from KWin itself.
+                let watch = wayland::Watch::start(wayland::Options::new());
+                let options = kde::Options {
+                    watch: Some(watch.clone()),
+                    ..kde::Options::default()
+                };
+                let (capture, tamper) = kde::agent_capture(tokens.clone(), options);
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
                     // The same whether KWin or the portal captures.
                     foreground: Box::new(kde::front::agent_foreground(
                         kde::front::Options::default(),
                     )),
-                    session: session_state(kind),
+                    session: session_state(kind, Some(watch)),
                     tamper: Box::new(tamper),
                 };
             }
@@ -159,7 +167,7 @@ impl LinuxPlatform {
         faro_platform::AgentPlatform {
             capture: Box::new(unavailable::NoCapture::new(why)),
             foreground: Box::new(unavailable::NoForeground),
-            session: session_state(kind),
+            session: session_state(kind, None),
             tamper: Box::new(unavailable::NoTamper),
         }
     }
@@ -190,15 +198,22 @@ impl faro_platform::TamperSignals for BothTamper {
 /// The state of a Wayland session, for the session the service named in
 /// `XDG_SESSION_ID`; none known without one.
 #[cfg(target_os = "linux")]
-fn session_state(kind: Option<&SessionKind>) -> Box<dyn faro_platform::SessionState> {
+fn session_state(
+    kind: Option<&SessionKind>,
+    compositor: Option<wayland::Watch>,
+) -> Box<dyn faro_platform::SessionState> {
     let desktop = match kind.map(|k| &k.desktop) {
         Some(desktop::Desktop::Gnome) => session::Desktop::gnome(),
         Some(desktop::Desktop::Kde) => session::Desktop::kwin(),
         _ => session::Desktop::Unknown,
     };
+    let options = session::Options {
+        compositor,
+        ..session::Options::new(desktop)
+    };
     std::env::var("XDG_SESSION_ID")
         .ok()
-        .and_then(|id| session::LogindSessionState::start(&id, session::Options::new(desktop)))
+        .and_then(|id| session::LogindSessionState::start(&id, options))
         .map_or_else(
             || Box::new(unavailable::NoSession) as Box<dyn faro_platform::SessionState>,
             |s| Box::new(s),
@@ -206,7 +221,7 @@ fn session_state(kind: Option<&SessionKind>) -> Box<dyn faro_platform::SessionSt
 }
 
 #[cfg(not(target_os = "linux"))]
-fn session_state(_: Option<&SessionKind>) -> Box<dyn faro_platform::SessionState> {
+fn session_state(_: Option<&SessionKind>, _: Option<()>) -> Box<dyn faro_platform::SessionState> {
     Box::new(unavailable::NoSession)
 }
 

@@ -14,6 +14,7 @@ use super::{
 };
 use crate::boot_clock::{boottime_ms, monotonic_ms};
 use crate::front::Worker;
+use crate::wayland::Watch;
 
 /// Reads the two clocks. The kernel's, except in tests.
 pub type Clock = Arc<dyn Fn() -> Clocks + Send + Sync>;
@@ -94,6 +95,9 @@ pub struct Options {
     /// See [`STALE_AFTER`].
     pub stale_after: Duration,
     pub clock: Clock,
+    /// Where the idle time and the display are read when the desktop's bus
+    /// doesn't tell: KWin's Wayland connection.
+    pub compositor: Option<Watch>,
 }
 
 impl Options {
@@ -106,13 +110,14 @@ impl Options {
             round_limit: ROUND_LIMIT,
             stale_after: STALE_AFTER,
             clock: real_clock(),
+            compositor: None,
         }
     }
 
     fn rules(&self) -> Rules {
         Rules {
             stale_after: self.stale_after,
-            idle_from_hint: !matches!(self.desktop, Desktop::Gnome(_)),
+            idle_from_hint: !matches!(self.desktop, Desktop::Gnome(_) | Desktop::Kwin(_)),
             lock_without_hint: matches!(self.desktop, Desktop::X11 { .. }),
         }
     }
@@ -136,6 +141,7 @@ pub(super) struct Board {
     /// read one after the other, so for a moment they differ at every lock.
     settled_after: Duration,
     started_ms: u64,
+    compositor: Option<Watch>,
     inside: Mutex<Inside>,
     facts: SessionFacts,
 }
@@ -155,6 +161,7 @@ impl Board {
             rules: options.rules(),
             settled_after: options.poll * 3,
             started_ms: now.monotonic_ms,
+            compositor: options.compositor.clone(),
             inside: Mutex::new(Inside {
                 read: Readings::default(),
                 sleep: SleepRule::new(now),
@@ -214,6 +221,7 @@ impl Board {
     fn settle(&self, inside: &mut Inside, now: Clocks) -> Judged {
         inside.sleep.look(now);
         let ms = now.monotonic_ms;
+        inside.read.compositor = self.compositor.as_ref().map(Watch::seen);
         let judged = judge(&inside.read, ms, self.rules);
 
         let last = [

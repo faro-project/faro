@@ -4,8 +4,8 @@
 //! | What | Read from |
 //! |---|---|
 //! | **Locked** | logind's `LockedHint` for the agent's own session (`XDG_SESSION_ID`, which the service set), confirmed by the desktop |
-//! | **Idle** | Mutter's `IdleMonitor` on GNOME; elsewhere logind's `IdleHint` and `IdleSinceHintMonotonic`, where the desktop sets them. On X11 the server's own idle time is read instead ([`crate::x11::session`]) |
-//! | **Display off** | Mutter's `DisplayConfig` (`PowerSaveMode`) on GNOME; DPMS on X11. Not known on KDE yet |
+//! | **Idle** | Mutter's `IdleMonitor` on GNOME; KWin over Wayland on KDE ([`crate::wayland`]); elsewhere logind's `IdleHint` and `IdleSinceHintMonotonic`, where the desktop sets them. On X11 the server's own idle time is read instead ([`crate::x11::session`]) |
+//! | **Display off** | Mutter's `DisplayConfig` (`PowerSaveMode`) on GNOME; KWin's screens on KDE ([`crate::wayland`]); DPMS on X11 |
 //! | **Sleep** | logind's `PrepareForSleep` signal, and the two clocks (`CLOCK_BOOTTIME` minus `CLOCK_MONOTONIC` is the time spent suspended) |
 //!
 //! **A hint is a claim, not a fact.** logind lets the owner of a session
@@ -20,7 +20,7 @@
 //!   hint is kept.
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
-//!   is idle. On GNOME the hint is never used for idle time.
+//!   is idle. On GNOME and KDE the hint is never used for idle time.
 //!
 //! **Who is asked.** Not a well-known name, which another program may hold:
 //! Mutter lets anybody take `org.gnome.Mutter.IdleMonitor` and
@@ -54,12 +54,13 @@
 //! ([`SleepRule`]). Faro doesn't delay the sleep (no inhibitor).
 //!
 //! Run on headless GNOME Shell 46 and KWin 5.27 (spike L8, LINUX.md §19).
-//! KDE's idle time and display state are open.
 
 use std::time::Duration;
 
 use faro_platform::session::{SessionSnapshot, SessionWatch, SLEEP_DETECTION_THRESHOLD};
 use faro_platform::SessionChange;
+
+use crate::wayland::Seen;
 
 #[cfg(target_os = "linux")]
 mod buses;
@@ -118,6 +119,10 @@ pub enum IdleSource {
     Mutter,
     /// The X server.
     XServer,
+    /// The compositor, over `ext_idle_notifier_v1` ([`crate::wayland`]).
+    IdleNotify,
+    /// KWin, over its older `org_kde_kwin_idle`.
+    KwinIdle,
     /// logind's `IdleHint`, which the member can set.
     LogindHint,
 }
@@ -158,6 +163,9 @@ pub struct Rules {
 pub struct Readings {
     pub logind: Option<(Hints, u64)>,
     pub desktop: Option<(Word, u64)>,
+    /// What the Wayland compositor says itself, as of now: it forgets what
+    /// is old. `None`: it isn't asked.
+    pub compositor: Option<Seen>,
 }
 
 /// The session's state, as far as it can be known.
@@ -185,6 +193,7 @@ pub fn judge(read: &Readings, now_ms: u64, rules: Rules) -> Judged {
         Some(up) => up && (hint || rules.lock_without_hint),
         None => hint,
     };
+    let seen = read.compositor.unwrap_or_default();
     let (idle_ms, idle_source) = match (desktop, hints) {
         // Nothing has been touched since it was read, as far as is known.
         (Some((w, at)), _) if w.idle_ms.is_some() => (
@@ -193,6 +202,7 @@ pub fn judge(read: &Readings, now_ms: u64, rules: Rules) -> Judged {
                 .saturating_add(now_ms.saturating_sub(at)),
             IdleSource::Mutter,
         ),
+        _ if seen.idle.is_some() => seen.idle.unwrap_or_default(),
         (_, Some(h)) if rules.idle_from_hint && h.idle && h.idle_since_us > 0 && !locked => (
             now_ms.saturating_sub(h.idle_since_us / 1000),
             IdleSource::LogindHint,
@@ -203,7 +213,7 @@ pub fn judge(read: &Readings, now_ms: u64, rules: Rules) -> Judged {
         locked,
         idle_secs: idle_ms / 1000,
         idle_source,
-        display_off: word.display_off,
+        display_off: word.display_off || seen.display_off,
         contradicted: hint && word.lock == Some(false),
     }
 }
@@ -352,6 +362,7 @@ mod tests {
     use super::*;
     use SessionChange::*;
 
+    /// GNOME's, and KDE's.
     const GNOME: Rules = Rules {
         stale_after: STALE_AFTER,
         idle_from_hint: false,
@@ -384,6 +395,7 @@ mod tests {
         Readings {
             logind: Some((hints, read_ms)),
             desktop: Some((word, read_ms)),
+            compositor: None,
         }
     }
 
@@ -436,6 +448,28 @@ mod tests {
         let j = judge(&at(not_idle, says(None), 100_000), 100_000, OTHER);
         assert_eq!(j.idle_secs, 0);
         assert_eq!(judge(&Readings::default(), 9, OTHER), Judged::default());
+    }
+
+    #[test]
+    fn the_compositor_tells_the_idle_time_under_a_lock_too() {
+        let idle_hint = Hints {
+            locked: true,
+            idle: true,
+            idle_since_us: 1,
+        };
+        let mut read = at(idle_hint, says(Some(true)), 100_000);
+        read.compositor = Some(Seen {
+            idle: Some((400_000, IdleSource::IdleNotify)),
+            display_off: true,
+        });
+        let j = judge(&read, 101_000, GNOME);
+        assert_eq!((j.idle_secs, j.idle_source), (400, IdleSource::IdleNotify));
+        assert!(j.locked && j.display_off);
+        // Nobody there to say: in use, and on.
+        read.compositor = Some(Seen::default());
+        let j = judge(&read, 101_000, GNOME);
+        assert_eq!((j.idle_secs, j.idle_source), (0, IdleSource::Nobody));
+        assert!(j.locked && !j.display_off);
     }
 
     #[test]
