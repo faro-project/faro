@@ -133,22 +133,16 @@ impl Home {
 /// path from the top must be systemd's own: below `user@<uid>.service` the
 /// member can make groups of any name.
 pub fn home_of(text: &str) -> Option<Home> {
-    text.lines()
-        .filter_map(|l| {
-            // The unified hierarchy, or systemd's own where there is none.
-            l.strip_prefix("0::")
-                .or_else(|| l.split_once(":name=systemd:").map(|(_, path)| path))
-        })
-        .find_map(|path| {
-            let mut parts = path.strip_prefix("/user.slice/user-")?.split('/');
-            let uid: u32 = parts.next()?.strip_suffix(".slice")?.parse().ok()?;
-            let unit = parts.next()?;
-            if unit == format!("user@{uid}.service") {
-                return Some(Home::Manager { uid });
-            }
-            let id = unit.strip_prefix("session-")?.strip_suffix(".scope")?;
-            crate::logind::valid_session_id(id).then(|| Home::Session { uid, id: id.into() })
-        })
+    crate::procfs::systemd_groups(text).find_map(|path| {
+        let mut parts = path.strip_prefix("/user.slice/user-")?.split('/');
+        let uid: u32 = parts.next()?.strip_suffix(".slice")?.parse().ok()?;
+        let unit = parts.next()?;
+        if unit == format!("user@{uid}.service") {
+            return Some(Home::Manager { uid });
+        }
+        let id = unit.strip_prefix("session-")?.strip_suffix(".scope")?;
+        crate::logind::valid_session_id(id).then(|| Home::Session { uid, id: id.into() })
+    })
 }
 
 /// The Wayland or X socket someone listens on that a line of

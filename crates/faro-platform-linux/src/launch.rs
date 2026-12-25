@@ -16,6 +16,11 @@
 //! from a process placed like this, and which application it names. The
 //! code assumes it does (the design's expectation); if not, LINUX.md §18
 //! names the fallback.
+//!
+//! **Nothing here waits for long.** The user's systemd manager is the
+//! user's: they can put a socket in its place that accepts and never
+//! answers. Both conversations over D-Bus end after [`DBUS_LIMIT`], and no
+//! more than [`MANAGER_READ_LIMIT`] is read from the user's.
 
 use crate::agent_env::FileFacts;
 use std::collections::BTreeMap;
@@ -160,7 +165,9 @@ pub fn spawn(cmd: &AgentCommand) -> io::Result<SpawnedAgent> {
     c.args(&cmd.args)
         .env_clear()
         .envs(&cmd.env)
-        .current_dir(&cmd.user.home)
+        // Not the home directory: one that is missing, or that root can't
+        // enter (NFS), would keep the agent from starting.
+        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -252,65 +259,132 @@ pub fn pidfd_wait(pidfd: &OwnedFd, timeout: Duration) -> bool {
     rc > 0 && p.revents & (libc::POLLIN | libc::POLLHUP) != 0
 }
 
-/// Stop a process the service doesn't hold a child for (an agent left from
-/// before a service restart): `SIGTERM` through a pidfd, then `SIGKILL`
-/// after `grace`. Opening the pidfd first means a pid recycled meanwhile
-/// can't be signalled.
-pub fn stop_pid(pid: u32, grace: Duration) -> io::Result<()> {
-    let fd = pidfd_open(pid)?;
-    pidfd_signal(&fd, libc::SIGTERM)?;
-    if !pidfd_wait(&fd, grace) {
-        pidfd_signal(&fd, libc::SIGKILL)?;
+/// Stop everything [`find_session_agents`] finds: `SIGTERM` through a
+/// pidfd, then `SIGKILL` for what is left after `grace` (for all of them
+/// together). It looks again until nothing is found, a few times at most: a
+/// process can start another while it is being stopped. Returns the pids it
+/// stopped, and whether any is left.
+pub fn stop_session_agents(
+    program: &Path,
+    uid: u32,
+    session: &str,
+    grace: Duration,
+) -> (Vec<u32>, bool) {
+    let mut stopped = Vec::new();
+    for _ in 0..3 {
+        // A pid that was recycled since the search isn't one of them: it is
+        // looked at again once its pidfd is held.
+        let found: Vec<(u32, OwnedFd)> = find_session_agents(program, uid, session)
+            .into_iter()
+            .filter_map(|pid| Some((pid, pidfd_open(pid).ok()?)))
+            .filter(|(pid, _)| is_session_agent(*pid, program, uid, session))
+            .collect();
+        if found.is_empty() {
+            return (stopped, false);
+        }
+        for (pid, fd) in &found {
+            stopped.push(*pid);
+            let _ = pidfd_signal(fd, libc::SIGTERM);
+        }
+        let until = std::time::Instant::now() + grace;
+        for (_, fd) in &found {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if !pidfd_wait(fd, left) {
+                let _ = pidfd_signal(fd, libc::SIGKILL);
+                pidfd_wait(fd, Duration::from_secs(1));
+            }
+        }
     }
-    Ok(())
+    let left = !find_session_agents(program, uid, session).is_empty();
+    (stopped, left)
 }
 
-/// Agents of `session` (uid `uid`) the service didn't start in this run:
-/// processes of that user running `program` that name the session in
-/// their arguments or sit in its agent scope (LINUX.md §5.2 step 5: never
-/// adopted, always replaced). Other copies a user runs are left alone:
-/// the IPC source refuses them anyway.
+/// What is left in `session` (uid `uid`) of agents the service doesn't hold
+/// (LINUX.md §5.2 step 5: never adopted, always replaced). See
+/// [`is_session_agent`]. Not to be called while the session's agent runs.
 pub fn find_session_agents(program: &Path, uid: u32, session: &str) -> Vec<u32> {
-    use crate::procfs;
-    let named = format!("logind:{session}");
-    procfs::all_pids()
+    crate::procfs::all_pids()
         .into_iter()
-        .filter(|&pid| {
-            procfs::status(pid).is_some_and(|s| s.uids[0] == uid || s.uids[1] == uid)
-                && procfs::runs_file(pid, program)
-                && (procfs::cmdline(pid)
-                    .is_some_and(|a| procfs::session_argument(&a) == Some(named.as_str()))
-                    || procfs::cgroup(pid).is_some_and(|c| procfs::in_agent_scope(&c, session)))
-        })
+        .filter(|&pid| is_session_agent(pid, program, uid, session))
         .collect()
 }
 
-/// Move `pid` into a transient scope of its own in the user's slice
-/// (`StartTransientUnit`), so it is the user's and outlives a restart of
-/// the service. A failure leaves it in the service's cgroup, where it still
-/// runs; the caller logs it.
+/// Whether a process of that user is in the session's agent scope, whatever
+/// it runs (only root can put one there: it is an agent or an agent's
+/// helper), or runs `program`, or the file an update has since replaced at
+/// that path, and names the session in its arguments. Other copies a user
+/// runs are left alone: the IPC source refuses them anyway.
+fn is_session_agent(pid: u32, program: &Path, uid: u32, session: &str) -> bool {
+    use crate::procfs;
+    procfs::status(pid).is_some_and(|s| s.uids[0] == uid || s.uids[1] == uid)
+        && (procfs::cgroup(pid).is_some_and(|c| procfs::in_agent_scope(&c, uid, session))
+            || (procfs::cmdline(pid).is_some_and(|a| {
+                procfs::session_argument(&a) == Some(&format!("logind:{session}"))
+            }) && procfs::runs_installed(pid, program)))
+}
+
+/// The agent and its helpers: what is in its scope, and what it started,
+/// which can be elsewhere if the agent was moved after it.
+pub fn agent_processes(agent: u32, uid: u32, session: &str) -> Vec<u32> {
+    use crate::procfs;
+    let mut all = procfs::descendants(agent);
+    all.push(agent);
+    all.extend(
+        procfs::all_pids().into_iter().filter(|p| {
+            procfs::cgroup(*p).is_some_and(|c| procfs::in_agent_scope(&c, uid, session))
+        }),
+    );
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// How long a conversation with a systemd manager may take, connecting
+/// included.
+pub const DBUS_LIMIT: Duration = Duration::from_secs(5);
+
+/// How much is read from the user's systemd manager. An environment is a few
+/// kilobytes; the kernel lets a program start with two megabytes at most.
+pub const MANAGER_READ_LIMIT: u64 = 4 * 1024 * 1024;
+
+async fn within<T>(work: impl std::future::Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+    tokio::time::timeout(DBUS_LIMIT, work)
+        .await
+        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
+}
+
+/// Move `pid`, and what it has started, into a transient scope of its own in
+/// the user's slice (`StartTransientUnit`), so it is the user's and outlives
+/// a restart of the service. A failure leaves it in the service's cgroup,
+/// where it still runs; the caller logs it and tries again. Success means
+/// that systemd took the job: `/proc/<pid>/cgroup` says when it is done.
 pub async fn move_to_scope(pid: u32, uid: u32, session: &str) -> zbus::Result<()> {
     use zbus::zvariant::Value;
-    let conn = zbus::Connection::system().await?;
     let name = crate::procfs::agent_scope_name(session);
     let slice = format!("user-{uid}.slice");
     let description = format!("Faro agent for session {session}");
+    let mut pids = vec![pid];
+    pids.extend(crate::procfs::descendants(pid));
     let props: Vec<(&str, Value<'_>)> = vec![
-        ("PIDs", Value::from(vec![pid])),
+        ("PIDs", Value::from(pids)),
         ("Slice", Value::from(slice.as_str())),
         ("Description", Value::from(description.as_str())),
         ("CollectMode", Value::from("inactive-or-failed")),
     ];
     let aux: Vec<(&str, Vec<(&str, Value<'_>)>)> = Vec::new();
-    conn.call_method(
-        Some("org.freedesktop.systemd1"),
-        "/org/freedesktop/systemd1",
-        Some("org.freedesktop.systemd1.Manager"),
-        "StartTransientUnit",
-        &(name.as_str(), "fail", props, aux),
-    )
-    .await?;
-    Ok(())
+    within(async {
+        let conn = zbus::Connection::system().await?;
+        conn.call_method(
+            Some("org.freedesktop.systemd1"),
+            "/org/freedesktop/systemd1",
+            Some("org.freedesktop.systemd1.Manager"),
+            "StartTransientUnit",
+            &(name.as_str(), "fail", props, aux),
+        )
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 /// The user's systemd manager environment (`KEY=value` strings), read as
@@ -323,7 +397,12 @@ pub async fn move_to_scope(pid: u32, uid: u32, session: &str) -> zbus::Result<()
 /// else put there is never asked.
 pub async fn manager_environment(uid: u32) -> zbus::Result<Vec<String>> {
     let path = format!("/run/user/{uid}/systemd/private");
-    match RealFiles.socket_owner(Path::new(&path)) {
+    manager_environment_at(Path::new(&path), uid).await
+}
+
+/// As [`manager_environment`], from the manager that listens at `path`.
+pub async fn manager_environment_at(path: &Path, uid: u32) -> zbus::Result<Vec<String>> {
+    match RealFiles.socket_owner(path) {
         Some((owner, true)) if owner == uid => {}
         _ => {
             return Err(zbus::Error::Failure(
@@ -331,19 +410,105 @@ pub async fn manager_environment(uid: u32) -> zbus::Result<Vec<String>> {
             ))
         }
     }
-    let conn = zbus::connection::Builder::address(format!("unix:path={path}").as_str())?
-        .p2p()
-        .build()
-        .await?;
-    let reply = conn
-        .call_method(
-            Some("org.freedesktop.systemd1"),
-            "/org/freedesktop/systemd1",
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &("org.freedesktop.systemd1.Manager", "Environment"),
-        )
-        .await?;
-    let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
-    Ok(Vec::<String>::try_from(value)?)
+    within(async {
+        let (mut theirs, mut to_theirs) = tokio::net::UnixStream::connect(path).await?.into_split();
+        // zbus takes messages of up to 128 megabytes. What the manager says
+        // reaches it through a pair of sockets that carries only so much.
+        let (ours, end) = tokio::net::UnixStream::pair()?;
+        let (mut from_zbus, mut to_zbus) = end.into_split();
+        let relay = async {
+            use tokio::io::{copy, AsyncReadExt as _, AsyncWriteExt as _};
+            let mut answers = (&mut theirs).take(MANAGER_READ_LIMIT);
+            let up = copy(&mut from_zbus, &mut to_theirs);
+            let down = async {
+                let _ = copy(&mut answers, &mut to_zbus).await;
+                to_zbus.shutdown().await
+            };
+            let _ = tokio::join!(up, down);
+            // Never the first to be done: zbus says what went wrong.
+            std::future::pending::<()>().await;
+        };
+        let ask = async {
+            let conn = zbus::connection::Builder::unix_stream(ours)
+                .p2p()
+                .build()
+                .await?;
+            let reply = conn
+                .call_method(
+                    Some("org.freedesktop.systemd1"),
+                    "/org/freedesktop/systemd1",
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &("org.freedesktop.systemd1.Manager", "Environment"),
+                )
+                .await?;
+            let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
+            Ok(Vec::<String>::try_from(value)?)
+        };
+        tokio::select! {
+            r = ask => r,
+            () = relay => Err(zbus::Error::Failure("the connection ended".into())),
+        }
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn my_uid() -> u32 {
+        // SAFETY: no preconditions.
+        unsafe { libc::geteuid() }
+    }
+
+    /// The user's manager socket is the user's to replace.
+    #[tokio::test]
+    async fn a_manager_that_never_answers_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private");
+        let _listening = UnixListener::bind(&path).unwrap();
+        let started = std::time::Instant::now();
+        let e = manager_environment_at(&path, my_uid()).await.unwrap_err();
+        assert!(e.to_string().contains("timed out"), "{e}");
+        let took = started.elapsed();
+        assert!(took >= DBUS_LIMIT && took < DBUS_LIMIT * 3, "{took:?}");
+        // Another account's is never asked.
+        assert!(manager_environment_at(&path, my_uid() + 1).await.is_err());
+    }
+
+    /// A stand-in manager on the other end of the real connection.
+    async fn manager(l: tokio::net::UnixListener, value: String) {
+        use futures_util::StreamExt as _;
+        let (stream, _) = l.accept().await.unwrap();
+        let conn = zbus::connection::Builder::unix_stream(stream)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .build()
+            .await
+            .unwrap();
+        let mut calls = zbus::MessageStream::from(&conn);
+        while let Some(Ok(m)) = calls.next().await {
+            let v = zbus::zvariant::Value::from(vec![format!("DISPLAY={value}")]);
+            let _ = conn.reply(&m.header(), &(v,)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_environment_is_read_up_to_a_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for (size, ok) in [(10, true), (MANAGER_READ_LIMIT as usize + 1, false)] {
+            let path = dir.path().join(size.to_string());
+            let l = tokio::net::UnixListener::bind(&path).unwrap();
+            let task = tokio::spawn(manager(l, "x".repeat(size)));
+            let got = manager_environment_at(&path, my_uid()).await;
+            assert_eq!(got.is_ok(), ok, "{size}");
+            if let Ok(vars) = got {
+                assert_eq!(vars, ["DISPLAY=xxxxxxxxxx"]);
+            }
+            task.abort();
+        }
+    }
 }

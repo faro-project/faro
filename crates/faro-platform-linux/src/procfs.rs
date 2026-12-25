@@ -9,6 +9,8 @@ pub struct ProcStatus {
     pub tracer_pid: u32,
     /// Real, effective, saved and filesystem uid.
     pub uids: [u32; 4],
+    /// `PPid`: the parent, 0 if it isn't given.
+    pub ppid: u32,
 }
 
 /// Parse `/proc/<pid>/status`. `None` if a field is missing or malformed:
@@ -16,12 +18,14 @@ pub struct ProcStatus {
 pub fn parse_status(text: &str) -> Option<ProcStatus> {
     let mut tracer = None;
     let mut uids = None;
+    let mut ppid = 0;
     for line in text.lines() {
         let Some((k, v)) = line.split_once(':') else {
             continue;
         };
         match k {
             "TracerPid" => tracer = v.trim().parse().ok(),
+            "PPid" => ppid = v.trim().parse().unwrap_or(0),
             "Uid" => {
                 let ids: Vec<u32> = v
                     .split_whitespace()
@@ -36,6 +40,7 @@ pub fn parse_status(text: &str) -> Option<ProcStatus> {
     Some(ProcStatus {
         tracer_pid: tracer?,
         uids: uids?,
+        ppid,
     })
 }
 
@@ -69,15 +74,36 @@ pub fn parse_fdinfo_pid(text: &str) -> Option<i64> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-/// Whether a scope unit's cgroup path (`/proc/<pid>/cgroup`, the cgroup v2
-/// line `0::/user.slice/user-1000.slice/faro-agent-2.scope`) is the agent
-/// scope of logind session `session`.
-pub fn in_agent_scope(cgroup: &str, session: &str) -> bool {
-    let scope = format!("/{}", agent_scope_name(session));
-    cgroup
-        .lines()
-        .filter_map(|l| l.strip_prefix("0::"))
-        .any(|p| p.trim_end() == scope || p.trim_end().ends_with(&scope))
+/// Whether `/proc/<pid>/cgroup` says `text` for a process in the agent scope
+/// the service made for session `session` of account `uid`. The whole path
+/// must match: below `user@<uid>.service` the member can make groups of any
+/// name.
+pub fn in_agent_scope(text: &str, uid: u32, session: &str) -> bool {
+    let scope = AGENT_SCOPE_GROUP
+        .replace("{uid}", &uid.to_string())
+        .replace("{session}", session);
+    systemd_groups(text).any(|path| path == scope)
+}
+
+/// The control groups systemd manages that `/proc/<pid>/cgroup` names: the
+/// unified hierarchy's, and systemd's own where there is none.
+pub fn systemd_groups(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|l| {
+        l.strip_prefix("0::")
+            .or_else(|| l.split_once(":name=systemd:").map(|(_, path)| path))
+    })
+}
+
+/// The file `/proc/<pid>/exe` names, without what the kernel adds when the
+/// file is no longer there (an update replaced it).
+pub fn without_deleted(exe: &str) -> &str {
+    exe.strip_suffix(" (deleted)").unwrap_or(exe)
+}
+
+/// The value of an option of an X server's command line (`-auth FILE`).
+pub fn option_value<'a>(args: &'a [String], option: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == option)?;
+    args.get(at + 1).map(String::as_str)
 }
 
 /// The transient scope the service puts a session's agent in. A logind
@@ -123,7 +149,8 @@ pub use imp::*;
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{parse_cmdline, parse_status, ProcStatus};
+    use super::{parse_cmdline, parse_status, without_deleted, ProcStatus};
+    use std::collections::{BTreeMap, BTreeSet};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
@@ -157,6 +184,73 @@ mod imp {
         exe.dev() == file.dev() && exe.ino() == file.ino()
     }
 
+    /// As [`runs_file`], or it runs the file that was at `program` before an
+    /// update replaced it.
+    pub fn runs_installed(pid: u32, program: &Path) -> bool {
+        runs_file(pid, program)
+            || std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| {
+                let exe = exe.to_string_lossy();
+                let name = without_deleted(&exe);
+                name.len() < exe.len() && Path::new(name) == program
+            })
+    }
+
+    /// When a process started, in clock ticks since boot.
+    pub fn start_time(pid: u32) -> Option<u64> {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        crate::display_server::start_time(&String::from_utf8_lossy(&stat))
+    }
+
+    /// Whether process `pid` is `ancestor` or comes from it.
+    pub fn descends_from(pid: u32, ancestor: u32) -> bool {
+        ancestors(pid).any(|p| p == ancestor)
+    }
+
+    /// `pid`, its parent, its parent's parent, and so on.
+    pub fn ancestors(pid: u32) -> impl Iterator<Item = u32> {
+        // Pids can be reused while this reads, so it could go in a circle.
+        std::iter::successors(Some(pid), |p| status(*p).map(|s| s.ppid))
+            .take_while(|p| *p != 0)
+            .take(64)
+    }
+
+    /// Every process that comes from `pid`, without `pid`.
+    pub fn descendants(pid: u32) -> Vec<u32> {
+        let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for p in all_pids() {
+            if let Some(s) = status(p) {
+                children.entry(s.ppid).or_default().push(p);
+            }
+        }
+        let mut found = BTreeSet::new();
+        let mut next = vec![pid];
+        while let Some(p) = next.pop() {
+            for c in children.remove(&p).unwrap_or_default() {
+                if found.insert(c) {
+                    next.push(c);
+                }
+            }
+        }
+        found.remove(&pid);
+        found.into_iter().collect()
+    }
+
+    /// The pid of a program tracing process `pid`, if there is one. Every
+    /// thread is looked at: one can be traced alone, and then only its own
+    /// status says so.
+    pub fn tracer(pid: u32) -> Option<u32> {
+        let of = |file: String| {
+            let s = parse_status(&std::fs::read_to_string(file).ok()?)?;
+            (s.tracer_pid != 0).then_some(s.tracer_pid)
+        };
+        of(format!("/proc/{pid}/status")).or_else(|| {
+            std::fs::read_dir(format!("/proc/{pid}/task"))
+                .ok()?
+                .flatten()
+                .find_map(|t| of(format!("{}/status", t.path().display())))
+        })
+    }
+
     /// Every process id in `/proc`.
     pub fn all_pids() -> Vec<u32> {
         let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -181,7 +275,8 @@ mod tests {
             parse_status(STATUS),
             Some(ProcStatus {
                 tracer_pid: 0,
-                uids: [1000; 4]
+                uids: [1000; 4],
+                ppid: 1,
             })
         );
         let traced = STATUS.replace("TracerPid:\t0", "TracerPid:\t777");
@@ -235,16 +330,56 @@ mod tests {
 
     #[test]
     fn scopes() {
-        let cg = "0::/user.slice/user-1000.slice/faro-agent-2.scope\n";
-        assert!(in_agent_scope(cg, "2"));
-        assert!(!in_agent_scope(cg, "c2"));
-        assert!(!in_agent_scope(
-            "0::/user.slice/user-1000.slice/faro-agent-22.scope\n",
-            "2"
-        ));
-        assert!(!in_agent_scope(
-            "0::/system.slice/faro-service.service\n",
-            "2"
-        ));
+        for (text, want) in [
+            ("0::/user.slice/user-1000.slice/faro-agent-2.scope\n", true),
+            // No unified hierarchy, and both.
+            (
+                "1:name=systemd:/user.slice/user-1000.slice/faro-agent-2.scope\n0::/\n",
+                true,
+            ),
+            (
+                "0::/user.slice/user-1000.slice/faro-agent-22.scope\n",
+                false,
+            ),
+            ("0::/user.slice/user-1001.slice/faro-agent-2.scope\n", false),
+            // The member's own group of that name.
+            (
+                "0::/user.slice/user-1000.slice/user@1000.service/faro-agent-2.scope\n",
+                false,
+            ),
+            ("0::/system.slice/faro-service.service\n", false),
+        ] {
+            assert_eq!(in_agent_scope(text, 1000, "2"), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_was_replaced_and_an_option() {
+        assert_eq!(without_deleted("/usr/lib/x (deleted)"), "/usr/lib/x");
+        assert_eq!(without_deleted("/usr/lib/x"), "/usr/lib/x");
+        let args = parse_cmdline(b"/usr/lib/xorg/Xorg\0vt2\0-auth\0/run/x\0-auth");
+        assert_eq!(option_value(&args, "-auth"), Some("/run/x"));
+        assert_eq!(option_value(&args, "vt3"), None);
+        assert_eq!(option_value(&args[3..], "-auth"), None);
+    }
+
+    /// This process, a child of it, and a thread.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_and_its_family() {
+        let me = std::process::id();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        assert!(descendants(me).contains(&child.id()));
+        assert!(!descendants(child.id()).contains(&me));
+        assert!(descends_from(child.id(), me));
+        assert!(!descends_from(me, child.id()));
+        assert!(start_time(child.id()) >= start_time(me));
+        assert_eq!(tracer(child.id()), None);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(start_time(child.id()), None);
     }
 }

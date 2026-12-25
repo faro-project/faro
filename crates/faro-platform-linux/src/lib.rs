@@ -18,7 +18,7 @@
 //! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
 //! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched; [`display_server`]: what runs in a session logind doesn't call graphical | service |
-//! | Starting agents | [`launch`] (as the user, a scope, a pidfd) with the environment of [`agent_env`] | service |
+//! | Starting agents | [`launch`] (as the user, a scope, a pidfd) with the environment of [`agent_env`], on the session's own display ([`session_display`]) | service |
 //! | The peer check | [`procfs`] (`TracerPid`, the running file) and [`integrity`] (who can change Faro's files) | service |
 //! | Enrollment approval | [`polkit`]: `org.faro-project.enroll`, the agent's process as the subject | service |
 //! | Clock set | [`clock_change`]: a `timerfd` cancelled when the clock is set | service |
@@ -67,6 +67,7 @@ pub mod polkit;
 pub mod portal;
 pub mod procfs;
 pub mod session;
+pub mod session_display;
 pub mod unavailable;
 pub mod x11;
 pub mod xdg;

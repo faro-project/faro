@@ -508,6 +508,8 @@ pub enum Control {
     /// A tamper signal from a task outside the core (an update package
     /// that failed its signature check).
     Tamper(TamperSignal),
+    /// The same, about one account's sessions.
+    AccountTamper(TamperSignal, String),
     /// The instance refused the `tamper` events at these seqs because it
     /// holds another history there (the event log was lost or put back to
     /// an older copy, and they were written before the first contact). The
@@ -3071,6 +3073,7 @@ impl Core {
             }
             Control::ReportZone(name) => self.set_report_zone(&name),
             Control::Tamper(sig) => self.signal(sig).await,
+            Control::AccountTamper(sig, account) => self.signal_for(sig, Some(account)).await,
             Control::TamperRefused(seqs) => self.rewrite_refused_tamper(&seqs).await,
             Control::Restored(sig) => self.restored(&sig, None).await,
             Control::BlockEvents(events, done) => {

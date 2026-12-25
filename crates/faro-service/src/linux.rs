@@ -56,17 +56,17 @@ fn presence() -> std::sync::MutexGuard<'static, Presence> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Record (`Some`) or forget (`None`) the agent of logind session
-/// `session`.
-pub fn set_launched(session: &str, agent: Option<Launched>) {
+/// Record the agent of logind session `session`.
+pub fn set_launched(session: &str, agent: Launched) {
+    presence().launched.insert(session.to_owned(), agent);
+}
+
+/// Forget `pid` as the agent of `session`. Another one recorded there since
+/// (the session's id came back) stays.
+pub fn forget_launched(session: &str, pid: u32) {
     let mut p = presence();
-    match agent {
-        Some(a) => {
-            p.launched.insert(session.to_owned(), a);
-        }
-        None => {
-            p.launched.remove(session);
-        }
+    if p.launched.get(session).is_some_and(|a| a.pid == pid) {
+        p.launched.remove(session);
     }
 }
 
@@ -115,9 +115,9 @@ pub fn check_spawned_peer(peer: &PeerInfo) -> Result<(), String> {
     if let Some(why) = integrity::program_tamper(program) {
         return Err(why);
     }
-    match procfs::status(pid) {
-        Some(s) if s.tracer_pid == 0 => Ok(()),
-        Some(s) => Err(format!("pid {pid} is being traced by pid {}", s.tracer_pid)),
+    match procfs::tracer(pid) {
+        Some(t) => Err(format!("pid {pid} is being traced by pid {t}")),
+        None if procfs::status(pid).is_some() => Ok(()),
         None => Err(format!("cannot read the status of pid {pid}")),
     }
 }
@@ -130,10 +130,10 @@ mod tests {
     fn only_the_launched_pid_may_speak_for_its_session() {
         set_launched(
             "t7",
-            Some(Launched {
+            Launched {
                 uid: 1000,
                 pid: 4242,
-            }),
+            },
         );
         assert!(session_pid_allowed("logind:t7", Some(4242)));
         assert!(!session_pid_allowed("logind:t7", Some(4243)));
@@ -142,7 +142,10 @@ mod tests {
         assert!(!session_pid_allowed("uid:1000", Some(4242)));
         assert!(launched_for_account(1000, 4242));
         assert!(!launched_for_account(1001, 4242));
-        set_launched("t7", None);
+        // Another agent's end doesn't touch it.
+        forget_launched("t7", 4243);
+        assert!(session_pid_allowed("logind:t7", Some(4242)));
+        forget_launched("t7", 4242);
         assert!(!session_pid_allowed("logind:t7", Some(4242)));
     }
 }

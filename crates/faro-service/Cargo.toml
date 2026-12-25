@@ -131,3 +131,10 @@ image.workspace = true
 # the service's IPC source, and checks `--spawn-agent`'s arguments against
 # the agent's own CLI (whose dev-only flags need the `dev` feature).
 faro-agent = { path = "../faro-agent", features = ["dev"] }
+
+# tests/linux_launcher.rs: the stand-in logind on a private bus that
+# faro-platform-linux's tests have (its tests/common), for the launcher.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus.workspace = true
+serde.workspace = true
+futures-util = { version = "0.3", default-features = false }

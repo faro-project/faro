@@ -1749,6 +1749,7 @@ dependencies = [
  "faro-server",
  "faro-update",
  "flate2",
+ "futures-util",
  "hex",
  "hostname",
  "httpdate",
@@ -1777,6 +1778,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "windows",
+ "zbus 5.19.0",
  "zeroize",
 ]
 

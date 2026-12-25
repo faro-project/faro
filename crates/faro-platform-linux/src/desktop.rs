@@ -3,11 +3,14 @@
 //!
 //! The service starts every agent itself and sets its environment
 //! (LINUX.md §5.2, §5.3), including `XDG_SESSION_TYPE` and
-//! `XDG_CURRENT_DESKTOP` from logind's `Type` and `Desktop` for the
-//! session. So the agent reads its session kind from those two variables,
-//! which are the service's word, and never guesses from whether `DISPLAY`
-//! happens to be set: an X11 client on a Wayland session talks to Xwayland
-//! and sees only X11 windows (§6.1).
+//! `XDG_CURRENT_DESKTOP`. The type is logind's (or that of the display server
+//! found in the session). The desktop is logind's `Desktop`, or the
+//! compositor that is listening on the session's display when logind names
+//! none that Faro knows; what the user's own systemd manager says counts only
+//! when neither says anything (`crate::session_display`). So the agent reads
+//! its session kind from those two variables, and never guesses from whether
+//! `DISPLAY` happens to be set: an X11 client on a Wayland session talks to
+//! Xwayland and sees only X11 windows (§6.1).
 
 use std::fmt;
 

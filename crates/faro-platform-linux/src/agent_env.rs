@@ -6,10 +6,11 @@
 //! * what the service knows itself: `HOME`, `USER`, `LOGNAME`, a fixed
 //!   `PATH`, `XDG_RUNTIME_DIR`, the session bus in it, the session's id,
 //!   type and desktop from logind;
-//! * the display variables, copied from the user's systemd manager
-//!   environment (where GNOME and KDE put them at login, spike L5) only
-//!   after each passes its check ([`check_display_vars`]): a Wayland socket
-//!   in that user's `/run/user/<uid>`, a local X display with its socket in
+//! * the display variables, for the display the service found and checked to
+//!   be the session's own ([`crate::session_display`]), and `LANG` from the
+//!   user's systemd manager environment (spike L5). Each value also passes
+//!   its own check ([`check_var`]): a Wayland socket in that user's
+//!   `/run/user/<uid>`, a local X display with its socket in
 //!   `/tmp/.X11-unix`, an `XAUTHORITY` that is a regular file the user owns;
 //! * what keeps code the user controls out: `GSK_RENDERER=cairo` (GTK draws
 //!   in software, so the Vulkan loader, which reads implicit layers from
@@ -20,26 +21,19 @@
 //! `QT_PLUGIN_PATH`, `PIPEWIRE_*` (other than the service's own) and
 //! `SPA_PLUGIN_DIR` never reach it: nothing outside this list is copied.
 
+use crate::display_server::{DisplayKind, DisplayServer};
+use crate::session_display::{choose_desktop, var, SessionDisplay};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The `PATH` the agent gets: system directories only.
 pub const AGENT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
-/// Variables copied from the user's manager environment, each checked.
-pub const COPIED_VARS: &[&str] = &[
-    "WAYLAND_DISPLAY",
-    "DISPLAY",
-    "XAUTHORITY",
-    "XDG_CURRENT_DESKTOP",
-    "LANG",
-];
-
 /// The longest value of a copied variable.
 const MAX_VALUE_LEN: usize = 256;
 
 /// What the service knows about the session and its user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentSession {
     /// logind's session id (`2`, `c1`).
     pub session_id: String,
@@ -48,11 +42,17 @@ pub struct AgentSession {
     pub home: PathBuf,
     /// logind's `Type`: `x11` or `wayland`.
     pub kind: String,
-    /// logind's `Desktop`, used when the manager has no
-    /// `XDG_CURRENT_DESKTOP`.
+    /// logind's `Desktop`.
     pub desktop: String,
     /// logind's `Display` (X11 sessions).
     pub display: String,
+    /// logind's `Leader`.
+    pub leader: u32,
+    /// Not at a seat of this computer: its screen is somewhere else.
+    pub remote: bool,
+    /// The display server found in a session logind doesn't call graphical
+    /// (a desktop started from a text console).
+    pub found: Option<DisplayServer>,
 }
 
 /// What the checks need to know about files, so they can be tested without
@@ -177,7 +177,17 @@ pub fn check_var(
     }
 }
 
-/// The agent's whole environment, and the variables that were refused.
+/// The agent's whole environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentEnvironment {
+    pub vars: BTreeMap<String, String>,
+    /// Variables that were left out.
+    pub refused: Vec<EnvRefusal>,
+    /// The sources don't agree about the desktop: a line for the log.
+    pub note: Option<&'static str>,
+}
+
+/// Build it for an agent on `display`.
 ///
 /// `manager` is the user's systemd manager environment (`KEY=value`
 /// strings, as its `Environment` property gives them). `pipewire_conf_dir`
@@ -185,11 +195,10 @@ pub fn check_var(
 pub fn agent_environment(
     s: &AgentSession,
     manager: &[String],
+    display: &SessionDisplay,
     fs: &dyn FileFacts,
     pipewire_conf_dir: &str,
-) -> (BTreeMap<String, String>, Vec<EnvRefusal>) {
-    let manager: BTreeMap<&str, &str> =
-        manager.iter().filter_map(|kv| kv.split_once('=')).collect();
+) -> AgentEnvironment {
     let mut env = BTreeMap::new();
     let mut refused = Vec::new();
     let runtime = runtime_dir(s.uid);
@@ -215,52 +224,34 @@ pub fn agent_environment(
     // `PIPEWIRE_CONFIG_DIR` alone when it is set, so the user's
     // `~/.config/pipewire` can't add modules to the agent.
     set("PIPEWIRE_CONFIG_DIR", pipewire_conf_dir.to_owned());
-    for &name in COPIED_VARS {
-        let Some(value) = manager.get(name) else {
-            continue;
-        };
-        // A Wayland session needs no X variables, and an X11 session no
-        // Wayland socket: copying them would let the agent's toolkit pick
-        // the wrong display (Xwayland) for its windows.
-        let wanted = match name {
-            "WAYLAND_DISPLAY" => s.kind == "wayland",
-            "DISPLAY" | "XAUTHORITY" => s.kind == "x11",
-            _ => true,
-        };
-        if !wanted {
-            continue;
-        }
-        match check_var(name, value, s, fs) {
-            Ok(v) => {
+    // One display only: with both, the agent's toolkit could pick the wrong
+    // one (Xwayland) for its windows.
+    match display.kind {
+        DisplayKind::X11 => set("DISPLAY", display.value.clone()),
+        DisplayKind::Wayland => set("WAYLAND_DISPLAY", display.value.clone()),
+    }
+    if let Some(file) = &display.xauthority {
+        set("XAUTHORITY", file.clone());
+    }
+    let program = display.server.program.as_deref();
+    let (desktop, note) = choose_desktop(&s.desktop, program, var(manager, "XDG_CURRENT_DESKTOP"));
+    let checked = [
+        ("XDG_CURRENT_DESKTOP", desktop.as_deref()),
+        ("LANG", var(manager, "LANG")),
+    ];
+    for (name, value) in checked {
+        match value.map(|v| check_var(name, v, s, fs)) {
+            Some(Ok(v)) => {
                 env.insert(name.to_owned(), v);
             }
-            Err(e) => refused.push(e),
+            Some(Err(e)) => refused.push(e),
+            None => {}
         }
     }
-    // An X11 session whose manager has no DISPLAY: logind's own value,
-    // checked the same way.
-    if s.kind == "x11" && !env.contains_key("DISPLAY") && !s.display.is_empty() {
-        match check_var("DISPLAY", &s.display, s, fs) {
-            Ok(v) => {
-                env.insert("DISPLAY".to_owned(), v);
-            }
-            Err(e) => refused.push(e),
-        }
-    }
-    if !env.contains_key("XDG_CURRENT_DESKTOP") && plain(&s.desktop) {
-        if let Ok(v) = check_var("XDG_CURRENT_DESKTOP", &s.desktop, s, fs) {
-            env.insert("XDG_CURRENT_DESKTOP".to_owned(), v);
-        }
-    }
-    (env, refused)
-}
-
-/// Whether the environment is enough to reach the session's display.
-pub fn reaches_display(env: &BTreeMap<String, String>) -> bool {
-    match env.get("XDG_SESSION_TYPE").map(String::as_str) {
-        Some("wayland") => env.contains_key("WAYLAND_DISPLAY"),
-        Some("x11") => env.contains_key("DISPLAY"),
-        _ => false,
+    AgentEnvironment {
+        vars: env,
+        refused,
+        note,
     }
 }
 
@@ -298,7 +289,7 @@ mod tests {
             home: "/home/alex".into(),
             kind: kind.into(),
             desktop: "gnome".into(),
-            display: String::new(),
+            ..Default::default()
         }
     }
 
@@ -318,12 +309,24 @@ mod tests {
         vars.iter().map(|s| s.to_string()).collect()
     }
 
+    fn on(kind: DisplayKind, value: &str) -> SessionDisplay {
+        SessionDisplay {
+            kind,
+            value: value.into(),
+            socket: PathBuf::new(),
+            server: Default::default(),
+            owned: crate::session_display::Owned::Session,
+            xauthority: None,
+            manager_differs: false,
+        }
+    }
+
     #[test]
-    fn a_wayland_session_gets_the_checked_socket_and_nothing_of_the_users() {
+    fn a_wayland_session_gets_its_display_and_nothing_of_the_users() {
         let m = manager(&[
-            "WAYLAND_DISPLAY=wayland-0",
+            "WAYLAND_DISPLAY=wayland-7",
             "DISPLAY=:0",
-            "XDG_CURRENT_DESKTOP=ubuntu:GNOME",
+            "XDG_CURRENT_DESKTOP=KDE",
             "LANG=en_GB.UTF-8",
             "LD_PRELOAD=/home/alex/evil.so",
             "GTK_MODULES=evil",
@@ -331,11 +334,14 @@ mod tests {
             "SPA_PLUGIN_DIR=/home/alex/spa",
             "PATH=/home/alex/bin:/usr/bin",
         ]);
-        let (env, refused) =
-            agent_environment(&session("wayland"), &m, &fake(), "/usr/share/faro/pipewire");
-        assert!(refused.is_empty(), "{refused:?}");
+        let display = on(DisplayKind::Wayland, "wayland-0");
+        let s = session("wayland");
+        let got = agent_environment(&s, &m, &display, &fake(), "/usr/share/faro/pipewire");
+        assert!(got.refused.is_empty(), "{got:?}");
+        assert!(got.note.is_some(), "the manager says KDE");
+        let env = got.vars;
         assert_eq!(env["WAYLAND_DISPLAY"], "wayland-0");
-        assert_eq!(env["XDG_CURRENT_DESKTOP"], "ubuntu:GNOME");
+        assert_eq!(env["XDG_CURRENT_DESKTOP"], "GNOME");
         assert_eq!(env["LANG"], "en_GB.UTF-8");
         assert_eq!(env["PATH"], AGENT_PATH);
         assert_eq!(env["PIPEWIRE_CONFIG_DIR"], "/usr/share/faro/pipewire");
@@ -348,7 +354,20 @@ mod tests {
         for k in ["LD_PRELOAD", "GTK_MODULES", "SPA_PLUGIN_DIR", "DISPLAY"] {
             assert!(!env.contains_key(k), "{k}");
         }
-        assert!(reaches_display(&env));
+    }
+
+    #[test]
+    fn an_x11_session_gets_its_display_and_xauthority() {
+        let mut display = on(DisplayKind::X11, ":0");
+        display.xauthority = Some("/run/user/1000/xauth".into());
+        let m = manager(&["WAYLAND_DISPLAY=wayland-0", "LANG=x y"]);
+        let got = agent_environment(&session("x11"), &m, &display, &fake(), "/x");
+        assert_eq!(got.refused, [EnvRefusal::Malformed("LANG")]);
+        assert_eq!(got.note, None);
+        assert_eq!(got.vars["DISPLAY"], ":0");
+        assert_eq!(got.vars["XAUTHORITY"], "/run/user/1000/xauth");
+        assert_eq!(got.vars["XDG_CURRENT_DESKTOP"], "GNOME");
+        assert!(!got.vars.contains_key("WAYLAND_DISPLAY"));
     }
 
     #[test]
@@ -392,25 +411,6 @@ mod tests {
         }
         assert!(check_var("LANG", "en_US.UTF-8 ; rm", &x, &f).is_err());
         assert!(check_var("XDG_CURRENT_DESKTOP", "KDE$(x)", &x, &f).is_err());
-    }
-
-    #[test]
-    fn an_x11_session_falls_back_to_logind_display() {
-        let mut s = session("x11");
-        s.display = ":0".into();
-        let (env, refused) = agent_environment(
-            &s,
-            &manager(&["WAYLAND_DISPLAY=wayland-0"]),
-            &fake(),
-            "/usr/share/faro/pipewire",
-        );
-        assert!(refused.is_empty());
-        assert_eq!(env["DISPLAY"], ":0");
-        assert!(!env.contains_key("WAYLAND_DISPLAY"));
-        assert_eq!(env["XDG_CURRENT_DESKTOP"], "gnome");
-        assert!(reaches_display(&env));
-        let (none, _) = agent_environment(&session("x11"), &[], &fake(), "/x");
-        assert!(!reaches_display(&none));
     }
 
     #[test]

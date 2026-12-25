@@ -1186,6 +1186,10 @@ mod windows {
                         sig_rx = None;
                     },
                     _ = integrity.tick() => {
+                    // What the core had no room for.
+                    if let Some(s) = &signals {
+                        pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
+                    }
                         if let Some(s) = &signals {
                             program_files.look(s).await;
                         }
@@ -1397,7 +1401,7 @@ fn cmd_diagnose(config: &Config, config_file: PathBuf, o: DiagnoseOptions) -> Re
 #[cfg(target_os = "linux")]
 mod linux_service {
     use super::*;
-    use crate::source::linux_agents::{AgentLauncher, LauncherEvent, AGENT_TRACED};
+    use crate::source::linux_agents::{AgentLauncher, LauncherEvent};
     use faro_proto::body::TamperSignal;
     use std::collections::BTreeSet;
 
@@ -1407,6 +1411,7 @@ mod linux_service {
     pub(super) async fn run(config: Config) -> Result<(), CliError> {
         let (events_tx, mut events) = tokio::sync::mpsc::channel(16);
         let launcher = AgentLauncher::production(config.ipc.socket_path.clone());
+        let stopping = launcher.stopping.clone();
         let _launcher = AbortOnDrop(Some(tokio::spawn(launcher.run(events_tx))));
         let mut clock = match faro_platform_linux::clock_change::ClockChanges::new() {
             Ok(c) => Some(c),
@@ -1419,7 +1424,8 @@ mod linux_service {
         let mut sig_rx = Some(sig_rx);
         let mut signals: Option<crate::ServiceSignals> = None;
         // Seen before the service was enrolled and running: kept until it is.
-        let mut pending: Vec<TamperSignal> = Vec::new();
+        // The account is `None` where there is none to name.
+        let mut pending: Vec<(TamperSignal, Option<String>)> = Vec::new();
         // The version floor (LINUX.md §12.3): reported at every start
         // until the version is back at or above the highest that ran.
         let running = faro_update::Version::parse(env!("CARGO_PKG_VERSION"))
@@ -1429,7 +1435,7 @@ mod linux_service {
         {
             Ok(Some(component)) => {
                 tracing::error!(problem = %component, "an older Faro was installed by hand");
-                pending.push(TamperSignal::IntegrityFailure { component });
+                pending.push((TamperSignal::IntegrityFailure { component }, None));
             }
             Ok(None) => {}
             Err(e) => tracing::warn!(error = %e, "cannot check the version floor"),
@@ -1439,7 +1445,12 @@ mod linux_service {
             config,
             None,
             CaptureMode::Ipc,
-            shutdown_signal(),
+            async move {
+                shutdown_signal().await;
+                // Before the IPC source tells the agents to go: none is
+                // started again in its place.
+                stopping.stop();
+            },
             Some(sig_tx),
         );
         tokio::pin!(run);
@@ -1454,17 +1465,20 @@ mod linux_service {
                         None => std::future::pending().await,
                     }
                 } => {
-                    pending.retain(|t| !s.tamper(t.clone()));
+                    pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
                     signals = Some(s);
                     sig_rx = None;
                 },
                 Some(ev) = events.recv() => match ev {
-                    LauncherEvent::Traced { .. } => {
+                    LauncherEvent::Traced { account, component, .. } => {
                         let t = TamperSignal::IntegrityFailure {
-                            component: AGENT_TRACED.to_owned(),
+                            component: component.to_owned(),
                         };
-                        if !signals.as_ref().is_some_and(|s| s.tamper(t.clone())) {
-                            pending.push(t);
+                        let taken = signals
+                            .as_ref()
+                            .is_some_and(|s| s.tamper_in(t.clone(), Some(account.clone())));
+                        if !taken {
+                            pending.push((t, Some(account)));
                         }
                     }
                 },

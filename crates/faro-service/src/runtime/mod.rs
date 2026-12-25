@@ -1322,7 +1322,17 @@ impl ServiceSignals {
     /// Returns whether the core's queue took it; if not (it is full), the
     /// caller should report the same signal again later.
     pub fn tamper(&self, signal: TamperSignal) -> bool {
-        self.control.try_send(Control::Tamper(signal)).is_ok()
+        self.tamper_in(signal, None)
+    }
+
+    /// As [`Self::tamper`], about the sessions of the account named
+    /// `account`, as events carry it (§3.6).
+    pub fn tamper_in(&self, signal: TamperSignal, account: Option<String>) -> bool {
+        let control = match account {
+            Some(a) => Control::AccountTamper(signal, a),
+            None => Control::Tamper(signal),
+        };
+        self.control.try_send(control).is_ok()
     }
 
     /// Events from a DNS filter that runs outside the service (Android's
