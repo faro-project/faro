@@ -53,6 +53,7 @@ echo 'exec /usr/libexec/xdg-desktop-portal-gnome >> "$R/log/portal-gnome.log" 2>
 case $desktop in
 xvfb)
     export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce
+    # Free whatever this computer runs: sandbox.sh has its own /tmp and network.
     export DISPLAY=:0 XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority
     xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" 2> /dev/null
     /usr/lib/faro-rig/Xorg "$DISPLAY" -screen 0 "${RIG_SCREEN:-1280x720}x24" -nolisten tcp \

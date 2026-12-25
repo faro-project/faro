@@ -13,7 +13,12 @@
 #                        /sys/fs/cgroup, whatever this computer has
 #   processes            a pid namespace: when the command ends, or this
 #                        script is killed, everything it started ends too
-# The rest is the real thing: the network, other homes, /dev, /var/log.
+#   the network          127.0.0.1 alone; no other computer can be reached.
+#                        X servers and D-Bus also listen at names that belong
+#                        to the network and not to /tmp. With this computer's
+#                        own, a rig's `:0` would clash with your desktop's, or
+#                        a program under test would connect to yours
+# The rest is the real thing: other homes, /dev, /var/log.
 #
 # Settings (environment):
 #   RIG_USER   the account the desktop runs as. It must be an ordinary one,
@@ -26,8 +31,11 @@
 # For the command: R=/tmp/faro-rig (its place for scripts and logs, the
 # user's own), RIG_USER, RIG_UID, RIGS (this folder), FARO_RIG_SANDBOX=1.
 #
-# Only one at a time: two desktops drawn in software slow each other until
-# waits run out. A second one is refused.
+# Only one at a time on a computer, whichever checkout it is from: two
+# desktops drawn in software slow each other until waits run out. A second
+# one is refused, by a lock on /run/faro-rig.lock, an empty file that stays.
+# Killed outright (SIGKILL), this script also leaves an empty control group,
+# faro-rig-<pid>, which the next run removes.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
 fail() { echo "sandbox.sh: $*" >&2; exit 1; }
@@ -44,7 +52,7 @@ if [ "${1:-}" != --inside ]; then
         mkdir -p "$RIG_LOG" && RIG_LOG=$(cd "$RIG_LOG" && pwd) || fail "cannot make $RIG_LOG"
         export RIG_LOG
     fi
-    exec 9< "$RIGS"
+    exec 9> /run/faro-rig.lock || fail "cannot open the lock"
     flock -n 9 || fail "another rig is running"
     unified=$(awk '$3 == "cgroup2" { print $2; exit }' /proc/self/mounts)
     [ -n "$unified" ] || fail "no control groups version 2 here"
@@ -68,8 +76,8 @@ if [ "${1:-}" != --inside ]; then
     trap 'exit 130' INT TERM HUP
     # Standard input by name: a background job would get /dev/null.
     ( echo "$BASHPID" > "$group/cgroup.procs" &&
-        exec setpriv --pdeathsig KILL unshare --mount --cgroup --pid --fork --kill-child \
-            --mount-proc bash "$RIGS/sandbox.sh" --inside "$@" ) 0<&0 9<&- &
+        exec setpriv --pdeathsig KILL unshare --mount --cgroup --net --pid --fork \
+            --kill-child --mount-proc bash "$RIGS/sandbox.sh" --inside "$@" ) 0<&0 9<&- &
     child=$!
     wait "$child"
     code=$?
@@ -80,6 +88,10 @@ fi
 shift
 set -e
 mount --make-rprivate /
+# A new network's loopback is down. (`ip link set lo up`, where there may be
+# no `ip`: SIOCSIFFLAGS with IFF_UP.)
+python3 -I -c 'import fcntl, socket, struct
+fcntl.ioctl(socket.socket(), 0x8914, struct.pack("16sH22x", b"lo", 1))'
 umount -l /sys/fs/cgroup
 mount -t cgroup2 cgroup2 /sys/fs/cgroup
 mount -t tmpfs -o mode=755 tmpfs /run
