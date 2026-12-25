@@ -137,9 +137,9 @@ impl OffRule {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use backend::monitor_positions;
-#[cfg(target_os = "linux")]
 pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
+#[cfg(target_os = "linux")]
+pub(crate) use backend::{monitor_positions, shell, DISPLAY_CONFIG, DISPLAY_CONFIG_PATH};
 
 #[cfg(target_os = "linux")]
 mod backend {
@@ -280,9 +280,32 @@ mod backend {
         }
     }
 
-    /// Mutter's name for the monitor layout (it runs inside GNOME Shell).
-    const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
-    const DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+    /// The bus connection that is the system's own GNOME Shell: it holds
+    /// `org.gnome.Shell`, and its process runs one of `shell_programs`.
+    /// Mutter runs in that process and answers on that connection, so its
+    /// interfaces are called there and not at their well-known names, which
+    /// Mutter lets any program take from it.
+    pub(crate) async fn shell(
+        conn: &zbus::Connection,
+        shell_programs: &[PathBuf],
+    ) -> Result<OwnedUniqueName, String> {
+        let bus = zbus::fdo::DBusProxy::new(conn)
+            .await
+            .map_err(|e| format!("session bus: {e}"))?;
+        let owner = owner_of(&bus, SHELL_NAME)
+            .await
+            .ok_or_else(|| format!("nothing owns {SHELL_NAME}"))?;
+        if !runs_one_of(&bus, &owner, shell_programs).await {
+            return Err(format!(
+                "{SHELL_NAME} is held by a program that is not GNOME Shell"
+            ));
+        }
+        Ok(owner)
+    }
+
+    /// Mutter's name for the monitor layout.
+    pub(crate) const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
+    pub(crate) const DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 
     type MonitorSpec = (String, String, String, String);
     type Properties = std::collections::HashMap<String, OwnedValue>;
@@ -299,24 +322,13 @@ mod backend {
 
     /// Where each of the session's monitors is in GNOME's layout, in the
     /// coordinates the screen-cast portal uses for its streams; mirrored
-    /// monitors are one entry. Asked of Mutter, which is believed only
-    /// when its name is held by a process that runs one of
-    /// `shell_programs` (LINUX.md §5.4).
+    /// monitors are one entry. Asked of Mutter in the system's own GNOME
+    /// Shell ([`shell`]).
     pub(crate) async fn monitor_positions(
         conn: &zbus::Connection,
         shell_programs: &[PathBuf],
     ) -> Result<Vec<(i32, i32)>, String> {
-        let bus = zbus::fdo::DBusProxy::new(conn)
-            .await
-            .map_err(|e| format!("session bus: {e}"))?;
-        let owner = owner_of(&bus, DISPLAY_CONFIG)
-            .await
-            .ok_or_else(|| format!("nothing owns {DISPLAY_CONFIG}"))?;
-        if !runs_one_of(&bus, &owner, shell_programs).await {
-            return Err(format!(
-                "{DISPLAY_CONFIG} is held by a program that is not GNOME Shell"
-            ));
-        }
+        let owner = shell(conn, shell_programs).await?;
         let call = conn.call_method(
             Some(owner.as_str()),
             DISPLAY_CONFIG_PATH,

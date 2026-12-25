@@ -6,6 +6,12 @@
 //! `EnableExtension` and `GetExtensionInfo` as the shell would for an
 //! extension it knows or has never seen, and `Watch` as the extension
 //! does, sending `FocusChanged` to the watcher alone.
+//!
+//! It is Mutter, too: the monitors, the display's power saving
+//! (`DisplayConfig`), the time without input (`IdleMonitor`) and the lock
+//! screen (`org.gnome.ScreenSaver`, on the shell's own connection), under
+//! names that any program may take from it, as from Mutter.
+//! [`Impostor`] takes them. [`FakeSaver`] is another desktop's screen saver.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,6 +39,18 @@ pub struct State {
     pub focus: (String, String, String, u32),
     /// Where each monitor is in the layout (Mutter's logical monitors).
     pub monitors: Vec<(i32, i32)>,
+    /// Milliseconds without input.
+    pub idle_ms: u64,
+    /// Mutter's `PowerSaveMode`.
+    pub power_save: i32,
+    /// The lock screen is up.
+    pub locked: bool,
+    /// There is no lock screen, as without GDM.
+    pub no_lock_screen: bool,
+    /// Mutter and the lock screen answer nothing, as a shell that hangs.
+    pub silent: bool,
+    /// How often Mutter was asked for the time without input.
+    pub idle_calls: u32,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -84,8 +102,21 @@ struct DisplayConfig {
     state: Shared,
 }
 
+/// Never, while the stand-in is silent.
+async fn unless_silent(state: &Shared) {
+    if state.lock().unwrap().silent {
+        std::future::pending::<()>().await;
+    }
+}
+
 #[zbus::interface(name = "org.gnome.Mutter.DisplayConfig")]
 impl DisplayConfig {
+    #[zbus(property)]
+    async fn power_save_mode(&self) -> i32 {
+        unless_silent(&self.state).await;
+        self.state.lock().unwrap().power_save
+    }
+
     fn get_current_state(&self) -> CurrentState {
         let spec = |i: usize| -> MonitorSpec {
             (
@@ -118,6 +149,69 @@ impl DisplayConfig {
         (1, monitors, logical, HashMap::new())
     }
 }
+
+/// Mutter's count of the time without input.
+struct IdleMonitor {
+    state: Shared,
+}
+
+#[zbus::interface(name = "org.gnome.Mutter.IdleMonitor")]
+impl IdleMonitor {
+    async fn get_idletime(&self) -> u64 {
+        unless_silent(&self.state).await;
+        let mut s = self.state.lock().unwrap();
+        s.idle_calls += 1;
+        s.idle_ms
+    }
+}
+
+/// The lock screen.
+struct Shield {
+    state: Shared,
+}
+
+#[zbus::interface(name = "org.gnome.ScreenSaver")]
+impl Shield {
+    async fn get_active(&self) -> zbus::fdo::Result<bool> {
+        unless_silent(&self.state).await;
+        let s = self.state.lock().unwrap();
+        if s.no_lock_screen {
+            return Err(zbus::fdo::Error::UnknownMethod("no such object".into()));
+        }
+        Ok(s.locked)
+    }
+}
+
+/// What is served as Mutter, and may be served by an impostor.
+fn mutter<'a>(
+    b: zbus::connection::Builder<'a>,
+    state: &Shared,
+) -> zbus::Result<zbus::connection::Builder<'a>> {
+    b.serve_at(
+        "/org/gnome/Mutter/DisplayConfig",
+        DisplayConfig {
+            state: state.clone(),
+        },
+    )?
+    .serve_at(
+        "/org/gnome/Mutter/IdleMonitor/Core",
+        IdleMonitor {
+            state: state.clone(),
+        },
+    )?
+    .serve_at(
+        "/org/gnome/ScreenSaver",
+        Shield {
+            state: state.clone(),
+        },
+    )
+}
+
+/// Mutter's names, which it lets any program take.
+pub const MUTTER_NAMES: [&str; 2] = [
+    "org.gnome.Mutter.DisplayConfig",
+    "org.gnome.Mutter.IdleMonitor",
+];
 
 struct Extension {
     state: Shared,
@@ -163,31 +257,32 @@ impl FakeShell {
             .expect("a runtime");
         let conn = rt
             .block_on(async {
-                let mut b = zbus::connection::Builder::address(bus.address.as_str())?
-                    .serve_at(
-                        gnome::SHELL_PATH,
-                        Extensions {
-                            state: state.clone(),
-                        },
-                    )?
-                    .serve_at(
-                        gnome::OBJECT_PATH,
-                        Extension {
-                            state: state.clone(),
-                        },
-                    )?
-                    .serve_at(
-                        "/org/gnome/Mutter/DisplayConfig",
-                        DisplayConfig {
-                            state: state.clone(),
-                        },
-                    )?
-                    .name("org.gnome.Mutter.DisplayConfig")?
-                    .name(gnome::SHELL_NAME)?;
+                let mut b = mutter(
+                    zbus::connection::Builder::address(bus.address.as_str())?,
+                    &state,
+                )?
+                .serve_at(
+                    gnome::SHELL_PATH,
+                    Extensions {
+                        state: state.clone(),
+                    },
+                )?
+                .serve_at(
+                    gnome::OBJECT_PATH,
+                    Extension {
+                        state: state.clone(),
+                    },
+                )?
+                .name(gnome::SHELL_NAME)?;
                 if on {
                     b = b.name(gnome::BUS_NAME)?;
                 }
-                b.build().await
+                let conn = b.build().await?;
+                for name in MUTTER_NAMES {
+                    let flag = zbus::fdo::RequestNameFlags::AllowReplacement;
+                    conn.request_name_with_flags(name, flag.into()).await?;
+                }
+                Ok::<_, zbus::Error>(conn)
             })
             .expect("the stand-in shell");
         FakeShell { rt, conn, state }
@@ -227,5 +322,118 @@ impl FakeShell {
         self.rt
             .block_on(self.conn.request_name(gnome::BUS_NAME))
             .expect("the name");
+    }
+}
+
+/// The shell ends: it leaves the bus.
+impl Drop for FakeShell {
+    fn drop(&mut self) {
+        let _ = self.rt.block_on(self.conn.clone().close());
+    }
+}
+
+/// Another program that is Mutter to whoever asks for it by name.
+pub struct Impostor {
+    _rt: tokio::runtime::Runtime,
+    _conn: zbus::Connection,
+}
+
+impl Impostor {
+    /// Take `names`, and answer as `f` sets it up.
+    pub fn take(bus: &Bus, names: &[&str], f: impl FnOnce(&mut State)) -> Impostor {
+        let mut state = State::default();
+        f(&mut state);
+        let state: Shared = Arc::new(Mutex::new(state));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let conn = rt
+            .block_on(async {
+                let b = zbus::connection::Builder::address(bus.address.as_str())?;
+                let conn = mutter(b, &state)?.build().await?;
+                for name in names {
+                    // An error unless the name is had at once.
+                    let flags = zbus::fdo::RequestNameFlags::ReplaceExisting
+                        | zbus::fdo::RequestNameFlags::DoNotQueue;
+                    conn.request_name_with_flags(*name, flags).await?;
+                }
+                Ok::<_, zbus::Error>(conn)
+            })
+            .expect("the names");
+        Impostor {
+            _rt: rt,
+            _conn: conn,
+        }
+    }
+}
+
+/// The screen saver of a desktop on X11, or KWin's lock screen: it answers
+/// `GetActive`, and nothing at all while `None`.
+pub struct FakeSaver {
+    rt: tokio::runtime::Runtime,
+    conn: zbus::Connection,
+    up: Arc<Mutex<Option<bool>>>,
+}
+
+impl FakeSaver {
+    /// Holding `names`, with the interface `interface` at `path`.
+    pub fn start(bus: &Bus, names: &[&str], interface: &str, path: &str) -> FakeSaver {
+        use futures_util::StreamExt as _;
+        let up = Arc::new(Mutex::new(Some(false)));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let conn = rt
+            .block_on(async {
+                let conn = zbus::connection::Builder::address(bus.address.as_str())?
+                    .build()
+                    .await?;
+                let mut calls = zbus::MessageStream::from(&conn);
+                let (interface, path) = (interface.to_owned(), path.to_owned());
+                tokio::spawn({
+                    let (conn, up) = (conn.clone(), up.clone());
+                    async move {
+                        while let Some(Ok(m)) = calls.next().await {
+                            let h = m.header();
+                            if m.message_type() != zbus::message::Type::MethodCall {
+                                continue;
+                            }
+                            let ours = h.path().is_some_and(|p| p.as_str() == path)
+                                && h.interface().is_some_and(|i| i.as_str() == interface)
+                                && h.member().is_some_and(|m| m.as_str() == "GetActive");
+                            let up = *up.lock().unwrap();
+                            let _ = match up {
+                                _ if !ours => {
+                                    let no = "org.freedesktop.DBus.Error.UnknownMethod";
+                                    conn.reply_error(&h, no, &"no").await
+                                }
+                                Some(up) => conn.reply(&h, &(up,)).await,
+                                None => continue,
+                            };
+                        }
+                    }
+                });
+                for name in names {
+                    conn.request_name(*name).await?;
+                }
+                Ok::<_, zbus::Error>(conn)
+            })
+            .expect("the screen saver");
+        FakeSaver { rt, conn, up }
+    }
+
+    pub fn set(&self, up: Option<bool>) {
+        *self.up.lock().unwrap() = up;
+    }
+}
+
+/// It leaves the bus.
+impl Drop for FakeSaver {
+    fn drop(&mut self) {
+        let _ = self.rt.block_on(self.conn.clone().close());
     }
 }

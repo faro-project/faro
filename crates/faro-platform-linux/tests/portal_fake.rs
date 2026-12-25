@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::dbus::{portal_helper, wait_until, Bus, Dialog, FakePortal, Monitor, Stranger};
-use common::shell::FakeShell;
+use common::shell::{FakeShell, Impostor, MUTTER_NAMES};
 use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
     TamperSignals, DISPLAY_FAIL_AFTER,
@@ -413,6 +413,33 @@ fn monitors_nobody_trusted_lists_are_not_guessed() {
     });
     assert_eq!(reds(&b.frames_soon()), vec![41]);
     assert!(!captures_until_failing(&mut b));
+}
+
+#[test]
+fn a_left_out_monitor_stays_so_when_the_desktop_cannot_be_asked() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position, RIGHT.position]);
+    let _portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, with_outputs);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    // The backend looks once a second at most.
+    const LOOKED_AGAIN: Duration = Duration::from_millis(1500);
+    // Another program takes Mutter's name and lists only the left one.
+    // (It runs in this test's process, so its file doesn't give it away.)
+    let _thief = Impostor::take(&bus, &MUTTER_NAMES, |s| s.monitors = vec![LEFT.position]);
+    std::thread::sleep(LOOKED_AGAIN);
+    assert!(
+        captures_until_failing(&mut b),
+        "the shell is asked, not the name"
+    );
+    drop(b);
+    // The shell itself can't be asked any more.
+    let mut b = backend(&bus, None, with_outputs);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    drop(shell);
+    std::thread::sleep(LOOKED_AGAIN);
+    assert!(captures_until_failing(&mut b), "the last list stands");
 }
 
 #[test]

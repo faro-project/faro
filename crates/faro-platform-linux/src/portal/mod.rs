@@ -438,8 +438,18 @@ mod backend {
             );
         }
         let mut rules = Rules::new();
+        let mut known = None;
         loop {
-            match round(shared, tokens, &options, &mut rules, &mut stopped).await {
+            match round(
+                shared,
+                tokens,
+                &options,
+                &mut rules,
+                &mut known,
+                &mut stopped,
+            )
+            .await
+            {
                 Round::Stop => return,
                 Round::Again(wait) => {
                     if pause(&mut stopped, wait).await {
@@ -453,11 +463,20 @@ mod backend {
     /// How long the desktop may take to say which monitors there are.
     const OUTPUTS_LIMIT: Duration = Duration::from_secs(5);
 
+    /// Where the session's monitors are, as the desktop last said.
+    type Known = Option<Vec<(i32, i32)>>;
+
     /// The session's monitors that `streams` don't show, as display ids.
-    /// None when the monitors aren't looked at or the desktop doesn't
-    /// answer: nothing is guessed. Asked on a bus connection of the
-    /// agent's own, made for the question.
-    async fn monitors_left_out(streams: &[proto::Stream], options: &Options) -> Vec<u32> {
+    /// When the desktop can't be asked now, the monitors it named last
+    /// (`known`) are compared: a member who gets in the way of the question
+    /// must not make a missing monitor go away. None when the monitors
+    /// aren't looked at or were never known: nothing is guessed. Asked on a
+    /// bus connection of the agent's own, made for the question.
+    async fn monitors_left_out(
+        streams: &[proto::Stream],
+        options: &Options,
+        known: &mut Known,
+    ) -> Vec<u32> {
         let Outputs::Mutter(shell_programs) = &options.outputs else {
             return Vec::new();
         };
@@ -477,22 +496,23 @@ mod backend {
             .await
             .unwrap_or_else(|_| Err("no answer in time".into()));
         match answer {
-            Ok(outputs) => {
-                let missing = proto::left_out(&outputs, &proto::usable(streams));
-                if !missing.is_empty() {
-                    tracing::warn!(
-                        monitors = outputs.len(),
-                        left_out = missing.len(),
-                        "the screen share leaves a monitor out"
-                    );
-                }
-                missing
-            }
+            Ok(outputs) => *known = Some(outputs),
             Err(why) => {
-                tracing::debug!(%why, "cannot list the session's monitors");
-                Vec::new()
+                tracing::debug!(%why, "cannot list the session's monitors; going by the last list");
             }
         }
+        let Some(outputs) = known else {
+            return Vec::new();
+        };
+        let missing = proto::left_out(outputs, &proto::usable(streams));
+        if !missing.is_empty() {
+            tracing::warn!(
+                monitors = outputs.len(),
+                left_out = missing.len(),
+                "the screen share leaves a monitor out"
+            );
+        }
+        missing
     }
 
     /// One try: share, hold the share open until it ends, say how long to
@@ -502,6 +522,7 @@ mod backend {
         tokens: &RestoreTokens,
         options: &Options,
         rules: &mut Rules,
+        known: &mut Known,
         stopped: &mut watch::Receiver<bool>,
     ) -> Round {
         let token = tokens.current().flatten();
@@ -575,7 +596,7 @@ mod backend {
             "the screen is shared"
         );
         let left_out = tokio::select! {
-            l = monitors_left_out(&share.streams, options) => l,
+            l = monitors_left_out(&share.streams, options, known) => l,
             // Seen again below, where the share is closed.
             _ = stopped.wait_for(|s| *s) => Vec::new(),
         };
@@ -610,7 +631,7 @@ mod backend {
             if outputs_checked.elapsed() >= options.outputs_check_every {
                 outputs_checked = Instant::now();
                 tokio::select! {
-                    left_out = monitors_left_out(&share.streams, options) => {
+                    left_out = monitors_left_out(&share.streams, options, known) => {
                         shared.update(|s| s.left_out = left_out);
                     }
                     _ = stopped.wait_for(|s| *s) => break None,
