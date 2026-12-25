@@ -1,0 +1,53 @@
+#!/bin/bash
+# Runs the service for real in a desktop session on this computer, without
+# touching it: tests/linux_session.rs, which says what is checked.
+#
+#   sudo crates/faro-service/tests/linux_session.sh [x11|kwin|gnome...]
+#
+# (default: all three). About five minutes each, one after the other. It
+# builds as whoever runs it, installs the programs in the throwaway copy of
+# the computer that crates/faro-platform-linux/rigs/sandbox.sh makes, and
+# needs what rigs/rig.sh needs. What everything printed is kept in
+# target/linux-session/<desktop>/. CARGO names another cargo.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+RIGS=$HERE/../../faro-platform-linux/rigs
+if [ "${1:-}" != --inside ]; then
+    [ "$(id -u)" = 0 ] || { echo "linux_session.sh: needs root" >&2; exit 1; }
+    cd "$HERE/../../.." || exit 1
+    desktops=("$@")
+    [ $# -gt 0 ] || desktops=(x11 kwin gnome)
+    for d in "${desktops[@]}"; do
+        case $d in x11 | kwin | gnome) ;; *) echo "no desktop called $d" >&2; exit 2 ;; esac
+    done
+    # The test first: it builds faro-service again, among crates that have
+    # their `dev` features on. The programs must not have them (an agent
+    # built so is not the one a member gets).
+    build=$(mktemp) || exit 1
+    trap 'rm -f "$build"' EXIT
+    ${CARGO:-cargo} test -p faro-service --test linux_session --no-run 2>&1 | tee "$build"
+    test=$(sed -n 's/.*Executable.*linux_session.rs (\(.*\)).*/\1/p' "$build")
+    [ -n "$test" ] && ${CARGO:-cargo} build -p faro-service -p faro-agent --bins || exit 1
+    target=$(realpath "$(dirname "$test")/..")
+    failed=()
+    for d in "${desktops[@]}"; do
+        echo "== $d"
+        RIG_LOG=$target/../linux-session/$d "$RIGS/sandbox.sh" \
+            bash "$HERE/linux_session.sh" --inside "$d" "$target" "$(realpath "$test")" ||
+            failed+=("$d")
+    done
+    [ ${#failed[@]} = 0 ] || { echo "FAILED: ${failed[*]}"; exit 1; }
+    exit 0
+fi
+
+. "$RIGS/install.sh"
+. "$RIGS/python.sh"
+cp "$RIGS"/*.py "$R/"
+install_programs "$3"
+case $2 in
+x11) install_x_server ;;
+kwin) allow_capture ;;
+gnome) install_extension ;;
+esac
+cd "$HERE/.." || exit 1
+exec "$4" --ignored --exact --nocapture --test-threads 1 "$2"

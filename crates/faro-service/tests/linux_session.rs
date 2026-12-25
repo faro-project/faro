@@ -1,0 +1,814 @@
+//! The packaged way of running Faro on Linux, for real: the service as
+//! root finds a session, starts the agent in it, and the agent sees the
+//! desktop. Run by `tests/linux_session.sh`, in a throwaway copy of the
+//! computer (docs/DEVELOPMENT.md, "The service in a session"); ignored
+//! otherwise.
+//!
+//! **Real:** `faro-service` and `faro-agent` as a member gets them (not
+//! `dev` builds), installed at `/usr/lib/faro`, owned by root; the
+//! instance ([`e2e_support::World`], over TCP); the desktop, run by an
+//! ordinary account: an X server with a window manager, KWin, or GNOME
+//! Shell with its portal, PipeWire and Faro's extension; the kernel's
+//! control groups; the D-Bus daemons.
+//!
+//! **Stand-ins:** logind ([`login1::FakeLogind`]); systemd, of which
+//! [`Systemd`] answers the one call the service makes, by doing what
+//! systemd does for it: making the scope's control group and moving the
+//! agent there; the user's systemd manager (`rigs/user-manager.py`). So
+//! this says nothing of the real ones, of the unit's hardening, or of a
+//! desktop a person uses. X11's server is a copy of Xvfb that root
+//! installed as `Xorg` (`rigs/install.sh` says why that is no way in for a
+//! member).
+//!
+//! A window whose title has one of Faro's words is rated `low`, which is
+//! no event of its own: an ally learns of it from the day's report, where
+//! this looks. A flag, with the title in it, needs an address or the image
+//! model (neither is here).
+
+#![cfg(target_os = "linux")]
+
+#[allow(dead_code)]
+mod e2e_support;
+#[path = "../../faro-platform-linux/tests/common/login1.rs"]
+#[allow(dead_code)]
+mod login1;
+
+use e2e_support::*;
+use faro_proto::api::FeedItem;
+use faro_proto::body::{EventBody, TamperSignal};
+use faro_proto::report::{DailyReport, ReportUpload};
+use faro_proto::EventKind;
+use futures_util::StreamExt as _;
+use login1::{FakeLogind, Session};
+use std::fs::File;
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+
+const SERVICE: &str = "/usr/lib/faro/faro-service";
+const AGENT: &str = "/usr/lib/faro/faro-agent";
+const STATE: &str = "/var/lib/faro";
+const CGROUPS: &str = "/sys/fs/cgroup";
+const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
+/// How long an agent may take to be started again: the launcher waits up
+/// to a minute between tries.
+const SOON: Duration = Duration::from_secs(75);
+/// The longest time between two captures: three times the mean (here 30 s,
+/// the shortest), and three times that when nobody has touched the
+/// keyboard for five minutes, as nobody does here.
+const NEXT_CAPTURE: Duration = Duration::from_secs(280);
+/// An absence is reported after 90 s; the rest is for noticing it, sealing
+/// the event and uploading it.
+const ABSENT: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Desktop {
+    X11,
+    Kwin,
+    Gnome,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn x11() {
+    the_service_watches_a_session(Desktop::X11).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn kwin() {
+    the_service_watches_a_session(Desktop::Kwin).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn gnome() {
+    the_service_watches_a_session(Desktop::Gnome).await;
+}
+
+async fn the_service_watches_a_session(desktop: Desktop) {
+    let rig = Rig::here(desktop);
+    let _bus = rig.start_system_bus();
+    let address = format!("unix:path={SYSTEM_BUS}");
+    let logind = FakeLogind::start(&address).await;
+    let _systemd = Systemd::start(&address).await;
+    let w = World::new().await;
+    let _clock = keep_time(&w);
+
+    step("the installed service waits; the computer is enrolled and approved");
+    std::fs::create_dir_all("/etc/faro").unwrap();
+    // As strict and as quick as the settings may be; and the apps, for the
+    // report to say which one the title was in.
+    let config = "[network]\nendorsement_poll_secs = 1\nupload_interval_secs = 1\n\
+                  heartbeat_secs = 60\n[member_settings]\ncapture_mean_secs = 30\n\
+                  urgency = { low = \"none\", medium = \"urgent\", high = \"urgent\" }\n\
+                  share_top_apps = true\n";
+    std::fs::write("/etc/faro/service.toml", config).unwrap();
+    install_a_domain_list();
+    let mut service = rig.start_service();
+    let code = w.t.enroll_code(&w.member_session).await;
+    let url = w.gate.url();
+    let said = run(Command::new(SERVICE)
+        .args(["enroll", "--instance", url.as_str(), "--code", &code])
+        .args(["--member-key", &w.member_key_id()])
+        .args(["--name", DEVICE_NAME, "--yes", "--no-wait"]));
+    assert!(said.contains("Enrolled as device"), "{said}");
+    let dev = w.adopt_device(tempfile::tempdir().unwrap(), PathBuf::from(STATE));
+    w.endorse(&dev).await;
+    until("the device is active", SOON, || rig.status().is_some()).await;
+
+    step("someone logs in; the service starts an agent in the session");
+    let mut session = rig.log_in(&logind).await;
+    if desktop == Desktop::Gnome {
+        rig.python("act.py", &["share", "60"]).await;
+    }
+    let first = rig.agent_after(0, SOON).await;
+    rig.assert_is_the_accounts(first);
+    if desktop == Desktop::Gnome {
+        let token = format!("{STATE}/accounts/{}/screencast.json", rig.uid);
+        until("the token is kept", SOON, || Path::new(&token).exists()).await;
+    }
+
+    step("captures come in, and what is in front with them");
+    let before = rig.captures();
+    until("captures rise", NEXT_CAPTURE, || rig.captures() > before).await;
+    let mut window = rig.as_the_user(&["zenity", "--info", "--title", "xxx films", "--text", "x"]);
+    let before = rig.captures();
+    // The switch to the window is captured, and once more to be sure that
+    // one began with it in front.
+    until("captures of the window", 2 * NEXT_CAPTURE, || {
+        rig.captures() >= before + 2
+    })
+    .await;
+
+    step("nobody else is let in on the agent's socket");
+    let (args, environment) = started_with(first);
+    let socket = format!("/run/faro/agent.{}.sock", rig.uid);
+    let connect = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); \
+                   print('answered' if s.recv(1) else 'closed')";
+    let mut other = rig.as_the_user(&[&rig.python, "-c", connect, &socket]);
+    let pid = other.pid();
+    until("the other program is refused", SOON, || rig.refused(pid)).await;
+    other.0.wait().unwrap();
+    let said = std::fs::read_to_string(rig.dir.join("log/user.log")).unwrap();
+    assert!(!said.contains("answered"), "{said}");
+    // The very same program, arguments and environment as the agent's.
+    let mut c = Command::new(AGENT);
+    c.args(&args[1..]).env_clear().envs(environment);
+    let mut copy = Running(rig.own(c, "copy.log").spawn().unwrap());
+    let pid = copy.pid();
+    until("the copy is refused", SOON, || rig.refused(pid)).await;
+    copy.stop();
+    assert_eq!(rig.agent(), Some(first), "the real one stayed");
+    assert_eq!(w.tampers(&dev).await, [], "nothing to report so far");
+
+    step("the agent is killed; another takes its place");
+    signal(first, libc::SIGKILL);
+    let second = rig.agent_after(first, SOON).await;
+    rig.assert_is_the_accounts(second);
+    until("the restart is noted", SOON, || {
+        rig.log().contains("agent_restarted")
+    })
+    .await;
+
+    step("the service is stopped, as systemd stops it; no agent is left");
+    service.stop();
+    assert!(agents().is_empty(), "the service took its agents with it");
+    assert!(pids(&scope_of(rig.uid)).is_empty(), "nor their helpers");
+    window.stop();
+
+    step("it starts again; the screen is shared again with no question");
+    let mut service = rig.start_service();
+    let third = rig.agent_after(second, SOON).await;
+    let before = rig.captures();
+    until("captures rise again", NEXT_CAPTURE, || {
+        rig.captures() > before
+    })
+    .await;
+    if desktop == Desktop::Gnome {
+        rig.python("act.py", &["none", "3"]).await;
+    }
+    let report = w.report(&dev, SOON).await;
+    assert!(report.counts.low >= 1, "the title: {:?}", report.counts);
+    let apps = report.top_apps.expect("shared");
+    assert!(apps.iter().any(|a| a.name == "zenity"), "{apps:?}");
+    assert_eq!(report.health.agent_restarts, 1);
+    assert_eq!(w.tampers(&dev).await, [], "stopping is no tamper");
+
+    step("the service is killed; the next one replaces the agent it left");
+    signal(service.pid(), libc::SIGKILL);
+    service.0.wait().unwrap();
+    let mut service = rig.start_service();
+    let fourth = rig.agent_after(third, SOON).await;
+    until("the one left is gone", SOON, || agents() == [fourth]).await;
+    let before = rig.captures();
+    until("captures rise again", NEXT_CAPTURE, || {
+        rig.captures() > before
+    })
+    .await;
+    if desktop == Desktop::Gnome {
+        rig.python("act.py", &["none", "3"]).await;
+    }
+    assert_eq!(w.tampers(&dev).await, [], "nor is a crash");
+
+    step("the agent's file can't be run; the allies hear of it");
+    run(Command::new("chmod").args(["0644", AGENT]));
+    signal(fourth, libc::SIGKILL);
+    let user = rig.user.clone();
+    let unmonitored = TamperSignal::UnmonitoredUserSession { user };
+    w.until_tampers(&dev, std::slice::from_ref(&unmonitored), ABSENT)
+        .await;
+    run(Command::new("chmod").args(["0755", AGENT]));
+    let fifth = rig.agent_after(fourth, SOON).await;
+    let before = rig.captures();
+    until("captures rise again", NEXT_CAPTURE, || {
+        rig.captures() > before
+    })
+    .await;
+
+    step("they log out; the agent stops, and nobody is alarmed");
+    logind.log_out("c1").await;
+    session.stop();
+    until("the agent stops", SOON, || !is_running(fifth)).await;
+    until("no session is watched", SOON, || {
+        rig.status().is_some_and(|s| {
+            s["service"]["sessions"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        })
+    })
+    .await;
+    tokio::time::sleep(ABSENT).await;
+    assert_eq!(w.tampers(&dev).await, [unmonitored], "no more than before");
+    let left = pids(&scope_of(rig.uid));
+    assert!(left.is_empty(), "the agent's helpers too: {left:?}");
+    service.stop();
+}
+
+// ----- the computer -------------------------------------------------------
+
+/// The session's account, and the places of the sandbox
+/// (`rigs/sandbox.sh`).
+struct Rig {
+    desktop: Desktop,
+    user: String,
+    uid: u32,
+    gid: u32,
+    rigs: PathBuf,
+    /// The session's place for scripts and logs.
+    dir: PathBuf,
+    python: String,
+}
+
+impl Rig {
+    fn here(desktop: Desktop) -> Rig {
+        let var = |name| {
+            std::env::var(name)
+                .unwrap_or_else(|_| panic!("{name} is not set: run tests/linux_session.sh"))
+        };
+        // It is root's, starts daemons at the system's own addresses and
+        // writes to /etc.
+        assert_eq!(var("FARO_RIG_SANDBOX"), "1", "only in rigs/sandbox.sh");
+        let user = var("RIG_USER");
+        let gid = run(Command::new("id").args(["-g", &user]));
+        let dev_only = "--trust-same-uid-service";
+        let help = run(Command::new(AGENT).args(["run", "--help"]));
+        assert!(!help.contains(dev_only), "a `dev` build proves nothing");
+        Rig {
+            desktop,
+            uid: var("RIG_UID").parse().unwrap(),
+            gid: gid.trim().parse().unwrap(),
+            user,
+            rigs: var("RIGS").into(),
+            dir: var("R").into(),
+            python: var("RIG_PYTHON"),
+        }
+    }
+
+    fn output(&self, name: &str) -> File {
+        let path = self.dir.join("log").join(name);
+        let mut o = File::options();
+        o.create(true).append(true).open(path).unwrap()
+    }
+
+    /// `c`, with its output kept, ended when the test is.
+    fn kept(&self, mut c: Command, log: &str) -> Command {
+        c.stdin(Stdio::null())
+            .stdout(self.output(log))
+            .stderr(self.output(log));
+        // SAFETY: `prctl` is async-signal-safe.
+        unsafe {
+            c.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+        c
+    }
+
+    /// The same, run as the session's user.
+    fn own(&self, mut c: Command, log: &str) -> Command {
+        c.uid(self.uid).gid(self.gid).current_dir("/");
+        self.kept(c, log)
+    }
+
+    fn start_system_bus(&self) -> Running {
+        let mut c = Command::new("dbus-daemon");
+        let config = self.rigs.join("system-bus.conf");
+        c.arg("--config-file").arg(config);
+        c.args(["--nofork", "--nopidfile"]);
+        let bus = Running(self.kept(c, "system-bus.log").spawn().unwrap());
+        for _ in 0..100 {
+            if Path::new(SYSTEM_BUS).exists() {
+                return bus;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no system bus");
+    }
+
+    /// As the unit starts it: root, in the unit's control group.
+    fn start_service(&self) -> Running {
+        let mut c = Command::new(SERVICE);
+        c.arg("run").env("NO_COLOR", "1");
+        in_group(&mut c, "system.slice/faro-service.service");
+        Running(self.kept(c, "service.log").spawn().unwrap())
+    }
+
+    /// The account's desktop starts (`rigs/session.sh`), and logind says so
+    /// at once, before there is a display, as at a real login.
+    async fn log_in(&self, logind: &FakeLogind) -> Running {
+        let runtime = format!("/run/user/{}", self.uid);
+        run(Command::new("install")
+            .args(["-d", "-m", "700", "-o", &self.uid.to_string()])
+            .args(["-g", &self.gid.to_string(), &runtime]));
+        run(Command::new("chown")
+            .arg("-R")
+            .arg(&self.user)
+            .arg(&self.dir));
+        // A display manager starts an X11 desktop in the session's own
+        // group; GNOME and Plasma have the user manager start theirs.
+        let slice = format!("user.slice/user-{0}.slice", self.uid);
+        let (name, kind, group) = match self.desktop {
+            Desktop::X11 => ("xfce", "x11", format!("{slice}/session-c1.scope")),
+            d => (
+                if d == Desktop::Kwin {
+                    "plasma"
+                } else {
+                    "gnome"
+                },
+                "wayland",
+                format!(
+                    "{slice}/user@{}.service/session.slice/desktop.service",
+                    self.uid
+                ),
+            ),
+        };
+        let mut c = Command::new("setpriv");
+        c.args(["--reuid", &self.user, "--regid", &self.gid.to_string()]);
+        c.args(["--init-groups", "bash"]);
+        c.arg(self.rigs.join("session.sh"));
+        c.arg(match self.desktop {
+            Desktop::X11 => "xvfb",
+            Desktop::Kwin => "kwin",
+            Desktop::Gnome => "gnome",
+        });
+        c.args(["sleep", "infinity"]);
+        let home = run(Command::new("getent").args(["passwd", &self.user]));
+        c.env_clear().envs([
+            ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            ("LANG", "C.UTF-8"),
+            ("HOME", home.split(':').nth(5).unwrap()),
+            ("USER", &self.user),
+            ("LOGNAME", &self.user),
+            ("SHELL", "/bin/bash"),
+            ("R", self.dir.to_str().unwrap()),
+            ("RIG_PYTHON", &self.python),
+            ("GNOME_MONITORS", "1280x720"),
+            ("KWIN_ARGS", "--width 1280 --height 720 --output-count 2"),
+        ]);
+        in_group(&mut c, &group);
+        let session = Running(self.kept(c, "session.log").spawn().unwrap());
+        let mut s = Session::new("c1", self.uid, &self.user, kind)
+            .with("Desktop", name)
+            .with("Leader", session.pid());
+        if self.desktop == Desktop::X11 {
+            s = s.with("Display", ":0");
+        }
+        logind.log_in(s).await;
+        let there = self.dir.join("session.env");
+        until("the desktop is up", SOON, || there.exists()).await;
+        session
+    }
+
+    /// A program of the session's, in its environment.
+    fn as_the_user(&self, command: &[&str]) -> Running {
+        let mut c = Command::new("bash");
+        c.args(["-c", ". \"$0/session.env\"; exec \"$@\""]);
+        c.arg(&self.dir).args(command);
+        Running(self.own(c, "user.log").spawn().unwrap())
+    }
+
+    /// One of the rigs' scripts, which must do what it is asked.
+    async fn python(&self, script: &str, args: &[&str]) {
+        let script = self.dir.join(script);
+        let mut all = vec![self.python.as_str(), script.to_str().unwrap()];
+        all.extend(args);
+        let mut p = self.as_the_user(&all);
+        let status = tokio::task::spawn_blocking(move || p.0.wait().unwrap()).await;
+        assert!(status.unwrap().success(), "{all:?}: see user.log");
+    }
+
+    /// `faro-service status --json`, once the service answers.
+    fn status(&self) -> Option<serde_json::Value> {
+        let mut c = Command::new(SERVICE);
+        let out = c.args(["status", "--json"]).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+        let up = v["service_running"] == true && !v["service"].is_null();
+        up.then_some(v)
+    }
+
+    fn captures(&self) -> u64 {
+        self.status()
+            .and_then(|s| s["service"]["health"]["captures"].as_u64())
+            .unwrap_or(0)
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("log/service.log")).unwrap()
+    }
+
+    fn refused(&self, pid: u32) -> bool {
+        let why = format!("pid {pid} is not an agent the service started");
+        self.log().contains(&why)
+    }
+
+    /// The agent, when the service has one that is connected.
+    fn agent(&self) -> Option<u32> {
+        let s = self.status()?;
+        let sessions = s["service"]["sessions"].as_array()?;
+        let connected =
+            |s: &serde_json::Value| s["session"] == "logind:c1" && s["agent_connected"] == true;
+        if !sessions.iter().any(connected) {
+            return None;
+        }
+        match pids(&scope_of(self.uid)).as_slice() {
+            [] => None,
+            all => all.iter().copied().find(|p| agents().contains(p)),
+        }
+    }
+
+    /// The next agent after `old`, connected.
+    async fn agent_after(&self, old: u32, wait: Duration) -> u32 {
+        let next = || self.agent().filter(|p| *p != old);
+        until("an agent is connected", wait, || next().is_some()).await;
+        next().expect("it stayed")
+    }
+
+    /// It runs as the account, in its scope, and hides from the account.
+    fn assert_is_the_accounts(&self, pid: u32) {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let ids = |what: &str, id: u32| format!("{what}:\t{id}\t{id}\t{id}\t{id}\n");
+        assert!(status.contains(&ids("Uid", self.uid)), "{status}");
+        assert!(status.contains(&ids("Gid", self.gid)), "{status}");
+        let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+        // Version 2's; a computer may still have version 1's beside it.
+        let group = groups.lines().find(|l| l.starts_with("0::")).unwrap();
+        let scope = format!("/user-{}.slice/faro-agent-c1.scope", self.uid);
+        assert_eq!(group, format!("0::/user.slice{scope}"));
+        let launched = format!("pid={pid}");
+        let log = self.log();
+        let mut started = log
+            .lines()
+            .filter(|l| l.contains("agent running in a session"));
+        assert!(started.any(|l| l.contains(&launched)), "not {pid}");
+        let mut c = Command::new("readlink");
+        c.arg(format!("/proc/{pid}/exe"))
+            .uid(self.uid)
+            .gid(self.gid);
+        assert!(!c.status().unwrap().success(), "the account can read it");
+    }
+}
+
+/// A program the test started: asked to stop, then made to.
+struct Running(Child);
+
+impl Running {
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn stop(&mut self) {
+        if self.0.try_wait().unwrap().is_some() {
+            return;
+        }
+        signal(self.pid(), libc::SIGTERM);
+        for _ in 0..200 {
+            if self.0.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        panic!("a program did not stop when asked");
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `org.freedesktop.systemd1` on the system bus, for the one call the
+/// service makes there.
+struct Systemd(tokio::task::JoinHandle<()>);
+
+impl Systemd {
+    async fn start(address: &str) -> Systemd {
+        let b = zbus::connection::Builder::address(address).unwrap();
+        let conn = b.build().await.unwrap();
+        let mut calls = zbus::MessageStream::from(&conn);
+        conn.request_name("org.freedesktop.systemd1").await.unwrap();
+        Systemd(tokio::spawn(async move {
+            while let Some(Ok(m)) = calls.next().await {
+                let header = m.header();
+                match header.member().map(|m| m.as_str()) {
+                    Some("StartTransientUnit") => {
+                        type Properties = Vec<(String, OwnedValue)>;
+                        type More = Vec<(String, Properties)>;
+                        let (unit, _mode, p, _): (String, String, Properties, More) = m
+                            .body()
+                            .deserialize()
+                            .expect("StartTransientUnit's arguments");
+                        start_scope(&unit, p);
+                        let job = "/org/freedesktop/systemd1/job/1";
+                        let job = OwnedObjectPath::try_from(job).unwrap();
+                        let _ = conn.reply(&header, &job).await;
+                    }
+                    Some(other) if m.message_type() == zbus::message::Type::MethodCall => {
+                        let name = "org.freedesktop.DBus.Error.UnknownMethod";
+                        let _ = conn.reply_error(&header, name, &other).await;
+                    }
+                    _ => {}
+                }
+            }
+        }))
+    }
+}
+
+impl Drop for Systemd {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// `user-1000.slice` is a part of `user.slice`, by its name.
+fn start_scope(unit: &str, properties: Vec<(String, OwnedValue)>) {
+    let mut slice = String::new();
+    let mut members: Vec<u32> = Vec::new();
+    for (name, value) in properties {
+        match name.as_str() {
+            "Slice" => slice = value.try_into().unwrap(),
+            "PIDs" => members = value.try_into().unwrap(),
+            _ => {}
+        }
+    }
+    let above = slice.split('-').next().unwrap();
+    let group = Path::new(CGROUPS)
+        .join(format!("{above}.slice"))
+        .join(&slice)
+        .join(unit);
+    std::fs::create_dir_all(&group).unwrap();
+    for pid in members {
+        std::fs::write(group.join("cgroup.procs"), pid.to_string()).unwrap();
+    }
+}
+
+fn scope_of(uid: u32) -> PathBuf {
+    Path::new(CGROUPS).join(format!("user.slice/user-{uid}.slice/faro-agent-c1.scope"))
+}
+
+fn pids(group: &Path) -> Vec<u32> {
+    let all = std::fs::read_to_string(group.join("cgroup.procs")).unwrap_or_default();
+    all.lines().filter_map(|l| l.parse().ok()).collect()
+}
+
+/// The child starts in this control group.
+fn in_group(c: &mut Command, group: &str) {
+    let dir = Path::new(CGROUPS).join(group);
+    std::fs::create_dir_all(&dir).unwrap();
+    let procs = File::options()
+        .write(true)
+        .open(dir.join("cgroup.procs"))
+        .unwrap();
+    // SAFETY: `write` is async-signal-safe, and the file is open.
+    unsafe {
+        c.pre_exec(move || std::io::Write::write_all(&mut &procs, b"0"));
+    }
+}
+
+/// Every agent there is: processes running the installed file with `run`,
+/// not its helpers.
+fn agents() -> Vec<u32> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let exe = std::fs::read_link(e.path().join("exe")).unwrap_or_default();
+        let args = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
+        if exe == Path::new(AGENT) && args.split(|b| *b == 0).nth(1) == Some(b"run".as_slice()) {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+fn is_running(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}/exe")).read_link().is_ok()
+}
+
+type Environment = Vec<(String, String)>;
+
+fn started_with(pid: u32) -> (Vec<String>, Environment) {
+    let read = |what: &str| -> Vec<String> {
+        let all = std::fs::read(format!("/proc/{pid}/{what}")).unwrap();
+        let all = String::from_utf8(all).unwrap();
+        all.split_terminator('\0').map(str::to_owned).collect()
+    };
+    let environment = read("environ")
+        .iter()
+        .filter_map(|v| v.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    (read("cmdline"), environment)
+}
+
+fn signal(pid: u32, signal: i32) {
+    // SAFETY: a signal to a process this test, or the service it started,
+    // started.
+    assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0, "pid {pid}");
+}
+
+/// Runs to the end, and must succeed.
+fn run(c: &mut Command) -> String {
+    let out = c.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{c:?}: {said}{why}");
+    said
+}
+
+async fn until(what: &str, wait: Duration, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < wait, "not in {wait:?}: {what}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+fn step(what: &str) {
+    println!("-- {what}");
+}
+
+/// Every package has a domain list, and the service reports one that is
+/// missing. The real one is downloaded when a package is built; this has
+/// one site.
+fn install_a_domain_list() {
+    use faro_detect::*;
+    let dir = Path::new("/usr/share/faro/domains");
+    std::fs::create_dir_all(dir).unwrap();
+    let mut list = DomainCategorizerBuilder::new();
+    list.add_domain("adult.test", Category::Adult).unwrap();
+    let bytes = list.build().unwrap().to_bytes();
+    let manifest = DomainsManifest {
+        format: DOMAINS_MANIFEST_FORMAT.into(),
+        notice: "Made by a test.".into(),
+        version: "1.0.0".into(),
+        bundle: DomainsBundleInfo {
+            file: "domains.bin".into(),
+            bytes: bytes.len() as u64,
+            blake3: blake3::hash(&bytes).to_hex().to_string(),
+        },
+        domains: 1,
+        unapproved_included: false,
+        sources: vec![DomainSource {
+            name: "test".into(),
+            category: Category::Adult,
+            format: "domains".into(),
+            license: "MIT".into(),
+            approved: true,
+            origin: "https://example.org/list.txt".into(),
+            homepage: None,
+            blake3: "0".repeat(64),
+            attribution: Some(Attribution {
+                author: "A test".into(),
+                copyright: vec!["Copyright 2026 a test".into()],
+                source_url: "https://example.org/list".into(),
+                license_url: "https://example.org/list/LICENSE".into(),
+                changes: "None.".into(),
+            }),
+            lines: 1,
+            domains: 1,
+            skipped: 0,
+        }],
+        license_texts: [("MIT".into(), "A test's.".into())].into(),
+    };
+    std::fs::write(dir.join("domains.bin"), bytes).unwrap();
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    std::fs::write(dir.join("domains.manifest.json"), manifest).unwrap();
+}
+
+// ----- the instance -------------------------------------------------------
+
+/// The instance's clock stands still but for this: a device this real has
+/// the real time.
+fn keep_time(w: &World) -> tokio::task::JoinHandle<()> {
+    let clock = w.t.clock.clone();
+    tokio::spawn(async move {
+        loop {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            clock.set_ms(now.unwrap().as_millis() as i64);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+}
+
+impl World {
+    /// What the ally reads: the events of `dev` that reach their feed.
+    async fn bodies(&self, dev: &Device) -> Vec<EventBody> {
+        let mut events = self.feed_events(&self.ally.session).await;
+        events.retain(|e| e.blob_id.is_some());
+        events.sort_by_key(|e| e.seq);
+        let mut out = Vec::new();
+        for e in events {
+            let item = self.event_item(&self.ally.session, dev, e.seq).await;
+            let body = open_event(&item, dev, e.seq, &self.ally.id, &self.ally.keys.enc);
+            let body: EventBody =
+                serde_json::from_slice(&body.expect("the ally opens it")).unwrap();
+            assert_eq!(
+                matches!(body, EventBody::Tamper { .. }),
+                e.kind == EventKind::Tamper
+            );
+            out.push(body);
+        }
+        out
+    }
+
+    async fn tampers(&self, dev: &Device) -> Vec<TamperSignal> {
+        let all = self.bodies(dev).await.into_iter();
+        all.filter_map(|b| match b {
+            EventBody::Tamper { signal, .. } => Some(signal),
+            _ => None,
+        })
+        .collect()
+    }
+
+    async fn until_tampers(&self, dev: &Device, wanted: &[TamperSignal], wait: Duration) {
+        let start = Instant::now();
+        loop {
+            let now = self.tampers(dev).await;
+            if now == wanted {
+                return;
+            }
+            assert!(now.is_empty() && start.elapsed() < wait, "{now:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// The first report of `dev`, as the ally opens it.
+    async fn report(&self, dev: &Device, wait: Duration) -> DailyReport {
+        let start = Instant::now();
+        loop {
+            let page = self.t.feed(&self.member, &self.ally.session).await;
+            let page: faro_server::api::feed::FeedResponse =
+                serde_json::from_value(page.body).unwrap();
+            for e in page.items {
+                if let FeedItem::Report {
+                    blob_id,
+                    header,
+                    sig,
+                    ..
+                } = e.item
+                {
+                    let blob = self.blob(&self.ally.session, &blob_id).await;
+                    let upload = ReportUpload {
+                        header: *header.expect("a report's header"),
+                        sig: sig.expect("its signature"),
+                        body: serde_json::from_slice(&blob.raw).unwrap(),
+                    };
+                    let key = faro_service::state::load_device_key(&dev.dir).unwrap();
+                    let (me, keys) = (&self.ally.id, &self.ally.keys.enc);
+                    return faro_core::open_report(&upload, &key.public(), me, keys).unwrap();
+                }
+            }
+            assert!(start.elapsed() < wait, "no report");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
