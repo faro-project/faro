@@ -139,6 +139,7 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     // The switch to the window is captured, and once more to be sure that
     // one began with it in front.
     until("captures of the window", 2 * NEXT_CAPTURE, || {
+        window.assert_runs("zenity");
         rig.captures() >= before + 2
     })
     .await;
@@ -440,8 +441,13 @@ impl Rig {
         std::fs::read_to_string(self.dir.join("log/service.log")).unwrap()
     }
 
+    /// On the agent's socket. The enrollment window's refuses with the same
+    /// reason, and a copy of the agent connects to both.
     fn refused(&self, pid: u32) -> bool {
-        let why = format!("pid {pid} is not an agent the service started");
+        let why = format!(
+            "agent connection refused error=peer rejected: \
+             pid {pid} is not an agent the service started"
+        );
         self.log().contains(&why)
     }
 
@@ -500,6 +506,12 @@ impl Running {
         self.0.id()
     }
 
+    /// It could be started, and has not ended since.
+    fn assert_runs(&mut self, what: &str) {
+        let ended = self.0.try_wait().unwrap();
+        assert!(ended.is_none(), "{what} ended ({ended:?}): see user.log");
+    }
+
     fn stop(&mut self) {
         if self.0.try_wait().unwrap().is_some() {
             return;
@@ -545,7 +557,12 @@ impl Systemd {
                             .body()
                             .deserialize()
                             .expect("StartTransientUnit's arguments");
-                        start_scope(&unit, p);
+                        // An agent may have ended before it is moved.
+                        if let Err(e) = start_scope(&unit, p) {
+                            let name = "org.freedesktop.DBus.Error.Failed";
+                            let _ = conn.reply_error(&header, name, &e.to_string()).await;
+                            continue;
+                        }
                         let job = "/org/freedesktop/systemd1/job/1";
                         let job = OwnedObjectPath::try_from(job).unwrap();
                         let _ = conn.reply(&header, &job).await;
@@ -568,7 +585,7 @@ impl Drop for Systemd {
 }
 
 /// `user-1000.slice` is a part of `user.slice`, by its name.
-fn start_scope(unit: &str, properties: Vec<(String, OwnedValue)>) {
+fn start_scope(unit: &str, properties: Vec<(String, OwnedValue)>) -> std::io::Result<()> {
     let mut slice = String::new();
     let mut members: Vec<u32> = Vec::new();
     for (name, value) in properties {
@@ -585,8 +602,9 @@ fn start_scope(unit: &str, properties: Vec<(String, OwnedValue)>) {
         .join(unit);
     std::fs::create_dir_all(&group).unwrap();
     for pid in members {
-        std::fs::write(group.join("cgroup.procs"), pid.to_string()).unwrap();
+        std::fs::write(group.join("cgroup.procs"), pid.to_string())?;
     }
+    Ok(())
 }
 
 fn scope_of(uid: u32) -> PathBuf {

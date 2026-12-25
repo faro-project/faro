@@ -8,8 +8,14 @@
 # builds as whoever runs it, installs the programs in the throwaway copy of
 # the computer that crates/faro-platform-linux/rigs/sandbox.sh makes, and
 # needs what rigs/rig.sh needs. What everything printed is kept in
-# target/linux-session/<desktop>/. CARGO names another cargo.
+# target/linux-session/<desktop>/. CARGO names another cargo, or how to run
+# it: `sudo` runs cargo as root, which may have none on its PATH, and leaves
+# files of root's in target/. To build as yourself instead:
+#   sudo CARGO="sudo -H -u $USER $(command -v cargo)" .../linux_session.sh
 set -u
+# For each desktop. A wait in the test has a limit of its own; this is for a
+# program that never answers it.
+LIMIT=30m
 HERE=$(cd "$(dirname "$0")" && pwd)
 RIGS=$HERE/../../faro-platform-linux/rigs
 if [ "${1:-}" != --inside ]; then
@@ -50,4 +56,7 @@ kwin) allow_capture ;;
 gnome) install_extension ;;
 esac
 cd "$HERE/.." || exit 1
-exec "$4" --ignored --exact --nocapture --test-threads 1 "$2"
+timeout --kill-after=10 "$LIMIT" "$4" --ignored --exact --nocapture --test-threads 1 "$2"
+code=$?
+case $code in 124 | 137) echo "linux_session.sh: $2 was not done in $LIMIT, and was stopped" >&2 ;; esac
+exit $code
