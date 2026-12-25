@@ -89,6 +89,24 @@ int main(int argc, char **argv) {
 }
 "#;
 
+/// Listens at the socket named, as a compositor does, and stays.
+const COMPOSITOR: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+int main(int argc, char **argv) {
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 100)) { perror("socket"); return 1; }
+    puts("listening");
+    fflush(stdout);
+    for (;;) pause();
+}
+"#;
+
 /// The dbus tests' way to leave no daemon behind (`tests/common/mod.rs`).
 pub fn die_with_the_test(command: &mut Command) {
     // SAFETY: `prctl` is async-signal-safe.
@@ -238,15 +256,45 @@ impl Rig {
 
     /// An X server of the account's in `group`, and its display.
     fn xvfb(&self, group: &str, more: &[&str]) -> (Running, String) {
-        let mut args = vec!["-displayfd", "1", "-screen", "0", "320x240x24"];
+        self.xvfb_by(group, &["/usr/bin/Xvfb"], more)
+    }
+
+    /// As [`Self::xvfb`], started by `command`.
+    fn xvfb_by(&self, group: &str, command: &[&str], more: &[&str]) -> (Running, String) {
+        let mut args = command[1..].to_vec();
+        args.extend(["-displayfd", "1", "-screen", "0", "320x240x24"]);
         args.extend(["-nolisten", "tcp"].iter().chain(more));
-        let mut x = self.start(group, Path::new("/usr/bin/Xvfb"), &args, Stdio::piped());
+        let mut x = self.start(group, Path::new(command[0]), &args, Stdio::piped());
         let mut line = String::new();
         BufReader::new(x.0.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
         let n: u32 = line.trim().parse().expect("Xvfb's display number");
         (x, format!(":{n}"))
+    }
+
+    /// The account's `$XDG_RUNTIME_DIR`.
+    fn runtime(&self) -> PathBuf {
+        let dir = PathBuf::from(format!("/run/user/{}", self.user.uid));
+        std::fs::create_dir_all(&dir).unwrap();
+        chown(&dir, Some(self.user.uid), Some(self.user.gid)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    /// `program` ([`COMPOSITOR`]) listening at `name` in the account's
+    /// systemd manager, where GNOME and Plasma have theirs.
+    fn compositor(&self, program: &Path, name: &str) -> Running {
+        let socket = self.runtime().join(name);
+        let group = format!("user@{}.service/session.slice", self.user.uid);
+        let args = [socket.to_str().unwrap()];
+        let mut c = self.start(&group, program, &args, Stdio::piped());
+        let mut line = String::new();
+        BufReader::new(c.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "listening\n");
+        c
     }
 
     fn launcher(&self) -> AgentLauncher {
@@ -356,6 +404,7 @@ impl Drop for Rig {
             &[slice, "-depth", "-type", "d", "-exec", "rmdir", "{}", ";"],
         );
         let _ = std::fs::remove_dir(self.slice.parent().unwrap());
+        let _ = std::fs::remove_dir_all(format!("/run/user/{uid}"));
         run("userdel", &["-f", &self.user.name]);
     }
 }
@@ -790,4 +839,76 @@ async fn a_desktop_from_a_text_console_gets_an_agent() {
     assert_eq!(seen["DISPLAY"], display);
     assert_eq!(seen["XDG_SESSION_TYPE"], "x11");
     assert_eq!(seen["XAUTHORITY"], auth.to_str().unwrap());
+}
+
+/// A compositor is a system program too. The member's own program listens
+/// where their systemd manager says the desktop does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_members_own_compositor_is_refused() {
+    let Some(rig) = Rig::new().await else { return };
+    let systems = rig.dir.path().join("compositor");
+    compile(COMPOSITOR, &systems);
+    let own = rig.user.home.join("compositor");
+    std::fs::copy(&systems, &own).unwrap();
+    chown(&own, Some(rig.user.uid), Some(rig.user.gid)).unwrap();
+    let _own = rig.compositor(&own, "wayland-9");
+    let _systems = rig.compositor(&systems, "wayland-0");
+    let wayland = |id| {
+        let s = rig.session(id).with("Type", "wayland");
+        s.with("Desktop", "gnome")
+    };
+    let mut l = rig.launcher();
+    l.manager = manager(&["WAYLAND_DISPLAY=wayland-9"]);
+    rig.logind.already(wayland("2"));
+    let running = launch(l);
+    rig.no_agent("2").await;
+    drop(running);
+    // The same program as a file of root's.
+    let mut l = rig.launcher();
+    l.manager = manager(&["WAYLAND_DISPLAY=wayland-0"]);
+    let _running = launch(l);
+    let (_, seen) = rig.agent("2", 0).await;
+    assert_eq!(seen["WAYLAND_DISPLAY"], "wayland-0");
+}
+
+/// The name of a running program's file is the member's to choose in a mount
+/// namespace of their own, " (deleted)" at its end included.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_from_the_members_own_mounts_is_not_believed() {
+    let Some(rig) = Rig::new().await else { return };
+    let mut l = rig.launcher();
+    l.x_servers = XServers::default();
+    // First the real thing: an update replaced the file of an `Xorg` that
+    // runs on.
+    let xorg = rig.dir.path().join("Xorg");
+    std::fs::copy("/usr/bin/Xvfb", &xorg).unwrap();
+    let (real, display) = rig.xvfb_by("session-2.scope", &[xorg.to_str().unwrap()], &[]);
+    std::fs::remove_file(&xorg).unwrap();
+    rig.logind.already(rig.session("2"));
+    let running = launch(l.clone());
+    let (pid, seen) = rig.agent("2", 0).await;
+    assert_eq!(seen["DISPLAY"], display);
+    drop(running);
+    kill(pid);
+    drop(real);
+
+    let mut probe = Command::new("runuser");
+    probe.args(["-u", &rig.user.name, "--", "unshare", "-Urm", "true"]);
+    if !probe.output().is_ok_and(|o| o.status.success()) {
+        eprintln!("half skipped: an ordinary user can't make namespaces here");
+        return;
+    }
+    for (session, name) in [("3", "Xorg"), ("4", "Xorg (deleted)")] {
+        let mount = format!(
+            "mount -t tmpfs t /mnt && touch '/mnt/{name}' && \
+             mount --bind /usr/bin/Xvfb '/mnt/{name}' && exec '/mnt/{name}' \"$@\""
+        );
+        let command = ["/usr/bin/unshare", "-Urm", "sh", "-c", &mount, "sh"];
+        let (x, _) = rig.xvfb_by(&format!("session-{session}.scope"), &command, &[]);
+        let exe = std::fs::read_link(format!("/proc/{}/exe", x.0.id())).unwrap();
+        assert_eq!(exe, Path::new("/mnt").join(name));
+        rig.logind.log_in(rig.session(session)).await;
+        let _running = launch(l.clone());
+        rig.no_agent(session).await;
+    }
 }

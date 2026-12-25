@@ -32,8 +32,9 @@
 //!   groups, and its parent is also an ancestor of the session's leader. A
 //!   member can't make such a process.
 //!
-//! **What a compositor must be** ([`check_compositor`]): a process of the
-//! account's in the session's control group, or in the account's systemd
+//! **What a compositor must be** ([`check_compositor`]): a system program too
+//! (the file is root's; which one it is isn't asked, as there are many), run
+//! by the account in the session's control group, or in the account's systemd
 //! manager, where GNOME and Plasma put theirs. The manager is shared by all
 //! of the account's sessions, so the launcher sorts out which session has it
 //! (`faro-service`'s `source::linux_agents`).
@@ -51,6 +52,12 @@
 //!   agent only goes there if logind names it, or if logind names none and
 //!   it is the likelier of the two servers in the session (the one with the
 //!   graphics card open comes first).
+//! * Any system program passes as a compositor: a headless one, or an
+//!   interpreter (`python3`) with a script of the member's that listens at
+//!   such a socket.
+//! * A file counts as the system's by its owner and mode. Whether a member
+//!   can have a disk of their own mounted that holds one like that, called
+//!   `Xorg`, was not looked into.
 //! * The check is made when the agent starts. An X server that dies ends the
 //!   session; an agent that connects again is not checked again.
 
@@ -66,8 +73,10 @@ pub struct ServerProcess {
     /// The account that started it (its real uid).
     pub uid: u32,
     /// The file it runs, if that is a file of root's nobody else can change
-    /// and the service sees the same file under that name: a member can
-    /// give a program any name in a mount namespace of their own.
+    /// and its name can be believed: the service sees the same file under
+    /// it, or, if an update has replaced the file, the program is where only
+    /// root can mount things. (A member can give a program any name in a
+    /// mount namespace of their own.)
     pub program: Option<PathBuf>,
     /// Where its control group puts it.
     pub home: Option<Home>,
@@ -114,6 +123,8 @@ pub enum DisplayProblem {
         "the display named for the session is not an X server of the system's that shows a screen"
     )]
     NotASystemServer,
+    #[error("the compositor on the session's display is not a system program")]
+    NotASystemCompositor,
 }
 
 /// The programs that may be a session's X server, by file name.
@@ -173,15 +184,19 @@ pub fn check_compositor(server: &ServerProcess, s: &AgentSession) -> Result<Owne
     if server.uid != s.uid {
         return Err(DisplayProblem::AnotherAccount);
     }
-    match &server.home {
-        Some(Home::Session { uid, id }) if (*uid, id) == (s.uid, &s.session_id) => {
-            Ok(Owned::Session)
+    let owned = match &server.home {
+        Some(Home::Session { uid, id }) if (*uid, id) == (s.uid, &s.session_id) => Owned::Session,
+        Some(Home::Session { uid, .. }) if *uid == s.uid => {
+            return Err(DisplayProblem::AnotherSession)
         }
-        Some(Home::Session { uid, .. }) if *uid == s.uid => Err(DisplayProblem::AnotherSession),
-        _ if server.under_leader => Ok(Owned::Session),
-        Some(Home::Manager { uid }) if *uid == s.uid => Ok(Owned::Account),
-        _ => Err(DisplayProblem::NotTheSessions),
+        _ if server.under_leader => Owned::Session,
+        Some(Home::Manager { uid }) if *uid == s.uid => Owned::Account,
+        _ => return Err(DisplayProblem::NotTheSessions),
+    };
+    if server.program.is_none() {
+        return Err(DisplayProblem::NotASystemCompositor);
     }
+    Ok(owned)
 }
 
 /// What finding a session's display needs to know about the computer, so it
@@ -504,7 +519,9 @@ mod imp {
     }
 
     /// See [`ServerProcess::program`]. A file that an update has since
-    /// replaced still counts, under the name it had.
+    /// replaced still counts, under the name it had. Nothing is there to
+    /// compare it with, and " (deleted)" can just as well be part of a name,
+    /// so that name is believed only from root's own mounts.
     fn system_program(pid: u32) -> Option<PathBuf> {
         let exe = format!("/proc/{pid}/exe");
         let link = std::fs::read_link(&exe).ok()?;
@@ -514,7 +531,8 @@ mod imp {
         }
         let link = link.to_str()?;
         let name = Path::new(procfs::without_deleted(link));
-        (name.as_os_str().len() < link.len() || procfs::runs_file(pid, name))
+        let replaced = name.as_os_str().len() < link.len();
+        (procfs::runs_file(pid, name) || (replaced && procfs::in_roots_mounts(pid)))
             .then(|| name.to_owned())
     }
 
@@ -704,12 +722,26 @@ mod tests {
         let shell = |home: Option<Home>, uid| ServerProcess {
             uid,
             home,
+            program: program("/usr/bin/gnome-shell"),
             ..Default::default()
+        };
+        let own = |home: Option<Home>| ServerProcess {
+            program: None,
+            ..shell(home, 1000)
         };
         let manager = |uid| Some(Home::Manager { uid });
         for (server, want) in [
             (shell(in_session("2"), 1000), Ok(Owned::Session)),
             (shell(manager(1000), 1000), Ok(Owned::Account)),
+            // A program of the member's, wherever it runs.
+            (
+                own(in_session("2")),
+                Err(DisplayProblem::NotASystemCompositor),
+            ),
+            (
+                own(manager(1000)),
+                Err(DisplayProblem::NotASystemCompositor),
+            ),
             (
                 shell(in_session("3"), 1000),
                 Err(DisplayProblem::AnotherSession),

@@ -151,6 +151,7 @@ pub use imp::*;
 mod imp {
     use super::{parse_cmdline, parse_status, without_deleted, ProcStatus};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
@@ -193,6 +194,30 @@ mod imp {
                 let name = without_deleted(&exe);
                 name.len() < exe.len() && Path::new(name) == program
             })
+    }
+
+    /// Whether only root can have arranged the mounts process `pid` sees: its
+    /// mount namespace belongs to the service's own user namespace. One that
+    /// an ordinary user makes (`unshare -Urm`) belongs to a user namespace of
+    /// theirs, while one that systemd makes for a service (`PrivateTmp=`)
+    /// doesn't.
+    pub fn in_roots_mounts(pid: u32) -> bool {
+        // `_IO(0xb7, 0x1)`, Linux 4.9: the user namespace that owns this one.
+        const NS_GET_USERNS: u32 = 0xb701;
+        let Ok(mounts) = std::fs::File::open(format!("/proc/{pid}/ns/mnt")) else {
+            return false;
+        };
+        // SAFETY: `mounts` is open, and this request takes no argument.
+        let fd = unsafe { libc::ioctl(mounts.as_raw_fd(), NS_GET_USERNS as _) };
+        if fd < 0 {
+            return false;
+        }
+        // SAFETY: just opened, and nothing else owns it.
+        let owner = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        match (owner.metadata(), std::fs::metadata("/proc/self/ns/user")) {
+            (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+            _ => false,
+        }
     }
 
     /// When a process started, in clock ticks since boot.
