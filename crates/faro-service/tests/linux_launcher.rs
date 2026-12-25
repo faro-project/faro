@@ -118,6 +118,15 @@ struct Running(Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
+        // Asked first: an X server then takes its socket and lock away.
+        // SAFETY: a signal to a child that has not been collected.
+        unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+        for _ in 0..100 {
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -341,14 +350,11 @@ impl Drop for Rig {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_millis(50));
-        for d in std::fs::read_dir(&self.slice)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let _ = std::fs::remove_dir(d.path());
-        }
-        let _ = std::fs::remove_dir(&self.slice);
+        let slice = self.slice.to_str().unwrap();
+        run(
+            "find",
+            &[slice, "-depth", "-type", "d", "-exec", "rmdir", "{}", ";"],
+        );
         let _ = std::fs::remove_dir(self.slice.parent().unwrap());
         run("userdel", &["-f", &self.user.name]);
     }
