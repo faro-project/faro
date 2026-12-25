@@ -55,9 +55,12 @@
 //! * Any system program passes as a compositor: a headless one, or an
 //!   interpreter (`python3`) with a script of the member's that listens at
 //!   such a socket.
-//! * A file counts as the system's by its owner and mode. Whether a member
-//!   can have a disk of their own mounted that holds one like that, called
-//!   `Xorg`, was not looked into.
+//! * A file counts as the system's by its owner and mode, and its name is
+//!   believed if root alone could mount it there. Whether a member can have
+//!   a disk of their own mounted by the system that holds such a file,
+//!   called `Xorg`, was not looked into. Where the kernel lets people make
+//!   hard links to files of others (`fs.protected_hardlinks=0`;
+//!   distributions set 1), a link to `Xvfb` called `Xorg` would pass.
 //! * The check is made when the agent starts. An X server that dies ends the
 //!   session; an agent that connects again is not checked again.
 
@@ -73,10 +76,11 @@ pub struct ServerProcess {
     /// The account that started it (its real uid).
     pub uid: u32,
     /// The file it runs, if that is a file of root's nobody else can change
-    /// and its name can be believed: the service sees the same file under
-    /// it, or, if an update has replaced the file, the program is where only
-    /// root can mount things. (A member can give a program any name in a
-    /// mount namespace of their own.)
+    /// and its name can be believed. A member can give a program any name in
+    /// a mount namespace of their own, and start it from outside too. So
+    /// both the process and the mount its file is on must be where only root
+    /// can mount things, and the service must see the same file under the
+    /// name, unless an update has replaced it.
     pub program: Option<PathBuf>,
     /// Where its control group puts it.
     pub home: Option<Home>,
@@ -425,7 +429,7 @@ mod imp {
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
 
     impl DisplayFacts for RealFiles {
@@ -519,21 +523,30 @@ mod imp {
     }
 
     /// See [`ServerProcess::program`]. A file that an update has since
-    /// replaced still counts, under the name it had. Nothing is there to
-    /// compare it with, and " (deleted)" can just as well be part of a name,
-    /// so that name is believed only from root's own mounts.
+    /// replaced still counts, under the name it had: nothing is there to
+    /// compare it with. The comparison alone wouldn't do for the others
+    /// either, since what is under the name can be the member's link to the
+    /// same file.
     fn system_program(pid: u32) -> Option<PathBuf> {
-        let exe = format!("/proc/{pid}/exe");
-        let link = std::fs::read_link(&exe).ok()?;
-        let file = std::fs::metadata(&exe).ok()?;
-        if integrity::mode_problem(file.uid(), file.mode()).is_some() {
+        // Opened once, so that all of this is about one file.
+        let exe = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(format!("/proc/{pid}/exe"))
+            .ok()?;
+        let file = exe.metadata().ok()?;
+        if integrity::mode_problem(file.uid(), file.mode()).is_some()
+            || !procfs::in_roots_mounts(pid, &exe)
+        {
             return None;
         }
+        let link = std::fs::read_link(format!("/proc/self/fd/{}", exe.as_raw_fd())).ok()?;
         let link = link.to_str()?;
         let name = Path::new(procfs::without_deleted(link));
         let replaced = name.as_os_str().len() < link.len();
-        (procfs::runs_file(pid, name) || (replaced && procfs::in_roots_mounts(pid)))
-            .then(|| name.to_owned())
+        let same = std::fs::metadata(name)
+            .is_ok_and(|seen| (seen.dev(), seen.ino()) == (file.dev(), file.ino()));
+        (same || replaced).then(|| name.to_owned())
     }
 
     #[cfg(test)]

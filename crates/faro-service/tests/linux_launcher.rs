@@ -922,19 +922,61 @@ async fn a_name_from_the_members_own_mounts_is_not_believed() {
         eprintln!("half skipped: an ordinary user can't make namespaces here");
         return;
     }
-    for (session, name) in [("3", "Xorg"), ("4", "Xorg (deleted)")] {
-        let mount = format!(
-            "mount -t tmpfs t /mnt && touch '/mnt/{name}' && \
-             mount --bind /usr/bin/Xvfb '/mnt/{name}' && exec '/mnt/{name}' \"$@\""
-        );
-        let command = ["/usr/bin/unshare", "-Urm", "sh", "-c", &mount, "sh"];
-        let (x, _) = rig.xvfb_by(&format!("session-{session}.scope"), &command, &[]);
-        let exe = std::fs::read_link(format!("/proc/{}/exe", x.0.id())).unwrap();
-        assert_eq!(exe, Path::new("/mnt").join(name));
-        rig.logind.log_in(rig.session(session)).await;
-        let _running = launch(l.clone());
-        rig.no_agent(session).await;
+    // `Xvfb` called `name` in the directory `at`, seen only in a mount
+    // namespace of the member's own, where `then` runs.
+    let mounted = |at: &str, name: &str, then: &str| {
+        format!(
+            "mount -t tmpfs t '{at}' && touch '{at}/{name}' && \
+             mount --bind /usr/bin/Xvfb '{at}/{name}' && {then}"
+        )
+    };
+    let unshare = ["/usr/bin/unshare", "-Urm", "sh", "-c"];
+
+    // The whole server runs in there. The last one's name leads the service
+    // to the same file by a link.
+    let linked = rig.user.home.join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/Xvfb", linked.join("Xorg")).unwrap();
+    let linked = linked.to_str().unwrap();
+    for (session, at, name) in [
+        ("3", "/mnt", "Xorg"),
+        ("4", "/mnt", "Xorg (deleted)"),
+        ("5", linked, "Xorg"),
+    ] {
+        let script = mounted(at, name, &format!("exec '{at}/{name}' \"$@\""));
+        let command = [&unshare[..], &[&script, "sh"]].concat();
+        refused(&rig, &l, session, &command, &Path::new(at).join(name)).await;
     }
+
+    // Only the mount is in there: the server is started from outside.
+    for (session, at, name) in [
+        ("6", "/mnt", "Xorg"),
+        ("7", "/mnt", "Xorg (deleted)"),
+        ("8", linked, "Xorg"),
+    ] {
+        let script = mounted(at, name, "echo ready && exec sleep 600");
+        let args = [&unshare[1..], &[&script]].concat();
+        let group = format!("session-{session}.scope");
+        let mut holder = rig.start(&group, Path::new(unshare[0]), &args, Stdio::piped());
+        let mut line = String::new();
+        BufReader::new(holder.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        let command = format!("/proc/{}/root{at}/{name}", holder.0.id());
+        refused(&rig, &l, session, &[&command], &Path::new(at).join(name)).await;
+    }
+}
+
+/// No agent is started on the X server `command` starts, whose file the
+/// kernel calls `exe`.
+async fn refused(rig: &Rig, l: &AgentLauncher, session: &str, command: &[&str], exe: &Path) {
+    let (x, _) = rig.xvfb_by(&format!("session-{session}.scope"), command, &[]);
+    let link = std::fs::read_link(format!("/proc/{}/exe", x.0.id())).unwrap();
+    assert_eq!(link, exe);
+    rig.logind.log_in(rig.session(session)).await;
+    let _running = launch(l.clone());
+    rig.no_agent(session).await;
 }
 
 /// The IPC source is told that the service replaced an agent, so that nobody

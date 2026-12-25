@@ -74,6 +74,22 @@ pub fn parse_fdinfo_pid(text: &str) -> Option<i64> {
         .and_then(|v| v.trim().parse().ok())
 }
 
+/// The mount an open file is on, from `/proc/self/fdinfo/<fd>` (`mnt_id:`).
+pub fn parse_fdinfo_mount(text: &str) -> Option<u32> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("mnt_id:"))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// Whether `/proc/<pid>/mountinfo` lists the mount `id`: the first field of
+/// a line. The paths in it need not be UTF-8.
+pub fn lists_mount(mountinfo: &[u8], id: u32) -> bool {
+    let id = id.to_string();
+    mountinfo
+        .split(|b| *b == b'\n')
+        .any(|l| l.split(|b| *b == b' ').next() == Some(id.as_bytes()))
+}
+
 /// Whether `/proc/<pid>/cgroup` says `text` for a process in the agent scope
 /// the service made for session `session` of account `uid`. The whole path
 /// must match: below `user@<uid>.service` the member can make groups of any
@@ -149,8 +165,12 @@ pub use imp::*;
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{parse_cmdline, parse_status, without_deleted, ProcStatus};
+    use super::{
+        lists_mount, parse_cmdline, parse_fdinfo_mount, parse_status, without_deleted, ProcStatus,
+    };
     use std::collections::{BTreeMap, BTreeSet};
+    use std::fs::File;
+    use std::io::Read as _;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
@@ -196,15 +216,41 @@ mod imp {
             })
     }
 
-    /// Whether only root can have arranged the mounts process `pid` sees: its
-    /// mount namespace belongs to the service's own user namespace. One that
-    /// an ordinary user makes (`unshare -Urm`) belongs to a user namespace of
-    /// theirs, while one that systemd makes for a service (`PrivateTmp=`)
-    /// doesn't.
-    pub fn in_roots_mounts(pid: u32) -> bool {
+    /// Whether only root can have arranged where `program`, the file process
+    /// `pid` runs, is mounted: the process's mount namespace belongs to the
+    /// service's own user namespace, and the file's mount is in it.
+    ///
+    /// A mount namespace that an ordinary user makes (`unshare -Urm`) belongs
+    /// to a user namespace of theirs, while one that systemd makes for a
+    /// service (`PrivateTmp=`) doesn't. Asking about the process alone isn't
+    /// enough: one outside can run a file in there, through
+    /// `/proc/<pid of one inside>/root`.
+    pub fn in_roots_mounts(pid: u32, program: &File) -> bool {
+        let Ok(info) =
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", program.as_raw_fd()))
+        else {
+            return false;
+        };
+        // An open `mountinfo` stays with the namespace the process was in,
+        // and nobody comes back to root's from one of their own. So if it is
+        // in root's after this, the table is root's.
+        let Ok(mut table) = File::open(format!("/proc/{pid}/mountinfo")) else {
+            return false;
+        };
+        if !in_roots_namespace(pid) {
+            return false;
+        }
+        let mut mounts = Vec::new();
+        table.read_to_end(&mut mounts).is_ok()
+            && parse_fdinfo_mount(&info).is_some_and(|id| lists_mount(&mounts, id))
+    }
+
+    /// Whether the mount namespace of process `pid` belongs to the service's
+    /// own user namespace.
+    fn in_roots_namespace(pid: u32) -> bool {
         // `_IO(0xb7, 0x1)`, Linux 4.9: the user namespace that owns this one.
         const NS_GET_USERNS: u32 = 0xb701;
-        let Ok(mounts) = std::fs::File::open(format!("/proc/{pid}/ns/mnt")) else {
+        let Ok(mounts) = File::open(format!("/proc/{pid}/ns/mnt")) else {
             return false;
         };
         // SAFETY: `mounts` is open, and this request takes no argument.
@@ -213,7 +259,7 @@ mod imp {
             return false;
         }
         // SAFETY: just opened, and nothing else owns it.
-        let owner = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let owner = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         match (owner.metadata(), std::fs::metadata("/proc/self/ns/user")) {
             (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
             _ => false,
@@ -329,6 +375,24 @@ mod tests {
         );
         assert_eq!(parse_fdinfo_pid("Pid:\t-1\n"), Some(-1));
         assert_eq!(parse_fdinfo_pid("pos:\t0\n"), None);
+    }
+
+    #[test]
+    fn mounts() {
+        let info = "pos:\t0\nflags:\t012100000\nmnt_id:\t23\nino:\t23\n";
+        assert_eq!(parse_fdinfo_mount(info), Some(23));
+        assert_eq!(parse_fdinfo_mount("pos:\t0\n"), None);
+        let table = b"23 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                      231 23 0:5 /24 /\xff rw - tmpfs 45 rw\n";
+        for (id, want) in [
+            (23, true),
+            (231, true),
+            (1, false),
+            (24, false),
+            (45, false),
+        ] {
+            assert_eq!(lists_mount(table, id), want, "{id}");
+        }
     }
 
     #[test]
