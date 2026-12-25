@@ -139,7 +139,9 @@ impl OffRule {
 #[cfg(target_os = "linux")]
 pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
 #[cfg(target_os = "linux")]
-pub(crate) use backend::{monitor_positions, shell, DISPLAY_CONFIG, DISPLAY_CONFIG_PATH};
+pub(crate) use backend::{
+    bus_answers, no_such_connection, shell, Monitors, DISPLAY_CONFIG, DISPLAY_CONFIG_PATH,
+};
 
 #[cfg(target_os = "linux")]
 mod backend {
@@ -320,32 +322,135 @@ mod backend {
         Properties,
     );
 
-    /// Where each of the session's monitors is in GNOME's layout, in the
-    /// coordinates the screen-cast portal uses for its streams; mirrored
-    /// monitors are one entry. Asked of Mutter in the system's own GNOME
-    /// Shell ([`shell`]).
-    pub(crate) async fn monitor_positions(
-        conn: &zbus::Connection,
-        shell_programs: &[PathBuf],
-    ) -> Result<Vec<(i32, i32)>, String> {
-        let owner = shell(conn, shell_programs).await?;
-        let call = conn.call_method(
-            Some(owner.as_str()),
-            DISPLAY_CONFIG_PATH,
-            Some(DISPLAY_CONFIG),
-            "GetCurrentState",
-            &(),
-        );
-        let answer = match tokio::time::timeout(CALL_TIMEOUT, call).await {
-            Ok(Ok(m)) => m,
-            Ok(Err(e)) => return Err(format!("GetCurrentState: {e}")),
-            Err(_) => return Err("GetCurrentState: no answer".into()),
-        };
-        let (_serial, _monitors, logical, _properties): CurrentState = answer
-            .body()
-            .deserialize()
-            .map_err(|e| format!("GetCurrentState: {e}"))?;
-        Ok(logical.into_iter().map(|m| (m.0, m.1)).collect())
+    /// Asks the system's own GNOME Shell where the session's monitors are,
+    /// and remembers which connection that is ([`shell`]). Once found it is
+    /// asked for as long as it is there: a program that takes
+    /// `org.gnome.Shell` afterwards, which the shell allows, changes
+    /// nothing.
+    pub(crate) struct Monitors {
+        bus_address: Option<String>,
+        shell_programs: Vec<PathBuf>,
+        conn: Option<zbus::Connection>,
+        /// The shell's address on `conn`'s bus.
+        shell: Option<OwnedUniqueName>,
+    }
+
+    /// Why [`Monitors`] got no answer.
+    enum NotAsked {
+        /// The shell that was remembered has left the bus.
+        Gone,
+        /// The bus failed.
+        Bus(String),
+        Other(String),
+    }
+
+    impl Monitors {
+        pub(crate) fn new(bus_address: Option<String>, shell_programs: Vec<PathBuf>) -> Self {
+            Monitors {
+                bus_address,
+                shell_programs,
+                conn: None,
+                shell: None,
+            }
+        }
+
+        /// Where each monitor is in GNOME's layout, in the coordinates the
+        /// screen-cast portal uses for its streams; mirrored monitors are
+        /// one entry. A caller that gives up waiting loses nothing: the
+        /// shell stays the one that is asked.
+        pub(crate) async fn positions(&mut self) -> Result<Vec<(i32, i32)>, String> {
+            // Twice at most: a bus or a shell that was replaced since the
+            // last question is looked up again.
+            let mut again = true;
+            loop {
+                match self.ask().await {
+                    Ok(positions) => return Ok(positions),
+                    Err(NotAsked::Gone) if again => self.shell = None,
+                    Err(NotAsked::Bus(_)) if again => {
+                        self.conn = None;
+                        self.shell = None;
+                    }
+                    Err(NotAsked::Gone) => return Err("GNOME Shell is gone".into()),
+                    Err(NotAsked::Bus(why) | NotAsked::Other(why)) => return Err(why),
+                }
+                again = false;
+            }
+        }
+
+        async fn ask(&mut self) -> Result<Vec<(i32, i32)>, NotAsked> {
+            let conn = match &self.conn {
+                Some(c) => c.clone(),
+                None => {
+                    let builder = match self.bus_address.as_deref() {
+                        None => zbus::connection::Builder::session(),
+                        Some(a) => zbus::connection::Builder::address(a),
+                    };
+                    let conn = match builder {
+                        Ok(b) => b.build().await,
+                        Err(e) => Err(e),
+                    }
+                    .map_err(|e| NotAsked::Bus(format!("session bus: {e}")))?;
+                    self.conn.insert(conn).clone()
+                }
+            };
+            let to = match &self.shell {
+                Some(s) => s.clone(),
+                None => match shell(&conn, &self.shell_programs).await {
+                    Ok(s) => self.shell.insert(s).clone(),
+                    Err(why) => {
+                        // A dead connection also says of every name that
+                        // nobody has it. The bus itself answers while there
+                        // is one.
+                        bus_answers(&conn).await.map_err(NotAsked::Bus)?;
+                        return Err(NotAsked::Other(why));
+                    }
+                },
+            };
+            let answer = conn
+                .call_method(
+                    Some(to.as_str()),
+                    DISPLAY_CONFIG_PATH,
+                    Some(DISPLAY_CONFIG),
+                    "GetCurrentState",
+                    &(),
+                )
+                .await
+                .map_err(|e| match &e {
+                    zbus::Error::MethodError(name, _, _) if no_such_connection(name) => {
+                        NotAsked::Gone
+                    }
+                    zbus::Error::MethodError(..) => {
+                        NotAsked::Other(format!("GetCurrentState: {e}"))
+                    }
+                    _ => NotAsked::Bus(format!("GetCurrentState: {e}")),
+                })?;
+            let (_serial, _monitors, logical, _properties): CurrentState = answer
+                .body()
+                .deserialize()
+                .map_err(|e| NotAsked::Other(format!("GetCurrentState: {e}")))?;
+            Ok(logical.into_iter().map(|m| (m.0, m.1)).collect())
+        }
+    }
+
+    /// Whether an error from a call to a connection's own address says that
+    /// the connection has left the bus.
+    pub(crate) fn no_such_connection(error: &str) -> bool {
+        matches!(
+            error,
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                // The bus's answer when the program leaves before it answers.
+                | "org.freedesktop.DBus.Error.NoReply"
+        )
+    }
+
+    /// Ask the bus itself something: an error when the connection is dead.
+    pub(crate) async fn bus_answers(conn: &zbus::Connection) -> Result<(), String> {
+        let ask = async { zbus::fdo::DBusProxy::new(conn).await?.get_id().await };
+        match ask.await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!("session bus: {e}")),
+        }
     }
 
     /// Ask the shell to switch the extension on. Whether the shell knows

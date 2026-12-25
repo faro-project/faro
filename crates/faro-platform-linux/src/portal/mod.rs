@@ -88,6 +88,7 @@ mod backend {
     use super::helper::{Helper, Share};
     use super::rules::{Answer, PortalError, Rules, RESTORE_CHECK_EVERY, TOKEN_LOST_AFTER};
     use super::{proto, PERMISSION};
+    use crate::gnome::Monitors;
     use crate::pixels::Scaled;
 
     /// What reads a share's streams. [`crate::pipewire::Reader`], or a
@@ -423,6 +424,12 @@ mod backend {
         options: Options,
         mut stopped: watch::Receiver<bool>,
     ) {
+        // At once, while the shell most likely still has its name.
+        let mut known = Known::new(&options);
+        tokio::select! {
+            () = known.look() => {}
+            _ = stopped.wait_for(|s| *s) => return,
+        }
         // The service says which token it holds right after the agent
         // connects. Asking before it has would show the dialog to someone
         // who has already answered it.
@@ -438,7 +445,6 @@ mod backend {
             );
         }
         let mut rules = Rules::new();
-        let mut known = None;
         loop {
             match round(
                 shared,
@@ -464,44 +470,51 @@ mod backend {
     const OUTPUTS_LIMIT: Duration = Duration::from_secs(5);
 
     /// Where the session's monitors are, as the desktop last said.
-    type Known = Option<Vec<(i32, i32)>>;
+    struct Known {
+        /// Whom to ask; nobody when the monitors aren't looked at.
+        monitors: Option<Monitors>,
+        last: Option<Vec<(i32, i32)>>,
+    }
 
-    /// The session's monitors that `streams` don't show, as display ids.
-    /// When the desktop can't be asked now, the monitors it named last
-    /// (`known`) are compared: a member who gets in the way of the question
-    /// must not make a missing monitor go away. None when the monitors
-    /// aren't looked at or were never known: nothing is guessed. Asked on a
-    /// bus connection of the agent's own, made for the question.
-    async fn monitors_left_out(
-        streams: &[proto::Stream],
-        options: &Options,
-        known: &mut Known,
-    ) -> Vec<u32> {
-        let Outputs::Mutter(shell_programs) = &options.outputs else {
-            return Vec::new();
-        };
-        let ask = async {
-            let builder = match options.bus_address.as_deref() {
-                None => zbus::connection::Builder::session(),
-                Some(a) => zbus::connection::Builder::address(a),
-            }
-            .map_err(|e| format!("session bus: {e}"))?;
-            let conn = builder
-                .build()
-                .await
-                .map_err(|e| format!("session bus: {e}"))?;
-            crate::gnome::monitor_positions(&conn, shell_programs).await
-        };
-        let answer = tokio::time::timeout(OUTPUTS_LIMIT, ask)
-            .await
-            .unwrap_or_else(|_| Err("no answer in time".into()));
-        match answer {
-            Ok(outputs) => *known = Some(outputs),
-            Err(why) => {
-                tracing::debug!(%why, "cannot list the session's monitors; going by the last list");
+    impl Known {
+        fn new(options: &Options) -> Known {
+            Known {
+                monitors: match &options.outputs {
+                    Outputs::NotChecked => None,
+                    Outputs::Mutter(shell_programs) => Some(Monitors::new(
+                        options.bus_address.clone(),
+                        shell_programs.clone(),
+                    )),
+                },
+                last: None,
             }
         }
-        let Some(outputs) = known else {
+
+        /// Ask. When the desktop can't be asked now, what it said last
+        /// stands: a member who gets in the way of the question must not
+        /// make a missing monitor go away.
+        async fn look(&mut self) {
+            let Some(monitors) = &mut self.monitors else {
+                return;
+            };
+            let answer = tokio::time::timeout(OUTPUTS_LIMIT, monitors.positions())
+                .await
+                .unwrap_or_else(|_| Err("no answer in time".into()));
+            match answer {
+                Ok(outputs) => self.last = Some(outputs),
+                Err(why) => {
+                    tracing::debug!(%why, "cannot list the session's monitors; going by the last list");
+                }
+            }
+        }
+    }
+
+    /// The session's monitors that `streams` don't show, as display ids.
+    /// None when the monitors aren't looked at or were never known: nothing
+    /// is guessed.
+    async fn monitors_left_out(streams: &[proto::Stream], known: &mut Known) -> Vec<u32> {
+        known.look().await;
+        let Some(outputs) = &known.last else {
             return Vec::new();
         };
         let missing = proto::left_out(outputs, &proto::usable(streams));
@@ -525,6 +538,14 @@ mod backend {
         known: &mut Known,
         stopped: &mut watch::Receiver<bool>,
     ) -> Round {
+        if known.last.is_none() {
+            // The dialog can stay open for long, and in the meantime
+            // another program can take the shell's name.
+            tokio::select! {
+                () = known.look() => {}
+                _ = stopped.wait_for(|s| *s) => return Round::Stop,
+            }
+        }
         let token = tokens.current().flatten();
         rules.asking();
         if token.is_none() {
@@ -596,7 +617,7 @@ mod backend {
             "the screen is shared"
         );
         let left_out = tokio::select! {
-            l = monitors_left_out(&share.streams, options, known) => l,
+            l = monitors_left_out(&share.streams, known) => l,
             // Seen again below, where the share is closed.
             _ = stopped.wait_for(|s| *s) => Vec::new(),
         };
@@ -631,7 +652,7 @@ mod backend {
             if outputs_checked.elapsed() >= options.outputs_check_every {
                 outputs_checked = Instant::now();
                 tokio::select! {
-                    left_out = monitors_left_out(&share.streams, options, known) => {
+                    left_out = monitors_left_out(&share.streams, known) => {
                         shared.update(|s| s.left_out = left_out);
                     }
                     _ = stopped.wait_for(|s| *s) => break None,

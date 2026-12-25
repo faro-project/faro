@@ -252,6 +252,31 @@ fn a_program_that_takes_mutters_names_changes_nothing() {
     assert!(shell.with(|s| s.idle_calls) > 0);
 }
 
+/// GNOME Shell lets any program take its own name, too. A member can also
+/// make it hang (stop its process) for as long as they like.
+#[test]
+fn a_shell_whose_name_was_taken_is_still_the_one_asked() {
+    let Some(c) = Computer::start() else { return };
+    let shell = FakeShell::start(&c.session, false, false);
+    let s = c.state(gnome());
+    read(&s);
+    let _thief = Impostor::take(&c.session, &["org.gnome.Shell"], |s| {
+        s.idle_ms = 86_400_000;
+        s.power_save = 3;
+        s.locked = true;
+    });
+    c.hint(true);
+    wait_until("the hint is read", || s.observed().judged.contradicted);
+    assert!(s.idle_secs() < 5 && !s.display_asleep() && !s.is_locked());
+
+    shell.with(|s| s.silent = true);
+    std::thread::sleep(STALE * 2);
+    assert!(s.idle_secs() < 5 && !s.display_asleep());
+    shell.with(|s| s.silent = false);
+    wait_until("the shell answers", || s.observed().judged.contradicted);
+    assert!(s.idle_secs() < 5 && !s.display_asleep() && !s.is_locked());
+}
+
 #[test]
 fn a_shell_that_is_not_the_systems_is_not_asked() {
     let Some(c) = Computer::start() else { return };

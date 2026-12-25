@@ -423,8 +423,6 @@ fn a_left_out_monitor_stays_so_when_the_desktop_cannot_be_asked() {
     let _portal = FakePortal::start(&bus, &[LEFT]);
     let mut b = backend(&bus, None, with_outputs);
     assert_eq!(reds(&b.frames_soon()), vec![41]);
-    // The backend looks once a second at most.
-    const LOOKED_AGAIN: Duration = Duration::from_millis(1500);
     // Another program takes Mutter's name and lists only the left one.
     // (It runs in this test's process, so its file doesn't give it away.)
     let _thief = Impostor::take(&bus, &MUTTER_NAMES, |s| s.monitors = vec![LEFT.position]);
@@ -440,6 +438,121 @@ fn a_left_out_monitor_stays_so_when_the_desktop_cannot_be_asked() {
     drop(shell);
     std::thread::sleep(LOOKED_AGAIN);
     assert!(captures_until_failing(&mut b), "the last list stands");
+}
+
+/// How often the backend looks, and a little more.
+const LOOKED_AGAIN: Duration = Duration::from_millis(1500);
+
+const HOLD_ON: &str = "FARO_TEST_HOLD_THE_SHELLS_NAME_ON";
+
+/// Not a test: the program that [`a_script_takes_the_shells_name`] starts.
+#[test]
+#[ignore = "another program, which holds org.gnome.Shell"]
+fn holds_the_shells_name() {
+    let Ok(address) = std::env::var(HOLD_ON) else {
+        return;
+    };
+    let bus = zbus::blocking::connection::Builder::address(address.as_str())
+        .and_then(|b| b.build())
+        .expect("the bus");
+    let flags = zbus::fdo::RequestNameFlags::ReplaceExisting;
+    bus.request_name_with_flags("org.gnome.Shell", flags.into())
+        .expect("the name");
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// A program that ends with the test.
+struct Script(std::process::Child, #[allow(dead_code)] tempfile::TempDir);
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The member runs a program, visibly not GNOME Shell (this one, from
+/// another file), that takes `org.gnome.Shell`. GNOME Shell lets it.
+fn a_script_takes_the_shells_name(bus: &Bus, shell: &FakeShell) -> Script {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let file = dir.path().join("script");
+    std::fs::copy(std::env::current_exe().expect("this program"), &file).expect("a copy");
+    let mut command = Command::new(&file);
+    common::die_with_the_test(&mut command);
+    let child = command
+        .args(["--ignored", "--exact", "holds_the_shells_name"])
+        .env(HOLD_ON, &bus.address)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the script");
+    let script = Script(child, dir);
+    wait_until("the name is taken", || !shell.has_its_name());
+    script
+}
+
+/// GNOME Shell lets any program take `org.gnome.Shell`, and answers on its
+/// own connection as before.
+#[test]
+fn a_monitor_plugged_in_while_the_shells_name_is_taken_is_left_out() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position]);
+    let _portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, with_outputs);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    std::thread::sleep(LOOKED_AGAIN);
+    let script = a_script_takes_the_shells_name(&bus, &shell);
+    shell.with(|s| s.monitors.push(RIGHT.position));
+    std::thread::sleep(LOOKED_AGAIN);
+    assert!(captures_until_failing(&mut b), "the shell is still asked");
+    drop((b, script));
+
+    // A program the agent can't tell from the shell by its file.
+    shell.with(|s| s.monitors = vec![LEFT.position]);
+    wait_until("the shell has its name back", || shell.has_its_name());
+    let mut b = backend(&bus, None, with_outputs);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    std::thread::sleep(LOOKED_AGAIN);
+    let _thief = Impostor::take(&bus, &["org.gnome.Shell"], |s| {
+        s.monitors = vec![LEFT.position];
+    });
+    shell.with(|s| s.monitors.push(RIGHT.position));
+    std::thread::sleep(LOOKED_AGAIN);
+    assert!(captures_until_failing(&mut b), "the shell is still asked");
+}
+
+/// The dialog can stay open for as long as the member likes.
+#[test]
+fn the_shell_is_known_before_the_dialog_is_answered() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position, RIGHT.position]);
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let mut b = backend(&bus, None, with_outputs);
+    portal.wait_for_dialog();
+    let _script = a_script_takes_the_shells_name(&bus, &shell);
+    portal.answer(true);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    assert!(captures_until_failing(&mut b), "the shell is still asked");
+}
+
+/// The one that is remembered is looked up again when it has ended.
+#[test]
+fn another_shell_is_asked_once_the_first_is_gone() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position]);
+    let _portal = FakePortal::start(&bus, &[LEFT]);
+    let mut b = backend(&bus, None, with_outputs);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    std::thread::sleep(LOOKED_AGAIN);
+    drop(shell);
+    let shell = FakeShell::start(&bus, false, false);
+    shell.with(|s| s.monitors = vec![LEFT.position, RIGHT.position]);
+    std::thread::sleep(LOOKED_AGAIN);
+    assert!(captures_until_failing(&mut b), "the new shell is asked");
 }
 
 #[test]

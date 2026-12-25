@@ -10,8 +10,8 @@
 //! It is Mutter, too: the monitors, the display's power saving
 //! (`DisplayConfig`), the time without input (`IdleMonitor`) and the lock
 //! screen (`org.gnome.ScreenSaver`, on the shell's own connection), under
-//! names that any program may take from it, as from Mutter.
-//! [`Impostor`] takes them. [`FakeSaver`] is another desktop's screen saver.
+//! names that any program may take from it, as from Mutter, its own name
+//! among them. [`Impostor`] takes them. [`FakeSaver`] is another desktop's screen saver.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -257,7 +257,7 @@ impl FakeShell {
             .expect("a runtime");
         let conn = rt
             .block_on(async {
-                let mut b = mutter(
+                let conn = mutter(
                     zbus::connection::Builder::address(bus.address.as_str())?,
                     &state,
                 )?
@@ -273,14 +273,14 @@ impl FakeShell {
                         state: state.clone(),
                     },
                 )?
-                .name(gnome::SHELL_NAME)?;
-                if on {
-                    b = b.name(gnome::BUS_NAME)?;
-                }
-                let conn = b.build().await?;
-                for name in MUTTER_NAMES {
+                .build()
+                .await?;
+                for name in [gnome::SHELL_NAME].into_iter().chain(MUTTER_NAMES) {
                     let flag = zbus::fdo::RequestNameFlags::AllowReplacement;
                     conn.request_name_with_flags(name, flag.into()).await?;
+                }
+                if on {
+                    conn.request_name(gnome::BUS_NAME).await?;
                 }
                 Ok::<_, zbus::Error>(conn)
             })
@@ -290,6 +290,16 @@ impl FakeShell {
 
     pub fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.state.lock().unwrap())
+    }
+
+    /// Whether this shell, and nobody else, has the name `org.gnome.Shell`.
+    pub fn has_its_name(&self) -> bool {
+        self.rt.block_on(async {
+            let bus = zbus::fdo::DBusProxy::new(&self.conn).await.expect("a bus");
+            let name = gnome::SHELL_NAME.try_into().expect("a name");
+            let owner = bus.get_name_owner(name).await.ok();
+            owner.as_ref().map(|o| o.as_str()) == self.conn.unique_name().map(|n| n.as_str())
+        })
     }
 
     /// Another window comes to the front (or its title changes).

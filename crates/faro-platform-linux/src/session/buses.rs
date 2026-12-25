@@ -17,8 +17,6 @@ use super::{Hints, Word, SCREEN_SAVERS};
 use crate::front::{owner_of, pause};
 use crate::{gnome, kde, procfs};
 
-const BUS: &str = "org.freedesktop.DBus";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
 const LOGIND: &str = "org.freedesktop.login1";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
@@ -98,10 +96,7 @@ where
     {
         Ok(m) => Ok(Answer::Reply(m)),
         Err(zbus::Error::MethodError(name, _, _)) => Ok(match name.as_str() {
-            "org.freedesktop.DBus.Error.ServiceUnknown"
-            | "org.freedesktop.DBus.Error.NameHasNoOwner"
-            // The bus's answer when the program leaves before it answers.
-            | "org.freedesktop.DBus.Error.NoReply" => Answer::Gone,
+            gone if gnome::no_such_connection(gone) => Answer::Gone,
             "org.freedesktop.DBus.Error.UnknownMethod"
             | "org.freedesktop.DBus.Error.UnknownObject"
             | "org.freedesktop.DBus.Error.UnknownInterface" => Answer::Missing,
@@ -316,7 +311,10 @@ async fn follow_desktop(board: &Board, options: &Options, mut stopped: watch::Re
             }
             Err(_) => {
                 tracing::debug!("the desktop doesn't answer");
-                if board.is_silent(Side::Desktop) {
+                // Only a dead connection is given up. A compositor that
+                // hangs is still the one to ask: a member can stop its
+                // process while another program holds its name.
+                if board.is_silent(Side::Desktop) && !asker.bus_answers().await {
                     asker.drop_link();
                 }
             }
@@ -346,6 +344,13 @@ impl Asker<'_> {
         self.link.conn = None;
         // The address belongs to that bus.
         self.compositor = None;
+    }
+
+    async fn bus_answers(&self) -> bool {
+        match &self.link.conn {
+            Some(c) => matches!(timeout(self.limit, gnome::bus_answers(c)).await, Ok(Ok(()))),
+            None => false,
+        }
     }
 
     /// One round; `None` when it came to nothing. An error: the bus failed.
@@ -412,7 +417,7 @@ impl Asker<'_> {
             Err(why) => {
                 // A dead connection also says of every name that nobody has
                 // it. The bus itself answers while there is one.
-                call(conn, BUS, BUS_PATH, BUS, "GetId", &()).await?;
+                gnome::bus_answers(conn).await?;
                 if self.nobody.as_ref() != Some(&why) {
                     // Usual on X11, and while a desktop starts or ends.
                     if why.contains("held by") {
