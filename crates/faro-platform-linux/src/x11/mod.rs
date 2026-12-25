@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | `ScreenCapture` | [`capture`] | `ShmGetImage` of the root window, one frame for each RandR monitor; `GetImage` without shared memory |
 //! | `ForegroundInfo` | [`foreground`] | `_NET_ACTIVE_WINDOW`, the window's `WM_CLASS` and title, its process from the X server |
-//! | `SessionState` | [`session`] | the screen saver extension's idle time, DPMS, logind's lock hint |
+//! | `SessionState` | [`session`] | the screen saver extension's idle time, DPMS, and [`crate::session`] for lock and sleep |
 //! | `TamperSignals` | [`X11Tamper`] | a display that keeps failing while others capture |
 //!
 //! The X protocol is spoken in Rust (`x11rb`), so the agent links no X

@@ -206,6 +206,12 @@ impl FakeLogind {
             .expect("emit a signal");
     }
 
+    /// The computer is about to sleep (`true`), or awake again.
+    pub async fn prepare_for_sleep(&self, start: bool) {
+        self.signal(PATH, MANAGER, "PrepareForSleep", &(start,))
+            .await;
+    }
+
     /// What goes wrong when session `id` is read from now on, if anything.
     pub fn trouble(&self, id: &str, what: Option<Trouble>) {
         match what {

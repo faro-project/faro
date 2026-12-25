@@ -7,30 +7,30 @@
 //! * **Display off:** DPMS (`DPMSInfo`): power management on, and the
 //!   display at a level other than "on". A server that can't do DPMS (a
 //!   virtual display) is never reported as off. Neither Xvfb nor Xorg's
-//!   dummy driver can do DPMS, so this has only run against servers that
-//!   say they can't: the request to one that can is untested (spike L14).
-//! * **Locked:** logind's `LockedHint` for the agent's session, where the
-//!   desktop sets it ([`crate::session`]); X itself has no notion of a
-//!   locked screen. A desktop whose locker doesn't tell logind is never
-//!   seen as locked, and captures of its lock screen are ordinary captures.
-//! * **Asleep:** the two clocks, as everywhere ([`crate::session`]).
+//!   dummy driver can do DPMS, so the "off" half is tested against a
+//!   stand-in X server only (`tests/x11_dpms.rs`; spike L14).
+//! * **Locked:** X itself has no notion of a locked screen. logind's
+//!   `LockedHint` for the agent's session, confirmed by the desktop, or the
+//!   desktop's screen saver saying that it is up ([`crate::session`]). A
+//!   locker that tells neither logind nor the session bus is not seen, and
+//!   captures of its lock screen are ordinary captures.
+//! * **Asleep:** as everywhere ([`crate::session`]).
 //!
 //! Each call is one round trip to the X server. A call that fails answers
 //! "not idle, display on".
 
-use faro_platform::session::{SessionSnapshot, SessionWatch};
 use faro_platform::{SessionChange, SessionState};
 use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
 use x11rb::protocol::screensaver::ConnectionExt as _;
 
 use super::conn::{Display, XError};
-use crate::session::{slept_now, LogindSessionState};
+use crate::session::{Desktop, IdleSource, LogindSessionState, Observed, Options, SessionFacts};
 
 /// [`SessionState`] for an X11 session.
 pub struct X11Session {
     display: Display,
-    logind: Option<LogindSessionState>,
-    watch: SessionWatch,
+    /// The lock, sleep and logind's hints.
+    state: LogindSessionState,
 }
 
 impl X11Session {
@@ -38,17 +38,36 @@ impl X11Session {
     /// (`XDG_SESSION_ID`), for the lock state; without one the session is
     /// never seen as locked.
     pub fn new(display: Display, logind_session: Option<&str>) -> X11Session {
-        // The X desktop's own idle time is read here, so Mutter is not asked.
-        let logind = logind_session.and_then(|id| LogindSessionState::start(id, false));
-        let baseline = SessionSnapshot {
-            locked: false,
-            display_asleep: false,
-            slept: slept_now(),
-        };
-        X11Session {
-            display,
-            logind,
-            watch: SessionWatch::new(baseline),
+        // The idle time and the display are read here.
+        X11Session::with(display, logind_session, Options::new(Desktop::x11()))
+    }
+
+    /// As [`X11Session::new`], with other buses or waits (tests).
+    pub fn with(display: Display, logind_session: Option<&str>, options: Options) -> X11Session {
+        let state = logind_session
+            .and_then(|id| LogindSessionState::start(id, options))
+            .unwrap_or_else(LogindSessionState::clocks_only);
+        X11Session { display, state }
+    }
+
+    /// What other parts of the agent may ask of the session.
+    pub fn facts(&self) -> SessionFacts {
+        self.state.facts()
+    }
+
+    /// What the buses said, for the session probe.
+    pub fn observed(&self) -> Observed {
+        self.state.observed()
+    }
+
+    /// Seconds without input, and who says so.
+    pub fn idle(&self) -> (u64, IdleSource) {
+        match self.x_idle_ms() {
+            Some(ms) => (u64::from(ms) / 1000, IdleSource::XServer),
+            None => {
+                let j = self.state.observed().judged;
+                (j.idle_secs, j.idle_source)
+            }
         }
     }
 
@@ -80,14 +99,11 @@ fn display_off(enabled: bool, level: DPMSMode) -> bool {
 
 impl SessionState for X11Session {
     fn idle_secs(&self) -> u64 {
-        match self.x_idle_ms() {
-            Some(ms) => u64::from(ms) / 1000,
-            None => self.logind.as_ref().map_or(0, |l| l.idle_secs()),
-        }
+        self.idle().0
     }
 
     fn is_locked(&self) -> bool {
-        self.logind.as_ref().is_some_and(|l| l.is_locked())
+        self.state.is_locked()
     }
 
     fn display_asleep(&self) -> bool {
@@ -107,12 +123,8 @@ impl SessionState for X11Session {
     }
 
     fn poll_changes(&mut self) -> Vec<SessionChange> {
-        let next = SessionSnapshot {
-            locked: self.is_locked(),
-            display_asleep: self.display_asleep(),
-            slept: slept_now(),
-        };
-        self.watch.observe(next)
+        let asleep = self.display_asleep();
+        self.state.changes_with_display(asleep)
     }
 }
 

@@ -114,13 +114,11 @@ mod worker {
                     {
                         Ok(rt) => rt.block_on(work(stopped)),
                         Err(e) => {
-                            tracing::error!(error = %e, "cannot start a runtime for the app in front");
+                            tracing::error!(error = %e, "cannot start a runtime for a backend");
                         }
                     }
                 })
-                .map_err(
-                    |e| tracing::error!(error = %e, "cannot start a thread for the app in front"),
-                )
+                .map_err(|e| tracing::error!(error = %e, "cannot start a thread for a backend"))
                 .ok();
             Arc::new(Worker {
                 stop,

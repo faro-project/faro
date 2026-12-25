@@ -216,6 +216,24 @@ mod imp {
             })
     }
 
+    /// Whether process `pid` runs a program of the system's, as an ordinary
+    /// user can tell: a file of root's below `/usr` that nobody else may
+    /// write to, and the one this process finds there itself. (In a mount
+    /// namespace of their own a member can put any file at any name, and a
+    /// filesystem of theirs can call it root's.) Not for a program that
+    /// hides itself: that is `false`.
+    pub fn runs_system_file(pid: u32) -> bool {
+        let proc = format!("/proc/{pid}/exe");
+        let (Ok(path), Ok(exe)) = (std::fs::read_link(&proc), std::fs::metadata(&proc)) else {
+            return false;
+        };
+        path.starts_with("/usr")
+            && exe.uid() == 0
+            && exe.mode() & 0o022 == 0
+            && std::fs::symlink_metadata(&path)
+                .is_ok_and(|f| (f.dev(), f.ino()) == (exe.dev(), exe.ino()))
+    }
+
     /// Whether only root can have arranged where `program`, the file process
     /// `pid` runs, is mounted: the process's mount namespace belongs to the
     /// service's own user namespace, and the file's mount is in it.
@@ -450,6 +468,27 @@ mod tests {
         assert_eq!(option_value(&args, "-auth"), Some("/run/x"));
         assert_eq!(option_value(&args, "vt3"), None);
         assert_eq!(option_value(&args[3..], "-auth"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_of_the_systems_and_a_copy_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("sleep");
+        std::fs::copy("/usr/bin/sleep", &copy).unwrap();
+        for (program, want) in [
+            (std::path::Path::new("/usr/bin/sleep"), true),
+            (&copy, false),
+        ] {
+            let mut child = std::process::Command::new(program)
+                .arg("60")
+                .spawn()
+                .unwrap();
+            assert_eq!(runs_system_file(child.id()), want, "{program:?}");
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(!runs_system_file(child.id()), "gone");
+        }
     }
 
     /// This process, a child of it, and a thread.

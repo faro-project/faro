@@ -48,10 +48,25 @@ fn process(pid: u32) -> Process {
     }
 }
 
+/// Another program has KWin's name.
+const NOT_KWIN: &str = "its name is held by a program that is not KWin";
+
+/// [`find`], and the log is told when another program has KWin's name.
+pub async fn kwin(
+    conn: &zbus::Connection,
+    programs: &[PathBuf],
+) -> Result<OwnedUniqueName, KwinError> {
+    let found = find(conn, programs).await;
+    if matches!(&found, Err(KwinError::Unusable(why)) if why == NOT_KWIN) {
+        tracing::warn!("org.kde.KWin is held by a program that is not the system's KWin");
+    }
+    found
+}
+
 /// The bus connection that holds KWin's name, if it is the system's KWin
 /// (LINUX.md §5.4). Everything is asked of that connection, not of the
 /// name, which could change hands.
-pub async fn kwin(
+pub async fn find(
     conn: &zbus::Connection,
     programs: &[PathBuf],
 ) -> Result<OwnedUniqueName, KwinError> {
@@ -68,10 +83,7 @@ pub async fn kwin(
         .await
         .map_err(|e| KwinError::Failed(format!("KWin's process: {e}")))?;
     if !is_program(&process(pid), programs) {
-        tracing::warn!("org.kde.KWin is held by a program that is not the system's KWin");
-        return Err(KwinError::Unusable(
-            "its name is held by a program that is not KWin".into(),
-        ));
+        return Err(KwinError::Unusable(NOT_KWIN.into()));
     }
     Ok(owner)
 }

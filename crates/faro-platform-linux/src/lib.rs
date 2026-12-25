@@ -15,7 +15,7 @@
 //! | What both Wayland desktops share for the app in front | [`front`]: from the desktop's words to an app and a title | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
-//! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
+//! | Idle, locked, display off, asleep | [`session`]: logind's hints as the desktop confirms them, Mutter's idle monitor and display, logind's sleep signal and the two clocks | agent |
 //! | The agent's log | `agent_log`: `~/.local/state/faro/faro-agent.log` | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
 //! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched; [`display_server`]: what runs in a session logind doesn't call graphical | service |
@@ -187,14 +187,18 @@ impl faro_platform::TamperSignals for BothTamper {
     }
 }
 
-/// The session's lock and idle state from logind, for the session the
-/// service named in `XDG_SESSION_ID`; none known without one.
+/// The state of a Wayland session, for the session the service named in
+/// `XDG_SESSION_ID`; none known without one.
 #[cfg(target_os = "linux")]
 fn session_state(kind: Option<&SessionKind>) -> Box<dyn faro_platform::SessionState> {
-    let gnome = kind.is_some_and(|k| k.desktop == desktop::Desktop::Gnome);
+    let desktop = match kind.map(|k| &k.desktop) {
+        Some(desktop::Desktop::Gnome) => session::Desktop::gnome(),
+        Some(desktop::Desktop::Kde) => session::Desktop::kwin(),
+        _ => session::Desktop::Unknown,
+    };
     std::env::var("XDG_SESSION_ID")
         .ok()
-        .and_then(|id| session::LogindSessionState::start(&id, gnome))
+        .and_then(|id| session::LogindSessionState::start(&id, session::Options::new(desktop)))
         .map_or_else(
             || Box::new(unavailable::NoSession) as Box<dyn faro_platform::SessionState>,
             |s| Box::new(s),
