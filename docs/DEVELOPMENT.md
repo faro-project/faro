@@ -387,15 +387,15 @@ They need `dbus-daemon` and `pipewire` on the `PATH` (`apt install dbus-daemon p
 
 `cargo run -p faro-platform-linux --example portal_probe -- --token-file /tmp/faro-token --repeat 3` does in the session it is run in what the agent does: hides itself, and through the helper asks the desktop to share the screen (restoring with the token in the file, if there is one), prints how long that took, whether a dialog was left unanswered, each frame's size, how much of it is not black and its average colour, and keeps the new token in the file (mode 0600). It never prints the token and writes no pixels. Run twice, it shows whether the second share needs a dialog. That is the tool for spikes L1, L2, L4 and L15 on a real desktop.
 
-To try it with no desktop, GNOME Shell runs headless: on a private session bus (`dbus-run-session`), start `pipewire`, `wireplumber`, `gnome-shell --headless --wayland --virtual-monitor 1280x720`, `xdg-desktop-portal-gnome` and `xdg-desktop-portal`. The shell wants a logind session on the system bus, which `python3 -m dbusmock --system --template logind` with one `AddSession` call provides in a container. The "Share Screen" dialog can be pressed through AT-SPI (`python3-pyatspi`; it needs `at-spi-bus-launcher --launch-immediately` in the session). **Run the session and the agent as an ordinary user, not as root.** The portal, GNOME Shell and KWin look at their callers in `/proc`; root may see every process there and a member may not, so a run as root passes where a member's fails. That hid for a while that the portal refused the agent. In a container, `runuser -u nobody -- env -i … dbus-run-session -- <script>` does it: give that user a runtime directory (mode 0700) and a home of its own, and a system bus whose policy admits every user (`<allow user="*"/>`), or GNOME Shell stops at its start. To see what the agent sends, `cargo build -p faro-agent --features dev` accepts a stand-in service of the same user (`--trust-same-uid-service`). This is how the backend was run against GNOME 46 (LINUX.md §19); it shows nothing about logging out, monitors, locking or sleep.
+To try it with no desktop: `rigs/rig.sh gnome` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). It shows nothing about logging out, a real monitor, locking or sleep.
 
 ### The app in front on GNOME (Wayland)
 
 The agent's side of Faro's GNOME Shell extension (`faro_platform_linux::gnome`, [LINUX.md §7.1](LINUX.md#71-the-app-in-front-and-its-window-title)) is tested against a stand-in for GNOME Shell with the extension in it (`tests/common/shell.rs`, `tests/gnome_fake.rs`), on the same private `dbus-daemon`. The extension itself (`installers/linux/gnome-shell-extension`, two copies: see its README) has no automated test beyond `tests/gnome_extension.rs`, which keeps the two copies the same code and runs their check of the caller's control group in Node.js (skipped without `node`).
 
-To run the real extension without a desktop, use the headless GNOME Shell above with two additions: copy `esm/` to `/usr/share/gnome-shell/extensions/faro@faro-project.org` **before** the shell starts (a later copy isn't seen until the next start; remove it afterwards), and start the shell with `--unsafe-mode` so that `org.gnome.Shell.Eval 'Main.overview.hide()'` can leave the overview, where no window has the focus. `cargo run -p faro-platform-linux --example gnome_probe -- --titles --repeat 60` then prints the app in front at each round, and `permission_revoked` ten seconds after `org.gnome.Shell.Extensions.DisableExtension`.
+To run the real extension without a desktop, start the headless GNOME Shell with it: `RIG_SETUP=install_extension rigs/rig.sh gnome …` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). `cargo run -p faro-platform-linux --example gnome_probe -- --titles --repeat 60` then prints the app in front at each round, and `permission_revoked` ten seconds after `org.gnome.Shell.Extensions.DisableExtension`.
 
-The extension answers only a process that hides itself, as the agent and the probe do, **in a control group where the service puts the agent** ([LINUX.md §7.1](LINUX.md#71-the-app-in-front-and-its-window-title)). One started by hand is refused; the agent says so in its log, and both ask again every five seconds. Put it there as root while it runs. With systemd, the probe's own documentation has the call. In a container without it, with the unified hierarchy at `$C` (`/sys/fs/cgroup`, or `/sys/fs/cgroup/unified` where the old one is there too): `mkdir -p $C/user.slice/user-$UID_OF_SESSION.slice/faro-agent-c1.scope`, then write the pid into `cgroup.procs` in it, and `rmdir` the three directories, innermost first, once the process has ended. The session must not run as root here: root's GNOME Shell can read which file the agent runs, takes that for a process that doesn't hide, and refuses it.
+The extension answers only a process that hides itself, as the agent and the probe do, **in a control group where the service puts the agent** ([LINUX.md §7.1](LINUX.md#71-the-app-in-front-and-its-window-title)). One started by hand is refused; the agent says so in its log, and both ask again every five seconds. Put it there as root while it runs: with systemd, the probe's own documentation has the call; in a rig, start it with `$R/in-group scope`. The session must not run as root here: root's GNOME Shell can read which file the agent runs, takes that for a process that doesn't hide, and refuses it.
 
 ### The screen on KDE (Wayland)
 
@@ -403,7 +403,62 @@ The KWin backend (`faro_platform_linux::kde`, [LINUX.md §6.3](LINUX.md#63-kde-p
 
 `cargo run -p faro-platform-linux --example kde_probe` does in the session it is run in what the agent does, and prints each frame's display, size and average colour, how long the round took, and whether KWin or the portal gave it. It writes no pixels. KWin answers only a program that a desktop file in `/usr/share/applications` names; the example's own documentation has the file to install, and to remove afterwards. That is the tool for spike L3. With `--front 60` it captures nothing and prints for a minute the app in front each time it changes (its title only with `--titles`), which needs no desktop file: the tool for spike L7. `gdbus call --session --dest org.kde.KWin --object-path /Scripting --method org.kde.kwin.Scripting.unloadScript faro-window-in-front` takes the script away; it should be back within about ten seconds. What a script prints or gets wrong is in KWin's own log.
 
-To try it with no desktop, KWin runs headless: on a private session bus, `kwin_wayland --virtual --width 1280 --height 720 --output-count 2`, with a logind session from `dbusmock` as for GNOME above. **Run it as an ordinary user, not as root:** as root the checks that depend on `/proc` always pass, and hide the problems a member would have. Set `XDG_MENU_PREFIX=kf5-` if `kbuildsycoca5` finds no applications. In a container, `kwin_wayland` may not start ("Operation not permitted") because of its file capability (`getcap`); one the container has, such as `cap_sys_nice`, can take its place. `KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` in KWin's environment turns its check off. This shows nothing about a locked or sleeping screen, or real graphics.
+To try it with no desktop: `rigs/rig.sh kwin`, with `RIG_SETUP='allow_capture /path/of/kde_probe'` for the desktop file, or `KWIN_ENV=KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` to turn KWin's check off ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). In a container, `kwin_wayland` may not start ("Operation not permitted") because of its file capability (`getcap`); one the container has, such as `cap_sys_nice`, can take its place. This shows nothing about a locked or sleeping screen, or real graphics.
+
+### The rigs: a desktop with no screen (Linux)
+
+`crates/faro-platform-linux/rigs/rig.sh` brings up an X11 session (`xvfb`), KDE's compositor (`kwin`) or GNOME Shell with its portal and PipeWire (`gnome`), all without a screen, runs a command in it, and stops everything:
+
+```sh
+sudo crates/faro-platform-linux/rigs/rig.sh kwin gdbus introspect --session --dest org.kde.KWin --object-path /KWin
+```
+
+The scripts' own comments have the settings, the packages they need (Ubuntu 24.04) and the pitfalls. What matters most:
+
+- **The desktop and what you run in it belong to an ordinary user** (`RIG_USER`, by default `ubuntu`, made for the run if there is none), and root is refused. The portal, GNOME Shell and KWin look at their callers in `/proc`; root may see every process there and a member may not, so a run as root passes where a member's fails. That hid for a while that the portal refused the agent.
+- **Nothing on the computer changes.** `rigs/sandbox.sh` gives the run its own `/usr`, `/etc`, `/var/lib` (copies that go to memory), `/run`, `/tmp`, home, control groups and processes. A rig that is killed leaves no process and no file. The network is the computer's own.
+- **One at a time:** a second one is refused.
+
+To see what the agent sends to the service, by hand:
+
+```sh
+cargo build -p faro-agent --features dev                              # takes a service of its own user
+cargo build -p faro-platform-linux --example standin_service
+cat > ~/try.sh <<'EOF'
+. $R/lib-agent.sh
+zenity --info --title "Shopping list" --text hello &
+start first 4       # the agent and the stand-in, for four captures
+act share           # answers GNOME's Share Screen dialog
+finish              # what both said
+start again 3; act none 3; finish   # the share comes back with no dialog
+EOF
+sudo RIG_USER=nobody RIG_FILES=~/try.sh RIG_PASS=BUILT BUILT=$PWD/target/debug RIG_SETUP=install_extension \
+  crates/faro-platform-linux/rigs/rig.sh gnome bash /tmp/faro-rig/try.sh
+```
+
+The user must be able to read what `cargo` built (a checkout in a home that others can't enter won't do).
+
+### The service in a session (Linux)
+
+`crates/faro-service/tests/linux_session.sh` runs what a member gets: `faro-service` and `faro-agent`, not `dev` builds, installed at `/usr/lib/faro` as root's, with the real instance (`tests/e2e_support`) and a desktop of the rigs' run by an account with uid 1000. The service enrolls, starts the agent in the session, and the test (`tests/linux_session.rs`) checks:
+
+- the agent runs as the account, in its scope's control group, hidden from the account, and captures come in;
+- the ally's report has the window whose title had one of Faro's words, and its app;
+- another program of the account's, and a copy of the agent with the same arguments and environment, are refused on the agent's socket;
+- a killed agent is replaced; a stopped service leaves no agent; one that starts again shares GNOME's screen with no dialog, and a killed service's agent is replaced; none of these is reported as tamper;
+- an agent that can't be started is reported to the ally as `unmonitored_user_session` after 90 seconds;
+- logging out ends the agent, and nothing is reported for two minutes after.
+
+```sh
+sudo crates/faro-service/tests/linux_session.sh            # x11, kwin and gnome, about five minutes each
+sudo crates/faro-service/tests/linux_session.sh gnome      # one of them
+```
+
+It needs what the rigs need, and runs in `rigs/sandbox.sh`. Every program's output stays in `target/linux-session/<desktop>/`. `cargo test` lists the three tests as ignored; run by themselves they refuse to start.
+
+**How the X server passes.** The service starts an agent only on the system's own `Xorg` for a session at a seat, never on an `Xvfb`, which a member could point it at ([LINUX.md §5.2](LINUX.md)). The rig installs a copy of Xvfb, as root's file, under the name `/usr/lib/faro-rig/Xorg`. Only root can do that, and root could replace the service itself, so nothing in the shipped programs has a switch for the test.
+
+**What it doesn't show.** logind and systemd are stand-ins (the stand-in for systemd makes the scope's control group and moves the agent there; the user's manager answers for its environment), so nothing here tests the real ones, the unit's hardening, or a desktop a person uses.
 
 ## The image model
 
