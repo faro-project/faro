@@ -54,6 +54,7 @@
 //! timeline records which account was at the screen.
 
 use super::journal::{ReportDays, ReportJournal, SavedTimeline, DAY_MS};
+use super::lock_claim::LockClaim;
 use super::monthly_notice::{
     monthly_notice, Allies, Notices, AT_SCREEN_IDLE_SECS, NOTICES_FILE, NOTICE_CHECK_MS,
 };
@@ -275,17 +276,6 @@ const SLEEP_CLAIM_MAX_AWAKE_MS: u64 = 600_000;
 /// A gap between ticks this long is the machine having slept (or being
 /// off): the monotonic clock counts sleep, the tick loop does not run.
 const SLEPT_GAP_MS: u64 = 30_000;
-/// Awake time a session may be claimed locked while input keeps arriving
-/// (idle time below the idle threshold) before the claim is not believed.
-/// A real lock follows input that stops: the idle threshold passes, and the
-/// agent says so within its resend interval (60 s). Twice that, at least
-/// [`SLEEP_CLAIM_MAX_AWAKE_MS`].
-fn locked_active_max_ms(idle_threshold_secs: u64) -> u64 {
-    idle_threshold_secs
-        .saturating_mul(2_000)
-        .saturating_add(60_000)
-        .max(SLEEP_CLAIM_MAX_AWAKE_MS)
-}
 /// How often the report timeline is saved ([`TIMELINE_FILE`]) besides at
 /// every change, so its end is known after a power cut.
 const TIMELINE_SAVE_MS: u64 = 60_000;
@@ -659,13 +649,11 @@ pub struct Core {
     /// Awake time the agent has said the system sleeps, since it last
     /// really slept.
     asleep_awake_ms: u64,
-    /// The capture target says its session is locked.
-    claimed_locked: bool,
-    /// Awake time it has said so while input kept arriving.
-    locked_active_ms: u64,
-    /// That passed [`locked_active_max_ms`]: the claim is ignored until the
-    /// session is idle or unlocked.
-    lock_disbelieved: bool,
+    /// How far the capture target's word that it is locked is believed.
+    lock_claim: LockClaim,
+    /// The session `lock_claim` is about. It outlives the agent, so that
+    /// starting the agent again doesn't renew what is believed.
+    lock_session: String,
     /// When the timeline is next saved (monotonic).
     next_timeline_save: u64,
     /// When each account last got the monthly notice (§12).
@@ -800,9 +788,8 @@ impl Core {
             recent_signals: HashMap::new(),
             sent_tamper: VecDeque::new(),
             asleep_awake_ms: 0,
-            claimed_locked: false,
-            locked_active_ms: 0,
-            lock_disbelieved: false,
+            lock_claim: LockClaim::default(),
+            lock_session: IMPLICIT_SESSION.to_owned(),
             next_timeline_save: 0,
             notices,
             next_notice_check: 0,
@@ -1712,9 +1699,13 @@ impl Core {
         // `asleep_awake_ms` is kept: it is about the machine, and an agent
         // restart must not renew it.
         self.session = Session::default();
-        self.claimed_locked = false;
-        self.locked_active_ms = 0;
-        self.lock_disbelieved = false;
+        self.lock_claim.agent_left();
+        if let Some(t) = &self.target {
+            if t.session != self.lock_session {
+                self.lock_session = t.session.clone();
+                self.lock_claim = LockClaim::default();
+            }
+        }
         self.context = ContextSignals::default();
         self.screen_permission = None;
         self.screen_off_reported = false;
@@ -1983,7 +1974,10 @@ impl Core {
                 self.sleeping = false;
             }
         }
-        self.check_lock_claim(awake);
+        if !self.sleeping {
+            self.lock_claim.pass(awake);
+            self.apply_lock_claim();
+        }
         if mono >= self.next_timeline_save {
             self.save_timeline();
         }
@@ -2057,40 +2051,17 @@ impl Core {
         }
     }
 
-    /// Set `session.locked` from the target's claim, unless the claim is
-    /// not believed ([`locked_active_max_ms`]). The doubt ends when the
-    /// session is idle or unlocked.
+    /// Set `session.locked` from the target's word, as far as it is believed
+    /// ([`super::lock_claim`]).
     fn apply_lock_claim(&mut self) {
-        let idle_threshold = self.scheduler.config().idle_threshold_secs;
-        if !self.claimed_locked || self.session.idle_secs >= idle_threshold {
-            self.locked_active_ms = 0;
-            self.lock_disbelieved = false;
-        }
-        self.session.locked = self.claimed_locked && !self.lock_disbelieved;
-    }
-
-    /// Count awake time the session is claimed locked while input keeps
-    /// arriving, and stop believing the claim past
-    /// [`locked_active_max_ms`]: a locked screen that never goes idle is
-    /// someone using the computer.
-    fn check_lock_claim(&mut self, awake_ms: u64) {
-        let idle_threshold = self.scheduler.config().idle_threshold_secs;
-        if !self.claimed_locked
-            || self.lock_disbelieved
-            || self.sleeping
-            || self.session.idle_secs >= idle_threshold
-        {
-            return;
-        }
-        self.locked_active_ms = self.locked_active_ms.saturating_add(awake_ms);
-        if self.locked_active_ms > locked_active_max_ms(idle_threshold) {
+        let was = self.session.locked;
+        let threshold = self.scheduler.config().idle_threshold_secs;
+        self.session.locked = self.lock_claim.believed(threshold);
+        if was && !self.session.locked && self.lock_claim.claimed() {
             tracing::warn!(
-                active_ms = self.locked_active_ms,
+                unproven_ms = self.lock_claim.unproven_ms(),
                 "the agent reports a locked screen that is in use; resuming capture"
             );
-            self.lock_disbelieved = true;
-            self.apply_lock_claim();
-            self.publish_state();
         }
     }
 
@@ -2847,23 +2818,21 @@ impl Core {
                 locked,
                 display_asleep,
             } => {
-                self.session = Session {
-                    idle_secs,
-                    locked,
-                    display_asleep,
-                };
-                self.claimed_locked = locked;
+                self.session.idle_secs = idle_secs;
+                self.session.display_asleep = display_asleep;
+                let threshold = self.scheduler.config().idle_threshold_secs;
+                self.lock_claim.report(locked, idle_secs, threshold);
                 self.apply_lock_claim();
                 self.publish_state();
             }
             SourceEvent::SessionChanged(c) => {
                 match c {
                     SessionChange::Locked => {
-                        self.claimed_locked = true;
+                        self.lock_claim.changed(true);
                         self.apply_lock_claim();
                     }
                     SessionChange::Unlocked => {
-                        self.claimed_locked = false;
+                        self.lock_claim.changed(false);
                         self.session.idle_secs = 0;
                         self.apply_lock_claim();
                     }

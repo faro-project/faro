@@ -28,6 +28,7 @@ pub mod dns;
 mod goodbye;
 pub mod journal;
 mod live;
+mod lock_claim;
 pub mod monthly_notice;
 mod net;
 pub mod screen;

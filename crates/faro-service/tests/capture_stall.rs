@@ -524,6 +524,70 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
         .await;
 }
 
+/// A lock on a computer nobody touches, for as long as it likes: no
+/// capture, and nobody is told anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn half_an_hour_locked_and_idle_is_quiet() {
+    use faro_ipc::status::CaptureState;
+    let s = setup().await;
+    s.offline();
+    s.send(SourceEvent::SessionChanged(SessionChange::Locked));
+    session_state(&s, 0, true);
+    s.dev
+        .wait("locked", |st| st.capture.state == CaptureState::Locked)
+        .await;
+    let before = s.dev.status();
+    for minute in 1..=30 {
+        advance(&s.dev, 60_000, |_| false).await;
+        session_state(&s, minute * 60, true);
+        settle().await;
+        let st = s.dev.status();
+        assert_eq!(st.capture.state, CaptureState::Locked, "minute {minute}");
+        assert_eq!(st.captures, before.captures, "minute {minute}");
+    }
+    let st = s.dev.status();
+    assert_eq!(
+        (st.capture_failures, st.tamper_events),
+        (before.capture_failures, before.tamper_events),
+        "{st:?}"
+    );
+    // Back at the computer.
+    s.send(SourceEvent::SessionChanged(SessionChange::Unlocked));
+    session_state(&s, 0, false);
+    s.capture().await;
+}
+
+/// Letting go of a false lock for a moment every few minutes doesn't renew
+/// it, and nor does starting the agent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lock_let_go_now_and_then_is_not_believed_for_ever() {
+    use faro_ipc::status::CaptureState;
+    let s = setup().await;
+    s.offline();
+    let mut disbelieved = false;
+    'hour: for round in 0..12 {
+        s.send(SourceEvent::SessionChanged(SessionChange::Locked));
+        session_state(&s, 0, true);
+        for _ in 0..5 {
+            settle().await;
+            if s.dev.status().capture.state == CaptureState::Active {
+                disbelieved = true;
+                break 'hour;
+            }
+            advance(&s.dev, 60_000, |_| false).await;
+            session_state(&s, 0, true);
+        }
+        s.send(SourceEvent::SessionChanged(SessionChange::Unlocked));
+        session_state(&s, 0, false);
+        settle().await;
+        if round == 0 {
+            s.new_agent().await;
+        }
+    }
+    assert!(disbelieved, "{:?}", s.dev.status());
+    s.capture().await;
+}
+
 /// #192: the awake time a sleep claim is believed for is spent across
 /// claims; only the machine really sleeping restores it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
