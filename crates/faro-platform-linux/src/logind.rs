@@ -508,7 +508,10 @@ mod imp {
         /// Add what the last search found to `list`.
         fn attach(&mut self, list: &mut [LogindSession], overdue: Duration) {
             attach_display_servers(list, &self.found, &self.before);
-            if matches!(&self.running, Some(r) if r.started.elapsed() > overdue) {
+            // One that is done isn't overdue: its answer waits to be taken,
+            // which nobody does while the bus is away.
+            if matches!(&self.running, Some(r) if r.started.elapsed() > overdue && !r.work.is_finished())
+            {
                 for s in list.iter_mut().filter(|s| needs_a_look(s)) {
                     s.search = Search::CutShort;
                 }
@@ -732,6 +735,48 @@ mod imp {
         };
         if changed {
             tx.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// While the bus is away nobody takes a search's answer. One that
+        /// has it ready by the time the bus is back isn't overdue, however
+        /// long ago it began.
+        #[tokio::test]
+        async fn a_search_that_is_done_is_never_overdue() {
+            let mut list = [LogindSession {
+                id: "3".into(),
+                uid: 1000,
+                kind: "tty".into(),
+                class: "user".into(),
+                state: "online".into(),
+                seat: "seat0".into(),
+                ..Default::default()
+            }];
+            let (finish, wait) = std::sync::mpsc::channel::<()>();
+            let mut searching = Searching {
+                running: Some(Running {
+                    started: Instant::now(),
+                    homes: BTreeSet::new(),
+                    work: tokio::task::spawn_blocking(move || {
+                        let _ = wait.recv();
+                        Findings::new()
+                    }),
+                }),
+                ..Default::default()
+            };
+            searching.attach(&mut list, Duration::ZERO);
+            assert_eq!(list[0].search, Search::CutShort);
+
+            drop(finish);
+            while !matches!(&searching.running, Some(r) if r.work.is_finished()) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            searching.attach(&mut list, Duration::ZERO);
+            assert_eq!(list[0].search, Search::Waiting);
         }
     }
 }
