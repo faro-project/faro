@@ -654,6 +654,9 @@ pub struct Core {
     /// The session `lock_claim` is about. It outlives the agent, so that
     /// starting the agent again doesn't renew what is believed.
     lock_session: String,
+    /// The same of the sessions that were at the screen before and haven't
+    /// ended: switching to another one and back renews nothing either.
+    other_lock_claims: BTreeMap<String, LockClaim>,
     /// When the timeline is next saved (monotonic).
     next_timeline_save: u64,
     /// When each account last got the monthly notice (§12).
@@ -790,6 +793,7 @@ impl Core {
             asleep_awake_ms: 0,
             lock_claim: LockClaim::default(),
             lock_session: IMPLICIT_SESSION.to_owned(),
+            other_lock_claims: BTreeMap::new(),
             next_timeline_save: 0,
             notices,
             next_notice_check: 0,
@@ -1702,8 +1706,18 @@ impl Core {
         self.lock_claim.agent_left();
         if let Some(t) = &self.target {
             if t.session != self.lock_session {
-                self.lock_session = t.session.clone();
-                self.lock_claim = LockClaim::default();
+                let claim = self
+                    .other_lock_claims
+                    .remove(&t.session)
+                    .unwrap_or_default();
+                let session = std::mem::replace(&mut self.lock_session, t.session.clone());
+                let before = std::mem::replace(&mut self.lock_claim, claim);
+                // A session that ended before the switch is forgotten.
+                let ended =
+                    (self.sessions.as_ref()).is_some_and(|l| !l.iter().any(|s| s.id == session));
+                if !ended {
+                    self.other_lock_claims.insert(session, before);
+                }
             }
         }
         self.context = ContextSignals::default();
@@ -1975,7 +1989,8 @@ impl Core {
             }
         }
         if !self.sleeping {
-            self.lock_claim.pass(awake);
+            let threshold = self.scheduler.config().idle_threshold_secs;
+            self.lock_claim.pass(awake, threshold);
             self.apply_lock_claim();
         }
         if mono >= self.next_timeline_save {
@@ -2760,6 +2775,8 @@ impl Core {
                         self.noticed.remove(&ended.id);
                     }
                 }
+                self.other_lock_claims
+                    .retain(|id, _| list.iter().any(|s| s.id == *id));
                 self.sessions = Some(list);
                 let target = self.health_key();
                 let (listed, agents) = (&self.sessions, &self.agents);

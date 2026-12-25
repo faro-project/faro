@@ -588,6 +588,55 @@ async fn a_lock_let_go_now_and_then_is_not_believed_for_ever() {
     s.capture().await;
 }
 
+/// Switching to another session and back doesn't renew a false lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_false_lock_is_not_renewed_by_switching_sessions() {
+    use faro_ipc::status::CaptureState;
+    let s = setup().await;
+    s.offline();
+    let state = || s.dev.status().capture.state;
+    let mut disbelieved = false;
+    // As above, the clock may outrun what the core counts: up to an hour.
+    for _ in 0..60 {
+        session_state(&s, 0, true);
+        settle().await;
+        advance(&s.dev, 60_000, |st| {
+            st.capture.state != CaptureState::Locked
+        })
+        .await;
+        if state() == CaptureState::Active {
+            disbelieved = true;
+            break;
+        }
+    }
+    assert!(disbelieved, "{:?}", s.dev.status());
+
+    s.sessions(&[(ALEX, "alex", false), (BEA, "bea", true)]);
+    s.connected(BEA, "bea");
+    s.target(Some((BEA, "bea")));
+    s.dev
+        .wait("capturing from bea", |st| {
+            st.capture_account.as_deref() == Some("bea")
+        })
+        .await;
+    // Bea's own locks owe nothing.
+    session_state(&s, 0, true);
+    s.dev
+        .wait("bea's lock", |st| st.capture.state == CaptureState::Locked)
+        .await;
+    s.sessions(&[(ALEX, "alex", true), (BEA, "bea", false)]);
+    s.target(Some((ALEX, "alex")));
+    s.dev
+        .wait("capturing from alex", |st| {
+            st.capture_account.as_deref() == Some("alex")
+        })
+        .await;
+    session_state(&s, 0, true);
+    settle().await;
+    assert_eq!(state(), CaptureState::Active);
+    s.capture().await;
+}
+
 /// #192: the awake time a sleep claim is believed for is spent across
 /// claims; only the machine really sleeping restores it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -11,13 +11,28 @@
 //! * **An unlock forgives nothing.** Otherwise a lock let go for a second
 //!   every ten minutes would pause capture for good. What was unproven stays
 //!   on the account, and awake, unlocked time pays it off at one part in
-//!   [`FORGIVEN_PER`]: a false lock can hide at most a fifth of the time.
+//!   [`FORGIVEN_PER`].
 //! * **Real idle time clears it:** the session was idle for the idle
 //!   threshold (5 minutes).
 //! * **A real lock costs nothing that matters.** Up to a minute of it is
 //!   unproven when it ends (since the last report), and is forgiven after
 //!   four minutes of use. Even on a full account it is believed again with
 //!   the first report that shows nobody has touched anything since it began.
+//! * **That last belief is limited too.** The report speaks of the time
+//!   before it, and is believed for the time until the next. A script could
+//!   take a new lock at each short pause of its owner's, have a report find
+//!   it untouched, and be believed for the rest of every minute. So time
+//!   believed on a full account that turns out unproven is counted, and
+//!   after [`TRUST_MAX_MS`] only real idle time helps, or an account paid
+//!   off in full.
+//!
+//! **What a false lock can hide,** then: of the time someone types or moves
+//! the mouse, about 17 minutes once and a quarter as long as the session is
+//! unlocked, which is a fifth of the time in the long run. Each real pause
+//! of 5 minutes allows the 11 minutes again. Time without any input is
+//! another matter: someone who only watches a screen that says it is locked
+//! can't be told from nobody.
+//!
 //! * **Where the agent can't tell the idle time** it says 0, and every lock
 //!   is unproven from its start: believed for [`unproven_max_ms`], and less
 //!   if there were others before it.
@@ -30,6 +45,10 @@ pub(super) const FORGIVEN_PER: u64 = 4;
 /// a hand on the mouse after the lock began, an idle time that is only known
 /// after ten seconds, two clocks read apart.
 const LAG_MS: u64 = 15_000;
+
+/// How long, in all, a full account is overlooked for a report that shows an
+/// untouched lock, when the time after the report then isn't.
+const TRUST_MAX_MS: u64 = 5 * 60_000;
 
 /// How much unproven time is believed: twice the idle threshold and a
 /// minute, at least ten minutes.
@@ -54,6 +73,10 @@ pub(super) struct LockClaim {
     idle: bool,
     /// Unproven time of earlier claims that is not forgiven yet.
     owed_ms: u64,
+    /// The part of `unproven_ms` that was believed for `proven` alone.
+    trust_ms: u64,
+    /// The same of earlier claims.
+    trust_spent_ms: u64,
 }
 
 impl LockClaim {
@@ -63,8 +86,10 @@ impl LockClaim {
         }
         self.claimed = locked;
         self.owed_ms = self.owed_ms.saturating_add(self.unproven_ms);
+        self.trust_spent_ms = self.trust_spent_ms.saturating_add(self.trust_ms);
         self.held_ms = 0;
         self.unproven_ms = 0;
+        self.trust_ms = 0;
         self.proven = false;
     }
 
@@ -85,6 +110,8 @@ impl LockClaim {
         if self.idle {
             self.owed_ms = 0;
             self.unproven_ms = 0;
+            self.trust_ms = 0;
+            self.trust_spent_ms = 0;
         }
         if locked {
             let kept_pace = idle_ms.saturating_add(LAG_MS) >= self.held_ms;
@@ -92,28 +119,44 @@ impl LockClaim {
             self.proven = kept_pace && self.held_ms >= LAG_MS && idle_ms >= LAG_MS;
             if kept_pace {
                 self.unproven_ms = self.unproven_ms.min(self.held_ms.saturating_sub(idle_ms));
+                self.trust_ms = self.trust_ms.min(self.unproven_ms);
             }
         }
     }
 
     /// `awake_ms` went by.
-    pub fn pass(&mut self, awake_ms: u64) {
+    pub fn pass(&mut self, awake_ms: u64, idle_threshold_secs: u64) {
         if !self.claimed {
             self.owed_ms = self.owed_ms.saturating_sub(awake_ms / FORGIVEN_PER);
+            if self.owed_ms == 0 {
+                self.trust_spent_ms = 0;
+            }
             return;
         }
         self.held_ms = self.held_ms.saturating_add(awake_ms);
         if !self.idle {
             self.unproven_ms = self.unproven_ms.saturating_add(awake_ms);
+            if self.full(idle_threshold_secs) && self.trusted() {
+                self.trust_ms = self.trust_ms.saturating_add(awake_ms);
+            }
         }
+    }
+
+    /// More is unproven than is believed.
+    fn full(&self, idle_threshold_secs: u64) -> bool {
+        self.unproven_ms() > unproven_max_ms(idle_threshold_secs)
+    }
+
+    /// The last report is enough for belief, whatever the account says.
+    /// Earlier claims decide: a real lock isn't dropped between two reports
+    /// because it used up what was left.
+    fn trusted(&self) -> bool {
+        self.proven && self.trust_spent_ms < TRUST_MAX_MS && self.trust_ms <= TRUST_MAX_MS
     }
 
     /// Whether the session counts as locked.
     pub fn believed(&self, idle_threshold_secs: u64) -> bool {
-        self.claimed
-            && (self.idle
-                || self.proven
-                || self.unproven_ms() <= unproven_max_ms(idle_threshold_secs))
+        self.claimed && (self.idle || self.trusted() || !self.full(idle_threshold_secs))
     }
 
     pub fn claimed(&self) -> bool {
@@ -148,11 +191,12 @@ mod tests {
         /// Time locked and believed, and locked in all.
         believed_ms: u64,
         locked_ms: u64,
+        /// Time with input behind a lock that was believed.
+        hidden_ms: u64,
     }
 
     impl Agent {
         fn report(&mut self, locked: bool) {
-            self.since_report = 0;
             self.claim.report(locked, self.idle_ms / 1_000, THRESHOLD);
         }
 
@@ -165,15 +209,18 @@ mod tests {
         fn live(&mut self, ms: u64, input: bool) {
             for _ in 0..ms / 1_000 {
                 self.idle_ms = if input { 0 } else { self.idle_ms + 1_000 };
-                self.claim.pass(1_000);
+                self.claim.pass(1_000, THRESHOLD);
                 self.since_report += 1_000;
+                // Counted from the last one of these, not from a change.
                 if self.since_report >= MINUTE {
+                    self.since_report = 0;
                     self.report(self.claim.claimed());
                 }
                 if self.claim.claimed() {
                     self.locked_ms += 1_000;
                     if self.claim.believed(THRESHOLD) {
                         self.believed_ms += 1_000;
+                        self.hidden_ms += if input { 1_000 } else { 0 };
                     }
                 }
             }
@@ -209,7 +256,7 @@ mod tests {
             let part = a.believed_ms as f64 / a.locked_ms as f64;
             assert!(part < 0.1, "{locked} on, {unlocked} off: {part} believed");
         }
-        // However the time is divided, at most a fifth is hidden.
+        // Let go for as long as it was held: a fifth of the time is hidden.
         let mut a = Agent::default();
         let mut all = 0;
         while all < 100 * 60 * MINUTE {
@@ -221,6 +268,73 @@ mod tests {
         }
         let hidden = a.believed_ms as f64 / all as f64;
         assert!(hidden < 0.21, "{hidden} hidden");
+    }
+
+    /// A script that lets go of the lock and takes it again whenever its
+    /// owner stops for a moment, so that a report finds a fresh lock with
+    /// nobody touching anything, and that for ten hours.
+    #[test]
+    fn short_pauses_do_not_keep_a_false_lock_alive() {
+        for quiet in [16_000, 18_000, 20_000, 25_000, 45_000, 2 * MINUTE] {
+            // Where in the pause the report falls.
+            for phase in (0..60_000).step_by(7_000) {
+                for busy in [15_000, MINUTE - quiet % MINUTE, 3 * MINUTE] {
+                    let mut a = Agent::default();
+                    a.live(phase, true);
+                    a.lock(true);
+                    a.live(20 * MINUTE, true);
+                    let (mut all, mut open) = (0, 0);
+                    while all < 600 * MINUTE {
+                        a.lock(false);
+                        a.live(2_000, false);
+                        a.lock(true);
+                        a.live(quiet - 2_000, false);
+                        a.live(busy, true);
+                        all += quiet + busy;
+                        open += 2_000;
+                    }
+                    let most = unproven_max_ms(THRESHOLD) + 7 * MINUTE + open / FORGIVEN_PER;
+                    assert!(
+                        a.hidden_ms <= most,
+                        "{quiet} quiet, {busy} busy, {phase}: {} of {all} hidden",
+                        a.hidden_ms
+                    );
+                }
+            }
+        }
+    }
+
+    /// The bound of the module's description, for locks and pauses of any
+    /// length and order. No pause is long enough to clear the account.
+    #[test]
+    fn whatever_the_pattern_a_false_lock_hides_no_more_than_said() {
+        for seed in 0..300_u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut random = |below: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % below
+            };
+            // From mostly unlocked to nearly always locked, and as many
+            // paces of life.
+            let (lock_share, longest) = (1 + seed % 10, [20, 60, 150, 280][seed as usize / 10 % 4]);
+            let mut a = Agent::default();
+            let mut open = 0;
+            for _ in 0..600 {
+                let locked = random(10) < lock_share;
+                if locked != a.claim.claimed() || random(2) == 0 {
+                    a.lock(false);
+                    a.lock(locked);
+                }
+                let (quiet, busy) = ((1 + random(longest)) * 1_000, (1 + random(90)) * 1_000);
+                a.live(quiet, false);
+                a.live(busy, true);
+                open += if locked { 0 } else { quiet + busy };
+                let most = unproven_max_ms(THRESHOLD) + 7 * MINUTE + open / FORGIVEN_PER;
+                assert!(a.hidden_ms <= most, "seed {seed}: {} hidden", a.hidden_ms);
+            }
+        }
     }
 
     #[test]
@@ -265,6 +379,31 @@ mod tests {
         // And not once someone works behind it.
         a.live(MINUTE, true);
         assert!(!a.claim.believed(THRESHOLD));
+    }
+
+    /// After too many locks that weren't, only real idle time makes the next
+    /// one believed, and then all is as before.
+    #[test]
+    fn a_real_lock_after_many_false_ones_is_believed_once_idle() {
+        let mut a = Agent::default();
+        a.lock(true);
+        a.live(20 * MINUTE, true);
+        for _ in 0..20 {
+            a.lock(false);
+            a.lock(true);
+            a.live(MINUTE, false);
+            a.live(MINUTE, true);
+        }
+        a.lock(false);
+        a.lock(true);
+        a.live(4 * MINUTE, false);
+        assert!(!a.claim.believed(THRESHOLD));
+        a.live(2 * MINUTE, false);
+        assert!(a.claim.believed(THRESHOLD));
+        a.lock(false);
+        a.live(MINUTE, true);
+        a.lock(true);
+        assert!(a.claim.believed(THRESHOLD));
     }
 
     #[test]
