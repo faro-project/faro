@@ -271,6 +271,7 @@ impl AgentLauncher {
                             events: events.clone(),
                             xauthority_tries: 0,
                             said: String::new(),
+                            manager_said: String::new(),
                         };
                         SessionTask {
                             handle: Some(tokio::spawn(keeper.run())),
@@ -340,17 +341,24 @@ struct Keeper {
     /// Set when the session has ended.
     stop: watch::Receiver<bool>,
     events: mpsc::Sender<LauncherEvent>,
-    /// Starts put off so far because no Xauthority file was published.
+    /// Starts put off so far because no Xauthority file was published for
+    /// the session's display. A session that once went without one isn't
+    /// waited for again.
     xauthority_tries: u32,
     /// Why the last start failed, so that the same reason isn't a new
     /// warning each time.
     said: String,
+    /// The same for the account's systemd manager.
+    manager_said: String,
 }
 
 impl Keeper {
     async fn run(mut self) {
         let (first, longest) = self.launcher.timing.retry;
         let mut backoff = Backoff::new(first, longest);
+        // Its own delay: waiting for a display is no reason to be slow when
+        // the agent is killed later.
+        let mut no_start = Backoff::new(first, self.launcher.timing.display_retry);
         loop {
             let mut stop = self.stop.clone();
             let stopping = self.launcher.stopping.clone();
@@ -366,7 +374,7 @@ impl Keeper {
             match agent {
                 Ok(Some(agent)) => {
                     self.said.clear();
-                    self.xauthority_tries = 0;
+                    no_start.reset();
                     let pid = agent.pid;
                     let ended = self.watch(agent).await;
                     if ended == Ended::Stopped || stopping.is_set() {
@@ -399,8 +407,7 @@ impl Keeper {
                         tracing::warn!(session = %id, error = %e, "cannot start the agent in a session; will retry");
                         self.said = e;
                     }
-                    let longest = self.launcher.timing.display_retry;
-                    if self.pause(backoff.next_delay().min(longest), true).await {
+                    if self.pause(no_start.next_delay(), true).await {
                         return;
                     }
                 }
@@ -440,6 +447,9 @@ impl Keeper {
     /// the service is stopping.
     async fn start(&mut self) -> Result<Option<Agent>, String> {
         if let Some(s) = self.now() {
+            if (&s.kind, &s.display) != (&self.session.kind, &self.session.display) {
+                self.xauthority_tries = 0;
+            }
             self.session = s;
         }
         let launcher = self.launcher.clone();
@@ -452,11 +462,20 @@ impl Keeper {
             })
             .await??
         };
-        let manager = (launcher.manager)(s.uid).await.unwrap_or_else(|e| {
+        let manager = match (launcher.manager)(s.uid).await {
+            Ok(vars) => {
+                self.manager_said.clear();
+                vars
+            }
             // Not fatal: logind's own values may be enough (X11).
-            tracing::info!(session = %s.id, error = %e, "cannot read the account's systemd manager environment");
-            Vec::new()
-        });
+            Err(e) => {
+                if self.manager_said != e {
+                    tracing::info!(session = %s.id, error = %e, "cannot read the account's systemd manager environment");
+                    self.manager_said = e;
+                }
+                Vec::new()
+            }
+        };
         let session = AgentSession {
             session_id: s.id.clone(),
             uid: s.uid,

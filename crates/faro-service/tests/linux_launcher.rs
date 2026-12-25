@@ -748,7 +748,20 @@ async fn the_xauthority_file_is_waited_for() {
     kill(pid);
 
     // A display manager that uses ~/.Xauthority: nothing is ever published.
-    let _running = launch(rig.launcher());
-    let (_, seen) = rig.agent("2", pid).await;
+    // It is waited for once, and not again when the agent is killed.
+    let asked = Arc::new(AtomicU32::new(0));
+    let n = asked.clone();
+    let mut l = rig.launcher();
+    l.manager = Arc::new(move |_| {
+        n.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(vec![]) })
+    });
+    let _running = launch(l);
+    let (pid, seen) = rig.agent("2", pid).await;
     assert!(!seen.contains_key("XAUTHORITY"));
+    let before = asked.load(Ordering::Relaxed);
+    assert!(before > 2, "{before}");
+    kill(pid);
+    rig.agent("2", pid).await;
+    assert_eq!(asked.load(Ordering::Relaxed), before + 1);
 }
