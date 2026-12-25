@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks sandbox.sh and rig.sh themselves, on a computer in use: with an X
-# server on :0 already, beside another rig, and after one that was killed.
+# server on :0 already, beside another rig, and after one that was killed;
+# and that what a rig writes stays inside, with no network but the loopback.
 #
 #   sudo rigs/test.sh        a few seconds
 set -u
@@ -27,6 +28,22 @@ wait_for in_use || bad "no X server on :0 to begin with"
 "$RIGS/rig.sh" xvfb gdbus wait --session --timeout 5 org.freedesktop.DBus > "$work/log" 2>&1 ||
     bad "an X11 rig while :0 is in use"
 ok "an X11 rig while :0 is in use"
+
+# What it writes, in every place a rig writes to, is not here afterwards.
+name=faro-rig-test-$$
+places="/usr/lib /etc /var/lib /run /tmp"
+"$RIGS/sandbox.sh" sh -c '
+    name=$1; shift
+    for d in "$@" "$(getent passwd "$RIG_USER" | cut -d: -f6)"; do
+        echo x > "$d/$name" || exit 1
+    done
+    echo "# $name" >> /etc/passwd
+    tail -n +3 /proc/net/dev' sh "$name" $places > "$work/log" 2>&1 || bad "a rig that writes"
+for d in $places /home/*; do [ ! -e "$d/$name" ] || bad "a rig wrote $d/$name"; done
+grep -q "$name" /etc/passwd && bad "a rig changed /etc/passwd"
+ok "what a rig writes to /usr, /etc, /var/lib, /run, /tmp and the home stays inside"
+[ "$(sed 's/:.*//; s/ //g' "$work/log")" = lo ] || bad "a rig has another network than 127.0.0.1"
+ok "a rig has no network but the loopback"
 
 # Not in /tmp, which sandbox.sh refuses.
 mkdir -p "$RIGS/../../../target"

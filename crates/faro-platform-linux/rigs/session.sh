@@ -1,7 +1,9 @@
 #!/bin/bash
 # The desktop itself, started as the session's user inside sandbox.sh by
 # rig.sh and by faro-service's tests/linux_session.rs. It starts the
-# session's programs, runs a command among them, and ends.
+# session's programs, runs a command among them, and ends, taking the
+# desktop with it: when the command is done, or when it is told to
+# (SIGTERM), which is a logout.
 #
 #   session.sh xvfb|kwin|gnome COMMAND [ARGS...]
 #
@@ -25,6 +27,17 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_SESSION_ID=${RIG_SESSION:-c1} GSETTINGS_BACKEND=memory
 die() { echo "session.sh: $1" >&2; tail -20 "$L/$2.log" >&2; exit 1; }
+# Nothing of the desktop outlives this script. Five seconds, then by force.
+down() {
+    trap - EXIT
+    trap '' TERM
+    kill $(jobs -p) 2> /dev/null
+    for _ in $(seq 50); do [ -n "$(jobs -pr)" ] || break; sleep 0.1; done
+    kill -KILL $(jobs -pr) 2> /dev/null
+    wait
+}
+trap down EXIT
+trap 'exit 143' TERM
 until_there() { for _ in $(seq 150); do [ -S "$1" ] && return; sleep 0.1; done; return 1; }
 # What the desktop tells the user manager at login, and others the test
 # may start later.
@@ -118,7 +131,7 @@ gnome)
 *) echo "session.sh: no desktop called $desktop" >&2; exit 2 ;;
 esac
 export -p > "$R/session.env.new" && mv "$R/session.env.new" "$R/session.env"
-"$@"
-code=$?
-kill $(jobs -p) 2> /dev/null
-exit $code
+# In the background and waited for: bash answers a signal only then, not
+# while a command runs in front. (By itself that would take its input away.)
+"$@" <&0 &
+wait $!
