@@ -4,7 +4,7 @@
 #
 #   sudo crates/faro-service/tests/linux_session.sh [x11|kwin|gnome...]
 #
-# (default: all three). About five minutes each, one after the other. It
+# (default: all three). Seven to ten minutes each, one after the other. It
 # builds as whoever runs it, installs the programs in the throwaway copy of
 # the computer that crates/faro-platform-linux/rigs/sandbox.sh makes, and
 # needs what rigs/rig.sh needs. What everything printed is kept in
@@ -41,6 +41,8 @@ if [ "${1:-}" != --inside ]; then
         RIG_LOG=$target/../linux-session/$d "$RIGS/sandbox.sh" \
             bash "$HERE/linux_session.sh" --inside "$d" "$target" "$(realpath "$test")" ||
             failed+=("$d")
+        # The logs are root's, in a folder that is whoever's built.
+        chown -R --reference="$target" "$target/../linux-session"
     done
     [ ${#failed[@]} = 0 ] || { echo "FAILED: ${failed[*]}"; exit 1; }
     exit 0

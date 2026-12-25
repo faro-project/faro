@@ -62,6 +62,10 @@ const NEXT_CAPTURE: Duration = Duration::from_secs(280);
 /// An absence is reported after 90 s; the rest is for noticing it, sealing
 /// the event and uploading it.
 const ABSENT: Duration = Duration::from_secs(120);
+/// How long logind still lists a session whose desktop is gone, here: more
+/// than the ten seconds after which the agent reports that GNOME's
+/// extension is off, and the service that an agent left.
+const LOGIND_LATE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Desktop {
@@ -89,7 +93,7 @@ async fn gnome() {
 }
 
 async fn the_service_watches_a_session(desktop: Desktop) {
-    let rig = Rig::here(desktop);
+    let mut rig = Rig::here(desktop);
     let _bus = rig.start_system_bus();
     let address = format!("unix:path={SYSTEM_BUS}");
     let logind = FakeLogind::start(&address).await;
@@ -173,11 +177,20 @@ async fn the_service_watches_a_session(desktop: Desktop) {
         rig.log().contains("agent_restarted")
     })
     .await;
+    // It sees the screen again. Until it does, stopping it could lose
+    // GNOME's approval: the portal forgets it when a share is asked for and
+    // writes it down again when the share begins (docs/LINUX.md §19, "What
+    // was run for logging out").
+    let before = rig.captures();
+    until("captures rise again", NEXT_CAPTURE, || {
+        rig.captures() > before
+    })
+    .await;
 
     step("the service is stopped, as systemd stops it; no agent is left");
     service.stop();
     assert!(agents().is_empty(), "the service took its agents with it");
-    assert!(pids(&scope_of(rig.uid)).is_empty(), "nor their helpers");
+    assert!(pids(&rig.scope()).is_empty(), "nor their helpers");
     window.stop();
 
     step("it starts again; the screen is shared again with no question");
@@ -230,21 +243,32 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     .await;
 
     step("they log out; the agent stops, and nobody is alarmed");
-    logind.log_out("c1").await;
-    session.stop();
-    until("the agent stops", SOON, || !is_running(fifth)).await;
-    until("no session is watched", SOON, || {
-        rig.status().is_some_and(|s| {
-            s["service"]["sessions"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-        })
+    logind.log_out(rig.session).await;
+    rig.end_desktop(&mut session).await;
+    rig.assert_ended_quietly(fifth, &w, &dev, &unmonitored)
+        .await;
+
+    step("they log in again; the screen is shared with no question");
+    rig.session = "c2";
+    let mut session = rig.log_in(&logind).await;
+    let sixth = rig.agent_after(fifth, SOON).await;
+    rig.assert_is_the_accounts(sixth);
+    let before = rig.captures();
+    until("captures rise again", NEXT_CAPTURE, || {
+        rig.captures() > before
     })
     .await;
-    tokio::time::sleep(ABSENT).await;
-    assert_eq!(w.tampers(&dev).await, [unmonitored], "no more than before");
-    let left = pids(&scope_of(rig.uid));
-    assert!(left.is_empty(), "the agent's helpers too: {left:?}");
+    if desktop == Desktop::Gnome {
+        rig.python("act.py", &["none", "3"]).await;
+    }
+
+    step("they log out, and the desktop is gone well before logind says so");
+    rig.end_desktop(&mut session).await;
+    tokio::time::sleep(LOGIND_LATE).await;
+    logind.log_out(rig.session).await;
+    // The agent that saw it, or one started in the meantime.
+    rig.assert_ended_quietly(sixth, &w, &dev, &unmonitored)
+        .await;
     service.stop();
 }
 
@@ -254,6 +278,8 @@ async fn the_service_watches_a_session(desktop: Desktop) {
 /// (`rigs/sandbox.sh`).
 struct Rig {
     desktop: Desktop,
+    /// Its name at logind, which has a new one for each login.
+    session: &'static str,
     user: String,
     uid: u32,
     gid: u32,
@@ -279,6 +305,7 @@ impl Rig {
         assert!(!help.contains(dev_only), "a `dev` build proves nothing");
         Rig {
             desktop,
+            session: "c1",
             uid: var("RIG_UID").parse().unwrap(),
             gid: gid.trim().parse().unwrap(),
             user,
@@ -338,10 +365,89 @@ impl Rig {
         Running(self.kept(c, "service.log").spawn().unwrap())
     }
 
+    /// Where the agent is put.
+    fn scope(&self) -> PathBuf {
+        let (uid, session) = (self.uid, self.session);
+        Path::new(CGROUPS).join(format!(
+            "user.slice/user-{uid}.slice/faro-agent-{session}.scope"
+        ))
+    }
+
+    /// The control group of the desktop. A display manager starts an X11
+    /// desktop in the session's own; GNOME and Plasma have the user manager
+    /// start theirs.
+    fn desktop_group(&self) -> String {
+        let (uid, session) = (self.uid, self.session);
+        let slice = format!("user.slice/user-{uid}.slice");
+        match self.desktop {
+            Desktop::X11 => format!("{slice}/session-{session}.scope"),
+            _ => format!("{slice}/user@{uid}.service/session.slice/desktop.service"),
+        }
+    }
+
+    /// The desktop goes away, as at a logout: the X server or compositor,
+    /// the portal, PipeWire, the session bus, the user's manager.
+    async fn end_desktop(&self, session: &mut Running) {
+        let group = Path::new(CGROUPS).join(self.desktop_group());
+        let running = || -> Vec<String> {
+            let name = |p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok();
+            let all = pids(&group).into_iter().filter_map(name);
+            all.map(|n| n.trim().to_owned()).collect()
+        };
+        let server = match self.desktop {
+            Desktop::X11 => "Xorg",
+            Desktop::Kwin => "kwin_wayland",
+            Desktop::Gnome => "gnome-shell",
+        };
+        let before = running();
+        assert!(before.iter().any(|n| n == server), "{before:?}");
+        session.stop();
+        let after = running();
+        assert!(!after.iter().any(|n| n == server), "{after:?}");
+        // What the session bus started ends when it notices that the bus has.
+        let start = Instant::now();
+        while !running().is_empty() {
+            assert!(start.elapsed() < SOON, "still there: {:?}", running());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The session is over: so is its agent, `last` or a later one, with
+    /// its helpers, and the allies hear no more than the one thing they had
+    /// heard `before`.
+    async fn assert_ended_quietly(
+        &self,
+        last: u32,
+        w: &World,
+        dev: &Device,
+        before: &TamperSignal,
+    ) {
+        until("the agent stops", SOON, || {
+            !is_running(last) && agents().is_empty()
+        })
+        .await;
+        until("no session is watched", SOON, || {
+            self.status().is_some_and(|s| {
+                s["service"]["sessions"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            })
+        })
+        .await;
+        tokio::time::sleep(ABSENT).await;
+        let tampers = w.tampers(dev).await;
+        assert_eq!(tampers, std::slice::from_ref(before), "no more than before");
+        let left = pids(&self.scope());
+        assert!(left.is_empty(), "the agent's helpers too: {left:?}");
+    }
+
     /// The account's desktop starts (`rigs/session.sh`), and logind says so
     /// at once, before there is a display, as at a real login.
     async fn log_in(&self, logind: &FakeLogind) -> Running {
+        // Nothing of an earlier login: logind removes the first at a logout.
         let runtime = format!("/run/user/{}", self.uid);
+        let there = self.dir.join("session.env");
+        run(Command::new("rm").arg("-rf").arg(&runtime).arg(&there));
         run(Command::new("install")
             .args(["-d", "-m", "700", "-o", &self.uid.to_string()])
             .args(["-g", &self.gid.to_string(), &runtime]));
@@ -349,23 +455,10 @@ impl Rig {
             .arg("-R")
             .arg(&self.user)
             .arg(&self.dir));
-        // A display manager starts an X11 desktop in the session's own
-        // group; GNOME and Plasma have the user manager start theirs.
-        let slice = format!("user.slice/user-{0}.slice", self.uid);
-        let (name, kind, group) = match self.desktop {
-            Desktop::X11 => ("xfce", "x11", format!("{slice}/session-c1.scope")),
-            d => (
-                if d == Desktop::Kwin {
-                    "plasma"
-                } else {
-                    "gnome"
-                },
-                "wayland",
-                format!(
-                    "{slice}/user@{}.service/session.slice/desktop.service",
-                    self.uid
-                ),
-            ),
+        let (name, kind) = match self.desktop {
+            Desktop::X11 => ("xfce", "x11"),
+            Desktop::Kwin => ("plasma", "wayland"),
+            Desktop::Gnome => ("gnome", "wayland"),
         };
         let mut c = Command::new("setpriv");
         c.args(["--reuid", &self.user, "--regid", &self.gid.to_string()]);
@@ -387,19 +480,19 @@ impl Rig {
             ("SHELL", "/bin/bash"),
             ("R", self.dir.to_str().unwrap()),
             ("RIG_PYTHON", &self.python),
+            ("RIG_SESSION", self.session),
             ("GNOME_MONITORS", "1280x720"),
             ("KWIN_ARGS", "--width 1280 --height 720 --output-count 2"),
         ]);
-        in_group(&mut c, &group);
+        in_group(&mut c, &self.desktop_group());
         let session = Running(self.kept(c, "session.log").spawn().unwrap());
-        let mut s = Session::new("c1", self.uid, &self.user, kind)
+        let mut s = Session::new(self.session, self.uid, &self.user, kind)
             .with("Desktop", name)
             .with("Leader", session.pid());
         if self.desktop == Desktop::X11 {
             s = s.with("Display", ":0");
         }
         logind.log_in(s).await;
-        let there = self.dir.join("session.env");
         until("the desktop is up", SOON, || there.exists()).await;
         session
     }
@@ -455,12 +548,13 @@ impl Rig {
     fn agent(&self) -> Option<u32> {
         let s = self.status()?;
         let sessions = s["service"]["sessions"].as_array()?;
+        let name = format!("logind:{}", self.session);
         let connected =
-            |s: &serde_json::Value| s["session"] == "logind:c1" && s["agent_connected"] == true;
+            |s: &serde_json::Value| s["session"] == *name && s["agent_connected"] == true;
         if !sessions.iter().any(connected) {
             return None;
         }
-        match pids(&scope_of(self.uid)).as_slice() {
+        match pids(&self.scope()).as_slice() {
             [] => None,
             all => all.iter().copied().find(|p| agents().contains(p)),
         }
@@ -482,8 +576,9 @@ impl Rig {
         let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
         // Version 2's; a computer may still have version 1's beside it.
         let group = groups.lines().find(|l| l.starts_with("0::")).unwrap();
-        let scope = format!("/user-{}.slice/faro-agent-c1.scope", self.uid);
-        assert_eq!(group, format!("0::/user.slice{scope}"));
+        let scope = self.scope();
+        let scope = scope.strip_prefix(CGROUPS).unwrap().display();
+        assert_eq!(group, format!("0::/{scope}"));
         let launched = format!("pid={pid}");
         let log = self.log();
         let mut started = log
@@ -605,10 +700,6 @@ fn start_scope(unit: &str, properties: Vec<(String, OwnedValue)>) -> std::io::Re
         std::fs::write(group.join("cgroup.procs"), pid.to_string())?;
     }
     Ok(())
-}
-
-fn scope_of(uid: u32) -> PathBuf {
-    Path::new(CGROUPS).join(format!("user.slice/user-{uid}.slice/faro-agent-c1.scope"))
 }
 
 fn pids(group: &Path) -> Vec<u32> {
