@@ -64,6 +64,7 @@ impl Logins {
             uid: own_account(),
             account: account.into(),
             active,
+            obscured: false,
             place: Place::Anywhere,
         });
     }

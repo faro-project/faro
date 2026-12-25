@@ -45,6 +45,10 @@ pub struct SessionEntry {
     /// Where the session is, as far as the choice of whom to capture needs
     /// to know.
     pub place: Place,
+    /// Linux: what runs in the session couldn't be looked through to the end
+    /// (`logind::Search::CutShort`). An agent there may be on another
+    /// desktop than the one in use, so it doesn't count as monitoring it.
+    pub obscured: bool,
 }
 
 impl SessionEntry {
@@ -127,6 +131,7 @@ pub fn own_session() -> SessionEntry {
         account,
         active: true,
         place: Place::Anywhere,
+        obscured: false,
     }
 }
 
@@ -162,6 +167,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
             account: s.user.clone(),
             active: s.active(),
             place: Place::Anywhere,
+            obscured: false,
         });
     }
     Some(out)
@@ -182,6 +188,7 @@ pub fn own_session() -> SessionEntry {
         account,
         active: true,
         place: Place::Anywhere,
+        obscured: false,
     }
 }
 
@@ -207,6 +214,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
                     account: s.user,
                     active: s.active,
                     place: Place::Anywhere,
+                    obscured: false,
                 })
             })
             .collect(),
@@ -243,6 +251,7 @@ fn entries(all: &[faro_platform_linux::logind::LogindSession]) -> Vec<SessionEnt
                 account: s.account(),
                 active: s.active && place != Place::NoSeat,
                 place,
+                obscured: s.search == faro_platform_linux::logind::Search::CutShort,
             }
         })
         .collect()
@@ -344,6 +353,7 @@ mod tests {
                 account: "root".into(),
                 active: true,
                 place: Place::MainSeat,
+                obscured: false,
             }]
         );
     }

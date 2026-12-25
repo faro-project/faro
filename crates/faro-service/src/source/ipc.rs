@@ -1073,7 +1073,7 @@ impl Run {
                 id: s.id.clone(),
                 account: s.account.clone(),
                 active: s.active,
-                agent: self.agents.contains_key(&s.id),
+                agent: self.agents.contains_key(&s.id) && !s.obscured,
             })
             .collect()
     }
@@ -2273,6 +2273,7 @@ mod tests {
                 account: format!("acct-{id}"),
                 active,
                 place: Place::Anywhere,
+                obscured: false,
             });
         }
         /// As on Linux, where each session has a place.
@@ -2610,6 +2611,7 @@ mod tests {
             account: "acct-theirs".into(),
             active: false,
             place: Place::Anywhere,
+            obscured: false,
         });
         let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
         let mut impostor = IpcClient::connect(&h.sock).await.unwrap();
@@ -2942,6 +2944,22 @@ mod tests {
         }
         assert_eq!(frames, MAX_FRAMES_PER_CAPTURE);
         drop(agent);
+        h.stop().await;
+    }
+
+    /// A session that couldn't be looked through counts as one without an
+    /// agent, whether or not one is connected.
+    #[tokio::test]
+    async fn an_agent_in_an_obscured_session_does_not_count() {
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        let _agent = h.connect("s1").await;
+        let counts = |want: bool| move |e: &SourceEvent| matches!(e, SourceEvent::Sessions(s) if s[0].agent == want);
+        h.until(counts(true)).await;
+        logins.0.lock().unwrap()[0].obscured = true;
+        h.until(counts(false)).await;
+        logins.0.lock().unwrap()[0].obscured = false;
+        h.until(counts(true)).await;
         h.stop().await;
     }
 

@@ -10,6 +10,7 @@
 
 use super::{Member, WriteError};
 use faro_platform_linux::layout;
+use faro_platform_linux::logind::{LogindSession, Search};
 use faro_platform_linux::pkgfile::PackageFormat;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -110,10 +111,15 @@ fn sessions() -> String {
         o.push_str("  (cannot reach logind)\n");
         return o;
     };
-    // The watcher lists once at start; give it a moment.
+    // The watcher lists once at start, and then looks into the sessions
+    // logind doesn't call graphical; give it a moment.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut list = watcher.sessions();
-    while list.is_none() && std::time::Instant::now() < deadline {
+    let settled = |l: &Option<Vec<LogindSession>>| {
+        l.as_ref()
+            .is_some_and(|l| l.iter().all(|s| s.search != Search::Waiting))
+    };
+    while !settled(&list) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(100));
         list = watcher.sessions();
     }
@@ -141,14 +147,18 @@ fn sessions() -> String {
                     },
                     if faro_platform_linux::logind::wants_agent(&s) {
                         "expected"
-                    } else {
+                    } else if s.uid == 0 {
                         "never (root's)"
+                    } else {
+                        "none"
                     },
                     // The type is then what was found, not logind's.
-                    if s.display_server.is_some() {
-                        " (found by its display server)"
-                    } else {
-                        ""
+                    match (s.search, s.display_server.is_some()) {
+                        (Search::CutShort, _) => {
+                            " (too much is open in it to look through; reported)"
+                        }
+                        (_, true) => " (found by its display server)",
+                        (_, false) => "",
                     }
                 );
             }

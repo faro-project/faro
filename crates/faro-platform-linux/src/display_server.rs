@@ -31,6 +31,15 @@
 //! the one that started first: a nested server starts inside the outer one,
 //! and Xwayland is started by its compositor.
 //!
+//! **How long it may take.** What there is to read is the member's to choose:
+//! a process can hold hundreds of thousands of open files, and there can be
+//! many. So each account's part of the search ends after so many entries or
+//! so much time ([`Limits`]), far more than a desktop ever needs, and what
+//! was cut short says so ([`Finding::cut_short`]): it never counts as
+//! "nothing there". The limit is per account, so that one member's files
+//! don't use up the search of another's session. A network namespace without
+//! a single display socket is not searched further.
+//!
 //! **Limits.** A compositor told to use a socket name of another kind
 //! (`weston --socket=x`), or a program that draws on the console with no
 //! display server at all, isn't found. Reading another user's `/proc/<pid>/fd`
@@ -71,6 +80,34 @@ pub struct DisplayServer {
     pub address: String,
 }
 
+/// What a search found in one [`Home`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Finding {
+    pub server: Option<DisplayServer>,
+    /// The search reached its [`Limits`] before it had seen everything
+    /// here: there may be a display server, or another one than `server`.
+    pub cut_short: bool,
+}
+
+/// How much is read for one account in one search.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Open files, processes and lines of the kernel's lists of sockets.
+    /// Reading one takes about a microsecond (three and a half in a debug
+    /// build).
+    pub entries: u32,
+    pub time: std::time::Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            entries: 500_000,
+            time: std::time::Duration::from_secs(5),
+        }
+    }
+}
+
 /// Where a process runs, as far as sessions go.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Home {
@@ -78,6 +115,15 @@ pub enum Home {
     Session { uid: u32, id: String },
     /// The systemd manager of account `uid`, outside any one session.
     Manager { uid: u32 },
+}
+
+impl Home {
+    /// The account whose processes are here.
+    pub fn uid(&self) -> u32 {
+        match self {
+            Home::Session { uid, .. } | Home::Manager { uid } => *uid,
+        }
+    }
 }
 
 /// Where the process is whose `/proc/<pid>/cgroup` says `text`. The whole
@@ -102,34 +148,31 @@ pub fn home_of(text: &str) -> Option<Home> {
         })
 }
 
-/// The Wayland and X sockets someone listens on in `/proc/net/unix`: each
-/// with its inode, its kind and its address ([`DisplayServer::address`]).
-pub fn display_sockets(text: &str) -> Vec<(u64, DisplayKind, String)> {
+/// The Wayland or X socket someone listens on that a line of
+/// `/proc/net/unix` names, if it does: its inode, its kind and its address
+/// ([`DisplayServer::address`]).
+pub fn display_socket(line: &str) -> Option<(u64, DisplayKind, String)> {
     /// `__SO_ACCEPTCON`: the socket is listening.
     const LISTENING: u32 = 0x1_0000;
-    text.lines()
-        .filter_map(|l| {
-            // Num: RefCount Protocol Flags Type St Inode Path
-            let mut fields = l.split_ascii_whitespace();
-            let flags = u32::from_str_radix(fields.nth(3)?, 16).ok()?;
-            let inode = fields.nth(2)?.parse().ok()?;
-            let path = fields.next()?;
-            if flags & LISTENING == 0 {
-                return None;
-            }
-            // `@`: in the abstract namespace, where X servers listen too.
-            let (dir, name) = path.trim_start_matches('@').rsplit_once('/')?;
-            let number = name.strip_prefix('X').unwrap_or_default();
-            if dir.ends_with("/.X11-unix")
-                && !number.is_empty()
-                && number.bytes().all(|b| b.is_ascii_digit())
-            {
-                return Some((inode, DisplayKind::X11, format!(":{number}")));
-            }
-            name.starts_with("wayland-")
-                .then(|| (inode, DisplayKind::Wayland, path.to_owned()))
-        })
-        .collect()
+    // Num: RefCount Protocol Flags Type St Inode Path
+    let mut fields = line.split_ascii_whitespace();
+    let flags = u32::from_str_radix(fields.nth(3)?, 16).ok()?;
+    let inode = fields.nth(2)?.parse().ok()?;
+    let path = fields.next()?;
+    if flags & LISTENING == 0 {
+        return None;
+    }
+    // `@`: in the abstract namespace, where X servers listen too.
+    let (dir, name) = path.trim_start_matches('@').rsplit_once('/')?;
+    let number = name.strip_prefix('X').unwrap_or_default();
+    if dir.ends_with("/.X11-unix")
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some((inode, DisplayKind::X11, format!(":{number}")));
+    }
+    name.starts_with("wayland-")
+        .then(|| (inode, DisplayKind::Wayland, path.to_owned()))
 }
 
 /// When a process started, in clock ticks since boot, from its
@@ -163,51 +206,100 @@ pub use imp::Proc;
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{
-        choose, display_sockets, home_of, start_time, Candidate, DisplayKind, DisplayServer, Home,
+        choose, display_socket, home_of, start_time, Candidate, DisplayKind, DisplayServer,
+        Finding, Home, Limits,
     };
     use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::io::BufRead as _;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::time::Instant;
 
     /// The `/proc` to look through: the real one, or a test's.
     #[derive(Debug, Clone)]
-    pub struct Proc(PathBuf);
+    pub struct Proc {
+        root: PathBuf,
+        limits: Limits,
+    }
 
     impl Default for Proc {
         fn default() -> Self {
-            Proc("/proc".into())
+            Proc::at("/proc")
         }
     }
 
     type Sockets = HashMap<u64, (DisplayKind, String)>;
 
+    /// What may still be read for one account.
+    struct Budget {
+        entries: u32,
+        until: Instant,
+        spent: bool,
+    }
+
+    impl Budget {
+        fn new(limits: &Limits) -> Budget {
+            Budget {
+                entries: limits.entries,
+                until: Instant::now() + limits.time,
+                spent: false,
+            }
+        }
+
+        /// Whether one more entry may be read. Once not, never again.
+        fn take(&mut self) -> bool {
+            self.spent |= self.entries == 0 || Instant::now() >= self.until;
+            self.entries = self.entries.saturating_sub(1);
+            !self.spent
+        }
+    }
+
     impl Proc {
         pub fn at(root: impl Into<PathBuf>) -> Proc {
-            Proc(root.into())
+            Proc {
+                root: root.into(),
+                limits: Limits::default(),
+            }
+        }
+
+        #[must_use]
+        pub fn with_limits(mut self, limits: Limits) -> Proc {
+            self.limits = limits;
+            self
         }
 
         /// Whether `server` still runs in `home`.
         pub fn still_runs(&self, server: &DisplayServer, home: &Home) -> bool {
-            let dir = self.0.join(server.pid.to_string());
+            let dir = self.root.join(server.pid.to_string());
             started(&dir) == Some(server.started)
                 && std::fs::read_to_string(dir.join("cgroup"))
                     .is_ok_and(|t| home_of(&t).as_ref() == Some(home))
         }
 
-        /// The display server in each of `homes` that has one. The kernel's
-        /// list of sockets is not a snapshot, so one can be missed while
-        /// others come and go; [`Proc::still_runs`] settles it for one that
-        /// was found before.
-        pub fn display_servers(&self, homes: &BTreeSet<Home>) -> BTreeMap<Home, DisplayServer> {
-            let mut found: BTreeMap<Home, Vec<Candidate>> = BTreeMap::new();
+        /// What is in each of `homes`, all of which are in the answer. The
+        /// kernel's list of sockets is not a snapshot, so one can be missed
+        /// while others come and go; [`Proc::still_runs`] settles it for
+        /// one that was found before.
+        ///
+        /// This may take as long as the [`Limits`] allow for each account:
+        /// not for a thread something else waits on.
+        pub fn display_servers(&self, homes: &BTreeSet<Home>) -> BTreeMap<Home, Finding> {
+            let mut out: BTreeMap<Home, Finding> = homes
+                .iter()
+                .map(|h| (h.clone(), Finding::default()))
+                .collect();
             if homes.is_empty() {
-                return BTreeMap::new();
+                return out;
             }
-            // Sockets are listed per network namespace, and a member can
-            // make one of their own: each is read once.
-            let mut by_namespace: HashMap<PathBuf, Rc<Sockets>> = HashMap::new();
-            let Ok(entries) = std::fs::read_dir(&self.0) else {
-                return BTreeMap::new();
+            // Who is where, first: one small file for each process on the
+            // computer.
+            let mut processes: BTreeMap<&Home, Vec<(u32, PathBuf)>> = BTreeMap::new();
+            let Ok(entries) = std::fs::read_dir(&self.root) else {
+                // Nothing could be looked at.
+                for f in out.values_mut() {
+                    f.cut_short = true;
+                }
+                return out;
             };
             for entry in entries.flatten() {
                 let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
@@ -216,19 +308,74 @@ mod imp {
                 let dir = entry.path();
                 let home = std::fs::read_to_string(dir.join("cgroup"))
                     .ok()
-                    .and_then(|t| home_of(&t))
-                    .filter(|h| homes.contains(h));
-                let Some(home) = home else { continue };
-                // A process that ends meanwhile is not a display server.
-                if let Some(c) = candidate(pid, &dir, &mut by_namespace) {
-                    found.entry(home).or_default().push(c);
+                    .and_then(|t| home_of(&t));
+                if let Some(home) = home.as_ref().and_then(|h| homes.get(h)) {
+                    processes.entry(home).or_default().push((pid, dir));
                 }
             }
-            found
-                .into_iter()
-                .filter_map(|(home, c)| Some((home, choose(c)?)))
-                .collect()
+            // Sockets are listed per network namespace, and a member can
+            // make one of their own: each is read once.
+            let mut by_namespace: HashMap<PathBuf, Rc<Sockets>> = HashMap::new();
+            // One account after the other, so that each has its own time;
+            // its sessions before its manager.
+            let mut processes: Vec<_> = processes.into_iter().collect();
+            processes.sort_by_key(|(home, _)| home.uid());
+            let mut budgets: HashMap<u32, Budget> = HashMap::new();
+            for (home, processes) in processes {
+                let budget = budgets
+                    .entry(home.uid())
+                    .or_insert_with(|| Budget::new(&self.limits));
+                let mut candidates = Vec::new();
+                for (pid, dir) in processes {
+                    if !budget.take() {
+                        break;
+                    }
+                    // A process that ends meanwhile is not a display server.
+                    candidates.extend(candidate(pid, &dir, &mut by_namespace, budget));
+                }
+                let finding = Finding {
+                    server: choose(candidates),
+                    cut_short: budget.spent,
+                };
+                out.insert(home.clone(), finding);
+            }
+            out
         }
+    }
+
+    /// The display sockets someone listens on in the network namespace of
+    /// the process at `dir`. `None` if it ended.
+    fn sockets_near(
+        dir: &Path,
+        by_namespace: &mut HashMap<PathBuf, Rc<Sockets>>,
+        budget: &mut Budget,
+    ) -> Option<Rc<Sockets>> {
+        let namespace = std::fs::read_link(dir.join("ns/net")).unwrap_or_else(|_| dir.to_owned());
+        if let Some(s) = by_namespace.get(&namespace) {
+            return Some(s.clone());
+        }
+        // A process that ended just now must not stand for its whole
+        // namespace.
+        let mut file = std::io::BufReader::new(std::fs::File::open(dir.join("net/unix")).ok()?);
+        let mut sockets = Sockets::new();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if file.read_until(b'\n', &mut line).ok()? == 0 {
+                break;
+            }
+            if !budget.take() {
+                // What was read is used; the next account reads it again.
+                return Some(Rc::new(sockets));
+            }
+            // Bytes: a socket's path can be anything.
+            if let Some((i, k, a)) = display_socket(&String::from_utf8_lossy(&line)) {
+                sockets.insert(i, (k, a));
+            }
+        }
+        let sockets = Rc::new(sockets);
+        by_namespace.insert(namespace, sockets.clone());
+        Some(sockets)
     }
 
     fn started(dir: &Path) -> Option<u64> {
@@ -240,10 +387,18 @@ mod imp {
         pid: u32,
         dir: &Path,
         by_namespace: &mut HashMap<PathBuf, Rc<Sockets>>,
+        budget: &mut Budget,
     ) -> Option<Candidate> {
+        let sockets = sockets_near(dir, by_namespace, budget)?;
+        if sockets.is_empty() {
+            return None;
+        }
         let mut inodes = Vec::new();
         let mut has_card = false;
         for fd in std::fs::read_dir(dir.join("fd")).ok()?.flatten() {
+            if !budget.take() {
+                break;
+            }
             let Ok(target) = std::fs::read_link(fd.path()) else {
                 continue;
             };
@@ -253,29 +408,16 @@ mod imp {
             if let Some(inode) = target
                 .strip_prefix("socket:[")
                 .and_then(|t| t.strip_suffix(']')?.parse::<u64>().ok())
+                .filter(|i| sockets.contains_key(i))
             {
-                inodes.push(inode);
+                // One socket can be open any number of times.
+                if inodes.last() != Some(&inode) {
+                    inodes.push(inode);
+                }
             }
             // Not `renderD…`, which every program that draws may open.
             has_card |= target.starts_with("/dev/dri/card") || target.starts_with("/dev/fb");
         }
-        if inodes.is_empty() {
-            return None;
-        }
-        let namespace = std::fs::read_link(dir.join("ns/net")).unwrap_or_else(|_| dir.to_owned());
-        let sockets = match by_namespace.get(&namespace) {
-            Some(s) => s.clone(),
-            None => {
-                // Bytes: a socket's path can be anything. A process that
-                // ended just now must not stand for its whole namespace.
-                let text = std::fs::read(dir.join("net/unix")).ok()?;
-                let list = display_sockets(&String::from_utf8_lossy(&text));
-                let sockets = list.into_iter().map(|(i, k, a)| (i, (k, a))).collect();
-                let sockets: Rc<Sockets> = Rc::new(sockets);
-                by_namespace.insert(namespace, sockets.clone());
-                sockets
-            }
-        };
         let mut held: Vec<&(DisplayKind, String)> =
             inodes.iter().filter_map(|i| sockets.get(i)).collect();
         // A compositor holds the X socket it starts Xwayland for, too.
@@ -354,7 +496,7 @@ Num       RefCount Protocol Flags    Type St Inode Path
 0000000000000000: 00000002 00000000 00010000 0001 01 110 wayland-0
 nonsense
 ";
-        let got = display_sockets(text);
+        let got: Vec<_> = text.lines().filter_map(display_socket).collect();
         let want = [
             (101, DisplayKind::Wayland, "/run/user/1000/wayland-1"),
             (102, DisplayKind::X11, ":0"),
@@ -437,6 +579,10 @@ mod proc_tests {
             Proc::at(self.dir.path())
                 .display_servers(&homes)
                 .into_iter()
+                .filter_map(|(home, f)| {
+                    assert!(!f.cut_short);
+                    Some((home, f.server?))
+                })
                 .collect()
         }
 
@@ -559,5 +705,40 @@ mod proc_tests {
         let sockets = unix(&[(7, "/run/user/1000/wayland-1")]);
         std::fs::write(dir.join("net/unix"), sockets).unwrap();
         assert_eq!(f.in_session().unwrap().0, 110);
+    }
+
+    /// A member who opens more than the search will read: the session isn't
+    /// one with nothing in it, and other accounts' are searched as ever.
+    #[test]
+    fn what_was_cut_short_says_so() {
+        let f = Fake::new(&[(7, "/run/user/1000/wayland-1"), (8, "/tmp/.X11-unix/X2")]);
+        f.process(100, 1000, SESSION, &["/dev/null"; 60]);
+        f.process(110, 1000, SESSION, &["socket:[7]"]);
+        let theirs = "/user.slice/user-1001.slice/session-4.scope";
+        f.process(120, 1001, theirs, &["socket:[8]"]);
+        let home = |uid, id: &str| Home::Session { uid, id: id.into() };
+        let homes = BTreeSet::from([
+            home(1000, "3"),
+            Home::Manager { uid: 1000 },
+            home(1001, "4"),
+        ]);
+        let hour = std::time::Duration::from_secs(3600);
+        let look = |entries, time| {
+            Proc::at(f.dir.path())
+                .with_limits(Limits { entries, time })
+                .display_servers(&homes)
+        };
+        let found = look(1000, hour);
+        assert_eq!(found[&home(1000, "3")].server.as_ref().unwrap().pid, 110);
+        assert!(found.values().all(|f| !f.cut_short));
+
+        let found = look(50, hour);
+        assert!(found[&home(1000, "3")].cut_short);
+        let other = &found[&home(1001, "4")];
+        assert_eq!(other.server.as_ref().unwrap().pid, 120);
+        assert!(!other.cut_short);
+
+        let found = look(1000, std::time::Duration::ZERO);
+        assert!(found[&home(1000, "3")].cut_short && found[&home(1001, "4")].cut_short);
     }
 }

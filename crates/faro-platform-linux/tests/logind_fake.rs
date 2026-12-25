@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use common::dbus::Bus;
 use common::login1::{FakeLogind, Session, Trouble};
-use faro_platform_linux::display_server::{DisplayKind, Proc};
+use faro_platform_linux::display_server::{DisplayKind, Limits, Proc};
 use faro_platform_linux::logind::{
-    graphical_sessions, reported_sessions, LogindSession, WatchOptions, Watcher,
+    graphical_sessions, reported_sessions, LogindSession, Search, WatchOptions, Watcher,
 };
 use zbus::zvariant::Value;
 
@@ -29,6 +29,7 @@ fn options(bus: &Bus) -> WatchOptions {
         debounce: Duration::from_millis(20),
         timeout: Duration::from_secs(5),
         proc: Proc::default(),
+        search_overdue: Duration::from_secs(60),
     }
 }
 
@@ -225,7 +226,9 @@ async fn a_bus_that_comes_back_is_found_again() {
 /// Any member can have logind send signals as fast as they like
 /// (`SetLockedHint` on their own session). The watcher must keep up: more
 /// signals than fit its queues (64 each) while it lists used to stop the
-/// connection for good, with the last list still served as good.
+/// connection for good, with the last list still served as good. The list
+/// stays known all the while: one that went unknown means that the time
+/// limit had to rescue a connection that was stuck.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flood_of_signals_does_not_stop_the_watcher() {
     let Some(bus) = Bus::start() else { return };
@@ -237,9 +240,11 @@ async fn a_flood_of_signals_does_not_stop_the_watcher() {
     for i in 0..500 {
         let locked: Value<'_> = (i % 2 == 0).into();
         logind.change("2", &[("LockedHint", locked)]).await;
+        assert!(watcher.sessions().is_some(), "after {i} signals");
     }
     logind.log_in(Session::new("4", 1001, "bea", "x11")).await;
     until(&watcher, "the login after the flood", |l| {
+        assert!(l.is_some(), "the connection was stuck and made again");
         ids(l) == Some(vec!["2", "4"])
     })
     .await;
@@ -317,6 +322,101 @@ async fn a_desktop_started_from_a_text_console_is_found() {
     std::fs::remove_dir_all(proc.path().join("200")).unwrap();
     until(&watcher, "no desktop of alex's", |l| {
         l.is_some() && agents(l).is_empty()
+    })
+    .await;
+}
+
+/// The ids of the sessions whose search was cut short.
+fn cut_short(list: &List) -> Vec<&str> {
+    let all = list.as_deref().unwrap_or_default().iter();
+    all.filter(|s| s.search == Search::CutShort)
+        .map(|s| s.id.as_str())
+        .collect()
+}
+
+/// How long looking through a session takes is up to the member, by the
+/// files they have open. A new login is seen all the same while a search
+/// runs, and a search that doesn't come back is not "nothing there".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_is_seen_while_a_search_runs() {
+    let Some(bus) = Bus::start() else { return };
+    let proc = tempfile::tempdir().unwrap();
+    let alex = "/user.slice/user-1000.slice/session-3.scope";
+    listener(proc.path(), 200, alex, "/run/user/1000/wayland-1");
+    // Reading this process's file waits until someone writes to it.
+    let slow = proc.path().join("300");
+    std::fs::create_dir(&slow).unwrap();
+    let slow = slow.join("cgroup");
+    let made = std::process::Command::new("mkfifo").arg(&slow).status();
+    assert!(made.unwrap().success());
+
+    let logind = FakeLogind::start(&bus.address).await;
+    logind.already(Session::new("3", 1000, "alex", "tty"));
+    let watcher = Watcher::spawn_with(WatchOptions {
+        relist: Duration::from_millis(30),
+        proc: Proc::at(proc.path()),
+        search_overdue: Duration::from_secs(1),
+        ..options(&bus)
+    })
+    .unwrap();
+    let list = until(&watcher, "a listing", Option::is_some).await;
+    assert_eq!(list.unwrap()[0].search, Search::Waiting);
+    let bea = Session::new("5", 1001, "bea", "x11").in_background();
+    logind.log_in(bea).await;
+    until(&watcher, "bea", |l| agents(l) == ["5"]).await;
+    let list = until(&watcher, "alex's search overdue", |l| cut_short(l) == ["3"]).await;
+    assert_eq!(reported_sessions(&list.unwrap()).len(), 2);
+
+    // Then it comes back. Later searches don't meet it again.
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&slow).unwrap();
+    std::fs::remove_dir_all(slow.parent().unwrap()).unwrap();
+    std::io::Write::write_all(&mut writer, b"0::/\n").unwrap();
+    drop(writer);
+    until(&watcher, "alex's desktop", |l| {
+        agents(l) == ["3", "5"] && cut_short(l).is_empty()
+    })
+    .await;
+}
+
+/// A member with more open than a search reads is reported for as long as
+/// that lasts. A desktop that was found before keeps its agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_opens_too_much_is_reported() {
+    let Some(bus) = Bus::start() else { return };
+    let proc = tempfile::tempdir().unwrap();
+    let alex = "/user.slice/user-1000.slice/session-3.scope";
+    listener(proc.path(), 200, alex, "/run/user/1000/wayland-1");
+    let logind = FakeLogind::start(&bus.address).await;
+    logind.already(Session::new("3", 1000, "alex", "tty"));
+    logind.already(Session::new("4", 1001, "bea", "tty").in_background());
+    let watcher = Watcher::spawn_with(WatchOptions {
+        relist: Duration::from_millis(30),
+        proc: Proc::at(proc.path()).with_limits(Limits {
+            entries: 50,
+            time: Duration::from_secs(60),
+        }),
+        ..options(&bus)
+    })
+    .unwrap();
+    until(&watcher, "alex's desktop", |l| agents(l) == ["3"]).await;
+
+    let files = proc.path().join("200/fd");
+    for n in 4..100 {
+        std::os::unix::fs::symlink("/dev/null", files.join(n.to_string())).unwrap();
+    }
+    let list = until(&watcher, "too much", |l| {
+        assert_eq!(agents(l), ["3"]);
+        !cut_short(l).is_empty()
+    })
+    .await;
+    assert_eq!(cut_short(&list), ["3"], "bea's is not alex's doing");
+
+    for n in 4..100 {
+        std::fs::remove_file(files.join(n.to_string())).unwrap();
+    }
+    until(&watcher, "enough", |l| {
+        assert_eq!(agents(l), ["3"]);
+        cut_short(l).is_empty()
     })
     .await;
 }

@@ -95,7 +95,8 @@ pub struct SessionStatus {
     pub account: String,
     /// At the screen right now.
     pub active: bool,
-    /// Its agent is connected.
+    /// Its agent is connected, and is known to see the session that is in
+    /// use (`SessionEntry::obscured`).
     pub agent: bool,
 }
 
