@@ -16,6 +16,7 @@
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
 //! | Idle, locked, asleep | [`session`]: logind's hints, Mutter's idle monitor, the two clocks | agent |
+//! | The agent's log | `agent_log`: `~/.local/state/faro/faro-agent.log` | agent |
 //! | `BootClock` | [`boot_clock`]: `CLOCK_BOOTTIME`, `/proc/sys/kernel/random/boot_id` | service |
 //! | Sessions | [`logind`]: graphical logind sessions over D-Bus, watched; [`display_server`]: what runs in a session logind doesn't call graphical | service |
 //! | Starting agents | [`launch`] (as the user, a scope, a pidfd) with the environment of [`agent_env`], on the session's own display ([`session_display`]) | service |
@@ -45,7 +46,11 @@
 #![cfg_attr(not(target_os = "linux"), allow(unused))]
 
 pub mod agent_env;
+#[cfg(target_os = "linux")]
+pub mod agent_log;
 pub mod boot_clock;
+#[cfg(target_os = "linux")]
+mod child;
 #[cfg(target_os = "linux")]
 pub mod clock_change;
 pub mod desktop;

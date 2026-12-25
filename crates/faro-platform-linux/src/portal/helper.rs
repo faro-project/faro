@@ -82,7 +82,7 @@
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use super::channel::{self, Channel, Packet};
@@ -90,6 +90,7 @@ use super::client::Portal;
 use super::proto::Stream;
 use super::rules::PortalError;
 use super::wire::{News, Order};
+use crate::child::Running;
 
 /// The hidden subcommand of `faro-agent` that is the helper.
 pub const SUBCOMMAND: &str = "portal-share";
@@ -129,16 +130,6 @@ impl Default for Helper {
             args: vec![SUBCOMMAND.into()],
             setup_limit: SETUP_LIMIT,
         }
-    }
-}
-
-/// A started helper, stopped and collected when dropped.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 
@@ -194,8 +185,7 @@ impl Helper {
             .arg0(NAME)
             .args(&self.args)
             .stdin(Stdio::from(channel))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::null());
         if let Some(a) = bus {
             command.env("DBUS_SESSION_BUS_ADDRESS", a);
         }
@@ -215,7 +205,7 @@ impl Helper {
                 Ok(())
             });
         }
-        command.spawn().map(Running)
+        Running::start(&mut command, "the screen-share helper")
     }
 
     /// Share every monitor. With `token` the desktop restores the earlier

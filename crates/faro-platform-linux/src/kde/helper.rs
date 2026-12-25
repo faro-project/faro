@@ -36,7 +36,7 @@ use std::io::Write as _;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use faro_platform::MAX_FRAME_SIDE;
@@ -46,6 +46,7 @@ use zeroize::Zeroizing;
 
 use super::client;
 use super::proto::{self, KwinError, MAX_ANSWER};
+use crate::child::Running;
 use crate::pixels::Scaled;
 
 /// The hidden subcommand of `faro-agent` that is the helper.
@@ -78,16 +79,6 @@ impl Default for Helper {
     }
 }
 
-/// A started helper, stopped and collected when dropped.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 impl Helper {
     fn start(
         &self,
@@ -107,8 +98,7 @@ impl Helper {
             .env(PIXELS_FD, keep[1].to_string())
             .env(LIMIT_MS, limit.as_millis().to_string())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::null());
         if let Some(a) = &self.bus_address {
             command.env("DBUS_SESSION_BUS_ADDRESS", a);
         }
@@ -124,7 +114,7 @@ impl Helper {
                 Ok(())
             });
         }
-        command.spawn().map(Running)
+        Running::start(&mut command, "the KWin capture helper")
     }
 
     /// A picture of `screen` from the KWin at bus connection `kwin`, at a

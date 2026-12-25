@@ -104,7 +104,9 @@ fn open_url(link: &str) -> ExitCode {
 /// rotated at 5 MiB, three old files kept), Windows
 /// `%LOCALAPPDATA%\Faro\Logs\faro-agent.log` (`layout::agent_log`)
 /// whenever there is no usable stderr, which is how the GUI-subsystem
-/// agent starts at login. The agent writes the file itself because its
+/// agent starts at login, and Linux `~/.local/state/faro/faro-agent.log`
+/// for the installed agent, which the service starts with no stderr
+/// (`faro_platform_linux::agent_log`). The agent writes the file itself because its
 /// plist / Run entry is one global entry for every account. A development
 /// run from a console on Windows attaches to the parent's console and logs
 /// there. `file_ok` is false for the short-lived `open-url`, which must
@@ -119,13 +121,17 @@ fn init_logging(file_ok: bool) {
     let console = attach_console();
     #[cfg(target_os = "macos")]
     let log = packaged_log();
+    #[cfg(target_os = "linux")]
+    let log = faro_platform_linux::agent_log::path();
+    #[cfg(target_os = "linux")]
+    use faro_platform_linux::agent_log::open as open_log;
     #[cfg(windows)]
     let log = if file_ok && !console {
         packaged_log()
     } else {
         None
     };
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Some(log) = log {
         match open_log(&log) {
             Ok(file) => {
