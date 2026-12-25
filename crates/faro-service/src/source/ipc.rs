@@ -187,6 +187,11 @@ const MAX_UNSOLICITED: u32 = 3;
 const MAX_LATE: u32 = 4;
 /// How often the session list is re-read.
 const SESSION_RECHECK: Duration = Duration::from_secs(5);
+/// How long the session list may be unknown on Linux before allies are told
+/// that a session may be unmonitored. logind and the bus are away for
+/// seconds when they are upgraded; one session that can never be read, or a
+/// logind kept too busy to answer, would hide every later login.
+const SESSIONS_LOST_AFTER: Duration = Duration::from_secs(300);
 /// How long after an agent leaves the service waits to see its session end
 /// (at logout launchd stops the agent a moment before the session list
 /// changes) before calling the departure unexpected.
@@ -275,6 +280,9 @@ pub struct IpcFrameSource {
     capture_window: Duration,
     session_end_grace: Duration,
     recheck: Duration,
+    /// How long the session list may be unknown before allies are told
+    /// ([`SESSIONS_LOST_AFTER`]); `None`: they are not.
+    sessions_lost_after: Option<Duration>,
     /// Windows: require the connection to come from the Windows session its
     /// hello names. On unless [`IpcFrameSource::with_sessions`] replaced the
     /// lister with a model.
@@ -314,6 +322,7 @@ impl IpcFrameSource {
             capture_window: CAPTURE_ANSWER_WINDOW,
             session_end_grace: SESSION_END_GRACE,
             recheck: SESSION_RECHECK,
+            sessions_lost_after: cfg!(target_os = "linux").then_some(SESSIONS_LOST_AFTER),
             check_windows_session: true,
             clock: Arc::new(SystemClock::new()),
             screen_cast: None,
@@ -922,6 +931,8 @@ struct Run {
     arrivals_tx: mpsc::Sender<Arrival>,
     inbox_tx: mpsc::Sender<Inbound>,
     sessions: Vec<SessionEntry>,
+    /// Since when the list can't be read, and whether allies were told.
+    sessions_lost: Option<(Instant, bool)>,
     snapshot: SessionSnapshot,
     listeners: BTreeMap<Option<AccountId>, Listener>,
     /// Consecutive `AddrInUse` failures binding each account pipe: someone
@@ -971,7 +982,36 @@ impl Run {
             }
             *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = list.clone();
             self.sessions = list;
+            self.sessions_lost = None;
+        } else {
+            self.sessions_lost.get_or_insert((Instant::now(), false));
         }
+    }
+
+    /// Tell allies, once, when the list has been unknown for so long that a
+    /// login may have gone unseen: nobody can say whose, or whether there
+    /// was one.
+    async fn report_lost_sessions(&mut self) -> Step {
+        let (Some(limit), Some((since, told))) =
+            (self.cfg.sessions_lost_after, &mut self.sessions_lost)
+        else {
+            return Ok(());
+        };
+        if *told || since.elapsed() < limit {
+            return Ok(());
+        }
+        *told = true;
+        tracing::error!(
+            unknown_for_ms = since.elapsed().as_millis() as u64,
+            "the login sessions cannot be listed; a new login would not be noticed"
+        );
+        self.emit(SourceEvent::Tamper {
+            signal: faro_proto::body::TamperSignal::UnmonitoredUserSession {
+                user: "unknown".to_owned(),
+            },
+            account: None,
+        })
+        .await
     }
 
     fn listed(&self, session: &str) -> Option<&SessionEntry> {
@@ -1793,6 +1833,7 @@ impl Run {
 
     async fn on_recheck(&mut self) -> Step {
         self.refresh_sessions();
+        self.report_lost_sessions().await?;
         self.sync_listeners();
         // An agent still connected after its session ended (a process
         // lingering past logout) is told so; leaving then is expected.
@@ -1901,6 +1942,7 @@ impl IpcFrameSource {
             arrivals_tx,
             inbox_tx,
             sessions: Vec::new(),
+            sessions_lost: None,
             snapshot: Arc::default(),
             listeners: BTreeMap::new(),
             bind_squatted: BTreeMap::new(),
@@ -2960,6 +3002,43 @@ mod tests {
         h.until(counts(false)).await;
         logins.0.lock().unwrap()[0].obscured = false;
         h.until(counts(true)).await;
+        h.stop().await;
+    }
+
+    /// A list that stays unknown is told once each time, not at once, and
+    /// never changes who is logged in.
+    #[tokio::test]
+    async fn a_session_list_lost_for_long_is_reported() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let logins = Logins::with(&[("s1", true)]);
+        let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let lister = {
+            let (list, known) = (logins.lister(), known.clone());
+            Arc::new(move || known.load(Relaxed).then(|| list()).flatten())
+        };
+        let limit = Duration::from_millis(400);
+        let mut h = Harness::start_with(&logins, Duration::from_secs(30), |src| {
+            let mut src = src.with_sessions(lister);
+            src.sessions_lost_after = Some(limit);
+            src
+        })
+        .await;
+        for _ in 0..2 {
+            known.store(false, Relaxed);
+            let lost = Instant::now();
+            match h.next().await {
+                SourceEvent::Tamper {
+                    signal: faro_proto::body::TamperSignal::UnmonitoredUserSession { user },
+                    account: None,
+                } => assert_eq!(user, "unknown"),
+                e => panic!("{e:?}"),
+            }
+            assert!(lost.elapsed() >= limit);
+            tokio::time::sleep(limit * 2).await;
+            assert!(h.ev.try_recv().is_err(), "once, and the list is kept");
+            known.store(true, Relaxed);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         h.stop().await;
     }
 
