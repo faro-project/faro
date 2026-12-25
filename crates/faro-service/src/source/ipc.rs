@@ -3046,17 +3046,18 @@ mod tests {
     #[tokio::test]
     async fn a_missed_pong_is_noticed_before_the_next_ping() {
         let logins = Logins::with(&[("s1", true)]);
-        // Pings every 30 s, answered within 200 ms.
+        // Pings every 3 s, answered within 200 ms.
         let mut h = Harness::start_with(&logins, Duration::from_secs(30), |src| {
-            src.with_ping(Duration::from_secs(30), Duration::from_millis(200))
+            src.with_ping(Duration::from_secs(3), Duration::from_millis(200))
         })
         .await;
         let mut agent = h.connect("s1").await;
-        // The first ping goes out at once; never answer it.
+        // The first ping goes out when the source starts, which may be before
+        // the agent is there: then this is the second. Never answer it.
         let m = agent.recv().await.unwrap();
         assert!(matches!(m, ServiceMsg::Ping { .. }), "{m:?}");
         let gone = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(2),
             h.until(|e| matches!(e, SourceEvent::AgentDisconnected { .. })),
         )
         .await
