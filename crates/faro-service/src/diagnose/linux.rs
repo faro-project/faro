@@ -10,10 +10,11 @@
 
 use super::{Member, WriteError};
 use faro_platform_linux::layout;
-use faro_platform_linux::logind::{LogindSession, Search};
+use faro_platform_linux::logind::{reported_sessions, wants_agent, LogindSession, Search};
 use faro_platform_linux::pkgfile::PackageFormat;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// Journal lines of the unit in the report.
 const JOURNAL_LINES: &str = "300";
@@ -101,71 +102,93 @@ pub fn service_text() -> String {
     o
 }
 
-/// The graphical sessions as logind lists them: id, type, class, state,
-/// seat, desktop, whether it is remote and whether it gets an agent. Not the
-/// account (the status names the accounts that have agents) and not the
-/// seat's devices.
+/// How long the report waits for logind's list.
+const LIST_WAIT: Duration = Duration::from_secs(3);
+
+/// How long it waits, in all, for the search for display servers. One
+/// account's part of a search may take five seconds
+/// (`display_server::Limits`), and the accounts are searched one after the
+/// other. What isn't back by then is in the report as not known.
+const SEARCH_WAIT: Duration = Duration::from_secs(20);
+
+/// The graphical sessions as logind lists them. See [`session_lines`].
 fn sessions() -> String {
-    let mut o = String::from("Graphical sessions (logind):\n");
     let Some(watcher) = crate::linux::logind() else {
-        o.push_str("  (cannot reach logind)\n");
-        return o;
+        return format!("{SESSIONS_TITLE}  (cannot reach logind)\n");
     };
     // The watcher lists once at start, and then looks into the sessions
-    // logind doesn't call graphical; give it a moment.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let mut list = watcher.sessions();
-    let settled = |l: &Option<Vec<LogindSession>>| {
-        l.as_ref()
-            .is_some_and(|l| l.iter().all(|s| s.search != Search::Waiting))
-    };
-    while !settled(&list) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        list = watcher.sessions();
-    }
-    match list {
-        None => o.push_str("  (logind didn't answer)\n"),
-        Some(all) => {
-            let mut any = false;
-            for s in faro_platform_linux::logind::reported_sessions(&all) {
-                any = true;
-                let _ = writeln!(
-                    o,
-                    "  {}  type={} class={} state={} active={} seat={} remote={} locked={} desktop={} agent={}{}",
-                    s.service_id(),
-                    s.kind,
-                    s.class,
-                    s.state,
-                    s.active,
-                    if s.seat.is_empty() { "-" } else { &s.seat },
-                    s.remote,
-                    s.locked,
-                    if s.desktop.is_empty() {
-                        "-"
-                    } else {
-                        s.desktop.as_str()
-                    },
-                    if faro_platform_linux::logind::wants_agent(&s) {
-                        "expected"
-                    } else if s.uid == 0 {
-                        "never (root's)"
-                    } else {
-                        "none"
-                    },
-                    // The type is then what was found, not logind's.
-                    match (s.search, s.display_server.is_some()) {
-                        (Search::CutShort, _) => {
-                            " (too much is open in it to look through; reported)"
-                        }
-                        (_, true) => " (found by its display server)",
-                        (_, false) => "",
-                    }
-                );
-            }
-            if !any {
-                o.push_str("  (none)\n");
-            }
+    // logind doesn't call graphical.
+    let start = Instant::now();
+    loop {
+        let list = watcher.sessions();
+        let wait = match &list {
+            None => LIST_WAIT,
+            Some(l) if l.iter().any(|s| s.search == Search::Waiting) => SEARCH_WAIT,
+            Some(_) => Duration::ZERO,
+        };
+        if start.elapsed() >= wait {
+            return session_lines(list.as_deref());
         }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+const SESSIONS_TITLE: &str = "Graphical sessions (logind):\n";
+
+/// A line for each graphical session, and for each that may be one because
+/// the search in it isn't done: id, type, class, state, seat, desktop,
+/// whether it is remote and whether it gets an agent. Not the account (the
+/// status names the accounts that have agents) and not the seat's devices.
+/// `None`: logind's list isn't known.
+fn session_lines(all: Option<&[LogindSession]>) -> String {
+    let mut o = String::from(SESSIONS_TITLE);
+    let Some(all) = all else {
+        o.push_str("  (logind didn't answer)\n");
+        return o;
+    };
+    let mut shown = reported_sessions(all);
+    let waiting = all.iter().filter(|s| s.search == Search::Waiting);
+    for s in waiting {
+        if shown.iter().all(|r| r.id != s.id) {
+            shown.push(s.clone());
+        }
+    }
+    if shown.is_empty() {
+        o.push_str("  (none)\n");
+    }
+    for s in shown {
+        let or_dash = |v: &str| if v.is_empty() { "-" } else { v }.to_owned();
+        let agent = if wants_agent(&s) {
+            "expected"
+        } else if s.uid == 0 {
+            "never (root's)"
+        } else if s.search == Search::Waiting {
+            "not known"
+        } else {
+            "none"
+        };
+        // With a display server, the type is what was found, not logind's.
+        let search = match (s.search, s.display_server.is_some()) {
+            (Search::CutShort, _) => " (too much is open in it to look through; reported)",
+            (Search::Waiting, _) => {
+                " (still being searched for a display server: it may be graphical)"
+            }
+            (_, true) => " (found by its display server)",
+            (_, false) => "",
+        };
+        let _ = writeln!(
+            o,
+            "  {}  type={} class={} state={} active={} seat={} remote={} locked={} desktop={} agent={agent}{search}",
+            s.service_id(),
+            s.kind,
+            s.class,
+            s.state,
+            s.active,
+            or_dash(&s.seat),
+            s.remote,
+            s.locked,
+            or_dash(&s.desktop),
+        );
     }
     o
 }
@@ -242,4 +265,73 @@ pub fn desktop_folder(member: &Member) -> Result<PathBuf, WriteError> {
         "{} has no Desktop folder or home it owns; choose a folder with --output",
         member.name
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faro_platform_linux::display_server::{DisplayKind, DisplayServer};
+
+    fn console(id: &str, uid: u32, search: Search) -> LogindSession {
+        LogindSession {
+            id: id.into(),
+            uid,
+            kind: "tty".into(),
+            class: "user".into(),
+            state: "online".into(),
+            seat: "seat0".into(),
+            search,
+            ..Default::default()
+        }
+    }
+
+    /// The line of session `id`.
+    fn line<'a>(text: &'a str, id: &str) -> &'a str {
+        let start = format!("  logind:{id}  ");
+        let mut lines = text.lines().filter(|l| l.starts_with(&start));
+        let line = lines.next().unwrap_or_else(|| panic!("no {id} in {text}"));
+        assert_eq!(lines.next(), None);
+        line
+    }
+
+    /// "(none)" is said only when it is known: a session whose search isn't
+    /// back is one that may be graphical.
+    #[test]
+    fn a_session_still_being_searched_is_not_none() {
+        let none = format!("{SESSIONS_TITLE}  (none)\n");
+        assert_eq!(session_lines(Some(&[])), none);
+        let text_console = console("3", 1000, Search::Done);
+        assert_eq!(
+            session_lines(Some(std::slice::from_ref(&text_console))),
+            none
+        );
+        assert!(session_lines(None).contains("didn't answer"));
+
+        let mut found = console("6", 1002, Search::Waiting);
+        found.display_server = Some(DisplayServer {
+            pid: 77,
+            uid: 1002,
+            started: 1,
+            kind: DisplayKind::X11,
+            address: ":1".into(),
+        });
+        let all = [
+            text_console,
+            console("4", 1001, Search::Waiting),
+            console("5", 0, Search::Waiting),
+            found,
+            console("7", 1003, Search::CutShort),
+        ];
+        let text = session_lines(Some(&all));
+        assert!(
+            !text.contains("(none)") && !text.contains("logind:3 "),
+            "{text}"
+        );
+        let searching = "(still being searched for a display server: it may be graphical)";
+        assert!(line(&text, "4").ends_with(&format!("agent=not known {searching}")));
+        assert!(line(&text, "5").ends_with(&format!("agent=never (root's) {searching}")));
+        assert!(line(&text, "6").contains("type=x11"));
+        assert!(line(&text, "6").ends_with(&format!("agent=expected {searching}")));
+        assert!(line(&text, "7").contains("agent=none (too much is open"));
+    }
 }
