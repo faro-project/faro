@@ -117,7 +117,8 @@ pub enum SourceEvent {
         agent_version: String,
     },
     /// A session's agent went away. `expected` is true only when the source
-    /// itself saw the agent's session end (logout); an agent saying goodbye
+    /// itself saw the agent's session end (logout), or the service stopped
+    /// the agent to start another; an agent saying goodbye
     /// while its session continues, a dropped connection, a protocol failure
     /// and a missed ping are all unexpected (§3.7).
     AgentDisconnected {

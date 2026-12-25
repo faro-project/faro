@@ -14,7 +14,11 @@
 //!   session.
 //! * **The session is read again** from logind's list at every start, since
 //!   its type, desktop and display can be set after it has begun. If they
-//!   change while an agent runs, that agent is replaced.
+//!   change while an agent runs, that agent is replaced. Nobody killed it,
+//!   so the IPC source is told (`crate::linux::set_replaced`) and allies
+//!   aren't. That holds for [`QUIET_REPLACEMENTS`] in an hour: a member's
+//!   program that controls the session can change its display over and over,
+//!   and each change leaves it without an agent for a moment.
 //! * **The display** is found and checked to be the session's own
 //!   (`faro_platform_linux::session_display`); the rest of the environment is
 //!   the service's (`faro_platform_linux::agent_env`). A session whose
@@ -51,7 +55,7 @@
 //! the next service run replaces it.
 
 use crate::backoff::Backoff;
-use crate::linux::{forget_launched, set_launched, Launched};
+use crate::linux::{forget_launched, set_launched, set_replaced, Launched};
 use faro_platform_linux::agent_env::{agent_environment, AgentSession};
 use faro_platform_linux::display_server::DisplayServer;
 use faro_platform_linux::launch::{self, AgentCommand};
@@ -83,6 +87,12 @@ pub const HELPER_TRACED: &str = "agent helper (being debugged)";
 /// file isn't published. After that the agent goes by `~/.Xauthority`. With
 /// [`Timing::retry`] these are ten seconds or so.
 const XAUTHORITY_TRIES: u32 = 4;
+
+/// How many times in [`QUIET_FOR`] a session's agent is replaced as a matter
+/// of course. A login sets the type, the desktop and the display, each once;
+/// beyond that a replaced agent counts as one that was killed.
+const QUIET_REPLACEMENTS: usize = 3;
+const QUIET_FOR: Duration = Duration::from_secs(60 * 60);
 
 type Answer<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
@@ -270,6 +280,7 @@ impl AgentLauncher {
                             stop: stopped,
                             events: events.clone(),
                             xauthority_tries: 0,
+                            replaced: Vec::new(),
                             said: String::new(),
                             manager_said: String::new(),
                         };
@@ -345,6 +356,8 @@ struct Keeper {
     /// the session's display. A session that once went without one isn't
     /// waited for again.
     xauthority_tries: u32,
+    /// When the agent was replaced without that counting as a kill.
+    replaced: Vec<Instant>,
     /// Why the last start failed, so that the same reason isn't a new
     /// warning each time.
     said: String,
@@ -648,6 +661,16 @@ impl Keeper {
                 }
             }
         };
+        if ended == Ended::Replaced {
+            self.replaced.retain(|at| at.elapsed() < QUIET_FOR);
+            if self.replaced.len() < QUIET_REPLACEMENTS {
+                self.replaced.push(Instant::now());
+                // Before it is told to go.
+                set_replaced(&id, pid);
+            } else {
+                tracing::warn!(session = %id, "the session keeps changing; its agent's end counts as a kill");
+            }
+        }
         if ended != Ended::Exited {
             let _ = launch::pidfd_signal(agent.pidfd.get_ref(), libc::SIGTERM);
             let gone = agent.pidfd.readable();
@@ -717,13 +740,18 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// What an agent is started for; when it changes, so must the agent.
+/// logind's `Display` is an X11 display: it counts only where `find_display`
+/// goes by it.
 fn differs(a: &LogindSession, b: &LogindSession) -> bool {
     let server = |s: &LogindSession| {
         s.display_server
             .as_ref()
             .map(|d: &DisplayServer| (d.pid, d.started, d.address.clone()))
     };
-    (&a.kind, &a.desktop, &a.display, server(a)) != (&b.kind, &b.desktop, &b.display, server(b))
+    let display = |s: &LogindSession| {
+        (s.kind == "x11" && s.display_server.is_none()).then(|| s.display.clone())
+    };
+    (&a.kind, &a.desktop, display(a), server(a)) != (&b.kind, &b.desktop, display(b), server(b))
 }
 
 /// Whether nothing changed but logind's `Display`, and it now names the
@@ -939,6 +967,28 @@ mod tests {
             o.display = ":0".into();
             o.kind = "wayland".into();
         })));
+        // A Wayland session's agent isn't on that display, and neither is
+        // one whose X server was found in the session.
+        let wayland = with(&|o| o.kind = "wayland".into());
+        let named = LogindSession {
+            display: ":5".into(),
+            ..wayland.clone()
+        };
+        assert!(!differs(&wayland, &named) && !differs(&named, &wayland));
+        let found = with(&|o| {
+            o.display_server = Some(DisplayServer {
+                pid: 9,
+                uid: 1000,
+                kind: DisplayKind::X11,
+                address: ":0".into(),
+                started: 1,
+            });
+        });
+        let named = LogindSession {
+            display: ":5".into(),
+            ..found.clone()
+        };
+        assert!(!differs(&found, &named));
     }
 
     #[test]

@@ -47,6 +47,9 @@ struct Presence {
     /// launcher spawned itself are listed, and each is removed before it
     /// is reaped, so a listed pid is never a recycled one.
     launched: BTreeMap<String, Launched>,
+    /// logind session id → the agent the service itself stopped there last,
+    /// to start another ([`set_replaced`]).
+    replaced: BTreeMap<String, u32>,
 }
 
 fn presence() -> std::sync::MutexGuard<'static, Presence> {
@@ -58,7 +61,12 @@ fn presence() -> std::sync::MutexGuard<'static, Presence> {
 
 /// Record the agent of logind session `session`.
 pub fn set_launched(session: &str, agent: Launched) {
-    presence().launched.insert(session.to_owned(), agent);
+    let mut p = presence();
+    // The kernel gave the new one the pid of the one that was replaced.
+    if p.replaced.get(session) == Some(&agent.pid) {
+        p.replaced.remove(session);
+    }
+    p.launched.insert(session.to_owned(), agent);
 }
 
 /// Forget `pid` as the agent of `session`. Another one recorded there since
@@ -68,6 +76,28 @@ pub fn forget_launched(session: &str, pid: u32) {
     if p.launched.get(session).is_some_and(|a| a.pid == pid) {
         p.launched.remove(session);
     }
+}
+
+/// Say that the service is about to stop agent `pid` of `session` itself, to
+/// start another in its place. Said before the agent is told, so that it is
+/// known by the time its connection closes.
+pub fn set_replaced(session: &str, pid: u32) {
+    presence().replaced.insert(session.to_owned(), pid);
+}
+
+/// Whether the agent `pid` that left the service session `session`
+/// (`logind:<id>`) was stopped by the service ([`set_replaced`]). It says so
+/// once.
+pub fn take_replaced(session: &str, pid: Option<u32>) -> bool {
+    let Some(id) = faro_platform_linux::logind::parse_service_id(session) else {
+        return false;
+    };
+    let mut p = presence();
+    let it_was = pid.is_some() && p.replaced.get(id).copied() == pid;
+    if it_was {
+        p.replaced.remove(id);
+    }
+    it_was
 }
 
 /// Every agent the launcher holds now.
@@ -151,5 +181,20 @@ mod tests {
         assert!(session_pid_allowed("logind:t7", Some(4242)));
         forget_launched("t7", 4242);
         assert!(!session_pid_allowed("logind:t7", Some(4242)));
+    }
+
+    #[test]
+    fn a_replaced_agent_is_that_one_and_only_once() {
+        set_replaced("t9", 51);
+        assert!(!take_replaced("logind:t9", Some(52)));
+        assert!(!take_replaced("logind:t9", None));
+        assert!(!take_replaced("logind:t8", Some(51)));
+        assert!(take_replaced("logind:t9", Some(51)));
+        assert!(!take_replaced("logind:t9", Some(51)));
+        // The next agent got the same pid; it is no longer that one.
+        set_replaced("t9", 51);
+        set_launched("t9", Launched { uid: 1000, pid: 51 });
+        assert!(!take_replaced("logind:t9", Some(51)));
+        forget_launched("t9", 51);
     }
 }

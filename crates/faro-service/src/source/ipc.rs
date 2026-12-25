@@ -36,9 +36,10 @@
 //!   it, and `launchctl bootout` or `pkill` make the real agent send it too.
 //!   A disconnect counts as *expected* only when the service sees the
 //!   agent's session end (its user logged out) within a short grace
-//!   period; every other departure is unexpected and goes to supervision
-//!   (§3.7), however politely the agent left. Switching users does not end
-//!   the switched-away session, so its agent must stay connected.
+//!   period, or (Linux) stopped the agent itself to start another; every
+//!   other departure is unexpected and goes to supervision (§3.7), however
+//!   politely the agent left. Switching users does not end the switched-away
+//!   session, so its agent must stay connected.
 //! * **Capture follows the screen.** Captures go to the agent of the active
 //!   session (the one at the screen; [`SourceEvent::CaptureTarget`]), and
 //!   only its frames, foreground, idle/lock and permission state reach the
@@ -747,6 +748,8 @@ fn clone_state(e: &SourceEvent) -> Option<SourceEvent> {
 
 struct Agent {
     conn_id: u64,
+    /// Its process, as the kernel gave it.
+    pid: Option<u32>,
     tx: mpsc::Sender<ServiceMsg>,
     session: String,
     account: String,
@@ -910,7 +913,23 @@ struct Departure {
     account: String,
     reason: String,
     goodbye: bool,
+    /// The service stopped it itself, to start another
+    /// ([`stopped_by_the_service`]).
+    replaced: bool,
     deadline: Instant,
+}
+
+/// Whether the service stopped the agent `pid` of `session` itself, because
+/// the session had become another one (Linux, `source::linux_agents`).
+/// Elsewhere it never does that.
+fn stopped_by_the_service(session: &str, pid: Option<u32>) -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux::take_replaced(session, pid);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (session, pid);
+        false
+    }
 }
 
 enum Handled {
@@ -1210,6 +1229,9 @@ impl Run {
         if self.listed(session).is_none() {
             return Some((true, format!("{}; the agent's session ended", d.reason)));
         }
+        if d.replaced {
+            return Some((true, "the service replaced the agent".to_owned()));
+        }
         if force || Instant::now() >= d.deadline {
             let reason = if d.goodbye {
                 "the agent said goodbye but its session is still active".to_owned()
@@ -1260,13 +1282,15 @@ impl Run {
         let Some(a) = self.agents.remove(session) else {
             return Ok(());
         };
-        tracing::info!(%reason, account = %a.account, goodbye = a.goodbye, "agent left");
+        let replaced = stopped_by_the_service(session, a.pid);
+        tracing::info!(%reason, account = %a.account, goodbye = a.goodbye, replaced, "agent left");
         self.departed.insert(
             session.to_owned(),
             Departure {
                 account: a.account,
                 reason,
                 goodbye: a.goodbye,
+                replaced,
                 deadline: Instant::now() + self.cfg.session_end_grace,
             },
         );
@@ -1403,6 +1427,7 @@ impl Run {
             .unwrap_or_default();
         self.next_conn += 1;
         let conn_id = self.next_conn;
+        let pid = arrival.conn.peer().and_then(|p| p.pid);
         let (tx, rx) = mpsc::channel(AGENT_QUEUE);
         tokio::spawn(serve_agent(
             arrival.conn,
@@ -1415,6 +1440,7 @@ impl Run {
             hello.session.clone(),
             Agent {
                 conn_id,
+                pid,
                 tx,
                 session: hello.session.clone(),
                 account: account.clone(),
@@ -3110,6 +3136,31 @@ mod tests {
         drop(agent);
         drop(impostor);
         drop(stray);
+        h.stop().await;
+    }
+
+    /// The service stopped the agent itself, to start another: nobody
+    /// killed it. The next one to go is judged on its own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_agent_the_service_replaced_was_expected_to_leave() {
+        let logins = Logins::with(&[("logind:r1", true)]);
+        let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
+        for replaced in [true, false] {
+            let mut agent = h.connect("logind:r1").await;
+            if replaced {
+                crate::linux::set_replaced("r1", std::process::id());
+            }
+            agent.send(&AgentMsg::Goodbye).await.unwrap();
+            drop(agent);
+            let left = |e: &SourceEvent| matches!(e, SourceEvent::AgentDisconnected { .. });
+            match h.until(left).await {
+                SourceEvent::AgentDisconnected {
+                    expected, reason, ..
+                } => assert_eq!(expected, replaced, "{reason}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
         h.stop().await;
     }
 

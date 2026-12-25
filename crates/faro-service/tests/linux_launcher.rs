@@ -39,7 +39,7 @@ use dbus::Bus;
 use faro_platform_linux::logind::{WatchOptions, Watcher};
 use faro_platform_linux::session_display::XServers;
 use faro_platform_linux::{launch, procfs};
-use faro_service::linux::launched;
+use faro_service::linux::{launched, take_replaced};
 use faro_service::source::linux_agents::{
     AgentLauncher, LauncherEvent, ManagerSource, ScopeMover, Timing, AGENT_TRACED, HELPER_TRACED,
 };
@@ -871,6 +871,30 @@ async fn the_members_own_compositor_is_refused() {
     assert_eq!(seen["WAYLAND_DISPLAY"], "wayland-0");
 }
 
+/// logind's `Display` is an X11 session's. In a Wayland one it says nothing
+/// about the display the agent is on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wayland_agent_stays_when_an_x11_display_is_named() {
+    let Some(rig) = Rig::new().await else { return };
+    let program = rig.dir.path().join("compositor");
+    compile(COMPOSITOR, &program);
+    let _c = rig.compositor(&program, "wayland-0");
+    let s = rig.session("2").with("Type", "wayland");
+    rig.logind.already(s.with("Desktop", "gnome"));
+    let mut l = rig.launcher();
+    l.manager = manager(&["WAYLAND_DISPLAY=wayland-0"]);
+    let _running = launch(l);
+    let (pid, _) = rig.agent("2", 0).await;
+    for display in [":5", ":6", ""] {
+        rig.logind.change("2", &[("Display", display.into())]).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(launched()["2"].pid, pid, "{display:?}");
+    }
+    // The change was seen: another one does replace it.
+    rig.logind.change("2", &[("Desktop", "KDE".into())]).await;
+    rig.agent("2", pid).await;
+}
+
 /// The name of a running program's file is the member's to choose in a mount
 /// namespace of their own, " (deleted)" at its end included.
 #[tokio::test(flavor = "multi_thread")]
@@ -911,4 +935,28 @@ async fn a_name_from_the_members_own_mounts_is_not_believed() {
         let _running = launch(l.clone());
         rig.no_agent(session).await;
     }
+}
+
+/// The IPC source is told that the service replaced an agent, so that nobody
+/// is told that it was killed. Not without end: each change leaves the
+/// session without an agent for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_agent_is_not_a_killed_one() {
+    let Some(rig) = Rig::new().await else { return };
+    let (_x, display) = rig.xvfb("session-2.scope", &[]);
+    rig.logind
+        .already(rig.session("2").with("Display", display.as_str()));
+    let _running = launch(rig.launcher());
+    let (mut pid, _) = rig.agent("2", 0).await;
+    let desktops = ["KDE", "gnome", "KDE", "gnome", "KDE"];
+    for (n, desktop) in desktops.into_iter().enumerate() {
+        rig.logind.change("2", &[("Desktop", desktop.into())]).await;
+        let (next, _) = rig.agent("2", pid).await;
+        assert_eq!(take_replaced("logind:2", Some(pid)), n < 3, "{n}");
+        pid = next;
+    }
+    // One that somebody killed never was.
+    kill(pid);
+    rig.agent("2", pid).await;
+    assert!(!take_replaced("logind:2", Some(pid)));
 }
