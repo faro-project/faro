@@ -32,17 +32,16 @@ use zbus::zvariant::{Array, OwnedObjectPath, OwnedValue, Signature, StructureBui
 pub struct Bus {
     child: Child,
     pub address: String,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Bus {
     /// `None` when `dbus-daemon` isn't installed and this isn't CI.
     pub fn start() -> Option<Bus> {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let config = dir.path().join("bus.conf");
         let socket = dir.path().join("bus");
         std::fs::write(
-            &config,
+            dir.path().join("bus.conf"),
             format!(
                 r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -60,10 +59,19 @@ impl Bus {
             ),
         )
         .expect("the bus configuration");
+        let (child, address) = Self::daemon(dir.path())?;
+        Some(Bus {
+            child,
+            address,
+            dir,
+        })
+    }
+
+    fn daemon(dir: &std::path::Path) -> Option<(Child, String)> {
         let mut command = Command::new("dbus-daemon");
         super::die_with_the_test(&mut command);
         let spawned = command
-            .arg(format!("--config-file={}", config.display()))
+            .arg(format!("--config-file={}", dir.join("bus.conf").display()))
             .args(["--nofork", "--nopidfile", "--print-address=1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -74,7 +82,7 @@ impl Bus {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 assert!(
                     std::env::var_os("CI").is_none(),
-                    "dbus-daemon is not installed, and the portal tests must run in CI"
+                    "dbus-daemon is not installed, and the D-Bus tests must run in CI"
                 );
                 eprintln!("skipped: dbus-daemon is not installed (apt install dbus-daemon)");
                 return None;
@@ -90,18 +98,33 @@ impl Bus {
             address.starts_with("unix:"),
             "dbus-daemon did not start (it wrote {line:?})"
         );
-        Some(Bus {
-            child,
-            address,
-            _dir: dir,
-        })
+        Some((child, address))
+    }
+
+    /// The bus goes away, with every connection to it.
+    pub fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// A new, empty bus where [`Self::stop`] left none. Its address has
+    /// the same path (and another id at the end).
+    pub fn start_again(&mut self) {
+        let (child, address) = Self::daemon(self.dir.path()).expect("dbus-daemon");
+        self.child = child;
+        self.address = address;
+    }
+
+    /// The address without the id of this one daemon, so that it is good
+    /// for the next one too.
+    pub fn lasting_address(&self) -> String {
+        format!("unix:path={}", self.dir.path().join("bus").display())
     }
 }
 
 impl Drop for Bus {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
     }
 }
 

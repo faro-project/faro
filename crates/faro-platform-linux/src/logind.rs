@@ -18,6 +18,19 @@
 //! on every `SessionNew`, `SessionRemoved` and session `PropertiesChanged`
 //! logind sends, and every few seconds in case a signal was missed. Callers
 //! read the last good list without waiting on the bus.
+//!
+//! Two rules keep that list honest, because the launcher and the core act
+//! on it at once (a session missing from it has its agent stopped):
+//!
+//! * **All or nothing.** Only a session logind says it no longer has is
+//!   left out. Any other failure, a missing answer included, fails the
+//!   whole listing: the list becomes `None` ("not known", never "nobody is
+//!   logged in") and the connection is made anew.
+//! * **Signals are always read.** `zbus` reads a connection with one task,
+//!   which waits when a subscriber's queue (64 messages) is full. Then
+//!   replies are not read either. Any member can make logind send signals
+//!   quickly (their own session's `SetLockedHint`), so a task of its own
+//!   takes them off the queues and only notes that there was one.
 
 /// One logind session, with the properties Faro reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,63 +113,103 @@ pub fn graphical_sessions(all: &[LogindSession]) -> Vec<LogindSession> {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{list_sessions, Watcher};
+pub use imp::{list_sessions, WatchOptions, Watcher};
 
 #[cfg(target_os = "linux")]
 mod imp {
     use super::LogindSession;
+    use futures_util::StreamExt as _;
     use std::collections::HashMap;
+    use std::future::Future;
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
-    use tokio::sync::watch;
+    use tokio::sync::{watch, Notify};
     use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-    /// How often the list is read again when no signal says it changed.
-    const RELIST: Duration = Duration::from_secs(5);
-    /// After a bus failure, how long before connecting again.
-    const RECONNECT: Duration = Duration::from_secs(5);
-    /// Signals in a burst (a login sends several) are answered by one
-    /// listing after this pause.
-    const DEBOUNCE: Duration = Duration::from_millis(200);
-
     const LOGIND: &str = "org.freedesktop.login1";
+    const LOGIND_PATH: &str = "/org/freedesktop/login1";
+    const MANAGER_INTERFACE: &str = "org.freedesktop.login1.Manager";
     const SESSION_INTERFACE: &str = "org.freedesktop.login1.Session";
+    const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 
-    #[zbus::proxy(
-        interface = "org.freedesktop.login1.Manager",
-        default_service = "org.freedesktop.login1",
-        default_path = "/org/freedesktop/login1",
-        gen_blocking = false
-    )]
-    trait Manager {
-        /// `(id, uid, user, seat, object path)` of every session.
-        fn list_sessions(
-            &self,
-        ) -> zbus::Result<Vec<(String, u32, String, String, OwnedObjectPath)>>;
+    /// Where a [`Watcher`] finds logind and how often it looks. The default
+    /// is what the service uses; tests shorten it.
+    #[derive(Debug, Clone)]
+    pub struct WatchOptions {
+        /// The bus logind is on; the system bus when `None`.
+        pub address: Option<String>,
+        /// How often the list is read again when no signal says it changed.
+        pub relist: Duration,
+        /// After a failure, how long before connecting again.
+        pub reconnect: Duration,
+        /// Signals in a burst (a login sends several) are answered by one
+        /// listing after this pause.
+        pub debounce: Duration,
+        /// How long connecting, or one listing, may take. After that the
+        /// list counts as not known.
+        pub timeout: Duration,
     }
 
+    impl Default for WatchOptions {
+        fn default() -> Self {
+            WatchOptions {
+                address: None,
+                relist: Duration::from_secs(5),
+                reconnect: Duration::from_secs(5),
+                debounce: Duration::from_millis(200),
+                timeout: Duration::from_secs(5),
+            }
+        }
+    }
+
+    /// `(id, uid, user, seat, object path)`, as `ListSessions` gives it.
+    type Listed = (String, u32, String, String, OwnedObjectPath);
+
     /// Every session logind has, with its properties. A session that ends
-    /// between the listing and the property read is left out.
+    /// between the listing and the property read is left out; any other
+    /// failure is an error, never a shorter list.
     pub async fn list_sessions(conn: &zbus::Connection) -> zbus::Result<Vec<LogindSession>> {
-        let manager = ManagerProxy::new(conn).await?;
+        let reply = conn
+            .call_method(
+                Some(LOGIND),
+                LOGIND_PATH,
+                Some(MANAGER_INTERFACE),
+                "ListSessions",
+                &(),
+            )
+            .await?;
+        let listed: Vec<Listed> = reply.body().deserialize()?;
         let mut out = Vec::new();
-        for (id, uid, user, seat, path) in manager.list_sessions().await? {
-            let props = zbus::fdo::PropertiesProxy::builder(conn)
-                .destination(LOGIND)?
-                .path(path)?
-                .build()
-                .await?;
-            let iface = zbus::names::InterfaceName::from_static_str_unchecked(SESSION_INTERFACE);
-            let all = match props.get_all(iface).await {
-                Ok(a) => a,
-                Err(e) => {
-                    tracing::debug!(session = %id, error = %e, "a session went away while being read");
+        for (id, uid, user, seat, path) in listed {
+            let read = conn
+                .call_method(
+                    Some(LOGIND),
+                    &path,
+                    Some(PROPERTIES_INTERFACE),
+                    "GetAll",
+                    &(SESSION_INTERFACE,),
+                )
+                .await;
+            let reply = match read {
+                Ok(r) => r,
+                Err(e) if session_ended(&e) => {
+                    tracing::debug!(session = %id, error = %e, "a session ended while being read");
                     continue;
                 }
+                Err(e) => return Err(e),
             };
-            out.push(from_properties(id, uid, user, seat, &all));
+            let properties: HashMap<String, OwnedValue> = reply.body().deserialize()?;
+            out.push(from_properties(id, uid, user, seat, &properties)?);
         }
         Ok(out)
+    }
+
+    /// Whether logind says it has no such session (any more).
+    fn session_ended(e: &zbus::Error) -> bool {
+        matches!(e, zbus::Error::MethodError(name, _, _) if matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.UnknownObject" | "org.freedesktop.login1.NoSuchSession"
+        ))
     }
 
     fn from_properties(
@@ -165,11 +218,10 @@ mod imp {
         user: String,
         seat: String,
         p: &HashMap<String, OwnedValue>,
-    ) -> LogindSession {
+    ) -> zbus::Result<LogindSession> {
         let s = |k: &str| {
             p.get(k)
                 .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
-                .unwrap_or_default()
         };
         let b = |k: &str| {
             p.get(k)
@@ -177,21 +229,26 @@ mod imp {
                 .unwrap_or(false)
         };
         let u = |k: &str| p.get(k).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
-        LogindSession {
+        // Whether the session is monitored rests on these: without them
+        // it isn't known.
+        let required = |k: &str| {
+            s(k).ok_or_else(|| zbus::Error::Failure(format!("logind gave no {k} for session {id}")))
+        };
+        Ok(LogindSession {
+            kind: required("Type")?,
+            class: required("Class")?,
+            state: s("State").unwrap_or_default(),
+            active: b("Active"),
+            remote: b("Remote"),
+            desktop: s("Desktop").unwrap_or_default(),
+            display: s("Display").unwrap_or_default(),
+            leader: u("Leader"),
+            locked: b("LockedHint"),
+            seat,
             id,
             uid,
             user,
-            kind: s("Type"),
-            class: s("Class"),
-            state: s("State"),
-            active: b("Active"),
-            remote: b("Remote"),
-            desktop: s("Desktop"),
-            display: s("Display"),
-            seat,
-            leader: u("Leader"),
-            locked: b("LockedHint"),
-        }
+        })
     }
 
     /// The last good session list, kept up to date by a thread of its own.
@@ -203,9 +260,15 @@ mod imp {
     }
 
     impl Watcher {
-        /// Start watching. The first list arrives shortly after; until
-        /// then [`Watcher::sessions`] is `None`.
+        /// Start watching the system's logind. The first list arrives
+        /// shortly after; until then [`Watcher::sessions`] is `None`.
         pub fn spawn() -> std::io::Result<Watcher> {
+            Self::spawn_with(WatchOptions::default())
+        }
+
+        /// As [`Watcher::spawn`], with these options. It watches until the
+        /// last clone and every [`Watcher::changes`] is dropped.
+        pub fn spawn_with(options: WatchOptions) -> std::io::Result<Watcher> {
             let last: Arc<Mutex<Option<Vec<LogindSession>>>> = Arc::default();
             let (tx, changes) = watch::channel(0u64);
             let shared = last.clone();
@@ -222,13 +285,18 @@ mod imp {
                             return;
                         }
                     };
-                    rt.block_on(watch_forever(shared, tx));
+                    rt.block_on(async {
+                        tokio::select! {
+                            _ = watch_forever(&options, &shared, &tx) => {}
+                            _ = tx.closed() => {}
+                        }
+                    });
                 })?;
             Ok(Watcher { last, changes })
         }
 
         /// Every session logind had at the last good listing, or `None`
-        /// if none has succeeded yet or the bus was lost since.
+        /// if none has succeeded yet or the last one failed.
         pub fn sessions(&self) -> Option<Vec<LogindSession>> {
             self.last
                 .lock()
@@ -242,46 +310,97 @@ mod imp {
         }
     }
 
-    async fn watch_forever(last: Arc<Mutex<Option<Vec<LogindSession>>>>, tx: watch::Sender<u64>) {
+    async fn watch_forever(
+        options: &WatchOptions,
+        last: &Mutex<Option<Vec<LogindSession>>>,
+        tx: &watch::Sender<u64>,
+    ) {
         loop {
-            if let Err(e) = watch_once(&last, &tx).await {
-                tracing::warn!(error = %e, "lost the system bus while watching logind sessions; reconnecting");
-            }
+            let Err(e) = watch_once(options, last, tx).await;
+            tracing::warn!(error = %e, "cannot read logind's sessions; connecting again");
             // Not knowing is not "nobody is logged in": callers keep their
             // last good list while this is `None`.
             *last.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            tokio::time::sleep(RECONNECT).await;
+            tokio::time::sleep(options.reconnect).await;
+        }
+    }
+
+    /// `work`, or an error once it has taken `limit`.
+    async fn within<T>(
+        limit: Duration,
+        work: impl Future<Output = zbus::Result<T>>,
+    ) -> zbus::Result<T> {
+        tokio::time::timeout(limit, work)
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()))
+    }
+
+    /// A connection to logind's bus with every signal the list depends on:
+    /// all of the manager's (`SessionNew`, `SessionRemoved`, ...) and every
+    /// change of a session's properties.
+    async fn connect(
+        options: &WatchOptions,
+    ) -> zbus::Result<(zbus::Connection, [zbus::MessageStream; 2])> {
+        let conn = match &options.address {
+            Some(a) => zbus::connection::Builder::address(a.as_str())?,
+            None => zbus::connection::Builder::system()?,
+        }
+        .method_timeout(options.timeout)
+        .build()
+        .await?;
+        let manager = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(LOGIND)?
+            .interface(MANAGER_INTERFACE)?
+            .build();
+        let properties = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(LOGIND)?
+            .interface(PROPERTIES_INTERFACE)?
+            .member("PropertiesChanged")?
+            .add_arg(SESSION_INTERFACE)?
+            .build();
+        let signals = [
+            zbus::MessageStream::for_match_rule(manager, &conn, None).await?,
+            zbus::MessageStream::for_match_rule(properties, &conn, None).await?,
+        ];
+        Ok((conn, signals))
+    }
+
+    /// Take every signal off its queue as it comes and note in `news` that
+    /// there was one. Returns when the bus is gone.
+    async fn drain([mut a, mut b]: [zbus::MessageStream; 2], news: Arc<Notify>) {
+        loop {
+            let signal = tokio::select! {
+                m = a.next() => m,
+                m = b.next() => m,
+            };
+            match signal {
+                Some(Ok(_)) => news.notify_one(),
+                Some(Err(_)) | None => return,
+            }
+        }
+    }
+
+    /// Stops the task when dropped.
+    struct Task(tokio::task::JoinHandle<()>);
+
+    impl Drop for Task {
+        fn drop(&mut self) {
+            self.0.abort();
         }
     }
 
     async fn watch_once(
+        options: &WatchOptions,
         last: &Mutex<Option<Vec<LogindSession>>>,
         tx: &watch::Sender<u64>,
-    ) -> zbus::Result<()> {
-        use futures_util::StreamExt;
-
-        let conn = zbus::Connection::system().await?;
-        // Every signal logind's manager sends (`SessionNew`,
-        // `SessionRemoved`, ...) and every change of a session's
-        // properties.
-        let manager_rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender(LOGIND)?
-            .interface("org.freedesktop.login1.Manager")?
-            .build();
-        let props_rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender(LOGIND)?
-            .interface("org.freedesktop.DBus.Properties")?
-            .member("PropertiesChanged")?
-            .add_arg(SESSION_INTERFACE)?
-            .build();
-        let mut manager_signals =
-            zbus::MessageStream::for_match_rule(manager_rule, &conn, None).await?;
-        let mut props_signals =
-            zbus::MessageStream::for_match_rule(props_rule, &conn, None).await?;
+    ) -> zbus::Result<std::convert::Infallible> {
+        let (conn, signals) = within(options.timeout, connect(options)).await?;
+        let news = Arc::new(Notify::new());
+        let mut draining = Task(tokio::spawn(drain(signals, news.clone())));
         loop {
-            let list = list_sessions(&conn).await?;
+            let list = within(options.timeout, list_sessions(&conn)).await?;
             let changed = {
                 let mut l = last.lock().unwrap_or_else(PoisonError::into_inner);
                 let changed = l.as_ref() != Some(&list);
@@ -292,11 +411,14 @@ mod imp {
                 tx.send_modify(|n| *n = n.wrapping_add(1));
             }
             tokio::select! {
-                m = manager_signals.next() => if m.is_none() { return Ok(()) },
-                m = props_signals.next() => if m.is_none() { return Ok(()) },
-                _ = tokio::time::sleep(RELIST) => continue,
+                // Also one that came during the listing: it may have come
+                // after what the listing read.
+                _ = news.notified() => tokio::time::sleep(options.debounce).await,
+                _ = &mut draining.0 => {
+                    return Err(zbus::Error::Failure("the bus closed the connection".into()));
+                }
+                _ = tokio::time::sleep(options.relist) => {}
             }
-            tokio::time::sleep(DEBOUNCE).await;
         }
     }
 }

@@ -1590,6 +1590,7 @@ dependencies = [
  "libc",
  "pipewire",
  "ruzstd",
+ "serde",
  "tar",
  "tempfile",
  "thiserror",

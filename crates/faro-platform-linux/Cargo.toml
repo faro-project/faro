@@ -58,6 +58,8 @@ x11rb = { version = "0.14", default-features = false, features = ["randr", "xtes
 # The screen-cast backend's tests (tests/portal_fake.rs): a stand-in
 # portal on a private session bus.
 zbus.workspace = true
+# Message bodies of any type, for the stand-in logind (tests/common/login1.rs).
+serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }
 faro-agent = { path = "../faro-agent" }
 faro-ipc.workspace = true

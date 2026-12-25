@@ -13,6 +13,7 @@
 
 pub mod dbus;
 pub mod kwin;
+pub mod login1;
 pub mod pw;
 pub mod shell;
 
