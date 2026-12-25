@@ -1,0 +1,136 @@
+#!/bin/bash
+# Brings up a desktop with no screen as an ORDINARY USER, runs a command in
+# it, and stops everything again.
+#
+#   sudo rig.sh xvfb|kwin|gnome COMMAND [ARGS...]
+#   e.g.  sudo RIG_FILES=/path/try.sh rig.sh gnome bash /tmp/faro-rig/try.sh
+#
+# An ordinary user matters: root may read every /proc/PID/exe, a member may
+# not read a hidden process's, and the portal, GNOME Shell and KWin look
+# there. A run as root passes where a member's fails.
+#
+#   xvfb    an X server with openbox as the window manager
+#   kwin    KDE's compositor (Wayland), without the rest of Plasma
+#   gnome   GNOME Shell (Wayland) with its portal, PipeWire and WirePlumber
+#
+# Needs (Ubuntu 24.04): util-linux dbus-daemon python3-gi python3-dbusmock
+# libglib2.0-bin; xvfb xauth openbox; kwin-wayland; gnome-shell
+# xdg-desktop-portal-gnome pipewire wireplumber at-spi2-core python3-pyatspi.
+#
+# It all happens in sandbox.sh: read that first. Settings besides its own:
+#   RIG_FILES       more files to copy into $R (the user can't read root's)
+#   RIG_PASS        names of variables to hand to the command
+#   RIG_SETUP       bash run as root before the desktop starts, with
+#                   install.sh's functions: RIG_SETUP=install_extension,
+#                   RIG_SETUP='allow_capture /path/of/kde_probe'
+#   RIG_PYTHON      a Python with gi, dbusmock and pyatspi (default: the
+#                   first of python3 and python3.12 to 3.14 that has them)
+#   RIG_SCREEN      xvfb: its size (default 1280x720)
+#   GNOME_MONITORS  gnome: its monitors (default 1280x720), separated by
+#                   spaces, e.g. "1280x720 1024x768"
+#   KWIN_ARGS       kwin: its screens (default --width 1280 --height 720
+#                   --output-count 2)
+#   KWIN_ENV        kwin: VAR=VALUE words for it alone, e.g.
+#                   KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
+#   KDE_PORTAL      1: PipeWire and KDE's portal too. Its dialog needs a QML
+#                   module of plasma-workspace: KDE_QML names a folder with it.
+#                   With that alone (Ubuntu's 5.27, without the rest of
+#                   Plasma) the dialog opens and can't be answered
+#   KDE_XWAYLAND    1: Xwayland too (5.27 crashes with it here)
+#
+# In the session, besides what session.sh says, in $R:
+#   act.py share|cancel|none|one|all [SECONDS]   answers GNOME's Share
+#                 Screen dialog; dump.py prints it; watch.py asks the
+#                 extension. Run them with "$RIG_PYTHON"
+#   in-group scope|service|outside COMMAND...   runs it in the control group
+#                 of the session's agent, of the service, or in none
+#   lib-agent.sh  to source: start, act, finish: the real agent (a `dev`
+#                 build) against a stand-in service
+#
+# Pitfalls:
+#  * xdg-desktop-portal-gnome 46.2 crashes when a program goes away while
+#    its dialog shows: start $R/portal-gnome.sh again before the next try.
+#  * GNOME Shell finds an extension only at its start: RIG_SETUP.
+#  * A program under test must be started by the session, not from outside.
+#  * System programs come from /usr of the sandbox; a program you built is
+#    read from the checkout, which the user must be able to read.
+set -u
+RIGS=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" != --inside ]; then
+    case ${1:-} in
+    xvfb | kwin | gnome) [ $# -gt 1 ] ;;
+    *) false ;;
+    esac || { sed -n '2,/^set -u/p' "$0" | grep '^#'; exit 2; }
+    for v in ${RIG_PASS:-}; do
+        [ -n "${!v+set}" ] || { echo "rig.sh: $v (in RIG_PASS) is not set" >&2; exit 1; }
+    done
+    # By their real paths: inside, /tmp is another one.
+    files=()
+    for f in ${RIG_FILES:-}; do files+=("$(realpath -e "$f")") || exit 1; done
+    export RIG_FILES="${files[*]:-}"
+    [ -z "${KDE_QML:-}" ] || export KDE_QML=$(realpath -e "$KDE_QML")
+    exec bash "$RIGS/sandbox.sh" bash "$RIGS/rig.sh" --inside "$@"
+fi
+
+shift
+desktop=$1; shift
+. "$RIGS/install.sh"
+. "$RIGS/python.sh"
+outside() { case $1 in /tmp/*) echo "/run/host$1" ;; *) echo "$1" ;; esac; }
+cp "$RIGS"/*.py "$RIGS"/lib-agent.sh "$R/"
+for f in ${RIG_FILES:-}; do cp "$(outside "$f")" "$R/"; done
+[ -z "${KDE_QML:-}" ] || cp -r "$(outside "$KDE_QML")" "$R/qml"
+[ "$desktop" = xvfb ] && install_x_server
+eval "${RIG_SETUP:-}"
+
+# The control groups systemd would make, and who puts a process in them.
+CG=/sys/fs/cgroup
+slice=$CG/user.slice/user-$RIG_UID.slice
+scope=$slice/faro-agent-c1.scope
+service=$CG/system.slice/faro-service.service
+manager=$slice/user@$RIG_UID.service/session.slice/desktop.service
+session=$slice/session-c1.scope
+mkdir -p "$scope" "$service" "$manager" "$session"
+cat > "$R/in-group" <<'IN'
+#!/bin/bash
+group=$1; shift
+exec 8> "$R/groups.lock"; flock 8
+echo "$$ $group" > "$R/groups"
+read -r _ < "$R/groups.done"
+flock -u 8; exec 8>&-
+exec "$@"
+IN
+chmod 755 "$R/in-group"
+mkfifo "$R/groups" "$R/groups.done"
+while :; do
+    while read -r pid name; do
+        case $name in scope) to=$scope ;; service) to=$service ;; *) to=$CG ;; esac
+        echo "$pid" > "$to/cgroup.procs"
+        echo done > "$R/groups.done"
+    done < "$R/groups"
+done &
+
+dbus-daemon --config-file="$RIGS/system-bus.conf" --nofork --nopidfile > "$R/log/system-bus.log" 2>&1 &
+for _ in $(seq 50); do [ -S /run/dbus/system_bus_socket ] && break; sleep 0.1; done
+"$RIG_PYTHON" -m dbusmock --system --template logind > "$R/log/logind.log" 2>&1 &
+gdbus wait --system --timeout 20 org.freedesktop.login1 || exit 1
+gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
+    --method org.freedesktop.DBus.Mock.AddSession c1 seat0 "$RIG_UID" "$RIG_USER" true > /dev/null || exit 1
+
+install -d -m 700 -o "$RIG_USER" "/run/user/$RIG_UID"
+chown -R "$RIG_USER" "$R"
+keep=()
+for v in ${RIG_PASS:-}; do keep+=("$v=${!v}"); done
+home=$(getent passwd "$RIG_USER" | cut -d: -f6)
+# X11 sessions are the display manager's; GNOME and Plasma run theirs in
+# the user manager.
+[ "$desktop" = xvfb ] && manager=$session
+( echo "$BASHPID" > "$manager/cgroup.procs"
+  cd /
+  exec setpriv --reuid "$RIG_USER" --regid "$(id -g "$RIG_USER")" --init-groups \
+    env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME="$home" USER="$RIG_USER" \
+    LOGNAME="$RIG_USER" SHELL=/bin/bash R="$R" RIG_PYTHON="$RIG_PYTHON" \
+    RIG_SCREEN="${RIG_SCREEN:-}" GNOME_MONITORS="${GNOME_MONITORS:-1280x720}" \
+    KWIN_ARGS="${KWIN_ARGS:---width 1280 --height 720 --output-count 2}" \
+    KWIN_ENV="${KWIN_ENV:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_XWAYLAND="${KDE_XWAYLAND:-}" \
+    "${keep[@]}" bash "$RIGS/session.sh" "$desktop" "$@" )

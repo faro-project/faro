@@ -1,0 +1,123 @@
+#!/bin/bash
+# The desktop itself, started as the session's user inside sandbox.sh by
+# rig.sh and by faro-service's tests/linux_session.rs. It starts the
+# session's programs, runs a command among them, and ends.
+#
+#   session.sh xvfb|kwin|gnome COMMAND [ARGS...]
+#
+# Like a real login it has its runtime directory at /run/user/<uid>, the
+# session bus at `bus` in it, and a user manager to ask for the display
+# (user-manager.py): the places the service looks. Settings: see rig.sh.
+#
+# It leaves in $R:
+#   session.env   the session's variables: `. $R/session.env` to join it
+#   log/          what each program printed
+#   portal.sh, portal-gnome.sh   start that daemon again, after killing it
+#                 (run them with "&")
+# and exports SHELL_PID (the compositor's), PORTAL_PID, PORTAL_GNOME_PID.
+set -u
+desktop=$1; shift
+cd /
+umask 022
+L=$R/log
+[ -d "$HOME" ] && [ -w "$HOME" ] || { export HOME=$R/home; mkdir -p "$HOME"; }
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_SESSION_ID=${RIG_SESSION:-c1} GSETTINGS_BACKEND=memory
+die() { echo "session.sh: $1" >&2; tail -20 "$L/$2.log" >&2; exit 1; }
+until_there() { for _ in $(seq 150); do [ -S "$1" ] && return; sleep 0.1; done; return 1; }
+# What the desktop tells the user manager at login, and others the test
+# may start later.
+publish() {
+    printf '%s\n' "$@" > "$R/manager.env.new" && mv "$R/manager.env.new" "$R/manager.env"
+}
+
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile > "$L/bus.log" 2>&1 &
+until_there "$XDG_RUNTIME_DIR/bus" || die "no session bus" bus
+publish LANG=C.UTF-8
+mkdir -p "$XDG_RUNTIME_DIR/systemd"
+"$RIG_PYTHON" "$R/user-manager.py" "$XDG_RUNTIME_DIR/systemd/private" "$R/manager.env" > "$L/user-manager.log" 2>&1 &
+until_there "$XDG_RUNTIME_DIR/systemd/private" || die "no user manager" user-manager
+
+screen_share() {
+    /usr/libexec/at-spi-bus-launcher --launch-immediately > "$L/a11y.log" 2>&1 &
+    pipewire > "$L/pipewire.log" 2>&1 &
+    until_there "$XDG_RUNTIME_DIR/pipewire-0" || die "no pipewire" pipewire
+    wireplumber > "$L/wireplumber.log" 2>&1 &
+    sleep 1
+}
+
+echo 'exec /usr/libexec/xdg-desktop-portal >> "$R/log/portal.log" 2>&1' > "$R/portal.sh"
+echo 'exec /usr/libexec/xdg-desktop-portal-gnome >> "$R/log/portal-gnome.log" 2>&1' > "$R/portal-gnome.sh"
+
+case $desktop in
+xvfb)
+    export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce
+    export DISPLAY=:0 XAUTHORITY=$XDG_RUNTIME_DIR/Xauthority
+    xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" 2> /dev/null
+    /usr/lib/faro-rig/Xorg "$DISPLAY" -screen 0 "${RIG_SCREEN:-1280x720}x24" -nolisten tcp \
+        -auth "$XAUTHORITY" > "$L/shell.log" 2>&1 &
+    export SHELL_PID=$!
+    until_there /tmp/.X11-unix/X0 || die "no X server" shell
+    # A window manager: it is what says which window is in front.
+    openbox --sm-disable > "$L/openbox.log" 2>&1 &
+    sleep 1
+    publish LANG=C.UTF-8 "DISPLAY=$DISPLAY" "XAUTHORITY=$XAUTHORITY" XDG_CURRENT_DESKTOP=XFCE
+    ;;
+kwin)
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
+    export KDE_FULL_SESSION=true KDE_SESSION_VERSION=5 XDG_MENU_PREFIX=kf5-
+    [ "${KDE_XWAYLAND:-0}" = 1 ] && KWIN_ARGS="$KWIN_ARGS --xwayland"
+    # KWin asks its wrapper for no socket here: it makes wayland-0 itself.
+    env ${KWIN_ENV:-} kwin_wayland --virtual $KWIN_ARGS --no-lockscreen --no-global-shortcuts \
+        --socket wayland-0 > "$L/shell.log" 2>&1 &
+    export SHELL_PID=$!
+    until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no KWin" shell
+    for _ in $(seq 100); do
+        gdbus introspect --session --dest org.kde.KWin --object-path /KWin > /dev/null 2>&1 && break
+        kill -0 $SHELL_PID 2> /dev/null || die "KWin stopped" shell
+        sleep 0.1
+    done
+    export WAYLAND_DISPLAY=wayland-0
+    publish LANG=C.UTF-8 WAYLAND_DISPLAY=wayland-0 XDG_CURRENT_DESKTOP=KDE
+    if [ "${KDE_PORTAL:-0}" = 1 ]; then
+        export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_QPA_PLATFORM=wayland
+        # The one Plasma QML module the dialog needs, where Plasma isn't.
+        [ -d "$R/qml" ] && export QML2_IMPORT_PATH=$R/qml
+        screen_share
+        /usr/lib/"$(uname -m)"-linux-gnu/libexec/xdg-desktop-portal-kde > "$L/portal-kde.log" 2>&1 &
+        sleep 2
+        bash "$R/portal.sh" & export PORTAL_PID=$!
+        sleep 2
+    fi
+    ;;
+gnome)
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome
+    screen_share
+    monitors=()
+    for m in $GNOME_MONITORS; do monitors+=(--virtual-monitor "$m"); done
+    # --unsafe-mode: so that org.gnome.Shell.Eval can leave the overview.
+    gnome-shell --headless --wayland --unsafe-mode "${monitors[@]}" > "$L/shell.log" 2>&1 &
+    export SHELL_PID=$!
+    until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no GNOME Shell" shell
+    export WAYLAND_DISPLAY=wayland-0
+    for _ in $(seq 150); do
+        gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+            --method org.gnome.Shell.Eval 'Main.overview.hide(); Main.layoutManager._startingUp' 2>&1 |
+            grep -q "true, 'false'" && break
+        kill -0 $SHELL_PID 2> /dev/null || die "GNOME Shell stopped" shell
+        sleep 0.2
+    done
+    bash "$R/portal-gnome.sh" & export PORTAL_GNOME_PID=$!
+    sleep 1
+    bash "$R/portal.sh" & export PORTAL_PID=$!
+    sleep 2
+    publish LANG=C.UTF-8 WAYLAND_DISPLAY=wayland-0 XDG_CURRENT_DESKTOP=GNOME
+    ;;
+*) echo "session.sh: no desktop called $desktop" >&2; exit 2 ;;
+esac
+export -p > "$R/session.env.new" && mv "$R/session.env.new" "$R/session.env"
+"$@"
+code=$?
+kill $(jobs -p) 2> /dev/null
+exit $code
