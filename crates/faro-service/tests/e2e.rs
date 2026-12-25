@@ -354,42 +354,6 @@ async fn await_signal(w: &World, dev: &Device, want: &TamperSignal) -> Vec<Tampe
     }
 }
 
-/// Every `tamper` and `resumed` body of `dev`, as the ally decrypts them,
-/// in `seq` order: what went off and what came back.
-async fn off_and_on(w: &World, dev: &Device) -> Vec<EventBody> {
-    dev.upload_all().await;
-    let mut out = Vec::new();
-    let mut events = w.feed_events(&w.ally.session).await;
-    events.sort_by_key(|e| e.seq);
-    for e in events {
-        if e.device_id != dev.enrollment.device_id
-            || !matches!(e.kind, EventKind::Tamper | EventKind::Resumed)
-        {
-            continue;
-        }
-        if e.kind == EventKind::Resumed {
-            assert_eq!(e.urgency, Urgency::Normal, "back on is never urgent");
-        }
-        let item = w.event_item(&w.ally.session, dev, e.seq).await;
-        out.push(
-            serde_json::from_slice(
-                &open_event(&item, dev, e.seq, &w.ally.id, &w.ally.keys.enc)
-                    .expect("ally opens it"),
-            )
-            .expect("EventBody"),
-        );
-    }
-    out
-}
-
-fn back_on(signal: &str, permission: Option<&str>) -> EventBody {
-    EventBody::Restored {
-        signal: signal.into(),
-        permission: permission.map(Into::into),
-        account: None,
-    }
-}
-
 /// 3b'. Screen Recording turned back on after it was reported off is a
 ///      `restored` event, after the `tamper` event and once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

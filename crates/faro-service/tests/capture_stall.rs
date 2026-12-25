@@ -20,7 +20,7 @@
 mod e2e_support;
 
 use e2e_support::*;
-use faro_platform::{Frame, PixelFormat, SessionChange};
+use faro_platform::{Frame, PermissionState, PixelFormat, SessionChange};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
 use faro_service::runtime::{capture_stall_ms, AGENT_ABSENT_MS, MAX_PAUSE};
@@ -41,6 +41,8 @@ const BEA: &str = "uid:502";
 /// detector's dedupe never skips the classifier). It returns, as no real
 /// source does while the service runs, when `end` fires.
 struct Scripted {
+    /// What `capture_permission` says.
+    permission: &'static str,
     events: mpsc::UnboundedReceiver<SourceEvent>,
     end: oneshot::Receiver<()>,
 }
@@ -96,6 +98,10 @@ impl FrameSource for Scripted {
     fn name(&self) -> &'static str {
         "scripted"
     }
+
+    fn capture_permission(&self) -> &'static str {
+        self.permission
+    }
 }
 
 struct Setup {
@@ -150,6 +156,39 @@ impl Setup {
         });
     }
 
+    /// What the agent says about its capture permission.
+    async fn permission(&self, screen: PermissionState) {
+        self.send(SourceEvent::Permission {
+            screen,
+            accessibility: None,
+        });
+        self.dev
+            .wait("the permission in the status", |st| {
+                st.permissions.screen_recording == Some(screen.into())
+            })
+            .await;
+    }
+
+    /// A new agent is captured from (a login, a restart): what the last
+    /// one said is forgotten.
+    async fn new_agent(&self) {
+        self.target(None);
+        self.dev
+            .wait("no target", |st| st.capture_account.is_none())
+            .await;
+        self.target(Some((ALEX, "alex")));
+        self.dev
+            .wait("a target", |st| st.capture_account.is_some())
+            .await;
+    }
+
+    async fn capture(&self) {
+        let n = self.dev.status().captures;
+        self.dev
+            .drive_until("a capture", |st| st.captures > n)
+            .await;
+    }
+
     fn target(&self, t: Option<(&str, &str)>) {
         self.send(SourceEvent::CaptureTarget(t.map(|(session, account)| {
             CaptureTarget {
@@ -166,17 +205,43 @@ async fn setup() -> Setup {
     setup_with(quiet_classifier(), None).await
 }
 
+/// [`setup`] as on Linux: the permission is the desktop's screen share.
+async fn setup_screen_cast() -> Setup {
+    setup_permission(
+        quiet_classifier(),
+        None,
+        faro_service::screen_cast::PERMISSION,
+    )
+    .await
+}
+
 /// [`setup`] with this classifier and domain list.
 async fn setup_with(
     classifier: Box<dyn faro_detect::Classifier>,
     domains: Option<faro_detect::DomainCategorizer>,
+) -> Setup {
+    let permission = faro_service::runtime::SCREEN_RECORDING;
+    setup_permission(classifier, domains, permission).await
+}
+
+async fn setup_permission(
+    classifier: Box<dyn faro_detect::Classifier>,
+    domains: Option<faro_detect::DomainCategorizer>,
+    permission: &'static str,
 ) -> Setup {
     let w = World::new().await;
     let mut dev = w.enroll_device().await;
     dev.domains = domains;
     let (tx, events) = mpsc::unbounded_channel();
     let (end_tx, end) = oneshot::channel();
-    dev.start_with(classifier, Box::new(Scripted { events, end }));
+    dev.start_with(
+        classifier,
+        Box::new(Scripted {
+            permission,
+            events,
+            end,
+        }),
+    );
     dev.wait("awaiting endorsement", |s| {
         s.phase == Phase::AwaitingEndorsement
     })
@@ -838,5 +903,60 @@ async fn every_pause_ends_and_absence_is_counted_during_it() {
             st.capture.state != CaptureState::Paused
         })
         .await;
+    s.dev.shutdown().await;
+}
+
+/// The Linux screen share: an account that granted it once is not reported
+/// as having turned it off by an agent that doesn't know yet (every new
+/// portal agent, until its token has restored the share), nor by a session
+/// that needs no permission (X11, KDE through KWin). Declining it is
+/// reported, also by a new agent that first didn't know; and it is reported
+/// back on once a capture works in a session that needs none, not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_declined_screen_share_is_a_revocation() {
+    use PermissionState::{Denied, Granted, NotDetermined, NotRequired};
+    let mut s = setup_screen_cast().await;
+    s.permission(Granted).await;
+    s.capture().await;
+
+    // The next login: not known yet, then restored.
+    s.new_agent().await;
+    s.permission(NotDetermined).await;
+    s.permission(Granted).await;
+    // KWin takes over from the portal.
+    s.permission(NotRequired).await;
+    s.capture().await;
+    // A login to an X11 session.
+    s.new_agent().await;
+    s.permission(NotRequired).await;
+    s.capture().await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, []);
+
+    let account = Some("alex".to_owned());
+    let revoked = EventBody::Tamper {
+        signal: TamperSignal::PermissionRevoked {
+            permission: "screen_cast".into(),
+            never_granted: false,
+        },
+        account: account.clone(),
+    };
+    s.new_agent().await;
+    s.permission(NotDetermined).await;
+    s.permission(Denied).await;
+    s.dev.wait("tamper event", |st| st.tamper_events >= 1).await;
+    // KWin answers again, or so the agent hopes: nothing was captured yet.
+    s.permission(NotRequired).await;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        std::slice::from_ref(&revoked)
+    );
+    s.capture().await;
+    s.capture().await;
+    let restored = EventBody::Restored {
+        signal: "permission_revoked".into(),
+        permission: Some("screen_cast".into()),
+        account,
+    };
+    assert_eq!(off_and_on(&s.w, &s.dev).await, [revoked, restored]);
     s.dev.shutdown().await;
 }

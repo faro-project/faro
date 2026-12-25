@@ -314,6 +314,50 @@ fn denied_reason(permission: &str) -> String {
     format!("permission denied: {permission}")
 }
 
+/// Whether the capture permission going from `was` (`None`: the first word
+/// from this capture target) to `now` is a revocation to report.
+/// `granted_before`: this account granted it at some point on this
+/// enrollment. `reported`: allies were already told it is off, and nothing
+/// showed it back on since.
+///
+/// * **Nothing to grant** ([`PermissionState::NotRequired`]: X11, KDE
+///   through KWin, Windows) is never a revocation, whatever the account
+///   granted in another kind of session.
+/// * **The Linux screen share** (`screen_cast`) is off only when it was
+///   declined. A new agent says [`PermissionState::NotDetermined`] until
+///   the desktop has restored the share from its token, which is "not known
+///   yet". A share that never comes back still fails every capture, and
+///   that is reported (`Core::capture_failed`).
+/// * **Every other permission** (macOS Screen Recording, Android's
+///   accessibility service): anything but granted. A permission macOS
+///   reset arrives as not determined.
+fn is_revocation(
+    permission: &str,
+    was: Option<PermissionState>,
+    now: PermissionState,
+    granted_before: bool,
+    reported: bool,
+) -> bool {
+    use PermissionState::{Denied, Granted, NotDetermined, NotRequired};
+    match now {
+        Granted | NotRequired => false,
+        _ if permission == crate::screen_cast::PERMISSION => {
+            now == Denied
+                && !reported
+                && match was {
+                    Some(Granted) => true,
+                    Some(Denied) => false,
+                    None | Some(NotDetermined | NotRequired) => granted_before,
+                }
+        }
+        Denied | NotDetermined => match was {
+            // Revoked while we watched, or while the service was stopped.
+            Some(prev) => prev == Granted,
+            None => granted_before,
+        },
+    }
+}
+
 /// Persisted in [`PERMISSIONS_FILE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct SeenPermissions {
@@ -327,8 +371,9 @@ struct SeenPermissions {
     #[serde(default)]
     screen_granted_accounts: BTreeSet<String>,
     /// Accounts whose capture permission was reported off
-    /// (`permission_revoked`) and not yet seen granted again, so that
-    /// seeing it granted is reported (`restored`), across restarts too.
+    /// (`permission_revoked`) and not yet seen back, so that seeing it
+    /// granted, or a capture working where none is needed, is reported
+    /// (`restored`), across restarts too.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     screen_off_accounts: BTreeSet<String>,
 }
@@ -1186,6 +1231,27 @@ impl Core {
             .insert(account.unwrap_or_default().to_owned())
         {
             self.persist_permissions();
+        }
+    }
+
+    /// `account`'s captures are no longer held back by the permission:
+    /// it was granted, or a capture worked in a session that needs none.
+    /// Reported (`restored`) if allies were told it was off.
+    async fn capture_permission_back(&mut self, account: Option<String>) {
+        // Turning it off again is a new signal.
+        self.screen_off_reported = false;
+        self.cancel_latch(&Latch::ScreenOff);
+        let key = account.clone().unwrap_or_default();
+        if self.seen_permissions.screen_off_accounts.remove(&key) {
+            self.persist_permissions();
+            self.restored(
+                &TamperSignal::PermissionRevoked {
+                    permission: self.capture_permission.into(),
+                    never_granted: false,
+                },
+                account,
+            )
+            .await;
         }
     }
 
@@ -2585,6 +2651,9 @@ impl Core {
             return;
         };
         if !continuation && !origin.peer {
+            if self.screen_permission == Some(PermissionState::NotRequired) {
+                self.capture_permission_back(self.target_account()).await;
+            }
             let in_window = self.note_capture_outcome(false);
             // Re-armed once the window no longer holds enough failures.
             if in_window < self.capture_failure_threshold {
@@ -2825,14 +2894,13 @@ impl Core {
                 let key = account.clone().unwrap_or_default();
                 let was = self.screen_permission.replace(screen);
                 let granted = screen == PermissionState::Granted;
-                // Revoked while we watched, or revoked while the service was
-                // stopped (granted before by this account, on this
-                // enrollment, but not now).
-                let revoked = !granted
-                    && match was {
-                        Some(prev) => prev == PermissionState::Granted,
-                        None => self.seen_permissions.granted_before(&key),
-                    };
+                let revoked = is_revocation(
+                    self.capture_permission,
+                    was,
+                    screen,
+                    self.seen_permissions.granted_before(&key),
+                    self.screen_off_reported,
+                );
                 if revoked {
                     self.note_screen_off(account.as_deref());
                     self.signal_latched(
@@ -2845,21 +2913,12 @@ impl Core {
                     )
                     .await;
                 }
+                // `NotRequired` only says that nobody has to be asked. That
+                // captures are back is known when one works
+                // (`classify_frames`): KDE says it before KWin has given a
+                // single picture, and may yet refuse them all.
                 if granted {
-                    // Turning it off again is a new signal.
-                    self.screen_off_reported = false;
-                    self.cancel_latch(&Latch::ScreenOff);
-                    if self.seen_permissions.screen_off_accounts.remove(&key) {
-                        self.persist_permissions();
-                        self.restored(
-                            &TamperSignal::PermissionRevoked {
-                                permission: self.capture_permission.into(),
-                                never_granted: false,
-                            },
-                            account.clone(),
-                        )
-                        .await;
-                    }
+                    self.capture_permission_back(account.clone()).await;
                 }
                 if granted && self.seen_permissions.screen_granted_accounts.insert(key) {
                     if let Err(e) = self
@@ -3035,6 +3094,58 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn which_permission_changes_are_revocations() {
+        use PermissionState::{Denied, Granted, NotDetermined, NotRequired};
+        let cast = crate::screen_cast::PERMISSION;
+        // (permission, was, now, granted before, reported) → revoked
+        for (permission, was, now, before, reported, want) in [
+            // The screen share: only a refusal.
+            (cast, None, NotDetermined, true, false, false),
+            (cast, Some(NotDetermined), Granted, true, false, false),
+            (cast, Some(Granted), NotDetermined, true, false, false),
+            (cast, None, Denied, true, false, true),
+            (cast, Some(NotDetermined), Denied, true, false, true),
+            (cast, Some(NotRequired), Denied, true, false, true),
+            (cast, Some(Granted), Denied, true, false, true),
+            // Never granted: left to the failing captures.
+            (cast, Some(NotDetermined), Denied, false, false, false),
+            // Asked again and declined again: said once.
+            (cast, Some(NotDetermined), Denied, true, true, false),
+            (cast, Some(Denied), Denied, true, false, false),
+            (cast, None, NotRequired, true, false, false),
+            (cast, Some(Granted), NotRequired, true, false, false),
+            // macOS: anything but granted.
+            (SCREEN_RECORDING, None, Denied, true, false, true),
+            (SCREEN_RECORDING, None, NotDetermined, true, false, true),
+            (SCREEN_RECORDING, None, NotDetermined, false, false, false),
+            (
+                SCREEN_RECORDING,
+                Some(Granted),
+                NotDetermined,
+                true,
+                false,
+                true,
+            ),
+            (
+                SCREEN_RECORDING,
+                Some(NotDetermined),
+                Denied,
+                true,
+                false,
+                false,
+            ),
+            // Windows, whatever an unreadable state file made us assume.
+            (SCREEN_RECORDING, None, NotRequired, true, false, false),
+        ] {
+            assert_eq!(
+                is_revocation(permission, was, now, before, reported),
+                want,
+                "{permission}: {was:?} to {now:?}, before {before}, reported {reported}"
+            );
+        }
+    }
 
     #[test]
     fn empty_browser_context_clears() {

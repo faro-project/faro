@@ -47,6 +47,7 @@ use faro_detect::{Classifier, ImageScores, ScriptedClassifier};
 use faro_platform::synthetic::{ManualBootClock, Script};
 use faro_proto::api::FeedItem;
 use faro_proto::api::SignedRecipientManifest;
+use faro_proto::body::EventBody;
 use faro_proto::keys::{DeviceEndorsement, ManifestRef};
 use faro_proto::{body_aad, DeviceId, EncryptedItem, EventKind, SignPublicKey, Urgency, UserId};
 use faro_server::api::feed::FeedResponse;
@@ -941,5 +942,41 @@ pub fn assert_content_free(m: &faro_server::mailer::Email, extra: &[&str]) {
             "notification email mentions {word:?}: {:?}",
             m.subject
         );
+    }
+}
+
+/// Every `tamper` and `resumed` body of `dev`, as the ally decrypts them,
+/// in `seq` order: what went off and what came back.
+pub async fn off_and_on(w: &World, dev: &Device) -> Vec<EventBody> {
+    dev.upload_all().await;
+    let mut out = Vec::new();
+    let mut events = w.feed_events(&w.ally.session).await;
+    events.sort_by_key(|e| e.seq);
+    for e in events {
+        if e.device_id != dev.enrollment.device_id
+            || !matches!(e.kind, EventKind::Tamper | EventKind::Resumed)
+        {
+            continue;
+        }
+        if e.kind == EventKind::Resumed {
+            assert_eq!(e.urgency, Urgency::Normal, "back on is never urgent");
+        }
+        let item = w.event_item(&w.ally.session, dev, e.seq).await;
+        out.push(
+            serde_json::from_slice(
+                &open_event(&item, dev, e.seq, &w.ally.id, &w.ally.keys.enc)
+                    .expect("ally opens it"),
+            )
+            .expect("EventBody"),
+        );
+    }
+    out
+}
+
+pub fn back_on(signal: &str, permission: Option<&str>) -> EventBody {
+    EventBody::Restored {
+        signal: signal.into(),
+        permission: permission.map(Into::into),
+        account: None,
     }
 }
