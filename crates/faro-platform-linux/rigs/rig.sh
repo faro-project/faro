@@ -30,8 +30,15 @@
 #   RIG_SCREEN      xvfb: its size (default 1280x720)
 #   GNOME_MONITORS  gnome: its monitors (default 1280x720), separated by
 #                   spaces, e.g. "1280x720 1024x768"
+#   GNOME_LOCK      gnome, 1: a lock screen. GNOME Shell has one only where
+#                   GDM runs, which is asked for its version alone; a
+#                   stand-in on the system bus gives one. No password can be
+#                   checked: SetActive(false) at the shell unlocks
 #   KWIN_ARGS       kwin: its screens (default --width 1280 --height 720
 #                   --output-count 2)
+#   KDE_LOCK        kwin, 1: with KWin's lock screen, which counts as up only
+#                   when its greeter shows: that needs the Debian package
+#                   layer-shell-qt (extract it in RIG_SETUP if need be)
 #   KWIN_ENV        kwin: VAR=VALUE words for it alone, e.g.
 #                   KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 #   KDE_PORTAL      1: PipeWire and KDE's portal too. Its dialog needs a QML
@@ -119,6 +126,22 @@ gdbus wait --system --timeout 20 org.freedesktop.login1 || exit 1
 gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
     --method org.freedesktop.DBus.Mock.AddSession c1 seat0 "$RIG_UID" "$RIG_USER" true > /dev/null || exit 1
 
+# logind's `auto` is the caller's session. KWin asks for that one, to say
+# there that it is locked, and python-dbusmock doesn't know it.
+if [ "$desktop" = kwin ] && [ "${KDE_LOCK:-0}" = 1 ]; then
+    gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
+        --method org.freedesktop.DBus.Mock.AddMethod org.freedesktop.login1.Manager GetSession s o \
+        "ret = '/org/freedesktop/login1/session/' + ('c1' if args[0] == 'auto' else args[0])" > /dev/null || exit 1
+fi
+
+if [ "$desktop" = gnome ] && [ "${GNOME_LOCK:-0}" = 1 ]; then
+    gdm=org.gnome.DisplayManager
+    "$RIG_PYTHON" -m dbusmock --system $gdm /org/gnome/DisplayManager/Manager $gdm.Manager > "$R/log/gdm.log" 2>&1 &
+    gdbus wait --system --timeout 20 $gdm || exit 1
+    gdbus call --system --dest $gdm --object-path /org/gnome/DisplayManager/Manager \
+        --method org.freedesktop.DBus.Mock.AddProperty $gdm.Manager Version '<"46.0">' > /dev/null || exit 1
+fi
+
 install -d -m 700 -o "$RIG_USER" "/run/user/$RIG_UID"
 chown -R "$RIG_USER" "$R"
 keep=()
@@ -134,5 +157,6 @@ home=$(getent passwd "$RIG_USER" | cut -d: -f6)
     LOGNAME="$RIG_USER" SHELL=/bin/bash R="$R" RIG_PYTHON="$RIG_PYTHON" \
     RIG_SCREEN="${RIG_SCREEN:-}" GNOME_MONITORS="${GNOME_MONITORS:-1280x720}" \
     KWIN_ARGS="${KWIN_ARGS:---width 1280 --height 720 --output-count 2}" \
-    KWIN_ENV="${KWIN_ENV:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_XWAYLAND="${KDE_XWAYLAND:-}" \
+    KWIN_ENV="${KWIN_ENV:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_LOCK="${KDE_LOCK:-}" \
+    KDE_XWAYLAND="${KDE_XWAYLAND:-}" \
     "${keep[@]}" bash "$RIGS/session.sh" "$desktop" "$@" )

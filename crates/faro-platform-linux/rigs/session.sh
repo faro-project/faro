@@ -82,8 +82,9 @@ kwin)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
     export KDE_FULL_SESSION=true KDE_SESSION_VERSION=5 XDG_MENU_PREFIX=kf5-
     [ "${KDE_XWAYLAND:-0}" = 1 ] && KWIN_ARGS="$KWIN_ARGS --xwayland"
+    [ "${KDE_LOCK:-0}" = 1 ] || KWIN_ARGS="$KWIN_ARGS --no-lockscreen"
     # KWin asks its wrapper for no socket here: it makes wayland-0 itself.
-    env ${KWIN_ENV:-} kwin_wayland --virtual $KWIN_ARGS --no-lockscreen --no-global-shortcuts \
+    env ${KWIN_ENV:-} kwin_wayland --virtual $KWIN_ARGS --no-global-shortcuts \
         --socket wayland-0 > "$L/shell.log" 2>&1 &
     export SHELL_PID=$!
     until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no KWin" shell

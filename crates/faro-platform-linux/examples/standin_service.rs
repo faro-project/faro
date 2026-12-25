@@ -82,6 +82,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 AgentMsg::Foreground { app, title } => {
                     println!("standin: in front: {app:?}, title {title:?}");
                 }
+                AgentMsg::SessionChanged(c) => println!("standin: session changed: {c:?}"),
+                AgentMsg::Session {
+                    locked,
+                    display_asleep,
+                    ..
+                } => println!("standin: session locked={locked} display_asleep={display_asleep}"),
                 other => println!("standin: {}", other.kind()),
             }
         }
