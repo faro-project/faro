@@ -639,8 +639,9 @@ async fn cmd_enroll(
     Ok(())
 }
 
-/// Whether the packaged service (launchd daemon) is installed, so it, not
-/// this command, activates the device.
+/// Whether the packaged service is there (the launchd daemon, the Windows
+/// service, the systemd unit), so it, not this command, activates the
+/// device.
 fn installed_service_running() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -654,10 +655,31 @@ fn installed_service_running() -> bool {
             Ok(Some(ServiceState::Running | ServiceState::StartPending))
         )
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    {
+        // The directory systemd makes when it is what runs the computer
+        // (sd_booted(3)): not in a container, nor with another init.
+        unit_running(std::path::Path::new("/run/systemd/system"), || {
+            let mut c = std::process::Command::new("/usr/bin/systemctl");
+            c.args(["is-active", faro_platform_linux::layout::UNIT_NAME]);
+            // It exits with an error for a unit that isn't active, and
+            // still prints the state.
+            Some(String::from_utf8_lossy(&c.output().ok()?.stdout).into_owned())
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         false
     }
+}
+
+/// Whether systemd (`booted`: its directory in /run) runs Faro's unit or is
+/// about to: `state` asks `systemctl is-active`. A unit waiting to be
+/// started again after a crash is "activating".
+#[cfg(target_os = "linux")]
+fn unit_running(booted: &std::path::Path, state: impl FnOnce() -> Option<String>) -> bool {
+    booted.is_dir()
+        && state().is_some_and(|s| matches!(s.trim(), "active" | "activating" | "reloading"))
 }
 
 /// An installed service starts before the member enrolls the device. Rather
@@ -1555,6 +1577,26 @@ mod tests {
 
     use super::*;
     use clap::CommandFactory;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn enroll_leaves_activation_to_a_unit_systemd_runs() {
+        let booted = tempfile::tempdir().unwrap();
+        let running =
+            |state: Option<&str>| unit_running(booted.path(), || state.map(ToOwned::to_owned));
+        // What `systemctl is-active` prints.
+        for up in ["active\n", "activating\n", "reloading\n"] {
+            assert!(running(Some(up)), "{up}");
+        }
+        for down in ["inactive\n", "failed\n", "deactivating\n", "unknown\n", ""] {
+            assert!(!running(Some(down)), "{down}");
+        }
+        assert!(!running(None), "systemctl could not be run");
+        // Not systemd's computer: nothing is asked.
+        assert!(!unit_running(&booted.path().join("none"), || panic!(
+            "asked"
+        )));
+    }
 
     #[test]
     fn cli_definition_is_consistent() {

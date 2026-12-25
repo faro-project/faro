@@ -25,6 +25,7 @@ The same protocol version as `0.8.1-beta.1`, with one database migration (`0032`
 - **Linux: agents are started and kept more reliably.** A systemd that doesn't answer no longer delays or prevents an agent. An agent from before an update is found and stopped. None is started while the service is stopping. An agent is replaced when its session's desktop or display changes, and allies aren't told that it was killed. A debugger attached to one of the agent's helper processes is reported too, with the account's name. Run with the real agent on Xorg and a headless KWin, with stand-ins for the login service and systemd, not on a real login.
 - **Linux: the agent's log is written.** It goes to `~/.local/state/faro/faro-agent.log`, where `diagnose` looks for it; it went nowhere before.
 - **Linux: "Screen sharing is off" is sent only when sharing was declined.** It was also sent at every login after the first share, before the desktop had restored it, and in sessions that need no sharing (X11, KDE).
+- **Linux: `faro-service enroll` no longer races the running service.** Without `--no-wait` it waited for your approval and activated the computer itself, while the installed service did the same. It now leaves that to the service when systemd runs it, as on macOS and Windows.
 
 ## 0.8.1-beta.1 (in preparation)
 
