@@ -83,8 +83,19 @@ kwin)
     export KDE_FULL_SESSION=true KDE_SESSION_VERSION=5 XDG_MENU_PREFIX=kf5-
     [ "${KDE_XWAYLAND:-0}" = 1 ] && KWIN_ARGS="$KWIN_ARGS --xwayland"
     [ "${KDE_LOCK:-0}" = 1 ] || KWIN_ARGS="$KWIN_ARGS --no-lockscreen"
-    # KWin asks its wrapper for no socket here: it makes wayland-0 itself.
-    env ${KWIN_ENV:-} kwin_wayland --virtual $KWIN_ARGS --no-global-shortcuts \
+    backend=--virtual
+    if [ "${KDE_NESTED:-0}" = 1 ]; then
+        # A KWin with virtual screens, on a bus of its own.
+        dbus-run-session -- kwin_wayland --virtual --width 1600 --height 1200 --no-lockscreen \
+            --no-global-shortcuts --socket outer > "$L/outer.log" 2>&1 &
+        until_there "$XDG_RUNTIME_DIR/outer" || die "no outer KWin" outer
+        sleep 2
+        backend="--wayland-display outer"
+    fi
+    # KWin makes wayland-0 itself, but its wrapper does where that starts it.
+    program=kwin_wayland
+    [ "${KDE_WRAPPER:-0}" = 1 ] && program=kwin_wayland_wrapper
+    env ${KWIN_ENV:-} $program $backend $KWIN_ARGS --no-global-shortcuts \
         --socket wayland-0 > "$L/shell.log" 2>&1 &
     export SHELL_PID=$!
     until_there "$XDG_RUNTIME_DIR/wayland-0" || die "no KWin" shell

@@ -39,6 +39,12 @@
 #   KDE_LOCK        kwin, 1: with KWin's lock screen, which counts as up only
 #                   when its greeter shows: that needs the Debian package
 #                   layer-shell-qt (extract it in RIG_SETUP if need be)
+#   KDE_WRAPPER     kwin, 1: started by kwin_wayland_wrapper, which makes the
+#                   Wayland socket, as on a whole Plasma
+#   KDE_NESTED      kwin, 1: each screen is a window in another KWin, not one of
+#                   KWin's virtual screens: these can be switched off
+#                   (kwin_act.py off). Without a graphics card it also needs
+#                   KWIN_ENV=KWIN_COMPOSE=Q, and KWin then gives no pictures
 #   KWIN_ENV        kwin: VAR=VALUE words for it alone, e.g.
 #                   KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 #   KDE_PORTAL      1: PipeWire and KDE's portal too. Its dialog needs a QML
@@ -51,6 +57,8 @@
 #   act.py share|cancel|none|one|all [SECONDS]   answers GNOME's Share
 #                 Screen dialog; dump.py prints it; watch.py asks the
 #                 extension. Run them with "$RIG_PYTHON"
+#   kwin_act.py key|off|on|screens|video   what a person or a program does
+#                 to KWin (see its head)
 #   in-group scope|service|outside COMMAND...   runs it in the control group
 #                 of the session's agent, of the service, or in none
 #   lib-agent.sh  to source: start, act, finish: the real agent (a `dev`
@@ -158,5 +166,5 @@ home=$(getent passwd "$RIG_USER" | cut -d: -f6)
     RIG_SCREEN="${RIG_SCREEN:-}" GNOME_MONITORS="${GNOME_MONITORS:-1280x720}" \
     KWIN_ARGS="${KWIN_ARGS:---width 1280 --height 720 --output-count 2}" \
     KWIN_ENV="${KWIN_ENV:-}" KDE_PORTAL="${KDE_PORTAL:-}" KDE_LOCK="${KDE_LOCK:-}" \
-    KDE_XWAYLAND="${KDE_XWAYLAND:-}" \
+    KDE_XWAYLAND="${KDE_XWAYLAND:-}" KDE_NESTED="${KDE_NESTED:-}" KDE_WRAPPER="${KDE_WRAPPER:-}" \
     "${keep[@]}" bash "$RIGS/session.sh" "$desktop" "$@" )
