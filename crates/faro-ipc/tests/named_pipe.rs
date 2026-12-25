@@ -75,7 +75,7 @@ async fn end_to_end_handshake_and_frames() {
             .unwrap();
         // The agent sees the service's identity too: pid, session, and the
         // pipe's owner.
-        let sp = *conn.peer().unwrap();
+        let sp = conn.peer().unwrap().clone();
         assert_eq!(sp.windows_sid, Some(me()));
         assert_eq!(sp.pid, Some(std::process::id()));
         assert_eq!(sp.uid, PeerInfo::NO_ID);
@@ -115,7 +115,7 @@ async fn end_to_end_handshake_and_frames() {
     });
 
     let mut conn = server.accept().await.unwrap();
-    let peer: PeerInfo = *conn.peer().unwrap();
+    let peer: PeerInfo = conn.peer().unwrap().clone();
     assert_eq!(peer.windows_sid, Some(me()));
     assert_eq!(peer.pid, Some(std::process::id()));
     assert_eq!((peer.uid, peer.gid), (PeerInfo::NO_ID, PeerInfo::NO_ID));

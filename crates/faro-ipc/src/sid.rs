@@ -9,7 +9,7 @@
 //! [`AllowSystemService`](crate::AllowSystemService)) compare SIDs.
 //!
 //! [`Sid`] is a fixed-size `Copy` value (a SID is at most
-//! [`Sid::MAX_LEN`] bytes) so [`PeerInfo`](crate::PeerInfo) stays `Copy`.
+//! [`Sid::MAX_LEN`] bytes).
 //! Parsing and formatting are pure Rust and compiled on every platform, so
 //! the code that names accounts (pipe names, configuration) is tested
 //! everywhere; only reading a SID out of a token needs Windows.

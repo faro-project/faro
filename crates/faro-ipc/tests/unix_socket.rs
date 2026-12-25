@@ -53,7 +53,7 @@ async fn end_to_end_handshake_and_frames() {
             .await
             .unwrap();
         // The agent sees the service's credentials too.
-        let sp = *conn.peer().unwrap();
+        let sp = conn.peer().unwrap().clone();
         assert_eq!(sp.uid, euid());
         let welcome = hello(
             &mut conn,
@@ -92,7 +92,7 @@ async fn end_to_end_handshake_and_frames() {
     });
 
     let mut conn = server.accept().await.unwrap();
-    let peer: PeerInfo = *conn.peer().unwrap();
+    let peer: PeerInfo = conn.peer().unwrap().clone();
     assert_eq!(peer.uid, euid());
     assert_eq!(peer.gid, egid());
     assert_eq!(peer.pid, Some(std::process::id()));
@@ -415,4 +415,61 @@ async fn enroll_request_and_response_round_trip() {
     let other = AllowUids::new([euid().wrapping_add(1)]);
     let r = IpcClient::connect_verified_typed::<EnrollRequest, EnrollResponse>(&path, &other).await;
     assert!(matches!(r, Err(IpcError::PeerRejected(_))));
+}
+
+/// Not a test of its own: the other process in the one below, which runs
+/// this program again. It connects and stays.
+#[cfg(target_os = "linux")]
+#[test]
+fn connects_and_stays() {
+    if let Some(path) = std::env::var_os("FARO_TEST_CONNECT_TO") {
+        let _open = std::os::unix::net::UnixStream::connect(path).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// `SO_PEERPIDFD` names the process that connected for as long as it runs.
+/// `None` before Linux 6.5, where the pid must do.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_peers_process_is_known_by_its_pidfd() {
+    let dir = private_dir();
+    let path = dir.path().join("agent.sock");
+    let server = IpcServer::bind(&path, AllowSameUid).unwrap();
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "connects_and_stays"])
+        .env("FARO_TEST_CONNECT_TO", &path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let conn = server.accept().await.unwrap();
+    let peer = conn.peer().unwrap();
+    assert_eq!(peer.pid, Some(other.id()));
+    if let Some(p) = &peer.pidfd {
+        assert!(p.is_running_as(other.id()));
+        assert!(!p.is_running_as(std::process::id()));
+    } else {
+        eprintln!("this kernel has no SO_PEERPIDFD");
+    }
+    other.kill().unwrap();
+    // Ended, and its parent has not collected it yet.
+    // SAFETY: waits for our child and leaves it to be collected.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            other.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT,
+        );
+    }
+    assert!(!peer
+        .pidfd
+        .as_ref()
+        .is_some_and(|p| p.is_running_as(other.id())));
+    other.wait().unwrap();
+    assert!(!peer
+        .pidfd
+        .as_ref()
+        .is_some_and(|p| p.is_running_as(other.id())));
 }

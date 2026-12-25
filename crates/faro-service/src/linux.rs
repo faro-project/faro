@@ -108,6 +108,10 @@ pub fn check_spawned_peer(peer: &PeerInfo) -> Result<(), String> {
             peer.uid
         ));
     }
+    // From Linux 6.5 on: that process, and not one that has its pid now.
+    if peer.pidfd.as_ref().is_some_and(|p| !p.is_running_as(pid)) {
+        return Err(format!("the process that connected as pid {pid} has ended"));
+    }
     let program = std::path::Path::new(layout::AGENT_PROGRAM);
     if !procfs::runs_file(pid, program) {
         return Err(format!("pid {pid} does not run {}", layout::AGENT_PROGRAM));

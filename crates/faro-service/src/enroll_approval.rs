@@ -237,7 +237,7 @@ pub async fn answer(
     service: &EnrollService,
     have_slot: bool,
 ) -> (EnrollServerConnection<ServerStream>, EnrollResponse) {
-    let Some(peer) = conn.peer().copied() else {
+    let Some(peer) = conn.peer().cloned() else {
         return (conn, EnrollResponse::failed(FailureKind::Failed, "no peer"));
     };
     // The signature check reads files and calls WinVerifyTrust.

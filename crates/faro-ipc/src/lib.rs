@@ -92,7 +92,9 @@ pub use messages::{
 pub use named_pipe::{BindOptions, IpcClient, IpcServer, PendingConnection};
 #[cfg(unix)]
 pub use peer::AllowSameUid;
-pub use peer::{AllowSameUser, AllowSids, AllowSystemService, AllowUids, PeerInfo, PeerVerifier};
+pub use peer::{
+    AllowSameUser, AllowSids, AllowSystemService, AllowUids, PeerInfo, PeerPidfd, PeerVerifier,
+};
 pub use sid::{ParseSidError, Sid};
 pub use status::{MemberStatus, StatusReport, STATUS_SCHEMA};
 #[cfg(unix)]

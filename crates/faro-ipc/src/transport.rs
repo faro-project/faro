@@ -430,6 +430,7 @@ mod os {
             uid,
             gid,
             pid,
+            pidfd: None,
             macos_audit_token,
             windows_sid: None,
             windows_session_id: None,
@@ -468,6 +469,7 @@ mod os {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod os {
     use super::*;
+    use crate::peer::PeerPidfd;
 
     pub fn peer_credentials(fd: RawFd) -> io::Result<PeerInfo> {
         let mut cred = libc::ucred {
@@ -500,10 +502,44 @@ mod os {
             uid: cred.uid,
             gid: cred.gid,
             pid: (cred.pid > 0).then_some(cred.pid as u32),
+            pidfd: pidfd(fd)?,
             macos_audit_token: None,
             windows_sid: None,
             windows_session_id: None,
         })
+    }
+
+    #[cfg(target_os = "android")]
+    fn pidfd(_fd: RawFd) -> io::Result<Option<PeerPidfd>> {
+        Ok(None)
+    }
+
+    /// `SO_PEERPIDFD`. `None` where the kernel doesn't have it (before 6.5);
+    /// an error when the peer is gone already.
+    #[cfg(target_os = "linux")]
+    fn pidfd(fd: RawFd) -> io::Result<Option<PeerPidfd>> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let mut out: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `out` is a writable int and `len` is its size.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERPIDFD,
+                (&mut out as *mut libc::c_int).cast::<c_void>(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ENOPROTOOPT) => Ok(None),
+                _ => Err(e),
+            };
+        }
+        // SAFETY: the kernel just made this descriptor for us.
+        Ok(Some(PeerPidfd::new(unsafe { OwnedFd::from_raw_fd(out) })))
     }
 }
 

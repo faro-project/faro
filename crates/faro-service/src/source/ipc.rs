@@ -2272,6 +2272,7 @@ mod tests {
             uid: PeerInfo::NO_ID,
             gid: PeerInfo::NO_ID,
             pid: Some(4242),
+            pidfd: None,
             macos_audit_token: None,
             windows_sid: None,
             windows_session_id: session,

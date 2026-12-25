@@ -52,7 +52,7 @@ use crate::error::{IpcError, Result};
 use crate::sid::Sid;
 
 /// Kernel-reported credentials of a socket or pipe peer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerInfo {
     /// Effective uid of the peer process. [`PeerInfo::NO_ID`] on Windows.
     pub uid: u32,
@@ -62,6 +62,9 @@ pub struct PeerInfo {
     /// `GetNamedPipeClientProcessId` (server side) or
     /// `GetNamedPipeServerProcessId` (client side).
     pub pid: Option<u32>,
+    /// Linux 6.5 and later: the peer's process itself (`SO_PEERPIDFD`).
+    /// `None` on other platforms and older kernels.
+    pub pidfd: Option<PeerPidfd>,
     /// macOS `audit_token_t` of the peer (`LOCAL_PEERTOKEN`); `None` on other
     /// platforms. Layout: `[auid, euid, egid, ruid, rgid, pid, asid, pidversion]`.
     pub macos_audit_token: Option<[u32; 8]>,
@@ -89,6 +92,55 @@ impl PeerInfo {
     /// reserved by POSIX as "no id" and never belongs to a real account, and
     /// [`AllowUids`] refuses it even if it is in the set.
     pub const NO_ID: u32 = u32::MAX;
+}
+
+/// A pidfd of the process that opened a connection, from the kernel. A pid
+/// can have passed to another process by the time it is looked at; this
+/// can't.
+#[derive(Debug, Clone)]
+pub struct PeerPidfd {
+    #[cfg(target_os = "linux")]
+    fd: std::sync::Arc<std::os::fd::OwnedFd>,
+    #[cfg(not(target_os = "linux"))]
+    never: std::convert::Infallible,
+}
+
+impl PartialEq for PeerPidfd {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        return std::sync::Arc::ptr_eq(&self.fd, &other.fd);
+        #[cfg(not(target_os = "linux"))]
+        return self.never == other.never;
+    }
+}
+
+impl Eq for PeerPidfd {}
+
+#[cfg(target_os = "linux")]
+impl PeerPidfd {
+    pub(crate) fn new(fd: std::os::fd::OwnedFd) -> Self {
+        PeerPidfd { fd: fd.into() }
+    }
+
+    /// Whether process `pid` is the one that opened the connection, and
+    /// still runs.
+    pub fn is_running_as(&self, pid: u32) -> bool {
+        use std::os::fd::AsRawFd;
+        let fd = self.fd.as_raw_fd();
+        // `Pid:` is -1 once it has been reaped.
+        let same = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).is_ok_and(|t| {
+            let named = t.lines().find_map(|l| l.strip_prefix("Pid:"));
+            named.is_some_and(|p| p.trim() == pid.to_string())
+        });
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Readable from its end on.
+        // SAFETY: one valid pollfd, and no waiting.
+        same && unsafe { libc::poll(&mut poll, 1, 0) } == 0
+    }
 }
 
 /// Decides whether a connected peer may talk to us.
@@ -270,6 +322,7 @@ mod tests {
             uid,
             gid: 20,
             pid: Some(1234),
+            pidfd: None,
             macos_audit_token: None,
             windows_sid: None,
             windows_session_id: None,
@@ -281,6 +334,7 @@ mod tests {
             uid: PeerInfo::NO_ID,
             gid: PeerInfo::NO_ID,
             pid: Some(1234),
+            pidfd: None,
             macos_audit_token: None,
             windows_sid: Some(sid),
             windows_session_id: Some(1),
