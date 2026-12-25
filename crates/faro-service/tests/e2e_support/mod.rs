@@ -401,6 +401,7 @@ impl World {
             domains: None,
             live_while: None,
             handle: None,
+            signals: None,
             _tmp: tmp,
         })
     }
@@ -425,6 +426,7 @@ impl World {
             domains: None,
             live_while: None,
             handle: None,
+            signals: None,
             _tmp: tmp,
         }
     }
@@ -648,6 +650,8 @@ pub struct Device {
     /// [`Device::start`]. Always open by default, as on a computer.
     pub live_while: Option<tokio::sync::watch::Receiver<bool>>,
     handle: Option<ServiceHandle>,
+    /// What the OS side of the service reports through, once started.
+    pub signals: Option<faro_service::ServiceSignals>,
     _tmp: tempfile::TempDir,
 }
 
@@ -708,6 +712,7 @@ impl Device {
             .updates(self.updates.clone())
             .build()
             .expect("service builds");
+        self.signals = Some(service.signals());
         self.handle = Some(service.spawn());
     }
 

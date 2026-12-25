@@ -1019,3 +1019,28 @@ async fn an_account_gets_the_monthly_notice_once() {
     alex.stop().await;
     dev.shutdown().await;
 }
+
+/// What the launcher sees about one account's agent (a debugger, on Linux)
+/// reaches the ally with that account's name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launchers_tamper_report_names_the_account() {
+    let Setup { w, dev, .. } = setup().await;
+    let component = || "agent (being debugged)".to_owned();
+    let signal = TamperSignal::IntegrityFailure {
+        component: component(),
+    };
+    let signals = dev.signals.as_ref().unwrap();
+    assert!(signals.tamper_in(signal, Some("alex".into())));
+    dev.wait("the tamper event", |s| s.tamper_events >= 1).await;
+    let seq = dev.upload_all().await;
+    match ally_body(&w, &dev, seq).await {
+        EventBody::Tamper {
+            signal: TamperSignal::IntegrityFailure { component: c },
+            account,
+        } => {
+            assert_eq!(c, component());
+            assert_eq!(account.as_deref(), Some("alex"));
+        }
+        other => panic!("{other:?}"),
+    }
+}

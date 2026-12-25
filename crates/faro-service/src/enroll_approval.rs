@@ -242,7 +242,7 @@ pub async fn answer(
     };
     // The signature check reads files and calls WinVerifyTrust.
     let checked = {
-        let policy = rules.policy.clone();
+        let (peer, policy) = (peer.clone(), rules.policy.clone());
         tokio::task::spawn_blocking(move || check_policy(&peer, &policy))
             .await
             .map_err(|e| e.to_string())

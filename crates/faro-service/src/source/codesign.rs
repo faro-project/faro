@@ -194,7 +194,7 @@ mod tests {
             &sock,
             BindOptions::default(),
             move |p: &PeerInfo| -> faro_ipc::Result<()> {
-                *seen2.lock().unwrap() = Some(*p);
+                *seen2.lock().unwrap() = Some(p.clone());
                 Ok(())
             },
         )
@@ -228,7 +228,7 @@ mod tests {
         // Without an audit token there is nothing to pin: refused.
         let no_token = PeerInfo {
             macos_audit_token: None,
-            ..peer
+            ..peer.clone()
         };
         assert_eq!(
             verify_peer(&no_token, "anchor apple generic"),
@@ -288,7 +288,7 @@ mod tests {
             &sock,
             BindOptions::default(),
             move |p: &PeerInfo| -> faro_ipc::Result<()> {
-                *seen2.lock().unwrap() = Some(*p);
+                *seen2.lock().unwrap() = Some(p.clone());
                 Ok(())
             },
         )

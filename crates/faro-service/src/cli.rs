@@ -1186,10 +1186,6 @@ mod windows {
                         sig_rx = None;
                     },
                     _ = integrity.tick() => {
-                    // What the core had no room for.
-                    if let Some(s) = &signals {
-                        pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
-                    }
                         if let Some(s) = &signals {
                             program_files.look(s).await;
                         }
@@ -1500,6 +1496,10 @@ mod linux_service {
                     }
                 },
                 _ = integrity.tick() => {
+                    // What the core had no room for.
+                    if let Some(s) = &signals {
+                        pending.retain(|(t, account)| !s.tamper_in(t.clone(), account.clone()));
+                    }
                     let found = tokio::task::spawn_blocking(
                         faro_platform_linux::integrity::installed_files_tamper,
                     )

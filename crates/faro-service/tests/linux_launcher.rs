@@ -765,3 +765,23 @@ async fn the_xauthority_file_is_waited_for() {
     rig.agent("2", pid).await;
     assert_eq!(asked.load(Ordering::Relaxed), before + 1);
 }
+
+/// `startx` on a text console: logind calls the session `tty` and knows no
+/// display, and the systemd manager names an empty one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desktop_from_a_text_console_gets_an_agent() {
+    let Some(rig) = Rig::new().await else { return };
+    let auth = rig.user.home.join(".serverauth.1");
+    std::fs::write(&auth, "").unwrap();
+    chown(&auth, Some(rig.user.uid), None).unwrap();
+    let (_x, display) = rig.xvfb("session-2.scope", &["-auth", auth.to_str().unwrap()]);
+    let (_empty, empty) = rig.xvfb("user@.service", &[]);
+    rig.logind.already(rig.session("2").with("Type", "tty"));
+    let mut l = rig.launcher();
+    l.manager = manager(&[&format!("DISPLAY={empty}")]);
+    let _running = launch(l);
+    let (_, seen) = rig.agent("2", 0).await;
+    assert_eq!(seen["DISPLAY"], display);
+    assert_eq!(seen["XDG_SESSION_TYPE"], "x11");
+    assert_eq!(seen["XAUTHORITY"], auth.to_str().unwrap());
+}
