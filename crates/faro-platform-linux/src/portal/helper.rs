@@ -205,6 +205,8 @@ impl Helper {
                 Ok(())
             });
         }
+        // Its channel is its standard input; nothing else of the agent's.
+        crate::child::inherit_only(&mut command, []);
         Running::start(&mut command, "the screen-share helper")
     }
 

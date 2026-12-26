@@ -31,7 +31,8 @@ use x11rb::wrapper::ConnectionExt as _;
 
 /// Have the kernel stop `command`'s program when the test thread that
 /// starts it is gone, so a test process that crashes leaves no daemon
-/// behind. (A test that ends normally stops its daemons itself.)
+/// behind. (A test that ends normally stops its daemons itself.) It also
+/// gets [`only_its_own_files`].
 pub fn die_with_the_test(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     // SAFETY: `prctl` is async-signal-safe, and nothing else runs between
@@ -39,6 +40,32 @@ pub fn die_with_the_test(command: &mut Command) {
     unsafe {
         command.pre_exec(|| {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    only_its_own_files(command);
+}
+
+/// Give `command`'s program none of the test process's open files but its
+/// standard three.
+///
+/// The stand-ins run inside the test process and are handed descriptors
+/// over D-Bus, which arrive without close-on-exec. A daemon another test
+/// starts at that moment would inherit the writing end of a picture's pipe
+/// and hold it open for as long as it runs, and the picture would never
+/// end.
+pub fn only_its_own_files(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: `close_range` is async-signal-safe, and nothing else runs
+    // between fork and exec here.
+    unsafe {
+        command.pre_exec(|| {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            );
             Ok(())
         });
     }
@@ -74,6 +101,7 @@ impl Xvfb {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        only_its_own_files(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -36,7 +36,6 @@
 
 use std::io::Write as _;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -107,18 +106,8 @@ impl Helper {
         if let Some(a) = &self.bus_address {
             command.env("DBUS_SESSION_BUS_ADDRESS", a);
         }
-        // SAFETY: between fork and exec only `fcntl` runs, which is
-        // async-signal-safe, on descriptors that are open in the child.
-        unsafe {
-            command.pre_exec(move || {
-                for fd in keep {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
+        // The two ends it writes to, and nothing else of the agent's.
+        crate::child::inherit_only(&mut command, keep);
         Running::start(&mut command, "the KWin capture helper")
     }
 

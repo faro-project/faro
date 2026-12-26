@@ -8,9 +8,45 @@
 //! must not say much; both helpers say nothing in ordinary use.
 
 use std::io::Read as _;
-use std::os::fd::AsRawFd as _;
-use std::os::unix::process::ExitStatusExt as _;
+use std::os::fd::{AsRawFd as _, RawFd};
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, Command, ExitStatus, Stdio};
+
+/// Have `command`'s program start with none of this process's open files
+/// but its standard three and `keep`.
+///
+/// Rust opens every file close-on-exec, but not everything in the process
+/// is Rust's: a descriptor that arrives over D-Bus is not, and for a moment
+/// neither is one a library is about to mark. A helper is not hidden the
+/// way the agent is (`docs/LINUX.md` §5.3), and the agent runs as the
+/// member while the service that starts it is root, so nothing may reach
+/// either by being left open. A stray end of a pipe also keeps the pipe
+/// from ever ending for whoever reads it.
+///
+/// Before Linux 5.11 there is no `close_range` with this flag, and the
+/// program starts with what it would have had.
+pub(crate) fn inherit_only<const N: usize>(command: &mut Command, keep: [RawFd; N]) {
+    // SAFETY: between fork and exec only `close_range` and `fcntl` run,
+    // which are async-signal-safe, with nothing allocated.
+    unsafe {
+        command.pre_exec(move || {
+            // Marks, doesn't close: the pipe on which the standard library
+            // reports a failed exec is among them and must stay open.
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            );
+            for fd in keep {
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
 
 /// The most that is logged of a helper's standard error.
 const LAST_WORDS: usize = 2048;
@@ -74,6 +110,46 @@ mod tests {
             r.child.wait().unwrap();
         }
         r.end().map(|(said, s)| (said, s.and_then(|s| s.signal())))
+    }
+
+    /// What a shell started by `command` finds open besides its standard
+    /// three, with `/proc/self/fd` itself left out.
+    fn open_in_a_child(mut command: Command) -> Vec<RawFd> {
+        let out = command
+            .args([
+                "-c",
+                "for f in /proc/self/fd/*; do [ -e $f ] && echo ${f##*/}; done",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| l.parse().unwrap())
+            .filter(|fd| *fd > 2)
+            .collect()
+    }
+
+    #[test]
+    fn a_child_gets_only_what_it_is_handed() {
+        // Two descriptors as a library that isn't Rust's leaves them:
+        // inherited by whatever starts next.
+        let (stray, handed) = std::io::pipe().unwrap();
+        for fd in [stray.as_raw_fd(), handed.as_raw_fd()] {
+            // SAFETY: a plain call on a descriptor that is open.
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+        }
+        // The test would say nothing if they were not inherited at all.
+        let found = open_in_a_child(Command::new("/bin/sh"));
+        assert!(found.contains(&stray.as_raw_fd()) && found.contains(&handed.as_raw_fd()));
+
+        let mut none = Command::new("/bin/sh");
+        inherit_only(&mut none, []);
+        assert_eq!(open_in_a_child(none), Vec::<RawFd>::new());
+
+        let mut one = Command::new("/bin/sh");
+        inherit_only(&mut one, [handed.as_raw_fd()]);
+        assert_eq!(open_in_a_child(one), vec![handed.as_raw_fd()]);
     }
 
     #[test]

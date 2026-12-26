@@ -198,6 +198,8 @@ pub fn spawn(cmd: &AgentCommand) -> io::Result<SpawnedAgent> {
             Ok(())
         });
     }
+    // Nothing the root service has open reaches the member's process.
+    crate::child::inherit_only(&mut c, []);
     let child = c.spawn()?;
     let pid = child.id();
     // The child is ours and not reaped, so its pid names it until we wait
