@@ -3,7 +3,7 @@
 //!
 //! | Trait | Module | How |
 //! |---|---|---|
-//! | `ScreenCapture` | [`capture`] | `ShmGetImage` of the root window, one frame for each RandR monitor; `GetImage` without shared memory |
+//! | `ScreenCapture` | [`capture`] | `ShmGetImage` of the root window, one frame for each monitor; `GetImage` without shared memory |
 //! | `ForegroundInfo` | [`foreground`] | `_NET_ACTIVE_WINDOW`, the window's `WM_CLASS` and title, its process from the X server |
 //! | `SessionState` | [`session`] | the screen saver extension's idle time, DPMS, and [`crate::session`] for lock and sleep |
 //! | `TamperSignals` | [`X11Tamper`] | a display that keeps failing while others capture |
@@ -87,10 +87,11 @@ pub fn agent_platform(
     logind_session: Option<&str>,
 ) -> faro_platform::AgentPlatform {
     let health = DisplayHealth::default();
+    let session = X11Session::new(display.clone(), logind_session);
     faro_platform::AgentPlatform {
         capture: Box::new(X11Capture::new(display.clone()).with_health(health.clone())),
-        foreground: Box::new(X11Foreground::new(display.clone())),
-        session: Box::new(X11Session::new(display, logind_session)),
+        foreground: Box::new(X11Foreground::new(display).with_facts(session.facts())),
+        session: Box::new(session),
         tamper: Box::new(X11Tamper::new(health)),
     }
 }

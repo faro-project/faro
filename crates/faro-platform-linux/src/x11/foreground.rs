@@ -11,9 +11,15 @@
 //!   the client's socket, so it is right for a sandboxed app too, whose
 //!   own `_NET_WM_PID` counts inside the sandbox and would name some other
 //!   process outside it. A server without X-Resource 1.2 gives no process,
-//!   and the app is then named by its `WM_CLASS` alone.
+//!   and the app is then named by its `WM_CLASS` alone. What the app is
+//!   called: [`crate::front`], as on every desktop.
 //! * **The title:** `_NET_WM_NAME`, else `WM_NAME`. It needs no permission
 //!   on X11. Titles are sensitive: this module never logs one.
+//! * **One window for both:** the app and the title are read from one window,
+//!   and once more when another one is in front by then. The agent asks for
+//!   the app and then for the title, and gets both from that reading.
+//! * **Behind a lock:** neither. `_NET_ACTIVE_WINDOW` goes on naming the
+//!   window under a screen locker.
 //! * **The browser's address:** not read here. It comes through the
 //!   accessibility bus (LINUX.md §7.2), which isn't built, so a browser in
 //!   front has no address and blocking's layer 2 doesn't see it.
@@ -28,15 +34,20 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 
 use super::conn::{Display, XConn, XError};
 use super::props::{self, WmClass};
+use crate::front::{Focus, Pair, Program};
+use crate::session::SessionFacts;
+use crate::xdg::apps::DesktopFiles;
 
 /// The most of a property read, in 4-byte units: enough for a title of
 /// [`props::MAX_TITLE_CHARS`] characters of four bytes each.
 const MAX_PROPERTY_UNITS: u32 = props::MAX_TITLE_CHARS as u32;
 
 /// [`ForegroundInfo`] for an X11 session.
-#[derive(Debug, Clone)]
 pub struct X11Foreground {
     display: Display,
+    facts: SessionFacts,
+    desktop_files: DesktopFiles,
+    pair: Pair,
 }
 
 /// What a window answered when asked for a property.
@@ -102,16 +113,8 @@ fn owner_pid(x: &XConn, window: Window) -> Result<Option<u32>, XError> {
     }
 }
 
-/// The file name of the program process `pid` runs.
-fn program(pid: u32) -> Option<String> {
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    props::exe_name(&exe)
-}
-
-fn app(x: &XConn) -> Result<Option<AppInfo>, XError> {
-    let Some(window) = active_window(x)? else {
-        return Ok(None);
-    };
+/// What `window` says about itself; `None` when it is gone.
+fn read(x: &XConn, window: Window) -> Result<Option<Focus>, XError> {
     let class = match property(x, window, AtomEnum::WM_CLASS.into(), AtomEnum::STRING)? {
         Property::Value(bytes, _) => WmClass::parse(&bytes),
         Property::Unset => None,
@@ -120,14 +123,39 @@ fn app(x: &XConn) -> Result<Option<AppInfo>, XError> {
         // nothing of it is in front.
         Property::NoWindow => return Ok(None),
     };
-    let exe = owner_pid(x, window)?.and_then(program);
-    Ok(props::app_info(exe.as_deref(), class.as_ref()))
+    let mut app_id = None;
+    for name in [
+        x.atoms._GTK_APPLICATION_ID,
+        x.atoms._KDE_NET_WM_DESKTOP_FILE,
+    ] {
+        if let Property::Value(bytes, _) = property(x, window, name, x.atoms.UTF8_STRING)? {
+            app_id = app_id.or(props::title(&bytes, true));
+        }
+    }
+    let pid = owner_pid(x, window)?.unwrap_or(0);
+    Ok(Some(props::focus(app_id, class, title(x, window)?, pid)))
 }
 
-fn title(x: &XConn) -> Result<Option<String>, XError> {
-    let Some(window) = active_window(x)? else {
-        return Ok(None);
-    };
+/// The window in front.
+fn focus(x: &XConn) -> Result<Option<Focus>, XError> {
+    let mut window = active_window(x)?;
+    let mut retried = false;
+    loop {
+        let seen = match window {
+            Some(w) => read(x, w)?,
+            None => None,
+        };
+        let now = active_window(x)?;
+        // A second change in that moment: what was read is still one
+        // window's, in front an instant ago.
+        if now == window || retried {
+            return Ok(seen);
+        }
+        (window, retried) = (now, true);
+    }
+}
+
+fn title(x: &XConn, window: Window) -> Result<Option<String>, XError> {
     let utf8 = x.atoms.UTF8_STRING;
     if let Property::Value(bytes, _) = property(x, window, x.atoms._NET_WM_NAME, utf8)? {
         if let Some(t) = props::title(&bytes, true) {
@@ -153,16 +181,48 @@ fn title(x: &XConn) -> Result<Option<String>, XError> {
 
 impl X11Foreground {
     pub fn new(display: Display) -> X11Foreground {
-        X11Foreground { display }
+        X11Foreground {
+            display,
+            facts: SessionFacts::default(),
+            desktop_files: DesktopFiles::default(),
+            pair: Pair::default(),
+        }
+    }
+
+    /// Tell nothing while the session of `facts` is locked.
+    pub fn with_facts(mut self, facts: SessionFacts) -> Self {
+        self.facts = facts;
+        self
+    }
+
+    /// Take the apps' names from other desktop files (tests).
+    pub fn with_desktop_files(mut self, files: DesktopFiles) -> Self {
+        self.desktop_files = files;
+        self
+    }
+
+    fn focus(&self) -> Option<Focus> {
+        if self.facts.now().behind_lock() {
+            return None;
+        }
+        self.display.with(|x| focus(x)).ok().flatten()
     }
 }
 
 impl ForegroundInfo for X11Foreground {
     fn active_app(&self) -> Option<AppInfo> {
-        self.display.with(|x| app(x)).ok().flatten()
+        let focus = self.focus();
+        self.pair.keep(focus.as_ref().and_then(Focus::window_title));
+        let focus = focus?;
+        let program = (focus.pid != 0).then(|| Program::of(focus.pid)).flatten();
+        focus.app(program.as_ref(), &self.desktop_files.apps())
     }
 
     fn window_title(&self) -> Option<String> {
-        self.display.with(|x| title(x)).ok().flatten()
+        match self.pair.take() {
+            Some(_) if self.facts.now().behind_lock() => None,
+            Some(kept) => kept,
+            None => self.focus()?.window_title(),
+        }
     }
 }

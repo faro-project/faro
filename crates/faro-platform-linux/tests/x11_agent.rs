@@ -92,7 +92,7 @@ async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
     let AgentMsg::Foreground { app, title } = foreground else {
         unreachable!()
     };
-    assert_eq!(app.expect("an app").name.as_deref(), Some("Notes"));
+    assert_eq!(app.expect("an app").name.as_deref(), Some("notes"));
     assert_eq!(title.as_deref(), Some("Shopping list"));
 
     service

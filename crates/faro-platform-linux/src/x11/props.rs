@@ -4,20 +4,24 @@
 //! Its `WM_CLASS` holds two strings, an instance and a class (`Navigator`
 //! and `firefox`); its title is `_NET_WM_NAME` (UTF-8), or the older
 //! `WM_NAME` (Latin-1) for a program that sets only that. This module turns
-//! those bytes into an [`AppInfo`] and a title.
+//! those bytes into a [`Focus`], from which [`crate::front`] makes the app
+//! and the title, as on every other desktop.
 //!
-//! **The app's id is the file name of the program that owns the window**
-//! (`/proc/<pid>/exe`: `firefox`, `chrome`, `soffice.bin`), as on Windows
-//! it is the executable's name. Without a process (a window from another
-//! computer, a process Faro may not read) it is the `WM_CLASS` instance.
-//! The name is the `WM_CLASS` class.
+//! The word the window goes by is the app id that GTK
+//! (`_GTK_APPLICATION_ID`) and Qt (`_KDE_NET_WM_DESKTOP_FILE`) put on the
+//! windows of an app that has one, and which such an app gives a Wayland
+//! compositor. Else it is the class, since desktop files name that one
+//! (`StartupWMClass`). The instance is next. Toolkits often write the class
+//! as the instance with a capital (`xterm`, `XTerm`); then it is the
+//! instance, which is how the same app calls itself on Wayland.
 //!
 //! Any X client can set these properties on any window (LINUX.md §5.4), so
 //! they are the session's word, not a fact. Titles are sensitive: nothing
 //! here logs one.
 
-use faro_platform::AppInfo;
 use std::path::Path;
+
+use crate::front::Focus;
 
 /// The longest title kept, in characters, as on the other agents.
 pub const MAX_TITLE_CHARS: usize = 1024;
@@ -89,16 +93,41 @@ pub fn exe_name(exe: &Path) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The app in front, from its program's file name and its `WM_CLASS`
-/// (module docs). `None` when the window says nothing about itself.
-pub fn app_info(exe: Option<&str>, class: Option<&WmClass>) -> Option<AppInfo> {
-    let instance = class.map(|c| c.instance.as_str()).filter(|s| !s.is_empty());
-    let class_name = class.map(|c| c.class.as_str()).filter(|s| !s.is_empty());
-    let id = exe.filter(|s| !s.is_empty()).or(instance).or(class_name)?;
-    Some(AppInfo {
-        id: id.to_owned(),
-        name: class_name.or(instance).map(str::to_owned),
-    })
+/// What the window said about itself. `app_id` is what one of the two
+/// properties for it holds (module docs).
+pub fn focus(
+    app_id: Option<String>,
+    class: Option<WmClass>,
+    title: Option<String>,
+    pid: u32,
+) -> Focus {
+    let WmClass { instance, class } = class.unwrap_or(WmClass {
+        instance: String::new(),
+        class: String::new(),
+    });
+    let (first, second) = if class.is_empty() || class.eq_ignore_ascii_case(&instance) {
+        (instance, class)
+    } else {
+        (class, instance)
+    };
+    let (app_id, also) = match app_id.as_deref().map(desktop_id).filter(|i| !i.is_empty()) {
+        Some(id) => (id.to_owned(), first),
+        None => (first, second),
+    };
+    Focus {
+        app_id,
+        also,
+        // An X server has no name of its own for the app.
+        app_name: String::new(),
+        title: title.unwrap_or_default(),
+        pid,
+    }
+}
+
+/// The id of the desktop file an app names, which some name by its path.
+pub fn desktop_id(file: &str) -> &str {
+    let name = file.rsplit('/').next().unwrap_or_default().trim();
+    name.strip_suffix(".desktop").unwrap_or(name)
 }
 
 #[cfg(test)]
@@ -156,21 +185,34 @@ mod tests {
     }
 
     #[test]
-    fn the_app_is_the_program_then_the_window_class() {
-        let class = WmClass::parse(b"Navigator\0firefox\0").unwrap();
+    fn the_class_is_the_first_word_and_the_instance_the_second() {
+        let class = WmClass::parse(b"Navigator\0firefox\0");
+        let f = focus(None, class.clone(), Some("Example".into()), 7);
         assert_eq!(
-            app_info(Some("firefox-bin"), Some(&class)).unwrap(),
-            AppInfo {
-                id: "firefox-bin".into(),
-                name: Some("firefox".into())
-            }
+            (f.app_id.as_str(), f.also.as_str()),
+            ("firefox", "Navigator")
         );
-        assert_eq!(app_info(None, Some(&class)).unwrap().id, "Navigator");
-        let only_class = WmClass::parse(b"\0Gimp\0").unwrap();
-        let a = app_info(None, Some(&only_class)).unwrap();
-        assert_eq!((a.id.as_str(), a.name.as_deref()), ("Gimp", Some("Gimp")));
-        assert_eq!(app_info(Some("xterm"), None).unwrap().name, None);
-        assert_eq!(app_info(None, None), None);
-        assert_eq!(app_info(Some(""), None), None);
+        assert_eq!((f.title.as_str(), f.pid), ("Example", 7));
+        let only_instance = focus(None, WmClass::parse(b"xterm"), None, 0);
+        assert_eq!(only_instance.app_id, "xterm");
+        assert!(!focus(None, None, None, 0).is_window());
+        // The same word twice: as the app itself writes it.
+        let xterm = focus(None, WmClass::parse(b"xterm\0XTerm\0"), None, 0);
+        assert_eq!(
+            (xterm.app_id.as_str(), xterm.also.as_str()),
+            ("xterm", "XTerm")
+        );
+        // An app id of its own, or its desktop file's path.
+        for id in [
+            "org.example.App",
+            "/usr/share/applications/org.example.App.desktop",
+        ] {
+            let f = focus(Some(id.into()), class.clone(), None, 0);
+            assert_eq!(
+                (f.app_id.as_str(), f.also.as_str()),
+                ("org.example.App", "firefox")
+            );
+        }
+        assert_eq!(focus(Some("  ".into()), class, None, 0).app_id, "firefox");
     }
 }

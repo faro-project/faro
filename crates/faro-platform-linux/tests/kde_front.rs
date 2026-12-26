@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use common::dbus::{wait_until, Bus, Stranger};
 use common::kwin::FakeKwin;
+use common::lock::Lock;
 use faro_platform::ForegroundInfo;
 use faro_platform_linux::front::FrontWindow;
 use faro_platform_linux::kde::front::{
@@ -18,6 +19,7 @@ use faro_platform_linux::kde::front::{
     SCRIPT_NAME,
 };
 use faro_platform_linux::kde::proto;
+use faro_platform_linux::xdg::apps::DesktopFiles;
 
 const SILENCE: Duration = Duration::from_millis(1500);
 
@@ -38,6 +40,9 @@ fn backend(bus: &Bus, change: impl FnOnce(&mut Options)) -> Backend {
         silence: SILENCE,
         first_word: Duration::from_millis(500),
         again_after: Duration::from_millis(100),
+        // The stand-in's words, not what this computer has installed.
+        desktop_files: DesktopFiles::in_dirs([]),
+        ..Options::default()
     };
     change(&mut options);
     Backend {
@@ -94,7 +99,10 @@ fn the_window_in_front_is_followed_and_the_script_goes_with_the_agent() {
     b.wait_for("~ : bash");
     let app = b.front.active_app().expect("an app");
     // The id is the file the window's process runs, not what it says.
-    assert_eq!((app.id, app.name.as_deref()), (me(), Some("konsole")));
+    assert_eq!(
+        (app.id, app.name.as_deref()),
+        (me(), Some("org.kde.konsole"))
+    );
     wait_until("the script's file is gone", || b.files() == 0);
 
     kwin.front("konsole", "org.kde.konsole", "~ : vim", "0");
@@ -298,4 +306,28 @@ fn a_kwin_that_restarts_is_given_the_script_again() {
     kwin.front("dolphin", "org.kde.dolphin", "Home", "");
     b.wait_for("Home");
     assert_eq!(b.front.active_app().expect("an app").id, "org.kde.dolphin");
+}
+
+/// KWin's script goes on speaking behind its lock screen (the real one then
+/// names the lock screen; here it is a window left in place).
+#[test]
+fn behind_a_lock_there_is_no_app() {
+    let (Some(bus), Some(lock)) = (Bus::start(), Lock::start()) else {
+        return;
+    };
+    let kwin = FakeKwin::start(&bus, Vec::new());
+    kwin.front("kate", "org.kde.kate", "Diary", "");
+    let b = backend(&bus, |o| o.facts = lock.facts());
+    b.wait_for("Diary");
+    lock.set(true);
+    assert_eq!((b.front.active_app(), b.title()), (None, None));
+    kwin.front("kate", "org.kde.kate", "Letter", "");
+    settle();
+    assert_eq!((b.front.active_app(), b.title()), (None, None));
+    lock.set(false);
+    assert_eq!(b.title().as_deref(), Some("Letter"));
+    // Locked between the two questions.
+    assert!(b.front.active_app().is_some());
+    lock.set(true);
+    assert_eq!(b.title(), None);
 }

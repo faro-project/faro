@@ -1,10 +1,13 @@
 //! Small files a Linux desktop describes itself with, parsed (LINUX.md
-//! §11): an account's `xdg-user-dirs` (where its Desktop folder is) and
-//! `/etc/os-release` (which distribution this is). Pure: the callers read
+//! §11): an account's `xdg-user-dirs` (where its Desktop folder is),
+//! `/etc/os-release` (which distribution this is) and the desktop files that
+//! give an app its name ([`apps`]). The first two are pure: the callers read
 //! the files with their own rules (a file in an account's home is read
 //! without following links, as root).
 
 use std::path::{Component, Path, PathBuf};
+
+pub mod apps;
 
 /// The account's Desktop folder from its `~/.config/user-dirs.dirs`
 /// (`XDG_DESKTOP_DIR="$HOME/Desktop"`), inside `home`. `None` when the

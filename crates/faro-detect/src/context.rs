@@ -63,6 +63,11 @@ impl Default for ContextConfig {
         ];
         ContextConfig {
             title_keywords: kw.iter().map(|s| (*s).to_owned()).collect(),
+            // Tor Browser, by the id it has on a Mac. The Linux agent gives it
+            // the same one (faro_platform_linux::front). On Windows an app's
+            // id is its program's name, and Tor Browser's is probably
+            // `firefox.exe`, as Firefox's is, so this rule probably misses it
+            // there (not checked).
             app_rules: vec![AppRule {
                 app_id: "org.torproject.torbrowser".to_owned(),
                 category: "anonymizing_browser".to_owned(),

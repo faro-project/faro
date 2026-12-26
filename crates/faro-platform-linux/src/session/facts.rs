@@ -29,7 +29,14 @@ impl Moment {
     /// Someone can be working at the screen: awake, not locked, and no lock
     /// screen over the desktop.
     pub fn in_use(self) -> bool {
-        !self.locked && !self.shield_up && !self.asleep
+        !self.behind_lock() && !self.asleep
+    }
+
+    /// Nobody can see the desktop: it is locked, or its lock screen or
+    /// screen saver covers it. What is behind that isn't in use, so no app
+    /// and no title are told ([`crate::front`]).
+    pub fn behind_lock(self) -> bool {
+        self.locked || self.shield_up
     }
 }
 

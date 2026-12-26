@@ -9,12 +9,14 @@ mod common;
 use std::time::Duration;
 
 use common::dbus::{wait_until, Bus, Stranger};
+use common::lock::Lock;
 use common::login1::{FakeLogind, Session};
 use common::shell::{FakeShell, Impostor};
 use faro_platform::{ForegroundInfo, TamperSignal, TamperSignals};
 use faro_platform_linux::gnome::{self, agent_foreground, GnomeForeground, GnomeTamper, Options};
 use faro_platform_linux::layout::{GNOME_EXTENSION_DIR, SHELL_INTERFACE};
 use faro_platform_linux::session::{self, LogindSessionState};
+use faro_platform_linux::xdg::apps::DesktopFiles;
 
 const OFF_AFTER: Duration = Duration::from_millis(300);
 const SILENT_AFTER: Duration = Duration::from_millis(1500);
@@ -28,6 +30,8 @@ fn options(bus: &Bus) -> Options {
         off_after: OFF_AFTER,
         silent_after: SILENT_AFTER,
         look_again: Duration::from_millis(200),
+        // The stand-in's words, not what this computer has installed.
+        desktop_files: DesktopFiles::in_dirs([]),
         ..Options::default()
     }
 }
@@ -89,7 +93,8 @@ fn the_window_in_front_is_followed() {
     // It was on already: nothing asked the shell to switch it on.
     assert_eq!(shell.with(|s| s.enable_calls), 0);
 
-    // Another window, of a process that can't be read: its app id.
+    // Another window, of a process that can't be read: its app id, in small
+    // letters.
     shell.focus("org.mozilla.firefox", "", "Example Domain", 0);
     wait_until("the second window is known", || {
         title(&front).as_deref() == Some("Example Domain")
@@ -103,6 +108,40 @@ fn the_window_in_front_is_followed() {
     wait_until("no window is in front", || title(&front).is_none());
     assert_eq!(front.active_app(), None);
     assert!(tamper.poll().is_empty());
+}
+
+/// The shell normally switches the extension off behind a lock. One that
+/// still speaks, or whose last word is still there, is not passed on.
+#[test]
+fn behind_a_lock_there_is_no_app() {
+    let (Some(bus), Some(lock)) = (Bus::start(), Lock::start()) else {
+        return;
+    };
+    let shell = FakeShell::start(&bus, true, true);
+    shell.focus("zenity", "", "Shopping list", 0);
+    let (front, _tamper) = agent_foreground(Options {
+        facts: lock.facts(),
+        ..options(&bus)
+    });
+    wait_until("the window is known", || title(&front).is_some());
+    lock.set(true);
+    assert_eq!((front.active_app(), title(&front)), (None, None));
+    shell.focus("zenity", "", "Another list", 0);
+    settle();
+    assert_eq!((front.active_app(), title(&front)), (None, None));
+    lock.set(false);
+    assert_eq!(title(&front).as_deref(), Some("Another list"));
+
+    // The app and the title are of one window, also when another comes to
+    // the front between the two questions.
+    assert_eq!(front.active_app().expect("an app").id, "zenity");
+    shell.focus("org.example.Mail", "", "Inbox", 0);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(title(&front).as_deref(), Some("Another list"));
+    wait_until("the second window is known", || {
+        title(&front).as_deref() == Some("Inbox")
+    });
+    assert_eq!(front.active_app().expect("an app").id, "org.example.mail");
 }
 
 #[test]

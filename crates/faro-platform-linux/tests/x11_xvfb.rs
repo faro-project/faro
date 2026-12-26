@@ -13,11 +13,13 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use common::lock::Lock;
 use common::{app_window, atom, fill, pixel, rgb24, set_active, sync, Xvfb};
 use faro_platform::{
     ForegroundInfo, PermissionState, PlatformError, ScreenCapture, SessionChange, SessionState,
 };
 use faro_platform_linux::x11::{Display, X11Capture, X11Foreground, X11Session};
+use faro_platform_linux::xdg::apps::DesktopFiles;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
@@ -476,13 +478,124 @@ fn a_server_that_went_away_fails_and_its_successor_is_captured() {
     );
 }
 
+/// The backend, with the names of no desktop file.
+fn foreground(server: &Xvfb) -> X11Foreground {
+    X11Foreground::new(display(server)).with_desktop_files(DesktopFiles::in_dirs([]))
+}
+
+/// The last is no Tor Browser, whatever it says: its program is this test, not
+/// a Firefox. (`front.rs` has the table.)
+#[test]
+fn a_name_is_the_desktop_files_and_an_id_is_never_the_windows() {
+    let Some(server) = Xvfb::start("800x600x24") else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("a directory");
+    std::fs::write(
+        dir.path().join("org.example.Diary.desktop"),
+        "[Desktop Entry]\nType=Application\nName=My Diary\nStartupWMClass=Diary-window\n",
+    )
+    .expect("a desktop file");
+    let files = DesktopFiles::in_dirs([dir.path().to_owned()]);
+    let foreground = X11Foreground::new(display(&server)).with_desktop_files(files);
+    let (conn, root) = server.connect();
+    let me = std::env::current_exe().unwrap();
+    let me = me.file_name().unwrap().to_string_lossy().into_owned();
+    for (class, name) in [
+        (&b"main\0Diary-window\0"[..], "My Diary"),
+        (b"org.example.Diary\0Something\0", "My Diary"),
+        (b"python3\0Python3\0", "My Diary"),
+        (b"Navigator\0Tor Browser\0", "Tor Browser"),
+    ] {
+        let window = app_window(&conn, root, class, Some("x"), None);
+        if class.starts_with(b"python") {
+            // As GTK 4 does for an app that has an id.
+            let (name, utf8) = (
+                atom(&conn, "_GTK_APPLICATION_ID"),
+                atom(&conn, "UTF8_STRING"),
+            );
+            conn.change_property8(PropMode::REPLACE, window, name, utf8, b"org.example.Diary")
+                .unwrap();
+        }
+        set_active(&conn, root, window);
+        let app = foreground.active_app().expect("an app");
+        assert_eq!(
+            (app.id.as_str(), app.name.as_deref()),
+            (me.as_str(), Some(name))
+        );
+    }
+}
+
+#[test]
+fn the_app_and_the_title_are_of_one_window() {
+    let Some(server) = Xvfb::start("800x600x24") else {
+        return;
+    };
+    let (conn, root) = server.connect();
+    let foreground = foreground(&server);
+    let windows = ["One", "Two"].map(|name| {
+        let class = format!("{name}\0{name}\0");
+        app_window(&conn, root, class.as_bytes(), Some(name), None)
+    });
+    // Another one comes to the front between the two questions.
+    set_active(&conn, root, windows[0]);
+    let app = foreground.active_app().expect("an app");
+    set_active(&conn, root, windows[1]);
+    assert_eq!(foreground.window_title(), app.name);
+    // Told once: the next question is about the window in front now.
+    assert_eq!(foreground.window_title().as_deref(), Some("Two"));
+
+    // And at any moment, while the front changes all the time.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let (conn, root) = server.connect();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                windows.iter().for_each(|w| set_active(&conn, root, *w));
+            }
+        });
+        let pairs: Vec<_> = (0..500)
+            .map(|_| (foreground.active_app(), foreground.window_title()))
+            .collect();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for (app, title) in pairs {
+            assert_eq!(app.expect("an app").name, title);
+        }
+    });
+}
+
+/// A screen locker leaves `_NET_ACTIVE_WINDOW` as it was.
+#[test]
+fn behind_a_lock_there_is_no_app() {
+    let (Some(server), Some(lock)) = (Xvfb::start("800x600x24"), Lock::start()) else {
+        return;
+    };
+    let (conn, root) = server.connect();
+    let foreground = foreground(&server).with_facts(lock.facts());
+    let window = app_window(&conn, root, b"notes\0Notes\0", Some("Diary"), None);
+    set_active(&conn, root, window);
+    assert!(foreground.active_app().is_some());
+    assert_eq!(foreground.window_title().as_deref(), Some("Diary"));
+    lock.set(true);
+    assert_eq!(foreground.active_app(), None);
+    assert_eq!(foreground.window_title(), None);
+    assert_eq!(foreground.window_title(), None, "nor when asked by itself");
+    lock.set(false);
+    assert!(foreground.active_app().is_some());
+    // Locked between the two questions.
+    lock.set(true);
+    assert_eq!(foreground.window_title(), None);
+    lock.set(false);
+    assert_eq!(foreground.window_title().as_deref(), Some("Diary"));
+}
+
 #[test]
 fn the_window_in_front_names_its_program_and_title() {
     let Some(server) = Xvfb::start("800x600x24") else {
         return;
     };
     let (conn, root) = server.connect();
-    let foreground = X11Foreground::new(display(&server));
+    let foreground = foreground(&server);
     assert_eq!(foreground.active_app(), None, "no window manager has said");
     assert_eq!(foreground.window_title(), None);
 
@@ -504,17 +617,17 @@ fn the_window_in_front_names_its_program_and_title() {
     let me = me.file_name().unwrap().to_string_lossy().into_owned();
     let app = foreground.active_app().expect("an app in front");
     assert_eq!(app.id, me);
-    assert_eq!(app.name.as_deref(), Some("Soffice"));
+    assert_eq!(app.name.as_deref(), Some("soffice"));
     assert_eq!(foreground.window_title().as_deref(), Some(title));
 
     // Only the old property, in Latin-1.
     let old = app_window(&conn, root, b"xterm\0XTerm\0", None, Some(b"caf\xe9 ~"));
     set_active(&conn, root, old);
-    assert_eq!(foreground.window_title().as_deref(), Some("café ~"));
     assert_eq!(
         foreground.active_app().unwrap().name.as_deref(),
-        Some("XTerm")
+        Some("xterm")
     );
+    assert_eq!(foreground.window_title().as_deref(), Some("café ~"));
 
     // A long title is cut, on a character.
     let long = app_window(&conn, root, b"a\0A\0", Some(&"é".repeat(5000)), None);

@@ -37,6 +37,8 @@ x11rb::atom_manager! {
     pub(crate) Atoms: AtomsCookie {
         _NET_ACTIVE_WINDOW,
         _NET_WM_NAME,
+        _GTK_APPLICATION_ID,
+        _KDE_NET_WM_DESKTOP_FILE,
         UTF8_STRING,
     }
 }

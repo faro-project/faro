@@ -12,7 +12,7 @@
 //! | KDE Plasma on Wayland | [`kde`]: KWin's `ScreenShot2`, one picture per screen, asked for by a helper process; the portal when KWin can't be asked. The app in front from a script the agent has KWin run ([`kde::front`]) | agent |
 //! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open, the talking done by a helper process; [`pipewire`]: the newest picture of each monitor from it | agent |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection and the installed copy; switched on once, reported when off or unable to run | agent |
-//! | What both Wayland desktops share for the app in front | [`front`]: from the desktop's words to an app and a title | agent |
+//! | What every desktop shares for the app in front | [`front`]: from the desktop's words to an app and a title, the same on each, and neither behind a lock; [`xdg::apps`]: the names in the computer's desktop files | agent |
 //! | Idle time and dark screens on KDE | [`wayland`]: the agent's own connection to KWin | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
@@ -144,6 +144,10 @@ impl LinuxPlatform {
                 // Idle time and dark screens, from KWin itself.
                 let watch = wayland::Watch::start(wayland::Options::new());
                 let (session, facts) = session_state(kind, Some(watch.clone()));
+                let front = kde::front::Options {
+                    facts: facts.clone(),
+                    ..kde::front::Options::default()
+                };
                 let options = kde::Options {
                     watch: Some(watch),
                     portal: Box::new(move || portal::Options {
@@ -157,9 +161,7 @@ impl LinuxPlatform {
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
                     // The same whether KWin or the portal captures.
-                    foreground: Box::new(kde::front::agent_foreground(
-                        kde::front::Options::default(),
-                    )),
+                    foreground: Box::new(kde::front::agent_foreground(front)),
                     session,
                     tamper: Box::new(tamper),
                 };

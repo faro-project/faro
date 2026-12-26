@@ -24,9 +24,9 @@
 //!   restarted KWin, a script the member unloaded, another one under its
 //!   name, and one left by an agent that was killed (which goes quiet by
 //!   itself after a few unanswered calls).
-//! * **The app** is named as on X11 and GNOME: its id is the file its
-//!   process runs (`/proc/<pid>/exe`), else the desktop file name, else
-//!   the window's class; its name is the class.
+//! * **The app** is named as on X11 and GNOME ([`crate::front`]), from its
+//!   process, its desktop file's name and its class. None is told while the
+//!   session is locked.
 //! * **Titles are sensitive** and never logged here. KWin adds ` <2>` to
 //!   the second of two windows with the same title.
 //!
@@ -46,6 +46,7 @@
 use std::time::Duration;
 
 pub use crate::front::Focus;
+use crate::x11::props::desktop_id;
 
 /// The script's name in KWin, one for each session.
 pub const SCRIPT_NAME: &str = "faro-window-in-front";
@@ -87,15 +88,16 @@ pub fn script_paths(id: i32) -> [String; 2] {
 /// What the script said, as the window in front.
 pub fn focus(class: String, desktop_file: &str, title: String, pid: &str) -> Focus {
     // Some apps give their desktop file's path.
-    let desktop = desktop_file.rsplit('/').next().unwrap_or_default();
-    let desktop = desktop.strip_suffix(".desktop").unwrap_or(desktop);
+    let desktop = desktop_id(desktop_file);
     Focus {
-        app_id: if desktop.trim().is_empty() {
+        app_id: if desktop.is_empty() {
             class.clone()
         } else {
             desktop.to_owned()
         },
-        app_name: class,
+        also: class,
+        // KWin has no name of its own for the app.
+        app_name: String::new(),
         title,
         pid: pid.parse().unwrap_or(0),
     }
@@ -119,6 +121,8 @@ mod backend {
     use super::*;
     use crate::front::{name_changes, pause, FrontWindow, Latest, Worker};
     use crate::kde::{client, proto, KWIN_PROGRAMS};
+    use crate::session::SessionFacts;
+    use crate::xdg::apps::DesktopFiles;
 
     /// How the backend is set up. [`Default`] is what the agent uses.
     pub struct Options {
@@ -138,6 +142,10 @@ mod backend {
         /// How long to wait after a script that couldn't be started; twice
         /// as long after each further one, up to a minute.
         pub again_after: Duration,
+        /// Whether the session is locked.
+        pub facts: SessionFacts,
+        /// Where an app's name comes from.
+        pub desktop_files: DesktopFiles,
     }
 
     impl Default for Options {
@@ -149,6 +157,8 @@ mod backend {
                 silence: SILENCE,
                 first_word: Duration::from_secs(1),
                 again_after: Duration::from_secs(1),
+                facts: SessionFacts::default(),
+                desktop_files: DesktopFiles::default(),
             }
         }
     }
@@ -164,11 +174,12 @@ mod backend {
     /// script is unloaded, when the value is dropped.
     pub fn agent_foreground(options: Options) -> FrontWindow {
         let latest = Latest::default();
+        let (facts, desktop_files) = (options.facts.clone(), options.desktop_files.clone());
         let worker = Worker::start("faro-kwin-front", {
             let latest = latest.clone();
             move |stopped| work(latest, options, stopped)
         });
-        FrontWindow::new(latest, worker)
+        FrontWindow::new(latest, facts, desktop_files, worker)
     }
 
     /// Whose word is taken.
@@ -562,16 +573,13 @@ mod tests {
         };
         let kate = f("kate", "org.kde.kate", "812");
         assert_eq!(kate.pid, 812);
-        let app = kate.app(Some("kate-bin")).unwrap();
         assert_eq!(
-            (app.id.as_str(), app.name.as_deref()),
-            ("kate-bin", Some("kate"))
+            (kate.app_id.as_str(), kate.also.as_str()),
+            ("org.kde.kate", "kate")
         );
-        // A process that can't be read: the desktop file, then the class.
-        assert_eq!(kate.app(None).unwrap().id, "org.kde.kate");
-        assert_eq!(f("xterm", "", "").app(None).unwrap().id, "xterm");
+        assert_eq!(f("xterm", "", "").app_id, "xterm");
         let path = f("app", "/usr/share/applications/org.example.App.desktop", "");
-        assert_eq!(path.app(None).unwrap().id, "org.example.App");
+        assert_eq!(path.app_id, "org.example.App");
         // No number, no process.
         for pid in ["", "-1", "many", "99999999999"] {
             assert_eq!(f("x", "", pid).pid, 0, "{pid}");

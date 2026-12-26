@@ -328,6 +328,7 @@ mod backend {
     use crate::layout::{GNOME_EXTENSION_UUID, SHELL_INTERFACE};
     use crate::portal::proto::Output;
     use crate::session::SessionFacts;
+    use crate::xdg::apps::DesktopFiles;
 
     /// How the backend is set up. [`Default`] is what the agent uses, with
     /// the session's own `facts`.
@@ -342,6 +343,8 @@ mod backend {
         pub per_user: bool,
         /// Whether the session is in use.
         pub facts: SessionFacts,
+        /// Where an app's name comes from.
+        pub desktop_files: DesktopFiles,
         pub off_after: Duration,
         pub silent_after: Duration,
         /// How long the worker waits before it looks again when nothing
@@ -360,6 +363,7 @@ mod backend {
                 extension_dir: GNOME_EXTENSION_DIR.into(),
                 per_user: false,
                 facts: SessionFacts::default(),
+                desktop_files: DesktopFiles::default(),
                 off_after: OFF_AFTER,
                 silent_after: SILENT_AFTER,
                 look_again: Duration::from_secs(5),
@@ -397,12 +401,13 @@ mod backend {
     pub fn agent_foreground(options: Options) -> (GnomeForeground, GnomeTamper) {
         let latest = Latest::default();
         let signals = Signals::default();
+        let (facts, desktop_files) = (options.facts.clone(), options.desktop_files.clone());
         let worker = Worker::start("faro-gnome-shell", {
             let (latest, signals) = (latest.clone(), signals.clone());
             move |stopped| work(latest, signals, options, stopped)
         });
         (
-            FrontWindow::new(latest, worker.clone()),
+            FrontWindow::new(latest, facts, desktop_files, worker.clone()),
             GnomeTamper {
                 signals,
                 _worker: worker,
@@ -1150,6 +1155,7 @@ mod backend {
                 app_name,
                 title,
                 pid,
+                ..Focus::default()
             }));
             loop {
                 tokio::select! {
@@ -1162,7 +1168,7 @@ mod backend {
                         else {
                             continue;
                         };
-                        self.latest.set(Some(Focus { app_id, app_name, title, pid }));
+                        self.latest.set(Some(Focus { app_id, app_name, title, pid, ..Focus::default() }));
                     }
                     // Also one that is back with the shell by now: an
                     // extension that was off and on has forgotten who asked.
