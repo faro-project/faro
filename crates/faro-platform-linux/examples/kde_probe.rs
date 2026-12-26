@@ -86,6 +86,7 @@ mod probe {
 
     use faro_platform::{ForegroundInfo, Frame, RestoreTokens, ScreenCapture, TamperSignals};
     use faro_platform_linux::kde::{agent_capture, front, Options};
+    use faro_platform_linux::session::{self, LogindSessionState};
     use faro_platform_linux::{integrity, portal, SessionKind};
 
     struct Args {
@@ -146,8 +147,13 @@ mod probe {
 
     /// What the agent would say is in front, each time it changes.
     fn follow_front(args: &Args, how_long: Duration) {
+        // As the agent does: no app behind a lock.
+        let session = std::env::var("XDG_SESSION_ID").ok().and_then(|id| {
+            LogindSessionState::start(&id, session::Options::new(session::Desktop::kwin()))
+        });
         let window = front::agent_foreground(front::Options {
             bus_address: args.bus.clone(),
+            facts: session.as_ref().map(|s| s.facts()).unwrap_or_default(),
             ..front::Options::default()
         });
         let started = Instant::now();

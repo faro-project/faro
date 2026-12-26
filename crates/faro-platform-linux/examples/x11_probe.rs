@@ -109,9 +109,9 @@ mod probe {
         if !args.shm {
             capture = capture.without_shared_memory();
         }
-        let foreground = X11Foreground::new(display.clone());
         let logind = std::env::var("XDG_SESSION_ID").ok();
-        let mut session = X11Session::new(display, logind.as_deref());
+        let mut session = X11Session::new(display.clone(), logind.as_deref());
+        let foreground = X11Foreground::new(display).with_facts(session.facts());
         let mut tamper = X11Tamper::new(health);
 
         for round in 0..args.repeat {
@@ -144,7 +144,7 @@ mod probe {
                 Some(app) => println!(
                     "  in front: {} ({})",
                     app.id,
-                    app.name.as_deref().unwrap_or("no class")
+                    app.name.as_deref().unwrap_or("no name")
                 ),
                 None => println!("  in front: nothing reported"),
             }

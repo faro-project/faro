@@ -124,8 +124,10 @@ mod probe {
         let (front, mut tamper) = agent_foreground(options);
         for round in 1..=repeat {
             std::thread::sleep(interval);
+            // In the agent's order: the title belongs to the app then.
+            let app = front.active_app();
             let title = front.window_title();
-            match front.active_app() {
+            match app {
                 Some(app) => println!(
                     "round {round}: app {} ({}), title of {} characters",
                     app.id,
