@@ -112,8 +112,9 @@ pub struct Plan {
     pub captured: Vec<Monitor>,
     /// What was left out only because of [`MAX_MONITORS`].
     pub dropped: Vec<u32>,
-    /// A CRTC shows what no listed monitor has: the list was redefined.
-    pub redefined: bool,
+    /// A CRTC shows what no listed monitor has. Either a program redefined
+    /// the list, or a monitor is made of two CRTCs: they look the same here.
+    pub unlisted: bool,
 }
 
 /// What of `rects` is still there after taking `hole` away.
@@ -170,7 +171,7 @@ pub fn plan(root_width: u32, root_height: u32, crtcs: &[Monitor], listed: &[Moni
             })
             .collect()
     };
-    let mut redefined = false;
+    let mut unlisted = false;
     let shown: Vec<Monitor> = on_root(crtcs)
         .into_iter()
         .map(|c| {
@@ -178,7 +179,7 @@ pub fn plan(root_width: u32, root_height: u32, crtcs: &[Monitor], listed: &[Moni
             // the edge can look alike after it.
             let full = crtcs.iter().find(|m| m.id == c.id).map(|m| m.rect);
             let name = listed.iter().find(|m| Some(m.rect) == full);
-            redefined |= name.is_none() && !listed.is_empty();
+            unlisted |= name.is_none() && !listed.is_empty();
             Monitor {
                 id: name.map_or(crtc_id(c.id), |m| m.id),
                 rect: c.rect,
@@ -225,7 +226,7 @@ pub fn plan(root_width: u32, root_height: u32, crtcs: &[Monitor], listed: &[Moni
     Plan {
         captured,
         dropped,
-        redefined,
+        unlisted,
     }
 }
 
@@ -255,7 +256,7 @@ mod tests {
             })
             .collect();
         let p = plan(w, h, &crtcs, monitors);
-        assert!(!p.redefined && p.dropped.is_empty());
+        assert!(!p.unlisted && p.dropped.is_empty());
         p.captured
     }
 
@@ -275,13 +276,29 @@ mod tests {
     fn side_by_side_monitors_are_a_frame_each() {
         let both = [mon(70, 0, 0, 1920, 1080), mon(71, 1920, 0, 2560, 1440)];
         assert_eq!(plain(4480, 1440, &both), both.to_vec());
-        // A server that has no monitor list (RandR 1.4) isn't redefined.
+        // A server that has no monitor list (RandR 1.4) has none unlisted.
         let p = plan(4480, 1440, &both, &[]);
-        assert!(!p.redefined);
+        assert!(!p.unlisted);
         assert_eq!(
             p.captured.iter().map(|m| m.id).collect::<Vec<_>>(),
             [crtc_id(70), crtc_id(71)]
         );
+    }
+
+    #[test]
+    fn a_monitor_on_two_crtcs_is_two_frames() {
+        let halves = [mon(61, 0, 0, 2560, 2880), mon(62, 2560, 0, 2560, 2880)];
+        let p = plan(5120, 2880, &halves, &[mon(70, 0, 0, 5120, 2880)]);
+        let id = |i: usize| crtc_id(halves[i].id);
+        assert_eq!(
+            p.captured,
+            [
+                mon(id(0), 0, 0, 2560, 2880),
+                mon(id(1), 2560, 0, 2560, 2880)
+            ]
+        );
+        // No program did this, and it can't be told from one that did.
+        assert!(p.unlisted && p.dropped.is_empty());
     }
 
     #[test]
@@ -314,11 +331,11 @@ mod tests {
                 // More than the two show: the corner below the first. It
                 // comes on top of them.
                 assert_eq!(p.captured, [mon(90, 0, 0, 1920, 1080), second, defined[1]]);
-                assert!(!p.redefined);
+                assert!(!p.unlisted);
                 continue;
             }
             assert_eq!(p.captured, [first, second], "{what}");
-            assert!(p.redefined, "{what}");
+            assert!(p.unlisted, "{what}");
             assert!(p.dropped.is_empty(), "{what}");
         }
     }
@@ -329,7 +346,7 @@ mod tests {
         let vnc = mon(80, 1000, 0, 500, 800);
         let p = plan(1500, 800, &[mon(61, 0, 0, 1000, 800)], &[screen, vnc]);
         assert_eq!(p.captured, [screen, vnc]);
-        assert!(!p.redefined);
+        assert!(!p.unlisted);
     }
 
     #[test]

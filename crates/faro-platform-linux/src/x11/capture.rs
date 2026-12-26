@@ -192,9 +192,9 @@ pub struct X11Capture {
     use_shm: bool,
     /// Whether the last round read the screen from shared memory.
     shared_last: bool,
-    /// Whether the last round found the monitor list redefined, so that it
-    /// is logged once.
-    redefined: bool,
+    /// Whether the last round found the monitor list to differ from the
+    /// screens, so that it is logged once.
+    unlisted: bool,
 }
 
 impl X11Capture {
@@ -205,7 +205,7 @@ impl X11Capture {
             shm_refused: None,
             use_shm: true,
             shared_last: false,
-            redefined: false,
+            unlisted: false,
         }
     }
 
@@ -284,13 +284,15 @@ impl X11Capture {
         };
         let crtcs = active_crtcs(x)?;
         let plan = monitors::plan(root.width.into(), root.height.into(), &crtcs, &listed);
-        if plan.redefined != self.redefined {
-            self.redefined = plan.redefined;
-            if plan.redefined {
-                tracing::warn!(
+        if plan.unlisted != self.unlisted {
+            self.unlisted = plan.unlisted;
+            if plan.unlisted {
+                tracing::info!(
                     listed = listed.len(),
                     active = crtcs.len(),
-                    "a program redefined the X server's monitors; capturing what the screens show"
+                    "the X server's monitor list differs from what the screens show \
+                     (a program changed it, or a monitor is driven as two); \
+                     capturing what the screens show"
                 );
             } else {
                 tracing::info!("the X server's monitor list matches the screens again");
