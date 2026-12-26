@@ -20,11 +20,14 @@ allow_capture() {
     [ $# = 0 ] || sed -i "s|^Exec=.*|Exec=$1|" "$to"
 }
 
-# install_extension [PROGRAM...]: Faro's GNOME Shell extension. GNOME Shell
-# finds it only at its start.
+# install_extension: Faro's GNOME Shell extension, the copy for this GNOME.
+# GNOME Shell finds it only at its start.
 install_extension() {
+    local major copy=esm
+    major=$(gnome-shell --version | sed 's/[^0-9]*\([0-9]*\).*/\1/')
+    [ "$major" -ge 45 ] || copy=legacy
     install -d -m 755 /usr/share/gnome-shell/extensions/faro@faro-project.org
-    install -m 644 "$LINUX"/gnome-shell-extension/esm/* \
+    install -m 644 "$LINUX/gnome-shell-extension/$copy"/* \
         /usr/share/gnome-shell/extensions/faro@faro-project.org/
 }
 
