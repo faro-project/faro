@@ -946,6 +946,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
   - `left_out`: one monitor of two chosen.
   - GNOME showed the notification before the first dialog, for the dialog that came back and for the monitor left out, and took the first away when the dialog was answered.
 - **Tests,** as `nobody`, eight times in a row: `portal_fake.rs` with a stand-in portal, shell and logind (a lock, an agent started behind one, a restore on purpose that a lock puts off, time behind a lock not counting, a portal the bus starts, no token, an approval kept when PipeWire fails, a stop during a restore, the ten minutes shortened to three seconds with a changed monitor list, shell version and portal version, the notifications); `session_fake.rs`; the token store and its migration in `faro-service`.
+- **The installed service and agent** (`faro-service`'s `tests/linux_session.sh`, `gnome` and `kwin`): each ran to its end once after the change, with GNOME's token kept for `gnome` and its share restored with no question after a restart and after a new login.
 
 **Not run for it:** a real lock screen on a real seat, where the shell makes the call itself, and so how long after it the lock shows on a slow computer; a lock with a password; sleep and wake; docking, a real monitor or a real update, so whether any of them refuses a token; the ten minutes at their full length; KDE's portal; other versions of GNOME or of the portal.
 
