@@ -143,7 +143,7 @@ pub(super) struct Board {
     started_ms: u64,
     compositor: Option<Watch>,
     inside: Mutex<Inside>,
-    facts: SessionFacts,
+    pub(super) facts: SessionFacts,
 }
 
 /// The two sides that are asked.
@@ -154,7 +154,8 @@ pub(super) enum Side {
 }
 
 impl Board {
-    fn new(options: &Options) -> Board {
+    /// `is_read`: a thread is about to read into it.
+    fn new(options: &Options, is_read: bool) -> Board {
         let now = (options.clock)();
         Board {
             clock: options.clock.clone(),
@@ -168,7 +169,7 @@ impl Board {
                 silent: [false; 2],
                 contradicted: None,
             }),
-            facts: SessionFacts::new(options.clock.clone()),
+            facts: SessionFacts::new(options.clock.clone(), is_read),
         }
     }
 
@@ -185,16 +186,21 @@ impl Board {
         (inside, now)
     }
 
-    pub(super) fn hints(&self, h: Hints) {
+    /// What logind said to the read that began with `request`
+    /// ([`SessionFacts::requests`]).
+    pub(super) fn hints(&self, h: Hints, request: u64) {
         let (mut inside, now) = self.now();
         inside.read.logind = Some((h, now.monotonic_ms));
         self.settle(&mut inside, now);
+        self.facts.was_read(Side::Logind, request);
     }
 
-    pub(super) fn word(&self, w: Word) {
+    /// The same of the desktop.
+    pub(super) fn word(&self, w: Word, request: u64) {
         let (mut inside, now) = self.now();
         inside.read.desktop = Some((w, now.monotonic_ms));
         self.settle(&mut inside, now);
+        self.facts.was_read(Side::Desktop, request);
     }
 
     /// logind's `PrepareForSleep(start)`.
@@ -298,7 +304,7 @@ impl LogindSessionState {
         if !crate::logind::valid_session_id(session_id) {
             return None;
         }
-        let board = Arc::new(Board::new(&options));
+        let board = Arc::new(Board::new(&options, true));
         let worker = Worker::start("faro-session-state", {
             let (board, id) = (board.clone(), session_id.to_owned());
             move |stopped| buses::follow(board, id, options, stopped)
@@ -314,7 +320,7 @@ impl LogindSessionState {
     /// seen, from the clocks.
     pub fn clocks_only() -> Self {
         LogindSessionState {
-            board: Arc::new(Board::new(&Options::new(Desktop::Unknown))),
+            board: Arc::new(Board::new(&Options::new(Desktop::Unknown), false)),
             edges: Edges::default(),
             _worker: None,
         }

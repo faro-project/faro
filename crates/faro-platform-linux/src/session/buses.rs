@@ -129,7 +129,9 @@ async fn follow_logind(
     let mut forged = Seldom::default();
     // Goes with the connection.
     let mut sleeps: Option<MessageStream> = None;
+    let mut requests = board.facts.requests();
     while !*stopped.borrow() {
+        let request = *requests.borrow_and_update();
         let round = async {
             if link.conn.is_none() {
                 sleeps = None;
@@ -145,7 +147,7 @@ async fn follow_logind(
             _ = stopped.wait_for(|s| *s) => return,
         };
         match answer {
-            Ok(Ok(Ok(hints))) => board.hints(hints),
+            Ok(Ok(Ok(hints))) => board.hints(hints, request),
             Ok(Ok(Err(why))) => tracing::debug!(%why, "logind doesn't say"),
             // The connection failed: a new one next time.
             Ok(Err(why)) => {
@@ -174,6 +176,7 @@ async fn follow_logind(
             };
             tokio::select! {
                 () = &mut rest => break,
+                Ok(()) = requests.changed() => break,
                 _ = stopped.wait_for(|s| *s) => return,
                 m = signal => match m {
                     Some(Ok(m)) => {
@@ -314,22 +317,24 @@ async fn follow_desktop(board: &Board, options: &Options, mut stopped: watch::Re
         compositor: None,
         nobody: None,
     };
+    let mut requests = board.facts.requests();
     if options.desktop == Desktop::Unknown {
         // Nobody to ask is an answer, and it doesn't change.
         while !*stopped.borrow() {
-            board.word(Word::default());
-            if pause(&mut stopped, options.poll).await {
+            board.word(Word::default(), *requests.borrow_and_update());
+            if rest(&mut stopped, &mut requests, options.poll).await {
                 return;
             }
         }
     }
     while !*stopped.borrow() {
+        let request = *requests.borrow_and_update();
         let answer = tokio::select! {
             r = timeout(options.round_limit, asker.ask()) => r,
             _ = stopped.wait_for(|s| *s) => return,
         };
         match answer {
-            Ok(Ok(Some(word))) => board.word(word),
+            Ok(Ok(Some(word))) => board.word(word, request),
             Ok(Ok(None)) => tracing::debug!("a screen saver doesn't answer"),
             Ok(Err(why)) => {
                 tracing::debug!(%why, "cannot ask the desktop");
@@ -346,9 +351,22 @@ async fn follow_desktop(board: &Board, options: &Options, mut stopped: watch::Re
             }
         }
         board.tick();
-        if pause(&mut stopped, options.poll).await {
+        if rest(&mut stopped, &mut requests, options.poll).await {
             return;
         }
+    }
+}
+
+/// Until the next read: `poll` from now, or sooner when one is asked for.
+/// `true` when told to stop.
+async fn rest(
+    stopped: &mut watch::Receiver<bool>,
+    requests: &mut watch::Receiver<u64>,
+    poll: Duration,
+) -> bool {
+    tokio::select! {
+        stop = pause(stopped, poll) => stop,
+        Ok(()) = requests.changed() => false,
     }
 }
 

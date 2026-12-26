@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::state::{real_clock, Clock};
+use super::state::{real_clock, Clock, Side};
 
 /// The session at one moment. It changes when the session is locked or
 /// unlocked, its lock screen comes up or goes, it falls asleep or wakes.
@@ -41,10 +41,20 @@ struct Told {
     since_ms: u64,
 }
 
+/// How far the reading has come: for each side ([`Side`]), the last request
+/// for a read ([`SessionFacts::read_again`]) that a good read has followed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Followed([u64; 2]);
+
 struct Inner {
     clock: Clock,
     told: Mutex<Told>,
     changed: watch::Sender<Moment>,
+    /// Counts the requests for a read. Starts at 1: the first read is one.
+    asked: watch::Sender<u64>,
+    followed: watch::Sender<Followed>,
+    /// Whether anybody reads at all.
+    is_read: bool,
 }
 
 /// Whether the session is locked or asleep, how long it has been in use, and a
@@ -58,7 +68,7 @@ pub struct SessionFacts(Arc<Inner>);
 
 impl Default for SessionFacts {
     fn default() -> Self {
-        Self::new(real_clock())
+        Self::new(real_clock(), false)
     }
 }
 
@@ -69,7 +79,9 @@ impl std::fmt::Debug for SessionFacts {
 }
 
 impl SessionFacts {
-    pub(super) fn new(clock: Clock) -> SessionFacts {
+    /// `is_read`: a thread reads the session, and says so with
+    /// [`Self::was_read`].
+    pub(super) fn new(clock: Clock, is_read: bool) -> SessionFacts {
         let since_ms = clock().monotonic_ms;
         SessionFacts(Arc::new(Inner {
             clock,
@@ -79,6 +91,9 @@ impl SessionFacts {
                 since_ms,
             }),
             changed: watch::channel(Moment::default()).0,
+            asked: watch::channel(1).0,
+            followed: watch::channel(Followed::default()).0,
+            is_read,
         }))
     }
 
@@ -99,6 +114,11 @@ impl SessionFacts {
         !self.now().asleep
     }
 
+    /// Whether anybody reads the session at all.
+    pub fn is_read(&self) -> bool {
+        self.0.is_read
+    }
+
     /// How long the session has been in use ([`Moment::in_use`]) since the
     /// agent started. For a wait that only such time counts towards: remember
     /// this, and compare.
@@ -116,6 +136,40 @@ impl SessionFacts {
     /// wake among them.
     pub fn changes(&self) -> watch::Receiver<Moment> {
         self.0.changed.subscribe()
+    }
+
+    /// The state as read from now on, not up to [`super::POLL`] ago: for who
+    /// is about to do what must not be done behind a lock. The reading is
+    /// brought forward, so it takes a moment. After `limit` without a good
+    /// read, what is known; at once when nobody reads.
+    pub async fn read_again(&self, limit: Duration) -> Moment {
+        if self.0.is_read {
+            let mut followed = self.0.followed.subscribe();
+            let mut n = 0;
+            self.0.asked.send_modify(|asked| {
+                *asked += 1;
+                n = *asked;
+            });
+            let both = followed.wait_for(|f| f.0.iter().all(|done| *done >= n));
+            let _ = tokio::time::timeout(limit, both).await;
+        }
+        self.now()
+    }
+
+    /// For the reading thread: tells of each request for a read. What it
+    /// holds when a read begins is what [`Self::was_read`] wants after it.
+    pub(super) fn requests(&self) -> watch::Receiver<u64> {
+        self.0.asked.subscribe()
+    }
+
+    /// `side` was read, and what it said is in the state.
+    pub(super) fn was_read(&self, side: Side, request: u64) {
+        self.0.followed.send_if_modified(|f| {
+            let done = &mut f.0[side as usize];
+            let news = *done < request;
+            *done = (*done).max(request);
+            news
+        });
     }
 
     /// The session's state from now on.
@@ -143,13 +197,16 @@ mod tests {
     #[test]
     fn only_time_in_use_counts() {
         let ms = Arc::new(AtomicU64::new(5_000));
-        let facts = SessionFacts::new({
-            let ms = ms.clone();
-            Arc::new(move || Clocks {
-                monotonic_ms: ms.load(Ordering::Relaxed),
-                boottime_ms: 0,
-            })
-        });
+        let facts = SessionFacts::new(
+            {
+                let ms = ms.clone();
+                Arc::new(move || Clocks {
+                    monotonic_ms: ms.load(Ordering::Relaxed),
+                    boottime_ms: 0,
+                })
+            },
+            false,
+        );
         let mut changes = facts.changes();
         let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
         let in_use = || facts.time_in_use().as_millis();
@@ -188,5 +245,42 @@ mod tests {
         });
         pass(500);
         assert_eq!(in_use(), 1_500);
+    }
+
+    #[tokio::test]
+    async fn a_read_asked_for_is_one_begun_afterwards_on_both_sides() {
+        const LIMIT: Duration = Duration::from_secs(5);
+        let locked = Moment {
+            locked: true,
+            ..Moment::default()
+        };
+        // Nobody reads: nothing to wait for.
+        assert_eq!(
+            SessionFacts::default().read_again(LIMIT).await,
+            Moment::default()
+        );
+
+        let facts = SessionFacts::new(real_clock(), true);
+        let mut requests = facts.requests();
+        let before = *requests.borrow_and_update();
+        let asking = tokio::spawn({
+            let facts = facts.clone();
+            async move { facts.read_again(LIMIT).await }
+        });
+        requests.changed().await.unwrap();
+        let after = *requests.borrow_and_update();
+        // A read that had begun before it was asked, then one side alone.
+        facts.was_read(Side::Logind, before);
+        facts.was_read(Side::Desktop, before);
+        facts.was_read(Side::Logind, after);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!asking.is_finished());
+        facts.set(locked);
+        facts.was_read(Side::Desktop, after);
+        assert_eq!(asking.await.unwrap(), locked);
+
+        // Nobody answers: what is known.
+        let short = Duration::from_millis(50);
+        assert_eq!(facts.read_again(short).await, locked);
     }
 }
