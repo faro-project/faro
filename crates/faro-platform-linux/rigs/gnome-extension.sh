@@ -1,19 +1,20 @@
 #!/bin/bash
 # What Faro's agent makes of its GNOME Shell extension (docs/LINUX.md §7.1),
 # with the real shell and the real extension, as an ordinary user: switched
-# off and on, behind a lock, unable to run, not Faro's copy, refusing, and
-# after a package update under a shell that goes on running. `gnome_probe`
-# stands in for the agent, which has the same code.
+# off and on, behind a lock, behind a screen that is blank and not locked, slow
+# to load, unable to run, not Faro's copy, refusing, and after a package update
+# under a shell that goes on running. `gnome_probe` stands in for the agent,
+# which has the same code.
 #
 #   cargo build -p faro-platform-linux --example gnome_probe
-#   sudo rigs/gnome-extension.sh [CASE...]     about eight minutes for all
+#   sudo rigs/gnome-extension.sh [CASE...]     about twelve minutes for all
 #
 # The cases are the functions below. What the probe and the shell printed is
 # kept in target/gnome-extension/<case>/. BUILT names another folder than
 # target/debug for the probe.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-CASES="switched lock out_of_date broken own_copy hidepid updated not_installed starting"
+CASES="switched lock blank stalled slow out_of_date broken own_copy hidepid updated not_installed starting"
 E=/usr/share/gnome-shell/extensions/faro@faro-project.org
 
 if [ "${1:-}" != --inside ]; then
@@ -28,7 +29,23 @@ if [ "${1:-}" != --inside ]; then
         lock=0
         case $c in
         switched) ;;
-        lock) lock=1 ;;
+        lock | blank) lock=1 ;;
+        # At the first login on a new GNOME, a shell with an extension of the
+        # member's own asks extensions.gnome.org for updates before it loads
+        # any. Here nobody answers, and it gives up after a minute.
+        stalled) setup+='; mine=$(getent passwd $RIG_USER | cut -d: -f6)/.local/share/gnome-shell/extensions/mine@example.org
+            install -d $mine; echo "export default class { enable() {} disable() {} }" > $mine/extension.js
+            echo "{\"uuid\": \"mine@example.org\", \"name\": \"Mine\", \"description\": \"Mine\", \"shell-version\": [\"46\"]}" > $mine/metadata.json
+            chown -R $RIG_USER $(getent passwd $RIG_USER | cut -d: -f6)/.local
+            printf "[Desktop Entry]\nType=Application\nName=Extensions\nExec=true\n" > /usr/share/applications/org.gnome.Extensions.desktop
+            # Not 127.0.0.1: a computer with that alone has names looked up nowhere.
+            echo "192.0.2.1 extensions.gnome.org" >> /etc/hosts
+            "$RIG_PYTHON" -c "import fcntl, signal, socket, struct
+lo = struct.pack(\"16sHH4s8x\", b\"lo:1\", socket.AF_INET, 0, socket.inet_aton(\"192.0.2.1\"))
+fcntl.ioctl(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0x8916, lo)  # SIOCSIFADDR
+s = socket.create_server((\"192.0.2.1\", 443)); c = s.accept(); print(\"asked\", flush=True)
+signal.pause()" > $R/log/website.log & ' ;;
+        slow) setup+='; sed -i "1i await new Promise(r => setTimeout(r, 25000));" $E/extension.js' ;;
         out_of_date) setup+='; sed -i "s/\"shell-version\": .*/\"shell-version\": [\"40\"],/" $E/metadata.json' ;;
         broken) setup+='; echo "}" >> $E/extension.js' ;;
         # GNOME Shell looks there first.
@@ -119,6 +136,63 @@ lock)
     shell ScreenSaver ScreenSaver.SetActive false
     says "$OFF" 15 "unlocked: reported"
     ;;
+blank)
+    # Without "Automatic Screen Lock" GNOME raises the lock screen all the
+    # same when it blanks the screen, and tells logind nothing.
+    # (The rig's settings are in the shell's own memory.)
+    shell Shell Shell.Eval 'Main.screenShield._settings.set_boolean("lock-enabled", false)'
+    # The rig has no gnome-session to say that the session is idle.
+    presence=org.gnome.SessionManager.Presence
+    "$RIG_PYTHON" -m dbusmock --session org.gnome.SessionManager /org/gnome/SessionManager/Presence $presence > /dev/null 2>&1 &
+    gdbus wait --session --timeout 20 org.gnome.SessionManager || bad "a session manager"
+    window
+    probe
+    says "app zenity" 20 "the app in front is known"
+    for way in idle asked; do
+        mark
+        if [ $way = idle ]; then
+            gdbus call --session --dest org.gnome.SessionManager --object-path /org/gnome/SessionManager/Presence \
+                --method org.freedesktop.DBus.Mock.EmitSignal $presence StatusChanged u '[<uint32 3>]' > /dev/null
+        else
+            shell ScreenSaver ScreenSaver.SetActive true
+        fi
+        says "no app in front" 40 "blank ($way): GNOME switched the extension off"
+        sleep 20
+        gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/ScreenSaver \
+            --method org.gnome.ScreenSaver.GetActive | grep -q true || bad "the shell says it is blank"
+        gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1/session/c1 \
+            --method org.freedesktop.DBus.Properties.Get org.freedesktop.login1.Session LockedHint | grep -q false ||
+            bad "logind has heard of no lock"
+        never "tamper signal" "blank and not locked for twenty seconds: nothing is reported"
+        mark; shell ScreenSaver ScreenSaver.SetActive false
+        says "app zenity" 10 "back: known again"
+        sleep 12
+        never "tamper signal" "nor after that"
+    done
+    mark; extension DisableExtension
+    says "$OFF" 15 "then switched off: reported"
+    ;;
+stalled)
+    window
+    probe
+    sleep 14
+    grep -q asked "$R/log/website.log" || bad "the shell asked for updates"
+    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method org.gnome.Shell.Extensions.GetExtensionInfo faro@faro-project.org | grep -q "'state'" &&
+        bad "the extension isn't loaded yet"
+    never "tamper signal" "known to the shell and not loaded for 14 seconds: nothing is reported"
+    says "app zenity" 70 "loaded: the app in front is known"
+    never "tamper signal" "and nothing is reported"
+    ;;
+slow)
+    window
+    probe
+    sleep 20
+    never "app zenity" "still loading after twenty seconds"
+    never "tamper signal" "and nothing is reported"
+    says "app zenity" 20 "loaded: the app in front is known"
+    never "tamper signal" "and nothing is reported"
+    ;;
 out_of_date | broken)
     probe
     says "$UNAVAILABLE" 25 "it can't run: reported as that"
@@ -134,7 +208,7 @@ own_copy)
     ;;
 hidepid)
     window
-    probe --refused-after 30
+    probe --silent-after 30
     says "doesn't answer this agent" 20 "/proc hides the agent: refused"
     sleep 20
     never "tamper signal" "not reported at once"
