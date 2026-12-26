@@ -384,13 +384,13 @@ The screen-cast backend (`faro_platform_linux::portal` and `pipewire`, [LINUX.md
 - `tests/pipewire_stream.rs` runs the real reader against a private `pipewire` daemon, with a test monitor (`tests/common/pw.rs`) that paints known pictures and does the linking a session manager would.
 - `tests/portal_agent.rs` runs the agent's real loop with the real helper, portal client and reader against both, and checks what a stand-in service gets.
 
-They need `dbus-daemon` and `pipewire` on the `PATH` (`apt install dbus-daemon pipewire`). Without them they print that they were skipped and pass, except in CI (`CI` set), where they fail. Each test's daemons die with the test.
+They need `dbus-daemon` and `pipewire` on the `PATH` (`apt install dbus-daemon pipewire`), and one of them `wireplumber`. Without them they print that they were skipped and pass, except in CI (`CI` set), where they fail. Each test's daemons die with the test.
 
 `cargo run -p faro-platform-linux --example portal_probe -- --token-file /tmp/faro-token --repeat 3` does in the session it is run in what the agent does: hides itself, and through the helper asks the desktop to share the screen (restoring with the token in the file, if there is one), prints how long that took, whether a dialog was left unanswered, each frame's size, how much of it is not black and its average colour, and keeps the new token in the file (mode 0600). It never prints the token and writes no pixels. Run twice, it shows whether the second share needs a dialog. That is the tool for spikes L1, L2, L4 and L15 on a real desktop.
 
 To try it with no desktop: `rigs/rig.sh gnome` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). It shows nothing about logging out, a real monitor or sleep.
 
-`sudo crates/faro-platform-linux/rigs/gnome-share.sh` takes the real agent's share through a lock, a portal that isn't running, a token GNOME doesn't know, a monitor swapped for another and a monitor left out, in about three minutes. Build first, both with the same `target`: `cargo build -p faro-agent --features dev` and `cargo build -p faro-platform-linux --example standin_service`. It needs `gjs`, which shows GNOME's notifications.
+`sudo crates/faro-platform-linux/rigs/gnome-share.sh` takes the real agent's share through a lock, a portal that isn't running, a token GNOME doesn't know, monitors swapped, left out, unplugged and plugged in, and what another program can do to its streams in PipeWire, in about ten minutes. Build first, both with the same `target`: `cargo build -p faro-agent --features dev` and `cargo build -p faro-platform-linux --example standin_service`. It needs `gjs`, which shows GNOME's notifications.
 
 ### The app in front on GNOME (Wayland)
 

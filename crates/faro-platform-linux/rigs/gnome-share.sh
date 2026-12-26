@@ -7,7 +7,7 @@
 #
 #   cargo build -p faro-agent --features dev
 #   cargo build -p faro-platform-linux --example standin_service
-#   sudo rigs/gnome-share.sh [CASE...]         about eight minutes for all
+#   sudo rigs/gnome-share.sh [CASE...]         about ten minutes for all
 #
 # The cases are the functions below. What the programs printed is kept in
 # target/gnome-share/<case>/. BUILT names another folder than target/debug.

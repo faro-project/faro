@@ -60,5 +60,7 @@ esac
 cd "$HERE/.." || exit 1
 timeout --kill-after=10 "$LIMIT" "$4" --ignored --exact --nocapture --test-threads 1 "$2"
 code=$?
+# The agent's own log, which the account keeps.
+cp "$(getent passwd 1000 | cut -d: -f6)"/.local/state/faro/faro-agent.log "$R/log/" 2> /dev/null
 case $code in 124 | 137) echo "linux_session.sh: $2 was not done in $LIMIT, and was stopped" >&2 ;; esac
 exit $code
