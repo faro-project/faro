@@ -2,9 +2,11 @@
 //! Xvfb"): each test starts a private Xvfb, draws on it with a connection
 //! of its own, and reads it back through the backend.
 //!
-//! What Xvfb can't show stays untested here: a compositing window manager,
-//! real monitors at different scales, NVIDIA's driver (spike L14), and a
-//! locker that sets logind's hint.
+//! One test needs a window manager that draws the screen itself: Xfce's, or
+//! another through `FARO_TEST_WM` (docs/DEVELOPMENT.md).
+//!
+//! What Xvfb can't show stays untested here: real monitors, a turned or
+//! scaled one, and NVIDIA's driver (spike L14).
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -17,16 +19,21 @@ use faro_platform::{
 };
 use faro_platform_linux::x11::{Display, X11Capture, X11Foreground, X11Session};
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
-use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo};
-use x11rb::protocol::xproto::ConnectionExt as _;
+use x11rb::protocol::randr::{ConnectionExt as _, ModeInfo, MonitorInfo, Rotation, SetConfig};
+use x11rb::protocol::xproto::{
+    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass,
+};
 use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 const RED: [u8; 4] = [200, 30, 40, 255];
 const BLUE: [u8; 4] = [10, 60, 220, 255];
 
 /// A 1600×900 screen, its left 1000 columns red and the rest blue.
-fn two_colours() -> Option<(Xvfb, x11rb::rust_connection::RustConnection, u32)> {
+fn two_colours() -> Option<(Xvfb, RustConnection, u32)> {
     let server = Xvfb::start("1600x900x24")?;
     let (conn, root) = server.connect();
     fill(
@@ -100,65 +107,299 @@ fn without_shared_memory_the_same_picture_comes_over_the_connection() {
     assert!(a[0].pixels() == b[0].pixels(), "the two paths disagree");
 }
 
+/// A monitor of the client's own making.
+fn define(conn: &RustConnection, root: u32, name: &str, rect: (i16, i16, u16, u16), out: Vec<u32>) {
+    let monitor = MonitorInfo {
+        name: atom(conn, name),
+        primary: false,
+        automatic: false,
+        x: rect.0,
+        y: rect.1,
+        width: rect.2,
+        height: rect.3,
+        width_in_millimeters: 300,
+        height_in_millimeters: 200,
+        outputs: out,
+    };
+    conn.randr_set_monitor(root, monitor)
+        .expect("send")
+        .check()
+        .expect("the monitor is defined");
+}
+
+/// `xrandr --setmonitor`, which any program of the member's can do: the
+/// output goes to a monitor of ten by ten pixels, and the server's own for
+/// the whole screen goes away.
 #[test]
-fn each_monitor_is_a_frame_of_its_own() {
+fn a_redefined_monitor_takes_nothing_out_of_the_picture() {
     let Some((server, conn, root)) = two_colours() else {
         return;
     };
-    // Two monitors side by side, as RandR 1.5 lets a client define them:
-    // the red part and the blue part. The first takes over Xvfb's one
-    // output, so the automatic monitor for the whole screen goes away.
+    let mut capture = X11Capture::new(display(&server));
+    let whole = capture.capture_all_displays().expect("capture");
     let output = conn
         .randr_get_screen_resources_current(root)
         .unwrap()
         .reply()
         .unwrap()
         .outputs[0];
-    let (left, right) = (atom(&conn, "FARO-LEFT"), atom(&conn, "FARO-RIGHT"));
-    let monitor = |name, x, width, outputs| MonitorInfo {
-        name,
-        primary: false,
-        automatic: false,
-        x,
-        y: 0,
-        width,
-        height: 900,
-        width_in_millimeters: 300,
-        height_in_millimeters: 200,
-        outputs,
+    let listed = || {
+        let r = conn
+            .randr_get_monitors(root, true)
+            .unwrap()
+            .reply()
+            .unwrap();
+        r.monitors
+            .iter()
+            .map(|m| (m.width, m.height))
+            .collect::<Vec<_>>()
     };
-    conn.randr_set_monitor(root, monitor(left, 0, 1000, vec![output]))
+    assert_eq!(listed(), [(1600, 900)]);
+
+    define(&conn, root, "FARO-TINY", (0, 0, 10, 10), vec![output]);
+    assert_eq!(listed(), [(10, 10)], "the server lists nothing else");
+    let frames = capture.capture_all_displays().expect("capture");
+    assert_eq!(frames.len(), 1);
+    assert_eq!((frames[0].width(), frames[0].height()), (768, 432));
+    assert!(frames[0].pixels() == whole[0].pixels(), "the same picture");
+    let id = frames[0].display_id();
+    assert_ne!(id, 0);
+
+    // Cut in thin strips, more of them than are ever captured: still one
+    // whole picture.
+    for i in 0..30 {
+        let name = format!("FARO-STRIP-{i}");
+        define(&conn, root, &name, (0, i * 30, 1600, 30), vec![]);
+    }
+    let frames = capture.capture_all_displays().expect("capture");
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].display_id(), id, "it keeps its id");
+    assert!(frames[0].pixels() == whole[0].pixels());
+}
+
+/// More than the CRTC shows is on the root window: a monitor someone sees
+/// through VNC, say.
+#[test]
+fn a_monitor_beside_the_screen_is_a_frame_of_its_own() {
+    let Some((server, conn, root)) = two_colours() else {
+        return;
+    };
+    // The screen itself becomes 1000 by 900; the root window stays.
+    let r = conn
+        .randr_get_screen_resources_current(root)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let mode = ModeInfo {
+        width: 1000,
+        height: 900,
+        name_len: 4,
+        ..ModeInfo::default()
+    };
+    let mode = conn
+        .randr_create_mode(root, mode, b"FARO")
+        .unwrap()
+        .reply()
+        .expect("a mode")
+        .mode;
+    conn.randr_add_output_mode(r.outputs[0], mode)
         .unwrap()
         .check()
         .unwrap();
-    conn.randr_set_monitor(root, monitor(right, 1000, 600, vec![]))
+    let now = conn
+        .randr_get_screen_resources_current(root)
         .unwrap()
-        .check()
+        .reply()
         .unwrap();
+    let set = conn
+        .randr_set_crtc_config(
+            r.crtcs[0],
+            x11rb::CURRENT_TIME,
+            now.config_timestamp,
+            0,
+            0,
+            mode,
+            Rotation::ROTATE0,
+            &r.outputs,
+        )
+        .unwrap()
+        .reply()
+        .expect("the mode is set");
+    assert_eq!(set.status, SetConfig::SUCCESS);
+    define(&conn, root, "FARO-BESIDE", (1000, 0, 600, 900), vec![]);
 
     let mut capture = X11Capture::new(display(&server));
-    let mut frames = capture.capture_all_displays().expect("capture");
-    assert_eq!(frames.len(), 2);
-    frames.sort_by_key(|f| f.display_id() != left);
-    let (l, r) = (&frames[0], &frames[1]);
-    assert_eq!((l.display_id(), r.display_id()), (left, right));
-    // 1000×900 and 600×900, each to at most 768 on its longest side.
-    assert_eq!((l.width(), l.height()), (768, 691));
-    assert_eq!((r.width(), r.height()), (512, 768));
-    assert_eq!(pixel(l, 0, 0), RED);
-    assert_eq!(pixel(l, 767, 690), RED);
-    assert_eq!(pixel(r, 0, 0), BLUE);
-    assert_eq!(pixel(r, 511, 767), BLUE);
-
-    // A monitor mirroring part of another is not a second picture.
-    let mirror = atom(&conn, "FARO-MIRROR");
-    conn.randr_set_monitor(root, monitor(mirror, 0, 500, vec![]))
-        .unwrap()
-        .check()
-        .unwrap();
     let frames = capture.capture_all_displays().expect("capture");
     assert_eq!(frames.len(), 2);
-    assert!(frames.iter().all(|f| f.display_id() != mirror));
+    let (screen, beside) = (&frames[0], &frames[1]);
+    assert_eq!(beside.display_id(), atom(&conn, "FARO-BESIDE"));
+    // 1000×900 and 600×900, each to at most 768 on its longest side.
+    assert_eq!((screen.width(), screen.height()), (768, 691));
+    assert_eq!((beside.width(), beside.height()), (512, 768));
+    assert_eq!(pixel(screen, 0, 0), RED);
+    assert_eq!(pixel(screen, 767, 690), RED);
+    assert_eq!(pixel(beside, 0, 0), BLUE);
+    assert_eq!(pixel(beside, 511, 767), BLUE);
+}
+
+/// A window manager on a session bus of its own, stopped with everything it
+/// started when dropped.
+struct WindowManager(std::process::Child, #[allow(dead_code)] tempfile::TempDir);
+
+impl WindowManager {
+    /// The shell command in `FARO_TEST_WM`, or Xfce's. `None` when that
+    /// isn't installed and this isn't CI.
+    fn start(display: &str) -> Option<WindowManager> {
+        use std::os::unix::process::CommandExt as _;
+        let given = std::env::var("FARO_TEST_WM").ok();
+        let command = given
+            .as_deref()
+            .unwrap_or("exec xfwm4 --compositor=on --vblank=off");
+        let there = |program: &str| {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .any(|d| d.join(program).is_file())
+        };
+        if given.is_none() && !(there("xfwm4") && there("dbus-run-session")) {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "xfwm4 is not installed, and this test must run in CI"
+            );
+            eprintln!("skipped: xfwm4 or dbus-run-session is not installed (apt install xfwm4)");
+            return None;
+        }
+        let home = tempfile::tempdir().expect("a directory");
+        let mut cmd = std::process::Command::new("dbus-run-session");
+        cmd.args(["--", "sh", "-c", command])
+            .env("DISPLAY", display)
+            .env("HOME", home.path())
+            .env("XDG_RUNTIME_DIR", home.path())
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(std::process::Stdio::null())
+            .process_group(0);
+        if std::env::var_os("FARO_TEST_WM_LOG").is_none() {
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+        common::only_its_own_files(&mut cmd);
+        Some(WindowManager(cmd.spawn().expect("started"), home))
+    }
+}
+
+impl Drop for WindowManager {
+    fn drop(&mut self) {
+        // SAFETY: the group this value's own child was started as the
+        // leader of; the child is not yet waited for.
+        unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
+        let _ = self.0.wait();
+    }
+}
+
+/// A desktop whose window manager composes the screen: every window is drawn
+/// into memory of its own, and the window manager draws the root window
+/// from those. What a person sees is still what the root window gives.
+#[test]
+fn a_composited_desktop_is_captured_as_it_looks() {
+    let Some(server) = Xvfb::start("1600x900x24") else {
+        return;
+    };
+    let Some(wm) = WindowManager::start(&server.display) else {
+        return;
+    };
+    let (conn, root) = server.connect();
+    let wait = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let until = Instant::now() + Duration::from_secs(40);
+        while !done() {
+            assert!(Instant::now() < until, "never: {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let manager = atom(&conn, "_NET_WM_CM_S0");
+    wait("a compositing manager", &mut || {
+        let owner = conn.get_selection_owner(manager).unwrap().reply().unwrap();
+        owner.owner != 0
+    });
+    // The windows are really drawn elsewhere: only one client may do that
+    // to a root window's children, and it isn't this one.
+    conn.composite_query_version(0, 4).unwrap().reply().unwrap();
+    wait("the windows are redirected", &mut || {
+        let mine = conn
+            .composite_redirect_subwindows(root, Redirect::MANUAL)
+            .unwrap()
+            .check();
+        if mine.is_ok() {
+            conn.composite_unredirect_subwindows(root, Redirect::MANUAL)
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        mine.is_err()
+    });
+
+    let mut capture = X11Capture::new(display(&server));
+    // The share of the picture in `colour`, to one in 255: a compositor may
+    // round.
+    let mut share = |colour: [u8; 4]| {
+        let frames = capture.capture_all_displays().expect("capture");
+        assert_eq!(frames.len(), 1);
+        let near = |p: &[u8]| p.iter().zip(colour).all(|(a, b)| a.abs_diff(b) <= 1);
+        let pixels = frames[0].pixels().chunks_exact(4);
+        let all = pixels.len() as f64;
+        100.0 * pixels.filter(|p| near(p)).count() as f64 / all
+    };
+    let open = |(w, h): (u16, u16), colour: [u8; 4], state: Option<&str>| {
+        let window = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new().background_pixel(rgb24(colour[0], colour[1], colour[2]));
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            200,
+            100,
+            w,
+            h,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &aux,
+        )
+        .unwrap();
+        if let Some(state) = state {
+            let (name, value) = (atom(&conn, "_NET_WM_STATE"), atom(&conn, state));
+            conn.change_property32(PropMode::REPLACE, window, name, AtomEnum::ATOM, &[value])
+                .unwrap();
+        }
+        conn.map_window(window).unwrap();
+        sync(&conn);
+        window
+    };
+
+    // A window of 800 by 450: a quarter of the screen.
+    open((800, 450), RED, None);
+    let mut seen = 0.0;
+    wait("the first window shows", &mut || {
+        seen = share(RED);
+        (24.0..26.5).contains(&seen)
+    });
+    eprintln!("a window of a quarter of the screen: {seen:.1}% of the picture");
+    // One over the whole screen, which some window managers then stop
+    // composing.
+    let film = open((1600, 900), BLUE, Some("_NET_WM_STATE_FULLSCREEN"));
+    wait("the full screen shows", &mut || {
+        seen = share(BLUE);
+        seen > 99.5
+    });
+    eprintln!("a window over the whole screen: {seen:.1}%");
+    // And what it shows next, a moment later.
+    let next = [20, 160, 60, 255];
+    let colour = ChangeWindowAttributesAux::new().background_pixel(rgb24(20, 160, 60));
+    conn.change_window_attributes(film, &colour).unwrap();
+    conn.clear_area(false, film, 0, 0, 0, 0).unwrap();
+    sync(&conn);
+    wait("its next picture shows", &mut || share(next) > 99.5);
+    conn.destroy_window(film).unwrap();
+    sync(&conn);
+    wait("the first window shows again", &mut || share(RED) > 24.0);
+    drop(wm);
 }
 
 #[test]

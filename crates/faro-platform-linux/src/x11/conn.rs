@@ -121,6 +121,9 @@ pub(crate) struct XConn {
     pub shm: bool,
     /// RandR 1.5 or later: the server lists monitors.
     pub randr_monitors: bool,
+    /// RandR 1.3 or later: the server tells its CRTCs without looking for
+    /// new monitors first.
+    pub randr_crtcs: bool,
     pub screensaver: bool,
     pub dpms: bool,
     /// X-Resource 1.2 or later: the server says which process owns a window.
@@ -177,11 +180,14 @@ impl XConn {
                 .shm_query_version()?
                 .reply()
                 .is_ok_and(|v| (v.major_version, v.minor_version) >= (1, 2));
-        let randr_monitors = has(x11rb::protocol::randr::X11_EXTENSION_NAME)?
-            && conn
-                .randr_query_version(1, 5)?
-                .reply()
-                .is_ok_and(|v| (v.major_version, v.minor_version) >= (1, 5));
+        let randr = if has(x11rb::protocol::randr::X11_EXTENSION_NAME)? {
+            let version = conn.randr_query_version(1, 5)?.reply();
+            version.map_or((0, 0), |v| (v.major_version, v.minor_version))
+        } else {
+            (0, 0)
+        };
+        let randr_monitors = randr >= (1, 5);
+        let randr_crtcs = randr >= (1, 3);
         let screensaver = has(x11rb::protocol::screensaver::X11_EXTENSION_NAME)?;
         let dpms = has(x11rb::protocol::dpms::X11_EXTENSION_NAME)?
             && conn.dpms_capable()?.reply().is_ok_and(|c| c.capable);
@@ -190,7 +196,7 @@ impl XConn {
                 .res_query_version(1, 2)?
                 .reply()
                 .is_ok_and(|v| (v.server_major, v.server_minor) >= (1, 2));
-        let xwayland = has("XWAYLAND")?;
+        let xwayland = has("XWAYLAND")? || (randr_crtcs && xwayland_outputs(&conn, root)?);
 
         Ok(XConn {
             conn,
@@ -202,6 +208,7 @@ impl XConn {
             scanline_pad,
             shm,
             randr_monitors,
+            randr_crtcs,
             screensaver,
             dpms,
             client_pids,
@@ -209,6 +216,25 @@ impl XConn {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         })
     }
+}
+
+/// Whether an output is called `XWAYLAND0` or so, as Xwayland names its own.
+/// Its extension came with version 23.1; Ubuntu 22.04 has 22.1.
+fn xwayland_outputs(conn: &RustConnection, root: Window) -> Result<bool, XError> {
+    let resources = match conn.randr_get_screen_resources_current(root)?.reply() {
+        Ok(r) => r,
+        Err(ReplyError::X11Error(_)) => return Ok(false),
+        Err(e) => return Err(XError::reply("RRGetScreenResourcesCurrent", e)),
+    };
+    for output in resources.outputs {
+        let info = conn.randr_get_output_info(output, resources.config_timestamp)?;
+        match info.reply() {
+            Ok(i) if i.name.starts_with(b"XWAYLAND") => return Ok(true),
+            Ok(_) | Err(ReplyError::X11Error(_)) => {}
+            Err(e) => return Err(XError::reply("RRGetOutputInfo", e)),
+        }
+    }
+    Ok(false)
 }
 
 struct Inner {

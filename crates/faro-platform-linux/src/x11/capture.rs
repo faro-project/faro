@@ -3,7 +3,8 @@
 //! # How
 //!
 //! The root window is read with `ShmGetImage` (MIT-SHM), one rectangle for
-//! each RandR monitor ([`super::monitors`]). The server writes the pixels
+//! each monitor: what each active CRTC shows, whatever the monitor list,
+//! which any program can redefine, says ([`super::monitors`]). The server writes the pixels
 //! into memory it shares with the agent, so they never pass through the
 //! connection, and a 4K monitor costs one 33 MB write by the server and one
 //! read by the agent. Where shared memory can't be used (an X display on
@@ -22,7 +23,8 @@
 //! A round succeeds when at least one monitor gave a frame. A monitor that
 //! fails while others work is recorded in the shared [`DisplayHealth`], and
 //! [`super::X11Tamper`] reports it after
-//! [`faro_platform::DISPLAY_FAIL_AFTER`] rounds, as on a Mac and Windows.
+//! [`faro_platform::DISPLAY_FAIL_AFTER`] rounds, as on a Mac and Windows. One
+//! that is over the limit of [`monitors::MAX_MONITORS`] counts as failing.
 //!
 //! # Never on a Wayland session
 //!
@@ -30,8 +32,8 @@
 //! windows, on a black background where the Wayland ones are. The agent
 //! picks this backend from the session's type, which the service gave it,
 //! never from `DISPLAY` being set (LINUX.md §6.1). As a second check, a
-//! server that announces itself as Xwayland (its `XWAYLAND` extension) is
-//! refused: every capture fails saying so, which the service reports.
+//! server that announces itself as Xwayland (its `XWAYLAND` extension, or in
+//! versions before 23.1 the names of its outputs) is refused: every capture fails saying so, which the service reports.
 //!
 //! # What a member can do to it
 //!
@@ -61,7 +63,7 @@ use faro_platform::{
 };
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
-use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::randr::{ConnectionExt as _, SetConfig};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 use zeroize::{Zeroize, Zeroizing};
@@ -190,6 +192,9 @@ pub struct X11Capture {
     use_shm: bool,
     /// Whether the last round read the screen from shared memory.
     shared_last: bool,
+    /// Whether the last round found the monitor list redefined, so that it
+    /// is logged once.
+    redefined: bool,
 }
 
 impl X11Capture {
@@ -200,6 +205,7 @@ impl X11Capture {
             shm_refused: None,
             use_shm: true,
             shared_last: false,
+            redefined: false,
         }
     }
 
@@ -276,7 +282,21 @@ impl X11Capture {
         } else {
             Vec::new()
         };
-        let planned = monitors::plan(root.width.into(), root.height.into(), &listed);
+        let crtcs = active_crtcs(x)?;
+        let plan = monitors::plan(root.width.into(), root.height.into(), &crtcs, &listed);
+        if plan.redefined != self.redefined {
+            self.redefined = plan.redefined;
+            if plan.redefined {
+                tracing::warn!(
+                    listed = listed.len(),
+                    active = crtcs.len(),
+                    "a program redefined the X server's monitors; capturing what the screens show"
+                );
+            } else {
+                tracing::info!("the X server's monitor list matches the screens again");
+            }
+        }
+        let planned = plan.captured;
 
         // One segment for the round, large enough for the largest monitor.
         let largest = planned
@@ -286,7 +306,7 @@ impl X11Capture {
         let mut segment = largest.and_then(|size| self.segment(x, size));
         self.shared_last = segment.is_some();
 
-        let (mut frames, mut ok, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut frames, mut ok, mut failed) = (Vec::new(), Vec::new(), plan.dropped);
         let mut first_error = None;
         for m in &planned {
             match one(x, &layout, m, segment.as_mut()) {
@@ -309,6 +329,57 @@ impl X11Capture {
         }
         Ok(frames)
     }
+}
+
+/// What each active CRTC shows, with its X resource id. Empty when that
+/// can't be read: the whole root window is captured then.
+fn active_crtcs(x: &XConn) -> Result<Vec<Monitor>, XError> {
+    if !x.randr_crtcs {
+        return Ok(Vec::new());
+    }
+    let resources = match x.conn.randr_get_screen_resources_current(x.root)?.reply() {
+        Ok(r) => r,
+        Err(ReplyError::X11Error(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(XError::reply("RRGetScreenResourcesCurrent", e)),
+    };
+    let asked: Vec<_> = resources
+        .crtcs
+        .iter()
+        .map(|c| {
+            Ok((
+                *c,
+                x.conn.randr_get_crtc_info(*c, resources.config_timestamp)?,
+            ))
+        })
+        .collect::<Result<_, XError>>()?;
+    let mut active = Vec::new();
+    let mut unread = false;
+    for (id, reply) in asked {
+        match reply.reply() {
+            // Its size on the root window: turned with the monitor, and
+            // the whole area when a large one is panned over.
+            Ok(c) if c.status == SetConfig::SUCCESS => {
+                if c.mode != 0 {
+                    active.push(Monitor {
+                        id,
+                        rect: Rect {
+                            x: c.x.into(),
+                            y: c.y.into(),
+                            width: c.width.into(),
+                            height: c.height.into(),
+                        },
+                    });
+                }
+            }
+            // The monitors are being changed at this moment.
+            Ok(_) | Err(ReplyError::X11Error(_)) => unread = true,
+            Err(e) => return Err(XError::reply("RRGetCrtcInfo", e)),
+        }
+    }
+    if unread {
+        active.clear();
+    }
+    Ok(active)
 }
 
 /// The bytes in one row and in the whole image of `rect`, as the server

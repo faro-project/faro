@@ -64,12 +64,13 @@ serde_json.workspace = true
 
 # The X11 backend's tests on Xvfb (tests/x11_xvfb.rs, tests/x11_agent.rs):
 # a second connection of the test's own to draw with, RandR to define
-# monitors, XTEST to press a key; and the agent's real loop with a
+# monitors, XTEST to press a key, Composite to see that a window manager
+# draws the screen itself; and the agent's real loop with a
 # stand-in service, to see a captured screen arrive as the service gets it.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # examples/gnome_probe.rs --log.
 tracing-subscriber.workspace = true
-x11rb = { version = "0.14", default-features = false, features = ["randr", "xtest", "dpms"] }
+x11rb = { version = "0.14", default-features = false, features = ["randr", "xtest", "dpms", "composite"] }
 # The screen-cast backend's tests (tests/portal_fake.rs): a stand-in
 # portal on a private session bus.
 zbus.workspace = true

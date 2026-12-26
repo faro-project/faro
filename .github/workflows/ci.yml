@@ -92,10 +92,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The X11 backend's tests each start a private Xvfb
       # (crates/faro-platform-linux/tests/). The runner image has one; in
-      # CI those tests fail without it instead of skipping.
-      - name: Xvfb for the X11 tests
+      # CI those tests fail without it instead of skipping. One runs Xfce's
+      # window manager, for a composited screen.
+      - name: Xvfb and a window manager for the X11 tests
         if: runner.os == 'Linux'
-        run: command -v Xvfb || (sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xfwm4 dbus-daemon
       # The Linux agent links libpipewire, whose Rust bindings are made at
       # build time with libclang (crates/faro-platform-linux). Its
       # screen-cast tests each start a private `dbus-daemon` and a private
