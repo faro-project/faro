@@ -122,11 +122,12 @@
 //!   driven without a service) the answer is `Unreachable` at once.
 //! * **Screen-cast tokens** (Linux, docs/LINUX.md §6.5). A source given a
 //!   token store ([`IpcFrameSource::with_screen_cast_tokens`]) sends each
-//!   agent its account's restore token right after `Welcome`
-//!   (`ScreenCastToken`, `None` when it keeps none) and keeps the one the
-//!   agent sends back, for that agent's account only: the account is the
-//!   one the service listed for the session, never anything the agent
-//!   says. At most [`WRITES_PER_CONNECTION`] changes are written per
+//!   agent its account's restore token for the session's desktop right
+//!   after `Welcome` (`ScreenCastToken`, `None` when it keeps none) and
+//!   keeps the one the agent sends back, for that agent's account and
+//!   desktop only: the account is the one the service listed for the
+//!   session, the desktop the one it started the agent for
+//!   ([`crate::screen_cast::DesktopOf`]), never anything the agent says. At most [`WRITES_PER_CONNECTION`] changes are written per
 //!   connection, and a token is never logged. Without a store (macOS,
 //!   Windows) nothing is sent and an agent's token is ignored.
 
@@ -138,7 +139,7 @@ use super::{
     SourceEvent, SourceIo,
 };
 use crate::runtime::BlockWords;
-use crate::screen_cast::{ScreenCastTokens, WRITES_PER_CONNECTION};
+use crate::screen_cast::{Desktop, DesktopOf, ScreenCastTokens, WRITES_PER_CONNECTION};
 use faro_core::clock::{Clock, SystemClock};
 use faro_ipc::{
     limits, read_agent_hello, welcome_agent, AccountId, AgentHello, AgentMsg, BindOptions,
@@ -293,6 +294,8 @@ pub struct IpcFrameSource {
     clock: Arc<dyn Clock>,
     /// Where each account's screen-cast restore token is kept (Linux).
     screen_cast: Option<Arc<dyn ScreenCastTokens>>,
+    /// Which desktop a session is on, for its token.
+    desktop_of: DesktopOf,
 }
 
 impl fmt::Debug for IpcFrameSource {
@@ -327,6 +330,10 @@ impl IpcFrameSource {
             check_windows_session: true,
             clock: Arc::new(SystemClock::new()),
             screen_cast: None,
+            #[cfg(target_os = "linux")]
+            desktop_of: Arc::new(crate::linux::desktop_of),
+            #[cfg(not(target_os = "linux"))]
+            desktop_of: Arc::new(|_| None),
         }
     }
 
@@ -335,6 +342,13 @@ impl IpcFrameSource {
     /// other platform's capture has such a token.
     pub fn with_screen_cast_tokens(mut self, store: Arc<dyn ScreenCastTokens>) -> Self {
         self.screen_cast = Some(store);
+        self
+    }
+
+    /// Ask `desktop_of` which desktop a session is on (tests).
+    #[cfg(test)]
+    fn with_desktops(mut self, desktop_of: DesktopOf) -> Self {
+        self.desktop_of = desktop_of;
         self
     }
 
@@ -785,6 +799,9 @@ struct Agent {
     /// How many screen-cast token changes this connection may still have
     /// written.
     token_writes: u32,
+    /// The desktop whose token it has. Kept here because the launcher
+    /// forgets an agent before its last message is read.
+    desktop: Option<Desktop>,
 }
 
 /// Whether an agent that says it is `agent_version` reads
@@ -1459,6 +1476,7 @@ impl Run {
                 knows_words: knows_block_words(&hello.agent_version),
                 words: None,
                 token_writes: WRITES_PER_CONNECTION,
+                desktop: (self.cfg.desktop_of)(&hello.session),
             },
         );
         self.offer_token(&hello.session);
@@ -1480,8 +1498,8 @@ impl Run {
         self.listed(session).map(|s| s.uid.to_string())
     }
 
-    /// Send `session`'s new agent the restore token kept for its account
-    /// (`None` when there is none), so it knows whether to restore or to
+    /// Send `session`'s new agent the restore token kept for its account on
+    /// its desktop (`None` when there is none), so it knows whether to restore or to
     /// ask. Only a source with a token store does (Linux).
     fn offer_token(&mut self, session: &str) {
         let Some(store) = self.cfg.screen_cast.clone() else {
@@ -1490,16 +1508,17 @@ impl Run {
         let Some(account) = self.token_account(session) else {
             return;
         };
-        let token = store.load(&account);
+        let Some(a) = self.agents.get(session) else {
+            return;
+        };
+        let token = a.desktop.and_then(|d| store.load(&account, d));
         tracing::debug!(
             session,
             held = token.is_some(),
             "sending the agent its account's screen-cast token"
         );
-        if let Some(a) = self.agents.get(session) {
-            // The queue is new and empty; a failure means the agent left.
-            let _ = a.tx.try_send(ServiceMsg::ScreenCastToken { token });
-        }
+        // The queue is new and empty; a failure means the agent left.
+        let _ = a.tx.try_send(ServiceMsg::ScreenCastToken { token });
     }
 
     /// `session`'s agent got a new restore token from the desktop, or lost
@@ -1518,6 +1537,13 @@ impl Run {
         let Some(a) = self.agents.get_mut(session) else {
             return;
         };
+        let Some(desktop) = a.desktop else {
+            tracing::debug!(
+                session,
+                "a screen-cast token from a session without a portal"
+            );
+            return;
+        };
         if a.token_writes == 0 {
             tracing::debug!(session, "screen-cast token change over the limit; dropped");
             return;
@@ -1530,7 +1556,7 @@ impl Run {
                 "agent changed its screen-cast token more often than allowed; ignoring the rest"
             );
         }
-        store.save(&account, token.as_deref());
+        store.save(&account, desktop, token.as_deref());
     }
 
     fn session_of(&self, conn_id: u64) -> Option<String> {
@@ -4277,19 +4303,26 @@ mod tests {
         drop(a2);
         h.stop().await;
     }
-    /// A token store in memory, keyed by account id.
+    /// A token store in memory, keyed by account id and desktop.
     #[derive(Default)]
-    struct MemoryTokens(Mutex<BTreeMap<String, String>>);
+    struct MemoryTokens(Mutex<BTreeMap<(String, String), String>>);
+
+    /// Every session is on GNOME.
+    fn on_gnome() -> DesktopOf {
+        Arc::new(|_| Some(Desktop::Gnome))
+    }
 
     impl ScreenCastTokens for MemoryTokens {
-        fn load(&self, account: &str) -> Option<String> {
-            self.0.lock().unwrap().get(account).cloned()
+        fn load(&self, account: &str, desktop: Desktop) -> Option<String> {
+            let key = (account.to_owned(), format!("{desktop:?}"));
+            self.0.lock().unwrap().get(&key).cloned()
         }
-        fn save(&self, account: &str, token: Option<&str>) {
+        fn save(&self, account: &str, desktop: Desktop, token: Option<&str>) {
+            let key = (account.to_owned(), format!("{desktop:?}"));
             let mut m = self.0.lock().unwrap();
             match token {
-                Some(t) => m.insert(account.to_owned(), t.to_owned()),
-                None => m.remove(account),
+                Some(t) => m.insert(key, t.to_owned()),
+                None => m.remove(&key),
             };
         }
     }
@@ -4305,7 +4338,7 @@ mod tests {
     async fn until_kept(store: &MemoryTokens, want: Option<&str>) {
         let account = own_account().to_string();
         for _ in 0..400 {
-            if store.load(&account).as_deref() == want {
+            if store.load(&account, Desktop::Gnome).as_deref() == want {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4319,7 +4352,7 @@ mod tests {
         let logins = Logins::with(&[("s1", true)]);
         let mut h = Harness::start_with(&logins, Duration::from_secs(30), {
             let store = store.clone();
-            move |s| s.with_screen_cast_tokens(store)
+            move |s| s.with_screen_cast_tokens(store).with_desktops(on_gnome())
         })
         .await;
 
@@ -4355,13 +4388,56 @@ mod tests {
         h.stop().await;
     }
 
+    /// The desktop is the service's word, asked when the agent connects.
+    #[tokio::test]
+    async fn a_screen_cast_token_stays_with_its_desktop() {
+        let store = Arc::new(MemoryTokens::default());
+        let on = Arc::new(Mutex::new(Some(Desktop::Gnome)));
+        let logins = Logins::with(&[("s1", true)]);
+        let mut h = Harness::start_with(&logins, Duration::from_secs(30), {
+            let (store, on) = (store.clone(), on.clone());
+            move |s| {
+                s.with_screen_cast_tokens(store)
+                    .with_desktops(Arc::new(move |_| *on.lock().unwrap()))
+            }
+        })
+        .await;
+        let kept = |d| store.load(&own_account().to_string(), d);
+        let mut agent = h.connect("s1").await;
+        assert_eq!(token_sent(&mut agent).await, None);
+        // The next login is on KDE. What the first agent still sends is
+        // GNOME's.
+        *on.lock().unwrap() = Some(Desktop::Kde);
+        let token = Some("from-gnome".to_owned());
+        agent
+            .send(&AgentMsg::ScreenCastToken { token })
+            .await
+            .unwrap();
+        until_kept(&store, Some("from-gnome")).await;
+        for (desktop, held) in [
+            (Some(Desktop::Kde), None),
+            // X11: no portal, and so no token.
+            (None, None),
+            (Some(Desktop::Gnome), Some("from-gnome")),
+        ] {
+            drop(agent);
+            h.until(|e| matches!(e, SourceEvent::AgentDisconnected { .. }))
+                .await;
+            *on.lock().unwrap() = desktop;
+            agent = h.connect("s1").await;
+            assert_eq!(token_sent(&mut agent).await.as_deref(), held);
+        }
+        assert_eq!(kept(Desktop::Kde), None);
+        h.stop().await;
+    }
+
     #[tokio::test]
     async fn an_agent_cannot_make_the_service_write_tokens_without_end() {
         let store = Arc::new(MemoryTokens::default());
         let logins = Logins::with(&[("s1", true)]);
         let mut h = Harness::start_with(&logins, Duration::from_secs(30), {
             let store = store.clone();
-            move |s| s.with_screen_cast_tokens(store)
+            move |s| s.with_screen_cast_tokens(store).with_desktops(on_gnome())
         })
         .await;
         let mut agent = h.connect("s1").await;
@@ -4383,7 +4459,9 @@ mod tests {
             .unwrap();
         h.until(|e| matches!(e, SourceEvent::Tamper { .. })).await;
         assert_eq!(
-            store.load(&own_account().to_string()).as_deref(),
+            store
+                .load(&own_account().to_string(), Desktop::Gnome)
+                .as_deref(),
             Some(last_kept.as_str())
         );
         h.stop().await;

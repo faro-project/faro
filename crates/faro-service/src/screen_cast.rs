@@ -1,5 +1,5 @@
-//! The screen-cast restore tokens the service keeps, one per account
-//! (docs/LINUX.md §6.5).
+//! The screen-cast restore tokens the service keeps, one per account and
+//! desktop (docs/LINUX.md §6.5).
 //!
 //! On a Wayland desktop that shares the screen through the screen-cast
 //! portal, the desktop asks the person once and gives the agent a restore
@@ -10,6 +10,11 @@
 //! could read it or delete it to make Faro ask again at a moment of their
 //! choosing.
 //!
+//! A token is good only on the desktop that gave it: GNOME can't restore
+//! KDE's, and shows its dialog when asked to. So each desktop has its own ([`Desktop`]), and an account that logs in to
+//! another one doesn't lose the first one's. Which desktop a session is, the
+//! service knows from what it started the agent with, never from the agent.
+//!
 //! The agent gets its account's token after `Welcome`
 //! (`ServiceMsg::ScreenCastToken`) and gives back the new one after every
 //! start (`AgentMsg::ScreenCastToken`): each restore makes a new token, so
@@ -19,6 +24,7 @@
 //! [`WRITES_PER_CONNECTION`] of them over one connection, each at most
 //! `faro_ipc::MAX_SCREEN_CAST_TOKEN` bytes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -42,17 +48,46 @@ pub const WRITES_PER_CONNECTION: u32 = 64;
 /// (`faro_platform_linux::portal::PERMISSION`).
 pub const PERMISSION: &str = "screen_cast";
 
-/// Keeps one restore token per account.
-pub trait ScreenCastTokens: Send + Sync {
-    /// The token kept for `account` (its uid as text), if any.
-    fn load(&self, account: &str) -> Option<String>;
-    /// Replace the token kept for `account`; `None` forgets it.
-    fn save(&self, account: &str, token: Option<&str>);
+/// Whose portal gave a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    Gnome,
+    Kde,
+    /// Any other Wayland desktop.
+    Other,
 }
 
-#[derive(Serialize, Deserialize)]
+impl Desktop {
+    /// What the token is kept under.
+    fn key(self) -> &'static str {
+        match self {
+            Desktop::Gnome => "gnome",
+            Desktop::Kde => "kde",
+            Desktop::Other => "other",
+        }
+    }
+}
+
+/// Which desktop a service session is on. `None`: not one that shares the
+/// screen through a portal (X11), or not known.
+pub type DesktopOf = std::sync::Arc<dyn Fn(&str) -> Option<Desktop> + Send + Sync>;
+
+/// Keeps one restore token per account and desktop.
+pub trait ScreenCastTokens: Send + Sync {
+    /// The token kept for `account` (its uid as text) on `desktop`, if any.
+    fn load(&self, account: &str, desktop: Desktop) -> Option<String>;
+    /// Replace the token kept for `account` on `desktop`; `None` forgets it.
+    fn save(&self, account: &str, desktop: Desktop, token: Option<&str>);
+}
+
+#[derive(Default, Serialize, Deserialize)]
 struct Saved {
-    token: String,
+    /// By [`Desktop::key`].
+    #[serde(default)]
+    tokens: BTreeMap<String, String>,
+    /// The only token, of a desktop that isn't named: written before 0.8.2.
+    #[serde(default, skip_serializing)]
+    token: Option<String>,
 }
 
 /// [`ScreenCastTokens`] in the service's state directory.
@@ -96,55 +131,86 @@ impl TokenFiles {
     }
 }
 
-impl ScreenCastTokens for TokenFiles {
-    fn load(&self, account: &str) -> Option<String> {
-        let dir = self.dir(account, false)?;
+impl TokenFiles {
+    /// What is kept for the account; nothing when it can't be read. The
+    /// person is asked again then, which is what a lost token costs.
+    fn read(dir: &StateDir, account: &str) -> Saved {
         match dir.read_json::<Saved>(FILE) {
-            Ok(Some(s)) if faro_ipc::valid_screen_cast_token(&s.token) => Some(s.token),
-            Ok(Some(_)) => {
-                tracing::warn!(
-                    account,
-                    "the saved screen-cast token is not a token; ignored"
-                );
-                None
-            }
-            Ok(None) => None,
+            Ok(saved) => saved.unwrap_or_default(),
             Err(e) => {
-                // The person is asked again, which is what a lost token
-                // costs; the error names the file, never its contents.
-                tracing::warn!(account, error = %e, "the saved screen-cast token can't be read");
-                None
+                // The error names the file, never its contents.
+                tracing::warn!(account, error = %e, "the saved screen-cast tokens can't be read");
+                Saved::default()
             }
         }
     }
 
-    fn save(&self, account: &str, token: Option<&str>) {
-        let result = match token {
-            Some(t) => {
-                let Some(dir) = self.dir(account, true) else {
-                    return;
-                };
-                dir.write_json(
-                    FILE,
-                    &Saved {
-                        token: t.to_owned(),
-                    },
-                )
-            }
-            None => match self.dir(account, false) {
-                Some(dir) => dir.remove(FILE),
-                None => return,
-            },
+    fn write(dir: &StateDir, account: &str, saved: &Saved) -> bool {
+        let result = if saved.tokens.is_empty() {
+            dir.remove(FILE)
+        } else {
+            dir.write_json(FILE, saved)
         };
-        match result {
-            Ok(()) => tracing::info!(account, kept = token.is_some(), "screen-cast token updated"),
-            Err(e) => tracing::warn!(account, error = %e, "the screen-cast token wasn't saved"),
+        if let Err(e) = &result {
+            tracing::warn!(account, error = %e, "the screen-cast token wasn't saved");
+        }
+        result.is_ok()
+    }
+}
+
+impl ScreenCastTokens for TokenFiles {
+    fn load(&self, account: &str, desktop: Desktop) -> Option<String> {
+        let dir = self.dir(account, false)?;
+        let mut saved = Self::read(&dir, account);
+        if let Some(token) = saved.token.take() {
+            // Most accounts have one desktop, so it is most likely this
+            // one's. If not, this desktop asks once, as it would without.
+            saved
+                .tokens
+                .entry(desktop.key().to_owned())
+                .or_insert(token);
+            if Self::write(&dir, account, &saved) {
+                tracing::info!(
+                    account,
+                    ?desktop,
+                    "a screen-cast token is this desktop's now"
+                );
+            }
+        }
+        let token = saved.tokens.remove(desktop.key())?;
+        if !faro_ipc::valid_screen_cast_token(&token) {
+            tracing::warn!(
+                account,
+                "the saved screen-cast token is not a token; ignored"
+            );
+            return None;
+        }
+        Some(token)
+    }
+
+    fn save(&self, account: &str, desktop: Desktop, token: Option<&str>) {
+        let Some(dir) = self.dir(account, token.is_some()) else {
+            return;
+        };
+        let mut saved = Self::read(&dir, account);
+        match token {
+            Some(t) => saved.tokens.insert(desktop.key().to_owned(), t.to_owned()),
+            None => saved.tokens.remove(desktop.key()),
+        };
+        if Self::write(&dir, account, &saved) {
+            tracing::info!(
+                account,
+                ?desktop,
+                kept = token.is_some(),
+                "screen-cast token updated"
+            );
         }
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::Desktop::{Gnome, Kde};
     use super::*;
 
     fn store() -> (tempfile::TempDir, TokenFiles) {
@@ -183,31 +249,57 @@ mod tests {
     #[test]
     fn a_token_is_kept_per_account_and_forgotten() {
         let (dir, s) = store();
-        assert_eq!(s.load("1000"), None);
-        s.save("1000", Some("token-a"));
-        s.save("1001", Some("token-b"));
-        assert_eq!(s.load("1000").as_deref(), Some("token-a"));
-        assert_eq!(s.load("1001").as_deref(), Some("token-b"));
-        s.save("1000", Some("token-c"));
-        assert_eq!(s.load("1000").as_deref(), Some("token-c"));
+        assert_eq!(s.load("1000", Gnome), None);
+        s.save("1000", Gnome, Some("token-a"));
+        s.save("1001", Gnome, Some("token-b"));
+        assert_eq!(s.load("1000", Gnome).as_deref(), Some("token-a"));
+        assert_eq!(s.load("1001", Gnome).as_deref(), Some("token-b"));
+        s.save("1000", Gnome, Some("token-c"));
+        assert_eq!(s.load("1000", Gnome).as_deref(), Some("token-c"));
         // Another store on the same directory (the service restarted).
         assert_eq!(
-            TokenFiles::new(dir.path()).load("1000").as_deref(),
+            TokenFiles::new(dir.path()).load("1000", Gnome).as_deref(),
             Some("token-c")
         );
-        s.save("1000", None);
-        assert_eq!(s.load("1000"), None);
-        assert_eq!(s.load("1001").as_deref(), Some("token-b"));
+        s.save("1000", Gnome, None);
+        assert_eq!(s.load("1000", Gnome), None);
+        assert_eq!(s.load("1001", Gnome).as_deref(), Some("token-b"));
         // Forgetting what was never kept makes no directory.
-        s.save("1002", None);
+        s.save("1002", Gnome, None);
         assert!(!dir.path().join("accounts/1002").exists());
+    }
+
+    #[test]
+    fn each_desktop_keeps_its_own() {
+        let (dir, s) = store();
+        s.save("1000", Gnome, Some("token-g"));
+        assert_eq!(s.load("1000", Kde), None, "KDE can't restore GNOME's");
+        s.save("1000", Kde, Some("token-k"));
+        s.save("1000", Kde, None);
+        assert_eq!(s.load("1000", Gnome).as_deref(), Some("token-g"));
+        s.save("1000", Gnome, None);
+        assert!(!dir.path().join("accounts/1000/screencast.json").exists());
+    }
+
+    #[test]
+    fn a_token_from_before_desktops_were_told_apart_is_its_first_users() {
+        let (dir, s) = store();
+        s.save("1000", Gnome, Some("made for the directory"));
+        let file = dir.path().join("accounts/1000/screencast.json");
+        std::fs::write(&file, br#"{"token":"old"}"#).unwrap();
+        assert_eq!(s.load("1000", Kde).as_deref(), Some("old"));
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({"tokens": {"kde": "old"}}));
+        assert_eq!(s.load("1000", Gnome), None);
+        assert_eq!(s.load("1000", Kde).as_deref(), Some("old"));
     }
 
     #[test]
     fn the_file_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let (dir, s) = store();
-        s.save("1000", Some("token-a"));
+        s.save("1000", Gnome, Some("token-a"));
         let account = dir.path().join("accounts/1000");
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&account), 0o700);
@@ -218,8 +310,8 @@ mod tests {
     fn an_account_id_never_names_a_path() {
         let (dir, s) = store();
         for bad in ["", "..", "../x", "a/b", "1000\n", &"9".repeat(65)] {
-            s.save(bad, Some("token"));
-            assert_eq!(s.load(bad), None, "{bad:?}");
+            s.save(bad, Gnome, Some("token"));
+            assert_eq!(s.load(bad, Gnome), None, "{bad:?}");
         }
         assert!(!dir.path().join("accounts").exists());
         assert!(!dir.path().join("x").exists());
@@ -228,14 +320,20 @@ mod tests {
     #[test]
     fn a_damaged_file_is_no_token() {
         let (dir, s) = store();
-        s.save("1000", Some("token-a"));
+        s.save("1000", Gnome, Some("token-a"));
         let file = dir.path().join("accounts/1000/screencast.json");
         std::fs::write(&file, b"{ not json").unwrap();
-        assert_eq!(s.load("1000"), None);
-        std::fs::write(&file, br#"{"token":"a\nb"}"#).unwrap();
-        assert_eq!(s.load("1000"), None, "control characters");
+        assert_eq!(s.load("1000", Gnome), None);
+        for bad in [
+            &br#"{"token":"a\nb"}"#[..],
+            br#"{"tokens":{"gnome":"a\nb"}}"#,
+            br#"{"tokens":["token-a"]}"#,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert_eq!(s.load("1000", Gnome), None);
+        }
         // And a new one replaces it.
-        s.save("1000", Some("token-b"));
-        assert_eq!(s.load("1000").as_deref(), Some("token-b"));
+        s.save("1000", Gnome, Some("token-b"));
+        assert_eq!(s.load("1000", Gnome).as_deref(), Some("token-b"));
     }
 }

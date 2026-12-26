@@ -4,8 +4,10 @@
 //! peer check (`source::ipc`'s `PeerPolicy::Spawned`). The Linux
 //! counterpart of `crate::win`.
 
+use crate::screen_cast::Desktop;
 use faro_ipc::PeerInfo;
 use faro_platform_linux::logind::Watcher;
+use faro_platform_linux::{SessionKind, SessionType};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use tokio::sync::watch;
@@ -39,6 +41,31 @@ pub fn session_changes() -> watch::Receiver<u64> {
 pub struct Launched {
     pub uid: u32,
     pub pid: u32,
+    /// The desktop it was started for, whose portal's token it is given.
+    /// `None` on X11, which needs none.
+    pub desktop: Option<Desktop>,
+}
+
+/// The desktop of a session of this kind, as the token store tells them
+/// apart.
+pub fn portal_desktop(kind: Option<SessionKind>) -> Option<Desktop> {
+    let kind = kind.filter(|k| k.kind == SessionType::Wayland)?;
+    Some(match kind.desktop {
+        faro_platform_linux::Desktop::Gnome => Desktop::Gnome,
+        faro_platform_linux::Desktop::Kde => Desktop::Kde,
+        _ => Desktop::Other,
+    })
+}
+
+/// The desktop of service session `session`: what its agent was started
+/// with. A service that starts no agents (development) runs in the session
+/// itself.
+pub fn desktop_of(session: &str) -> Option<Desktop> {
+    let id = faro_platform_linux::logind::parse_service_id(session);
+    match id.and_then(|id| presence().launched.get(id).copied()) {
+        Some(agent) => agent.desktop,
+        None => portal_desktop(SessionKind::from_env()),
+    }
 }
 
 #[derive(Default)]
@@ -167,6 +194,7 @@ mod tests {
             Launched {
                 uid: 1000,
                 pid: 4242,
+                desktop: Some(Desktop::Kde),
             },
         );
         assert!(session_pid_allowed("logind:t7", Some(4242)));
@@ -176,11 +204,22 @@ mod tests {
         assert!(!session_pid_allowed("uid:1000", Some(4242)));
         assert!(launched_for_account(1000, 4242));
         assert!(!launched_for_account(1001, 4242));
+        assert_eq!(desktop_of("logind:t7"), Some(Desktop::Kde));
         // Another agent's end doesn't touch it.
         forget_launched("t7", 4243);
         assert!(session_pid_allowed("logind:t7", Some(4242)));
         forget_launched("t7", 4242);
         assert!(!session_pid_allowed("logind:t7", Some(4242)));
+    }
+
+    #[test]
+    fn only_a_wayland_session_has_a_portal_s_token() {
+        let of = |t, d| portal_desktop(SessionKind::from_vars(Some(t), Some(d)));
+        assert_eq!(of("wayland", "ubuntu:GNOME"), Some(Desktop::Gnome));
+        assert_eq!(of("wayland", "KDE"), Some(Desktop::Kde));
+        assert_eq!(of("wayland", "sway"), Some(Desktop::Other));
+        assert_eq!(of("x11", "ubuntu:GNOME"), None);
+        assert_eq!(portal_desktop(None), None);
     }
 
     #[test]
@@ -193,7 +232,15 @@ mod tests {
         assert!(!take_replaced("logind:t9", Some(51)));
         // The next agent got the same pid; it is no longer that one.
         set_replaced("t9", 51);
-        set_launched("t9", Launched { uid: 1000, pid: 51 });
+        set_launched(
+            "t9",
+            Launched {
+                uid: 1000,
+                pid: 51,
+                desktop: None,
+            },
+        );
+        assert_eq!(desktop_of("logind:t9"), None);
         assert!(!take_replaced("logind:t9", Some(51)));
         forget_launched("t9", 51);
     }
