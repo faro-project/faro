@@ -1293,6 +1293,58 @@ fn a_question_outlives_the_share_beside_it() {
 }
 
 #[test]
+fn a_yes_to_the_second_share_outlives_the_first_one() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[left], &[left, right], |_| ());
+    portal.wait_for_dialog();
+    let before = portal.with(|s| {
+        s.slow_remote = Duration::from_secs(1);
+        s.remotes
+    });
+    portal.answer(true);
+    wait_until("the second is being opened", || {
+        portal.with(|s| s.remotes) > before
+    });
+    portal.stop_the_first(1);
+    wait_until("both are captured", || reds(&b.frames()) == [41, 42]);
+    assert_eq!(b.tokens.take_outgoing(), Some(Some("token-2".to_owned())));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(reds(&b.frames()), [41, 42]);
+    assert_eq!(portal.with(|s| s.dialogs), 2, "nobody is asked again");
+    assert_eq!(portal.open_sessions(), 1);
+}
+
+#[test]
+fn time_behind_a_lock_does_not_bring_the_next_question_nearer() {
+    const AGAIN: [Duration; 1] = [Duration::from_secs(6)];
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let desk = Desk::start(&bus, false);
+    let two = [(LEFT, "l"), (RIGHT, "r")];
+    in_use(&desk.shell, &two[..1]);
+    let mut b = desk.backend(&bus, None, |o| {
+        soon(o);
+        o.ask_again_after = &AGAIN;
+    });
+    assert_eq!(reds(&b.frames_soon()), [41]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    in_use(&desk.shell, &two);
+    portal.wait_for_dialog();
+    portal.answer(false);
+    // The stand-in keeps the first share open behind the lock.
+    desk.set(true);
+    wait_until("the lock is seen", || desk.state.facts().locked());
+    std::thread::sleep(Duration::from_secs(8));
+    desk.set(false);
+    wait_until("the unlock is seen", || !desk.state.facts().locked());
+    let unlocked = Instant::now();
+    portal.wait_for_dialog();
+    let after = unlocked.elapsed();
+    assert!(after > Duration::from_secs(2), "asked {after:?} after it");
+}
+
+#[test]
 fn a_monitor_the_member_will_not_share_costs_the_others_nothing() {
     let Some(bus) = Bus::start() else { return };
     let (left, right) = ((LEFT, "l"), (RIGHT, "r"));

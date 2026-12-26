@@ -179,6 +179,8 @@ mod backend {
         pub outputs_check_every: Duration,
         /// See [`NEW_MONITOR_AFTER`].
         pub new_monitor_after: Duration,
+        /// See [`ASK_AGAIN_AFTER`]; for a second share only.
+        pub ask_again_after: &'static [Duration],
     }
 
     /// Where the backend learns which monitors the session has (LINUX.md
@@ -212,6 +214,7 @@ mod backend {
                 outputs: Outputs::NotChecked,
                 outputs_check_every: Duration::from_secs(30),
                 new_monitor_after: NEW_MONITOR_AFTER,
+                ask_again_after: &ASK_AGAIN_AFTER,
             }
         }
     }
@@ -510,7 +513,7 @@ mod backend {
             last: options.setup_file.as_deref().and_then(Setup::load),
             changes: options.facts.changes(),
             mends: Tries::new(&MEND_AFTER),
-            asks: Tries::new(&ASK_AGAIN_AFTER),
+            asks: Tries::new(options.ask_again_after),
             second: None,
             options,
             stopped,
@@ -1053,11 +1056,19 @@ mod backend {
                 if let Some(answer) = answered {
                     self.second = None;
                     self.notices.answered().await;
+                    let mut ended = None;
                     let better = match answer {
-                        Ok((asked, token)) => tokio::select! {
-                            better = self.second_share(asked, token) => better,
-                            why = share.ended() => break Over::Ended(why),
-                        },
+                        Ok((asked, token)) => {
+                            // The member has said yes: it is opened also when
+                            // the first share ends meanwhile.
+                            let mut second = std::pin::pin!(self.second_share(asked, token));
+                            loop {
+                                tokio::select! {
+                                    better = &mut second => break better,
+                                    why = share.ended(), if ended.is_none() => ended = Some(why),
+                                }
+                            }
+                        }
                         Err(e) => {
                             tracing::warn!(error = %e, "the screens left out are still not shared");
                             None
@@ -1068,8 +1079,12 @@ mod backend {
                         std::mem::replace(&mut share, new).close().await;
                         since = Instant::now();
                         whole_since = Instant::now();
+                        ended = None;
                     }
-                    self.asks.tried(Instant::now());
+                    self.asks.tried(self.options.facts.time_in_use());
+                    if let Some(why) = ended {
+                        break Over::Ended(why);
+                    }
                     outputs_checked = Instant::now();
                     missing_since = None;
                 }
@@ -1135,6 +1150,7 @@ mod backend {
                     )
                 };
                 let now = Instant::now();
+                let used = self.options.facts.time_in_use();
                 let lasts = |since: &mut Option<Instant>, is: bool| {
                     if !is {
                         *since = None;
@@ -1147,7 +1163,7 @@ mod backend {
                 // rules for a desktop that changed.
                 if lasts(&mut gone_since, all_gone && left_out)
                     && self.second.is_none()
-                    && self.asks.due(now)
+                    && self.asks.due(used)
                 {
                     break Over::Restore("the shared monitors are no longer in use");
                 }
@@ -1160,7 +1176,7 @@ mod backend {
                 }
                 // With a monitor gone, the desktop would refuse the token.
                 let restorable = !any_gone && self.can_restore();
-                let restore = if restorable && !broken.is_empty() && self.mends.due(now) {
+                let restore = if restorable && !broken.is_empty() && self.mends.due(used) {
                     Some("a screen stream gives no picture")
                 } else if restorable && since.elapsed() >= self.options.restore_check_every {
                     Some("checking that the share still restores")
@@ -1175,7 +1191,7 @@ mod backend {
                 // because the reason for it went.
                 let ask = lasts(&mut missing_since, missing && !all_gone)
                     && self.second.is_none()
-                    && self.asks.due(now);
+                    && self.asks.due(used);
                 if restore.is_some() && self.second.is_none() || ask {
                     // Looked at before anything is asked: a session just
                     // locked keeps the share it has.
@@ -1189,7 +1205,7 @@ mod backend {
                     }
                     if let Some(why) = restore {
                         if !broken.is_empty() {
-                            self.mends.tried(Instant::now());
+                            self.mends.tried(self.options.facts.time_in_use());
                         }
                         break Over::Restore(why);
                     }

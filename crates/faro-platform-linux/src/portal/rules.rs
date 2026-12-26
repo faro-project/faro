@@ -60,7 +60,7 @@
 //! has windows of its own (task T16a) that is the only way back to a
 //! monitored screen short of logging in again.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use faro_platform::{PermissionState, TamperSignal};
 
@@ -113,11 +113,14 @@ pub const MEND_AFTER: [Duration; 4] = [
 pub const MENDED_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Something that is tried at once, and then after longer and longer waits.
+/// Its moments are how long the session has been in use so far
+/// ([`crate::session::SessionFacts::time_in_use`]): a night behind the lock
+/// is no part of a wait.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tries {
     waits: &'static [Duration],
     done: usize,
-    last: Option<Instant>,
+    last: Option<Duration>,
 }
 
 impl Tries {
@@ -131,14 +134,14 @@ impl Tries {
     }
 
     /// Whether it may be tried at `now`.
-    pub fn due(&self, now: Instant) -> bool {
+    pub fn due(&self, now: Duration) -> bool {
         let Some(last) = self.last else { return true };
         let wait = self.waits[(self.done - 1).min(self.waits.len() - 1)];
-        now.saturating_duration_since(last) >= wait
+        now.saturating_sub(last) >= wait
     }
 
     /// It was tried, and that was over at `now`.
-    pub fn tried(&mut self, now: Instant) {
+    pub fn tried(&mut self, now: Duration) {
         self.done += 1;
         self.last = Some(now);
     }
@@ -407,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_try_that_came_to_nothing_is_made_again_later_and_later() {
-        let start = Instant::now();
+        let start = Duration::from_secs(5);
         let mut asks = Tries::new(&ASK_AGAIN_AFTER);
         assert!(asks.due(start), "the first at once");
         let mut now = start;

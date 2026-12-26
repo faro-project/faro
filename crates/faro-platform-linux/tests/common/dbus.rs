@@ -210,6 +210,10 @@ pub struct State {
     pub dialog: Dialog,
     /// `OpenPipeWireRemote` fails.
     pub no_remote: bool,
+    /// `OpenPipeWireRemote` answers this much later.
+    pub slow_remote: Duration,
+    /// How often it was asked.
+    pub remotes: u32,
     /// `Start` with a token answers this much later.
     pub slow_restore: Duration,
     /// The tokens that restore without a dialog. Each works once.
@@ -465,9 +469,15 @@ impl ScreenCast {
         _session: OwnedObjectPath,
         _options: HashMap<String, OwnedValue>,
     ) -> zbus::fdo::Result<zbus::zvariant::OwnedFd> {
-        if self.state.lock().unwrap().no_remote {
-            return Err(zbus::fdo::Error::Failed("PipeWire isn't there".into()));
-        }
+        let late = {
+            let mut state = self.state.lock().unwrap();
+            state.remotes += 1;
+            if state.no_remote {
+                return Err(zbus::fdo::Error::Failed("PipeWire isn't there".into()));
+            }
+            state.slow_remote
+        };
+        tokio::time::sleep(late).await;
         // Something to hand over; the tests' reader doesn't use it.
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
         Ok(std::os::fd::OwnedFd::from(ours).into())
@@ -524,6 +534,8 @@ impl FakePortal {
             monitors: monitors.to_vec(),
             dialog: Dialog::Approve,
             no_remote: false,
+            slow_remote: Duration::ZERO,
+            remotes: 0,
             slow_restore: Duration::ZERO,
             valid_tokens: HashSet::new(),
             selected: Vec::new(),
@@ -614,7 +626,15 @@ impl FakePortal {
 
     /// End every open share, as Stop in the desktop's indicator does.
     pub fn stop_sharing(&self) {
-        let sessions = self.with(|s| std::mem::take(&mut s.sessions));
+        self.stop_the_first(usize::MAX);
+    }
+
+    /// End the oldest open shares, up to so many.
+    pub fn stop_the_first(&self, many: usize) {
+        let sessions: Vec<_> = self.with(|s| {
+            let many = many.min(s.sessions.len());
+            s.sessions.drain(..many).collect()
+        });
         for (who, path) in sessions {
             let details: HashMap<&str, Value<'_>> = HashMap::new();
             self.rt
