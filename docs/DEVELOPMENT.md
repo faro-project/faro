@@ -390,6 +390,8 @@ They need `dbus-daemon` and `pipewire` on the `PATH` (`apt install dbus-daemon p
 
 To try it with no desktop: `rigs/rig.sh gnome` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). It shows nothing about logging out, a real monitor or sleep.
 
+`sudo crates/faro-platform-linux/rigs/gnome-share.sh` takes the real agent's share through a lock, a portal that isn't running, a token GNOME doesn't know and a monitor left out, in about two minutes. Build first, both with the same `target`: `cargo build -p faro-agent --features dev` and `cargo build -p faro-platform-linux --example standin_service`. It needs `gjs`, which shows GNOME's notifications.
+
 ### The app in front on GNOME (Wayland)
 
 The agent's side of Faro's GNOME Shell extension (`faro_platform_linux::gnome`, [LINUX.md §7.1](LINUX.md#71-the-app-in-front-and-its-window-title)) is tested against a stand-in for GNOME Shell with the extension in it (`tests/common/shell.rs`, `tests/gnome_fake.rs`), on the same private `dbus-daemon`. The extension itself (`installers/linux/gnome-shell-extension`, two copies: see its README) has no automated test beyond `tests/gnome_extension.rs`, which keeps the two copies the same code, compares their list of GNOME releases with the distributions `check-packages.sh` names, has Node.js read both files, and runs their check of the caller's control group in it. Without `node` those last two are skipped, except in CI (`CI` set), where they fail.

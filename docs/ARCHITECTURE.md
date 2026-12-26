@@ -190,7 +190,7 @@ trait TamperSignals   { fn poll(&self) -> Vec<TamperSignal>; }
 
 | Concern | Approach (LINUX.md, signed off 2026-12-12) |
 |---|---|
-| Capture | X11: `xcb` + MIT-SHM. GNOME: the **xdg-desktop-portal ScreenCast** with `persist_mode=2` and a restore token, so the member consents once; losing it is `wayland_token_lost`. KDE: KWin's `ScreenShot2` for programs its desktop file names, the portal as fallback. wlroots (later): `ext-image-copy-capture-v1` or `wlr-screencopy`. |
+| Capture | X11: `xcb` + MIT-SHM. GNOME: the **xdg-desktop-portal ScreenCast** with `persist_mode=2` and a restore token, so the member consents once; losing it is `wayland_token_lost` (LINUX.md §6.5). KDE: KWin's `ScreenShot2` for programs its desktop file names, the portal as fallback. wlroots (later): `ext-image-copy-capture-v1` or `wlr-screencopy`. |
 | ⚠ Risk | Every desktop differs, and part of the capture path (the portal, PipeWire, the X server's clients) runs as the member, who can interfere with it without root (LINUX.md §5.4, §16). |
 | Service | A systemd system unit. **The service starts an agent in every graphical logind session itself** and accepts only the processes it started, in place of a code signature (LINUX.md §5); not a systemd user unit, which the user controls. |
 | Active window | X11 `_NET_ACTIVE_WINDOW`. GNOME: a Faro GNOME Shell extension. KDE: a KWin script. wlroots: `wlr-foreign-toplevel-management`. Browser addresses through AT-SPI. |
