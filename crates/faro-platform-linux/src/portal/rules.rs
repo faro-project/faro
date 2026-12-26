@@ -10,6 +10,10 @@
 //! | A token was held and the desktop still hasn't answered after [`TOKEN_LOST_AFTER`] | | | `wayland_token_lost`, once; after a change of the desktop's only when it lasts ([`TOKEN_LOST_AFTER_CHANGE`]) | keep waiting for the answer |
 //! | The portal failed, or isn't there, or the share couldn't be opened | kept | as it was | | try again ([`RETRY_FIRST`] doubling to [`RETRY_MAX`]), sooner when a capture is due or the computer wakes |
 //! | The session is locked (or GNOME's lock screen is up without a lock), or falls asleep | kept | as it was | | nothing until it is in use again, then at once |
+//! | One monitor's stream gives nothing, the others do | as it is | granted | `capture_failing`, for that monitor | make the share again, seldom ([`MEND_AFTER`]) |
+//! | A monitor is in no stream: plugged in since, or left out in the dialog | the old one, until the new share is open | granted | `capture_failing`, for that monitor | once that has lasted ([`NEW_MONITOR_AFTER`]), ask for a second share while the first stays open; after a no, again later ([`ASK_AGAIN_AFTER`]) |
+//! | A shared monitor is unplugged | kept, and not used while it is away | granted | | go on with the others |
+//! | Every shared monitor is unplugged, and another is in use | used | | as for a token that is refused after a change | restore, which asks |
 //! | A share ended (Stop in the desktop's indicator, the portal restarted) | kept | as it was | | restore at once; a share that keeps ending is restored more slowly |
 //!
 //! **Telling a lost token.** The portal doesn't say whether a restore
@@ -56,7 +60,7 @@
 //! has windows of its own (task T16a) that is the only way back to a
 //! monitored screen short of logging in again.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use faro_platform::{PermissionState, TamperSignal};
 
@@ -87,6 +91,64 @@ pub const ASK_AGAIN_AFTER: [Duration; 4] = [
     Duration::from_secs(15 * 60),
     Duration::from_secs(30 * 60),
 ];
+
+/// How long a monitor must have been in no stream before the desktop is
+/// asked to share it: docks and screens that wake up come and go for a
+/// moment.
+pub const NEW_MONITOR_AFTER: Duration = Duration::from_secs(30);
+
+/// The waits before the share is made again for the sake of one stream that
+/// gives nothing, after each time that was done; the last one repeats. The
+/// first time is at once: a stream that was closed comes back that way. A
+/// stream that doesn't must not cost the other monitors much.
+pub const MEND_AFTER: [Duration; 4] = [
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(30 * 60),
+    Duration::from_secs(60 * 60),
+];
+
+/// A share whose streams have all worked for this long is a good one: the
+/// waits of [`MEND_AFTER`] begin anew.
+pub const MENDED_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// Something that is tried at once, and then after longer and longer waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tries {
+    waits: &'static [Duration],
+    done: usize,
+    last: Option<Instant>,
+}
+
+impl Tries {
+    /// `waits`: before the second try, the third and so on; the last repeats.
+    pub fn new(waits: &'static [Duration]) -> Tries {
+        Tries {
+            waits,
+            done: 0,
+            last: None,
+        }
+    }
+
+    /// Whether it may be tried at `now`.
+    pub fn due(&self, now: Instant) -> bool {
+        let Some(last) = self.last else { return true };
+        let wait = self.waits[(self.done - 1).min(self.waits.len() - 1)];
+        now.saturating_duration_since(last) >= wait
+    }
+
+    /// It was tried, and that was over at `now`.
+    pub fn tried(&mut self, now: Instant) {
+        self.done += 1;
+        self.last = Some(now);
+    }
+
+    /// It is no longer needed.
+    pub fn start_over(&mut self) {
+        self.done = 0;
+        self.last = None;
+    }
+}
 
 /// The first wait after the portal failed or wasn't there. At login the
 /// agent can be up before the portal is.
@@ -342,6 +404,23 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_try_that_came_to_nothing_is_made_again_later_and_later() {
+        let start = Instant::now();
+        let mut asks = Tries::new(&ASK_AGAIN_AFTER);
+        assert!(asks.due(start), "the first at once");
+        let mut now = start;
+        for wait in ASK_AGAIN_AFTER.into_iter().chain([ASK_AGAIN_AFTER[3]; 2]) {
+            asks.tried(now);
+            assert!(!asks.due(now + wait - Duration::from_secs(1)), "{wait:?}");
+            now += wait;
+            assert!(asks.due(now), "{wait:?}");
+        }
+        asks.tried(now);
+        asks.start_over();
+        assert!(asks.due(now));
+    }
 
     fn approved(token: Option<&str>) -> Answer {
         Answer::Approved {

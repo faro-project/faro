@@ -49,21 +49,15 @@
 //! | Declined | fails, "permission denied: screen_cast" | the permission as denied; the service raises `permission_revoked` |
 //! | The dialog is back although a token was held | fails until answered | `wayland_token_lost`, once; where the desktop changed since the last good share, only after ten minutes ([`rules`]), in which the captures say that it did and the service doesn't count them |
 //! | Locked or asleep | the service asks for none; one asked for fails | |
-//! | A monitor's stream gives nothing while another does | the others | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
-//! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME) | the others | `capture_failing`, the same way |
+//! | A monitor's stream gives nothing while another does | the others; the share is made again at once, and then seldom ([`rules::MEND_AFTER`]) | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
+//! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME) | the others, while a second share is asked for beside the first | `capture_failing`, the same way |
+//! | A shared monitor is unplugged (GNOME) | the others | |
 //! | No portal, or it fails | fails saying why | the service's `capture_stalled` when it lasts |
 //!
 //! **What this does not do yet.**
 //!
 //! * On KDE nothing says which monitors the session has, so a monitor
-//!   left out of the dialog is not noticed there. On GNOME it is
-//!   reported, but the dialog is not brought back to add it (§6.6).
-//! * A monitor swapped for another at the same place (a dock at the desk,
-//!   say). GNOME leaves the share of the one that is gone open, and its
-//!   last picture is handed out as a good capture until the share ends: at
-//!   the next lock, or when it is next restored on purpose
-//!   ([`rules::RESTORE_CHECK_EVERY`]). The check for monitors left out goes
-//!   by place, and sees none missing.
+//!   left out of the dialog, or unplugged, is not noticed there.
 //! * Faro's own window explaining the dialog before it shows (task T16a):
 //!   a desktop notification stands in for it (`notice`).
 //! * The check of who owns the portal's name (§5.4, task T18).
@@ -97,8 +91,11 @@ pub const PERMISSION: &str = "screen_cast";
 #[cfg(target_os = "linux")]
 mod backend {
     use std::cell::Cell;
+    use std::future::Future;
     use std::os::fd::OwnedFd;
     use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::rc::Rc;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -111,8 +108,10 @@ mod backend {
 
     use super::helper::{Asked, Helper, Share};
     use super::notice::{Notice, Notices};
+    use super::proto::{Compared, Output, Shown};
     use super::rules::{
-        Answer, LostAfter, PortalError, Rules, LOCK_SHOWS_AFTER, RESTORE_CHECK_EVERY, RETRY_FIRST,
+        Answer, LostAfter, PortalError, Rules, Tries, ASK_AGAIN_AFTER, LOCK_SHOWS_AFTER,
+        MENDED_AFTER, MEND_AFTER, NEW_MONITOR_AFTER, RESTORE_CHECK_EVERY, RETRY_FIRST,
     };
     use super::setup::Setup;
     use super::{proto, PERMISSION};
@@ -124,15 +123,21 @@ mod backend {
     /// stand-in in tests.
     pub trait FrameReader: Send {
         /// The newest picture of each stream, in the order the nodes were
-        /// given.
-        fn frames(&self) -> Vec<Result<Scaled, String>>;
+        /// given; an error for those that aren't `wanted`.
+        fn frames(&self, wanted: &[bool]) -> Vec<Result<Scaled, String>>;
+        /// For each stream, whether only a new share can bring its picture
+        /// back.
+        fn stalled(&self) -> Vec<bool>;
         /// Why the reader can't go on, once it can't.
         fn ended(&self) -> Option<String>;
     }
 
     impl FrameReader for crate::pipewire::Reader {
-        fn frames(&self) -> Vec<Result<Scaled, String>> {
-            crate::pipewire::Reader::frames(self)
+        fn frames(&self, wanted: &[bool]) -> Vec<Result<Scaled, String>> {
+            crate::pipewire::Reader::frames_of(self, wanted)
+        }
+        fn stalled(&self) -> Vec<bool> {
+            crate::pipewire::Reader::stalled(self)
         }
         fn ended(&self) -> Option<String> {
             crate::pipewire::Reader::ended(self)
@@ -172,6 +177,8 @@ mod backend {
         /// How often the session's monitors are looked at again while a
         /// share is open (one may be plugged in).
         pub outputs_check_every: Duration,
+        /// See [`NEW_MONITOR_AFTER`].
+        pub new_monitor_after: Duration,
     }
 
     /// Where the backend learns which monitors the session has (LINUX.md
@@ -201,6 +208,7 @@ mod backend {
                 capture_retries_after: RETRY_FIRST,
                 outputs: Outputs::NotChecked,
                 outputs_check_every: Duration::from_secs(30),
+                new_monitor_after: NEW_MONITOR_AFTER,
             }
         }
     }
@@ -218,6 +226,29 @@ mod backend {
         reader: Box<dyn FrameReader>,
         /// A display id for each of the reader's streams.
         displays: Vec<u32>,
+        /// What each of them shows.
+        shown: Vec<Shown>,
+        /// Those whose monitor is no longer in use. They are not read: the
+        /// desktop leaves them their last picture. One that is plugged in
+        /// again is read again.
+        gone: Vec<bool>,
+    }
+
+    impl Open {
+        /// The displays that only a new share can bring back.
+        fn broken(&self) -> Vec<u32> {
+            let streams = self.displays.iter().zip(self.reader.stalled());
+            streams
+                .zip(&self.gone)
+                .filter(|((_, stalled), gone)| *stalled && !**gone)
+                .map(|((id, _), _)| *id)
+                .collect()
+        }
+
+        /// Whether no stream's monitor is in use any more.
+        fn all_gone(&self) -> bool {
+            self.gone.iter().all(|gone| *gone)
+        }
     }
 
     struct State {
@@ -395,7 +426,13 @@ mod backend {
             let mut frames = Vec::with_capacity(open.displays.len());
             let (mut ok, mut failed) = (Vec::new(), Vec::new());
             let mut first_error = None;
-            for (result, &id) in open.reader.frames().into_iter().zip(&open.displays) {
+            let wanted: Vec<bool> = open.gone.iter().map(|gone| !gone).collect();
+            let read = open.reader.frames(&wanted).into_iter();
+            for ((result, &id), wanted) in read.zip(&open.displays).zip(&wanted) {
+                // An unplugged monitor is no display, and doesn't fail.
+                if !wanted {
+                    continue;
+                }
                 match result.and_then(|s| frame(s, id).ok_or_else(|| "no size".to_owned())) {
                     Ok(f) => {
                         ok.push(id);
@@ -410,7 +447,7 @@ mod backend {
             }
             if frames.is_empty() {
                 return Err(PlatformError::Os(
-                    first_error.unwrap_or_else(|| "the share has no streams".into()),
+                    first_error.unwrap_or_else(|| "no shared monitor is in use".into()),
                 ));
             }
             // A monitor the share leaves out is a display that fails
@@ -469,6 +506,9 @@ mod backend {
             notices: Notices::new(options.bus_address.clone(), stopped.clone()),
             last: options.setup_file.as_deref().and_then(Setup::load),
             changes: options.facts.changes(),
+            mends: Tries::new(&MEND_AFTER),
+            asks: Tries::new(&ASK_AGAIN_AFTER),
+            second: None,
             options,
             stopped,
         };
@@ -491,7 +531,7 @@ mod backend {
         /// The share was open and ended: restore it after this long. It may
         /// have been a lock that ended it.
         Ended(Duration),
-        /// The share was closed to be restored.
+        /// The share was closed to be restored at once.
         Closed,
     }
 
@@ -505,6 +545,15 @@ mod backend {
         notices: Notices,
         /// The desktop at the last good share.
         last: Option<Setup>,
+        /// Making the share again for the sake of one stream.
+        mends: Tries,
+        /// Asking for a second share, for a monitor that the first leaves
+        /// out.
+        asks: Tries,
+        /// The question, until it is answered. A lock ends the first share
+        /// and leaves it be: its dialog is there after the unlock, and
+        /// GNOME's portal (46.2) crashes when the one who asked goes away.
+        second: Option<Second>,
         /// Tells of a lock, an unlock, a sleep, a wake.
         changes: watch::Receiver<Moment>,
         stopped: watch::Receiver<bool>,
@@ -578,29 +627,76 @@ mod backend {
             }
         }
 
+        /// The monitors in use; `None` when they aren't looked at or were
+        /// never known: nothing is guessed.
+        fn outputs(&self) -> Option<&[Output]> {
+            self.last.as_ref().map(|l| l.outputs.as_slice())
+        }
+
+        /// How `shown` compares with them.
+        fn compare(&self, shown: &[Shown]) -> Compared {
+            match self.outputs() {
+                Some(outputs) => proto::compare(outputs, shown),
+                None => Compared {
+                    gone: vec![false; shown.len()],
+                    left_out: Vec::new(),
+                },
+            }
+        }
+
         fn setup(&self, portal: u32) -> Setup {
-            let monitors = self.last.as_ref().map(|l| l.monitors.as_slice());
-            Setup::new(monitors, portal, self.shell.as_deref())
+            let monitors: Option<Vec<u64>> = self
+                .outputs()
+                .map(|o| o.iter().flat_map(|o| o.monitors.clone()).collect());
+            Setup::new(monitors.as_deref(), portal, self.shell.as_deref())
         }
     }
 
-    /// The session's monitors that `streams` don't show, as display ids.
-    /// None when the monitors aren't looked at or were never known: nothing
-    /// is guessed.
-    async fn monitors_left_out(streams: &[proto::Stream], known: &mut Known) -> Vec<u32> {
-        known.look().await;
-        let Some(Layout { positions, .. }) = &known.last else {
-            return Vec::new();
-        };
-        let missing = proto::left_out(positions, &proto::usable(streams));
-        if !missing.is_empty() {
+    /// The conversation that was approved, and the token it gave.
+    type Answered = Result<(Asked, Option<String>), PortalError>;
+
+    /// A second share that is being asked for while the first is open: what
+    /// it takes until the desktop has answered.
+    struct Second {
+        /// The dialog shows.
+        asking: Rc<Cell<bool>>,
+        told: bool,
+        answer: Pin<Box<dyn Future<Output = Answered>>>,
+    }
+
+    impl Second {
+        /// Without the token: with it the desktop would restore the first
+        /// share's monitors and ask nobody.
+        fn ask(helper: Helper, bus: Option<String>) -> Second {
+            let asking = Rc::new(Cell::new(false));
+            Second {
+                asking: asking.clone(),
+                told: false,
+                answer: Box::pin(async move {
+                    let asked = helper.ask(bus.as_deref(), None).await?;
+                    asking.set(true);
+                    let token = asked.answer().await?;
+                    Ok((asked, token))
+                }),
+            }
+        }
+
+        /// The answer of the one there is; never, when there is none.
+        async fn answered(second: &mut Option<Second>) -> Answered {
+            match second {
+                Some(second) => (&mut second.answer).await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    fn say_left_out(left_out: &[u32]) {
+        if !left_out.is_empty() {
             tracing::warn!(
-                monitors = positions.len(),
-                left_out = missing.len(),
+                left_out = left_out.len(),
                 "the screen share leaves a monitor out"
             );
         }
-        missing
     }
 
     impl Sharer<'_> {
@@ -868,7 +964,9 @@ mod backend {
                 s.restoring = true;
             });
             tracing::info!(restorable, "the desktop shares the screen");
-            self.notices.answered().await;
+            if self.second.is_none() {
+                self.notices.answered().await;
+            }
             Ok((!*self.stopped.borrow()).then_some(asked))
         }
 
@@ -888,72 +986,215 @@ mod backend {
             }
         }
 
-        /// Look which monitors the share leaves out.
-        async fn left_out(&mut self, share: &Share) -> Option<Vec<u32>> {
+        /// Ask which monitors there are now. False: told to stop.
+        async fn look(&mut self) -> bool {
             tokio::select! {
-                l = monitors_left_out(&share.streams, &mut self.known) => Some(l),
-                () = stop(&mut self.stopped) => None,
+                () = self.known.look() => true,
+                () = stop(&mut self.stopped) => false,
             }
         }
 
+        /// What `open` leaves out, and which of its monitors are gone, by the
+        /// last look.
+        fn compare(&self, open: &mut Open) -> Vec<u32> {
+            let Compared { gone, left_out } = self.known.compare(&open.shown);
+            if gone != open.gone {
+                tracing::info!(
+                    monitors = gone.len(),
+                    gone = gone.iter().filter(|gone| **gone).count(),
+                    "a shared monitor was unplugged or came back"
+                );
+                open.gone = gone;
+            }
+            left_out
+        }
+
         /// Hold the open share until it ends, or is due to be restored.
-        async fn hold(&mut self, share: Share, open: Open, portal: u32) -> Round {
+        async fn hold(&mut self, mut share: Share, mut open: Open, portal: u32) -> Round {
             self.rules.answered(&Answer::Shared);
             tracing::info!(monitors = open.displays.len(), "the screen is shared");
-            // `None` is seen again below, where the share is closed.
-            let left_out = self.left_out(&share).await.unwrap_or_default();
-            let mut told = !left_out.is_empty();
+            // A stop is seen again below, where the share is closed.
+            self.look().await;
+            open.shown = Shown::of(&proto::usable(&share.streams), self.known.outputs());
+            let left_out = self.compare(&mut open);
+            say_left_out(&left_out);
             self.shared.update(|s| {
                 s.open = Some(open);
                 s.left_out = left_out;
                 s.restoring = false;
             });
             self.remember(self.known.setup(portal));
-            if told {
-                self.notices.show(Notice::LeftOut).await;
-            }
-            let since = Instant::now();
+            let mut since = Instant::now();
             let mut outputs_checked = Instant::now();
+            // Since when a monitor lacks a stream, all shared ones are gone,
+            // and every stream has worked.
+            let (mut missing_since, mut gone_since) = (None, None);
+            let mut whole_since = Instant::now();
+            let mut was_broken = Vec::new();
+            let mut missed = 0;
 
             /// Why the share is not held any longer.
             enum Over {
                 Stop,
                 Ended(String),
-                RestoreCheck,
+                /// It is closed on purpose, to be restored at once.
+                Restore(&'static str),
             }
             let over = loop {
-                tokio::select! {
+                let answered = tokio::select! {
                     why = share.ended() => break Over::Ended(why),
-                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    answer = Second::answered(&mut self.second) => Some(answer),
+                    () = tokio::time::sleep(Duration::from_secs(1)) => None,
                     () = stop(&mut self.stopped) => break Over::Stop,
-                }
-                // `try_lock`: a capture holds the lock while it reads.
-                if let Ok(state) = self.shared.state.try_lock() {
-                    if let Some(why) = state.open.as_ref().and_then(|o| o.reader.ended()) {
-                        break Over::Ended(why);
-                    }
-                }
-                if since.elapsed() >= self.options.restore_check_every && self.can_restore() {
-                    // Looked at before the share is closed: a session just
-                    // locked keeps the one it has.
-                    tokio::select! {
-                        now = self.options.facts.read_again(LOOK_LIMIT) => if now.in_use() {
-                            break Over::RestoreCheck;
+                };
+                if let Some(answer) = answered {
+                    self.second = None;
+                    self.notices.answered().await;
+                    let better = match answer {
+                        Ok((asked, token)) => tokio::select! {
+                            better = self.second_share(asked, token) => better,
+                            why = share.ended() => break Over::Ended(why),
                         },
-                        why = share.ended() => break Over::Ended(why),
-                        () = stop(&mut self.stopped) => break Over::Stop,
-                    }
-                }
-                if outputs_checked.elapsed() >= self.options.outputs_check_every {
-                    outputs_checked = Instant::now();
-                    let Some(left_out) = self.left_out(&share).await else {
-                        break Over::Stop;
+                        Err(e) => {
+                            tracing::warn!(error = %e, "the screens left out are still not shared");
+                            None
+                        }
                     };
-                    let tell = !std::mem::replace(&mut told, !left_out.is_empty()) && told;
-                    self.shared.update(|s| s.left_out = left_out);
-                    if tell {
+                    if let Some(new) = better {
+                        // The first has been replaced, and nothing reads it.
+                        std::mem::replace(&mut share, new).close().await;
+                        since = Instant::now();
+                        whole_since = Instant::now();
+                    }
+                    self.asks.tried(Instant::now());
+                    outputs_checked = Instant::now();
+                    missing_since = None;
+                }
+                if let Some(second) = &mut self.second {
+                    if second.asking.get() && !std::mem::replace(&mut second.told, true) {
                         self.notices.show(Notice::LeftOut).await;
                     }
+                }
+
+                let broken = {
+                    // `try_lock`: a capture holds the lock while it reads.
+                    // But captures that follow each other closely and take
+                    // long must not keep this from ever looking.
+                    let state = match self.shared.state.try_lock() {
+                        Ok(state) => state,
+                        Err(_) if missed < 3 => {
+                            missed += 1;
+                            continue;
+                        }
+                        Err(_) => self.shared.lock(),
+                    };
+                    missed = 0;
+                    let Some(open) = state.open.as_ref() else {
+                        continue;
+                    };
+                    match open.reader.ended() {
+                        Some(why) => Err(why),
+                        None => Ok(open.broken()),
+                    }
+                };
+                let mut broken = match broken {
+                    Ok(broken) => broken,
+                    Err(why) => break Over::Ended(why),
+                };
+
+                if broken != was_broken
+                    || outputs_checked.elapsed() >= self.options.outputs_check_every
+                {
+                    // Before anything is done for a stream that stopped: its
+                    // monitor may be gone.
+                    outputs_checked = Instant::now();
+                    if !self.look().await {
+                        break Over::Stop;
+                    }
+                    let mut state = self.shared.lock();
+                    if let Some(open) = state.open.as_mut() {
+                        let left_out = self.compare(open);
+                        if left_out != state.left_out {
+                            say_left_out(&left_out);
+                        }
+                        broken = state.open.as_ref().map(Open::broken).unwrap_or_default();
+                        state.left_out = left_out;
+                    }
+                    was_broken.clone_from(&broken);
+                }
+                let (left_out, any_gone, all_gone) = {
+                    let state = self.shared.lock();
+                    let open = state.open.as_ref();
+                    (
+                        !state.left_out.is_empty(),
+                        open.is_some_and(|o| o.gone.contains(&true)),
+                        open.is_some_and(Open::all_gone),
+                    )
+                };
+                let now = Instant::now();
+                let lasts = |since: &mut Option<Instant>, is: bool| {
+                    if !is {
+                        *since = None;
+                    }
+                    is && since.get_or_insert(now).elapsed() >= self.options.new_monitor_after
+                };
+
+                // Another monitor is in use, and none of the shared ones: the
+                // first way to ask is the usual one, with the token and its
+                // rules for a desktop that changed.
+                if lasts(&mut gone_since, all_gone && left_out)
+                    && self.second.is_none()
+                    && self.asks.due(now)
+                {
+                    break Over::Restore("the shared monitors are no longer in use");
+                }
+                if broken.is_empty() {
+                    if whole_since.elapsed() >= MENDED_AFTER {
+                        self.mends.start_over();
+                    }
+                } else {
+                    whole_since = now;
+                }
+                // With a monitor gone, the desktop would refuse the token.
+                let restorable = !any_gone && self.can_restore();
+                let restore = if restorable && !broken.is_empty() && self.mends.due(now) {
+                    Some("a screen stream gives no picture")
+                } else if restorable && since.elapsed() >= self.options.restore_check_every {
+                    Some("checking that the share still restores")
+                } else {
+                    None
+                };
+                let missing = left_out || !broken.is_empty() && !restorable;
+                if !missing && broken.is_empty() {
+                    self.asks.start_over();
+                }
+                // An answer to a dialog is a person's: it is never taken away
+                // because the reason for it went.
+                let ask = lasts(&mut missing_since, missing && !all_gone)
+                    && self.second.is_none()
+                    && self.asks.due(now);
+                if restore.is_some() && self.second.is_none() || ask {
+                    // Looked at before anything is asked: a session just
+                    // locked keeps the share it has.
+                    let now = tokio::select! {
+                        now = self.options.facts.read_again(LOOK_LIMIT) => now,
+                        why = share.ended() => break Over::Ended(why),
+                        () = stop(&mut self.stopped) => break Over::Stop,
+                    };
+                    if !now.in_use() {
+                        continue;
+                    }
+                    if let Some(why) = restore {
+                        if !broken.is_empty() {
+                            self.mends.tried(Instant::now());
+                        }
+                        break Over::Restore(why);
+                    }
+                    tracing::info!("asking the desktop to share the screens left out, too");
+                    self.second = Some(Second::ask(
+                        self.options.helper.clone(),
+                        self.options.bus_address.clone(),
+                    ));
                 }
             };
             // Close between captures: the lock waits for one under way.
@@ -969,8 +1210,8 @@ mod backend {
             share.close().await;
             match over {
                 Over::Stop => Round::Stop,
-                Over::RestoreCheck => {
-                    tracing::debug!("checking that the share still restores");
+                Over::Restore(why) => {
+                    tracing::info!(why, "the screen share is made again");
                     Round::Closed
                 }
                 Over::Ended(why) => {
@@ -979,6 +1220,58 @@ mod backend {
                     Round::Ended(self.rules.share_ended(since.elapsed()))
                 }
             }
+        }
+
+        /// The desktop agreed to a second share. Open it, and put it in the
+        /// place of the first if it shows more. `None`: the first stays, with
+        /// its token.
+        async fn second_share(&mut self, asked: Asked, token: Option<String>) -> Option<Share> {
+            let (share, mut open, portal) = match self.open(asked).await {
+                Ok(Some(opened)) => opened,
+                Ok(None) => return None,
+                Err(e) => {
+                    tracing::warn!(error = %e, "the second screen share can't be opened");
+                    return None;
+                }
+            };
+            if !self.look().await {
+                return None;
+            }
+            open.shown = Shown::of(&proto::usable(&share.streams), self.known.outputs());
+            let left_out = self.compare(&mut open);
+            let monitors = open.displays.len();
+            let old = {
+                let mut state = self.shared.lock();
+                let mut before = state.left_out.clone();
+                before.extend(state.open.iter().flat_map(Open::broken));
+                let more =
+                    left_out.len() < before.len() && left_out.iter().all(|id| before.contains(id));
+                if more {
+                    state.left_out.clone_from(&left_out);
+                    state.open.replace(open)
+                } else {
+                    drop(state);
+                    drop(open);
+                    None
+                }
+            };
+            if old.is_none() {
+                tracing::warn!("the second screen share shows no more than the first, which stays");
+                share.close().await;
+                return None;
+            }
+            drop(old);
+            tracing::info!(monitors, "the screen is shared anew");
+            say_left_out(&left_out);
+            // A desktop that won't remember this one still knows the first by
+            // its token.
+            if token.is_some() {
+                if let Some(t) = self.rules.answered(&Answer::Approved { token }).token {
+                    self.tokens.replace(t);
+                }
+            }
+            self.remember(self.known.setup(portal));
+            Some(share)
         }
 
         /// Whether closing the share would bring it back with nobody asked:
@@ -1018,6 +1311,8 @@ mod backend {
         Ok(Open {
             reader,
             displays: proto::display_ids(&streams),
+            shown: Shown::of(&streams, None),
+            gone: vec![false; streams.len()],
         })
     }
 }

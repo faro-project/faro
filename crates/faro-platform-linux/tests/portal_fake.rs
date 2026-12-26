@@ -60,6 +60,8 @@ struct Reading {
     opened: AtomicU32,
     /// Nodes that give no picture.
     dark: Mutex<Vec<u32>>,
+    /// Nodes that only a new share could bring back.
+    stalled: Mutex<Vec<u32>>,
     /// Why the readers have ended, if they have.
     ended: Mutex<Option<String>>,
 }
@@ -70,12 +72,13 @@ struct FakeReader {
 }
 
 impl FrameReader for FakeReader {
-    fn frames(&self) -> Vec<Result<Scaled, String>> {
+    fn frames(&self, wanted: &[bool]) -> Vec<Result<Scaled, String>> {
         let dark = self.reading.dark.lock().unwrap();
         self.nodes
             .iter()
-            .map(|node| {
-                if dark.contains(node) {
+            .zip(wanted)
+            .map(|(node, wanted)| {
+                if !wanted || dark.contains(node) {
                     return Err("no picture".to_owned());
                 }
                 // One pixel whose red says which node it is.
@@ -86,6 +89,11 @@ impl FrameReader for FakeReader {
                 })
             })
             .collect()
+    }
+
+    fn stalled(&self) -> Vec<bool> {
+        let stalled = self.reading.stalled.lock().unwrap();
+        self.nodes.iter().map(|n| stalled.contains(n)).collect()
     }
 
     fn ended(&self) -> Option<String> {
@@ -1012,6 +1020,7 @@ fn soon(o: &mut Options) {
         unchanged: Duration::from_millis(300),
         changed: Duration::from_secs(3),
     };
+    o.new_monitor_after = Duration::from_millis(500);
 }
 
 /// How long until a stale token is reported, by an agent that starts with
@@ -1167,6 +1176,225 @@ fn a_share_made_while_the_monitors_cannot_be_listed_forgets_none() {
     assert_eq!(share(), known.replace("\"portal\":5", "\"portal\":6"));
 }
 
+// ---- Monitors that come and go ----
+
+const OTHER: Monitor = Monitor { node: 43, ..RIGHT };
+
+/// Which monitors are in use: where, and which.
+fn in_use(shell: &FakeShell, monitors: &[(Monitor, &'static str)]) {
+    shell.with(|s| {
+        s.monitors = monitors.iter().map(|m| m.0.position).collect();
+        s.serials = monitors.iter().map(|m| m.1).collect();
+    });
+}
+
+/// A share of `shared`, with `then` in use a moment later. From then on the
+/// dialog waits for its answer.
+fn shared_then(
+    bus: &Bus,
+    shared: &[(Monitor, &'static str)],
+    then: &[(Monitor, &'static str)],
+    change: impl FnOnce(&mut Options),
+) -> (FakePortal, FakeShell, Backend) {
+    let monitors: Vec<Monitor> = shared.iter().map(|m| m.0).collect();
+    let portal = FakePortal::start(bus, &monitors);
+    let shell = FakeShell::start_as(bus, false, |_| ());
+    in_use(&shell, shared);
+    let mut b = backend(bus, None, |o| {
+        soon(o);
+        change(o);
+    });
+    let nodes: Vec<u8> = monitors.iter().map(|m| m.node as u8).collect();
+    assert_eq!(reds(&b.frames_soon()), nodes);
+    assert_eq!(b.tokens.take_outgoing(), Some(Some("token-1".to_owned())));
+    portal.with(|s| {
+        s.dialog = Dialog::Wait;
+        s.monitors = then.iter().map(|m| m.0).collect();
+    });
+    in_use(&shell, then);
+    (portal, shell, b)
+}
+
+#[test]
+fn a_monitor_that_is_unplugged_is_forgotten_until_it_is_back() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, shell, mut b) = shared_then(&bus, &[left, right], &[left], |o| {
+        o.restore_check_every = Duration::from_secs(1);
+    });
+    // The desktop would not take the token while the monitor is away: the
+    // share isn't even closed to see whether it restores.
+    let before = portal.with(|s| s.shares);
+    wait_until("it is no longer captured", || reds(&b.frames()) == [41]);
+    for _ in 0..30 {
+        assert_eq!(reds(&b.frames()), [41]);
+        assert!(b.tamper.poll().is_empty(), "nothing is wrong");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(portal.with(|s| s.shares) <= before + 1);
+    assert_eq!(portal.with(|s| s.dialogs), 1, "nobody is asked");
+    in_use(&shell, &[left, right]);
+    portal.with(|s| s.monitors = vec![LEFT, RIGHT]);
+    wait_until("it is captured again", || {
+        reds(&b.frames_soon()) == [41, 42]
+    });
+    assert_eq!(portal.with(|s| s.dialogs), 1);
+}
+
+#[test]
+fn a_monitor_plugged_in_is_asked_for_while_the_others_stay_shared() {
+    let Some(bus) = Bus::start() else { return };
+    let desktop = FakeNotifications::start(&bus);
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[left], &[left, right], |_| ());
+    portal.wait_for_dialog();
+    let selected = portal.with(|s| s.selected.last().cloned()).unwrap();
+    assert_eq!(selected.restore_token, None, "the token restores the first");
+    let (left_out, _) = Notice::LeftOut.words();
+    wait_until("they are told", || {
+        desktop.headings().last() == Some(&left_out.to_owned())
+    });
+    // Until it is answered the first share goes on, and the new monitor
+    // counts as failing.
+    assert_eq!(reds(&b.frames()), [41]);
+    assert_eq!(portal.open_sessions(), 2);
+    assert!(captures_until_failing(&mut b));
+    assert_eq!(b.tokens.take_outgoing(), None);
+
+    portal.answer(true);
+    wait_until("both are captured", || reds(&b.frames()) == [41, 42]);
+    assert_eq!(b.tokens.take_outgoing(), Some(Some("token-2".to_owned())));
+    wait_until("the first share is closed", || portal.open_sessions() == 1);
+    wait_until("the notification goes", || {
+        !desktop.with(|t| t.closed.is_empty())
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(portal.with(|s| s.dialogs), 2, "nobody is asked again");
+    assert_eq!(reds(&b.frames()), [41, 42]);
+    assert!(!captures_until_failing(&mut b));
+}
+
+#[test]
+fn a_question_outlives_the_share_beside_it() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[left], &[left, right], |_| ());
+    portal.wait_for_dialog();
+    // The first share ends alone, as when the desktop locks.
+    portal.with(|s| s.monitors = vec![LEFT]);
+    *b.reading.ended.lock().unwrap() = Some("a lock".into());
+    wait_until("the first is restored", || portal.with(|s| s.shares) >= 2);
+    *b.reading.ended.lock().unwrap() = None;
+    assert_eq!(reds(&b.frames_soon()), [41]);
+    assert_eq!(portal.with(|s| s.dialogs), 2, "one question, still there");
+    portal.with(|s| s.monitors = vec![LEFT, RIGHT]);
+    portal.answer(true);
+    wait_until("both are captured", || reds(&b.frames()) == [41, 42]);
+}
+
+#[test]
+fn a_monitor_the_member_will_not_share_costs_the_others_nothing() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, shell, mut b) = shared_then(&bus, &[left], &[left, right], |_| ());
+    let stays = |b: &mut Backend| {
+        for _ in 0..30 {
+            assert_eq!(reds(&b.frames()), [41]);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(b.capture.permission_state(), PermissionState::Granted);
+        assert_eq!(b.tokens.take_outgoing(), None, "the token is kept");
+        wait_until("one share is open", || portal.open_sessions() == 1);
+    };
+    portal.wait_for_dialog();
+    portal.answer(false);
+    stays(&mut b);
+    assert_eq!(portal.with(|s| s.dialogs), 2, "not asked again so soon");
+
+    // The need is over, and a new one begins. This time they agree, and
+    // choose the same monitor again.
+    in_use(&shell, &[left]);
+    std::thread::sleep(Duration::from_secs(2));
+    in_use(&shell, &[left, right]);
+    portal.with(|s| s.monitors = vec![LEFT]);
+    portal.wait_for_dialog();
+    portal.answer(true);
+    stays(&mut b);
+    // The token still brings the first one back.
+    portal.stop_sharing();
+    wait_until("the first token is used", || {
+        portal.with(|s| s.selected.last().unwrap().restore_token.clone())
+            == Some("token-1".to_owned())
+    });
+    assert_eq!(reds(&b.frames_soon()), [41]);
+}
+
+#[test]
+fn a_second_share_that_is_not_remembered_leaves_the_first_ones_token() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[left], &[left, right], |_| ());
+    portal.wait_for_dialog();
+    portal.with(|s| s.version = 3);
+    portal.answer(true);
+    wait_until("both are captured", || reds(&b.frames()) == [41, 42]);
+    assert_eq!(b.tokens.take_outgoing(), None);
+    assert_eq!(b.tokens.current().flatten(), Some("token-1".to_owned()));
+}
+
+#[test]
+fn a_monitor_in_the_place_of_a_shared_one_is_not_taken_for_it() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right, other) = ((LEFT, "l"), (RIGHT, "r"), (OTHER, "o"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[left, right], &[left, other], |_| ());
+    portal.wait_for_dialog();
+    // The last picture of the one that is gone is not handed out.
+    assert_eq!(reds(&b.frames()), [41]);
+    assert!(captures_until_failing(&mut b));
+    portal.answer(true);
+    wait_until("the other one is captured", || {
+        reds(&b.frames()) == [41, 43]
+    });
+}
+
+#[test]
+fn a_share_none_of_whose_monitors_is_left_is_made_again() {
+    let Some(bus) = Bus::start() else { return };
+    let (right, other) = ((RIGHT, "r"), (OTHER, "o"));
+    let (portal, _shell, mut b) = shared_then(&bus, &[right], &[other], |_| ());
+    // GNOME refuses such a token.
+    portal.with(|s| s.valid_tokens.clear());
+    portal.wait_for_dialog();
+    let used = portal.with(|s| s.selected.last().unwrap().restore_token.clone());
+    assert_eq!(used, Some("token-1".to_owned()), "the token's rules apply");
+    fails_with(&mut b, ASKING_AFTER_CHANGE);
+    portal.answer(true);
+    assert_eq!(reds(&b.frames_soon()), [43]);
+    let signals = b.tamper.poll();
+    assert!(!signals.contains(&TamperSignal::WaylandTokenLost));
+}
+
+#[test]
+fn one_stream_that_stops_has_the_share_made_again_once() {
+    let Some(bus) = Bus::start() else { return };
+    let (left, right) = ((LEFT, "l"), (RIGHT, "r"));
+    let both = [left, right];
+    let (portal, _shell, mut b) = shared_then(&bus, &both, &both, |_| ());
+    b.reading.dark.lock().unwrap().push(42);
+    b.reading.stalled.lock().unwrap().push(42);
+    wait_until("the share is made again", || portal.with(|s| s.shares) == 2);
+    assert_eq!(b.capture.permission_state(), PermissionState::Granted);
+    // It didn't help. The other monitor isn't made to pay for it.
+    b.frames_soon();
+    for _ in 0..40 {
+        assert_eq!(reds(&b.frames()), [41]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(portal.with(|s| s.shares), 2);
+    assert_eq!(portal.with(|s| s.dialogs), 1);
+    assert!(captures_until_failing(&mut b), "it is reported");
+}
+
 // ---- What the member is told ----
 
 #[test]
@@ -1197,6 +1425,7 @@ fn the_member_is_told_what_the_dialog_is() {
     portal.stop_sharing();
     let (again, _) = Notice::AskingAgain.words();
     wait_until("the desktop asks again", || desktop.headings().len() == 3);
+    // In the place of the one before, though that question is still open.
     assert_eq!(desktop.with(|t| t.shown[2].clone()), (again.to_owned(), 2));
 }
 
@@ -1233,6 +1462,7 @@ fn notifications_that_hang_do_not_hold_up_the_end() {
     });
     portal.with(|s| {
         s.valid_tokens.insert("held".to_owned());
+        s.dialog = Dialog::Wait;
     });
     let ends_soon = |b: Backend| {
         let started = Instant::now();

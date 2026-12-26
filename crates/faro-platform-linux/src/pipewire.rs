@@ -291,8 +291,9 @@ mod imp {
         Renew(Vec<usize>),
         /// Stop waiting for these: whatever they are at, they go on.
         Resume,
-        /// Answer with the newest picture of every stream, in order.
-        Capture(mpsc::Sender<Vec<Result<Scaled, String>>>),
+        /// Answer with the newest picture of each of these streams, in
+        /// order, and an error for the others.
+        Capture(Vec<bool>, mpsc::Sender<Vec<Result<Scaled, String>>>),
         Quit,
     }
 
@@ -650,7 +651,7 @@ mod imp {
 
         /// Have old pictures sent again: afterwards each is new, or its
         /// stream counts as silent.
-        fn renew(&self) -> Result<(), String> {
+        fn renew(&self, wanted: &[bool]) -> Result<(), String> {
             let asked = Instant::now();
             let old: Vec<usize> = {
                 let state = self.status.lock();
@@ -658,7 +659,7 @@ mod imp {
                     !s.closed && s.came.is_some_and(|came| came.elapsed() >= self.fresh_for)
                 };
                 (0..self.streams)
-                    .filter(|&i| old(&state.streams[i]))
+                    .filter(|&i| wanted[i] && old(&state.streams[i]))
                     .collect()
             };
             if old.is_empty() {
@@ -675,11 +676,18 @@ mod imp {
             }
             self.send(Command::Resume)?;
             let mut state = self.status.lock();
+            for &i in &old {
+                let seen = &mut state.streams[i];
+                seen.renews |= is_new(seen) && !seen.closed;
+            }
+            // One compositor sends them all.
+            let known = state.streams.iter().any(|s| s.renews);
             for i in old {
                 let seen = &mut state.streams[i];
                 if is_new(seen) {
-                    seen.renews = !seen.closed;
-                } else if seen.renews || !seen.streaming {
+                    continue;
+                }
+                if known || !seen.streaming {
                     seen.silent = true;
                 } else {
                     // Whether this compositor does that at all isn't known.
@@ -690,11 +698,11 @@ mod imp {
             Ok(())
         }
 
-        fn ask(&self) -> Result<Vec<Result<Scaled, String>>, String> {
+        fn ask(&self, wanted: &[bool]) -> Result<Vec<Result<Scaled, String>>, String> {
             self.alive()?;
-            self.renew()?;
+            self.renew(wanted)?;
             let (tx, rx) = mpsc::channel();
-            self.send(Command::Capture(tx))?;
+            self.send(Command::Capture(wanted.to_vec(), tx))?;
             let mut frames = rx
                 .recv_timeout(CAPTURE_WAIT)
                 .map_err(|_| "the PipeWire thread did not answer".to_owned())?;
@@ -710,15 +718,25 @@ mod imp {
         /// given to [`Self::open`], each at its final size. A stream that
         /// has nothing to give is an error of its own.
         pub fn frames(&self) -> Vec<Result<Scaled, String>> {
+            self.frames_of(&vec![true; self.streams])
+        }
+
+        /// [`Self::frames`], reading only the streams that are `wanted`: the
+        /// others are an error, and nothing is asked of them. For a monitor
+        /// known to be gone, whose stream would be waited for in vain.
+        pub fn frames_of(&self, wanted: &[bool]) -> Vec<Result<Scaled, String>> {
+            let wanted: Vec<bool> = (0..self.streams)
+                .map(|i| wanted.get(i).copied().unwrap_or(true))
+                .collect();
             let fail = |e: String| (0..self.streams).map(|_| Err(e.clone())).collect();
             loop {
-                let frames = match self.ask() {
+                let frames = match self.ask(&wanted) {
                     Ok(f) => f,
                     Err(e) => return fail(e),
                 };
                 // Just opened: give the first pictures a moment to come.
-                let waiting =
-                    frames.iter().any(Result::is_err) && self.opened.elapsed() < FIRST_FRAME_WAIT;
+                let missing = frames.iter().zip(&wanted).any(|(f, w)| *w && f.is_err());
+                let waiting = missing && self.opened.elapsed() < FIRST_FRAME_WAIT;
                 if !waiting || self.ended().is_some() {
                     return frames;
                 }
@@ -1057,9 +1075,16 @@ mod imp {
                         }
                     }
                 }
-                Command::Capture(reply) => {
+                Command::Capture(wanted, reply) => {
                     only_the_named(&streams, &links.borrow(), &status);
-                    let frames = streams.iter().map(|(_, h)| h.borrow().frame()).collect();
+                    let frames = streams
+                        .iter()
+                        .zip(wanted)
+                        .map(|((_, held), wanted)| match wanted {
+                            true => held.borrow().frame(),
+                            false => Err("not asked for".into()),
+                        })
+                        .collect();
                     // If the asker gave up, the frames drop here, wiped.
                     let _ = reply.send(frames);
                 }

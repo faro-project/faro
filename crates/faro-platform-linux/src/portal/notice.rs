@@ -31,7 +31,7 @@ pub enum Notice {
     Asking,
     /// It is showing although the share had been allowed.
     AskingAgain,
-    /// The share leaves a monitor out.
+    /// The dialog shows because the share leaves a monitor out.
     LeftOut,
 }
 
@@ -53,8 +53,8 @@ impl Notice {
             ),
             Notice::LeftOut => (
                 "Faro can\u{2019}t see all of your screens",
-                "One of your screens isn\u{2019}t shared with Faro. When your desktop next asks \
-                 what to share, choose every screen.",
+                "One of your screens isn\u{2019}t shared with Faro. Your desktop is asking again \
+                 what to share. Choose every screen, and let it remember your choice.",
             ),
         }
     }
@@ -120,17 +120,14 @@ impl Notices {
 
     /// The dialog was answered: nothing is asked any more.
     pub async fn answered(&mut self) {
-        if let Some((Notice::Asking | Notice::AskingAgain, id)) = self.shown {
-            self.shown = None;
+        if let Some((_, id)) = self.shown.take() {
             let stopped = self.stopped.clone();
             let gone = in_time(stopped, self.call("CloseNotification", &(id,))).await;
             if !matches!(gone, Some(Ok(_))) {
                 tracing::debug!("a notification couldn't be taken away");
             }
         }
-        if self.shown.is_none() {
-            self.conn = None;
-        }
+        self.conn = None;
     }
 
     async fn notify(&mut self, notice: Notice) -> zbus::Result<u32> {

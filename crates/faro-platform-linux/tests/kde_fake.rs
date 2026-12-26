@@ -48,7 +48,7 @@ fn portal_share_helper() {
 struct PlainReader(usize);
 
 impl FrameReader for PlainReader {
-    fn frames(&self) -> Vec<Result<Scaled, String>> {
+    fn frames(&self, _wanted: &[bool]) -> Vec<Result<Scaled, String>> {
         (0..self.0)
             .map(|_| {
                 Ok(Scaled {
@@ -58,6 +58,10 @@ impl FrameReader for PlainReader {
                 })
             })
             .collect()
+    }
+
+    fn stalled(&self) -> Vec<bool> {
+        vec![false]
     }
 
     fn ended(&self) -> Option<String> {

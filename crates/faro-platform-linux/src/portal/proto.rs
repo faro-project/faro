@@ -129,36 +129,110 @@ pub fn position_id((x, y): (i32, i32)) -> u32 {
     h.max(1)
 }
 
-/// The monitors of the session that the share doesn't show (LINUX.md
-/// §6.6), as display ids: the dialog lets the member choose only some,
-/// and a monitor plugged in later is in no stream. `outputs` are the
-/// positions of the session's monitors in the desktop's layout, as the
-/// compositor gives them; mirrored monitors are one output.
+/// One part of the desktop's layout: what one monitor shows, or several
+/// that mirror each other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// Where it is, as in [`Stream::position`].
+    pub position: (i32, i32),
+    /// Which monitors show it: a number for each one's maker, model and
+    /// serial number.
+    pub monitors: Vec<u64>,
+}
+
+/// What a stream of an open share shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// Where the portal said it is.
+    pub position: Option<(i32, i32)>,
+    /// The monitors that were there when the share was opened; `None` when
+    /// that isn't known.
+    pub monitors: Option<Vec<u64>>,
+}
+
+impl Shown {
+    /// What each of `streams` shows, by the layout of the same moment.
+    pub fn of(streams: &[Stream], outputs: Option<&[Output]>) -> Vec<Shown> {
+        let at = |position| outputs?.iter().find(|o| Some(o.position) == position);
+        streams
+            .iter()
+            .map(|s| Shown {
+                position: s.position,
+                monitors: at(s.position).map(|o| o.monitors.clone()),
+            })
+            .collect()
+    }
+}
+
+/// How a share compares with the monitors there are now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Compared {
+    /// For each stream, whether its monitor is no longer in use. GNOME
+    /// leaves such a stream open, with its last picture.
+    pub gone: Vec<bool>,
+    /// The monitors no stream shows (LINUX.md §6.6), as display ids: the
+    /// dialog lets the member choose only some, and a monitor plugged in
+    /// later is in no stream.
+    pub left_out: Vec<u32>,
+}
+
+/// Compare the share's streams with the monitors there are now.
 ///
-/// With a position on every stream, an output is shared when a stream is
-/// at its position. A portal that gives no positions can only be counted:
-/// more outputs than streams leaves the surplus unshared, without saying
-/// which.
-pub fn left_out(outputs: &[(i32, i32)], streams: &[Stream]) -> Vec<u32> {
-    let mut distinct: Vec<(i32, i32)> = Vec::new();
+/// A monitor is known by what it is, not by where it stands: another one
+/// in its place isn't in the share. Two of one maker, model and serial
+/// number (some have none) are told apart by where they were. A stream
+/// whose monitor was never known is taken for whatever is at its place.
+///
+/// A portal that gives no positions can only be counted: more outputs than
+/// streams leaves the surplus unshared, without saying which.
+pub fn compare(outputs: &[Output], shown: &[Shown]) -> Compared {
+    let mut distinct: Vec<&Output> = Vec::new();
     for o in outputs {
-        if !distinct.contains(o) {
-            distinct.push(*o);
+        if !distinct.iter().any(|d| d.position == o.position) {
+            distinct.push(o);
         }
     }
-    let positions: Option<Vec<(i32, i32)>> = streams.iter().map(|s| s.position).collect();
-    match positions {
-        Some(shared) => distinct
-            .into_iter()
-            .filter(|o| !shared.contains(o))
-            .map(position_id)
-            .collect(),
-        None => distinct
-            .into_iter()
-            .skip(streams.len())
-            .map(position_id)
-            .collect(),
+    if shown.iter().any(|s| s.position.is_none()) {
+        return Compared {
+            gone: vec![false; shown.len()],
+            left_out: distinct
+                .iter()
+                .skip(shown.len())
+                .map(|o| position_id(o.position))
+                .collect(),
+        };
     }
+    let mut gone = vec![true; shown.len()];
+    let mut taken = vec![false; distinct.len()];
+    let same_place = |s: &Shown, o: &Output| s.position == Some(o.position);
+    let same_monitor = |s: &Shown, o: &Output| match &s.monitors {
+        None => same_place(s, o),
+        Some(m) => m.iter().any(|m| o.monitors.contains(m)),
+    };
+    for in_place in [true, false] {
+        for (s, gone) in shown.iter().zip(&mut gone).filter(|(_, gone)| **gone) {
+            let found = distinct.iter().zip(&taken).position(|(o, taken)| {
+                !taken && same_monitor(s, o) && (!in_place || same_place(s, o))
+            });
+            if let Some(i) = found {
+                taken[i] = true;
+                *gone = false;
+            }
+        }
+    }
+    // One picture is all of a place, also when several streams show it.
+    for (s, gone) in shown.iter().zip(&mut gone) {
+        *gone &= !distinct
+            .iter()
+            .any(|o| same_place(s, o) && same_monitor(s, o));
+    }
+    let left_out = distinct
+        .iter()
+        .zip(&taken)
+        .filter(|(_, taken)| !**taken)
+        .map(|(o, _)| position_id(o.position))
+        .collect();
+    Compared { gone, left_out }
 }
 
 /// The streams of an answer the agent reads: the monitors, at most
@@ -191,26 +265,68 @@ pub fn display_ids(streams: &[Stream]) -> Vec<u32> {
 mod tests {
     use super::*;
 
+    fn output(position: (i32, i32), monitor: u64) -> Output {
+        Output {
+            position,
+            monitors: vec![monitor],
+        }
+    }
+
     #[test]
     fn a_monitor_no_stream_shows_is_left_out() {
-        let both = [(0, 0), (1920, 0)];
+        let both = [output((0, 0), 7), output((1920, 0), 8)];
         let left = stream(1, Some((0, 0)));
         let right = stream(2, Some((1920, 0)));
-        assert!(left_out(&both, &[left, right]).is_empty());
+        let now = |outputs: &[Output], streams: &[Stream]| {
+            compare(outputs, &Shown::of(streams, Some(&both)))
+        };
+        let all = now(&both, &[left, right]);
+        assert_eq!((all.gone, all.left_out), (vec![false; 2], vec![]));
         // Only the left one was chosen in the dialog: the right one's id
         // is the one its stream would have had.
-        assert_eq!(left_out(&both, &[left]), vec![right.display_id(0)]);
+        assert_eq!(now(&both, &[left]).left_out, vec![right.display_id(0)]);
         // Mirrored monitors are one output, and one stream is all of it.
-        assert!(left_out(&[(0, 0), (0, 0)], &[left]).is_empty());
-        // A monitor moved in the layout since the share was made is not
-        // where any stream says: unshared until the share is made again.
-        assert_eq!(left_out(&[(0, 0), (0, 1080)], &[left, right]).len(), 1);
+        let mirrored = Output {
+            position: (0, 0),
+            monitors: vec![7, 8],
+        };
+        let one = now(std::slice::from_ref(&mirrored), &[left]);
+        assert_eq!((one.gone, one.left_out), (vec![false], vec![]));
         // No positions from the portal: only the count can be compared.
         let unplaced = [stream(1, None), stream(2, None)];
-        assert!(left_out(&both, &unplaced).is_empty());
-        assert_eq!(left_out(&both, &unplaced[..1]).len(), 1);
-        // The compositor not asked (or not answering) says nothing.
-        assert!(left_out(&[], &unplaced).is_empty());
+        assert!(now(&both, &unplaced).left_out.is_empty());
+        assert_eq!(now(&both, &unplaced[..1]).left_out.len(), 1);
+        // The compositor lists none.
+        assert!(now(&[], &unplaced).left_out.is_empty());
+    }
+
+    #[test]
+    fn a_monitor_is_known_by_what_it_is() {
+        let left = stream(1, Some((0, 0)));
+        let right = stream(2, Some((1920, 0)));
+        let both = [output((0, 0), 7), output((1920, 0), 8)];
+        let shown = Shown::of(&[left, right], Some(&both));
+        // The right one is unplugged, and comes back.
+        assert_eq!(compare(&both[..1], &shown).gone, vec![false, true]);
+        assert_eq!(compare(&both, &shown).gone, vec![false, false]);
+        // The left one is, and the right one moves to its place.
+        let moved = compare(&[output((0, 0), 8)], &shown);
+        assert_eq!((moved.gone, moved.left_out), (vec![true, false], vec![]));
+        // Another one in the right one's place is not in the share.
+        let swapped = compare(&[both[0].clone(), output((1920, 0), 9)], &shown);
+        assert_eq!(swapped.gone, vec![false, true]);
+        assert_eq!(swapped.left_out, vec![right.display_id(0)]);
+        // The two trade places: nobody is missing.
+        let traded = compare(&[output((0, 0), 8), output((1280, 0), 7)], &shown);
+        assert_eq!((traded.gone, traded.left_out), (vec![false; 2], vec![]));
+        // Two that can't be told apart are, by where they were.
+        let twins = [output((0, 0), 7), output((1920, 0), 7)];
+        let shown = Shown::of(&[left, right], Some(&twins));
+        assert_eq!(compare(&twins[1..], &shown).gone, vec![true, false]);
+        // The layout wasn't known when the share was made: by place alone.
+        let shown = Shown::of(&[left, right], None);
+        let now = compare(&[output((0, 0), 9)], &shown);
+        assert_eq!((now.gone, now.left_out), (vec![false, true], vec![]));
     }
 
     fn stream(node: u32, position: Option<(i32, i32)>) -> Stream {

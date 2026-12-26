@@ -363,6 +363,25 @@ fn an_old_picture_is_sent_again_before_it_is_handed_out() {
 }
 
 #[test]
+fn a_monitor_that_never_answered_is_measured_by_the_others() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let (still, frozen) = (grey(&daemon, 10), grey(&daemon, 20));
+    let fresh_for = Duration::from_secs(1);
+    let reader = open(&daemon, &[still.node, frozen.node], fresh_for);
+    read_until(&reader, "both", Duration::from_secs(5), |l| {
+        *l == [Ok(10), Ok(20)]
+    });
+    still.sends(Sends::AtStart);
+    frozen.sends(Sends::Nothing);
+    std::thread::sleep(fresh_for);
+    let levels: Vec<_> = reader.frames().iter().map(level).collect();
+    assert_eq!(levels[0], Ok(10));
+    assert!(levels[1].is_err(), "{levels:?}");
+}
+
+#[test]
 fn a_still_screen_of_a_compositor_that_sends_nothing_again_is_no_failure() {
     let Some(daemon) = Daemon::start() else {
         return;

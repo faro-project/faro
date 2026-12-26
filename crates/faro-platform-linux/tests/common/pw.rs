@@ -104,7 +104,7 @@ impl Daemon {
     }
 
     /// Start a real WirePlumber on it, which ends without a session bus.
-    /// `None` when it isn't installed.
+    /// `None` when it isn't installed and this isn't CI.
     pub fn session_manager(&self, bus: &str) -> Option<SessionManager> {
         let mut command = Command::new("wireplumber");
         super::die_with_the_test(&mut command);
@@ -112,6 +112,10 @@ impl Daemon {
         match command.env("DBUS_SESSION_BUS_ADDRESS", bus).spawn() {
             Ok(child) => Some(SessionManager(child)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "wireplumber is not installed, and its test must run in CI"
+                );
                 eprintln!("skipped: wireplumber is not installed (apt install wireplumber)");
                 None
             }

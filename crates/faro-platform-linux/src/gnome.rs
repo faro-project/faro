@@ -326,6 +326,7 @@ mod backend {
     use super::*;
     use crate::front::{name_changes, owner_of, pause, FrontWindow, Latest, Worker};
     use crate::layout::{GNOME_EXTENSION_UUID, SHELL_INTERFACE};
+    use crate::portal::proto::Output;
     use crate::session::SessionFacts;
 
     /// How the backend is set up. [`Default`] is what the agent uses, with
@@ -498,12 +499,9 @@ mod backend {
     /// The session's monitors in use, as GNOME lists them.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub(crate) struct Layout {
-        /// Where each is, in the coordinates the screen-cast portal uses for
-        /// its streams; mirrored monitors are one entry.
-        pub positions: Vec<(i32, i32)>,
-        /// Which ones they are: a number for each one's maker, model and
-        /// serial number.
-        pub monitors: Vec<u64>,
+        /// Each part of the desktop that a monitor shows, in the coordinates
+        /// the screen-cast portal uses for its streams.
+        pub outputs: Vec<Output>,
     }
 
     /// FNV-1a of what GNOME's portal knows a monitor by when it restores a
@@ -625,8 +623,13 @@ mod backend {
                 .deserialize()
                 .map_err(|e| NotAsked::Other(format!("GetCurrentState: {e}")))?;
             Ok(Layout {
-                positions: logical.iter().map(|m| (m.0, m.1)).collect(),
-                monitors: logical.iter().flat_map(|m| &m.5).map(identity).collect(),
+                outputs: logical
+                    .iter()
+                    .map(|m| Output {
+                        position: (m.0, m.1),
+                        monitors: m.5.iter().map(identity).collect(),
+                    })
+                    .collect(),
             })
         }
 
