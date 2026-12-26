@@ -46,6 +46,16 @@ test("the GNOME Shell extension turned off says what Faro can't do", () => {
 	assert.equal(bodyTitle(back, LAPTOP), "Laptop-X: Faro's GNOME Shell extension is back on");
 });
 
+test("the GNOME Shell extension that can't run blames nobody", () => {
+	const permission = 'gnome_shell_extension_unavailable';
+	const off = tamper({ signal: 'permission_revoked', permission });
+	assert.equal(bodyTitle(off, LAPTOP), "Faro's GNOME Shell extension can't run on Laptop-X");
+	assert.match(describeBody(off)[0], /can't run on this computer, so Faro can't see which app/);
+	assert.doesNotMatch(describeBody(off)[0], /turned off/);
+	const back: EventBody = { type: 'restored', signal: 'permission_revoked', permission };
+	assert.equal(bodyTitle(back, LAPTOP), "Laptop-X: Faro's GNOME Shell extension is running again");
+});
+
 test('a lost restore token says the screen needs approving again', () => {
 	assert.equal(
 		describeTamper({ signal: 'wayland_token_lost' }),

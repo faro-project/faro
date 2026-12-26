@@ -463,6 +463,8 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 		if (b.signal.permission === 'screen_cast') return `Screen sharing is off on ${device}`;
 		if (b.signal.permission === 'gnome_shell_extension')
 			return `Faro's GNOME Shell extension is off on ${device}`;
+		if (b.signal.permission === 'gnome_shell_extension_unavailable')
+			return `Faro's GNOME Shell extension can't run on ${device}`;
 		if (b.signal.permission === 'device_admin')
 			return `Faro's uninstall protection is being turned off on ${device}`;
 	}
@@ -480,6 +482,8 @@ function restoredTitle(b: Extract<EventBody, { type: 'restored' }>, device: stri
 		if (b.permission === 'screen_cast') return `${device}: screen sharing is back on`;
 		if (b.permission === 'gnome_shell_extension')
 			return `${device}: Faro's GNOME Shell extension is back on`;
+		if (b.permission === 'gnome_shell_extension_unavailable')
+			return `${device}: Faro's GNOME Shell extension is running again`;
 		if (b.permission === 'accessibility') return `${device}: Accessibility is back on`;
 		if (b.permission === 'device_admin') return `${device}: Faro's uninstall protection is back on`;
 	}
@@ -507,6 +511,10 @@ export function describeTamper(s: TamperSignal): string {
 			// Linux on GNOME's Wayland session (docs/LINUX.md §7.1, §8.2).
 			if (s.permission === 'gnome_shell_extension')
 				return "Faro's GNOME Shell extension was turned off, so Faro can't see which app is in front or block websites there.";
+			// Nobody turned it off: it is out of date for the computer's GNOME,
+			// failed, or can't tell that it is Faro asking.
+			if (s.permission === 'gnome_shell_extension_unavailable')
+				return "Faro's GNOME Shell extension can't run on this computer, so Faro can't see which app is in front.";
 			if (s.permission === 'device_admin')
 				return "Someone asked to turn off Faro's uninstall protection, so the app can now be removed from the phone.";
 			return `A permission Faro needs was turned off (${s.permission.replaceAll('_', ' ')}).`;

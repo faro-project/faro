@@ -7,8 +7,8 @@
 //!
 //! * **Allowlist.** Only the signals an agent observes in its own session
 //!   are taken ([`from_agent`]): a permission revoked (`screen_recording` or
-//!   `accessibility`, the macOS agent; `gnome_shell_extension`, the Linux
-//!   agent), a display that keeps failing to
+//!   `accessibility`, the macOS agent; `gnome_shell_extension` and
+//!   `gnome_shell_extension_unavailable`, the Linux agent), a display that keeps failing to
 //!   capture (`capture_failing`, the macOS and Windows agents' check), a
 //!   window hidden from capture, the Wayland portal token lost, and the
 //!   context signals. The ones only the service can know are refused:
@@ -40,11 +40,17 @@ pub const REFILL: Duration = Duration::from_secs(6);
 /// signal only the service raises.
 pub const REFUSED_COMPONENT: &str = "session agent: sent a signal only the service raises";
 
-/// Permission names an agent may report revoked. `gnome_shell_extension`
-/// is the Linux agent's, on GNOME (LINUX.md §7.1); a declined screen share
+/// Permission names an agent may report revoked. The two about the GNOME Shell
+/// extension are the Linux agent's: it was turned off, or it can't run
+/// (LINUX.md §7.1). A declined screen share
 /// (`screen_cast`) is the service's own conclusion from a failed capture,
 /// never taken from an agent.
-const AGENT_PERMISSIONS: &[&str] = &["screen_recording", "accessibility", "gnome_shell_extension"];
+const AGENT_PERMISSIONS: &[&str] = &[
+    "screen_recording",
+    "accessibility",
+    "gnome_shell_extension",
+    "gnome_shell_extension_unavailable",
+];
 
 /// `sig` as the service takes it from an agent, or `None` if an agent may
 /// not originate it.
@@ -213,11 +219,13 @@ mod tests {
             "never_granted is the service's to decide"
         );
         // The Linux agent's, on GNOME.
-        let extension_off = TamperSignal::PermissionRevoked {
-            permission: "gnome_shell_extension".into(),
-            never_granted: false,
-        };
-        assert_eq!(from_agent(extension_off.clone()), Some(extension_off));
+        for permission in ["gnome_shell_extension", "gnome_shell_extension_unavailable"] {
+            let revoked = TamperSignal::PermissionRevoked {
+                permission: permission.into(),
+                never_granted: false,
+            };
+            assert_eq!(from_agent(revoked.clone()), Some(revoked));
+        }
         // A declined screen share is the service's own conclusion.
         assert_eq!(
             from_agent(TamperSignal::PermissionRevoked {
