@@ -962,7 +962,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 
 - **Ten minutes for the account, not for each login** (`capture_stall.rs`, as `nobody`, with the clock moved by hand): nine minutes of captures that wait for an approval, then a new login, or a restart of the service. Both gave ten more minutes before the repair. Now allies are told in the second login. Another account has its own ten minutes, and ten captures that worked give them back, also over two logins.
 - **Notifications that hang** (`portal_fake.rs`, as `nobody`): an agent told to stop waited two seconds for them, longer than it has, before it closed the share. Now it closes it at once.
-- No headless desktop was run for these two: neither changes what is said to the desktop.
+- **On the GNOME rig,** as uid 1000, `rigs/gnome-share.sh` with `left_out` and `unknown_token`, once: both passed, with GNOME showing the notifications. The other cases and the installed service were not run again, and the count over logins has not run with a real agent.
 
 **Not run for any of these:** a real lock screen on a real seat, where the shell makes the call itself, and so how long after it the lock shows on a slow computer; a lock with a password; sleep and wake; a dock, a real monitor or a real update, so whether an update refuses a token; the ten minutes at their full length; KDE's portal; other versions of GNOME or of the portal.
 
