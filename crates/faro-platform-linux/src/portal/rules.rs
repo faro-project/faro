@@ -33,6 +33,14 @@
 //! why, and the service doesn't count them. A share revoked with nothing
 //! changed is reported at once, as before.
 //!
+//! An agent that starts anew, at each login, begins its ten minutes anew.
+//! The service does not: it keeps count for the account over all its logins
+//! (`ASKING_MAX_MS` in its `core.rs`), and after ten minutes in all the
+//! captures that fail count, whatever the agent says of them. A member who
+//! never stays logged in for ten minutes is so reported as
+//! `capture_failing` (once enough captures failed in one login), not as
+//! `wayland_token_lost`.
+//!
 //! **Only time in use counts** ([`crate::session::SessionFacts`]): nobody
 //! can answer a dialog behind a lock screen or while the computer sleeps.
 //!

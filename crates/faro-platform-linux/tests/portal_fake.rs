@@ -1222,6 +1222,58 @@ fn the_member_is_told_of_no_dialog_that_does_not_come() {
     wait_until("they are told", || desktop.headings() == [asking]);
 }
 
+/// The agent has a second and a half to end, and the share is closed in it.
+#[test]
+fn notifications_that_hang_do_not_hold_up_the_end() {
+    let Some(bus) = Bus::start() else { return };
+    let desktop = FakeNotifications::start(&bus);
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let shell = FakeShell::start_as(&bus, false, |s| {
+        s.monitors = vec![LEFT.position, RIGHT.position];
+    });
+    portal.with(|s| {
+        s.valid_tokens.insert("held".to_owned());
+    });
+    let ends_soon = |b: Backend| {
+        let started = Instant::now();
+        drop(b);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1000), "{took:?}");
+    };
+    let (left_out, _) = Notice::LeftOut.words();
+
+    // A monitor is left out from the start.
+    desktop.with(|t| t.hangs = true);
+    let b = backend(&bus, Some("held"), soon);
+    wait_until("they are told", || desktop.headings() == [left_out]);
+    ends_soon(b);
+    assert_eq!(portal.with(|s| s.closed), 1);
+
+    // It is plugged in later.
+    shell.with(|s| {
+        s.monitors.pop();
+    });
+    let mut b = backend(&bus, Some("token-1"), soon);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    shell.with(|s| s.monitors.push(RIGHT.position));
+    wait_until("they are told", || desktop.headings().len() == 2);
+    ends_soon(b);
+    assert_eq!(portal.with(|s| s.closed), 2);
+
+    // The one about the dialog is being taken away.
+    desktop.with(|t| t.hangs = false);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let b = backend(&bus, None, soon);
+    portal.wait_for_dialog();
+    wait_until("they are told", || desktop.headings().len() == 3);
+    // Until its number is known.
+    std::thread::sleep(Duration::from_millis(100));
+    desktop.with(|t| t.hangs = true);
+    portal.answer(true);
+    wait_until("it is taken away", || desktop.with(|t| t.closed == [3]));
+    ends_soon(b);
+}
+
 // ---- The helper process ----
 
 /// Whether `pid` still runs (one that has ended and waits to be collected

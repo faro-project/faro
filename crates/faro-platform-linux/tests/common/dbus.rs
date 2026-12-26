@@ -636,6 +636,8 @@ pub struct Told {
     /// The heading of each, in order, and which one it replaced.
     pub shown: Vec<(String, u32)>,
     pub closed: Vec<u32>,
+    /// What comes is noted, and never answered.
+    pub hangs: bool,
 }
 
 struct Notifications(Arc<Mutex<Told>>);
@@ -643,7 +645,7 @@ struct Notifications(Arc<Mutex<Told>>);
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
     #[allow(clippy::too_many_arguments)]
-    fn notify(
+    async fn notify(
         &self,
         _app: String,
         replaces: u32,
@@ -654,13 +656,26 @@ impl Notifications {
         _hints: HashMap<String, OwnedValue>,
         _expires: i32,
     ) -> u32 {
-        let mut told = self.0.lock().unwrap();
-        told.shown.push((heading, replaces));
-        told.shown.len() as u32
+        let (id, hangs) = {
+            let mut told = self.0.lock().unwrap();
+            told.shown.push((heading, replaces));
+            (told.shown.len() as u32, told.hangs)
+        };
+        if hangs {
+            std::future::pending::<()>().await;
+        }
+        id
     }
 
-    fn close_notification(&self, id: u32) {
-        self.0.lock().unwrap().closed.push(id);
+    async fn close_notification(&self, id: u32) {
+        let hangs = {
+            let mut told = self.0.lock().unwrap();
+            told.closed.push(id);
+            told.hangs
+        };
+        if hangs {
+            std::future::pending::<()>().await;
+        }
     }
 }
 

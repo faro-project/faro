@@ -58,6 +58,12 @@
 //! * On KDE nothing says which monitors the session has, so a monitor
 //!   left out of the dialog is not noticed there. On GNOME it is
 //!   reported, but the dialog is not brought back to add it (§6.6).
+//! * A monitor swapped for another at the same place (a dock at the desk,
+//!   say). GNOME leaves the share of the one that is gone open, and its
+//!   last picture is handed out as a good capture until the share ends: at
+//!   the next lock, or when it is next restored on purpose
+//!   ([`rules::RESTORE_CHECK_EVERY`]). The check for monitors left out goes
+//!   by place, and sees none missing.
 //! * Faro's own window explaining the dialog before it shows (task T16a):
 //!   a desktop notification stands in for it (`notice`).
 //! * The check of who owns the portal's name (§5.4, task T18).
@@ -460,7 +466,7 @@ mod backend {
             tokens,
             rules: Rules::new(),
             known: Known::new(&options),
-            notices: Notices::new(options.bus_address.clone()),
+            notices: Notices::new(options.bus_address.clone(), stopped.clone()),
             last: options.setup_file.as_deref().and_then(Setup::load),
             changes: options.facts.changes(),
             options,
@@ -796,10 +802,7 @@ mod backend {
             };
             // Not before: a desktop that can't ask is not about to.
             if token.is_none() {
-                tokio::select! {
-                    () = self.notices.show(Notice::Asking) => {}
-                    () = &mut cut_off => return Ok(None),
-                }
+                self.notices.show(Notice::Asking).await;
             }
             let changed = match &self.last {
                 Some(last) => self.known.setup(asked.portal).differs_from(last),
@@ -839,10 +842,7 @@ mod backend {
                         desktop_changed = changed,
                         "the desktop is asking to share the screen again although it had been allowed"
                     );
-                    tokio::select! {
-                        () = self.notices.show(Notice::AskingAgain) => {}
-                        () = &mut cut_off => return Ok(None),
-                    }
+                    self.notices.show(Notice::AskingAgain).await;
                 }
             };
             drop(answer);

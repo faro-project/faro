@@ -6,11 +6,14 @@
 //!
 //! It is a help and nothing more: who can't be told is asked all the same,
 //! and whatever goes wrong is only logged. Each kind is shown at most once
-//! in [`AGAIN_AFTER`].
+//! in [`AGAIN_AFTER`]. An agent told to stop waits for none of it: the
+//! share still has to be closed, and the agent has a second and a half.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
 use zbus::zvariant::Value;
 
 pub const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -67,11 +70,27 @@ pub struct Notices {
     /// The desktop's number for the last one shown.
     shown: Option<(Notice, u32)>,
     last: [Option<Instant>; Notice::ALL],
+    /// Becomes true when the agent is to stop.
+    stopped: watch::Receiver<bool>,
+}
+
+/// What `call` came to within [`LIMIT`]; `None`: no answer in time, or told
+/// to stop.
+async fn in_time<T>(
+    mut stopped: watch::Receiver<bool>,
+    call: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        answer = tokio::time::timeout(LIMIT, call) => answer.ok(),
+        // A receiver whose sender is gone counts.
+        _ = stopped.wait_for(|s| *s) => None,
+    }
 }
 
 impl Notices {
-    pub fn new(bus_address: Option<String>) -> Notices {
+    pub fn new(bus_address: Option<String>, stopped: watch::Receiver<bool>) -> Notices {
         Notices {
+            stopped,
             bus_address,
             conn: None,
             shown: None,
@@ -86,13 +105,13 @@ impl Notices {
             return;
         }
         *last = Some(Instant::now());
-        match tokio::time::timeout(LIMIT, self.notify(notice)).await {
-            Ok(Ok(id)) => self.shown = Some((notice, id)),
-            Ok(Err(e)) => {
+        match in_time(self.stopped.clone(), self.notify(notice)).await {
+            Some(Ok(id)) => self.shown = Some((notice, id)),
+            Some(Err(e)) => {
                 tracing::info!(error = %e, ?notice, "the desktop shows no notifications");
                 self.conn = None;
             }
-            Err(_) => {
+            None => {
                 tracing::info!(?notice, "the desktop didn't show a notification in time");
                 self.conn = None;
             }
@@ -103,8 +122,9 @@ impl Notices {
     pub async fn answered(&mut self) {
         if let Some((Notice::Asking | Notice::AskingAgain, id)) = self.shown {
             self.shown = None;
-            let gone = tokio::time::timeout(LIMIT, self.call("CloseNotification", &(id,))).await;
-            if !matches!(gone, Ok(Ok(_))) {
+            let stopped = self.stopped.clone();
+            let gone = in_time(stopped, self.call("CloseNotification", &(id,))).await;
+            if !matches!(gone, Some(Ok(_))) {
                 tracing::debug!("a notification couldn't be taken away");
             }
         }

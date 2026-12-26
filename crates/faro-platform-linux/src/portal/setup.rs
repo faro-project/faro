@@ -6,7 +6,8 @@
 //! a file, next to the agent's log in the account's home. It holds no
 //! secret. The member can change or delete it: a changed one gives them the
 //! ten minutes of [`super::rules::TOKEN_LOST_AFTER_CHANGE`] before a lost
-//! share is reported, and no more; without one nothing counts as changed.
+//! share is reported, and no more, because the service counts them for the
+//! account over all its logins; without one nothing counts as changed.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
