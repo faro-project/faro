@@ -30,8 +30,12 @@
 //!   ([`crate::front`]), but not behind one the service doesn't believe: when
 //!   it goes on asking for pictures all the same, the window is told again
 //!   ([`SessionFacts::hides_windows`]). So a false lock hides both for a
-//!   little longer than it stops the captures: one or two pictures, or a few
-//!   when it is let go and taken again all the time.
+//!   little longer than it stops the captures: from the first one or two
+//!   pictures behind it. One that is let go and taken again all the time
+//!   hides them from the first two or three, and after that from one now and
+//!   then: fewer than 1 picture in 100 at the usual pace of one a minute, up
+//!   to about 4 in 100 at the slowest, one every five minutes. A script that
+//!   sees when a picture is taken can do somewhat better (LINUX.md §7.1).
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
 //!   is idle. On GNOME and KDE the hint is never used for idle time.
