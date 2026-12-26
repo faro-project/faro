@@ -684,11 +684,14 @@ fn run_agent(
         }
     };
     let mut agent = Agent::new(config, platform).with_notice_sink(notices);
-    // The screen-cast restore token (LINUX.md §6.5): the capture backend
-    // and the loop that talks to the service share one cell.
+    // The screen-cast restore token (LINUX.md §6.5) and whether the service
+    // believes the session's locks (§7.1): the platform and the loop that
+    // talks to the service share one cell for each.
     #[cfg(target_os = "linux")]
     {
-        agent = agent.with_screen_cast_tokens(screen_cast_tokens().clone());
+        agent = agent
+            .with_screen_cast_tokens(screen_cast_tokens().clone())
+            .with_lock_belief(lock_belief().clone());
     }
     if let Some(probe) = accessibility {
         agent = agent.with_accessibility_probe(probe);
@@ -845,10 +848,20 @@ fn native_platform() -> Result<Platform, String> {
         Some(k) => tracing::info!(session_kind = %k, "graphical session"),
         None => tracing::warn!("no graphical session type in the environment"),
     }
-    Ok((
-        faro_platform_linux::LinuxPlatform::agent_platform(kind.as_ref(), screen_cast_tokens()),
-        None,
-    ))
+    let platform = faro_platform_linux::LinuxPlatform::agent_platform(
+        kind.as_ref(),
+        screen_cast_tokens(),
+        lock_belief(),
+    );
+    Ok((platform, None))
+}
+
+/// Linux: whether the service believes that the session is locked, as it
+/// last said.
+#[cfg(target_os = "linux")]
+fn lock_belief() -> &'static faro_platform::LockBelief {
+    static BELIEF: std::sync::OnceLock<faro_platform::LockBelief> = std::sync::OnceLock::new();
+    BELIEF.get_or_init(faro_platform::LockBelief::default)
 }
 
 /// Linux: where the screen-cast restore token is kept while the agent

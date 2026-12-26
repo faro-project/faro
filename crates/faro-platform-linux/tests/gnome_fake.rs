@@ -129,7 +129,7 @@ fn behind_a_lock_there_is_no_app() {
     shell.focus("zenity", "", "Another list", 0);
     settle();
     assert_eq!((front.active_app(), title(&front)), (None, None));
-    // A false one, once the service captures behind it.
+    // A false one, once the service doesn't believe it.
     lock.is_not_believed();
     assert_eq!(front.active_app().expect("an app").id, "zenity");
     assert_eq!(title(&front).as_deref(), Some("Another list"));

@@ -34,6 +34,14 @@
 //! who only watches a screen that says it is locked can't be told from
 //! nobody.
 //!
+//! * **The agent is told** whether a lock is believed ([`LockClaim::news`],
+//!   `ServiceMsg::LockBelieved`). It keeps the app in front back behind a
+//!   lock, and must give it with the pictures of one that isn't believed.
+//!   After an unlock the last word holds until there is a lock again and it
+//!   is judged. No picture is asked for behind one that is believed, so the
+//!   agent never hears "believed" on its way to a picture; if it did so when
+//!   enough was forgiven, that could fall into the two seconds in which it
+//!   hasn't told of a new lock yet.
 //! * **Where the agent can't tell the idle time** it says 0, and every lock
 //!   is unproven from its start: believed for [`unproven_max_ms`], and less
 //!   if there were others before it.
@@ -157,7 +165,20 @@ impl LockClaim {
 
     /// Whether the session counts as locked.
     pub fn believed(&self, idle_threshold_secs: u64) -> bool {
-        self.claimed && (self.idle || self.trusted() || !self.full(idle_threshold_secs))
+        self.claimed && self.believes_a_lock(idle_threshold_secs)
+    }
+
+    /// Whether this lock is believed, or, while there is none, one that began
+    /// now would be.
+    fn believes_a_lock(&self, idle_threshold_secs: u64) -> bool {
+        self.idle || self.trusted() || !self.full(idle_threshold_secs)
+    }
+
+    /// What the agent is to be told of that, if it was last told `told`
+    /// (`None`: nothing yet).
+    pub fn news(&self, told: Option<bool>, idle_threshold_secs: u64) -> Option<bool> {
+        let believed = self.believes_a_lock(idle_threshold_secs);
+        (told.is_none() || self.claimed && told != Some(believed)).then_some(believed)
     }
 
     pub fn claimed(&self) -> bool {
@@ -179,6 +200,10 @@ impl LockClaim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use faro_core::scheduler::{Decision, Scheduler, SchedulerConfig, SessionSnapshot, Trigger};
+    use faro_platform::LockBelief;
+    use faro_proto::body::Rating;
+    use rand::{rngs::StdRng, Rng as _, SeedableRng as _};
 
     const THRESHOLD: u64 = 300;
     const MINUTE: u64 = 60_000;
@@ -455,5 +480,212 @@ mod tests {
         assert!(!a.claim.believed(THRESHOLD));
         a.lock(true);
         assert!(!a.claim.believed(THRESHOLD));
+    }
+
+    /// How many pictures come without the app in front, for a script that
+    /// goes on taking the lock and letting go of it while someone works: the
+    /// real account and the real scheduler, with an agent that reads the lock
+    /// every two seconds, tells the service of it a second later, keeps the
+    /// app back behind a lock that is believed, and looks again before a
+    /// picture that would come without one (faro-agent's `run.rs`).
+    #[derive(Clone, Default)]
+    struct Script {
+        mean_secs: u32,
+        /// How long after one of the agent's reads the first lock begins.
+        phase_ms: u64,
+        /// It sees a picture being taken behind its lock, and keeps the lock
+        /// for so long then.
+        keep_ms: Option<u64>,
+        /// The time without a lock after a picture that came later than ten
+        /// seconds into one.
+        rest_ms: Option<u64>,
+        /// How long its first lock lasts, if not as long as the others.
+        first_ms: Option<u64>,
+    }
+
+    #[derive(Debug, Default)]
+    struct Pictures {
+        all: u32,
+        /// While the agent took the session for locked.
+        behind: u32,
+        without_app: u32,
+    }
+
+    impl Script {
+        /// Twenty hours of it. `next` gives how long the next lock (`true`)
+        /// or time without one lasts.
+        fn run(&self, mut next: impl FnMut(&mut StdRng, bool) -> u64) -> Pictures {
+            const STEP: u64 = 100;
+            let mut random = StdRng::seed_from_u64(self.phase_ms);
+            let config = SchedulerConfig {
+                mean_secs: self.mean_secs,
+                ..SchedulerConfig::default()
+            };
+            let mut scheduler =
+                Scheduler::new(config, StdRng::seed_from_u64(!self.phase_ms)).unwrap();
+            let mut claim = LockClaim::default();
+            let agent_s = LockBelief::default();
+            let (mut locked, mut kept, mut late) = (false, false, false);
+            let (mut toggle, mut since) = (self.phase_ms, 0);
+            // The lock as the agent read it, and what it last told.
+            let (mut read, mut told, mut named) = (false, false, true);
+            let mut look = true;
+            let mut seen = Pictures::default();
+            for now in (0..20 * 60 * MINUTE).step_by(STEP as usize) {
+                if now >= toggle {
+                    locked = !locked;
+                    (kept, since) = (false, now);
+                    toggle = now + next(&mut random, locked);
+                    if let Some(first) = self.first_ms.filter(|_| now < MINUTE && locked) {
+                        toggle = now + first;
+                    }
+                    if let Some(rest) = self.rest_ms.filter(|_| !locked && late) {
+                        toggle = now + rest;
+                    }
+                    late = false;
+                }
+                if now % 2_000 == 0 {
+                    read = locked;
+                }
+                look |= now % 2_000 == 1_000;
+                let picture = if now % 1_000 == 500 {
+                    claim.pass(1_000, THRESHOLD);
+                    if let Some(news) = claim.news(Some(agent_s.believed()), THRESHOLD) {
+                        look |= agent_s.service_said(news);
+                    }
+                    let session = SessionSnapshot {
+                        locked: claim.believed(THRESHOLD),
+                        ..SessionSnapshot::default()
+                    };
+                    matches!(scheduler.on_tick(now, &session), Decision::CaptureNow(_))
+                } else {
+                    false
+                };
+                look |= picture && !named;
+                if std::mem::take(&mut look) {
+                    if read != told {
+                        claim.changed(read);
+                    }
+                    if read != told || now % MINUTE == 1_000 {
+                        claim.report(read, 0, THRESHOLD);
+                    }
+                    told = read;
+                    let names = !(read && agent_s.believed());
+                    if names != named {
+                        scheduler.on_trigger(now, Trigger::ForegroundAppChanged);
+                    }
+                    named = names;
+                }
+                if picture {
+                    seen.all += 1;
+                    seen.behind += u32::from(read);
+                    seen.without_app += u32::from(!named);
+                    scheduler.on_result(now, Rating::Clean, false);
+                    if locked {
+                        late |= now - since > 10_000;
+                        if let Some(keep) = self.keep_ms.filter(|_| !kept) {
+                            (toggle, kept) = (now + keep, true);
+                        }
+                    }
+                }
+            }
+            seen
+        }
+
+        /// How many pictures were taken behind its locks.
+        fn hides_no_app(self, what: &str, mut next: impl FnMut(&mut StdRng, bool) -> u64) -> u32 {
+            let mut behind = 0;
+            for mean_secs in [60, 300] {
+                for phase_ms in [300, 900, 1_500] {
+                    let script = Script {
+                        mean_secs,
+                        phase_ms,
+                        ..self.clone()
+                    };
+                    let seen = script.run(&mut next);
+                    let line = format!("{what}, one every {mean_secs} s: {seen:?}");
+                    println!("{line}");
+                    assert!(seen.all > 200 && seen.without_app == 0, "{line}");
+                    behind += seen.behind;
+                }
+            }
+            behind
+        }
+    }
+
+    #[test]
+    fn no_rhythm_of_lock_and_unlock_takes_the_app_from_a_picture() {
+        let mut behind = 0;
+        for (on, off) in [
+            (3, 2),
+            (9, 11),
+            (10, 10),
+            (11, 9),
+            (12, 12),
+            (12, 1),
+            (30, 30),
+            (50, 90),
+            (60, 60),
+            (88, 88),
+            (90, 90),
+            (92, 92),
+            (92, 116),
+            (92, 300),
+            (110, 110),
+            (300, 1_200),
+            (600, 600),
+        ] {
+            let what = format!("{on} s locked and {off} s not");
+            behind += Script::default()
+                .hides_no_app(&what, |_, locked| 1_000 * if locked { on } else { off });
+        }
+        for (low, high) in [(2, 20), (8, 16), (11, 60), (60, 120), (2, 300)] {
+            let what = format!("{low} to {high} s each");
+            behind += Script::default().hides_no_app(&what, |random, _| {
+                random.gen_range(low * 1_000..high * 1_000)
+            });
+        }
+        assert!(behind > 1_000, "{behind}");
+    }
+
+    /// One that uses the account up and then keeps it at its limit, so that
+    /// the service changes its mind again and again.
+    #[test]
+    fn nor_does_a_script_at_the_limit_of_the_account() {
+        let mut behind = 0;
+        for on in [3, 10, 20, 60] {
+            for first in [640, 655, 670] {
+                for more in [0, 1] {
+                    let off = 4 * on + more;
+                    let what = format!("{first} s, then {on} s locked and {off} s not");
+                    let limit = Script {
+                        first_ms: Some(first * 1_000),
+                        ..Script::default()
+                    };
+                    behind += limit
+                        .hides_no_app(&what, |_, locked| 1_000 * if locked { on } else { off });
+                }
+            }
+        }
+        assert!(behind > 1_000, "{behind}");
+    }
+
+    /// One that sees each picture being taken, and goes by it.
+    #[test]
+    fn nor_does_a_script_that_sees_the_pictures() {
+        let mut behind = 0;
+        for (on, off) in [(9, 9), (9, 92), (93, 93)] {
+            for rest_ms in [None, Some(16 * MINUTE)] {
+                let what = format!("{on} s locked, 92 after a picture, {off} s not, {rest_ms:?}");
+                let watching = Script {
+                    keep_ms: Some(92_000),
+                    rest_ms,
+                    ..Script::default()
+                };
+                behind +=
+                    watching.hides_no_app(&what, |_, locked| 1_000 * if locked { on } else { off });
+            }
+        }
+        assert!(behind > 1_000, "{behind}");
     }
 }

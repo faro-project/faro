@@ -14,7 +14,10 @@ use faro_ipc::{
     HELLO_TIMEOUT,
 };
 use faro_platform::synthetic::{Scene, Script};
-use faro_platform::{AppInfo, BrowserContext, PermissionState, SessionChange, TamperSignal};
+use faro_platform::{
+    AgentPlatform, AppInfo, BrowserContext, ForegroundInfo, LockBelief, PermissionState,
+    SessionChange, TamperSignal,
+};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -1748,4 +1751,94 @@ async fn a_screen_cast_token_nobody_needs_is_ignored() {
     conn.send(&ServiceMsg::Ping { nonce: 7 }).await.unwrap();
     recv_until(&mut conn, |m| *m == AgentMsg::Pong { nonce: 7 }).await;
     assert_eq!(h.exit_after_stop().await.unwrap(), ExitReason::Stopped);
+}
+
+/// A platform that keeps the app back behind a lock that is believed, as
+/// Linux's does. It takes a while to answer, and by what was so when it was
+/// asked.
+struct KeptBack(Script, LockBelief);
+
+impl ForegroundInfo for KeptBack {
+    fn active_app(&self) -> Option<AppInfo> {
+        let hidden = self.0.with(|s| s.locked) && self.1.believed();
+        std::thread::sleep(Duration::from_millis(200));
+        self.0.with(|s| s.app.clone()).filter(|_| !hidden)
+    }
+
+    fn window_title(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The apps the agent names until the next picture, that one included.
+async fn named_until_frames(conn: &mut Conn) -> Vec<bool> {
+    let (before, _) = recv_until(conn, is_frames).await;
+    before
+        .iter()
+        .filter_map(|m| match m {
+            AgentMsg::Foreground { app, .. } => Some(app.is_some()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The service rates a picture with the last app it was told (Linux,
+/// docs/LINUX.md §7.1). So the app comes before the picture when a lock is no
+/// longer believed or was let go, without waiting for the next poll.
+#[tokio::test]
+async fn a_picture_never_comes_before_the_app_it_needs() {
+    let dir = private_dir();
+    let path = agent_endpoint(&dir);
+    let server = IpcServer::bind(&path, AllowSameUser).expect("bind");
+    let (script, belief) = (Script::new(), LockBelief::default());
+    script.with(|s| s.locked = true);
+    let mut cfg = config(&path);
+    // Only what the loop does of its own accord.
+    cfg.poll_interval = Duration::from_secs(3_600);
+    let platform = AgentPlatform {
+        foreground: Box::new(KeptBack(script.clone(), belief.clone())),
+        ..script.platform()
+    };
+    let agent = Agent::new(cfg, platform).with_lock_belief(belief.clone());
+    let (stop, stopped) = oneshot::channel::<()>();
+    let agent = tokio::spawn(agent.run(async move {
+        let _ = stopped.await;
+    }));
+    let capture = ServiceMsg::CaptureNow {
+        reason: CaptureReason::Scheduled,
+    };
+    let believed = |believed| ServiceMsg::LockBelieved { believed };
+
+    // Told while the first look is still under way: that one is not enough.
+    let (mut conn, _) = accept(&server).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    conn.send(&believed(false)).await.unwrap();
+    conn.send(&capture).await.unwrap();
+    assert_eq!(named_until_frames(&mut conn).await, [false, true]);
+    // There is an app: no other look is needed.
+    conn.send(&capture).await.unwrap();
+    assert_eq!(named_until_frames(&mut conn).await, [false; 0]);
+    // Believed again: kept back at once.
+    conn.send(&believed(true)).await.unwrap();
+    let foreground = |m: &AgentMsg| matches!(m, AgentMsg::Foreground { app: None, .. });
+    recv_until(&mut conn, foreground).await;
+    // Let go since the last look.
+    script.with(|s| s.locked = false);
+    conn.send(&capture).await.unwrap();
+    assert_eq!(named_until_frames(&mut conn).await, [true]);
+
+    // Another connection starts with a lock that is believed.
+    conn.send(&believed(false)).await.unwrap();
+    conn.send(&capture).await.unwrap();
+    named_until_frames(&mut conn).await;
+    assert!(!belief.believed());
+    drop(conn);
+    script.with(|s| s.locked = true);
+    let (mut conn, _) = accept(&server).await;
+    recv_until(&mut conn, foreground).await;
+    assert!(belief.believed());
+
+    let _ = stop.send(());
+    recv_until(&mut conn, |m| matches!(m, AgentMsg::Goodbye)).await;
+    agent.await.unwrap().unwrap();
 }

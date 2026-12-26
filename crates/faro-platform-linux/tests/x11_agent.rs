@@ -19,7 +19,7 @@ use faro_ipc::{
     accept_agent, AgentMsg, AllowSameUser, CaptureReason, IpcServer, ServiceConnection, ServiceMsg,
     WirePermissionState, WirePixelFormat, HELLO_TIMEOUT,
 };
-use faro_platform::AgentPlatform;
+use faro_platform::{AgentPlatform, LockBelief};
 use faro_platform_linux::x11::{self, Display, X11Session};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -43,7 +43,10 @@ async fn recv_until(conn: &mut Conn, mut want: impl FnMut(&AgentMsg) -> bool) ->
 type Running = tokio::task::JoinHandle<Result<ExitReason, faro_agent::AgentError>>;
 
 /// The agent with `platform`, connected to a stand-in service.
-async fn start(platform: AgentPlatform) -> (Conn, tokio::sync::oneshot::Sender<()>, Running) {
+async fn start(
+    platform: AgentPlatform,
+    belief: LockBelief,
+) -> (Conn, tokio::sync::oneshot::Sender<()>, Running) {
     // A private directory for the socket, as `faro-ipc` insists.
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
@@ -60,9 +63,13 @@ async fn start(platform: AgentPlatform) -> (Conn, tokio::sync::oneshot::Sender<(
         max: Duration::from_millis(200),
     };
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let agent = tokio::spawn(Agent::new(cfg, platform).run(async move {
-        let _ = stop_rx.await;
-    }));
+    let agent = tokio::spawn(
+        Agent::new(cfg, platform)
+            .with_lock_belief(belief)
+            .run(async move {
+                let _ = stop_rx.await;
+            }),
+    );
 
     let mut service = tokio::time::timeout(WAIT, ipc.accept())
         .await
@@ -82,18 +89,28 @@ async fn next_foreground(service: &mut Conn) -> (Option<String>, Option<String>)
     (app.and_then(|a| a.name), title)
 }
 
-/// Ask for a picture, and wait until it is there.
-async fn capture(service: &mut Conn) {
+/// Ask for a picture. What the agent said of the front window before it,
+/// last of all.
+async fn named_with_a_picture(service: &mut Conn) -> Option<(Option<String>, Option<String>)> {
     let ask = ServiceMsg::CaptureNow {
         reason: CaptureReason::Scheduled,
     };
     service.send(&ask).await.expect("ask for a capture");
-    recv_until(service, |m| matches!(m, AgentMsg::Frames { .. })).await;
+    let mut named = None;
+    recv_until(service, |m| {
+        if let AgentMsg::Foreground { app, title } = m {
+            named = Some((app.clone().and_then(|a| a.name), title.clone()));
+        }
+        matches!(m, AgentMsg::Frames { .. })
+    })
+    .await;
+    named
 }
 
 /// One command makes logind say "locked" while the member works. The service
 /// stops believing that in the end and asks for pictures again (its
-/// `lock_claim.rs`); the app and the title must come back with them.
+/// `lock_claim.rs`), and says so first; the app and the title must come back
+/// with the first of them.
 #[test]
 fn a_lock_the_service_does_not_believe_hides_no_app() {
     let (Some(server), Some(lock)) = (Xvfb::start("800x600x24"), Lock::start()) else {
@@ -104,19 +121,31 @@ fn a_lock_the_service_does_not_believe_hides_no_app() {
     set_active(&conn, root, window);
     let display = Display::new(Some(server.display.clone()));
     let session = X11Session::with(display.clone(), Some("c1"), lock.options());
+    let belief = LockBelief::default();
+    session.facts().believed_as(belief.clone());
     let platform = x11::agent_platform_with(display, session);
     let window = (Some("notes".into()), Some("Shopping list".into()));
 
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     rt.block_on(async {
-        let (mut service, stop, agent) = start(platform).await;
+        let (mut service, stop, agent) = start(platform, belief).await;
         assert_eq!(next_foreground(&mut service).await, window);
         tokio::task::block_in_place(|| lock.set(true));
         assert_eq!(next_foreground(&mut service).await, (None, None));
-        capture(&mut service).await;
-        lock.pass(Duration::from_secs(10));
-        capture(&mut service).await;
-        assert_eq!(next_foreground(&mut service).await, window);
+        // A picture asked for as the news of the lock was on its way.
+        assert_eq!(named_with_a_picture(&mut service).await, None);
+        let not_believed = ServiceMsg::LockBelieved { believed: false };
+        service.send(&not_believed).await.expect("say so");
+        assert_eq!(named_with_a_picture(&mut service).await, Some(window));
+        // Let go and taken again: still named.
+        for locked in [false, true] {
+            tokio::task::block_in_place(|| lock.set(locked));
+            assert_eq!(named_with_a_picture(&mut service).await, None);
+        }
+        // It is believed again.
+        let believed = ServiceMsg::LockBelieved { believed: true };
+        service.send(&believed).await.expect("say so");
+        assert_eq!(next_foreground(&mut service).await, (None, None));
         stop.send(()).expect("the agent is running");
         agent.await.expect("no panic").expect("a clean exit");
     });
@@ -134,8 +163,10 @@ async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
     let window = app_window(&conn, root, b"notes\0Notes\0", Some("Shopping list"), None);
     set_active(&conn, root, window);
 
-    let platform = x11::agent_platform(Display::new(Some(server.display.clone())), None);
-    let (mut service, stop_tx, agent) = start(platform).await;
+    let belief = LockBelief::default();
+    let display = Display::new(Some(server.display.clone()));
+    let platform = x11::agent_platform(display, None, belief.clone());
+    let (mut service, stop_tx, agent) = start(platform, belief).await;
 
     // X11 asks for no permission, and says so.
     let permission = recv_until(&mut service, |m| matches!(m, AgentMsg::Permission { .. })).await;

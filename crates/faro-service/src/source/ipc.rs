@@ -130,6 +130,10 @@
 //!   ([`crate::screen_cast::DesktopOf`]), never anything the agent says. At most [`WRITES_PER_CONNECTION`] changes are written per
 //!   connection, and a token is never logged. Without a store (macOS,
 //!   Windows) nothing is sent and an agent's token is ignored.
+//! * **Locks that aren't believed** (Linux, docs/LINUX.md §7.1). The core's
+//!   [`SourceCommand::LockBelieved`] goes to that session's agent as
+//!   `LockBelieved`. Agents elsewhere have no use for it and may be too old
+//!   to read it, so they are never sent one.
 
 use super::agent_tamper::TamperGate;
 use super::codesign;
@@ -1757,6 +1761,13 @@ impl Run {
     async fn on_command(&mut self, cmd: SourceCommand) -> Step {
         match cmd {
             SourceCommand::Shutdown => Ok(()),
+            SourceCommand::LockBelieved { session, believed } => {
+                if !cfg!(target_os = "linux") {
+                    return Ok(());
+                }
+                self.send_to(&session, ServiceMsg::LockBelieved { believed })
+                    .await
+            }
             SourceCommand::CaptureNow(reason) => {
                 let session = self
                     .target
@@ -3367,6 +3378,42 @@ mod tests {
             serve_until(a, |m| matches!(m, ServiceMsg::ShowNotice { .. })).await;
         }
         drop((a1, a2));
+        h.stop().await;
+    }
+
+    /// Only Linux agents keep the app back behind a lock, and know the
+    /// message.
+    #[tokio::test]
+    async fn an_agent_is_told_whether_its_lock_is_believed() {
+        let logins = Logins::with(&[("test:1", true), ("test:2", false)]);
+        let mut h = Harness::start(&logins, CAPTURE_ANSWER_WINDOW).await;
+        let mut agent = h.connect("test:1").await;
+        h.until(|e| target_is(e, Some("test:1"))).await;
+        let mut other = h.connect("test:2").await;
+        h.cmd
+            .send(SourceCommand::LockBelieved {
+                session: "test:1".into(),
+                believed: false,
+            })
+            .await
+            .unwrap();
+        capture_now(&h).await;
+        // Any other message on the way fails the wait.
+        if cfg!(target_os = "linux") {
+            let not_believed = ServiceMsg::LockBelieved { believed: false };
+            serve_until(&mut agent, |m| *m == not_believed).await;
+        }
+        serve_until(&mut agent, |m| matches!(m, ServiceMsg::CaptureNow { .. })).await;
+        h.cmd
+            .send(SourceCommand::ShowNotice {
+                session: Some("test:2".into()),
+                title: "t".into(),
+                body: "b".into(),
+            })
+            .await
+            .unwrap();
+        serve_until(&mut other, |m| matches!(m, ServiceMsg::ShowNotice { .. })).await;
+        drop((agent, other));
         h.stop().await;
     }
 

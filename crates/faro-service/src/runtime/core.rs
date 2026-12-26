@@ -691,6 +691,9 @@ pub struct Core {
     /// The same of the sessions that were at the screen before and haven't
     /// ended: switching to another one and back renews nothing either.
     other_lock_claims: BTreeMap<String, LockClaim>,
+    /// What the target's agent was last told of whether its locks are
+    /// believed; `None` before it was.
+    lock_belief_told: Option<bool>,
     /// When the timeline is next saved (monotonic).
     next_timeline_save: u64,
     /// When each account last got the monthly notice (§12).
@@ -840,6 +843,7 @@ impl Core {
             lock_claim: LockClaim::default(),
             lock_session: IMPLICIT_SESSION.to_owned(),
             other_lock_claims: BTreeMap::new(),
+            lock_belief_told: None,
             next_timeline_save: 0,
             notices,
             next_notice_check: 0,
@@ -1742,6 +1746,13 @@ impl Core {
             account = ?target.as_ref().map(|t| &t.account),
             "capture target"
         );
+        if let (Some(t), Some(false)) = (&self.target, self.lock_belief_told) {
+            // Nobody keeps its account up now: what an agent starts with.
+            let _ = self.source_tx.try_send(SourceCommand::LockBelieved {
+                session: t.session.clone(),
+                believed: true,
+            });
+        }
         self.target = target;
         self.capture_in_flight = None;
         self.last_answered = None;
@@ -1766,6 +1777,8 @@ impl Core {
                 }
             }
         }
+        self.lock_belief_told = None;
+        self.tell_lock_belief();
         self.context = ContextSignals::default();
         self.screen_permission = None;
         self.screen_off_reported = false;
@@ -2124,6 +2137,29 @@ impl Core {
                 unproven_ms = self.lock_claim.unproven_ms(),
                 "the agent reports a locked screen that is in use; resuming capture"
             );
+        }
+        self.tell_lock_belief();
+    }
+
+    /// Tell the target's agent whether its locks are believed, when that is
+    /// news. In the same channel as the capture requests, so before any that
+    /// follows from it.
+    fn tell_lock_belief(&mut self) {
+        let Some(target) = &self.target else {
+            return;
+        };
+        let threshold = self.scheduler.config().idle_threshold_secs;
+        let Some(believed) = self.lock_claim.news(self.lock_belief_told, threshold) else {
+            return;
+        };
+        let session = target.session.clone();
+        // A full channel: at the next tick.
+        if self
+            .source_tx
+            .try_send(SourceCommand::LockBelieved { session, believed })
+            .is_ok()
+        {
+            self.lock_belief_told = Some(believed);
         }
     }
 

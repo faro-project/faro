@@ -96,8 +96,9 @@ async fn gnome() {
 
 /// One command of the member's makes logind say "locked" while they work.
 /// When the service stops believing it, the captures come back, and with
-/// them the app and the title of the window in front. It is believed for
-/// eleven minutes, so this isn't run unless it is asked for.
+/// them the app and the title of the window in front, also when the lock is
+/// let go and taken again all the time. It is believed for eleven minutes, so
+/// this isn't run unless it is asked for.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by tests/linux_session.sh"]
 async fn false_lock() {
@@ -137,21 +138,36 @@ async fn false_lock() {
 
     step("a window opened behind it is in the report");
     let mut window = rig.as_the_user(&["zenity", "--info", "--title", "xxx films", "--text", "x"]);
-    // Two pictures tell the agent that the lock isn't believed; the third
-    // may be asked for in the same moment as the second is answered.
-    until("captures of the window", 4 * NEXT_CAPTURE, || {
+    // The first may be on its way before the window is there.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let shown = rig.captures();
+    until("captures of the window", 2 * NEXT_CAPTURE, || {
         window.assert_runs("zenity");
         hand.assert_runs("the hand on the mouse");
-        rig.captures() >= paused + 4
+        rig.captures() >= shown + 2
     })
     .await;
+
+    step("the lock is let go for ten seconds and taken again, over and over");
+    let rhythm = rig.captures();
+    let started = Instant::now();
+    let mut locked = true;
+    while rig.captures() < rhythm + 6 {
+        assert!(started.elapsed() < 4 * NEXT_CAPTURE, "no captures");
+        locked = !locked;
+        logind.change(rig.session, &hint(locked)).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let named = rig.captures() - shown;
     window.stop();
     service.stop();
     logind.change(rig.session, &hint(false)).await;
     let mut service = rig.start_service();
     rig.agent_after(first, SOON).await;
     let report = w.report(&dev, SOON).await;
-    assert!(report.counts.low >= 1, "the title: {:?}", report.counts);
+    // Not one of them came without the title.
+    let low = u64::from(report.counts.low);
+    assert!(low >= named, "{named} pictures: {:?}", report.counts);
     let apps = report.top_apps.expect("shared");
     assert!(apps.iter().any(|a| a.name == "zenity"), "{apps:?}");
     service.stop();

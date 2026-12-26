@@ -15,6 +15,7 @@
 //!   --interval SECS    seconds between rounds (default 2)
 //!   --no-shm           capture with plain GetImage, as on a remote display
 //!   --titles           also print the window title in front
+//!   --lock-not-believed   as when the service doesn't believe a lock
 //! ```
 //!
 //! What to try (L14): two monitors at different scales; NVIDIA's own
@@ -40,8 +41,7 @@ fn main() {
 mod probe {
     use std::time::{Duration, Instant};
 
-    use faro_platform::{ForegroundInfo, ScreenCapture, SessionState, TamperSignals};
-    use faro_platform_linux::session::AskedCapture;
+    use faro_platform::{ForegroundInfo, LockBelief, ScreenCapture, SessionState, TamperSignals};
     use faro_platform_linux::x11::{Display, X11Capture, X11Foreground, X11Session, X11Tamper};
     use faro_platform_linux::SessionKind;
 
@@ -51,6 +51,7 @@ mod probe {
         interval: Duration,
         shm: bool,
         titles: bool,
+        believe: bool,
     }
 
     fn parse_args() -> Result<Args, String> {
@@ -60,6 +61,7 @@ mod probe {
             interval: Duration::from_secs(2),
             shm: true,
             titles: false,
+            believe: true,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -80,6 +82,7 @@ mod probe {
                 }
                 "--no-shm" => a.shm = false,
                 "--titles" => a.titles = true,
+                "--lock-not-believed" => a.believe = false,
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -112,9 +115,10 @@ mod probe {
         }
         let logind = std::env::var("XDG_SESSION_ID").ok();
         let mut session = X11Session::new(display.clone(), logind.as_deref());
-        // As in the agent: captures that go on behind a lock mean that it is
-        // not believed.
-        let mut capture = AskedCapture::new(capture, session.facts());
+        // In the agent, the service says this.
+        let belief = LockBelief::default();
+        belief.service_said(args.believe);
+        session.facts().believed_as(belief);
         let foreground = X11Foreground::new(display).with_facts(session.facts());
         let mut tamper = X11Tamper::new(health);
 
@@ -130,7 +134,7 @@ mod probe {
                         "  capture: {} frame(s) in {:.1} ms, shared memory: {}",
                         frames.len(),
                         started.elapsed().as_secs_f64() * 1000.0,
-                        capture.inner().used_shared_memory()
+                        capture.used_shared_memory()
                     );
                     for f in &frames {
                         println!(

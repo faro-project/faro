@@ -34,12 +34,12 @@ fi
 
 desktop=$2
 bad=0
-# probe [ROUNDS SECONDS] says "id (name)" or "no app", by the last thing the
+# probe [OPTION...] says "id (name)" or "no app", by the last thing the
 # probe says of the front. A probe that fails, or says neither, is neither.
 probe() {
     local all last
     all=$(case $desktop in
-        xvfb) "$BUILT/examples/x11_probe" --repeat "${1:-2}" --interval "${2:-1}" ;;
+        xvfb) "$BUILT/examples/x11_probe" --repeat 2 --interval 1 "$@" ;;
         kwin) "$BUILT/examples/kde_probe" --front 3 ;;
         gnome) "$R/in-group" scope "$BUILT/examples/gnome_probe" --repeat 3 --interval 1 ;;
         esac 2>> "$R/log/probe.log") || { echo "the probe failed ($?)"; return; }
@@ -51,7 +51,7 @@ probe() {
     *) grep -o '[^ ]* ([^)]*)' <<< "$last" | head -1 | grep . || echo "the probe said nothing of the front" ;;
     esac
 }
-# is EXPECTED WHAT [ROUNDS SECONDS]
+# is EXPECTED WHAT [OPTION...]      (options: for the X11 probe only)
 is() {
     local said
     said=$(probe "${@:3}")
@@ -126,8 +126,7 @@ sleep 4
 is "no app" "behind the lock"
 case $desktop in
 xvfb)
-    # A service that doesn't believe the lock goes on asking for pictures.
-    is "zenity (zenity)" "behind a lock with captures going on" 4 5
+    is "zenity (zenity)" "behind a lock the service doesn't believe" --lock-not-believed
     hint false ;;
 kwin)
     # loginctl unlock-session

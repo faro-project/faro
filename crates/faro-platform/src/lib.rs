@@ -18,6 +18,7 @@ pub mod display_health;
 pub mod dns;
 pub mod frame;
 pub mod hidden_windows;
+pub mod lock_belief;
 pub mod logfile;
 pub mod redact;
 pub mod report;
@@ -34,6 +35,7 @@ pub use block_screen::{
 pub use display_health::{DisplayHealth, DISPLAY_FAIL_AFTER};
 pub use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
 pub use frame::{fit_within, Frame, FrameError, PixelFormat, MAX_FRAME_SIDE};
+pub use lock_belief::LockBelief;
 pub use screen_cast::RestoreTokens;
 
 /// OS permission state for screen capture (TCC on macOS, portal on Wayland).

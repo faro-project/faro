@@ -330,7 +330,7 @@ fn behind_a_lock_there_is_no_app() {
     assert!(b.front.active_app().is_some());
     lock.set(true);
     assert_eq!(b.title(), None);
-    // A false one, once the service captures behind it.
+    // A false one, once the service doesn't believe it.
     lock.is_not_believed();
     assert!(b.front.active_app().is_some());
     assert_eq!(b.title().as_deref(), Some("Letter"));

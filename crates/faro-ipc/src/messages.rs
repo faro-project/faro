@@ -178,6 +178,16 @@ pub enum ServiceMsg {
     /// whether to restore or to ask before it opens the portal. See
     /// [`AgentMsg::ScreenCastToken`] for the bounds; never logged.
     ScreenCastToken { token: Option<String> },
+    /// Linux (docs/LINUX.md §7.1): whether the service believes this
+    /// session when it says that it is locked. It stops doing so when
+    /// someone works behind the lock, and captures again; the agent then
+    /// gives the app in front and its title behind the lock too, which it
+    /// otherwise keeps back. It holds until the next one, also when the lock
+    /// is let go. Sent to the agent captures go to, when it becomes that and
+    /// whenever the service changes its mind about a lock, before any
+    /// `CaptureNow` that follows from it. Until the first one on a
+    /// connection, a lock is believed.
+    LockBelieved { believed: bool },
 }
 
 /// The longest screen-cast restore token carried
@@ -392,6 +402,7 @@ impl ServiceMsg {
             ServiceMsg::Unblocked => "Unblocked",
             ServiceMsg::BlockWords { .. } => "BlockWords",
             ServiceMsg::ScreenCastToken { .. } => "ScreenCastToken",
+            ServiceMsg::LockBelieved { .. } => "LockBelieved",
         }
     }
 }
@@ -940,6 +951,10 @@ mod tests {
             })
             .unwrap(),
             vec![10, 1, 2, b'a', b'b']
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ServiceMsg::LockBelieved { believed: true }).unwrap(),
+            vec![11, 1]
         );
     }
 

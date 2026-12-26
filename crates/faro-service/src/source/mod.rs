@@ -81,6 +81,11 @@ pub enum SourceCommand {
         title: String,
         body: String,
     },
+    /// Whether `session` is believed when it says that it is locked
+    /// (`crate::runtime`'s lock account), for the agent of that session:
+    /// behind a lock that isn't, it must name the app in front again. Only a
+    /// source whose agents keep it back has a use for it (Linux).
+    LockBelieved { session: String, believed: bool },
     /// Stop: tell the agents the service is stopping and return.
     Shutdown,
 }

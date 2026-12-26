@@ -44,10 +44,9 @@ pub use foreground::X11Foreground;
 #[cfg(target_os = "linux")]
 pub use session::X11Session;
 
-use faro_platform::{DisplayHealth, TamperSignal, TamperSignals};
-
 #[cfg(target_os = "linux")]
-use crate::session::AskedCapture;
+use faro_platform::LockBelief;
+use faro_platform::{DisplayHealth, TamperSignal, TamperSignals};
 
 /// The agent's own tamper signals on X11: a monitor that has failed to
 /// capture [`faro_platform::DISPLAY_FAIL_AFTER`] times in a row while
@@ -79,7 +78,8 @@ impl TamperSignals for X11Tamper {
 }
 
 /// Everything the agent needs in an X11 session, on `display`.
-/// `logind_session` is the agent's logind session id, for the lock state.
+/// `logind_session` is the agent's logind session id, for the lock state;
+/// `belief` is the service's word for whether it believes that.
 ///
 /// Nothing is opened here: the connection is made at the first capture or
 /// observation, on the thread that makes it, and a display that isn't
@@ -88,8 +88,10 @@ impl TamperSignals for X11Tamper {
 pub fn agent_platform(
     display: Display,
     logind_session: Option<&str>,
+    belief: LockBelief,
 ) -> faro_platform::AgentPlatform {
     let session = X11Session::new(display.clone(), logind_session);
+    session.facts().believed_as(belief);
     agent_platform_with(display, session)
 }
 
@@ -100,7 +102,7 @@ pub fn agent_platform_with(display: Display, session: X11Session) -> faro_platfo
     let facts = session.facts();
     let capture = X11Capture::new(display.clone()).with_health(health.clone());
     faro_platform::AgentPlatform {
-        capture: Box::new(AskedCapture::new(capture, facts.clone())),
+        capture: Box::new(capture),
         foreground: Box::new(X11Foreground::new(display).with_facts(facts)),
         session: Box::new(session),
         tamper: Box::new(X11Tamper::new(health)),

@@ -98,6 +98,11 @@ impl LinuxPlatform {
     ///   `tokens` is where the restore token arrives from the service and
     ///   new ones leave: the agent's loop must be given the same handle
     ///   (`Agent::with_screen_cast_tokens`).
+    ///
+    /// `belief` is the service's word for whether it believes the session's
+    /// locks, which the agent's loop passes on in the same way
+    /// (`Agent::with_lock_belief`): the app in front is kept back only
+    /// behind a lock it believes.
     /// * KDE on Wayland gets the [`kde`] backend: KWin's own capture, and
     ///   the portal (with the same `tokens`) when KWin can't be asked
     ///   (LINUX.md §6.3); the app in front from a KWin script.
@@ -107,15 +112,18 @@ impl LinuxPlatform {
     pub fn agent_platform(
         kind: Option<&SessionKind>,
         tokens: &faro_platform::RestoreTokens,
+        belief: &faro_platform::LockBelief,
     ) -> faro_platform::AgentPlatform {
         #[cfg(target_os = "linux")]
         match kind.map(SessionKind::capture_backend) {
             Some(CaptureBackend::X11) => {
                 let session = std::env::var("XDG_SESSION_ID").ok();
-                return x11::agent_platform(x11::Display::new(None), session.as_deref());
+                let display = x11::Display::new(None);
+                return x11::agent_platform(display, session.as_deref(), belief.clone());
             }
             Some(CaptureBackend::Portal) => {
                 let (session, facts) = session_state(kind, None);
+                facts.believed_as(belief.clone());
                 let options = portal::Options {
                     facts: facts.clone(),
                     setup_file: agent_log::beside(portal::setup::FILE),
@@ -134,7 +142,7 @@ impl LinuxPlatform {
                     ..gnome::Options::default()
                 });
                 return faro_platform::AgentPlatform {
-                    capture: Box::new(session::AskedCapture::new(capture, facts)),
+                    capture: Box::new(capture),
                     foreground: Box::new(front),
                     session,
                     tamper: Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
@@ -144,11 +152,11 @@ impl LinuxPlatform {
                 // Idle time and dark screens, from KWin itself.
                 let watch = wayland::Watch::start(wayland::Options::new());
                 let (session, facts) = session_state(kind, Some(watch.clone()));
+                facts.believed_as(belief.clone());
                 let front = kde::front::Options {
                     facts: facts.clone(),
                     ..kde::front::Options::default()
                 };
-                let asked = facts.clone();
                 let options = kde::Options {
                     watch: Some(watch),
                     portal: Box::new(move || portal::Options {
@@ -160,7 +168,7 @@ impl LinuxPlatform {
                 };
                 let (capture, tamper) = kde::agent_capture(tokens.clone(), options);
                 return faro_platform::AgentPlatform {
-                    capture: Box::new(session::AskedCapture::new(capture, asked)),
+                    capture: Box::new(capture),
                     // The same whether KWin or the portal captures.
                     foreground: Box::new(kde::front::agent_foreground(front)),
                     session,
@@ -170,7 +178,7 @@ impl LinuxPlatform {
             _ => {}
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = tokens;
+        let _ = (tokens, belief);
         let why = match kind {
             None => "no graphical session type was given to the agent".to_owned(),
             Some(k) => match k.capture_backend() {
@@ -259,10 +267,11 @@ mod tests {
     fn an_unknown_session_gets_a_capture_that_says_why_it_fails() {
         let k = SessionKind::from_vars(Some("wayland"), Some("Hyprland"));
         let tokens = faro_platform::RestoreTokens::new();
-        let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens);
+        let belief = faro_platform::LockBelief::default();
+        let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief);
         let err = p.capture.capture_all_displays().unwrap_err();
         assert!(err.to_string().contains("Hyprland"), "{err}");
-        let mut none = LinuxPlatform::agent_platform(None, &tokens);
+        let mut none = LinuxPlatform::agent_platform(None, &tokens, &belief);
         assert!(none.capture.capture_all_displays().is_err());
     }
 }

@@ -182,6 +182,8 @@ impl FrameSource for InProcessFrameSource {
                             }
                             None => tracing::info!(%title, "notice (in-process source has no UI)"),
                         },
+                        // No in-process platform keeps the app back behind a lock.
+                        Some(SourceCommand::LockBelieved { .. }) => {}
                         Some(SourceCommand::CaptureNow(_)) => {
                             let p = platform.clone();
                             let result = tokio::task::spawn_blocking(move || {

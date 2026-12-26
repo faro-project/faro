@@ -47,7 +47,11 @@ struct Scripted {
     end: oneshot::Receiver<()>,
     /// Why every capture fails, while it does.
     fails: Fails,
+    asked: Asked,
 }
+
+/// What the core asked of the capture side, in order.
+type Asked = Arc<std::sync::Mutex<Vec<SourceCommand>>>;
 
 type Fails = Arc<std::sync::Mutex<Option<String>>>;
 
@@ -70,6 +74,7 @@ impl FrameSource for Scripted {
         let mut events = self.events;
         let mut end = self.end;
         let fails = self.fails;
+        let asked = self.asked;
         Box::pin(async move {
             let mut open = true;
             let mut seed = 0;
@@ -84,7 +89,7 @@ impl FrameSource for Scripted {
                         }
                         None => open = false,
                     },
-                    cmd = io.commands.recv() => match cmd {
+                    cmd = io.commands.recv() => match cmd.inspect(|c| asked.lock().unwrap().push(c.clone())) {
                         Some(SourceCommand::CaptureNow(_)) => {
                             seed += 1;
                             let answer = match fails.lock().unwrap().clone() {
@@ -96,6 +101,7 @@ impl FrameSource for Scripted {
                             }
                         }
                         Some(SourceCommand::ShowNotice { .. }) => {}
+                        Some(SourceCommand::LockBelieved { .. }) => {}
                         Some(SourceCommand::Shutdown) | None => return,
                     },
                 }
@@ -119,6 +125,7 @@ struct Setup {
     /// Makes the capture side return.
     end: Option<oneshot::Sender<()>>,
     fails: Fails,
+    asked: Asked,
 }
 
 impl Setup {
@@ -191,6 +198,29 @@ impl Setup {
             .await;
     }
 
+    /// What the core last said of the locks of `session`.
+    fn believed(&self, session: &str) -> Option<bool> {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().rev().find_map(|c| match c {
+            SourceCommand::LockBelieved {
+                session: s,
+                believed,
+            } if s == session => Some(*believed),
+            _ => None,
+        })
+    }
+
+    /// Wait until that is `believed`.
+    async fn wait_believed(&self, session: &str, believed: bool) {
+        for _ in 0..200 {
+            if self.believed(session) == Some(believed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{session} is not told {believed}: {:?}", self.asked);
+    }
+
     /// The only one logged in logs out.
     async fn log_out(&self, session: &str, account: &str) {
         self.disconnected(session, account, true);
@@ -258,6 +288,7 @@ async fn setup_with(
 fn scripted(
     permission: &'static str,
     fails: Fails,
+    asked: Asked,
 ) -> (
     Box<Scripted>,
     mpsc::UnboundedSender<SourceEvent>,
@@ -270,6 +301,7 @@ fn scripted(
         events,
         end,
         fails,
+        asked,
     };
     (Box::new(source), tx, end_tx)
 }
@@ -283,7 +315,8 @@ async fn setup_permission(
     let mut dev = w.enroll_device().await;
     dev.domains = domains;
     let fails = Fails::default();
-    let (source, tx, end) = scripted(permission, fails.clone());
+    let asked = Asked::default();
+    let (source, tx, end) = scripted(permission, fails.clone(), asked.clone());
     dev.start_with(classifier, source);
     dev.wait("awaiting endorsement", |s| {
         s.phase == Phase::AwaitingEndorsement
@@ -300,6 +333,7 @@ async fn setup_permission(
         tx,
         end: Some(end),
         fails,
+        asked,
     };
     s.sessions(&[(ALEX, "alex", true)]);
     s.connected(ALEX, "alex");
@@ -553,6 +587,33 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
         }
     }
     assert_eq!(st.capture.state, CaptureState::Active, "{st:?}");
+    // The agent keeps the app back until it is told, so it is told before
+    // the first picture is asked for.
+    s.capture().await;
+    let asked = std::mem::take(&mut *s.asked.lock().unwrap());
+    let told = asked.iter().rposition(|c| {
+        let session = ALEX.to_owned();
+        *c == SourceCommand::LockBelieved {
+            session,
+            believed: false,
+        }
+    });
+    let pictures = |a: &[SourceCommand]| {
+        a.iter()
+            .filter(|c| matches!(c, SourceCommand::CaptureNow(_)))
+            .count()
+    };
+    let told = told.expect("the agent is told");
+    assert_eq!(pictures(&asked[told..]), 1, "{asked:?}");
+    // Letting go of it for a moment forgives less than it adds, so the next
+    // lock is no news and hides nothing either.
+    advance(&s.dev, 60_000, |_| false).await;
+    for locked in [false, true, false, true] {
+        session_state(&s, 0, locked);
+        settle().await;
+        advance(&s.dev, 10_000, |_| false).await;
+    }
+    assert_eq!(s.believed(ALEX), None, "{:?}", s.asked);
     // Resending the claim does not restore it.
     session_state(&s, 0, true);
     settle().await;
@@ -577,6 +638,7 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
             st.capture.state == CaptureState::Locked
         })
         .await;
+    s.wait_believed(ALEX, true).await;
 }
 
 /// A lock on a computer nobody touches, for as long as it likes: no
@@ -665,6 +727,7 @@ async fn a_false_lock_is_not_renewed_by_switching_sessions() {
         }
     }
     assert!(disbelieved, "{:?}", s.dev.status());
+    s.wait_believed(ALEX, false).await;
 
     s.sessions(&[(ALEX, "alex", false), (BEA, "bea", true)]);
     s.connected(BEA, "bea");
@@ -679,6 +742,9 @@ async fn a_false_lock_is_not_renewed_by_switching_sessions() {
     s.dev
         .wait("bea's lock", |st| st.capture.state == CaptureState::Locked)
         .await;
+    s.wait_believed(BEA, true).await;
+    // Nobody keeps up its account now: what an agent starts with.
+    s.wait_believed(ALEX, true).await;
     s.sessions(&[(ALEX, "alex", true), (BEA, "bea", false)]);
     s.target(Some((ALEX, "alex")));
     s.dev
@@ -689,6 +755,7 @@ async fn a_false_lock_is_not_renewed_by_switching_sessions() {
     session_state(&s, 0, true);
     settle().await;
     assert_eq!(state(), CaptureState::Active);
+    s.wait_believed(ALEX, false).await;
     s.capture().await;
 }
 
@@ -1116,7 +1183,11 @@ async fn a_restart_of_the_service_gives_no_more_time() {
     assert_eq!(st.tamper_events, 0, "{st:?}");
 
     s.dev.shutdown().await;
-    let (source, tx, end) = scripted(faro_service::screen_cast::PERMISSION, s.fails.clone());
+    let (source, tx, end) = scripted(
+        faro_service::screen_cast::PERMISSION,
+        s.fails.clone(),
+        s.asked.clone(),
+    );
     s.dev.start_with(quiet_classifier(), source);
     (s.tx, s.end) = (tx, Some(end));
     s.dev

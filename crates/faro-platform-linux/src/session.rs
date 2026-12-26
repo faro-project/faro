@@ -27,15 +27,11 @@
 //!   it is what bounds every lock: the service stops believing one that is
 //!   never idle.
 //! * **The app in front and its title** are kept back behind a lock
-//!   ([`crate::front`]), but not behind one the service doesn't believe: when
-//!   it goes on asking for pictures all the same, the window is told again
-//!   ([`SessionFacts::hides_windows`]). So a false lock hides both for a
-//!   little longer than it stops the captures: from the first one or two
-//!   pictures behind it. One that is let go and taken again all the time
-//!   hides them from the first two or three, and after that from one now and
-//!   then: fewer than 1 picture in 100 at the usual pace of one a minute, up
-//!   to about 4 in 100 at the slowest, one every five minutes. A script that
-//!   sees when a picture is taken can do somewhat better (LINUX.md §7.1).
+//!   ([`crate::front`]), but not behind one the service doesn't believe: it
+//!   says so before it asks for pictures again, and the window is told again
+//!   with them ([`SessionFacts::hides_windows`]). So a false lock hides both
+//!   for as long as it stops the captures, and letting go of it and taking it
+//!   again gains nothing (LINUX.md §7.1).
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
 //!   is idle. On GNOME and KDE the hint is never used for idle time.
@@ -88,7 +84,7 @@ mod facts;
 mod state;
 
 #[cfg(target_os = "linux")]
-pub use facts::{AskedCapture, Moment, SessionFacts};
+pub use facts::{Moment, SessionFacts};
 #[cfg(target_os = "linux")]
 pub use state::{Clock, Desktop, LogindSessionState, Observed, Options, ScreenSavers};
 

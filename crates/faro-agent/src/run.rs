@@ -56,6 +56,17 @@
 //! observation, and again on the next connection if the send failed. The
 //! token is never logged.
 //!
+//! **A lock the service doesn't believe** (Linux, docs/LINUX.md §7.1). The
+//! platform keeps the app in front back behind a lock. The service's
+//! `LockBelieved` goes into the shared [`LockBelief`]
+//! ([`Agent::with_lock_belief`]), and the loop then looks at the session again
+//! at once.
+//!
+//! **The app with the picture.** The service rates a picture with the last
+//! `Foreground` it got. So when that named no app, the loop looks once more
+//! before it captures: someone may have unlocked the screen, or a lock may no
+//! longer be believed, since the last poll.
+//!
 //! **Reach out.** When the person confirms "Reach out to my allies…" the
 //! UI asks the loop ([`Agent::with_reach_out_requests`]), which sends
 //! `ReachOut` once and waits for the service's `ReachOutResult`, never
@@ -77,8 +88,8 @@ use faro_ipc::{
     ShutdownReason, WirePermissionState, WireReachOutOutcome,
 };
 use faro_platform::{
-    AgentPlatform, AppInfo, Art, BlockScreen, BrowserContext, BrowserWindow, Chosen, NoBlockScreen,
-    PermissionState, RestoreTokens, TamperSignal, Words,
+    AgentPlatform, AppInfo, Art, BlockScreen, BrowserContext, BrowserWindow, Chosen, LockBelief,
+    NoBlockScreen, PermissionState, RestoreTokens, TamperSignal, Words,
 };
 use faro_proto::screen::ArtSet;
 use tokio::sync::{mpsc, oneshot};
@@ -134,6 +145,7 @@ pub struct Agent {
     reach_outs: Option<mpsc::Receiver<()>>,
     block_screen: Box<dyn BlockScreen>,
     tokens: Option<RestoreTokens>,
+    lock_belief: LockBelief,
 }
 
 impl std::fmt::Debug for Agent {
@@ -155,6 +167,7 @@ impl Agent {
             reach_outs: None,
             block_screen: Box::new(NoBlockScreen),
             tokens: None,
+            lock_belief: LockBelief::default(),
         }
     }
 
@@ -163,6 +176,13 @@ impl Agent {
     /// it a `ScreenCastToken` from the service is ignored.
     pub fn with_screen_cast_tokens(mut self, tokens: RestoreTokens) -> Self {
         self.tokens = Some(tokens);
+        self
+    }
+
+    /// Pass on whether the service believes the session's locks to the
+    /// platform that shares `belief` (see the module docs).
+    pub fn with_lock_belief(mut self, belief: LockBelief) -> Self {
+        self.lock_belief = belief;
         self
     }
 
@@ -216,6 +236,7 @@ impl Agent {
             notices: self.notices,
             pending: Pending::default(),
             observing: None,
+            look_again: false,
             poll,
             screen_off_noticed: false,
             seen: Seen::Starting,
@@ -225,6 +246,7 @@ impl Agent {
             fast,
             probing: None,
             tokens: self.tokens,
+            lock_belief: self.lock_belief,
         };
         rt.run(pin!(stop)).await
     }
@@ -274,6 +296,24 @@ struct Reported {
     last_full: Option<Instant>,
 }
 
+impl Reported {
+    /// The service has no app to rate a picture with.
+    fn names_no_app(&self) -> bool {
+        !matches!(self.foreground, Some((Some(_), _)))
+    }
+}
+
+/// The capture the service asked for.
+#[derive(Default)]
+struct Capturing {
+    running: Option<oneshot::Receiver<CaptureOutcome>>,
+    /// Start it once the observation asked for ([`Runtime::look_again`]) is
+    /// on its way to the platform thread, which takes them in order.
+    after_look: bool,
+    /// Asked for again meanwhile.
+    again: bool,
+}
+
 struct Runtime {
     config: AgentConfig,
     verifier: Box<dyn PeerVerifier>,
@@ -283,6 +323,9 @@ struct Runtime {
     /// The in-flight observation. Kept across connections: the platform has
     /// already drained the edges and tamper signals in it.
     observing: Option<oneshot::Receiver<Observation>>,
+    /// Observe once more as soon as that one is back: something changed
+    /// after it was asked for.
+    look_again: bool,
     poll: Interval,
     /// The user was told Screen Recording is off, and no capture has
     /// worked since. (A capture, not the permission check: if the check
@@ -305,6 +348,9 @@ struct Runtime {
     probing: Option<oneshot::Receiver<Probe>>,
     /// The screen-cast restore token shared with the capture backend.
     tokens: Option<RestoreTokens>,
+    /// Whether the service believes the session's locks, shared with the
+    /// platform.
+    lock_belief: LockBelief,
 }
 
 /// The block screen as the agent drives it.
@@ -686,6 +732,30 @@ impl Runtime {
         Ok(())
     }
 
+    /// An observation that begins from now on.
+    fn look_now(&mut self) -> Result<(), WorkerGone> {
+        self.look_again = self.observing.is_some();
+        self.start_observe()
+    }
+
+    /// Start a capture, after another look at the app in front if the service
+    /// has none for it.
+    fn start_capture(
+        &mut self,
+        capture: &mut Capturing,
+        reported: &Reported,
+    ) -> Result<(), WorkerGone> {
+        if reported.names_no_app() {
+            self.look_now()?;
+        }
+        if self.look_again {
+            capture.after_look = true;
+        } else {
+            capture.running = Some(self.worker.capture()?);
+        }
+        Ok(())
+    }
+
     /// Tell the user when Screen Recording is off: once, and again only
     /// after a capture worked in between. Their allies hear about it from
     /// the service (§3.7); this is how the person at the screen does.
@@ -763,8 +833,9 @@ impl Runtime {
     ) -> Result<ExitReason, Fail> {
         let mut reported = Reported::default();
         self.screen.reset();
-        let mut capture: Option<oneshot::Receiver<CaptureOutcome>> = None;
-        let mut capture_again = false;
+        // A new connection: this service hasn't said yet.
+        self.lock_belief.service_said(true);
+        let mut capture = Capturing::default();
         // Deliver what was queued while disconnected, then sample at once so
         // the service has the full state right after the handshake.
         self.flush_pending(conn).await?;
@@ -780,10 +851,10 @@ impl Runtime {
                 msg = conn.recv() => match msg? {
                     ServiceMsg::CaptureNow { reason } => {
                         tracing::debug!(?reason, "capture requested");
-                        if capture.is_some() {
-                            capture_again = true;
+                        if capture.running.is_some() || capture.after_look {
+                            capture.again = true;
                         } else {
-                            capture = Some(self.worker.capture()?);
+                            self.start_capture(&mut capture, &reported)?;
                         }
                     }
                     ServiceMsg::Ping { nonce } => {
@@ -828,6 +899,12 @@ impl Runtime {
                             None => tracing::debug!("ignoring a screen-cast token: this session's capture uses none"),
                         }
                     }
+                    ServiceMsg::LockBelieved { believed } => {
+                        if self.lock_belief.service_said(believed) {
+                            tracing::debug!(believed, "the service said whether it believes a lock");
+                            self.look_now()?;
+                        }
+                    }
                     ServiceMsg::ReachOutResult(o) => {
                         if self.reach_out_due.take().is_some() {
                             tracing::info!(outcome = ?o, "the service answered the reach out");
@@ -858,20 +935,26 @@ impl Runtime {
                     tracing::warn!("the service didn't answer the reach out in time");
                     self.notices.reach_out_result(Answer::Lost);
                 }
-                out = recv_opt(&mut capture) => {
-                    capture = None;
-                    let out = out.map_err(|_| WorkerGone)?;
-                    self.deliver_capture(conn, out, &mut reported).await?;
-                    self.flush_token(conn).await?;
-                    if std::mem::take(&mut capture_again) {
-                        capture = Some(self.worker.capture()?);
-                    }
-                }
+                // Before the capture: one asked for ahead of it is done by
+                // then, and the service needs it first.
                 obs = recv_opt(&mut self.observing) => {
                     self.observing = None;
                     let obs = obs.map_err(|_| WorkerGone)?;
-                    self.report(conn, obs, &mut reported).await?;
+                    self.on_observation(conn, obs, &mut capture, &mut reported).await?;
+                }
+                out = recv_opt(&mut capture.running) => {
+                    capture.running = None;
+                    let out = out.map_err(|_| WorkerGone)?;
+                    // Both can come in between the two looks of one `select!`.
+                    if let Some(obs) = self.observing.as_mut().and_then(|o| o.try_recv().ok()) {
+                        self.observing = None;
+                        self.on_observation(conn, obs, &mut capture, &mut reported).await?;
+                    }
+                    self.deliver_capture(conn, out, &mut reported).await?;
                     self.flush_token(conn).await?;
+                    if std::mem::take(&mut capture.again) {
+                        self.start_capture(&mut capture, &reported)?;
+                    }
                 }
                 probe = recv_opt(&mut self.probing) => {
                     self.probing = None;
@@ -887,6 +970,24 @@ impl Runtime {
                 }
             }
         }
+    }
+
+    async fn on_observation(
+        &mut self,
+        conn: &mut AgentConnection<UnixStream>,
+        obs: Observation,
+        capture: &mut Capturing,
+        reported: &mut Reported,
+    ) -> Result<(), Fail> {
+        self.report(conn, obs, reported).await?;
+        self.flush_token(conn).await?;
+        if std::mem::take(&mut self.look_again) {
+            self.start_observe()?;
+        }
+        if std::mem::take(&mut capture.after_look) {
+            capture.running = Some(self.worker.capture()?);
+        }
+        Ok(())
     }
 
     async fn deliver_capture(
