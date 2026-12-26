@@ -818,7 +818,7 @@ mod backend {
     }
 
     impl Note {
-        fn text(self) -> &'static str {
+        fn warning(self) -> &'static str {
             match self {
                 Note::NotTheShell => "org.gnome.Shell is held by a program that is not GNOME Shell",
                 Note::NotTheExtension => {
@@ -911,7 +911,7 @@ mod backend {
         fn say(&mut self, note: Note) {
             if !self.said.contains(&note) {
                 self.said.push(note);
-                tracing::warn!("{}", note.text());
+                tracing::warn!("{}", note.warning());
             }
         }
 
