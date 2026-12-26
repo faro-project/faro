@@ -29,9 +29,10 @@
 //! **What a false lock can hide,** then: of the time someone types or moves
 //! the mouse, about 17 minutes once and a quarter as long as the session is
 //! unlocked, which is a fifth of the time in the long run. Each real pause
-//! of 5 minutes allows the 11 minutes again. Time without any input is
-//! another matter: someone who only watches a screen that says it is locked
-//! can't be told from nobody.
+//! of 5 minutes clears the account, the last belief's too, and so allows
+//! about 17 minutes again. Time without any input is another matter: someone
+//! who only watches a screen that says it is locked can't be told from
+//! nobody.
 //!
 //! * **Where the agent can't tell the idle time** it says 0, and every lock
 //!   is unproven from its start: believed for [`unproven_max_ms`], and less
@@ -335,6 +336,45 @@ mod tests {
                 assert!(a.hidden_ms <= most, "seed {seed}: {} hidden", a.hidden_ms);
             }
         }
+    }
+
+    /// Each real pause starts all of it again: the eleven minutes, the last
+    /// belief and the minute until the next report.
+    #[test]
+    fn a_real_pause_allows_a_false_lock_the_same_again() {
+        const CYCLES: u64 = 20;
+        let mut worst = 0;
+        for quiet in [16_000, 18_000, 25_000, 45_000] {
+            for busy in [35_000, 42_000, MINUTE, 90_000] {
+                for toggles in [0, 10, 30] {
+                    let mut a = Agent::default();
+                    let mut open = 0;
+                    for _ in 0..CYCLES {
+                        a.lock(false);
+                        a.lock(true);
+                        a.live(6 * MINUTE, false);
+                        a.live(12 * MINUTE, true);
+                        for _ in 0..toggles {
+                            a.lock(false);
+                            a.live(2_000, false);
+                            a.lock(true);
+                            a.live(quiet - 2_000, false);
+                            a.live(busy, true);
+                            open += 2_000;
+                        }
+                    }
+                    let most = CYCLES * (unproven_max_ms(THRESHOLD) + 7 * MINUTE);
+                    assert!(
+                        a.hidden_ms <= most + open / FORGIVEN_PER,
+                        "{quiet} quiet, {busy} busy, {toggles}: {} hidden",
+                        a.hidden_ms
+                    );
+                    worst = worst.max(a.hidden_ms / CYCLES);
+                }
+            }
+        }
+        // So the description may not promise less.
+        assert!(worst > 16 * MINUTE, "{worst} hidden for each pause");
     }
 
     #[test]

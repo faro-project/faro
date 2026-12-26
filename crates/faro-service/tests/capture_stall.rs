@@ -515,6 +515,17 @@ async fn a_locked_screen_in_use_is_not_believed_for_long() {
     let n = s.dev.status().captures;
     let st = s.dev.drive_until("a capture", |st| st.captures > n).await;
     assert_eq!(st.capture.state, CaptureState::Active, "{st:?}");
+    // It was a real lock, over a video, and KWin gives no picture behind it:
+    // the service's own count of failed captures tells allies.
+    let tampers = st.tamper_events;
+    for _ in 0..5 {
+        s.send(SourceEvent::CaptureFailed {
+            reason: "no picture in time".into(),
+        });
+    }
+    s.dev
+        .wait("the failures told", |st| st.tamper_events == tampers + 1)
+        .await;
     // Locked and idle: believed.
     session_state(&s, 400, true);
     s.dev
