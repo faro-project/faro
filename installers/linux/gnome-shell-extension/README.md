@@ -6,10 +6,10 @@ Two copies, because GNOME 45 changed how extensions are loaded:
 
 | Directory | GNOME Shell | Run? |
 |---|---|---|
-| `esm/` | 45 and later | On 46 only, headless, as an ordinary user (docs/LINUX.md §19) |
+| `esm/` | 45 to 51 | On 46, 50 and 51, headless, as an ordinary user (docs/LINUX.md §19) |
 | `legacy/` | 42 to 44 | Never |
 
-Everything between the imports and the last class is the same text in both; `crates/faro-platform-linux/tests/gnome_extension.rs` fails if they drift apart. The agent's side is `crates/faro-platform-linux/src/gnome.rs`.
+Everything between the imports and the last class is the same text in both; `crates/faro-platform-linux/tests/gnome_extension.rs` fails if they drift apart. With every change, raise the version in both `metadata.json`, both `extension.js` and `gnome::VERSION`, and only add to the interface (LINUX.md §7.1). The agent's side is `crates/faro-platform-linux/src/gnome.rs`.
 
 Not built yet: the top-bar menu and the block screen (§10.2, BLOCKING.md §10a). The packages don't install the extension yet: one directory holds one copy, so the package has to pick `esm/` or `legacy/` for the computer's GNOME when it is installed (`installers/linux/scripts/`, task T21).
 
@@ -31,4 +31,4 @@ LINUX.md §7.1 has the reasons and what this doesn't stop. The two paths are als
 
 ## Trying it by hand
 
-Copy `esm/` (or `legacy/`) to `~/.local/share/gnome-shell/extensions/faro@faro-project.org`, unchanged, log out and in, and run `cargo run -p faro-platform-linux --example gnome_probe -- --repeat 100`. The probe is refused until root puts it in such a group; its own documentation has the command for a computer with systemd (not run yet), docs/DEVELOPMENT.md the way without. It then prints the app in front at each round, and `permission_revoked` when the extension is switched off.
+Copy `esm/` (or `legacy/`) to `~/.local/share/gnome-shell/extensions/faro@faro-project.org`, unchanged, log out and in, and run `cargo run -p faro-platform-linux --example gnome_probe -- --repeat 100 --extension ~/.local/share/gnome-shell/extensions/faro@faro-project.org` with the full path. Without `--extension` the probe does as the agent and believes only the installed copy. The probe is refused until root puts it in such a group; its own documentation has the command for a computer with systemd (not run yet), docs/DEVELOPMENT.md the way without. It then prints the app in front at each round, and `permission_revoked` when the extension is switched off.

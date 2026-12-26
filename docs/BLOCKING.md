@@ -368,6 +368,7 @@ A table of Faro's own, `inet faro`, with sets of the addresses in `faro_dnsfilte
 | The resolver can't bind port 53 | Service | `FilterOff { cause: resolver_down }` | urgent | The same |
 | A blocked site reached the screen without a blocked lookup | Service, from both layers | `FilterBypassed` | urgent | As §11 |
 | The block screen can't work on GNOME: Faro's GNOME Shell extension is off | Agent | `PermissionRevoked { permission: "gnome_shell_extension" }` | urgent | "Faro's GNOME Shell extension was turned off on Laptop-X, so Faro can't see which app is in front or block websites there" |
+| The same, but the extension can't run on this GNOME, or failed (LINUX.md §7.1) | Agent | `PermissionRevoked { permission: "gnome_shell_extension_unavailable" }` | urgent | "Faro's GNOME Shell extension can't run on Laptop-X" |
 | Browser addresses can't be read: accessibility turned off | Agent | `PermissionRevoked { permission: "accessibility" }` | urgent | "Faro can no longer read the browser's address on Laptop-X" |
 | A hosts-file entry for a blocked name | Service | `HostsOverride` | none (context) | Listed in the report |
 | Known encrypted-DNS connections dropped | Service | `DohDropped` | none (context) | Listed in the report |
