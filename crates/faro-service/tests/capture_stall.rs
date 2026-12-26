@@ -23,7 +23,7 @@ use e2e_support::*;
 use faro_platform::{Frame, PermissionState, PixelFormat, SessionChange};
 use faro_proto::body::{EventBody, TamperSignal};
 use faro_proto::{EventKind, Urgency};
-use faro_service::runtime::{capture_stall_ms, AGENT_ABSENT_MS, MAX_PAUSE};
+use faro_service::runtime::{capture_stall_ms, AGENT_ABSENT_MS, ASKING_MAX_MS, MAX_PAUSE};
 use faro_service::source::{BoxFuture, CaptureTarget, SessionStatus};
 use faro_service::{
     FrameSource, PauseRequest, Phase, ServiceStatus, SourceCommand, SourceEvent, SourceIo,
@@ -45,7 +45,11 @@ struct Scripted {
     permission: &'static str,
     events: mpsc::UnboundedReceiver<SourceEvent>,
     end: oneshot::Receiver<()>,
+    /// Why every capture fails, while it does.
+    fails: Fails,
 }
+
+type Fails = Arc<std::sync::Mutex<Option<String>>>;
 
 /// Blocks whose brightness depends on `seed`, so that each seed has its own
 /// dHash.
@@ -65,6 +69,7 @@ impl FrameSource for Scripted {
     fn run(self: Box<Self>, mut io: SourceIo) -> BoxFuture {
         let mut events = self.events;
         let mut end = self.end;
+        let fails = self.fails;
         Box::pin(async move {
             let mut open = true;
             let mut seed = 0;
@@ -82,8 +87,11 @@ impl FrameSource for Scripted {
                     cmd = io.commands.recv() => match cmd {
                         Some(SourceCommand::CaptureNow(_)) => {
                             seed += 1;
-                            let frames = SourceEvent::Frames(vec![frame(seed)]);
-                            if io.events.send(frames).await.is_err() {
+                            let answer = match fails.lock().unwrap().clone() {
+                                Some(reason) => SourceEvent::CaptureFailed { reason },
+                                None => SourceEvent::Frames(vec![frame(seed)]),
+                            };
+                            if io.events.send(answer).await.is_err() {
                                 return;
                             }
                         }
@@ -110,6 +118,7 @@ struct Setup {
     tx: mpsc::UnboundedSender<SourceEvent>,
     /// Makes the capture side return.
     end: Option<oneshot::Sender<()>>,
+    fails: Fails,
 }
 
 impl Setup {
@@ -234,12 +243,14 @@ async fn setup_permission(
     dev.domains = domains;
     let (tx, events) = mpsc::unbounded_channel();
     let (end_tx, end) = oneshot::channel();
+    let fails = Fails::default();
     dev.start_with(
         classifier,
         Box::new(Scripted {
             permission,
             events,
             end,
+            fails: fails.clone(),
         }),
     );
     dev.wait("awaiting endorsement", |s| {
@@ -256,6 +267,7 @@ async fn setup_permission(
         dev,
         tx,
         end: Some(end_tx),
+        fails,
     };
     s.sessions(&[(ALEX, "alex", true)]);
     s.connected(ALEX, "alex");
@@ -955,6 +967,77 @@ async fn capture_failures_are_counted_per_capture_target() {
     fail(&s, 1);
     settle().await;
     assert_eq!(s.dev.status().tamper_events, 2);
+    s.dev.shutdown().await;
+}
+
+/// The desktop changed (a dock) and asks the member again. `ms` go by.
+async fn asking_again(s: &Setup, ms: u64) -> ServiceStatus {
+    // As the agent sends it.
+    let e = faro_platform::PlatformError::Unavailable(
+        faro_platform::screen_cast::ASKING_AFTER_CHANGE.into(),
+    );
+    *s.fails.lock().unwrap() = Some(e.to_string());
+    advance(&s.dev, ms, |_| false).await
+}
+
+const MINUTE: u64 = 60_000;
+
+/// The member has ten minutes to approve before allies hear of it, from the
+/// agent (`wayland_token_lost`); the captures that fail meanwhile don't tell
+/// them sooner (docs/LINUX.md §6.5).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn captures_that_wait_for_a_new_approval_are_not_capture_failing_yet() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+    assert!(st.capture_failures > 5, "they are counted: {st:?}");
+    assert!(st.capture.last_failure.is_some());
+
+    // Time behind a lock isn't the member's to answer in.
+    s.send(SourceEvent::SessionChanged(SessionChange::Locked));
+    let locked = |locked, idle_secs| SourceEvent::Session {
+        idle_secs,
+        locked,
+        display_asleep: false,
+    };
+    s.send(locked(true, 3_600));
+    settle().await;
+    let st = advance(&s.dev, ASKING_MAX_MS + MINUTE, |_| false).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+    s.send(SourceEvent::SessionChanged(SessionChange::Unlocked));
+    s.send(locked(false, 0));
+    settle().await;
+
+    // Approved in time, and docked again after a while.
+    *s.fails.lock().unwrap() = None;
+    let enough = s.dev.status().captures + 12;
+    let st = advance(&s.dev, 60 * MINUTE, |st| st.captures >= enough).await;
+    assert!(st.captures >= enough, "{st:?}");
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+
+    // The service doesn't take the agent's word for longer than that.
+    let st = advance(&s.dev, 20 * MINUTE, |st| st.tamper_events > 0).await;
+    assert_eq!(st.tamper_events, 1, "{st:?}");
+    s.dev.shutdown().await;
+}
+
+/// A monitor plugged in and out again and again hides nothing for longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_or_two_in_between_give_no_more_time() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    // Captures have long worked, which doesn't count either.
+    let long = s.dev.status().captures + 12;
+    advance(&s.dev, 60 * MINUTE, |st| st.captures >= long).await;
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+    *s.fails.lock().unwrap() = None;
+    let a_few = s.dev.status().captures + 3;
+    advance(&s.dev, 60 * MINUTE, |st| st.captures >= a_few).await;
+    let st = asking_again(&s, ASKING_MAX_MS + 5 * MINUTE).await;
+    assert_eq!(st.tamper_events, 1, "{st:?}");
     s.dev.shutdown().await;
 }
 

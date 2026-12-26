@@ -8,6 +8,7 @@
 //! | `Frames` | detector (frames consumed and zeroized) → report; `medium`+ → `flag` event |
 //! | tamper signal | [`route_signal`]: `tamper` event (urgent), or report context |
 //! | captures failing past the threshold (failures among the last [`CAPTURE_OUTCOME_WINDOW`] attempts) | one `capture_failing`, or `permission_revoked` (`never_granted` if it never was) when Screen Recording is off |
+//! | captures failing because the changed desktop asks the member again (Linux) | in the report and the status alone, for [`ASKING_MAX_MS`]; then as any other |
 //! | agent drop / reconnect (any session) | `agent_restarted`, `agent_killed_repeatedly` past the threshold |
 //! | a session (any account) without an agent | `unmonitored_user_session` tamper after [`AGENT_ABSENT_MS`], or [`ABSENT_IN_WINDOW_MS`] within [`ABSENCE_WINDOW_MS`]; again every [`ABSENCE_RERAISE_MS`] |
 //! | the session at the screen has its agent, but nothing captures from it | `capture_failing` tamper after [`capture_stall_ms`] |
@@ -247,6 +248,15 @@ const ABSENCE_BUCKET_MS: u64 = 60_000;
 /// resets (half of all captures at the default of 5). Counted in attempts,
 /// not time, so it holds at the slower idle capture rate too.
 pub const CAPTURE_OUTCOME_WINDOW: usize = 10;
+/// How long, in all, captures may fail unheard because the desktop changed
+/// and asks the member again whether to share the screen
+/// ([`faro_platform::screen_cast::ASKING_AFTER_CHANGE`], docs/LINUX.md
+/// §6.5): awake time in which nothing pauses capture. The agent says so for
+/// as long and then reports `wayland_token_lost`; this is the service's own
+/// limit on its word. Only [`CAPTURE_OUTCOME_WINDOW`] captures that worked,
+/// with no failure between them, give the time back, so a desktop changed
+/// again and again gives no more.
+pub const ASKING_MAX_MS: u64 = 600_000;
 /// Awake time the session at the screen may go without a capture attempt,
 /// while its agent is connected and nothing pauses capture, before the
 /// service raises `capture_failing` (§3.7): the longest regular interval
@@ -388,6 +398,13 @@ struct CaptureHealth {
     /// A `capture_failing` event (not `permission_revoked`) went out for
     /// this target, so captures working again are reported (`restored`).
     alerted: bool,
+    /// The last capture failed because the desktop is asking again after a
+    /// change ([`ASKING_MAX_MS`]).
+    asking: bool,
+    /// How long that has lasted, since captures last worked for a while.
+    asking_ms: u64,
+    /// Captures that worked since the last failure, those apart included.
+    worked_in_row: usize,
 }
 
 /// How long one session has been without an agent.
@@ -1977,6 +1994,7 @@ impl Core {
         }
         self.check_agent_absence(awake).await;
         self.check_capture_stall(awake).await;
+        self.count_asking(awake);
         if self.sleeping {
             self.asleep_awake_ms = self.asleep_awake_ms.saturating_add(awake);
             if self.asleep_awake_ms > SLEEP_CLAIM_MAX_AWAKE_MS {
@@ -2288,13 +2306,44 @@ impl Core {
             h.outcomes.pop_front();
         }
         h.outcomes.push_back(failed);
+        h.asking = false;
         if failed {
             h.failures_in_row = h.failures_in_row.saturating_add(1);
+            h.worked_in_row = 0;
         } else {
             h.failures_in_row = 0;
+            h.worked_in_row = h.worked_in_row.saturating_add(1);
+            if h.worked_in_row >= CAPTURE_OUTCOME_WINDOW {
+                h.asking_ms = 0;
+            }
         }
         let n = h.outcomes.iter().filter(|f| **f).count();
         u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// `awake_ms` went by. While the desktop asks the member again after a
+    /// change it counts towards [`ASKING_MAX_MS`], unless capture is paused:
+    /// nobody answers a dialog behind a lock.
+    fn count_asking(&mut self, awake_ms: u64) {
+        if self.capture_paused() {
+            return;
+        }
+        let key = self.health_key();
+        if let Some(h) = self.capture_health.get_mut(&key).filter(|h| h.asking) {
+            h.asking_ms = h.asking_ms.saturating_add(awake_ms);
+        }
+    }
+
+    /// Whether a capture failed for want of an answer the member still has
+    /// time to give.
+    fn may_be_asking(&mut self, reason: &str) -> bool {
+        if !reason.contains(faro_platform::screen_cast::ASKING_AFTER_CHANGE) {
+            return false;
+        }
+        let h = self.health();
+        h.worked_in_row = 0;
+        h.asking = h.asking_ms < ASKING_MAX_MS;
+        h.asking
     }
 
     /// Count a failed capture, and raise `capture_failing` (or
@@ -2302,6 +2351,10 @@ impl Core {
     /// [`CAPTURE_OUTCOME_WINDOW`] attempts failed.
     async fn capture_failed(&mut self, reason: &str) {
         tracing::warn!(%reason, "capture failed");
+        if self.may_be_asking(reason) {
+            self.failure_apart(reason);
+            return;
+        }
         let in_window = self.note_capture_outcome(true);
         let key = self.health_key();
         let (in_row, reported) = {
@@ -2361,10 +2414,16 @@ impl Core {
     /// cause gives one signal (§3.7).
     fn capture_hidden(&mut self) {
         tracing::info!("capture hidden by a secure window");
+        self.failure_apart(crate::source::HIDDEN_FROM_CAPTURE);
+    }
+
+    /// Count a failed capture on the report and in the status, and not
+    /// towards `capture_failing`.
+    fn failure_apart(&mut self, reason: &str) {
         self.journal.capture_failure();
         let failure = CaptureFailure {
             at_ms: self.clock.wall_ms(),
-            reason: crate::source::HIDDEN_FROM_CAPTURE.to_owned(),
+            reason: faro_ipc::status::short_reason(reason),
         };
         self.status.update(|s| {
             s.capture_failures += 1;
