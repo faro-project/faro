@@ -12,6 +12,12 @@
 //! So each "idle" is followed by a new question ([`IdleRule::due`]). One
 //! that isn't answered in time means input, or an inhibitor, or a compositor
 //! that hangs, and the idle time is not known any more.
+//!
+//! This bounds the fault, and doesn't close it. An answer may come up to
+//! [`GRACE`] late, and KWin counts anew when an inhibitor goes: one that is
+//! there for less than that at the start of a question hides the input made
+//! meanwhile, if nobody touches anything in the ten seconds after it. The
+//! idle time of an unlocked session only makes captures rarer.
 
 use std::time::{Duration, Instant};
 
