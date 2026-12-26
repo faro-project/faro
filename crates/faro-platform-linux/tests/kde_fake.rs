@@ -251,6 +251,35 @@ fn a_kwin_that_says_nothing_does_not_hang_a_capture() {
     assert!(tamper.poll().is_empty());
 }
 
+/// Captures asked for behind the lock leave KWin with requests that wait,
+/// and a second monitor on which nothing moves is not drawn after the unlock.
+#[test]
+fn a_still_screen_is_captured_after_a_lock() {
+    let Some(bus) = Bus::start() else { return };
+    let kwin = FakeKwin::start(&bus, two_screens());
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.picture_limit = Duration::from_secs(3);
+        o.round_limit = Duration::from_secs(7);
+    });
+    // Drawn as usual: nothing more is asked for.
+    assert_eq!(frames(&mut c).len(), 2);
+    assert!(kwin.with(|s| s.areas.is_empty()));
+    // Locked.
+    kwin.behave(0, Behaviour::Silent);
+    kwin.behave(1, Behaviour::Silent);
+    assert!(c.capture_all_displays().is_err());
+    assert_eq!(kwin.with(|s| s.areas.len()), 2);
+    // Unlocked, and the first screen has a clock on it.
+    kwin.behave(0, Behaviour::Paint);
+    for _ in 0..DISPLAY_FAIL_AFTER {
+        kwin.behave(1, Behaviour::Undrawn);
+        let got = frames(&mut c);
+        assert_eq!(got.len(), 2);
+        assert_eq!(pixel(&got[1], 100, 200), [10, 30, 200, 255]);
+    }
+    assert!(tamper.poll().is_empty());
+}
+
 #[test]
 fn a_refusal_brings_in_the_portal_and_kwin_takes_over_again() {
     let Some(bus) = Bus::start() else { return };

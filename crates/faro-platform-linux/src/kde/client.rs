@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -130,19 +130,54 @@ fn number(results: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, KwinE
     }
 }
 
+/// How long KWin may be silent about a picture before it is made to draw the
+/// screen ([`draw_again`]). A picture that comes at all comes well within it.
+const DRAW_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+/// Make KWin draw `screen`, by asking for a few pixels of it that nobody
+/// keeps.
+///
+/// KWin takes a picture when it next draws the screen, and a new request
+/// makes it draw. But one like a request that still waits only joins it, and
+/// draws nothing. A request made while the screen is locked waits past the
+/// unlock, so afterwards no picture came of a monitor on which nothing moved
+/// (KWin 5.27, docs/LINUX.md §6.3). Whatever makes KWin draw also answers
+/// the ones that wait. So this asks for a place no earlier call asked for.
+async fn draw_again(conn: &zbus::Connection, kwin: &str, screen: &Screen) {
+    let Ok(nowhere) = std::fs::File::options().write(true).open("/dev/null") else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_micros() as u64);
+    let (x, y, width, height) = proto::spot(screen, now);
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let body = (x, y, width, height, options, Fd::from(nowhere.as_fd()));
+    // Its answer, or that there is none, says nothing the picture's doesn't.
+    let _ = conn
+        .call_method(
+            Some(kwin),
+            proto::SHOT_PATH,
+            Some(proto::SHOT_INTERFACE),
+            "CaptureArea",
+            &body,
+        )
+        .await;
+}
+
 /// Ask for a picture of `screen`, to be written to `pixels`. The answer
 /// comes before the bytes do. Called by the helper ([`super::helper`]).
 pub async fn capture_screen(
     conn: &zbus::Connection,
     kwin: &str,
-    screen: &str,
+    screen: &Screen,
     pixels: BorrowedFd<'_>,
     limit: Duration,
 ) -> Result<Image, KwinError> {
     // No options: the pointer isn't drawn, and a scaled screen comes in
     // the desktop's units, which are fewer pixels to throw away.
     let options: HashMap<&str, Value<'_>> = HashMap::new();
-    let body = (screen, options, Fd::from(pixels));
+    let body = (screen.name.as_str(), options, Fd::from(pixels));
     let call = conn.call_method(
         Some(kwin),
         proto::SHOT_PATH,
@@ -150,7 +185,18 @@ pub async fn capture_screen(
         "CaptureScreen",
         &body,
     );
-    let reply = tokio::time::timeout(limit, call)
+    let draw = async {
+        tokio::time::sleep(DRAW_AGAIN_AFTER).await;
+        draw_again(conn, kwin, screen).await;
+        std::future::pending().await
+    };
+    let answer = async {
+        tokio::select! {
+            reply = call => reply,
+            never = draw => never,
+        }
+    };
+    let reply = tokio::time::timeout(limit, answer)
         .await
         .map_err(|_| KwinError::Failed("no answer in time".into()))?
         .map_err(|e| error("CaptureScreen", &e))?;

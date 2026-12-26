@@ -42,6 +42,23 @@ pub struct Screen {
     pub size: (i32, i32),
 }
 
+/// A few pixels somewhere on `screen`, as x, y, width and height: another
+/// place for another `seed`, and never beyond the screen. The types are
+/// `CaptureArea`'s.
+pub fn spot(screen: &Screen, seed: u64) -> (i32, i32, u32, u32) {
+    const SIDE: i32 = 8;
+    let (width, height) = (screen.size.0.clamp(1, SIDE), screen.size.1.clamp(1, SIDE));
+    let across = (screen.size.0 - width).max(0) as u64 + 1;
+    let down = (screen.size.1 - height).max(0) as u64 + 1;
+    let place = seed % (across * down);
+    (
+        screen.position.0.saturating_add((place % across) as i32),
+        screen.position.1.saturating_add((place / across) as i32),
+        width as u32,
+        height as u32,
+    )
+}
+
 /// `1280,0,1920x1080`: x, y, width and height, as KWin writes them.
 fn geometry(text: &str) -> Option<((i32, i32), (i32, i32))> {
     let mut parts = text.trim().splitn(3, ',');
@@ -344,6 +361,30 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_spot_is_on_the_screen_and_another_each_time() {
+        for (position, size) in [
+            ((-1280, 56), (1280, 1024)),
+            ((0, 0), (9, 8)),
+            ((5, 5), (3, 1)),
+        ] {
+            let screen = Screen {
+                name: String::new(),
+                position,
+                size,
+            };
+            for seed in [0, 1, 1_273_000, u64::MAX] {
+                let (x, y, w, h) = spot(&screen, seed);
+                assert!(w > 0 && h > 0 && x >= position.0 && y >= position.1);
+                assert!(x + w as i32 <= position.0 + size.0);
+                assert!(y + h as i32 <= position.1 + size.1);
+            }
+            if size.0 > 8 {
+                assert_ne!(spot(&screen, 8), spot(&screen, 9));
+            }
+        }
     }
 
     #[test]

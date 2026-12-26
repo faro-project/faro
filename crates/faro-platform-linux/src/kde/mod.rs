@@ -76,6 +76,8 @@
 //! * On the fallback, a monitor left out of the dialog isn't noticed.
 //! * KWin 5.27 gives no picture while the screen is locked, so a capture
 //!   then fails after the time limit. The lock is the service's to know.
+//!   What was asked for then waits in KWin past the unlock; `client` makes
+//!   KWin draw the screen when a picture is late, which clears that.
 //! * Run on KWin 5.27.11 only, headless, without the rest of Plasma
 //!   (docs/LINUX.md §19). Never on Plasma 5.24 or 6.
 
@@ -264,7 +266,7 @@ mod backend {
                 let picture = if limit.is_zero() {
                     Err(KwinError::Failed("the round took too long".into()))
                 } else {
-                    o.helper.capture(kwin.as_str(), &screen.name, limit).await
+                    o.helper.capture(kwin.as_str(), screen, limit).await
                 };
                 match picture.and_then(|s| frame(s, id)) {
                     Ok(f) => {

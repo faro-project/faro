@@ -23,7 +23,9 @@
 //! It holds nothing of the agent's: no socket to the service, no token,
 //! no picture. It gets two file descriptors, one to answer on and one it
 //! passes on to KWin; the pixels go from KWin to the agent, and the
-//! helper can't read them back. It lives for one call.
+//! helper can't read them back. It lives for one call, and
+//! a second one for a few pixels, thrown away, when KWin has to be made to
+//! draw the screen first.
 //!
 //! The member can attach a debugger to it, and so could put another
 //! picture in the pipe. That is a way to deceive Faro which the member
@@ -45,7 +47,7 @@ use tokio::net::unix::pipe;
 use zeroize::Zeroizing;
 
 use super::client;
-use super::proto::{self, KwinError, MAX_ANSWER};
+use super::proto::{self, KwinError, Screen, MAX_ANSWER};
 use crate::child::Running;
 use crate::pixels::Scaled;
 
@@ -55,6 +57,8 @@ pub const SUBCOMMAND: &str = "kwin-capture";
 /// What the agent tells the helper, in its environment.
 const KWIN: &str = "FARO_KWIN_CONNECTION";
 const SCREEN: &str = "FARO_KWIN_SCREEN";
+/// Where the screen is: x, y, width and height, with commas.
+const PLACE: &str = "FARO_KWIN_PLACE";
 const ANSWER_FD: &str = "FARO_KWIN_ANSWER_FD";
 const PIXELS_FD: &str = "FARO_KWIN_PIXELS_FD";
 const LIMIT_MS: &str = "FARO_KWIN_LIMIT_MS";
@@ -83,7 +87,7 @@ impl Helper {
     fn start(
         &self,
         kwin: &str,
-        screen: &str,
+        screen: &Screen,
         limit: Duration,
         answer: &OwnedFd,
         pixels: &OwnedFd,
@@ -93,7 +97,8 @@ impl Helper {
         command
             .args(&self.args)
             .env(KWIN, kwin)
-            .env(SCREEN, screen)
+            .env(SCREEN, &screen.name)
+            .env(PLACE, encode_place(screen))
             .env(ANSWER_FD, keep[0].to_string())
             .env(PIXELS_FD, keep[1].to_string())
             .env(LIMIT_MS, limit.as_millis().to_string())
@@ -122,7 +127,7 @@ impl Helper {
     pub async fn capture(
         &self,
         kwin: &str,
-        screen: &str,
+        screen: &Screen,
         limit: Duration,
     ) -> Result<Scaled, KwinError> {
         let os = |e: std::io::Error| KwinError::Failed(format!("the capture helper: {e}"));
@@ -175,6 +180,19 @@ async fn receive(answer: pipe::Receiver, mut pixels: pipe::Receiver) -> Result<S
         .map_err(|e| KwinError::Failed(e.into()))
 }
 
+fn encode_place(screen: &Screen) -> String {
+    let ((x, y), (width, height)) = (screen.position, screen.size);
+    format!("{x},{y},{width},{height}")
+}
+
+fn decode_place(text: &str) -> Option<((i32, i32), (i32, i32))> {
+    let numbers: Result<Vec<i32>, _> = text.split(',').map(str::parse).collect();
+    match numbers.ok()?[..] {
+        [x, y, width, height] => Some(((x, y), (width, height))),
+        _ => None,
+    }
+}
+
 /// The descriptor the agent named in `var`, taken over by this process.
 fn inherited(var: &str) -> Option<OwnedFd> {
     let fd: RawFd = std::env::var(var).ok()?.parse().ok()?;
@@ -190,9 +208,17 @@ fn inherited(var: &str) -> Option<OwnedFd> {
 /// The helper itself: `faro-agent kwin-capture`. Does nothing unless the
 /// agent started it.
 pub fn run() -> ExitCode {
-    let (Ok(kwin), Ok(screen)) = (std::env::var(KWIN), std::env::var(SCREEN)) else {
+    let place = std::env::var(PLACE).ok().and_then(|p| decode_place(&p));
+    let (Ok(kwin), Ok(name), Some((position, size))) =
+        (std::env::var(KWIN), std::env::var(SCREEN), place)
+    else {
         eprintln!("this command is for the agent's own use");
         return ExitCode::FAILURE;
+    };
+    let screen = Screen {
+        name,
+        position,
+        size,
     };
     let (Some(answer), Some(pixels)) = (inherited(ANSWER_FD), inherited(PIXELS_FD)) else {
         return ExitCode::FAILURE;

@@ -32,6 +32,10 @@ pub enum Behaviour {
     Paint,
     /// No answer at all, as for a screen that isn't drawn.
     Silent,
+    /// No answer until the screen is drawn again, which a request for a
+    /// place not asked for before does; then as `Paint`. How KWin leaves a
+    /// still screen that was asked for while it was locked.
+    Undrawn,
     /// An answer, and then no pixels.
     Stall,
     /// Fewer pixels than it said.
@@ -91,6 +95,8 @@ pub struct State {
     pub support: Option<String>,
     /// The process of each `CaptureScreen` call so far.
     pub callers: Vec<u32>,
+    /// The places `CaptureArea` was asked for so far.
+    pub areas: Vec<(i32, i32, u32, u32)>,
     /// Pipe ends of pictures that stall, kept open.
     held: Vec<OwnedFd>,
     pub scripts: Vec<FakeScript>,
@@ -200,6 +206,14 @@ impl ScreenShot2 {
         match screen.behaviour {
             Behaviour::Paint => {}
             Behaviour::Silent => std::future::pending::<()>().await,
+            Behaviour::Undrawn => loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let s = self.state.lock().unwrap();
+                let now = s.screens.iter().find(|m| m.name == name);
+                if now.is_none_or(|m| m.behaviour != Behaviour::Undrawn) {
+                    break;
+                }
+            },
             Behaviour::Stall => {
                 pixels.clear();
                 self.state
@@ -228,6 +242,36 @@ impl ScreenShot2 {
             ("scale".to_owned(), Value::from(1.0f64)),
             ("screen".to_owned(), Value::from(name)),
         ]))
+    }
+
+    /// Never answered: Faro doesn't wait for it.
+    #[allow(clippy::too_many_arguments)]
+    async fn capture_area(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        _options: HashMap<String, OwnedValue>,
+        _pipe: zbus::zvariant::OwnedFd,
+    ) -> Result<HashMap<String, Value<'static>>, ShotError> {
+        {
+            let mut s = self.state.lock().unwrap();
+            let area = (x, y, width, height);
+            // KWin adds one like it to the one that waits, and draws nothing.
+            let new = !s.areas.contains(&area);
+            s.areas.push(area);
+            for m in s.screens.iter_mut().filter(|_| new) {
+                let inside = x >= m.position.0
+                    && y >= m.position.1
+                    && x + width as i32 <= m.position.0 + m.size.0
+                    && y + height as i32 <= m.position.1 + m.size.1;
+                if inside && m.behaviour == Behaviour::Undrawn {
+                    m.behaviour = Behaviour::Paint;
+                }
+            }
+        }
+        std::future::pending().await
     }
 
     #[zbus(property, name = "Version")]
@@ -437,6 +481,7 @@ impl FakeKwin {
             allowed: true,
             support: None,
             callers: Vec::new(),
+            areas: Vec::new(),
             held: Vec::new(),
             scripts: Vec::new(),
             loads: Vec::new(),
