@@ -20,6 +20,7 @@ use common::dbus::{
 };
 use common::login1::{FakeLogind, Session};
 use common::shell::{FakeShell, Impostor, MUTTER_NAMES};
+use faro_platform::screen_cast::ASKING_AFTER_CHANGE;
 use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
     TamperSignals, DISPLAY_FAIL_AFTER,
@@ -757,6 +758,28 @@ fn a_restore_under_way_is_let_finish_when_the_agent_stops() {
     assert_eq!(tokens.take_outgoing(), Some(Some("token-1".to_owned())));
 }
 
+/// The agent's exit waits a second and a half: whatever part of the restore
+/// the stop falls in, it is over before that.
+#[test]
+fn a_restore_that_comes_to_nothing_ends_a_second_after_the_stop() {
+    let Some(bus) = Bus::start() else { return };
+    // The desktop is asked half a second after the stop, and never answers.
+    let slow = "sleep 0.8; printf '\\001\\005\\000\\000\\000' >&0; exec sleep 60";
+    let b = backend(&bus, Some("held"), |o| {
+        instead(o, slow);
+        o.lost_after = LostAfter::default();
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    drop(b);
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1400), "{took:?}");
+    assert!(
+        took > Duration::from_millis(800),
+        "it was let try: {took:?}"
+    );
+}
+
 #[test]
 fn a_share_that_cannot_be_opened_keeps_the_approval() {
     let Some(bus) = Bus::start() else { return };
@@ -1034,11 +1057,18 @@ fn a_token_refused_after_a_change_of_the_desktops_has_longer() {
     };
     share();
     assert!(reported_after(&bus, &portal, &file) < long);
+    // Moved in the settings: GNOME knows it again, so that is no reason.
+    shell.with(|s| s.monitors = vec![(100, 0)]);
+    assert!(reported_after(&bus, &portal, &file) < long);
+    shell.with(|s| s.monitors = vec![LEFT.position]);
     for change in [
         &|| shell.with(|s| s.monitors.push(RIGHT.position)),
+        // Another screen at the same place, as when a laptop is docked with
+        // its lid closed.
+        &|| shell.with(|s| s.serials = vec!["of the office"]),
         &|| shell.with(|s| s.gnome_version = Some("46.1".into())),
         &|| portal.with(|s| s.version = 6),
-    ] as [&dyn Fn(); 3]
+    ] as [&dyn Fn(); 4]
     {
         change();
         assert!(reported_after(&bus, &portal, &file) >= long);
@@ -1065,12 +1095,76 @@ fn an_approval_within_the_time_is_not_reported() {
     });
     portal.stop_sharing();
     portal.wait_for_dialog();
-    std::thread::sleep(Duration::from_millis(1500));
+    // The service knows by the words that nobody is to hear of it yet.
+    fails_with(&mut b, ASKING_AFTER_CHANGE);
+    std::thread::sleep(Duration::from_millis(1000));
     portal.answer(true);
     assert_eq!(reds(&b.frames_soon()), vec![41, 42]);
     std::thread::sleep(Duration::from_secs(3));
     let signals = b.tamper.poll();
     assert!(!signals.contains(&TamperSignal::WaylandTokenLost));
+}
+
+#[test]
+fn captures_say_that_the_member_has_time_only_while_they_have() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let shell = FakeShell::start_as(&bus, false, |s| s.monitors = vec![LEFT.position]);
+    let asked_again = |change: bool| {
+        portal.with(|s| s.dialog = Dialog::Approve);
+        let mut b = backend(&bus, None, soon);
+        assert_eq!(reds(&b.frames_soon()), vec![41]);
+        portal.with(|s| {
+            s.valid_tokens.clear();
+            s.dialog = Dialog::Wait;
+        });
+        if change {
+            shell.with(|s| s.serials = vec!["another"]);
+        }
+        portal.stop_sharing();
+        let mut said = Vec::new();
+        wait_until("the lost token is reported", || {
+            if let Err(e) = b.capture.capture_all_displays() {
+                said.push(e.to_string().contains(ASKING_AFTER_CHANGE));
+            }
+            b.tamper.poll().contains(&TamperSignal::WaylandTokenLost)
+        });
+        assert!(b.capture.capture_all_displays().is_err_and(|e| {
+            let e = e.to_string();
+            e.contains("asking again") && !e.contains(ASKING_AFTER_CHANGE)
+        }));
+        said.contains(&true)
+    };
+    assert!(asked_again(true));
+    assert!(!asked_again(false), "nothing changed: they count at once");
+}
+
+/// What couldn't be told at one share is as it was before.
+#[test]
+fn a_share_made_while_the_monitors_cannot_be_listed_forgets_none() {
+    let Some(bus) = Bus::start() else { return };
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let file = dir.path().join("screen-share.json");
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let share = || {
+        let mut b = backend(&bus, None, |o| {
+            soon(o);
+            o.setup_file = Some(file.clone());
+        });
+        b.frames_soon();
+        wait_until("it is remembered", || file.exists());
+        drop(b);
+        std::fs::read_to_string(&file).expect("what is remembered")
+    };
+    let shell = FakeShell::start_as(&bus, false, |s| {
+        s.monitors = vec![LEFT.position];
+        s.gnome_version = Some("46.0".into());
+    });
+    let known = share();
+    drop(shell);
+    assert_eq!(share(), known);
+    portal.with(|s| s.version = 6);
+    assert_eq!(share(), known.replace("\"portal\":5", "\"portal\":6"));
 }
 
 // ---- What the member is told ----
@@ -1085,7 +1179,7 @@ fn the_member_is_told_what_the_dialog_is() {
     let mut b = backend(&bus, None, soon);
     portal.wait_for_dialog();
     let (asking, _) = Notice::Asking.words();
-    assert_eq!(desktop.headings(), [asking], "before the dialog shows");
+    wait_until("they are told", || desktop.headings() == [asking]);
     portal.answer(true);
     assert_eq!(reds(&b.frames_soon()), vec![41]);
     wait_until("it is taken away", || desktop.with(|t| t.closed == [1]));
@@ -1106,6 +1200,28 @@ fn the_member_is_told_what_the_dialog_is() {
     assert_eq!(desktop.with(|t| t.shown[2].clone()), (again.to_owned(), 2));
 }
 
+/// A desktop that can't ask is not announced to be asking.
+#[test]
+fn the_member_is_told_of_no_dialog_that_does_not_come() {
+    let Some(bus) = Bus::start() else { return };
+    let desktop = FakeNotifications::start(&bus);
+    let mut b = backend(&bus, None, |o| {
+        o.capture_retries_after = Duration::from_millis(100);
+    });
+    for _ in 0..3 {
+        fails_with(&mut b, "no screen-cast portal");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(desktop.headings().is_empty(), "{:?}", desktop.headings());
+    // Once it can, they are.
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let _ = b.capture.capture_all_displays();
+    portal.wait_for_dialog();
+    let (asking, _) = Notice::Asking.words();
+    wait_until("they are told", || desktop.headings() == [asking]);
+}
+
 // ---- The helper process ----
 
 /// Whether `pid` still runs (one that has ended and waits to be collected
@@ -1121,6 +1237,19 @@ fn runs(pid: u32) -> bool {
 fn signal(pid: u32, signal: i32) {
     // SAFETY: a signal to a process of this test's own.
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, signal) }, 0);
+}
+
+/// Whether every thread of `pid` is stopped: on a busy computer that comes a
+/// moment after the signal, one by one.
+fn all_stopped(pid: u32) -> bool {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("its threads");
+    tasks.flatten().all(|t| {
+        std::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('T'))
+        })
+    })
 }
 
 /// Capture until it fails for the reason a test wants, and return that.
@@ -1267,9 +1396,11 @@ fn a_helper_that_hangs_does_not_hold_up_the_end() {
     let Some(bus) = Bus::start() else { return };
     let portal = FakePortal::start(&bus, &[LEFT]);
     let mut b = backend(&bus, None, |_| ());
-    b.wait_for(PermissionState::Granted);
+    // Granted is said before the share is open.
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
     let helper = portal.with(|s| s.callers[0]);
     signal(helper, libc::SIGSTOP);
+    wait_until("each of its threads has stopped", || all_stopped(helper));
     // Captures don't need it.
     assert_eq!(reds(&b.frames()), vec![41]);
     let started = Instant::now();

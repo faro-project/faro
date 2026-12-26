@@ -47,7 +47,7 @@
 //! |---|---|---|
 //! | Shared | a frame for each monitor | |
 //! | Declined | fails, "permission denied: screen_cast" | the permission as denied; the service raises `permission_revoked` |
-//! | The dialog is back although a token was held | fails until answered | `wayland_token_lost`, once; where the desktop changed since the last good share, only after ten minutes ([`rules`]) |
+//! | The dialog is back although a token was held | fails until answered | `wayland_token_lost`, once; where the desktop changed since the last good share, only after ten minutes ([`rules`]), in which the captures say that it did and the service doesn't count them |
 //! | Locked or asleep | the service asks for none; one asked for fails | |
 //! | A monitor's stream gives nothing while another does | the others | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
 //! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME) | the others | `capture_failing`, the same way |
@@ -96,6 +96,7 @@ mod backend {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
+    use faro_platform::screen_cast::ASKING_AFTER_CHANGE;
     use faro_platform::{
         DisplayHealth, Frame, PermissionState, PixelFormat, PlatformError, RestoreTokens,
         ScreenCapture, TamperSignal, TamperSignals,
@@ -109,7 +110,7 @@ mod backend {
     };
     use super::setup::Setup;
     use super::{proto, PERMISSION};
-    use crate::gnome::Monitors;
+    use crate::gnome::{Layout, Monitors};
     use crate::pixels::Scaled;
     use crate::session::{Moment, SessionFacts};
 
@@ -512,7 +513,8 @@ mod backend {
     /// How long a restore under way may go on when the agent is told to
     /// stop. The portal forgets a token when it is asked, and remembers the
     /// approval again when it answers: a restore cut off in between costs
-    /// the member another dialog. The agent has a second and a half to end.
+    /// the member another dialog. Counted from the order to stop, whatever
+    /// the restore is at: the agent has a second and a half to end.
     const LAST_ANSWER: Duration = Duration::from_secs(1);
 
     /// Told to stop. A receiver whose sender is gone counts.
@@ -520,17 +522,11 @@ mod backend {
         let _ = stopped.wait_for(|s| *s).await;
     }
 
-    /// Told to stop, and `grace` over.
-    async fn stop_after(stopped: &mut watch::Receiver<bool>, grace: Duration) {
-        stop(stopped).await;
-        tokio::time::sleep(grace).await;
-    }
-
-    /// Where the session's monitors are, as the desktop last said.
+    /// Which monitors the session has, as the desktop last said.
     struct Known {
         /// Whom to ask; nobody when the monitors aren't looked at.
         monitors: Option<Monitors>,
-        last: Option<Vec<(i32, i32)>>,
+        last: Option<Layout>,
         /// The version of the shell that said it.
         shell: Option<String>,
     }
@@ -557,12 +553,12 @@ mod backend {
             let Some(monitors) = &mut self.monitors else {
                 return;
             };
-            let answer = tokio::time::timeout(OUTPUTS_LIMIT, monitors.positions())
+            let answer = tokio::time::timeout(OUTPUTS_LIMIT, monitors.layout())
                 .await
                 .unwrap_or_else(|_| Err("no answer in time".into()));
             match answer {
-                Ok(outputs) => {
-                    self.last = Some(outputs);
+                Ok(layout) => {
+                    self.last = Some(layout);
                     if self.shell.is_none() {
                         let version = monitors.shell_version();
                         self.shell = tokio::time::timeout(OUTPUTS_LIMIT, version)
@@ -577,7 +573,8 @@ mod backend {
         }
 
         fn setup(&self, portal: u32) -> Setup {
-            Setup::new(self.last.as_deref(), portal, self.shell.as_deref())
+            let monitors = self.last.as_ref().map(|l| l.monitors.as_slice());
+            Setup::new(monitors, portal, self.shell.as_deref())
         }
     }
 
@@ -586,13 +583,13 @@ mod backend {
     /// is guessed.
     async fn monitors_left_out(streams: &[proto::Stream], known: &mut Known) -> Vec<u32> {
         known.look().await;
-        let Some(outputs) = &known.last else {
+        let Some(Layout { positions, .. }) = &known.last else {
             return Vec::new();
         };
-        let missing = proto::left_out(outputs, &proto::usable(streams));
+        let missing = proto::left_out(positions, &proto::usable(streams));
         if !missing.is_empty() {
             tracing::warn!(
-                monitors = outputs.len(),
+                monitors = positions.len(),
                 left_out = missing.len(),
                 "the screen share leaves a monitor out"
             );
@@ -736,7 +733,6 @@ mod backend {
             if token.is_none() {
                 // The desktop will ask the person: nothing to wait for.
                 self.shared.update(|s| s.restoring = false);
-                self.notices.show(Notice::Asking).await;
             }
             match self.approved(token.as_deref()).await {
                 Ok(Some(asked)) => match self.open(asked).await {
@@ -782,16 +778,6 @@ mod backend {
                 None => Duration::ZERO,
             };
             let mut stopped = self.stopped.clone();
-            let asked = tokio::select! {
-                asked = self.options.helper.ask(self.options.bus_address.as_deref(), token) => asked?,
-                // The helper goes with the try, and the dialog with it.
-                () = stop_after(&mut stopped, grace) => return Ok(None),
-            };
-            let changed = match &self.last {
-                Some(last) => self.known.setup(asked.portal).differs_from(last),
-                // Never shared yet, or not known.
-                None => false,
-            };
             // The dialog of a token that isn't good is waited for no longer
             // than a dialog without one.
             let dialog = Cell::new(false);
@@ -803,6 +789,23 @@ mod backend {
                 }
             };
             tokio::pin!(cut_off);
+            let asked = tokio::select! {
+                asked = self.options.helper.ask(self.options.bus_address.as_deref(), token) => asked?,
+                // The helper goes with the try, and the dialog with it.
+                () = &mut cut_off => return Ok(None),
+            };
+            // Not before: a desktop that can't ask is not about to.
+            if token.is_none() {
+                tokio::select! {
+                    () = self.notices.show(Notice::Asking) => {}
+                    () = &mut cut_off => return Ok(None),
+                }
+            }
+            let changed = match &self.last {
+                Some(last) => self.known.setup(asked.portal).differs_from(last),
+                // Never shared yet, or not known.
+                None => false,
+            };
             let began = self.options.facts.time_in_use();
             let waited = |facts: &SessionFacts| facts.time_in_use().saturating_sub(began);
             let mut answer = Box::pin(asked.answer());
@@ -816,22 +819,30 @@ mod backend {
                 if token.is_none() || waited < self.options.lost_after.unchanged {
                     continue;
                 }
-                if !dialog.replace(true) {
+                let first = !dialog.replace(true);
+                let limits = self.options.lost_after;
+                let lost = self.rules.unanswered(waited, changed, limits);
+                let why = if self.rules.has_time(waited, changed, limits) {
+                    ASKING_AFTER_CHANGE
+                } else {
+                    "the desktop is asking again whether to share the screen"
+                };
+                self.shared.update(|s| {
+                    s.restoring = false;
+                    if s.why != why {
+                        s.why = why.into();
+                    }
+                    s.signals.extend(lost);
+                });
+                if first {
                     tracing::warn!(
                         desktop_changed = changed,
                         "the desktop is asking to share the screen again although it had been allowed"
                     );
-                    self.shared.update(|s| {
-                        s.restoring = false;
-                        s.why = "the desktop is asking again whether to share the screen".into();
-                    });
-                    self.notices.show(Notice::AskingAgain).await;
-                }
-                let lost = self
-                    .rules
-                    .unanswered(waited, changed, self.options.lost_after);
-                if let Some(signal) = lost {
-                    self.shared.update(|s| s.signals.push(signal));
+                    tokio::select! {
+                        () = self.notices.show(Notice::AskingAgain) => {}
+                        () = &mut cut_off => return Ok(None),
+                    }
                 }
             };
             drop(answer);
@@ -977,7 +988,10 @@ mod backend {
         }
 
         /// A share is good, and this is the desktop it was made on.
+        /// What can't be told now is as it was: otherwise the next refused
+        /// token would count as one with nothing changed.
         fn remember(&mut self, setup: Setup) {
+            let setup = setup.or(self.last.as_ref());
             if self.last.as_ref() == Some(&setup) {
                 return;
             }

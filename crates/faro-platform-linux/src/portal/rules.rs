@@ -9,7 +9,7 @@
 //! | Declined, or the dialog closed | forgotten | denied (`permission_revoked`, `screen_cast`, raised by the service) | | ask again later ([`ASK_AGAIN_AFTER`]) |
 //! | A token was held and the desktop still hasn't answered after [`TOKEN_LOST_AFTER`] | | | `wayland_token_lost`, once; after a change of the desktop's only when it lasts ([`TOKEN_LOST_AFTER_CHANGE`]) | keep waiting for the answer |
 //! | The portal failed, or isn't there, or the share couldn't be opened | kept | as it was | | try again ([`RETRY_FIRST`] doubling to [`RETRY_MAX`]), sooner when a capture is due or the computer wakes |
-//! | The session is locked, or falls asleep | kept | as it was | | nothing until it is in use again, then at once |
+//! | The session is locked (or GNOME's lock screen is up without a lock), or falls asleep | kept | as it was | | nothing until it is in use again, then at once |
 //! | A share ended (Stop in the desktop's indicator, the portal restarted) | kept | as it was | | restore at once; a share that keeps ending is restored more slowly |
 //!
 //! **Telling a lost token.** The portal doesn't say whether a restore
@@ -24,10 +24,13 @@
 //!
 //! **When the desktop itself changed.** Docking, another monitor or an
 //! update may make the desktop refuse a token that nobody took back (how
-//! often is spike L1, which needs a person's desktop). So when the monitors
-//! or the desktop's versions differ from those of the last good share
-//! ([`super::setup`]), the member gets [`TOKEN_LOST_AFTER_CHANGE`] to
-//! approve again before anyone is told. A share revoked with nothing
+//! often is spike L1, which needs a person's desktop). GNOME refuses one
+//! when a monitor it shared is no longer there, which it knows by maker,
+//! model and serial number, wherever it stands. So when the monitors in use
+//! are others, or the desktop's versions differ from those of the last good
+//! share ([`super::setup`]), the member gets [`TOKEN_LOST_AFTER_CHANGE`] to
+//! approve again before anyone is told. The captures that fail meanwhile say
+//! why, and the service doesn't count them. A share revoked with nothing
 //! changed is reported at once, as before.
 //!
 //! **Only time in use counts** ([`crate::session::SessionFacts`]): nobody
@@ -240,6 +243,13 @@ impl Rules {
         Some(TamperSignal::WaylandTokenLost)
     }
 
+    /// Whether the person still has time to answer before anyone is told
+    /// ([`Self::unanswered`] with the same): captures that fail meanwhile say
+    /// so ([`faro_platform::screen_cast::ASKING_AFTER_CHANGE`]).
+    pub fn has_time(&self, waited: Duration, changed: bool, after: LostAfter) -> bool {
+        changed && !self.lost_reported && self.waited_before.saturating_add(waited) < after.changed
+    }
+
     /// A try made with a token ended without an answer from the person,
     /// after `waited` of time in use.
     pub fn gave_up(&mut self, waited: Duration) {
@@ -420,8 +430,12 @@ mod tests {
         let after = LostAfter::default();
         let lost = Some(TamperSignal::WaylandTokenLost);
         let mut r = Rules::new();
+        assert!(!r.has_time(S, false, after), "nothing changed");
         assert_eq!(r.unanswered(599 * S, true, after), None);
+        assert!(r.has_time(599 * S, true, after));
+        assert!(!r.has_time(600 * S, true, after));
         assert_eq!(r.unanswered(600 * S, true, after), lost);
+        assert!(!r.has_time(S, true, after), "they were told");
         assert_eq!(r.unanswered(700 * S, true, after), None);
         // The waits of tries that nobody answered add up; but a restore
         // that is only slow is never a lost token.

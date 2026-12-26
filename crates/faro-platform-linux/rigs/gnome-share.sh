@@ -1,12 +1,13 @@
 #!/bin/bash
 # The real agent's screen share on the real GNOME Shell and its portal, as an
 # ordinary user (docs/LINUX.md §6.5): what a lock does to it, a portal that
-# isn't running, a token the desktop doesn't know, a monitor that is left out,
-# and what the member is told.
+# isn't running, a token the desktop doesn't know, a laptop docked with its lid
+# closed (another monitor in the place of the first), a monitor that is left
+# out, and what the member is told.
 #
 #   cargo build -p faro-agent --features dev
 #   cargo build -p faro-platform-linux --example standin_service
-#   sudo rigs/gnome-share.sh [CASE...]         about two minutes for all
+#   sudo rigs/gnome-share.sh [CASE...]         about three minutes for all
 #
 # The cases are the functions below. What the programs printed is kept in
 # target/gnome-share/<case>/. BUILT names another folder than target/debug.
@@ -16,7 +17,7 @@
 # screen share and allow none (`inhibit_remote_access`). `lock` tells it.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-CASES="lock not_running unknown_token left_out"
+CASES="lock not_running unknown_token docked left_out"
 
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "gnome-share.sh: needs root" >&2; exit 1; }
@@ -29,7 +30,7 @@ if [ "${1:-}" != --inside ]; then
         case $c in
         lock) lock=1 ;;
         not_running | unknown_token) ;;
-        left_out) monitors="1280x720 1024x768" ;;
+        docked | left_out) monitors="1280x720 1024x768" ;;
         *) echo "no case called $c" >&2; exit 2 ;;
         esac
         echo "== $c"
@@ -77,9 +78,10 @@ begin() {
 }
 frames() { says "$standin" "frame " "$1" "$2"; }
 
+mutter='global.backend.get_remote_access_controller()'
+
 case $2 in
 lock)
-    mutter='global.backend.get_remote_access_controller()'
     begin
     told "Share your screen with Faro"
     answer share
@@ -88,16 +90,19 @@ lock)
     ok "the notification is gone once the dialog is answered"
     for way in locked blank; do
         # Without "Automatic Screen Lock" the lock screen comes up over a blank
-        # screen too, and ends the share as a lock does.
+        # screen too, and ends the share as a lock does. logind hears nothing.
         [ $way = blank ] && js 'Main.screenShield._settings.set_boolean("lock-enabled", false)' > /dev/null
         mark
         js "$mutter.inhibit_remote_access()" > /dev/null
         if [ $way = locked ]; then shell ScreenSaver ScreenSaver.Lock; else shell ScreenSaver ScreenSaver.SetActive true; fi > /dev/null
         says "$agent" "the screen share ended" 5 "$way: GNOME ends the share"
         says "$agent" "isn't in use" 10 "$way: the agent waits"
+        # On this word the service asks for no captures, so none fails. (The
+        # stand-in service here goes on asking.)
+        says "$standin" "session locked=true" 10 "$way: the service is told that the session is locked"
         sleep 15
         no_dialog "$way for fifteen seconds: no dialog"
-        never "$standin" "tamper" "$way: nothing is reported"
+        never "$standin" "tamper" "$way: the agent reports nothing"
         grep -q "creation inhibited" "$R/log/portal-gnome.log" && bad "$way: nothing was asked of the portal"
         ok "$way: nothing was asked of the portal"
         mark
@@ -143,6 +148,39 @@ unknown_token)
     frames 10 "approved again: the screen is captured"
     [ "$(grep -c 'tamper WaylandTokenLost' "$standin")" = 1 ] || bad "reported once"
     ok "reported once"
+    ;;
+docked)
+    # One monitor in use, always at (0, 0); GNOME knows them apart by serial.
+    only() { "$RIG_PYTHON" - "$1" << 'EOP' || bad "monitor $1 alone is in use"
+import sys
+from gi.repository import Gio, GLib
+at = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig")
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+call = lambda method, args: bus.call_sync(*at, method, args, None, 0, 5000, None)
+serial, monitors, _, _ = call("GetCurrentState", None).unpack()
+(connector, *who), modes, _ = sorted(monitors)[int(sys.argv[1])]
+print("in use:", connector, *who)
+one = [(0, 0, 1.0, 0, True, [(connector, modes[0][0], {})])]
+call("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, one, {})))
+EOP
+    }
+    only 0
+    begin
+    answer share
+    frames 10 "the first monitor is shared"
+    mark
+    only 1
+    # GNOME leaves the share of a monitor that is gone open, without a picture.
+    # End it, as the next lock does.
+    js "$mutter.inhibit_remote_access(); $mutter.uninhibit_remote_access()" > /dev/null
+    says "$agent" "asking to share the screen again" 40 "another monitor in its place: GNOME refuses the token"
+    told "Faro can no longer see your screen"
+    says "$standin" "the desktop changed and is asking again" 10 "the agent knows why, and captures that fail say so"
+    sleep 15
+    never "$standin" "tamper" "twenty-five seconds after the dialog: nothing is reported"
+    answer share
+    frames 10 "approved: the screen is captured"
+    never "$standin" "tamper" "nothing is reported"
     ;;
 left_out)
     begin

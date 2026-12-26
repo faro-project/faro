@@ -62,6 +62,9 @@ pub struct State {
     pub gnome_version: Option<String>,
     /// Where each monitor is in the layout (Mutter's logical monitors).
     pub monitors: Vec<(i32, i32)>,
+    /// What stands at each place: its serial number. Where this ends, one
+    /// that goes by its place in the list.
+    pub serials: Vec<&'static str>,
     /// Milliseconds without input.
     pub idle_ms: u64,
     /// Mutter's `PowerSaveMode`.
@@ -202,15 +205,21 @@ impl DisplayConfig {
     }
 
     fn get_current_state(&self) -> CurrentState {
+        let (positions, serials) = {
+            let s = self.state.lock().unwrap();
+            (s.monitors.clone(), s.serials.clone())
+        };
         let spec = |i: usize| -> MonitorSpec {
             (
                 format!("Meta-{i}"),
                 "MetaVendor".into(),
                 "MetaMonitor".into(),
-                format!("0x{i:06x}"),
+                match serials.get(i) {
+                    Some(serial) => (*serial).to_owned(),
+                    None => format!("0x{i:06x}"),
+                },
             )
         };
-        let positions = self.state.lock().unwrap().monitors.clone();
         let monitors = (0..positions.len())
             .map(|i| {
                 let mode: Mode = (

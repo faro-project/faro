@@ -305,7 +305,7 @@ impl Info {
 pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
 #[cfg(target_os = "linux")]
 pub(crate) use backend::{
-    bus_answers, no_such_connection, shell, Monitors, DISPLAY_CONFIG, DISPLAY_CONFIG_PATH,
+    bus_answers, no_such_connection, shell, Layout, Monitors, DISPLAY_CONFIG, DISPLAY_CONFIG_PATH,
 };
 
 #[cfg(target_os = "linux")]
@@ -495,6 +495,31 @@ mod backend {
         Properties,
     );
 
+    /// The session's monitors in use, as GNOME lists them.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(crate) struct Layout {
+        /// Where each is, in the coordinates the screen-cast portal uses for
+        /// its streams; mirrored monitors are one entry.
+        pub positions: Vec<(i32, i32)>,
+        /// Which ones they are: a number for each one's maker, model and
+        /// serial number.
+        pub monitors: Vec<u64>,
+    }
+
+    /// FNV-1a of what GNOME's portal knows a monitor by when it restores a
+    /// share: maker, model and serial number (`vendor:product:serial` in
+    /// xdg-desktop-portal-gnome 46), not the socket it is plugged into nor
+    /// its place. A number that stays the same from one version of Faro to
+    /// the next, and names no hardware in the file it is kept in.
+    fn identity((_, vendor, product, serial): &MonitorSpec) -> u64 {
+        let of = |hash: u64, byte: u8| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        [vendor, product, serial]
+            .into_iter()
+            .fold(0xcbf2_9ce4_8422_2325, |hash, part| {
+                of(part.bytes().fold(hash, of), 0)
+            })
+    }
+
     /// Asks the system's own GNOME Shell where the session's monitors are,
     /// and remembers which connection that is ([`shell`]). Once found it is
     /// asked for as long as it is there: a program that takes
@@ -527,17 +552,15 @@ mod backend {
             }
         }
 
-        /// Where each monitor is in GNOME's layout, in the coordinates the
-        /// screen-cast portal uses for its streams; mirrored monitors are
-        /// one entry. A caller that gives up waiting loses nothing: the
-        /// shell stays the one that is asked.
-        pub(crate) async fn positions(&mut self) -> Result<Vec<(i32, i32)>, String> {
+        /// The monitors now. A caller that gives up waiting loses nothing:
+        /// the shell stays the one that is asked.
+        pub(crate) async fn layout(&mut self) -> Result<Layout, String> {
             // Twice at most: a bus or a shell that was replaced since the
             // last question is looked up again.
             let mut again = true;
             loop {
                 match self.ask().await {
-                    Ok(positions) => return Ok(positions),
+                    Ok(layout) => return Ok(layout),
                     Err(NotAsked::Gone) if again => self.shell = None,
                     Err(NotAsked::Bus(_)) if again => {
                         self.conn = None;
@@ -550,7 +573,7 @@ mod backend {
             }
         }
 
-        async fn ask(&mut self) -> Result<Vec<(i32, i32)>, NotAsked> {
+        async fn ask(&mut self) -> Result<Layout, NotAsked> {
             let conn = match &self.conn {
                 Some(c) => c.clone(),
                 None => {
@@ -601,10 +624,13 @@ mod backend {
                 .body()
                 .deserialize()
                 .map_err(|e| NotAsked::Other(format!("GetCurrentState: {e}")))?;
-            Ok(logical.into_iter().map(|m| (m.0, m.1)).collect())
+            Ok(Layout {
+                positions: logical.iter().map(|m| (m.0, m.1)).collect(),
+                monitors: logical.iter().flat_map(|m| &m.5).map(identity).collect(),
+            })
         }
 
-        /// The version of the shell that [`Self::positions`] last asked, as
+        /// The version of the shell that [`Self::layout`] last asked, as
         /// it gives it ("46.0"). `None` when it doesn't say.
         pub(crate) async fn shell_version(&self) -> Option<String> {
             let (conn, shell) = (self.conn.as_ref()?, self.shell.as_ref()?);

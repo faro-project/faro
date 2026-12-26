@@ -22,8 +22,10 @@ const MAX_FILE: u64 = 16 * 1024;
 /// The monitors and versions of one moment. What isn't known is `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Setup {
-    /// Where each monitor is in the layout, in order.
-    monitors: Option<Vec<(i32, i32)>>,
+    /// Which monitors are in use, in order: a number for each one's maker,
+    /// model and serial number, by which GNOME knows it again. Not where
+    /// they are: moving one costs no approval.
+    monitors: Option<Vec<u64>>,
     /// The version of the portal's screen-cast interface.
     portal: Option<u32>,
     /// The version of the desktop's shell.
@@ -31,7 +33,7 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(monitors: Option<&[(i32, i32)]>, portal: u32, shell: Option<&str>) -> Setup {
+    pub fn new(monitors: Option<&[u64]>, portal: u32, shell: Option<&str>) -> Setup {
         let monitors = monitors.map(|m| {
             let mut m = m.to_vec();
             m.sort_unstable();
@@ -54,21 +56,27 @@ impl Setup {
             || differ(&self.shell, &last.shell)
     }
 
+    /// This one, and what `last` says of what isn't known now.
+    pub fn or(self, last: Option<&Setup>) -> Setup {
+        let last = last.cloned().unwrap_or_default();
+        Setup {
+            monitors: self.monitors.or(last.monitors),
+            portal: self.portal.or(last.portal),
+            shell: self.shell.or(last.shell),
+        }
+    }
+
     fn encode(&self) -> String {
         json!({ "monitors": self.monitors, "portal": self.portal, "shell": self.shell }).to_string()
     }
 
     fn decode(text: &str) -> Option<Setup> {
         let v: Value = serde_json::from_str(text).ok()?;
-        let place = |m: &Value| {
-            let n = |i: usize| i32::try_from(m.get(i)?.as_i64()?).ok();
-            Some((n(0)?, n(1)?))
-        };
         Some(Setup {
             monitors: v
                 .get("monitors")
                 .and_then(Value::as_array)
-                .and_then(|m| m.iter().map(place).collect()),
+                .and_then(|m| m.iter().map(Value::as_u64).collect()),
             portal: v
                 .get("portal")
                 .and_then(Value::as_u64)
@@ -116,18 +124,31 @@ mod tests {
 
     #[test]
     fn only_what_is_known_of_both_can_differ() {
-        let last = Setup::new(Some(&[(1920, 0), (0, 0)]), 5, Some("46.0"));
-        let same = Setup::new(Some(&[(0, 0), (1920, 0)]), 5, Some("46.0"));
+        let last = Setup::new(Some(&[7, 3]), 5, Some("46.0"));
+        let same = Setup::new(Some(&[3, 7]), 5, Some("46.0"));
         assert!(!same.differs_from(&last), "the order is no change");
         for now in [
-            Setup::new(Some(&[(0, 0)]), 5, Some("46.0")),
-            Setup::new(Some(&[(0, 0), (1920, 0)]), 6, Some("46.0")),
-            Setup::new(Some(&[(0, 0), (1920, 0)]), 5, Some("46.1")),
+            Setup::new(Some(&[3]), 5, Some("46.0")),
+            Setup::new(Some(&[3, 8]), 5, Some("46.0")),
+            Setup::new(Some(&[3, 7]), 6, Some("46.0")),
+            Setup::new(Some(&[3, 7]), 5, Some("46.1")),
         ] {
             assert!(now.differs_from(&last), "{now:?}");
         }
         assert!(!Setup::new(None, 5, None).differs_from(&last));
         assert!(!last.differs_from(&Setup::default()));
+    }
+
+    #[test]
+    fn what_is_not_known_now_stays_as_it_was() {
+        let last = Setup::new(Some(&[3, 7]), 5, Some("46.0"));
+        assert_eq!(
+            Setup::new(None, 6, None).or(Some(&last)),
+            Setup::new(Some(&[3, 7]), 6, Some("46.0"))
+        );
+        let now = Setup::new(Some(&[3]), 5, Some("46.1"));
+        assert_eq!(now.clone().or(Some(&last)), now);
+        assert_eq!(now.clone().or(None), now);
     }
 
     #[test]
@@ -137,7 +158,7 @@ mod tests {
         let file = dir.path().join(FILE);
         assert_eq!(Setup::load(&file), None);
         for setup in [
-            Setup::new(Some(&[(-1920, 0), (0, 0)]), 5, Some("46.0")),
+            Setup::new(Some(&[u64::MAX, 0]), 5, Some("46.0")),
             Setup::new(None, 4, None),
         ] {
             setup.save(&file).unwrap();

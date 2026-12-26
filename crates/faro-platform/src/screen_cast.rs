@@ -25,6 +25,14 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// What a capture fails with (`PlatformError::Unavailable`) while the
+/// desktop asks the person again because its monitors or its version
+/// changed, for as long as the person has to answer before allies are told.
+/// The service knows a failed capture by these words, and doesn't count it
+/// towards `capture_failing` for that long (docs/LINUX.md §6.5).
+pub const ASKING_AFTER_CHANGE: &str =
+    "the desktop changed and is asking again whether to share the screen";
+
 #[derive(Default)]
 struct State {
     /// What the service holds: `None` until it has said, then the token or

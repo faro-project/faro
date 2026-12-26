@@ -18,13 +18,13 @@ pub const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 
 /// How long before the same thing is said again.
 pub const AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
-/// How long the desktop may take to show it. The dialog waits for this.
+/// How long the desktop may take to show it.
 const LIMIT: Duration = Duration::from_secs(2);
 
 /// What there is to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
-    /// The dialog is about to show, for the first time or after a decline.
+    /// The dialog shows, for the first time or after a decline.
     Asking,
     /// It is showing although the share had been allowed.
     AskingAgain,
@@ -40,7 +40,7 @@ impl Notice {
         match self {
             Notice::Asking => (
                 "Share your screen with Faro",
-                "Your desktop is about to ask what to share. Choose every screen, and let it \
+                "Your desktop is asking what to share. Choose every screen, and let it \
                  remember your choice.",
             ),
             Notice::AskingAgain => (
