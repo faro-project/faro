@@ -368,7 +368,9 @@ The boot clock the unblock delay runs on (`faro_platform_macos::boot_clock`, BLO
 
 The X11 backend (`faro_platform_linux::x11`, [LINUX.md §6.1](LINUX.md#61-x11)) is tested against a real X server: `crates/faro-platform-linux/tests/x11_xvfb.rs` starts a private Xvfb for each test (on a display number Xvfb picks, so tests run side by side), draws on it with a connection of its own, and reads it back through the backend. `tests/x11_agent.rs` runs the agent's real loop on such a screen, with a stand-in for the service. They need `Xvfb` on the `PATH` (`apt install xvfb`). Without it they print that they were skipped and pass, except in CI (`CI` set), where a missing Xvfb fails them.
 
-Xvfb has no compositing window manager and no DPMS; `tests/x11_dpms.rs` has a stand-in X server for a display that is switched off. `cargo run -p faro-platform-linux --example x11_probe -- --repeat 5` prints what the agent would see in the X11 session it is run in: each monitor's frame size and how long the capture took, whether shared memory was used, the app in front (its title only with `--titles`), the idle time and the display's state. It writes no pixels anywhere. That is the tool for spike L14 on a real desktop. To try it without one, Xorg with its dummy driver (`xserver-xorg-video-dummy`) gives real RandR outputs: `xrandr --output DUMMY1 --mode … --right-of DUMMY0` for two monitors, `--same-as` for mirrored ones.
+One test, `a_composited_desktop_is_captured_as_it_looks`, runs Xfce's window manager (`apt install xfwm4 dbus-daemon`). `FARO_TEST_WM` names another in its place, as a shell command (`FARO_TEST_WM='exec kwin_x11'`), and with `FARO_TEST_WM_LOG=1` what it prints is shown. GNOME Shell (`gnome-shell --x11`) needs logind, so run the test in the X11 rig, and close the overview first (`org.gnome.Shell.Eval`, as `rigs/session.sh` does).
+
+Xvfb has no DPMS; `tests/x11_dpms.rs` has a stand-in X server for a display that is switched off. `cargo run -p faro-platform-linux --example x11_probe -- --repeat 5` prints what the agent would see in the X11 session it is run in: each monitor's frame size and how long the capture took, whether shared memory was used, the app in front (its title only with `--titles`), the idle time and the display's state. It writes no pixels anywhere. That is the tool for spike L14 on a real desktop. To try it without one, Xorg with its dummy driver (`xserver-xorg-video-dummy`) gives real RandR outputs: `xrandr --output DUMMY1 --mode … --right-of DUMMY0` for two monitors, `--same-as` for mirrored ones.
 
 ### The session list on Linux
 
@@ -440,6 +442,8 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 - **One at a time on a computer,** whichever checkout it is from: a second one is refused, by a lock on `/run/faro-rig.lock` (an empty file, which stays until a restart).
 
 `sudo crates/faro-platform-linux/rigs/test.sh` checks these last three in a few seconds: that an X11 rig works beside an X server on `:0`; that a file written in each of those places, and a line added to `/etc/passwd`, are not there afterwards; that the rig has no network interface but the loopback; that a second rig is refused; and that a killed one leaves no process. It doesn't look for changes in the places that are not the rig's own (`/dev`, `/var/log`, other homes).
+
+`sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); about a minute each. Build first: `cargo build -p faro-platform-linux --examples`.
 
 To see what the agent sends to the service, by hand:
 
