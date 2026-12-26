@@ -367,6 +367,9 @@ mod tests {
             ("GET", "/v1/ally/summary"),
             ("GET", "/v1/blobs/abc"),
             ("POST", "/v1/invites/accept"),
+            // An ally's link proof (PROTOCOL.md §5.3): under `ally`, like
+            // everything an ally does with their own links.
+            ("PUT", "/v1/ally/members/usr_1/link-proof"),
             ("GET", "/v1/groups/grp_1/members"),
             ("POST", "/v1/reach-outs"),
             ("GET", "/v1/branding/logo"),

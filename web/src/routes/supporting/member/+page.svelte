@@ -201,6 +201,10 @@
 							served={member.member_keys}
 							viewer={user}
 						/>
+						<p class="muted small">
+							{member.display_name} finds the code on their Allies page, under “Safety code” beside your
+							name.
+						</p>
 					</section>
 				{/if}
 			</div>

@@ -44,7 +44,7 @@
 
 # Web app: plain static files, the same on every platform, so it is built
 # once on the build machine's own platform rather than under emulation.
-FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS web
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/.npmrc ./
@@ -63,7 +63,7 @@ RUN npm run build
 # Third-party notices for faro-server's Rust crates, from Cargo.lock
 # (release/notices/third-party.sh). The same for every platform, so made
 # once on the build machine's own, like the web app.
-FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS notices
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS notices
 
 WORKDIR /src
 COPY release/notices/third-party.sh /tmp/third-party.sh
@@ -77,7 +77,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Builder: Rust 1.99.1 on Debian 13 (trixie). The workspace needs Rust >= 1.94.
 # The runtime stage below must use the same Debian release, because the
 # binary links against that release's glibc.
-FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS builder
 
 WORKDIR /src
 COPY . .

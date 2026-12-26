@@ -15,6 +15,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use support::{approved_phone, blocking, Phone, World, DEVICE_NAME};
 
+/// `link` with the secret the member's browser would add (`s`).
+fn with_secret(w: &World, link: &str) -> String {
+    let now = faro_core::Clock::wall_ms(&faro_core::SystemClock::new());
+    let s = faro_crypto::make_link_secret(
+        &w.member_keys.seed,
+        faro_crypto::LinkPurpose::Enroll,
+        &w.t.instance_id(),
+        &w.member,
+        now + 600_000,
+        now,
+    )
+    .unwrap();
+    format!("{link}&s={}", *s.to_text())
+}
+
+/// A link with a secret (`s`) sends a link proof; one without doesn't, and
+/// neither does one cut short in copying. Both enroll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_secret_makes_the_phone_send_a_proof() {
+    let w = World::new().await;
+    for (cut, sent) in [(0, true), (5, false), (78, false)] {
+        let core = Phone::new().core();
+        let mut link = with_secret(&w, &w.link(Some(&w.member_key_id())).await);
+        link.truncate(link.len() - cut);
+        let enrolled = blocking(move || {
+            let p = core.preview_enrollment(link.clone())?;
+            core.enroll(link, DEVICE_NAME.into(), p.identity_fingerprint)
+        })
+        .await
+        .expect("enrolls either way");
+        assert_eq!(enrolled.link_proof_sent, sent, "{cut} characters cut");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enrolls_waits_for_approval_then_records_and_uploads() {
     let w = World::new().await;

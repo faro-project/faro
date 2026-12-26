@@ -746,6 +746,7 @@ fn fake_enroll_socket(agent_socket: &Path) -> JoinHandle<()> {
                         instance_name: Some("Sam's Faro".into()),
                         instance_url: Some("https://faro.example.org/".into()),
                         endorsed: false,
+                        link_proof_sent: false,
                     }))
                     .await;
             }

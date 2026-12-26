@@ -11,9 +11,10 @@ import type {
 } from './crypto/proto.ts';
 import type { EncryptedItem } from './crypto/seal.ts';
 import type { SealedGroupMessage } from './crypto/group.ts';
+import type { LinkProof } from './crypto/link-proof.ts';
 import type { EventHeader, ReportHeader } from './crypto/event.ts';
 
-export type { AccountPublicKeys, EncryptedItem, ManifestRef, RecipientManifest, Signed };
+export type { AccountPublicKeys, EncryptedItem, LinkProof, ManifestRef, RecipientManifest, Signed };
 
 // Wire types for the JSON API the web app uses. Hand-written for now; they
 // mirror the serde types in server/src/api and crates/faro-proto (the plan in
@@ -313,7 +314,10 @@ export interface AdminLogEntry {
 export interface InviteCreated {
 	email: string;
 	expires_at_ms: number;
+	/** The link without the member's own part (invite-link.ts). */
 	invite_url: string;
+	/** Whether the instance emails it; missing from one too old to be told not to. */
+	emailed?: boolean;
 }
 
 /** `GET /v1/invites/{token}` */
@@ -525,6 +529,12 @@ export interface DeviceSummary {
 	 * the member's key or names something else.
 	 */
 	signed_name?: Signed<DeviceName>;
+	/**
+	 * The proof the device sent that it held the enrollment link's secret
+	 * (PROTOCOL.md §5.3); absent when it sent none. Not trusted until
+	 * `verifyEnrollProof` passes for `sign_pubkey` (`keys/enroll-verdict.ts`).
+	 */
+	link_proof?: LinkProof;
 }
 
 /** `POST /v1/me/enroll-codes` */
@@ -564,6 +574,11 @@ export interface AllyLink {
 	 * again, after a new comparison.
 	 */
 	rekeyed_at_ms?: number | null;
+	/**
+	 * While they wait: their proof that they held the private link this
+	 * member sent (PROTOCOL.md §5.3). Check it (`approvalWay`) before use.
+	 */
+	link_proof?: LinkProof | null;
 }
 
 export interface ManifestStatus {

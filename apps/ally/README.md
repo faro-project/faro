@@ -146,6 +146,8 @@ type PendingLink = {
 	/** Without a trailing slash. */
 	instance_url: string;
 	token: string;
+	/** The member's key and link secret, if they sent the link themself (docs/PROTOCOL.md §5.3). */
+	own: { s: string; m: string } | null;
 };
 
 /** Unlocking a key with the device's fingerprint or face check. */

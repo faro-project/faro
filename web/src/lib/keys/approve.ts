@@ -1,6 +1,7 @@
 // Approving an ally (ARCHITECTURE.md §5.2 step 4, PROTOCOL.md §5.1), shared
 // by the Allies page and the group page: the member compares the safety
-// code with the ally (unless they already verified them), then signs a
+// code with the ally (unless they already verified them, or the ally proved
+// their key with the private link the member sent, §5.3), then signs a
 // `PersonEndorsement` of the ally's signing key and the next recipient list
 // with the ally added; the server stores both in one transaction
 // (`POST /v1/me/allies/{ally_id}/approve`). Nothing else makes a link
@@ -10,7 +11,7 @@
 import { api, ApiError, describeError, seg } from '../api.ts';
 import type { PersonEndorsement, RecipientManifest, Signed } from '../crypto/proto.ts';
 import type { ApproveAlly } from '../types.ts';
-import { planApproval, type ApprovalTarget } from './approval.ts';
+import { planApproval, type ApprovalTarget, type Confirmed } from './approval.ts';
 import { endorsements } from './endorsements.svelte.ts';
 import type { AccountKeys } from './keyring.svelte.ts';
 import { ManifestTrustError } from './manifest-trust.ts';
@@ -19,17 +20,24 @@ import { CompareError, endorsementOf } from './person.ts';
 
 export {
 	approvalManifest,
+	approvalWay,
+	BY_LINK,
 	codeForAlly,
+	linkShared,
+	listedWithOtherKey,
 	planApproval,
 	type ApprovalTarget,
+	type ApprovalWay,
+	type Confirmed,
 	type PlannedApproval
 } from './approval.ts';
 
 /**
  * Approve `ally`: their endorsement (this account's existing one if it
- * verifies, else a new one for `shown`, the key whose code the member just
- * confirmed) and the recipient list with them added (`base` and `names`,
- * the list the page showed). `existing` defaults to this account's loaded
+ * verifies, else a new one for `shown`: the key whose code the member just
+ * confirmed, or `BY_LINK` for the key the ally's link proof names) and the
+ * recipient list with them added (`base` and `names`, the list the page
+ * showed). `existing` defaults to this account's loaded
  * endorsement of the ally (endorsements.svelte.ts). Throws on failure; see
  * [approveErrorMessage].
  */
@@ -38,7 +46,7 @@ export async function approveAlly(
 	instanceId: string,
 	ally: ApprovalTarget,
 	base: Signed<RecipientManifest>,
-	shown: string | null,
+	shown: Confirmed | null,
 	names?: ReadonlyMap<string, string>,
 	existing: Signed<PersonEndorsement> | null = endorsementOf(
 		endorsements.list,

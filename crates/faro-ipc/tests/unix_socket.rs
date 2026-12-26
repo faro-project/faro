@@ -395,6 +395,7 @@ async fn enroll_request_and_response_round_trip() {
             instance_name: None,
             instance_url: None,
             endorsed: false,
+            link_proof_sent: false,
         }))
         .await
         .unwrap();

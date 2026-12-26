@@ -957,7 +957,11 @@ impl Core {
                 Ok(a) => self.emit(Event::SigninFinished { account: a.id }),
                 Err(e) => self.emit(Event::SigninFailed(e)),
             },
-            Ok(Link::Invite { instance, token }) => {
+            Ok(Link::Invite {
+                instance,
+                token,
+                own,
+            }) => {
                 let account = self
                     .lock()
                     .file
@@ -970,6 +974,7 @@ impl Core {
                         account,
                         instance_url: display_url(instance.as_str()),
                         token,
+                        own,
                     },
                     offered: false,
                     at_ms: self.now(),
@@ -1064,6 +1069,7 @@ impl Core {
             account: None,
             instance_url,
             token,
+            own,
         } = held.link
         else {
             return Some(held.link);
@@ -1078,6 +1084,7 @@ impl Core {
             account: account.clone(),
             instance_url,
             token,
+            own,
         };
         if account.is_some() {
             return Some(link);

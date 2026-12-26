@@ -597,7 +597,8 @@ async fn an_invitation_link_waits_for_the_pages() {
         Some(PendingLink::Invite {
             account: None,
             instance_url: inst.url.clone(),
-            token: token.into()
+            token: token.into(),
+            own: None
         })
     );
     // Offered once while the instance is unknown.
@@ -612,6 +613,7 @@ async fn an_invitation_link_waits_for_the_pages() {
         account: Some(id),
         instance_url: inst.url.clone(),
         token: token.into(),
+        own: None,
     });
     assert_eq!(core.take_pending_link(), with_account);
     assert_eq!(core.take_pending_link(), None);
@@ -620,6 +622,14 @@ async fn an_invitation_link_waits_for_the_pages() {
     core.handle_link(&link).await;
     assert_eq!(core.take_pending_link(), with_account);
     assert_eq!(core.take_pending_link(), None);
+
+    // What a member's own link adds comes along (PROTOCOL.md §5.3).
+    let (s, m) = ("aB-_9".repeat(15), token);
+    core.handle_link(&format!("{link}&s={s}&m={m}")).await;
+    let Some(PendingLink::Invite { own: Some(own), .. }) = core.take_pending_link() else {
+        panic!("no private part");
+    };
+    assert_eq!((own.s, own.m), (s, m.to_owned()));
 
     // An unanswered invitation isn't kept for ever.
     let other = instance(None).await;

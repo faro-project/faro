@@ -136,6 +136,20 @@ fn link_with_code(w: &World, code: &str, member_key: Option<&str>) -> String {
     l
 }
 
+/// The secret the member's browser would put into a new link (`s`).
+fn link_secret(w: &World) -> faro_crypto::LinkSecret {
+    let now = w.t.clock_ms();
+    faro_crypto::make_link_secret(
+        &w.member_keys.seed,
+        faro_crypto::LinkPurpose::Enroll,
+        &w.t.instance_id(),
+        &w.member,
+        now + 600_000,
+        now,
+    )
+    .unwrap()
+}
+
 async fn preview(svc: &EnrollService, target: &EnrollTarget) -> faro_ipc::EnrollPreview {
     match svc.handle(EnrollRequest::Preview(target.clone())).await {
         EnrollResponse::Preview(p) => p,
@@ -198,6 +212,7 @@ async fn preview_approve_enroll_then_activation_continues() {
         other => panic!("not enrolled: {other:?}"),
     };
     assert!(done.member_key_checked);
+    assert!(!done.link_proof_sent, "the link had no secret");
     assert_eq!(done.member_fingerprint, w.member_key_id());
     // The administrator was asked once, with the agent's authorization and
     // a prompt naming the instance the service discovered.
@@ -240,6 +255,40 @@ async fn preview_approve_enroll_then_activation_continues() {
         .await;
     assert_eq!(st.manifest, Some(anchor));
     dev.shutdown().await;
+}
+
+/// A link with a secret (`s`): the answer, the status and the stored record
+/// say a proof was sent, and the secret is in no file. (That the request
+/// carries the right proof is `faro-client`'s `tests/enroll_proof.rs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_secret_is_used_and_not_kept() {
+    let w = World::new().await;
+    let b = Computer::new();
+    let svc = b.service(&FakeAdmin::new(Answer::Approve));
+    let secret = link_secret(&w).to_text();
+    let l = link(&w, Some(&w.member_key_id())).await;
+    let target = EnrollTarget::Link(format!("{l}&s={}", *secret));
+    let p = preview(&svc, &target).await;
+    let done = match svc.handle(enroll_req(&target, &p)).await {
+        EnrollResponse::Enrolled(d) => d,
+        other => panic!("not enrolled: {other:?}"),
+    };
+    assert!(done.link_proof_sent && done.member_key_checked);
+    match svc.handle(EnrollRequest::Status).await {
+        EnrollResponse::Status(s) => assert!(s.enrolled && s.link_proof_sent),
+        other => panic!("{other:?}"),
+    }
+    let record = std::fs::read_to_string(b.state_dir.join(ENROLLMENT_FILE)).unwrap();
+    assert!(record.contains("link_proof_sent"));
+    for f in std::fs::read_dir(&b.state_dir).unwrap() {
+        let f = f.unwrap().path();
+        if f.is_file() {
+            let bytes = std::fs::read(&f).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            // The key half of the secret (the nonce and expiry come first).
+            assert!(!text.contains(&secret[32..]), "{}", f.display());
+        }
+    }
 }
 
 /// No approval, no enrollment: nothing is written, and the one-time code

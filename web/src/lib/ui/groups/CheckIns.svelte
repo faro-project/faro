@@ -492,11 +492,11 @@
 								<Info icon="check" label="Signed by you">Signed by you.</Info>
 							{:else if r.verified === 'verified'}
 								<Info icon="check" tone="ok" label="Signed by {p.author.display_name}">
-									Signed by {p.author.display_name}, whose keys you checked with a safety code.
+									Signed by {p.author.display_name}, whose keys you checked.
 								</Info>
 							{:else if r.verified === 'changed'}
-								Signed with keys that aren't the ones you checked with {p.author.display_name}. They
-								replaced their keys; compare safety codes again to be sure.
+								Signed with keys that aren't the ones you checked for {p.author.display_name}. They
+								replaced their keys; compare safety codes with them to be sure.
 							{:else}
 								<Info label="Signed, not yet verified">
 									Signed with {p.author.display_name}'s keys. Not yet verified.

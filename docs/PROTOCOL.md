@@ -62,6 +62,9 @@ Tags in use:
 | `faro/key-rewrap/v2` | Account-signed replacement of its wrapped copies (§4.3) |
 | `faro/passkey-copy/v1` | AAD of a passkey copy of the seed (§4.3) |
 | `faro/key-transfer/v1` | Payload sealed to hand the seed to another device (§4.4) |
+| `faro/link-secret/v1` | What a link's secret is made from (§5.3) |
+| `faro/enroll-proof/v1` | What a device's link proof authenticates (§5.3) |
+| `faro/invite-proof/v1` | What an ally's link proof authenticates (§5.3) |
 | `faro/group-roster/v1` | Facilitator-signed group roster entry (§10.2) |
 | `faro/group-roster-genesis/v1` | `prev_hash` of a group's first roster entry (§10.2) |
 | `faro/group-roster-snapshot/v1` | Facilitator-signed roster snapshot (§10.5) |
@@ -76,7 +79,7 @@ Tags in use:
 | `faro/push-send/v1` | Instance-signed request to the push relay (§14.3) |
 | `faro/push-handle/v1` | AAD of a push handle, as the bare tag bytes (§14.2). Only the relay seals and opens one |
 
-Five more strings are not tags but the contexts of `BLAKE3-derive-key`, which makes a key or an id from a secret: `faro account signing key v1`, `faro account encryption key v1` and `faro passkey copy v1` (§4.3), `faro key transfer id v1` (§4.4) and `faro app-sign-in challenge v1` (§14.1).
+Six more strings are not tags but the contexts of `BLAKE3-derive-key`, which makes a key or an id from a secret: `faro account signing key v1`, `faro account encryption key v1` and `faro passkey copy v1` (§4.3), `faro key transfer id v1` (§4.4), `faro link proof root v1` (§5.3) and `faro app-sign-in challenge v1` (§14.1).
 
 ## 3. Events and the hash chain
 
@@ -429,7 +432,7 @@ An account's Ed25519 signing key (§4.3) is the root of trust for what it signs.
 
 - `DeviceEndorsement {instance_id, member_id, device_id, device_sign_pubkey, endorsed_at_ms, min_manifest}`: the member vouches for a device key. `min_manifest` is a `ManifestRef {version, hash}` (§5.1): the manifest that was current when the member approved the device, which the device's first accepted manifest must match or exceed.
 - `DeviceName {instance_id, member_id, device_id, name, named_at_ms}`: what the member calls one of their devices (1 to 64 characters, no controls, no surrounding spaces). The member's web app signs it when the member approves the device, and for a device approved before names were signed, when the member next opens their computers page. A reader who has no device list of the member's (an ally) names the device from it, so the instance can't relabel one computer as another. It is a separate statement, not a field of `DeviceEndorsement`, because devices already check the endorsement's bytes: a new field would stop older devices from activating. Of several for a device, the newest `named_at_ms` wins.
-- `PersonEndorsement {instance_id, signer_id, subject_id, subject_sign_pubkey, endorsed_at_ms}`: the signer compared the safety code with the subject and it matched. It says that the signer verified the person who holds that signing key (§5.2). It is signed by the signer, and a member's approval of an ally is one.
+- `PersonEndorsement {instance_id, signer_id, subject_id, subject_sign_pubkey, endorsed_at_ms}`: the signer compared the safety code with the subject and it matched. It says that the signer verified the person who holds that signing key (§5.2). A valid link proof can stand in for the comparison (§5.3). It is signed by the signer, and a member's approval of an ally is one.
 - `MemberEncKeyBinding {instance_id, member_id, member_enc_pubkey, endorsed_at_ms}`: an account binds its own encryption key to its signing key (§4.3). `member_id` is the account's id.
 
 Each is signed with its signer's Ed25519 account key over its `signing_bytes` (strict verification, §4.2):
@@ -510,7 +513,7 @@ On any rejection the device keeps using its last accepted manifest and surfaces 
 - it keeps a checkpoint for each member **and signing key** in the browser's `localStorage`: the highest `ManifestRef` it has signed (once the instance accepted the upload) or seen. After the member replaces their keys (§4.3), the first list under the new key starts again at version 1 and isn't a rollback of the old one;
 - it refuses a served list that is older than the checkpoint (rollback), a different list at the checkpoint's version, or the next version with another `prev_hash` (fork), and a 404 once it has a checkpoint (rollback: the member already has a list). It then signs nothing and anchors nothing, and says why;
 - the first list, signed when the instance answers 404 to a browser with no checkpoint, names only the member. Allies are added only by approving them (ARCHITECTURE.md §5.2), so nothing the instance lists as an active ally is ever signed without the member's approval;
-- before signing a new version, or approving a computer (whose `min_manifest` is that list), it shows the list: each person's signed name and key id, who is added and who is removed, and any name changes for the member to tick.
+- before signing a new version, or approving a computer (whose `min_manifest` is that list), it shows the list: each person's signed name and key id, who is added, who has a new key and who is removed, and any name changes for the member to tick. A computer that is approved without a click (§5.3) is no exception: the list is shown beside the enrollment link, before anything can enroll with it, and the page signs without asking only if the list to anchor to is exactly that one (the same `ManifestRef`). If it is another, the page shows it and waits for the member.
 
 `localStorage` is per browser and can be cleared, so a browser that has never seen the member's list trusts the first one it is served. A device that already holds a newer version still refuses what is signed on top of an older one (the fork rule), and the anchor of a computer approved in that browser is checked when the computer bootstraps.
 
@@ -554,6 +557,111 @@ Then the client treats that person's keys as checked wherever it meets them: as 
 **What an ally sees.** The ally's client signs its own endorsement of the member when the ally confirms the code. Until the member is verified for the ally, what the feed shows from that member is marked **Unconfirmed** (§3.5): the ally is checking against the key the server reports.
 
 What this can't do is in §15.10.
+
+### 5.3 Link proofs
+
+A comparison (the device fingerprint, or the safety code of §5.2) is there so that the instance can't put a key of its own in place of a device's or an ally's. A **link proof** does the same without one. The member's client puts a secret into the link it makes, and the instance is never sent it. Whoever redeems the link uses the secret to authenticate a statement that names their own signing key. The member's client can then tell that the key came from someone who held the link. `BLAKE3-keyed(key, input)` below is BLAKE3 in its keyed mode, with a 32-byte key and 32 bytes of output.
+
+**The link secret.** The member's client makes one for each link (`faro_crypto::make_link_secret`, the web app's `makeLinkSecret`):
+
+1. `root = BLAKE3-derive-key("faro link proof root v1", seed)`, where `seed` is the member's account seed (§4.3). Every client that has unlocked the account holds the seed, so any of the member's browsers or Faro Ally can check a link that another one made. Nothing about a link has to be stored to check its proof.
+2. `nonce` is 16 random bytes. `expires_at_ms` is the client's own clock plus how long such a link works: 10 minutes for an enrollment code, 7 days for an invitation. The client doesn't take the expiry the instance answered with, which could be years ahead and would lengthen the window below. An `expires_at_ms` that isn't later than the client's clock is refused.
+3. `k = BLAKE3-keyed(root, input)`, where `account_id` is the member's account id and `input` is:
+   - for an enrollment link, `Canonical("faro/link-secret/v1").str("enroll").str(instance_id).str(account_id).fixed(nonce).i64(expires_at_ms)`;
+   - for an invitation, `Canonical("faro/link-secret/v1").str("invite").str(instance_id).str(account_id).str(email).fixed(nonce).i64(expires_at_ms)`. `email` is the invited address in the form the instance keeps it in: trimmed of white space and lowercased, both as Unicode defines them (`faro_proto::email::normalize_email`, the web app's `normalizeEmail`; the test vectors' `emails` section has inputs and outputs). An address that function refuses makes no link.
+
+   So the secret in an invitation is tied to the person the member made it for. Without the address, someone who holds one invitation link could prove a key for any other account that waits, and the instance could serve that proof on another person's row. If the two implementations ever normalize an unusual address differently, the proof is invalid and the two people compare the safety code.
+4. The text that goes into the link is `base64url(nonce ‖ expires_at_ms ‖ k)`, `expires_at_ms` as 8 bytes big-endian: 56 bytes, so 75 characters.
+
+A reader takes exactly 75 characters of unpadded base64url with the last character's two unused bits zero, and an `expires_at_ms` from 1 to `2^53 - 1` (§2). Anything else is not a link secret, and nothing is trimmed. The reader doesn't check the expiry against its own clock: the instance says whether the code or invitation still works. The secret never goes into a request or a log.
+
+**The two links.**
+
+| Link | Parameters |
+|---|---|
+| `faro://enroll?i=…&c=…&m=…&s=<secret>` | `i` is the instance's address, `c` the one-time code and `m` the member key's `key_id` (§4.2), as before. `s` is the link secret, with purpose `enroll`. A device that doesn't know `s` ignores it |
+| `https://<instance>/invite#token=…&s=<secret>&m=<key>` | `token` is the invitation's token, `s` the link secret with purpose `invite`, and `m` the member's whole 32-byte signing key in base64url, not its `key_id`. All three are in the fragment |
+
+The member sends the invitation link themself. The instance must never be given `s`, so an invitation the instance emails carries no `s` and no `m`. If a link has `m`, the ally's client compares it with the signing key the instance serves for the member, and accepts nothing when they differ. What it means when they are the same is under the limits below.
+
+**The proof.** `LinkProof {nonce, expires_at_ms, tag}`: `nonce` and `expires_at_ms` are the ones in the link, and `tag = BLAKE3-keyed(k, statement)`, 32 bytes. On the wire, `nonce` and `tag` are base64url and `expires_at_ms` is a number. Another size of `nonce` or `tag` is refused when parsed. Whoever holds the link makes it, from the secret alone (`LinkSecret::enroll_proof` and `LinkSecret::invite_proof`; `enrollProof` and `inviteProof` in the web app):
+
+| Purpose | Made by | `statement` |
+|---|---|---|
+| `enroll` | The new device | `Canonical("faro/enroll-proof/v1").str(instance_id).fixed(device_sign_pubkey)` |
+| `invite` | The ally's client | `Canonical("faro/invite-proof/v1").str(instance_id).str(member_id).str(ally_id).fixed(ally_sign_pubkey)` |
+
+`instance_id` is the one in the discovery document the client is using. The device's statement names neither the device's id nor the member, because the device makes it before the instance has told it either; `k` already names the member's account.
+
+A device sends its proof as the optional `link_proof` field of `POST /v1/devices/enroll`. A device whose link had no `s` leaves the field out, and an instance that doesn't know the field ignores it. An ally's client stores an invitation proof with the route under "Invitations" below. The instance can't check a proof, so it stores it and serves it to the member as it came.
+
+The instance keeps an enrollment proof with the device it enrolled while the device waits for approval, and drops it when the device is endorsed or removed. It serves it in `GET /v1/me/devices` as that device's `link_proof`, to the device's owner and to nobody else. The field is absent when there is no proof. A `link_proof` that doesn't parse is refused with the whole enrollment request, and the code stays unused.
+
+**Checking one.** Only the member's client can, because only it can make `k` again (`faro_crypto::verify_enroll_proof` and `verify_invite_proof`; `verifyEnrollProof` and `verifyInviteProof` in the web app). It uses its own seed, account id and instance id, the `nonce` and `expires_at_ms` in the proof, and the key (for an ally, also the id and the address) that the instance serves now:
+
+1. It computes `k` and the tag again and compares the tag in constant time. If they differ, the proof is **invalid**.
+2. The proof counts while `now_ms <= expires_at_ms + grace` by the member's own clock. `grace` is 24 hours for `enroll` and 7 days for `invite` (so an invitation's proof counts until 14 days after the link was made), because the member may not open the page until some time after the link was used. After that the proof is **expired**.
+3. Otherwise it is **valid**.
+
+`expires_at_ms` is part of what `k` is made from, so the instance can't lengthen the window by changing it.
+
+**What follows from it.** With a valid proof, the client may sign the `DeviceEndorsement` or the `PersonEndorsement` for that key without asking for a comparison. All other checks on the keys stay: that they are usable (§4.2), and that an ally's encryption key is bound to the signing key (§4.3). A `PersonEndorsement` signed after a valid proof has the same form and means the same as one signed after the codes were compared, so nothing that reads one changes. A missing, expired or invalid proof is not an error: the member compares the device's fingerprint or the safety code (§5.2), as without link proofs.
+
+Two things in a list of those who wait are signs that something is wrong, and the client says so and asks for the comparison:
+
+- **The same `nonce` twice.** A code or an invitation works once, so an honest instance never lists two waiting devices, or two waiting allies, whose proofs have the same `nonce`. Neither of the two is approved on its proof, whether or not a proof verifies.
+- **A `nonce` of this page's own with an invalid proof.** The device or the instance got the `nonce` from a link this page made, but the key listed isn't the one the proof is for. The key was changed on the way, or the proof was.
+
+*The member's client, approving a device.* A valid proof lets it approve without a comparison. It approves without a click only if all of the following hold; if one doesn't, it shows the recipient list and one button:
+
+1. The link was made on the page that is still open. The page keeps the nonces of its links in memory only, so after a reload the member is asked.
+2. The page hasn't acted on that link yet. It marks a link as used when it begins to approve with it, when the member approves a device by comparing or removes one or says it isn't theirs, and when the instance lists a device with that `nonce` that isn't waiting.
+3. It has no earlier answer about the device's **key**: the member didn't approve or remove a device with that key while the page was open, or say it isn't theirs, and the instance didn't list the key as one that isn't waiting. Keys are remembered and not only ids, because the instance can list the same key under a new id. If there was an answer, the page says so.
+4. The link expired no longer than 2 minutes ago, which is how long the page goes on looking for the device. Until 24 hours after the expiry a valid proof still saves the comparison.
+5. The recipient list that becomes the device's `min_manifest` is exactly the one the page showed beside the link (§5.1). A browser with no checkpoint accepts an older list than the member's latest, one that still names an ally they removed, for example. The member has to be able to see that before anything is signed.
+
+It checks the proof again for the key it signs, immediately before signing, and that no other waiting device has the same `nonce`. Then it tells the member what it added, with the list, and that a device of their own that is told its code was already used means that somebody else used the link.
+
+The commands the web app shows for a terminal hold the link without `s`. A command line is visible to other people on the computer, and stays in the shell's history. A device enrolled that way sends no proof, and the member compares its fingerprint.
+
+**What protects it.** To pass the check with another key, someone needs `k`. The instance is never sent it: an enrollment link goes from the member's browser straight to the device (opened on the same computer, scanned as a QR code, or pasted), and an invitation link has it in the fragment, which browsers don't send. The instance sees the proof, but a tag tells it nothing about `k`, and it can't make the tag of another key from it. A secret made for one purpose, account, instance or invited address is worth nothing for another.
+
+**What it can't do.** A proof is exactly as good as the secrecy of the link. A comparison gave more than that, and this is what the member gives up for not having to make one:
+
+- **A comparison detected a stolen link, and a proof doesn't.** Whoever gets a link first can redeem it. Before link proofs, the member then saw a fingerprint or a code that didn't match and stopped. A proof can't tell the right holder of a link from a thief: it verifies for both. A device that somebody else enrolls with the link is approved without a click while the page is open. What is left is that the member is told what was added, that their own device then fails with a used code and says to look for a device they don't recognise, and that the page asks the member to send the link only to themself and not by email. For an invitation, the instance also requires a session for the invited address, but that is the instance's word.
+- **A comparison checked the person, live, in both directions.** Two people who read a code to each other know each other's voice or face. With a proof, the member's side rests on the link having stayed secret, and the ally's side on knowing who sent it. For the ally, somebody who can write to them as the member, from the member's phone or a messenger account that was taken over, is as good as the member.
+- **A comparison was fresh.** A proof counts for days, and the link can sit in a chat history and its backups for as long as they are kept. That is why the windows above are short.
+- **What is signed looks the same.** A `PersonEndorsement` signed after a proof carries into everything that reads one, groups included (§10). "Keys checked" beside a name therefore covers people nobody compared a code with. An endorsement doesn't say which of the two it came from.
+
+The particular limits:
+
+- **A link the instance's operator can read proves nothing against that operator.** If the member sends the link through a channel the operator can read, for example a mailbox the same operator runs, the operator has what it needs to pass the check with a key of its own.
+- **The web app is served by the instance.** A page from a malicious instance could give it the secret, or the seed itself. That is the limit ARCHITECTURE.md §5.3 states for everything the web app does.
+- **It proves who holds the link, not who the person is.** The member knows the address they made it for, and to whom they sent it. The name beside a waiting ally is the instance's word, so the client leads with the address when it says that there is nothing to compare. The safety code is still there for a pair who want to compare it, before the approval and after it.
+- **It proves the ally's key to the member, not the member's key to the ally.** `m` is only as good as the ally's knowledge that the link came from the member. An instance that sends someone a link of its own making can put its own key into `m`. A different key is always a reason to stop. The same key is a reason to trust it only when the ally knows the member sent the link.
+- **It can be shown again.** A proof names a key, not a moment. Until the window ends, the instance can present a device or an ally the member has since removed as waiting again, with the same key and the same proof, and the check passes again. A client that approves without asking the person must therefore accept each `nonce` only once, and ask before it approves a key the member removed (the rules for approving a device, above). An ally always takes a click, and the page says not to approve somebody the member removed or declined before.
+
+**Invitations.** What the instance and the two clients do with an invitation link that has a proof in it. An invitation without `s` and `m` works as before: the two people compare the safety code.
+
+| Route | |
+|---|---|
+| `POST /v1/me/invites` | `{email, send_email}`. `send_email` is optional and `true` when left out; with `false` the instance makes the invitation and emails nothing. Answers `{email, expires_at_ms, invite_url, emailed}`: `invite_url` has the token only, and `emailed` says whether it is being emailed. An instance older than link proofs ignores `send_email`, emails the invitation all the same and leaves `emailed` out |
+| `PUT /v1/ally/members/{member_id}/link-proof` | A `LinkProof`, from the ally, for their own link to that member. `204`. The instance checks its shape only (`400 invalid_json`, or `400 invalid_link_proof` for an `expires_at_ms` outside 1 to `2^53 - 1`). `404` without a live link; `409 not_pending` once the link is approved, and for a link that took the place of one whose keys were replaced (§4.3). The ally can replace it while the link waits |
+| `GET /v1/me/allies` | Each waiting ally's entry has their `link_proof` as they sent it, if they sent one. Nobody but that member is served it, the ally included |
+
+The instance drops a proof when the link is approved or ends, and when either of the two replaces their keys. Storing one never makes a link active: only the approve route of §5.2 does.
+
+*The member's client, making the link.* It creates the invitation with `send_email: false`, then puts the link together itself. It takes `invite_url` only if that is on the instance's own origin, at the path `/invite` (under any prefix the instance has), with no query and a fragment that is exactly one well-formed `token`; an `s` or an `m` from the instance is refused. It adds `s` and `m`, and sends neither to the instance in any request. If `emailed` isn't `false`, it tells the member that an invitation was emailed too. An invitation stays bound to one address, so someone else who gets the link can't accept with it. The page forgets the link when the keys lock or another account signs in, and the link can't be shown again: inviting the address again makes another link, and the earlier ones work until they expire or one of them is accepted.
+
+*The ally's client.* It takes `s` and `m` out of the address with the token, and keeps and clears them with it. If one of them is missing, repeated or malformed, it treats the link as one with neither. Accepting is as in §4.3. Once the instance has stored the acceptance:
+
+1. It gets the member's keys as the instance serves them. If the signing key isn't `m`, byte for byte, or the encryption key's binding doesn't verify, it **stops**. It says that the link doesn't match the keys the instance lists for the member, that the ally should tell the member, and that this also happens when the member replaced their keys after sending the link, which takes a new invitation. It sends no proof and signs nothing, and it doesn't offer the safety code as a way on. It also takes the acceptance back (`DELETE /v1/ally/members/{member_id}`), so that the member doesn't see the ally waiting and the ally's other pages don't offer a code for that member. That is best effort, because the instance carries it out: the client says whether it worked, and offers to try again if it didn't.
+2. It makes the proof from its own unlocked signing key and stores it with the route above. If that fails, the member has no proof to check, so it shows the safety code.
+3. It asks the ally whether the member sent them this link themself, in a message or by showing a code to scan. No answer is selected beforehand. **Yes** signs the ally's `PersonEndorsement` of the member for the key `m`, the record that confirming a comparison signs (§5.2), and there is nothing to compare. **No** and **not sure** sign nothing and show the safety code. The member may still approve without comparing it, because the proof from step 2 shows them the ally's key either way. Until the two compare the code, what the ally sees of the member stays unconfirmed. The member's client shows the code beside each ally, approved ones included. The question names the member as the instance does, so the client puts the name in quotation marks, on one line, without control, invisible or text-direction characters.
+
+The question is needed because step 1 only shows that the instance and the link agree, and an instance that made the link itself would agree with it: it can email someone a link with a key of its own as `m`, and serve that key as the member's. Only the ally knows whether the link came from the member. For the ally, that answer takes the place of comparing the code.
+
+*The member's client, approving.* With the account unlocked, it checks each waiting ally's proof for the ally's id, address and signing key as served. If the proof is **valid**, no other waiting ally's proof has the same `nonce`, the ally's keys are bound to each other (§4.3), the link didn't take the place of one whose keys were replaced, the member has no endorsement of another key of this ally, and their latest signed list doesn't name the ally with another signing key, it asks for no comparison: it shows the ally's address, the next recipient list and one button. An ally whose key differs from the one in the latest list is marked as having a new key. It checks the proof again for the key it signs, immediately before signing. If the proof no longer holds, it asks for the comparison. In every other case it asks for the comparison from the start. The member always clicks, because a proof can be shown again (see "What it can't do" above), and can always choose to compare the code instead. The approval is the one of §5.2, unchanged.
 
 ## 6. Device request authentication
 
@@ -1024,6 +1132,7 @@ Signed structures change by getting a new format and a new domain-separation tag
 | Person endorsement (§5.2) | New structure, `faro/person-endorsement/v1`, signed by the person who compared the safety code | None: it replaces `faro/ally-endorsement/v1`, which is retired |
 | Safety code (§4.2, §5.2) | Over the two signing keys, one code for a pair of people, under the same tag, `faro/safety-code/v1` | None: the codes of version 1 were over other keys and nothing carries over |
 | Key transfer (§4.4), passkey copy (§4.3) | New structures, `faro/key-transfer/v1` and `faro/passkey-copy/v1` | None |
+| Link proof (§5.3) | New: `faro/link-secret/v1`, `faro/enroll-proof/v1` and `faro/invite-proof/v1`, an optional `s` in the enrollment and invitation links, and an optional `link_proof` in `POST /v1/devices/enroll`. The protocol version stays 2 | Unchanged: a link without `s` and a request without `link_proof` are the bytes they were. An older device ignores `s`, an older instance ignores `link_proof`, and the member compares codes as before |
 | Group roster entry (§10.2) | The encoding is unchanged and keeps its optional signing key; every `join` and `keys` change must now carry one | Unchanged bytes: `faro/group-roster/v1` stays, and an entry without a signing key is refused by `validate()` |
 | Device inbox key (§12.1) | New structure, `faro/device-inbox-key/v1`, signed by the device key | None: nothing could be sealed to a device before |
 | Block list (§12.2, §12.3) | New structure, `faro/block-list/v1`, member-signed and sealed under `faro/block-list-body/v1` | None |
@@ -1132,6 +1241,7 @@ The numbers of this section's subsections are kept from the specification the co
 
 - **One secret opens everything a person has.** In version 1 a stolen ally key read what that person's members shared with them and signed nothing. In version 2 a stolen seed also signs as that person: their recipient list, their devices' approvals, their block lists, their messages. Devices still report what they see, and every list change is still shown on the member's devices.
 - **Endorsements can be withheld or replayed.** They are single signed statements, not a versioned list, so the instance can leave one out (the person shows as unverified, and the code is compared again) or serve an old one. An old one matters only together with the old key it names: an instance that also holds a signing key the subject has since replaced could present that key as verified. A recipient list has rollback protection (§5.1) and an endorsement doesn't.
+- **A link proof is as good as the secrecy of the link.** Someone who can read the link the member sent, the instance's operator included, can pass the check with a key of their own (§5.3), and unlike a comparison it doesn't show that the link was stolen. The endorsement that follows doesn't say whether it came from a proof or a comparison.
 - **The instance learns who compared codes with whom.** Endorsements aren't sealed. It already knows every ally link and every group's participants.
 - **A group's only facilitator who replaces their keys** can't have the new ones signed into the roster by anyone (§10.1).
 - **A new browser trusts what it is served,** as in §5.1 and §10.4. The web app itself is served by the instance, and that is as true of the page that receives a transferred seed as of the page that asks for a recovery code.

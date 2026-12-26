@@ -1,6 +1,8 @@
 //! HTTP API request/response types (ARCHITECTURE.md §4.5).
 
-use crate::encoding::{b64, Canonical, EncPublicKey, Hash32, SignPublicKey, Signature};
+use crate::encoding::{
+    b64, Canonical, EncPublicKey, Hash32, LinkNonce, LinkTag, SignPublicKey, Signature,
+};
 use crate::event::{EventHeader, EventKind, SignedEvent, Urgency};
 use crate::ids::{DeviceId, InstanceId, UserId};
 use crate::keys::{
@@ -107,6 +109,21 @@ impl Platform {
 /// agent forwards none longer to the agent already running.
 pub const MAX_ENROLL_LINK_LEN: usize = 4096;
 
+/// Proof that whoever redeemed a link held the secret in it, naming their
+/// own public key (PROTOCOL.md §5.3). `faro_crypto::LinkSecret` makes one
+/// and only the client of the member who made the link can check it; the
+/// instance stores and serves it as it is. Nothing in it is secret. A
+/// missing or failing proof is never an error: the member compares codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkProof {
+    /// The link's nonce, echoed.
+    pub nonce: LinkNonce,
+    /// The link's expiry, echoed. The tag's key is bound to it.
+    pub expires_at_ms: i64,
+    /// `BLAKE3-keyed(link secret, statement)`.
+    pub tag: LinkTag,
+}
+
 /// `POST /v1/devices/enroll`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollRequest {
@@ -116,6 +133,11 @@ pub struct EnrollRequest {
     pub platform: Platform,
     pub device_name: String,
     pub client_version: String,
+    /// The device's proof that it held the enrollment link's secret
+    /// (PROTOCOL.md §5.3). Left out when the link carried none; an instance
+    /// older than link proofs ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_proof: Option<LinkProof>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -709,6 +731,39 @@ mod tests {
         assert_eq!(Platform::Ios.as_str(), "ios");
         assert_eq!(Platform::Android.as_str(), "android");
         assert_eq!(Platform::parse("chromeos"), None);
+    }
+
+    #[test]
+    fn an_enroll_request_carries_a_link_proof_only_when_it_has_one() {
+        let old = r#"{"enroll_code":"ABCD-EFGH","sign_pubkey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","platform":"linux","device_name":"Laptop","client_version":"1.0.0"}"#;
+        let mut req: EnrollRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(req.link_proof, None);
+        assert_eq!(serde_json::to_string(&req).unwrap(), old);
+
+        req.link_proof = Some(LinkProof {
+            nonce: LinkNonce([1; 16]),
+            expires_at_ms: 5,
+            tag: LinkTag([2; 32]),
+        });
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(
+            v["link_proof"],
+            serde_json::json!({
+                "nonce": crate::encoding::b64_encode(&[1; 16]),
+                "expires_at_ms": 5,
+                "tag": crate::encoding::b64_encode(&[2; 32]),
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<EnrollRequest>(v.clone()).unwrap(),
+            req
+        );
+        // Sizes are enforced.
+        for (field, len) in [("nonce", 15), ("nonce", 17), ("tag", 31), ("tag", 33)] {
+            let mut bad = v.clone();
+            bad["link_proof"][field] = crate::encoding::b64_encode(&vec![0; len]).into();
+            assert!(serde_json::from_value::<EnrollRequest>(bad).is_err());
+        }
     }
 
     #[test]

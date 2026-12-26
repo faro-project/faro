@@ -91,7 +91,7 @@ pub async fn put(
     if account_keys::sign_pubkey(&mut *tx, &subject).await? != Some(b.subject_sign_pubkey) {
         return Err(AppError::conflict(
             "subject_key_mismatch",
-            "this person's keys are not the ones you compared: they may have replaced them",
+            "this person's keys are not the ones you checked: they may have replaced them",
         ));
     }
     faro_crypto::verify_signed(&my_key, &e).map_err(|_| {

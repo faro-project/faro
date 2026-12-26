@@ -15,8 +15,10 @@
 //!    it with `Enroll`. The service, as root, asks an administrator for
 //!    their name and password in the system's own dialog, and enrolls only
 //!    if they approve. The agent can't enroll by itself.
-//! 4. **Result.** The device key's fingerprint to compare in the web app,
-//!    and either "member key matched the link" or the member key's safety
+//! 4. **Result.** How the computer gets approved: with a link proof sent
+//!    (PROTOCOL.md §5.3), by the page that made the link or with one click;
+//!    otherwise after comparing the device key's fingerprint in the web app.
+//!    And either "member key matched the link" or the member key's safety
 //!    code, as the CLI shows; or what went wrong.
 //!
 //! The words on every screen come from the pure functions here, so they are
@@ -197,7 +199,10 @@ pub fn confirm_screen(p: &EnrollPreview) -> Screen {
     )
 }
 
-/// After enrolling: what to check in the web app.
+/// After enrolling: how the computer gets approved in the web app. With a
+/// link proof sent, no comparison is needed, but the computer can't tell
+/// whether the page that made the link is still open, nor whether the web app
+/// takes the proof, so the fingerprint is still there, last.
 pub fn enrolled_screen(d: &EnrollDone) -> Screen {
     let member = if d.member_key_checked {
         "Your member key matched the link.".to_owned()
@@ -208,6 +213,18 @@ pub fn enrolled_screen(d: &EnrollDone) -> Screen {
             d.member_fingerprint
         )
     };
+    if d.link_proof_sent {
+        return Screen::new(
+            "This computer is enrolled",
+            format!(
+                "If the Faro page you made the link on is still open, it approves this computer \
+                 by itself within a few seconds. Otherwise, open Computers in your Faro web app \
+                 and choose Approve.\n\n{member}\n\nMonitoring starts once it is approved.\n\nIf \
+                 the web app asks for a fingerprint, it is: {}",
+                d.device_fingerprint
+            ),
+        );
+    }
     Screen::new(
         "This computer is enrolled",
         format!(
@@ -298,8 +315,9 @@ pub fn failure_screen(kind: FailureKind, detail: &str) -> Screen {
         ),
         FailureKind::WrongCode => Screen::new(
             "The code didn't work",
-            "Each code works once and expires. Make a new one on the Computers page of \
-             your Faro web app and try again.",
+            "Each code works once and expires. If you didn't use it yourself, someone else \
+             may have: open Computers in your Faro web app and remove any device you don't \
+             recognise. Then make a new one there and try again.",
         ),
         FailureKind::AlreadyEnrolled => {
             Screen::new("This computer is already enrolled", "Nothing was changed.")
@@ -651,8 +669,11 @@ mod tests {
             device_fingerprint: "0123456789abcdef".into(),
             member_fingerprint: "fedcba9876543210".into(),
             member_key_checked: true,
+            link_proof_sent: false,
         };
         let s = enrolled_screen(&d);
+        assert!(s.body.starts_with("Last step: approve it"), "{}", s.body);
+        assert!(s.body.contains("Before you approve, check"), "{}", s.body);
         assert!(s.body.contains("0123456789abcdef"));
         assert!(s.body.contains("member key matched the link"));
         assert!(!s.body.contains("fedcba9876543210"));
@@ -660,6 +681,30 @@ mod tests {
         let s = enrolled_screen(&d);
         assert!(s.body.contains("fedcba9876543210"));
         assert!(s.body.contains("don't approve"));
+    }
+
+    #[test]
+    fn with_a_link_proof_the_result_asks_for_no_comparison() {
+        let mut d = EnrollDone {
+            device_fingerprint: "0123456789abcdef".into(),
+            member_fingerprint: "fedcba9876543210".into(),
+            member_key_checked: true,
+            link_proof_sent: true,
+        };
+        let s = enrolled_screen(&d);
+        assert_eq!(s.title, "This computer is enrolled");
+        assert_eq!(
+            s.body,
+            "If the Faro page you made the link on is still open, it approves this computer by \
+             itself within a few seconds. Otherwise, open Computers in your Faro web app and \
+             choose Approve.\n\nYour member key matched the link.\n\nMonitoring starts once it is \
+             approved.\n\nIf the web app asks for a fingerprint, it is: 0123456789abcdef"
+        );
+        // The member key is a check of its own: a proof doesn't replace it.
+        d.member_key_checked = false;
+        let s = enrolled_screen(&d);
+        assert!(s.body.contains("fedcba9876543210"), "{}", s.body);
+        assert!(s.body.ends_with("0123456789abcdef"), "{}", s.body);
     }
 
     #[test]
@@ -683,7 +728,12 @@ mod tests {
             assert!(s.body.ends_with("Details: the detail"), "{kind:?}");
             assert!(!failure_screen(kind, " ").body.contains("Details"));
         }
-        assert!(failure_screen(WrongCode, "").body.contains("new one"));
+        let wrong = failure_screen(WrongCode, "").body;
+        assert!(wrong.contains("new one"));
+        assert!(
+            wrong.contains("remove any device you don't recognise"),
+            "{wrong}"
+        );
         assert!(failure_screen(NotApproved, "")
             .body
             .contains("Nothing was changed"));
@@ -696,6 +746,7 @@ mod tests {
             instance_name: Some("Sam's Faro".into()),
             instance_url: Some("https://faro.example.org/".into()),
             endorsed: false,
+            link_proof_sent: false,
         });
         assert!(s
             .body

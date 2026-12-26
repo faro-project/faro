@@ -369,6 +369,7 @@ impl World {
             device_name: DEVICE_NAME.into(),
             client: ClientOptions::default(),
             member_key,
+            link_secret: None,
         };
         let mut shown = None;
         let enrollment = enroll::enroll(&dir, Arc::new(clock.clone()), &params, |info| {

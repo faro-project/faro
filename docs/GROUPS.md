@@ -64,7 +64,7 @@ Groups fix that without weakening any of Faro's guarantees.
 Every change that implements groups must keep these. They extend the first six invariants in [DEVELOPMENT.md](DEVELOPMENT.md#invariants-every-change-must-keep); the central ones are invariant 7 there.
 
 1. **Group membership grants no content access.** Being in a group, or facilitating one, never makes a report, alert, thumbnail or device-health detail visible. Only an active, member-signed ally link does that, exactly as today.
-2. **The only way a link becomes active is the member's approval.** Groups add new ways to *start* a link (§7). The member's client still compares safety codes and signs a new recipient manifest through the existing `POST /v1/me/allies/{ally_id}/approve`. No group route creates or activates an `ally_links` row on its own.
+2. **The only way a link becomes active is the member's approval.** Groups add new ways to *start* a link (§7). The member still checks the ally's keys, by comparing safety codes unless they checked them before, and their client signs a new recipient manifest through the existing `POST /v1/me/allies/{ally_id}/approve`. No group route creates or activates an `ally_links` row on its own.
 3. **Nobody acts for anyone else.** A facilitator or admin can't send a proposal on someone's behalf, accept one for them, or pair people up. They can only *suggest* (§8.5).
 4. **Alliances outlive groups.** Leaving a group, being removed from it, or the group being archived never ends an alliance. Ending an alliance is still the member's or the ally's own action, and it still raises the tamper-class `ally_removed` alert.
 5. **Declining is private.** The proposer is never told whether a proposal was declined or just expired, and facilitators never see proposals between other people. The same holds for join requests (§8.8).
@@ -137,7 +137,7 @@ A: compares safety codes with B, then approves ──▶ ally_link(active)      
                                                     A's other allies get `ally_added` as today
 ```
 
-Accepting a request is the same server operation as accepting an email invite today (`invites::accept` with an `AllyKeyUpload`), except that the proposal is bound to B's user id, not an email address. The token-in-a-link and email-matching checks are replaced by "B is signed in and is the proposal's recipient".
+Accepting a request is the same server operation as accepting an email invite today (`invites::accept` with an `AllyKeyUpload`), except that the proposal is bound to B's user id, not an email address. The token-in-a-link and email-matching checks are replaced by "B is signed in and is the proposal's recipient". A proposal has no link to carry a secret, so there is no link proof (PROTOCOL.md §5.3): the two compare the safety code, unless each already checked the other's keys, by a code or by a private invitation link.
 
 ### 7.3 Offer: B offers to be A's ally
 
@@ -164,7 +164,7 @@ Each side approves only their own manifest. Neither direction becomes active bec
 
 ### 7.5 Comparing safety codes at the meeting
 
-Groups meet in person, which is the best place to compare safety codes (ARCHITECTURE.md §5.2 step 4). When a group has links waiting to be compared, the group page lists them under **"Compare at your next meeting"**. The list is visible only to the two people in each pair. Opening one shows the code, large, ready to read aloud. Nothing about comparison changes; this only reminds people at the right moment.
+Groups meet in person, which is the best place to compare safety codes (ARCHITECTURE.md §5.2 step 2). When a group has links waiting to be compared, the group page lists them under **"Compare at your next meeting"**. The list is visible only to the two people in each pair. Opening one shows the code, large, ready to read aloud. Nothing about comparison changes; this only reminds people at the right moment.
 
 ### 7.6 Rules
 
@@ -326,7 +326,7 @@ Facilitators can still invite people directly. A listed group's name is visible 
 
 ### 10.1 Phases A and B need no new cryptography
 
-Alliances formed in groups go through the existing invite-accept and approve paths, so they inherit member-signed manifests and safety codes unchanged. A compromised or curious operator who forges a group, a roster entry, a listing or a proposal can at most get someone to a `pending` link. Making it active still needs the member's signature over a key they compared in person. That is the same position as an operator who forges an email invite today.
+Alliances formed in groups go through the existing invite-accept and approve paths, so they inherit member-signed manifests and safety codes unchanged. A compromised or curious operator who forges a group, a roster entry, a listing or a proposal can at most get someone to a `pending` link. Making it active still needs the member's signature over a key they checked, by comparing the safety code or, if the two were already linked, by an earlier check. That is the same position as an operator who forges an email invite today.
 
 ### 10.2 Signed, encrypted messages
 

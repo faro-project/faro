@@ -555,6 +555,7 @@ mod tests {
             member_sign_pubkey: SignPublicKey([2; 32]),
             device_name: "Laptop".into(),
             enrolled_at_ms: 1,
+            link_proof_sent: false,
         };
         let head = ChainHead {
             next_seq: 0,

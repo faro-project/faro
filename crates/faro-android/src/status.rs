@@ -17,6 +17,9 @@ pub enum Seen {
     /// Enrolled, the member hasn't approved it yet.
     AwaitingApproval {
         instance_name: String,
+        /// Enrolling sent a link proof: the web app can approve the phone
+        /// without a comparison.
+        link_proof_sent: bool,
     },
     /// The instance retired the phone: the member removed it in the web
     /// app or refused it, or the account was deleted. Its enrollment is
@@ -85,7 +88,27 @@ pub fn android_status(seen: &Seen) -> AndroidStatus {
             false,
             None,
         ),
-        Seen::AwaitingApproval { instance_name } => status(
+        Seen::AwaitingApproval {
+            instance_name,
+            link_proof_sent: true,
+        } => status(
+            "Waiting for approval in the web app",
+            Some(format!(
+                "This phone is enrolled with {}. If the Faro page you made the link on is still \
+                 open, it approves this phone by itself within a few seconds. Otherwise, open the \
+                 Computers page of the web app and choose Approve. If it asks for a fingerprint, \
+                 compare it with the one this phone showed. Monitoring starts once the phone is \
+                 approved.",
+                instance(instance_name)
+            )),
+            true,
+            false,
+            None,
+        ),
+        Seen::AwaitingApproval {
+            instance_name,
+            link_proof_sent: false,
+        } => status(
             "Waiting for approval in the web app",
             Some(format!(
                 "This phone is enrolled with {}. Open the Computers page of the web app, \
@@ -153,6 +176,8 @@ fn running(m: &MemberStatus) -> AndroidStatus {
     if m.phase == ServicePhase::AwaitingEndorsement {
         return android_status(&Seen::AwaitingApproval {
             instance_name: m.instance_name.clone(),
+            // Not in this view: the words that are right either way.
+            link_proof_sent: false,
         });
     }
     let on = |headline: &str, detail: Option<String>, problem: Option<&str>| {
@@ -274,6 +299,23 @@ mod tests {
             ..monitoring()
         }));
         assert!(s.enrolled && !s.active);
+
+        let awaiting = |link_proof_sent| {
+            let s = android_status(&Seen::AwaitingApproval {
+                instance_name: "Home".into(),
+                link_proof_sent,
+            });
+            assert_eq!(s.headline, "Waiting for approval in the web app");
+            assert!(s.enrolled && !s.active && s.problem.is_none());
+            s.detail.unwrap()
+        };
+        assert!(awaiting(false).contains("the same key fingerprint"));
+        let d = awaiting(true);
+        assert!(
+            d.contains("by itself") && d.contains("choose Approve"),
+            "{d}"
+        );
+        assert!(!d.contains("check that"), "{d}");
 
         let s = android_status(&Seen::NotEnrolled);
         assert!(!s.enrolled && !s.active);

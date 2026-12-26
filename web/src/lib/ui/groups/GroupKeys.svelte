@@ -274,7 +274,7 @@
 						The server says these changes are due. Each one changes who can read what the group
 						shares, or who facilitates it, so {place.yours} signs it only once you approve. Check that
 						each is something the group expects. Key ids are shown so you can compare them, and so is
-						whether you have compared safety codes with that person.
+						whether you have checked that person's keys.
 					</p>
 					<ul class="approve">
 						{#each needsApproval as c (c.user_id)}
@@ -293,15 +293,15 @@
 								{:else if check}
 									{@const v = verificationOf(check.status)}
 									{#if v === 'verified'}
-										<span class="chip good">Code checked</span>
+										<span class="chip good">Keys checked</span>
 									{:else if v === 'changed'}
 										<span class="chip urgent">Keys replaced</span>
 										<span class="small">
-											They replaced their keys since you compared safety codes. Compare the new code
+											They replaced their keys since you checked them. Compare the new safety code
 											before you approve.
 										</span>
 									{:else}
-										<span class="chip pending">Not compared yet</span>
+										<span class="chip pending">Not checked yet</span>
 									{/if}
 									{#if v !== 'verified' && served && c.user_id !== user.id}
 										<details class="compare">

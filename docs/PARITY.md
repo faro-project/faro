@@ -28,7 +28,8 @@ The columns are **macOS**, **Windows** (x64), **Linux**, **iPhone** and **Androi
 | Enroll with a `faro://enroll` link (opened or pasted) | built | built | to build (LINUX.md) | built | built |
 | Enroll by typing the instance address and the code | built (menu **Enroll this computer…**) | built (tray menu) | to build (LINUX.md) | built by pasting the link; typing the address and code is not confirmed | built |
 | Enroll by scanning a QR code | no: a computer has no need to scan a code shown on its own screen. Instead: the link or the code | no: same. Instead: the link or the code | no: same. Instead: the link or the code | built (`QRScanner.swift`) | built, not run on a phone: AND-5 (`QrScanner.kt`) |
-| Device approval: the device shows its key fingerprint and the member key's fingerprint or safety code, for the member to compare in the web app | built | built | to build (LINUX.md) | built | built (both fingerprints; the safety code is not shown) |
+| Device approval: the device shows its key fingerprint and the member key's fingerprint or safety code, for the member to compare in the web app when there is no link proof (next row) | built | built | to build (LINUX.md) | built | built (both fingerprints; the safety code is not shown) |
+| Device approval without a comparison: the device proves it had the enrollment link's secret ([PROTOCOL.md §5.3](PROTOCOL.md#53-link-proofs)), and its screen says so | built, not run on a Mac | built, not run on a PC | to build (LINUX.md) | written: the core is tested, the changed screen not yet compiled | written: the core is tested, the changed screen not yet compiled |
 
 ### 2.2 Watching
 

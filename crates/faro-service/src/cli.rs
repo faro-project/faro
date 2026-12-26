@@ -32,10 +32,12 @@ use crate::link::{self, EnrollCode};
 use crate::runtime::{
     say_goodbye, AgentSpawn, GoodbyeError, GoodbyeOptions, GoodbyeOutcome, Service, ServiceError,
 };
-use crate::state::{self, StateDir, StateError};
+use crate::state::{self, Enrollment, StateDir, StateError};
 use clap::{Parser, Subcommand, ValueEnum};
 use faro_core::clock::{Clock, SystemClock};
+use faro_crypto::LinkSecret;
 use faro_proto::body::GoodbyeReason;
+use faro_proto::SignPublicKey;
 use std::future::Future;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -346,10 +348,10 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
             yes,
             no_wait,
         } => {
-            let (instance, code, member_key) = match link {
+            let (instance, code, member_key, link_secret) = match link {
                 Some(l) => {
                     let l = link::parse_enroll_link(&l)?;
-                    (l.instance, l.code, l.member_key)
+                    (l.instance, l.code, l.member_key, l.link_secret)
                 }
                 None => {
                     let url = instance
@@ -366,12 +368,14 @@ async fn dispatch(cli: Cli) -> Result<(), CliError> {
                         link::parse_instance_url(&url)?,
                         EnrollCode::parse(&code)?,
                         member_key,
+                        None,
                     )
                 }
             };
             let opts = EnrollOptions {
                 name,
                 member_key,
+                link_secret,
                 yes,
                 no_wait,
             };
@@ -551,8 +555,84 @@ fn confirm_prompt(info: &InstanceInfo) -> bool {
 struct EnrollOptions {
     name: Option<String>,
     member_key: Option<String>,
+    link_secret: Option<LinkSecret>,
     yes: bool,
     no_wait: bool,
+}
+
+/// Who activates the device once the member approves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterEnrolling {
+    /// Nobody yet (`--no-wait`): `run` will.
+    Exit,
+    /// The installed service.
+    ServiceActivates,
+    /// This command, which waits for the approval.
+    Wait,
+}
+
+/// What `enroll` prints once the device is enrolled: how it gets approved,
+/// and the fingerprints. With a link proof sent, the member's web app
+/// approves it without a comparison, and the device can't tell whether the
+/// page that does it by itself is still open, so both ways are named.
+fn enrolled_text(
+    e: &Enrollment,
+    device_key: &SignPublicKey,
+    member_key_checked: bool,
+    next: AfterEnrolling,
+) -> String {
+    let proof = e.link_proof_sent;
+    let mut lines = vec![
+        format!("Enrolled as device {}.", e.device_id),
+        format!(
+            "Device key fingerprint: {}  ({})",
+            enroll::key_fingerprint(device_key),
+            if proof {
+                "only needed if the web app asks for it"
+            } else {
+                "check that the web app shows the same before approving"
+            }
+        ),
+    ];
+    let member = enroll::key_fingerprint(&e.member_sign_pubkey);
+    lines.push(if member_key_checked {
+        format!("Member key:             {member}  (matches the enrollment link)")
+    } else {
+        format!(
+            "Member key safety code: {member}  (check that your web app shows the same member key; \
+             if it does not, the instance substituted its own key: remove this device)"
+        )
+    });
+    if proof {
+        lines.push(
+            "If the Faro page you made the link on is still open, it approves this device by \
+             itself within a few seconds. Otherwise, open Computers in the web app and choose \
+             Approve."
+                .into(),
+        );
+    }
+    lines.push(
+        match (next, proof) {
+            (AfterEnrolling::Exit, false) => {
+                "Approve the device in the web app; `faro-service run` finishes activation."
+            }
+            (AfterEnrolling::Exit, true) => "`faro-service run` finishes activation.",
+            (AfterEnrolling::ServiceActivates, false) => {
+                "Approve the device in the web app. The Faro service is running and finishes \
+                 activation once you do."
+            }
+            (AfterEnrolling::ServiceActivates, true) => {
+                "The Faro service is running and finishes activation once it is approved."
+            }
+            (AfterEnrolling::Wait, false) => {
+                "Waiting for you to approve this device in the web app (Ctrl-C to stop waiting)…"
+            }
+            (AfterEnrolling::Wait, true) => "Waiting for the approval (Ctrl-C to stop waiting)…",
+        }
+        .into(),
+    );
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 async fn cmd_enroll(
@@ -564,6 +644,7 @@ async fn cmd_enroll(
     let EnrollOptions {
         name,
         member_key,
+        link_secret,
         yes,
         no_wait,
     } = o;
@@ -580,6 +661,7 @@ async fn cmd_enroll(
         device_name: enroll::device_name(name.as_deref())?,
         client: opts.clone(),
         member_key: member_key.clone(),
+        link_secret,
     };
     let enrollment = enroll::enroll(&dir, clock.clone(), &params, |info| {
         if yes {
@@ -595,34 +677,22 @@ async fn cmd_enroll(
     })
     .await?;
     let key = Arc::new(state::load_device_key(&dir)?);
-    println!("Enrolled as device {}.", enrollment.device_id);
-    println!(
-        "Device key fingerprint: {}  (check that the web app shows the same before approving)",
-        enroll::key_fingerprint(&key.public())
-    );
-    let member = enroll::key_fingerprint(&enrollment.member_sign_pubkey);
-    if member_key.is_some() {
-        println!("Member key:             {member}  (matches the enrollment link)");
-    } else {
-        println!(
-            "Member key safety code: {member}  (check that your web app shows the same member key; \
-             if it does not, the instance substituted its own key: remove this device)"
-        );
-    }
-    if no_wait {
-        println!("Approve the device in the web app; `faro-service run` finishes activation.");
-        return Ok(());
-    }
-    if installed_service_running() {
+    let next = if no_wait {
+        AfterEnrolling::Exit
+    } else if installed_service_running() {
         // The installed service is waiting for this enrollment and will
         // pick it up; activating here too would race it.
-        println!(
-            "Approve the device in the web app. The Faro service is running and finishes \
-             activation once you do."
-        );
+        AfterEnrolling::ServiceActivates
+    } else {
+        AfterEnrolling::Wait
+    };
+    print!(
+        "{}",
+        enrolled_text(&enrollment, &key.public(), member_key.is_some(), next)
+    );
+    if next != AfterEnrolling::Wait {
         return Ok(());
     }
-    println!("Waiting for you to approve this device in the web app (Ctrl-C to stop waiting)…");
     let client = enroll::device_client(&enrollment, key.clone(), clock, &opts, None)?;
     let device_pubkey = key.public();
     let poll = config.network.endorsement_poll_interval();
@@ -1671,6 +1741,72 @@ mod tests {
             "x.example"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn enrolling_says_how_the_device_gets_approved() {
+        use faro_proto::{DeviceId, InstanceId, UserId};
+        let key = faro_crypto::SigningKey::generate().public();
+        let mut e = Enrollment {
+            instance_url: "https://a.example/".into(),
+            instance_id: InstanceId::new("inst_a"),
+            instance_name: "A".into(),
+            instance_identity_pubkey: key,
+            device_id: DeviceId::new("dev_d"),
+            device_token: "SECRET".into(),
+            member_id: UserId::new("usr_m"),
+            member_sign_pubkey: key,
+            device_name: "Laptop".into(),
+            enrolled_at_ms: 1,
+            link_proof_sent: false,
+        };
+        let fp = enroll::key_fingerprint(&key);
+
+        // Without a proof: compare, then approve.
+        let t = enrolled_text(&e, &key, true, AfterEnrolling::Wait);
+        assert_eq!(
+            t,
+            format!(
+                "Enrolled as device dev_d.\n\
+                 Device key fingerprint: {fp}  (check that the web app shows the same before approving)\n\
+                 Member key:             {fp}  (matches the enrollment link)\n\
+                 Waiting for you to approve this device in the web app (Ctrl-C to stop waiting)…\n"
+            )
+        );
+        let t = enrolled_text(&e, &key, true, AfterEnrolling::ServiceActivates);
+        assert!(
+            t.contains("Approve the device in the web app. The Faro service"),
+            "{t}"
+        );
+
+        // With one: no comparison unless the web app asks.
+        e.link_proof_sent = true;
+        let t = enrolled_text(&e, &key, true, AfterEnrolling::Wait);
+        assert_eq!(
+            t,
+            format!(
+                "Enrolled as device dev_d.\n\
+                 Device key fingerprint: {fp}  (only needed if the web app asks for it)\n\
+                 Member key:             {fp}  (matches the enrollment link)\n\
+                 If the Faro page you made the link on is still open, it approves this device by \
+                 itself within a few seconds. Otherwise, open Computers in the web app and choose \
+                 Approve.\n\
+                 Waiting for the approval (Ctrl-C to stop waiting)…\n"
+            )
+        );
+        for next in [AfterEnrolling::Exit, AfterEnrolling::ServiceActivates] {
+            let t = enrolled_text(&e, &key, false, next);
+            assert!(
+                t.contains("choose Approve") && t.contains("finishes activation"),
+                "{t}"
+            );
+            // The member key is a check of its own.
+            assert!(t.contains("Member key safety code"), "{t}");
+            assert!(
+                !t.contains("same before approving") && !t.contains("SECRET"),
+                "{t}"
+            );
+        }
     }
 
     #[test]

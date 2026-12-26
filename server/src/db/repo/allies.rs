@@ -12,9 +12,15 @@
 //! (§4.3, [`crate::api::keys::replace_my_keys`]), every active link it has,
 //! in either direction, ends and starts again as `pending` with
 //! `rekeyed_at` set ([`insert_pending_rekeyed`]) for the member to approve.
+//!
+//! A pending link can hold the ally's link proof (PROTOCOL.md §5.3,
+//! [`set_link_proof`]). It goes when the link is approved or ends and when
+//! either side replaces their keys ([`clear_link_proofs`]), and a link that
+//! began with a replacement never takes one.
 
 use super::parse_col;
 use crate::tokens::new_hex_id;
+use faro_proto::api::LinkProof;
 use faro_proto::keys::AccountPublicKeys;
 use faro_proto::UserId;
 use sqlx::{Any, Executor, Row};
@@ -73,6 +79,9 @@ pub struct LinkView {
     /// When one of the two replaced their keys, if this link began that
     /// way: it took the place of an active one, approved for the old keys.
     pub rekeyed_at_ms: Option<i64>,
+    /// The ally's proof that they held the member's private invitation link
+    /// (PROTOCOL.md §5.3), on a pending link. For the member only.
+    pub link_proof: Option<LinkProof>,
 }
 
 /// The shared `SELECT … FROM ally_links l` prefix of the link views, as a
@@ -85,7 +94,7 @@ macro_rules! view_select {
             ak.enc_binding_json AS ally_binding,
             mk.sign_pubkey AS member_sign, mk.enc_pubkey AS member_enc,
             mk.enc_binding_json AS member_binding,
-            l.origin_group_id, l.rekeyed_at
+            l.origin_group_id, l.rekeyed_at, l.link_proof_json
          FROM ally_links l
          LEFT JOIN account_keys ak ON ak.user_id = l.ally_id AND ak.revoked_at IS NULL
          LEFT JOIN account_keys mk ON mk.user_id = l.member_id AND mk.revoked_at IS NULL"
@@ -117,6 +126,10 @@ fn view_from_row(r: &sqlx::any::AnyRow) -> Result<LinkView, sqlx::Error> {
         )?,
         origin_group_id: r.try_get("origin_group_id")?,
         rekeyed_at_ms: r.try_get("rekeyed_at")?,
+        // Unreadable is the same as none: the two compare the safety code.
+        link_proof: r
+            .try_get::<Option<String>, _>("link_proof_json")?
+            .and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
 
@@ -260,7 +273,8 @@ pub async fn activate<'e>(
     now_ms: i64,
 ) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(
-        "UPDATE ally_links SET state = 'active', endorsement_json = $1, activated_at = $2
+        "UPDATE ally_links SET state = 'active', endorsement_json = $1, activated_at = $2,
+             link_proof_json = NULL
          WHERE member_id = $3 AND ally_id = $4 AND state = 'pending'",
     )
     .bind(endorsement_json)
@@ -270,6 +284,44 @@ pub async fn activate<'e>(
     .execute(e)
     .await?;
     Ok(r.rows_affected() == 1)
+}
+
+/// Keep the ally's link proof (a `LinkProof` as JSON) on their pending link
+/// to `member`, in place of any before it. False if there is no pending
+/// link, or it is one that took the place of a link approved for keys since
+/// replaced: no invitation led to that one.
+pub async fn set_link_proof<'e>(
+    e: impl Executor<'e, Database = Any>,
+    member: &UserId,
+    ally: &UserId,
+    proof_json: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE ally_links SET link_proof_json = $1
+         WHERE member_id = $2 AND ally_id = $3 AND state = 'pending' AND rekeyed_at IS NULL",
+    )
+    .bind(proof_json)
+    .bind(member.as_str())
+    .bind(ally.as_str())
+    .execute(e)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// Drop the link proof of every link `user` is part of, either way: they
+/// replaced their keys, and each proof was made with, or names, an old one.
+pub async fn clear_link_proofs<'e>(
+    e: impl Executor<'e, Database = Any>,
+    user: &UserId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE ally_links SET link_proof_json = NULL
+         WHERE (member_id = $1 OR ally_id = $1) AND link_proof_json IS NOT NULL",
+    )
+    .bind(user.as_str())
+    .execute(e)
+    .await?;
+    Ok(())
 }
 
 /// Remove the live link, returning the state it was in (None if there was
@@ -284,7 +336,7 @@ pub async fn remove(
         return Ok(None);
     };
     sqlx::query(
-        "UPDATE ally_links SET state = 'removed', removed_at = $1
+        "UPDATE ally_links SET state = 'removed', removed_at = $1, link_proof_json = NULL
          WHERE member_id = $2 AND ally_id = $3 AND state <> 'removed'",
     )
     .bind(now_ms)

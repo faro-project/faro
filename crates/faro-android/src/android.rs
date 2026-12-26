@@ -325,8 +325,10 @@ impl FaroAndroid {
     /// [`Self::preview_enrollment`] (which must come first, for the same
     /// instance): it must still answer with the identity shown. Creates
     /// the device key, registers as `android`, pins the member key (the
-    /// link's `m`, when it has one) and returns the device fingerprint the
-    /// member compares in the web app. The device then waits for approval.
+    /// link's `m`, when it has one) and returns the device fingerprint, and whether
+    /// the link had a secret with which the device proved its key (PROTOCOL.md
+    /// §5.3): if not, the member compares the fingerprint in the web app. The
+    /// device then waits for approval.
     pub fn enroll(
         &self,
         link: String,
@@ -349,6 +351,7 @@ impl FaroAndroid {
             device_name,
             client: i.opts.client.clone(),
             member_key: link.member_key,
+            link_secret: link.link_secret,
         };
         let mut too_old = None;
         let dir = i.dir.clone();
@@ -386,6 +389,7 @@ impl FaroAndroid {
         Ok(EnrolledDevice {
             device_id: enrollment.device_id.to_string(),
             device_fingerprint: enroll::key_fingerprint(&key.public()),
+            link_proof_sent: enrollment.link_proof_sent,
         })
     }
 
@@ -1031,6 +1035,7 @@ fn parse_link(s: &str) -> Result<EnrollLink, FaroAndroidError> {
             instance: parse_instance_url(url).map_err(invalid)?,
             code: EnrollCode::parse(code).map_err(invalid)?,
             member_key: None,
+            link_secret: None,
         }),
         _ => Err(FaroAndroidError::Invalid(
             "expected an enrollment link (faro://enroll?…), or the instance's address and the \
@@ -1337,6 +1342,10 @@ impl Inner {
         if self.retired.load(Ordering::SeqCst) {
             return (android_status(&Seen::Removed), None);
         }
+        let awaiting = || Seen::AwaitingApproval {
+            instance_name: e.instance_name.clone(),
+            link_proof_sent: e.link_proof_sent,
+        };
         let mut run = lock(&self.run);
         self.reap(&mut run);
         let approved = self.approved.load(Ordering::SeqCst);
@@ -1354,14 +1363,17 @@ impl Inner {
                 if s.heartbeats_sent > 0 || s.last_contact_ms.is_some() {
                     skew = m.clock_skew_ms;
                 }
-                Seen::Running(m)
+                // The runtime's view doesn't say how the phone enrolled.
+                if s.phase == Phase::AwaitingEndorsement {
+                    awaiting()
+                } else {
+                    Seen::Running(m)
+                }
             }
             None if approved => Seen::NotRunning {
                 error: run.error.clone(),
             },
-            None => Seen::AwaitingApproval {
-                instance_name: e.instance_name.clone(),
-            },
+            None => awaiting(),
         };
         let mut st = android_status(&seen);
         // Approval is known even while the runtime still says it waits.

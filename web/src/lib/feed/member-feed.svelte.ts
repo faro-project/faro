@@ -54,7 +54,8 @@ export interface FeedSource {
 	name: string;
 	/**
 	 * For an ally: the member's keys as the server reports them. Trusted
-	 * only once the ally compared the safety code (docs/PROTOCOL.md §5.2).
+	 * only once the ally checked them: by the safety code (docs/PROTOCOL.md
+	 * §5.2) or the member's private link (§5.3).
 	 */
 	memberKeys?: AccountPublicKeys | null;
 	nameOf?: NameOf;

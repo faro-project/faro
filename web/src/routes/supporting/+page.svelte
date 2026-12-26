@@ -75,7 +75,10 @@
 										code is new. Read it to them, in person or on a call; you see what they share
 										again once they approve.
 									{:else}
-										You accepted {ago(m.created_at_ms)}.
+										You accepted {ago(m.created_at_ms)}. If you opened a link {m.display_name} sent you,
+										they may approve you without this code. If you haven't checked their keys yet, compare
+										it with them all the same: until you do, what you see of them stays unconfirmed. They
+										find it on their Allies page, beside your name, before and after they approve you.
 									{/if}
 								</div>
 								<div class="code">
