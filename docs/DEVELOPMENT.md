@@ -390,7 +390,7 @@ They need `dbus-daemon` and `pipewire` on the `PATH` (`apt install dbus-daemon p
 
 To try it with no desktop: `rigs/rig.sh gnome` ([The rigs](#the-rigs-a-desktop-with-no-screen-linux)). It shows nothing about logging out, a real monitor or sleep.
 
-`sudo crates/faro-platform-linux/rigs/gnome-share.sh` takes the real agent's share through a lock, a portal that isn't running, a token GNOME doesn't know, monitors swapped, left out, unplugged and plugged in, and what another program can do to its streams in PipeWire, in about ten minutes. Build first, both with the same `target`: `cargo build -p faro-agent --features dev` and `cargo build -p faro-platform-linux --example standin_service`. It needs `gjs`, which shows GNOME's notifications.
+`sudo crates/faro-platform-linux/rigs/gnome-share.sh` takes the real agent's share through a lock, a portal that isn't running, a token GNOME doesn't know, monitors swapped, left out, unplugged and plugged in, and what another program can do to its streams in PipeWire, and through two minutes in which nothing on the screen moves, in about twelve minutes. Build first, both with the same `target`: `cargo build -p faro-agent --features dev` and `cargo build -p faro-platform-linux --example standin_service`. It needs `gjs`, which shows GNOME's notifications.
 
 ### The app in front on GNOME (Wayland)
 
