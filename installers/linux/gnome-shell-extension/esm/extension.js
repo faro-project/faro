@@ -50,7 +50,10 @@ const SERVICE_GROUP = '/system.slice/faro-service.service';
 const BUS_NAME = 'org.faro-project.Shell';
 const OBJECT_PATH = '/org/faro_project/Shell';
 const INTERFACE = 'org.faro_project.Shell1';
-// Raised when a method or signal changes in a way an older agent can't use.
+// The same as in metadata.json. One more with every change to the extension:
+// a running shell keeps the version it loaded at login, and the agent looks
+// at this. What is here for agents to use is only added to, never changed
+// (docs/LINUX.md §7.1).
 const VERSION = 1;
 
 // Longer texts are cut here; the agent cuts and cleans them again.

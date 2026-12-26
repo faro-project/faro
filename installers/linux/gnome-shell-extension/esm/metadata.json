@@ -2,7 +2,8 @@
   "uuid": "faro@faro-project.org",
   "name": "Faro",
   "description": "Tells Faro's agent which window is in front. It never reads the screen.",
+  "version": 1,
   "url": "https://github.com/faro-project/faro",
-  "shell-version": ["45", "46", "47", "48", "49"],
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
   "session-modes": ["user"]
 }

@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -597,6 +598,45 @@ impl Stranger {
             .expect("the name");
     }
 
+    /// Take and give up `name` as fast as the bus lets it, on a thread of its
+    /// own, until the answer is dropped.
+    pub fn flap(self, name: &str) -> Flapper {
+        let name = name.to_owned();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                let call = |method: &'static str| {
+                    zbus::Message::method_call("/org/freedesktop/DBus", method)?
+                        .destination("org.freedesktop.DBus")?
+                        .interface("org.freedesktop.DBus")?
+                        .with_flags(zbus::message::Flags::NoReplyExpected)
+                };
+                // No answer is waited for, but for one now and then: the bus
+                // drops who fills its queue.
+                self.rt.block_on(async {
+                    while !stop.load(Ordering::Relaxed) {
+                        for _ in 0..50 {
+                            let take = call("RequestName")?.build(&(name.as_str(), 0u32))?;
+                            self.conn.send(&take).await?;
+                            let give = call("ReleaseName")?.build(&(name.as_str(),))?;
+                            self.conn.send(&give).await?;
+                        }
+                        zbus::fdo::DBusProxy::new(&self.conn)
+                            .await?
+                            .get_id()
+                            .await?;
+                    }
+                    Ok::<_, zbus::Error>(())
+                })
+            }
+        });
+        Flapper {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
     /// Send a signal to everyone.
     pub fn emit<B>(&self, path: &str, interface: &str, member: &str, body: &B)
     where
@@ -647,6 +687,22 @@ impl Stranger {
                 &(code, results),
             ))
             .expect("emit");
+    }
+}
+
+/// See [`Stranger::flap`].
+pub struct Flapper {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<zbus::Result<()>>>,
+}
+
+impl Drop for Flapper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let ended = self.thread.take().expect("a thread").join();
+        if !std::thread::panicking() {
+            ended.expect("the thread").expect("it went on to the end");
+        }
     }
 }
 

@@ -8,7 +8,9 @@ use std::time::Duration;
 /// What `/proc` says about the process that holds a bus name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Process {
-    /// The file it runs (`exe`), when the agent may see it.
+    /// The installed program it runs, when the agent may see it
+    /// (`procfs::installed_program`): empty when it is another file than
+    /// the one installed under its name.
     pub exe: Option<PathBuf>,
     /// The agent was refused `exe` (not: the process is gone).
     pub exe_hidden: bool,
@@ -135,10 +137,7 @@ mod tests {
             &shown("/home/member/kwin_wayland"),
             &programs()
         ));
-        assert!(!is_program(
-            &shown("/usr/bin/kwin_wayland (deleted)"),
-            &programs()
-        ));
+        assert!(!is_program(&shown(""), &programs()));
     }
 
     #[test]

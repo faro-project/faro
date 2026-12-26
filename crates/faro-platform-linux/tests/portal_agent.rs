@@ -148,7 +148,7 @@ async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal, sh
     let (front, _extension_off) = agent_foreground(GnomeOptions {
         bus_address: Some(bus.address.clone()),
         shell_programs: vec![std::env::current_exe().expect("this program")],
-        off_after: Duration::from_secs(10),
+        ..GnomeOptions::default()
     });
     let platform = AgentPlatform {
         capture: Box::new(screen),

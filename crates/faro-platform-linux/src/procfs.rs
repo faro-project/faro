@@ -168,12 +168,13 @@ mod imp {
     use super::{
         lists_mount, parse_cmdline, parse_fdinfo_mount, parse_status, without_deleted, ProcStatus,
     };
+    use crate::integrity::mode_problem;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs::File;
     use std::io::Read as _;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
+    use std::path::{Path, PathBuf};
 
     /// `/proc/<pid>/status`, parsed.
     pub fn status(pid: u32) -> Option<ProcStatus> {
@@ -214,6 +215,45 @@ mod imp {
                 let name = without_deleted(&exe);
                 name.len() < exe.len() && Path::new(name) == program
             })
+    }
+
+    /// Which installed program process `pid` runs, by its name: how the agent
+    /// tells the desktop's own programs (LINUX.md §5.4). `Ok(None)`: a file
+    /// that can't be put down to that name.
+    ///
+    /// * The file under that name here must be the very one that runs. In a
+    ///   mount namespace of their own a member can put any file at any name.
+    /// * A package update replaces the file of a program that goes on running,
+    ///   and the kernel then says `NAME (deleted)`. Nothing is left to compare
+    ///   with, so the file must be root's, writable by nobody else, on a mount
+    ///   that root made ([`in_roots_mounts`]), and what the name stands for
+    ///   now must be root's too.
+    ///
+    /// An error where this process may not see the file (`PermissionDenied`),
+    /// or the process is gone.
+    pub fn installed_program(pid: u32) -> std::io::Result<Option<PathBuf>> {
+        // Opened once, so that all of this is about one file.
+        let exe = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(format!("/proc/{pid}/exe"))?;
+        let file = exe.metadata()?;
+        let link = std::fs::read_link(format!("/proc/self/fd/{}", exe.as_raw_fd()))?;
+        let Some(link) = link.to_str() else {
+            return Ok(None);
+        };
+        let here = |name: &str| std::fs::metadata(name).ok();
+        let same = here(link).is_some_and(|f| (f.dev(), f.ino()) == (file.dev(), file.ino()));
+        if same {
+            return Ok(Some(link.into()));
+        }
+        let name = without_deleted(link);
+        let roots = |f: &std::fs::Metadata| mode_problem(f.uid(), f.mode()).is_none();
+        let replaced = name.len() < link.len()
+            && roots(&file)
+            && here(name).as_ref().is_some_and(roots)
+            && in_roots_mounts(pid, &exe);
+        Ok(replaced.then(|| name.into()))
     }
 
     /// Whether process `pid` runs a program of the system's, as an ordinary
@@ -489,6 +529,64 @@ mod tests {
             child.wait().unwrap();
             assert!(!runs_system_file(child.id()), "gone");
         }
+    }
+
+    /// Whose name a running program goes by, before and after its file is
+    /// replaced, and in a mount namespace of the member's own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_by_the_name_it_was_installed_under() {
+        use std::process::{Child, Command};
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("sleep");
+        let install = || {
+            let new = dir.path().join("new");
+            std::fs::copy("/usr/bin/sleep", &new).unwrap();
+            std::fs::rename(&new, &program).unwrap();
+        };
+        let end = |mut c: Child| {
+            c.kill().unwrap();
+            c.wait().unwrap();
+            assert!(installed_program(c.id()).is_err(), "gone");
+        };
+        install();
+        let running = Command::new(&program).arg("60").spawn().unwrap();
+        let name = |c: &Child| installed_program(c.id()).unwrap();
+        assert_eq!(name(&running).as_deref(), Some(program.as_path()));
+        std::fs::remove_file(&program).unwrap();
+        assert_eq!(name(&running), None, "nothing has that name now");
+        install();
+        // SAFETY: always succeeds, and touches nothing.
+        let root = unsafe { libc::geteuid() } == 0;
+        let believed = root.then(|| program.clone());
+        assert_eq!(name(&running), believed, "a member's file proves nothing");
+        end(running);
+
+        // Another file under the same name, where this process can't see it.
+        let script = "mount -t tmpfs none \"$1\" && cp /usr/bin/sleep \"$1\" && \
+                      echo up && exec \"$1/sleep\" 60";
+        let mut inside = Command::new("unshare")
+            .args(["-Urm", "sh", "-c", script, "sh"])
+            .arg(dir.path())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut up = [0; 3];
+        let mut said = inside.stdout.take().unwrap();
+        if std::io::Read::read_exact(&mut said, &mut up).is_err() {
+            eprintln!("skipped: no namespaces of one's own here");
+            inside.wait().unwrap();
+            return;
+        }
+        // Until it is `sleep`, and no longer the shell.
+        let comm = format!("/proc/{}/comm", inside.id());
+        while std::fs::read_to_string(&comm).unwrap() != "sleep\n" {
+            std::thread::yield_now();
+        }
+        let link = std::fs::read_link(format!("/proc/{}/exe", inside.id())).unwrap();
+        assert_eq!(link, program);
+        assert_eq!(name(&inside), None);
+        end(inside);
     }
 
     /// This process, a child of it, and a thread.

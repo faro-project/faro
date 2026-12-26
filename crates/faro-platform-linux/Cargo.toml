@@ -32,6 +32,8 @@ libc = "0.2"
 tracing.workspace = true
 # The system and session buses (logind, systemd, polkit, the portals).
 zbus.workspace = true
+# The version in the GNOME Shell extension's metadata.json.
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
 futures-util = { version = "0.3", default-features = false }
 # The X11 backend (LINUX.md §6.1, §7): the X protocol in Rust, with no C
@@ -57,12 +59,16 @@ pipewire = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
+# The GNOME Shell extension's metadata (tests/gnome_extension.rs), on every OS.
+serde_json.workspace = true
 
 # The X11 backend's tests on Xvfb (tests/x11_xvfb.rs, tests/x11_agent.rs):
 # a second connection of the test's own to draw with, RandR to define
 # monitors, XTEST to press a key; and the agent's real loop with a
 # stand-in service, to see a captured screen arrive as the service gets it.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# examples/gnome_probe.rs --log.
+tracing-subscriber.workspace = true
 x11rb = { version = "0.14", default-features = false, features = ["randr", "xtest", "dpms"] }
 # The screen-cast backend's tests (tests/portal_fake.rs): a stand-in
 # portal on a private session bus.

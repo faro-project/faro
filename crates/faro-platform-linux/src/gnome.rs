@@ -21,19 +21,38 @@
 //!   caller hides itself, which the helpers the agent starts in the same
 //!   group don't. An agent started by hand is refused ([`REFUSED`]); the
 //!   agent says so in its log and asks again every few seconds.
-//! * **Switched on by the agent** when the agent starts and when the shell
-//!   does (`EnableExtension`). Not switched back on each time it goes off:
-//!   the member may turn it off, and that is reported.
-//! * **Off is reported.** The extension gone for [`OFF_AFTER`], after it
-//!   was on in this run or while the shell knows it, is
-//!   `permission_revoked` with [`PERMISSION`], once for each time it goes
-//!   off. A shell that has never heard of the extension (not installed,
-//!   or installed since the member logged in, which GNOME only sees at the
-//!   next login) is not reported: nothing was turned off. Nor is a session
-//!   bus that is gone: at a logout the desktop can end well before logind
-//!   says that the session has, and nobody can be asked. The time without a
-//!   bus doesn't count, and a new bus is looked for. (Where someone ended
-//!   the bus on purpose, GNOME Shell ends with it, and captures fail.)
+//! * **Only Faro's own copy.** GNOME Shell looks in the member's
+//!   `~/.local/share/gnome-shell/extensions` first, and a folder there with
+//!   the extension's name is loaded in place of the packaged one. It would
+//!   run in the shell and say what it likes. So each time the extension is
+//!   found, the shell is asked where it loaded it from
+//!   (`GetExtensionInfo`): anything but the package's directory, as a
+//!   system extension, is not believed and is reported as off.
+//! * **Switched on by the agent once,** when the shell first says that it
+//!   knows the extension (`EnableExtension`). A shell that is still starting
+//!   answers nothing, or knows nothing yet, and is asked again. Not
+//!   switched back on when it goes off: the member may turn it off, and
+//!   that is reported.
+//! * **What is reported** ([`OffRule`]). Turned off, or not Faro's copy, for
+//!   [`OFF_AFTER`]: `permission_revoked` with [`PERMISSION`]. There and
+//!   unable to run (this GNOME isn't on its list, it failed, or it is older
+//!   than [`MIN_VERSION`]) for as long, or refusing the agent for
+//!   [`REFUSED_AFTER`]: the same signal with [`UNAVAILABLE`], which blames
+//!   nobody. Each once, until the extension answers again.
+//! * **A lock is not "off".** GNOME Shell switches extensions like this one
+//!   off while the screen is locked, and on again after. The time counts
+//!   only while the session is in use ([`SessionFacts`]), and starts again
+//!   after an unlock, unless the shell says outright that the extension is
+//!   switched off (`enabled`, which GNOME 42 lacks and 46 has).
+//! * **Not reported:** an extension the shell has never heard of (not
+//!   installed, or installed since the member logged in, which GNOME only
+//!   sees at the next login): the log says so. Nor a session bus that is
+//!   gone, or a bus with no GNOME Shell on it: at a logout the desktop can
+//!   end well before logind says that the session has, and nobody can be
+//!   asked. Where someone ended them on purpose, captures fail.
+//! * **The shell is found once** and asked at its own address on the bus. A
+//!   program that takes the name `org.gnome.Shell` later, which the shell
+//!   allows, changes nothing.
 //! * **The app** is named as on X11: its id is the file its process runs
 //!   (`/proc/<pid>/exe`), which the window can't choose, else the app id
 //!   the window gave; its name is the desktop's name for the app, else
@@ -45,29 +64,36 @@
 //! * "Back on" is not reported: the agent has no message for it, so the
 //!   ally's notice stays until the next revoked permission of this name
 //!   is cleared some other way.
-//! * Being refused is only logged. It isn't the member turning the
-//!   extension off; it can happen where `/proc` is mounted with `hidepid`,
-//!   which hides the agent's control group too.
+//! * The member is told nothing but in the agent's log, for there is no
+//!   status window on Linux yet: that they must log out and in (a shell
+//!   that doesn't know the extension yet, or that runs an older version than
+//!   the one installed since) is there only.
 //! * A program that holds the extension's name without being the shell is
 //!   logged, not reported (§8.3, task T18).
 //! * The table of system programs the package is to carry
 //!   (`sessions.toml`, §5.4) isn't read: [`SHELL_PROGRAMS`] is built in.
 //! * The browser's address (§7.2) and the block screen.
-//! * Run on GNOME Shell 46 only, headless (docs/LINUX.md §19).
+//! * Which versions of GNOME Shell it was run on: docs/LINUX.md §19.
 
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::time::Duration;
 
 use faro_platform::TamperSignal;
 
 pub use crate::front::Focus;
+use crate::layout::GNOME_EXTENSION_DIR;
 
 /// The extension's name on the session bus.
 pub const BUS_NAME: &str = "org.faro-project.Shell";
 /// The extension's object.
 pub const OBJECT_PATH: &str = "/org/faro_project/Shell";
-/// The newest version of the extension's interface this agent knows. An
-/// extension that says a newer one is still used: it only adds.
+/// The extension's version when this agent was built, which its
+/// `metadata.json` and its `Watch` give. It goes up with every change to the
+/// extension; LINUX.md §7.1 has the rule for what a change may do.
 pub const VERSION: u32 = 1;
+/// The oldest version this agent can work with. A newer one than
+/// [`VERSION`] is always used: an extension only gains methods.
+pub const MIN_VERSION: u32 = 1;
 /// GNOME Shell's own name and object, and the interface that switches
 /// extensions on.
 pub const SHELL_NAME: &str = "org.gnome.Shell";
@@ -78,61 +104,162 @@ pub const SHELL_PROGRAMS: &[&str] = &["/usr/bin/gnome-shell"];
 /// The error the extension answers a caller with that is not an agent the
 /// service started.
 pub const REFUSED: &str = "org.freedesktop.DBus.Error.AccessDenied";
-/// The `permission` of the `permission_revoked` signal.
+/// The `permission` of the `permission_revoked` signal when the extension
+/// was turned off.
 pub const PERMISSION: &str = "gnome_shell_extension";
+/// The same when it can't run, or doesn't answer the agent.
+pub const UNAVAILABLE: &str = "gnome_shell_extension_unavailable";
 /// How long the extension must be off before it is reported: longer than
 /// the shell takes to load it at login.
 pub const OFF_AFTER: Duration = Duration::from_secs(10);
+/// How long it must refuse the agent: longer than it takes to put a new
+/// agent in its control group, however busy the computer.
+pub const REFUSED_AFTER: Duration = Duration::from_secs(5 * 60);
 
-/// When the extension being off is reported (module docs).
+/// What the agent sees of the extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sight {
+    /// It answers.
+    On,
+    /// It isn't there. `certain`: the shell says it is switched off, or runs
+    /// another in its place; a lock can't be the reason.
+    Off { certain: bool },
+    /// It can't run in this shell.
+    CannotRun,
+    /// It is there and doesn't answer this agent.
+    Refused,
+    /// Nobody can be asked, or the shell doesn't know it.
+    Unknown,
+}
+
+/// When what is seen is reported (module docs).
 #[derive(Debug)]
 pub struct OffRule {
-    after: Duration,
-    /// It answered at some point in this run.
-    was_on: bool,
-    off_since: Option<Instant>,
-    reported: bool,
+    off_after: Duration,
+    refused_after: Duration,
+    /// Since when it has been so, on the caller's clock.
+    off: Option<Duration>,
+    cannot_run: Option<Duration>,
+    refused: Option<Duration>,
+    told_off: bool,
+    told_unavailable: bool,
 }
 
 impl OffRule {
-    pub fn new(after: Duration) -> Self {
+    pub fn new(off_after: Duration, refused_after: Duration) -> Self {
         OffRule {
-            after,
-            was_on: false,
-            off_since: None,
-            reported: false,
+            off_after,
+            refused_after,
+            off: None,
+            cannot_run: None,
+            refused: None,
+            told_off: false,
+            told_unavailable: false,
         }
     }
 
-    /// The extension answers.
-    pub fn on(&mut self) {
-        self.was_on = true;
-        self.off_since = None;
-        self.reported = false;
-    }
-
-    /// There is no bus to ask on: neither on nor off.
-    pub fn unknown(&mut self) {
-        self.off_since = None;
-    }
-
-    /// The extension doesn't answer at `now`. `known`: the shell lists it.
-    /// The signal to send, if it is time.
-    pub fn off(&mut self, now: Instant, known: bool) -> Option<TamperSignal> {
-        if !(self.was_on || known) {
-            // Never there: nothing was turned off.
-            self.off_since = None;
+    /// The signal to send, if it is time. `at` is a clock that runs only
+    /// while the session is in use, and `in_use` whether it is.
+    pub fn look(&mut self, at: Duration, in_use: bool, sight: Sight) -> Option<TamperSignal> {
+        let (since, after, told, permission) = match sight {
+            Sight::On => {
+                *self = OffRule::new(self.off_after, self.refused_after);
+                return None;
+            }
+            Sight::Unknown => {
+                self.off = None;
+                self.cannot_run = None;
+                self.refused = None;
+                return None;
+            }
+            // The lock's doing, for all anyone knows. A refusal goes on
+            // counting after it.
+            Sight::Off { certain: false } if !in_use => {
+                self.off = None;
+                return None;
+            }
+            Sight::Off { .. } => {
+                self.cannot_run = None;
+                (
+                    &mut self.off,
+                    self.off_after,
+                    &mut self.told_off,
+                    PERMISSION,
+                )
+            }
+            Sight::CannotRun => {
+                self.off = None;
+                let told = &mut self.told_unavailable;
+                (&mut self.cannot_run, self.off_after, told, UNAVAILABLE)
+            }
+            Sight::Refused => {
+                self.off = None;
+                self.cannot_run = None;
+                let told = &mut self.told_unavailable;
+                (&mut self.refused, self.refused_after, told, UNAVAILABLE)
+            }
+        };
+        let since = *since.get_or_insert(at);
+        if *told || at.saturating_sub(since) < after {
             return None;
         }
-        let since = *self.off_since.get_or_insert(now);
-        if self.reported || now.duration_since(since) < self.after {
-            return None;
-        }
-        self.reported = true;
+        *told = true;
         Some(TamperSignal::PermissionRevoked {
-            permission: PERMISSION.into(),
+            permission: permission.into(),
             never_granted: false,
         })
+    }
+}
+
+/// What GNOME Shell says of the extension (`GetExtensionInfo`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info {
+    /// 3: it failed. 4: it doesn't list this GNOME. (GNOME 42 to 51.)
+    pub state: Option<f64>,
+    /// Whether it is switched on, which stays so behind a lock. GNOME 42
+    /// doesn't say.
+    pub enabled: Option<bool>,
+    /// Where it was loaded from.
+    pub path: String,
+    /// 1: from the system's directories. 2: from the member's.
+    pub kind: Option<f64>,
+    /// Its `metadata.json`'s, as the shell read it at login.
+    pub version: Option<f64>,
+}
+
+/// What [`Info`] comes to, whether or not the extension has its bus name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Not the package's.
+    AnotherCopy,
+    /// Older than [`MIN_VERSION`].
+    TooOld,
+    /// It doesn't list this GNOME.
+    OutOfDate,
+    Failed,
+    SwitchedOff,
+    /// Nothing against it.
+    Fine,
+}
+
+impl Info {
+    /// `dir`: where the package has the extension; `per_user`: take one of
+    /// the member's own directories for it (development).
+    pub fn standing(&self, dir: &Path, per_user: bool) -> Standing {
+        let system = self.kind == Some(1.0);
+        if Path::new(&self.path) != dir || !(system || per_user) {
+            Standing::AnotherCopy
+        } else if self.state == Some(4.0) {
+            Standing::OutOfDate
+        } else if self.version.unwrap_or(0.0) < f64::from(MIN_VERSION) {
+            Standing::TooOld
+        } else if self.state == Some(3.0) {
+            Standing::Failed
+        } else if self.enabled == Some(false) {
+            Standing::SwitchedOff
+        } else {
+            Standing::Fine
+        }
     }
 }
 
@@ -145,8 +272,11 @@ pub(crate) use backend::{
 
 #[cfg(target_os = "linux")]
 mod backend {
+    use std::cell::Cell;
+    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::Instant;
 
     use faro_platform::TamperSignals;
     use futures_util::StreamExt;
@@ -158,14 +288,29 @@ mod backend {
     use super::*;
     use crate::front::{name_changes, owner_of, pause, FrontWindow, Latest, Worker};
     use crate::layout::{GNOME_EXTENSION_UUID, SHELL_INTERFACE};
+    use crate::session::SessionFacts;
 
-    /// How the backend is set up. [`Default`] is what the agent uses.
+    /// How the backend is set up. [`Default`] is what the agent uses, with
+    /// the session's own `facts`.
     pub struct Options {
         /// A bus to use in place of the session bus (tests).
         pub bus_address: Option<String>,
         /// The files GNOME Shell may run from.
         pub shell_programs: Vec<PathBuf>,
+        /// Where the extension must have been loaded from.
+        pub extension_dir: PathBuf,
+        /// `extension_dir` may be one of the member's own (development).
+        pub per_user: bool,
+        /// Whether the session is locked.
+        pub facts: SessionFacts,
         pub off_after: Duration,
+        pub refused_after: Duration,
+        /// How long the worker waits before it looks again when nothing
+        /// tells it of a change.
+        pub look_again: Duration,
+        /// For how long a shell is asked at that pace about an extension it
+        /// doesn't know; then once in this time.
+        pub starting: Duration,
     }
 
     impl Default for Options {
@@ -173,17 +318,24 @@ mod backend {
             Options {
                 bus_address: None,
                 shell_programs: SHELL_PROGRAMS.iter().map(PathBuf::from).collect(),
+                extension_dir: GNOME_EXTENSION_DIR.into(),
+                per_user: false,
+                facts: SessionFacts::default(),
                 off_after: OFF_AFTER,
+                refused_after: REFUSED_AFTER,
+                look_again: Duration::from_secs(5),
+                starting: Duration::from_secs(60),
             }
         }
     }
 
-    /// How long the worker waits before it looks again when nothing tells
-    /// it of a change (no bus, no shell).
-    const LOOK_AGAIN: Duration = Duration::from_secs(5);
-    /// How often the off rule is looked at while the extension is off.
-    const OFF_TICK: Duration = Duration::from_secs(1);
+    /// The shell's own answers: it can be busy.
     const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+    /// The bus's: without one it is taken for dead.
+    const BUS_TIMEOUT: Duration = Duration::from_secs(10);
+    /// After a name changed hands. A program that takes and drops one
+    /// without end costs ten looks a second.
+    const SETTLE: Duration = Duration::from_millis(100);
 
     /// The signals the agent hasn't taken yet.
     type Signals = Arc<Mutex<Vec<TamperSignal>>>;
@@ -195,7 +347,7 @@ mod backend {
     /// [`faro_platform::ForegroundInfo`] for GNOME on Wayland.
     pub type GnomeForeground = FrontWindow;
 
-    /// `permission_revoked` when the extension is off.
+    /// `permission_revoked` when the extension is off or can't run.
     pub struct GnomeTamper {
         signals: Signals,
         _worker: Arc<Worker>,
@@ -231,17 +383,22 @@ mod backend {
         options: Options,
         mut stopped: watch::Receiver<bool>,
     ) {
-        let mut rule = OffRule::new(options.off_after);
+        let mut rule = OffRule::new(options.off_after, options.refused_after);
+        let mut switched_on = false;
         while !*stopped.borrow() {
-            if let Err(why) = follow(&latest, &signals, &options, &mut rule, &mut stopped).await {
-                tracing::debug!(%why, "GNOME Shell extension: not following");
-                rule.unknown();
-            }
+            // Whatever is being waited for in there, a stop ends it.
+            let why = tokio::select! {
+                why = follow(&latest, &signals, &options, &mut rule, &mut switched_on) => why,
+                _ = stopped.wait_for(|s| *s) => break,
+            };
+            tracing::debug!(%why, "GNOME Shell extension: not following");
+            rule.look(Duration::ZERO, true, Sight::Unknown);
             latest.set(None);
-            if pause(&mut stopped, LOOK_AGAIN).await {
+            if pause(&mut stopped, options.look_again).await {
                 break;
             }
         }
+        latest.set(None);
     }
 
     /// Whether the bus connection `owner` belongs to a process that runs
@@ -257,29 +414,7 @@ mod backend {
         else {
             return false;
         };
-        std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| programs.contains(&exe))
-    }
-
-    async fn shell_call<B>(
-        conn: &zbus::Connection,
-        method: &str,
-        body: &B,
-    ) -> Result<zbus::Message, String>
-    where
-        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType + Sync,
-    {
-        let call = conn.call_method(
-            Some(SHELL_NAME),
-            SHELL_PATH,
-            Some(SHELL_EXTENSIONS),
-            method,
-            body,
-        );
-        match tokio::time::timeout(CALL_TIMEOUT, call).await {
-            Ok(Ok(m)) => Ok(m),
-            Ok(Err(e)) => Err(format!("{method}: {e}")),
-            Err(_) => Err(format!("{method}: no answer")),
-        }
+        matches!(crate::procfs::installed_program(pid), Ok(Some(p)) if programs.contains(&p))
     }
 
     /// The bus connection that is the system's own GNOME Shell: it holds
@@ -295,7 +430,7 @@ mod backend {
             .await
             .map_err(|e| format!("session bus: {e}"))?;
         let owner = owner_of(&bus, SHELL_NAME)
-            .await
+            .await?
             .ok_or_else(|| format!("nothing owns {SHELL_NAME}"))?;
         if !runs_one_of(&bus, &owner, shell_programs).await {
             return Err(format!(
@@ -453,264 +588,507 @@ mod backend {
         }
     }
 
-    /// Ask the shell to switch the extension on. Whether the shell knows
-    /// the extension at all.
-    async fn switch_on(conn: &zbus::Connection) -> bool {
-        match shell_call(conn, "EnableExtension", &(GNOME_EXTENSION_UUID,)).await {
-            Ok(m) => {
-                let on = m.body().deserialize::<bool>().unwrap_or(false);
-                tracing::debug!(on, "asked GNOME Shell to switch Faro's extension on");
+    /// What a call to the shell came to.
+    enum Reply {
+        Answer(zbus::Message),
+        /// An error, or silence: as from a shell that is still starting.
+        None(String),
+    }
+
+    /// One of the shell's own methods, called at its address on the bus. An
+    /// error: the bus is gone.
+    async fn shell_call(
+        conn: &zbus::Connection,
+        shell: &OwnedUniqueName,
+        method: &str,
+    ) -> Result<Reply, String> {
+        let uuid = (GNOME_EXTENSION_UUID,);
+        let call = conn.call_method(
+            Some(shell.as_str()),
+            SHELL_PATH,
+            Some(SHELL_EXTENSIONS),
+            method,
+            &uuid,
+        );
+        match tokio::time::timeout(CALL_TIMEOUT, call).await {
+            Ok(Ok(m)) => Ok(Reply::Answer(m)),
+            Ok(Err(e @ zbus::Error::MethodError(..))) => Ok(Reply::None(format!("{method}: {e}"))),
+            Ok(Err(e)) => Err(format!("{method}: {e}")),
+            Err(_) => Ok(Reply::None(format!("{method}: no answer"))),
+        }
+    }
+
+    /// `GetExtensionInfo`'s answer; `None` for an extension the shell doesn't
+    /// know, of which it says nothing.
+    fn info(answer: &zbus::Message) -> Option<Info> {
+        let map: HashMap<String, OwnedValue> = answer.body().deserialize().ok()?;
+        if map.is_empty() {
+            return None;
+        }
+        let number = |key: &str| map.get(key).and_then(|v| f64::try_from(v).ok());
+        Some(Info {
+            state: number("state"),
+            enabled: map.get("enabled").and_then(|v| bool::try_from(v).ok()),
+            path: map
+                .get("path")
+                .and_then(|v| <&str>::try_from(v).ok())
+                .unwrap_or_default()
+                .to_owned(),
+            kind: number("type"),
+            version: number("version"),
+        })
+    }
+
+    /// The version of the extension that is installed now. A shell keeps the
+    /// one it loaded at login.
+    fn installed_version(dir: &Path) -> Option<f64> {
+        let text = std::fs::read_to_string(dir.join("metadata.json")).ok()?;
+        let metadata: serde_json::Value = serde_json::from_str(&text).ok()?;
+        metadata.get("version")?.as_f64()
+    }
+
+    /// Take every word on a name off the connection at once, and leave a
+    /// note that there was one. zbus stops reading a connection, replies and
+    /// all, when one subscriber's queue is full, and the member's programs
+    /// can fill this one. Ends when the bus is gone.
+    async fn drain(mut changes: MessageStream, note: watch::Sender<()>) -> String {
+        while let Some(Ok(_)) = changes.next().await {
+            note.send_replace(());
+        }
+        "the session bus is gone".into()
+    }
+
+    /// What was seen last.
+    struct Seen {
+        sight: Cell<Sight>,
+        /// It was [`Sight::On`] since the clock last looked, however briefly.
+        answered: Cell<bool>,
+    }
+
+    impl Seen {
+        fn set(&self, sight: Sight) {
+            self.sight.set(sight);
+            if sight == Sight::On {
+                self.answered.set(true);
             }
-            Err(why) => tracing::debug!(%why, "cannot switch Faro's extension on"),
-        }
-        // An extension the shell hasn't seen has no information.
-        shell_call(conn, "GetExtensionInfo", &(GNOME_EXTENSION_UUID,))
-            .await
-            .ok()
-            .and_then(|m| {
-                m.body()
-                    .deserialize::<std::collections::HashMap<String, OwnedValue>>()
-                    .ok()
-            })
-            .is_some_and(|info| !info.is_empty())
-    }
-
-    /// What waiting for a change of a name came to: an error once the bus is
-    /// gone. A dead connection ends every wait at once, and says of every
-    /// name that nobody has it.
-    fn changed(msg: Option<zbus::Result<zbus::Message>>) -> Result<(), String> {
-        match msg {
-            Some(Ok(_)) => Ok(()),
-            Some(Err(e)) => Err(format!("the session bus is gone: {e}")),
-            None => Err("the session bus is gone".into()),
         }
     }
 
-    /// One connection to the session bus, for as long as it lasts: an error
-    /// once it is gone.
+    /// Holds what is seen against the clock, whatever the rest is waiting
+    /// for.
+    async fn keep_time(
+        seen: &Seen,
+        rule: &mut OffRule,
+        signals: &Signals,
+        options: &Options,
+    ) -> String {
+        let tick = (options.off_after / 10).min(Duration::from_secs(1));
+        loop {
+            let now = options.facts.now();
+            let in_use = !now.locked && !now.asleep;
+            let at = options.facts.unlocked_time();
+            if seen.answered.take() {
+                rule.look(at, in_use, Sight::On);
+            }
+            if let Some(s) = rule.look(at, in_use, seen.sight.get()) {
+                if let TamperSignal::PermissionRevoked { permission, .. } = &s {
+                    tracing::warn!(%permission, "Faro's GNOME Shell extension: reported");
+                }
+                lock(signals).push(s);
+            }
+            tokio::time::sleep(tick).await;
+        }
+    }
+
+    /// One connection to the session bus, for as long as it lasts: why it
+    /// ended.
     async fn follow(
         latest: &Latest,
         signals: &Signals,
         options: &Options,
         rule: &mut OffRule,
-        stopped: &mut watch::Receiver<bool>,
-    ) -> Result<(), String> {
-        let builder = match options.bus_address.as_deref() {
-            None => zbus::connection::Builder::session(),
-            Some(a) => zbus::connection::Builder::address(a),
-        }
-        .map_err(|e| format!("session bus: {e}"))?;
-        let conn = builder
+        switched_on: &mut bool,
+    ) -> String {
+        let seen = Seen {
+            sight: Cell::new(Sight::Unknown),
+            answered: Cell::new(false),
+        };
+        let connected = async {
+            let conn = match options.bus_address.as_deref() {
+                None => zbus::connection::Builder::session(),
+                Some(a) => zbus::connection::Builder::address(a),
+            }?
+            .method_timeout(BUS_TIMEOUT)
             .build()
-            .await
-            .map_err(|e| format!("session bus: {e}"))?;
-        let bus = zbus::fdo::DBusProxy::new(&conn)
-            .await
-            .map_err(|e| format!("session bus: {e}"))?;
-        let subscribe = |rule| MessageStream::for_match_rule(rule, &conn, Some(8));
-        let mut shell_changes = subscribe(name_changes(SHELL_NAME)?)
-            .await
-            .map_err(|e| format!("subscribing: {e}"))?;
-        let mut name_changes_ = subscribe(name_changes(BUS_NAME)?)
-            .await
-            .map_err(|e| format!("subscribing: {e}"))?;
+            .await?;
+            let bus = zbus::fdo::DBusProxy::new(&conn).await?;
+            Ok::<_, zbus::Error>((conn, bus))
+        };
+        let (conn, bus) = match connected.await {
+            Ok(c) => c,
+            Err(e) => return format!("session bus: {e}"),
+        };
+        let changes_of = async |name| {
+            MessageStream::for_match_rule(name_changes(name)?, &conn, Some(8))
+                .await
+                .map_err(|e| format!("subscribing: {e}"))
+        };
+        let (shells, names) = match (changes_of(SHELL_NAME).await, changes_of(BUS_NAME).await) {
+            (Ok(s), Ok(n)) => (s, n),
+            (Err(why), _) | (_, Err(why)) => return why,
+        };
+        let (note_shell, shell_changed) = watch::channel(());
+        let (note_name, name_changed) = watch::channel(());
+        let follower = Follower {
+            conn: &conn,
+            bus,
+            latest,
+            options,
+            seen: &seen,
+            switched_on,
+            shell: None,
+            said: Vec::new(),
+            shell_changed,
+            name_changed,
+        };
+        tokio::select! {
+            why = drain(shells, note_shell) => why,
+            why = drain(names, note_name) => why,
+            why = keep_time(&seen, rule, signals, options) => why,
+            why = follower.run() => why,
+        }
+    }
 
-        // The shell the extension was last switched on in.
-        let mut asked: Option<OwnedUniqueName> = None;
-        let mut known = false;
-        // Whether the log says already that the extension refuses.
-        let mut refused = false;
-        loop {
-            if *stopped.borrow() {
-                return Ok(());
-            }
-            // Which connection is the shell, and is it the system's?
-            let shell = match owner_of(&bus, SHELL_NAME).await {
-                Some(s) if runs_one_of(&bus, &s, &options.shell_programs).await => Some(s),
-                Some(_) => {
-                    tracing::warn!("org.gnome.Shell is held by a program that is not GNOME Shell");
-                    None
+    /// The GNOME Shell that was found.
+    struct Shell {
+        address: OwnedUniqueName,
+        found: Instant,
+        /// The extension has answered from it.
+        was_on: bool,
+    }
+
+    /// What the log has been told, each once until the extension answers.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Note {
+        NotTheShell,
+        NotTheExtension,
+        NotKnown,
+        Not(Standing),
+        Refused,
+        /// Said once for good: every unlock finds the same extension.
+        OlderThanInstalled,
+    }
+
+    impl Note {
+        fn text(self) -> &'static str {
+            match self {
+                Note::NotTheShell => "org.gnome.Shell is held by a program that is not GNOME Shell",
+                Note::NotTheExtension => {
+                    "the extension's bus name is held by a program that is not GNOME Shell"
                 }
-                None => None,
-            };
-            let holder = owner_of(&bus, BUS_NAME).await;
-            let on = match (&shell, &holder) {
-                (Some(s), Some(h)) if s == h => true,
-                (_, Some(_)) => {
-                    tracing::warn!(
-                        "the extension's bus name is held by a program that is not GNOME Shell"
-                    );
-                    false
+                Note::NotKnown => {
+                    "GNOME Shell doesn't know Faro's extension: it isn't installed, or was \
+                     installed since the last login; log out and in for GNOME to find it. Until \
+                     then no app or window title is known"
                 }
-                _ => false,
-            };
-            if on {
-                // It is on in this shell: if it goes off from here on,
-                // someone turned it off, and it is not switched back on.
-                asked.clone_from(&shell);
-                let shell = shell.as_ref().map_or("", |s| s.as_str()).to_owned();
-                let ended = watch_focus(
-                    &conn,
-                    &shell,
-                    latest,
-                    rule,
-                    stopped,
-                    &mut [&mut shell_changes, &mut name_changes_],
-                )
-                .await;
-                latest.set(None);
-                match ended {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {
-                        refused = false;
-                        continue;
-                    }
-                    Err(NotFollowed::Refused) if !refused => {
-                        refused = true;
-                        tracing::warn!(
-                            "Faro's GNOME Shell extension refuses this agent: it answers only one \
-                             the service started, in a systemd scope of its own; asking again"
-                        );
-                    }
-                    Err(NotFollowed::Refused) => {}
-                    Err(NotFollowed::Failed(why)) => {
-                        tracing::debug!(%why, "GNOME Shell extension: not answering");
-                    }
+                Note::Not(Standing::AnotherCopy) => {
+                    "GNOME Shell runs another copy of Faro's extension than the installed one, \
+                     such as one in the home directory; it is not believed"
                 }
-                // It is there and doesn't answer: not asked again at once,
-                // which would keep the shell busy.
-                tokio::select! {
-                    msg = shell_changes.next() => changed(msg)?,
-                    msg = name_changes_.next() => changed(msg)?,
-                    () = tokio::time::sleep(LOOK_AGAIN) => {}
-                    _ = stopped.wait_for(|s| *s) => return Ok(()),
+                Note::Not(Standing::OutOfDate) => {
+                    "Faro's GNOME Shell extension can't run: it doesn't list this version of GNOME"
                 }
-                continue;
-            }
-            // Off. Switch it on once for each shell.
-            if let Some(s) = &shell {
-                if asked.as_ref() != Some(s) {
-                    asked = Some(s.clone());
-                    known = switch_on(&conn).await;
-                    continue;
+                Note::Not(Standing::TooOld) => {
+                    "GNOME Shell runs a version of Faro's extension that is too old for this \
+                     agent; log out and in to load the installed one"
                 }
-            } else {
-                known = false;
-            }
-            if let Some(signal) = rule.off(Instant::now(), known) {
-                tracing::warn!("Faro's GNOME Shell extension is off");
-                lock(signals).push(signal);
-            }
-            tokio::select! {
-                msg = shell_changes.next() => changed(msg)?,
-                msg = name_changes_.next() => changed(msg)?,
-                () = tokio::time::sleep(OFF_TICK) => {}
-                _ = stopped.wait_for(|s| *s) => return Ok(()),
+                Note::Not(Standing::Failed) => {
+                    "Faro's GNOME Shell extension failed; GNOME Shell's log says why"
+                }
+                Note::Not(Standing::SwitchedOff | Standing::Fine) => {
+                    "Faro's GNOME Shell extension is off"
+                }
+                Note::Refused => {
+                    "Faro's GNOME Shell extension doesn't answer this agent: it answers only one \
+                     the service started, in a systemd scope of its own, and can't tell where \
+                     /proc is mounted with hidepid; asking again"
+                }
+                Note::OlderThanInstalled => {
+                    "GNOME Shell still runs an older version of Faro's extension than the \
+                     installed one; log out and in to load that"
+                }
             }
         }
     }
 
-    /// Why [`watch_focus`] didn't get to follow.
+    /// What to do after a look.
+    enum Next {
+        Again,
+        /// Unless a name changes hands before.
+        After(Duration),
+    }
+
+    struct Follower<'a> {
+        conn: &'a zbus::Connection,
+        bus: zbus::fdo::DBusProxy<'a>,
+        latest: &'a Latest,
+        options: &'a Options,
+        seen: &'a Seen,
+        /// The agent has switched the extension on, or found it on: from
+        /// there it is the member's choice.
+        switched_on: &'a mut bool,
+        shell: Option<Shell>,
+        said: Vec<Note>,
+        /// `org.gnome.Shell` changed hands.
+        shell_changed: watch::Receiver<()>,
+        /// The extension's name did.
+        name_changed: watch::Receiver<()>,
+    }
+
+    impl Follower<'_> {
+        /// Until the bus is gone.
+        async fn run(mut self) -> String {
+            loop {
+                // Before looking, so that a change since is not missed.
+                self.shell_changed.mark_unchanged();
+                self.name_changed.mark_unchanged();
+                match self.look().await {
+                    Err(why) => return why,
+                    Ok(Next::Again) => {}
+                    Ok(Next::After(pause)) => {
+                        tokio::select! {
+                            _ = self.shell_changed.changed() => {}
+                            _ = self.name_changed.changed() => {}
+                            () = tokio::time::sleep(pause) => continue,
+                        }
+                        tokio::time::sleep(SETTLE).await;
+                    }
+                }
+            }
+        }
+
+        fn say(&mut self, note: Note) {
+            if !self.said.contains(&note) {
+                self.said.push(note);
+                tracing::warn!("{}", note.text());
+            }
+        }
+
+        /// The shell's address: the one found before for as long as it is on
+        /// the bus, whoever has its name by now.
+        async fn find_shell(&mut self) -> Result<Option<OwnedUniqueName>, String> {
+            if let Some(s) = &self.shell {
+                let there = self.bus.name_has_owner(BusName::from(s.address.clone()));
+                if there.await.map_err(|e| format!("session bus: {e}"))? {
+                    return Ok(Some(s.address.clone()));
+                }
+                self.shell = None;
+            }
+            self.seen.set(Sight::Unknown);
+            let Some(address) = owner_of(&self.bus, SHELL_NAME).await? else {
+                return Ok(None);
+            };
+            if !runs_one_of(&self.bus, &address, &self.options.shell_programs).await {
+                self.say(Note::NotTheShell);
+                return Ok(None);
+            }
+            self.shell = Some(Shell {
+                address: address.clone(),
+                found: Instant::now(),
+                was_on: false,
+            });
+            Ok(Some(address))
+        }
+
+        /// See how things are, and follow the window in front while the
+        /// extension is there. An error: the bus is gone.
+        async fn look(&mut self) -> Result<Next, String> {
+            let again = Next::After(self.options.look_again);
+            let Some(shell) = self.find_shell().await? else {
+                return Ok(again);
+            };
+            let holder = owner_of(&self.bus, BUS_NAME).await?;
+            let held = holder.as_ref() == Some(&shell);
+            if holder.is_some() && !held {
+                self.say(Note::NotTheExtension);
+            }
+            let (found, was_on) = self
+                .shell
+                .as_ref()
+                .map_or((Instant::now(), false), |s| (s.found, s.was_on));
+            let answer = match shell_call(self.conn, &shell, "GetExtensionInfo").await? {
+                Reply::Answer(m) => info(&m),
+                Reply::None(why) => {
+                    tracing::debug!(%why, "GNOME Shell doesn't say how the extension is");
+                    // What was seen before stands, but for an extension
+                    // that is visibly gone.
+                    if !held && self.seen.sight.get() == Sight::On {
+                        self.seen.set(Sight::Off { certain: false });
+                    }
+                    return Ok(again);
+                }
+            };
+            let Some(info) = answer else {
+                if was_on {
+                    self.seen.set(Sight::Off { certain: false });
+                    return Ok(again);
+                }
+                self.seen.set(Sight::Unknown);
+                if found.elapsed() < self.options.starting {
+                    return Ok(again);
+                }
+                self.say(Note::NotKnown);
+                return Ok(Next::After(self.options.starting));
+            };
+            let standing = info.standing(&self.options.extension_dir, self.options.per_user);
+            if standing == Standing::AnotherCopy {
+                self.say(Note::Not(standing));
+                self.seen.set(Sight::Off { certain: true });
+                return Ok(again);
+            }
+            if held && standing != Standing::TooOld {
+                *self.switched_on = true;
+                return self.follow_focus(&shell, &info).await;
+            }
+            if !*self.switched_on {
+                // Also one that can't run: it is on once it can.
+                match shell_call(self.conn, &shell, "EnableExtension").await? {
+                    Reply::Answer(m) if m.body().deserialize::<bool>().unwrap_or(false) => {
+                        tracing::debug!("switched Faro's GNOME Shell extension on");
+                        *self.switched_on = true;
+                        return Ok(Next::After(SETTLE));
+                    }
+                    Reply::Answer(_) => {}
+                    Reply::None(why) => {
+                        tracing::debug!(%why, "cannot switch Faro's GNOME Shell extension on");
+                    }
+                }
+                return Ok(again);
+            }
+            self.seen.set(match standing {
+                Standing::OutOfDate | Standing::TooOld | Standing::Failed => Sight::CannotRun,
+                Standing::SwitchedOff | Standing::AnotherCopy => Sight::Off { certain: true },
+                Standing::Fine => Sight::Off { certain: false },
+            });
+            // The shell says "failed" of one it is still loading, and
+            // "fine" of one a lock switched off.
+            match standing {
+                Standing::Fine => {}
+                Standing::Failed if found.elapsed() < self.options.look_again => {}
+                _ => self.say(Note::Not(standing)),
+            }
+            Ok(again)
+        }
+
+        /// The extension is there: follow the window in front until its name
+        /// changes hands.
+        async fn follow_focus(
+            &mut self,
+            shell: &OwnedUniqueName,
+            info: &Info,
+        ) -> Result<Next, String> {
+            let ended = self.watch_focus(shell, info).await;
+            self.latest.set(None);
+            match ended {
+                Ok(()) => return Ok(Next::Again),
+                Err(NotFollowed::Bus(why)) => return Err(why),
+                Err(NotFollowed::Refused) => self.say(Note::Refused),
+                Err(NotFollowed::Failed(why)) => {
+                    tracing::debug!(%why, "GNOME Shell extension: not answering");
+                }
+            }
+            self.seen.set(Sight::Refused);
+            // Not asked again at once, which would keep the shell busy.
+            Ok(Next::After(self.options.look_again))
+        }
+
+        async fn watch_focus(
+            &mut self,
+            shell: &OwnedUniqueName,
+            info: &Info,
+        ) -> Result<(), NotFollowed> {
+            // Changes are taken from the shell's own connection only, and
+            // subscribed to before asking, so none is missed.
+            let focus_rule = MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .sender(shell.as_str().to_owned())
+                .and_then(|b| b.path(OBJECT_PATH))
+                .and_then(|b| b.interface(SHELL_INTERFACE))
+                .and_then(|b| b.member("FocusChanged"))
+                .map_err(|e| NotFollowed::Failed(format!("match rule: {e}")))?
+                .build();
+            let mut focus_changes = MessageStream::for_match_rule(focus_rule, self.conn, Some(16))
+                .await
+                .map_err(|e| NotFollowed::Bus(format!("subscribing: {e}")))?;
+            let call = self.conn.call_method(
+                Some(shell.as_str()),
+                OBJECT_PATH,
+                Some(SHELL_INTERFACE),
+                "Watch",
+                &(),
+            );
+            let answer = match tokio::time::timeout(CALL_TIMEOUT, call).await {
+                Ok(Ok(m)) => m,
+                Ok(Err(zbus::Error::MethodError(name, _, _))) if name.as_str() == REFUSED => {
+                    return Err(NotFollowed::Refused)
+                }
+                Ok(Err(e @ zbus::Error::MethodError(..))) => {
+                    return Err(NotFollowed::Failed(format!("Watch: {e}")))
+                }
+                Ok(Err(e)) => return Err(NotFollowed::Bus(format!("Watch: {e}"))),
+                Err(_) => return Err(NotFollowed::Failed("Watch: no answer".into())),
+            };
+            let (version, app_id, app_name, title, pid): (u32, String, String, String, u32) =
+                answer
+                    .body()
+                    .deserialize()
+                    .map_err(|e| NotFollowed::Failed(format!("Watch: {e}")))?;
+            tracing::info!(
+                version,
+                "following the window in front through Faro's GNOME Shell extension"
+            );
+            self.seen.set(Sight::On);
+            if let Some(s) = &mut self.shell {
+                s.was_on = true;
+            }
+            self.said.retain(|n| *n == Note::OlderThanInstalled);
+            if installed_version(&self.options.extension_dir) > info.version {
+                self.say(Note::OlderThanInstalled);
+            }
+            self.latest.set(Some(Focus {
+                app_id,
+                app_name,
+                title,
+                pid,
+            }));
+            loop {
+                tokio::select! {
+                    msg = focus_changes.next() => {
+                        let Some(Ok(msg)) = msg else {
+                            return Err(NotFollowed::Bus("the session bus is gone".into()));
+                        };
+                        let Ok((app_id, app_name, title, pid)) =
+                            msg.body().deserialize::<(String, String, String, u32)>()
+                        else {
+                            continue;
+                        };
+                        self.latest.set(Some(Focus { app_id, app_name, title, pid }));
+                    }
+                    // Also one that is back with the shell by now: an
+                    // extension that was off and on has forgotten who asked.
+                    _ = self.name_changed.changed() => return Ok(()),
+                }
+            }
+        }
+    }
+
+    /// Why [`Follower::watch_focus`] didn't get to follow.
     enum NotFollowed {
         /// The extension doesn't take this process for the agent.
         Refused,
         Failed(String),
-    }
-
-    impl From<String> for NotFollowed {
-        fn from(why: String) -> Self {
-            NotFollowed::Failed(why)
-        }
-    }
-
-    /// Follow the window in front until the extension or the shell leaves
-    /// the bus (`Ok(false)`) or the backend is stopped (`Ok(true)`).
-    async fn watch_focus(
-        conn: &zbus::Connection,
-        shell: &str,
-        latest: &Latest,
-        rule: &mut OffRule,
-        stopped: &mut watch::Receiver<bool>,
-        changes: &mut [&mut MessageStream; 2],
-    ) -> Result<bool, NotFollowed> {
-        // Changes are taken from the shell's own connection only, and
-        // subscribed to before asking, so none is missed.
-        let focus_rule = MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender(shell.to_owned())
-            .and_then(|b| b.path(OBJECT_PATH))
-            .and_then(|b| b.interface(SHELL_INTERFACE))
-            .and_then(|b| b.member("FocusChanged"))
-            .map_err(|e| format!("match rule: {e}"))?
-            .build();
-        let mut focus_changes = MessageStream::for_match_rule(focus_rule, conn, Some(16))
-            .await
-            .map_err(|e| format!("subscribing: {e}"))?;
-        let call = conn.call_method(
-            Some(shell),
-            OBJECT_PATH,
-            Some(SHELL_INTERFACE),
-            "Watch",
-            &(),
-        );
-        let answer = match tokio::time::timeout(CALL_TIMEOUT, call).await {
-            Ok(Ok(m)) => m,
-            Ok(Err(zbus::Error::MethodError(name, _, _))) if name.as_str() == REFUSED => {
-                return Err(NotFollowed::Refused)
-            }
-            Ok(Err(e)) => return Err(format!("Watch: {e}").into()),
-            Err(_) => return Err("Watch: no answer".to_owned().into()),
-        };
-        let (version, app_id, app_name, title, pid): (u32, String, String, String, u32) = answer
-            .body()
-            .deserialize()
-            .map_err(|e| format!("Watch: {e}"))?;
-        tracing::info!(
-            version,
-            "following the window in front through Faro's GNOME Shell extension"
-        );
-        rule.on();
-        latest.set(Some(Focus {
-            app_id,
-            app_name,
-            title,
-            pid,
-        }));
-        let [shell_changes, name_changes] = changes;
-        loop {
-            tokio::select! {
-                msg = focus_changes.next() => {
-                    let Some(Ok(msg)) = msg else { return Ok(false) };
-                    let Ok((app_id, app_name, title, pid)) =
-                        msg.body().deserialize::<(String, String, String, u32)>()
-                    else {
-                        continue;
-                    };
-                    latest.set(Some(Focus { app_id, app_name, title, pid }));
-                }
-                msg = shell_changes.next() => {
-                    if !still_held_by(msg, shell) {
-                        return Ok(false);
-                    }
-                }
-                msg = name_changes.next() => {
-                    if !still_held_by(msg, shell) {
-                        return Ok(false);
-                    }
-                }
-                _ = stopped.wait_for(|s| *s) => return Ok(true),
-            }
-        }
-    }
-
-    /// Whether a `NameOwnerChanged` leaves the name with `shell`. The one
-    /// that gave the shell the name can arrive after the agent has
-    /// already found it there.
-    fn still_held_by(msg: Option<zbus::Result<zbus::Message>>, shell: &str) -> bool {
-        let Some(Ok(msg)) = msg else { return false };
-        msg.body()
-            .deserialize::<(String, String, String)>()
-            .is_ok_and(|(_name, _old, new)| new == shell)
+        /// The bus is gone.
+        Bus(String),
     }
 }
 
@@ -718,50 +1096,156 @@ mod backend {
 mod tests {
     use super::*;
 
+    const OFF: Sight = Sight::Off { certain: false };
+    const SWITCHED_OFF: Sight = Sight::Off { certain: true };
+
+    fn s(secs: u64) -> Duration {
+        Duration::from_secs(secs)
+    }
+
+    /// A rule, and what it says at a second: the permission it reports.
+    struct Case(OffRule);
+
+    impl Case {
+        fn new() -> Case {
+            Case(OffRule::new(OFF_AFTER, REFUSED_AFTER))
+        }
+
+        fn at(&mut self, secs: u64, in_use: bool, sight: Sight) -> Option<String> {
+            let signal = self.0.look(s(secs), in_use, sight)?;
+            let TamperSignal::PermissionRevoked {
+                permission,
+                never_granted: false,
+            } = signal
+            else {
+                panic!("{signal:?}");
+            };
+            Some(permission)
+        }
+    }
+
     #[test]
     fn off_is_reported_once_after_a_while_and_again_after_it_was_on() {
-        let t0 = Instant::now();
-        let s = Duration::from_secs;
-        let mut rule = OffRule::new(s(10));
-        rule.on();
-        assert_eq!(rule.off(t0, false), None);
-        assert_eq!(rule.off(t0 + s(9), false), None);
-        assert!(matches!(
-            rule.off(t0 + s(10), false),
-            Some(TamperSignal::PermissionRevoked { permission, never_granted: false })
-                if permission == PERMISSION
-        ));
-        assert_eq!(rule.off(t0 + s(60), false), None);
-        rule.on();
-        assert_eq!(rule.off(t0 + s(70), false), None);
-        assert!(rule.off(t0 + s(80), false).is_some());
+        let mut rule = Case::new();
+        assert_eq!(rule.at(0, true, Sight::On), None);
+        assert_eq!(rule.at(1, true, OFF), None);
+        assert_eq!(rule.at(10, true, OFF), None);
+        assert_eq!(rule.at(11, true, OFF).as_deref(), Some(PERMISSION));
+        assert_eq!(rule.at(60, true, OFF), None);
+        assert_eq!(rule.at(61, true, Sight::On), None);
+        assert_eq!(rule.at(62, true, OFF), None);
+        assert_eq!(rule.at(72, true, OFF).as_deref(), Some(PERMISSION));
     }
 
     #[test]
-    fn the_time_without_a_bus_does_not_count() {
-        let t0 = Instant::now();
-        let s = Duration::from_secs;
-        let mut rule = OffRule::new(s(10));
-        rule.on();
-        assert_eq!(rule.off(t0, true), None);
-        rule.unknown();
-        assert_eq!(rule.off(t0 + s(60), true), None);
-        assert_eq!(rule.off(t0 + s(69), true), None);
-        assert!(rule.off(t0 + s(70), true).is_some());
+    fn a_lock_is_not_the_extension_turned_off() {
+        let mut rule = Case::new();
+        // The extension goes a moment before the agent knows of the lock.
+        assert_eq!(rule.at(0, true, OFF), None);
+        assert_eq!(rule.at(2, true, OFF), None);
+        // The clock stands still behind the lock.
+        assert_eq!(rule.at(3, false, OFF), None);
+        // And starts again after it.
+        assert_eq!(rule.at(3, true, OFF), None);
+        assert_eq!(rule.at(12, true, OFF), None);
+        assert_eq!(rule.at(13, true, OFF).as_deref(), Some(PERMISSION));
+    }
+
+    #[test]
+    fn short_locks_do_not_hide_one_that_is_switched_off() {
+        let mut rule = Case::new();
+        let mut told = None;
+        for secs in 0..12 {
+            assert_eq!(told, None);
+            told = rule.at(secs, secs % 4 != 3, SWITCHED_OFF);
+            if secs == 10 {
+                break;
+            }
+        }
+        assert_eq!(told.as_deref(), Some(PERMISSION));
+    }
+
+    #[test]
+    fn one_that_cannot_run_is_not_said_to_be_turned_off() {
+        let mut rule = Case::new();
+        assert_eq!(rule.at(0, true, Sight::CannotRun), None);
+        assert_eq!(
+            rule.at(10, true, Sight::CannotRun).as_deref(),
+            Some(UNAVAILABLE)
+        );
+        assert_eq!(rule.at(90, true, Sight::CannotRun), None);
+        // Then the member does turn it off.
+        assert_eq!(rule.at(91, true, SWITCHED_OFF), None);
+        assert_eq!(
+            rule.at(101, true, SWITCHED_OFF).as_deref(),
+            Some(PERMISSION)
+        );
+        assert_eq!(rule.at(200, true, Sight::CannotRun), None, "said already");
+    }
+
+    #[test]
+    fn a_refusal_is_reported_after_minutes_through_locks() {
+        let mut rule = Case::new();
+        assert_eq!(rule.at(0, true, Sight::Refused), None);
+        assert_eq!(rule.at(200, true, Sight::Refused), None);
+        assert_eq!(rule.at(200, false, OFF), None);
+        assert_eq!(rule.at(201, true, OFF), None);
+        assert_eq!(rule.at(203, true, Sight::Refused), None);
+        assert_eq!(
+            rule.at(300, true, Sight::Refused).as_deref(),
+            Some(UNAVAILABLE)
+        );
+    }
+
+    #[test]
+    fn the_time_with_nobody_to_ask_does_not_count() {
+        let mut rule = Case::new();
+        assert_eq!(rule.at(0, true, OFF), None);
+        assert_eq!(rule.at(5, true, Sight::Unknown), None);
+        assert_eq!(rule.at(60, true, OFF), None);
+        assert_eq!(rule.at(69, true, OFF), None);
+        assert!(rule.at(70, true, OFF).is_some());
         // Reported already: a new bus is no reason to say it again.
-        rule.unknown();
-        assert_eq!(rule.off(t0 + s(90), true), None);
-        assert_eq!(rule.off(t0 + s(120), true), None);
+        assert_eq!(rule.at(80, true, Sight::Unknown), None);
+        assert_eq!(rule.at(90, true, OFF), None);
+        assert_eq!(rule.at(120, true, OFF), None);
     }
 
     #[test]
-    fn an_extension_the_shell_never_saw_is_not_reported() {
-        let t0 = Instant::now();
-        let mut rule = OffRule::new(Duration::from_secs(10));
-        assert_eq!(rule.off(t0, false), None);
-        assert_eq!(rule.off(t0 + Duration::from_secs(600), false), None);
-        // Known to the shell and off: turned off before the agent started.
-        assert_eq!(rule.off(t0 + Duration::from_secs(600), true), None);
-        assert!(rule.off(t0 + Duration::from_secs(610), true).is_some());
+    fn what_the_shell_says_of_the_extension() {
+        let dir = Path::new(GNOME_EXTENSION_DIR);
+        let on = Info {
+            state: Some(1.0),
+            enabled: Some(true),
+            path: GNOME_EXTENSION_DIR.into(),
+            kind: Some(1.0),
+            version: Some(VERSION.into()),
+        };
+        let stands = |change: &dyn Fn(&mut Info)| {
+            let mut i = on.clone();
+            change(&mut i);
+            i.standing(dir, false)
+        };
+        assert_eq!(stands(&|_| {}), Standing::Fine);
+        // GNOME 42 has no `enabled`; a newer one behind a lock.
+        assert_eq!(stands(&|i| i.enabled = None), Standing::Fine);
+        assert_eq!(stands(&|i| i.state = Some(2.0)), Standing::Fine);
+        assert_eq!(stands(&|i| i.enabled = Some(false)), Standing::SwitchedOff);
+        assert_eq!(stands(&|i| i.state = Some(3.0)), Standing::Failed);
+        assert_eq!(stands(&|i| i.state = Some(4.0)), Standing::OutOfDate);
+        assert_eq!(stands(&|i| i.version = None), Standing::TooOld);
+        assert_eq!(stands(&|i| i.version = Some(900.0)), Standing::Fine);
+        // Whatever else it says of itself.
+        let home = "/home/alex/.local/share/gnome-shell/extensions/faro@faro-project.org";
+        assert_eq!(stands(&|i| i.path = home.into()), Standing::AnotherCopy);
+        assert_eq!(stands(&|i| i.kind = Some(2.0)), Standing::AnotherCopy);
+        assert_eq!(Info::default().standing(dir, false), Standing::AnotherCopy);
+        let own = Info {
+            path: home.into(),
+            kind: Some(2.0),
+            ..on.clone()
+        };
+        assert_eq!(own.standing(Path::new(home), true), Standing::Fine);
+        assert_eq!(own.standing(Path::new(home), false), Standing::AnotherCopy);
     }
 }

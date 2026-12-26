@@ -203,11 +203,18 @@ mod worker {
             .build())
     }
 
+    /// Who holds `name`, `None` when nobody does. An error when the bus
+    /// didn't say, as when it is gone.
     pub(crate) async fn owner_of(
         bus: &zbus::fdo::DBusProxy<'_>,
         name: &str,
-    ) -> Option<OwnedUniqueName> {
-        bus.get_name_owner(BusName::try_from(name).ok()?).await.ok()
+    ) -> Result<Option<OwnedUniqueName>, String> {
+        let name = BusName::try_from(name).map_err(|e| e.to_string())?;
+        match bus.get_name_owner(name).await {
+            Ok(owner) => Ok(Some(owner)),
+            Err(zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
+            Err(e) => Err(format!("session bus: {e}")),
+        }
     }
 }
 

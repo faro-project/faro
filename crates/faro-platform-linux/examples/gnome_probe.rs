@@ -3,7 +3,7 @@
 //!
 //! Prints, for each round: whether the extension answers, the app in front
 //! (its id and name), how long its window's title is, and any tamper
-//! signal (`permission_revoked` when the extension is off). The title
+//! signal (`permission_revoked` when the extension is off or can't run). The title
 //! itself is printed only with `--titles`.
 //!
 //! ```text
@@ -12,7 +12,16 @@
 //!   --interval SECS    seconds between rounds (default 2)
 //!   --titles           also print the window title in front
 //!   --shell PATH       the file GNOME Shell runs from (default /usr/bin/gnome-shell)
+//!   --refused-after SECS   report an extension that refuses this probe after
+//!                      this long (default 300)
+//!   --log              also print what the agent would log about it
+//!   --extension DIR    believe the copy of the extension that the shell loaded
+//!                      from DIR, also a directory of your own: a development
+//!                      copy (default: the installed one alone)
 //! ```
+//!
+//! A lock switches the extension off, which is not reported: the probe reads
+//! the session `XDG_SESSION_ID` names, as the agent does.
 //!
 //! The extension answers only an agent the service started: a process that
 //! hides itself, as this probe does first, and that is in a control group
@@ -56,6 +65,7 @@ mod probe {
 
     use faro_platform::{ForegroundInfo, TamperSignals};
     use faro_platform_linux::gnome::{agent_foreground, Options};
+    use faro_platform_linux::session::{self, LogindSessionState};
 
     pub fn run() -> Result<(), String> {
         let mut repeat = 5u32;
@@ -80,6 +90,18 @@ mod probe {
                 }
                 "--titles" => titles = true,
                 "--shell" => options.shell_programs = vec![value("--shell")?.into()],
+                "--refused-after" => {
+                    let secs = value("--refused-after")?.parse();
+                    let secs = secs.map_err(|_| "--refused-after needs seconds".to_owned())?;
+                    options.refused_after = Duration::from_secs(secs);
+                }
+                "--log" => tracing_subscriber::fmt()
+                    .with_env_filter("faro_platform_linux=debug")
+                    .init(),
+                "--extension" => {
+                    options.extension_dir = value("--extension")?.into();
+                    options.per_user = true;
+                }
                 other => return Err(format!("unknown option {other}")),
             }
         }
@@ -93,6 +115,12 @@ mod probe {
             "this probe: pid {pid}, control group {}",
             unified.unwrap_or("unknown")
         );
+        let session = std::env::var("XDG_SESSION_ID").ok().and_then(|id| {
+            LogindSessionState::start(&id, session::Options::new(session::Desktop::gnome()))
+        });
+        if let Some(s) = &session {
+            options.facts = s.facts();
+        }
         let (front, mut tamper) = agent_foreground(options);
         for round in 1..=repeat {
             std::thread::sleep(interval);

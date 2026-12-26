@@ -237,7 +237,7 @@ async fn sleep_signal(
     };
     let owner = async {
         let bus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
-        owner_of(&bus, LOGIND).await
+        owner_of(&bus, LOGIND).await.ok().flatten()
     };
     let owner = timeout(limit, owner).await.ok().flatten();
     if owner.is_none()
@@ -563,7 +563,7 @@ async fn ask_savers(
     for &(name, path) in SCREEN_SAVERS {
         // Asking who has the name starts nobody, and nor does a call to a
         // connection's own address.
-        let Some(owner) = owner_of(&bus, name).await else {
+        let Ok(Some(owner)) = owner_of(&bus, name).await else {
             continue;
         };
         let known = match believed {

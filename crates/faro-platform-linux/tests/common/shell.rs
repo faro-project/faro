@@ -4,8 +4,10 @@
 //! One connection holds `org.gnome.Shell` and, while the "extension" is
 //! on, the extension's name, as the real shell does. It answers
 //! `EnableExtension` and `GetExtensionInfo` as the shell would for an
-//! extension it knows or has never seen, and `Watch` as the extension
-//! does, sending `FocusChanged` to the watcher alone.
+//! extension it knows or has never seen, that can't run, or that isn't
+//! Faro's own copy, and `Watch` as the extension does, sending
+//! `FocusChanged` to the watcher alone. A lock switches the extension off,
+//! as in the real shell.
 //!
 //! It is Mutter, too: the monitors, the display's power saving
 //! (`DisplayConfig`), the time without input (`IdleMonitor`) and the lock
@@ -17,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use faro_platform_linux::gnome;
-use faro_platform_linux::layout::SHELL_INTERFACE;
+use faro_platform_linux::layout::{GNOME_EXTENSION_DIR, SHELL_INTERFACE};
 use zbus::message::Header;
 use zbus::zvariant::Value;
 
@@ -27,6 +29,21 @@ use super::dbus::Bus;
 pub struct State {
     /// The shell lists the extension.
     pub known: bool,
+    /// It is switched on, which a lock doesn't change.
+    pub enabled: bool,
+    /// The shell doesn't say whether it is (GNOME 42).
+    pub enabled_untold: bool,
+    /// Why it can't run: 3 (it failed) or 4 (not for this GNOME).
+    pub fault: Option<f64>,
+    /// Where it was loaded from, and whether that is the system's (1) or the
+    /// member's (2).
+    pub loaded_from: (String, f64),
+    /// Its version, in its metadata.
+    pub version: f64,
+    /// The shell has its name, and nothing to answer calls yet.
+    pub starting: bool,
+    /// It answers nothing about extensions.
+    pub hangs: bool,
     /// `EnableExtension` calls so far.
     pub enable_calls: u32,
     /// `Watch` is refused, as for a caller that isn't the agent.
@@ -59,30 +76,58 @@ struct Extensions {
     state: Shared,
 }
 
+impl Extensions {
+    /// The state, unless the shell doesn't answer.
+    async fn state(&self) -> zbus::fdo::Result<std::sync::MutexGuard<'_, State>> {
+        if self.state.lock().unwrap().hangs {
+            std::future::pending::<()>().await;
+        }
+        let s = self.state.lock().unwrap();
+        if s.starting {
+            return Err(zbus::fdo::Error::UnknownMethod("no such object".into()));
+        }
+        Ok(s)
+    }
+}
+
 #[zbus::interface(name = "org.gnome.Shell.Extensions")]
 impl Extensions {
     async fn enable_extension(
         &self,
         _uuid: String,
         #[zbus(connection)] conn: &zbus::Connection,
-    ) -> bool {
-        let known = {
-            let mut s = self.state.lock().unwrap();
+    ) -> zbus::fdo::Result<bool> {
+        let (known, runs) = {
+            let mut s = self.state().await?;
             s.enable_calls += 1;
-            s.known
+            s.enabled = s.known;
+            (s.known, s.known && s.fault.is_none() && !s.locked)
         };
-        if known {
+        if runs {
             let _ = conn.request_name(gnome::BUS_NAME).await;
         }
-        known
+        Ok(known)
     }
 
-    fn get_extension_info(&self, uuid: String) -> HashMap<String, Value<'static>> {
+    async fn get_extension_info(
+        &self,
+        uuid: String,
+    ) -> zbus::fdo::Result<HashMap<String, Value<'static>>> {
+        let s = self.state().await?;
         let mut info = HashMap::new();
-        if self.state.lock().unwrap().known {
+        if s.known {
+            // 1: running. 2: not.
+            let state = if s.enabled && !s.locked { 1.0 } else { 2.0 };
             info.insert("uuid".to_owned(), Value::from(uuid));
+            info.insert("state".to_owned(), s.fault.unwrap_or(state).into());
+            info.insert("path".to_owned(), s.loaded_from.0.clone().into());
+            info.insert("type".to_owned(), s.loaded_from.1.into());
+            info.insert("version".to_owned(), s.version.into());
+            if !s.enabled_untold {
+                info.insert("enabled".to_owned(), s.enabled.into());
+            }
         }
-        info
+        Ok(info)
     }
 }
 
@@ -246,10 +291,20 @@ impl FakeShell {
     /// A shell on `bus` that lists the extension (`known`), with it
     /// switched `on` or not.
     pub fn start(bus: &Bus, known: bool, on: bool) -> FakeShell {
-        let state: Shared = Arc::new(Mutex::new(State {
-            known,
+        Self::start_as(bus, on, |s| s.known = known)
+    }
+
+    /// The same, of which `f` says how it is before anyone can ask.
+    pub fn start_as(bus: &Bus, on: bool, f: impl FnOnce(&mut State)) -> FakeShell {
+        let mut state = State {
+            known: true,
+            enabled: on,
+            loaded_from: (GNOME_EXTENSION_DIR.into(), 1.0),
+            version: gnome::VERSION.into(),
             ..State::default()
-        }));
+        };
+        f(&mut state);
+        let state: Shared = Arc::new(Mutex::new(state));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -322,13 +377,44 @@ impl FakeShell {
 
     /// The member turns the extension off.
     pub fn turn_off(&self) {
+        self.with(|s| s.enabled = false);
+        self.release();
+    }
+
+    pub fn turn_on(&self) {
+        self.with(|s| s.enabled = true);
+        self.take_name();
+    }
+
+    /// The lock screen comes up, and the extension goes.
+    pub fn lock(&self) {
+        self.with(|s| s.locked = true);
+        self.release();
+    }
+
+    /// It goes, and the extension is back if it is switched on.
+    pub fn unlock(&self) {
+        self.with(|s| s.locked = false);
+        if self.with(|s| s.enabled) {
+            self.take_name();
+        }
+    }
+
+    /// The extension is switched off and on within one step of the shell's,
+    /// as when another one is switched off.
+    pub fn restart_extension(&self) {
+        self.release();
+        self.take_name();
+    }
+
+    fn release(&self) {
         self.with(|s| s.watchers.clear());
         self.rt
             .block_on(self.conn.release_name(gnome::BUS_NAME))
             .expect("release the name");
     }
 
-    pub fn turn_on(&self) {
+    fn take_name(&self) {
         self.rt
             .block_on(self.conn.request_name(gnome::BUS_NAME))
             .expect("the name");

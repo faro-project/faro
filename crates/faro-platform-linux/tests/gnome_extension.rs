@@ -1,18 +1,72 @@
 //! The GNOME Shell extension's two copies (`installers/linux/
 //! gnome-shell-extension`): the GNOME 45+ one and the GNOME 42 to 44 one
 //! must stay the same code, and both must use the names the agent uses
-//! (`faro_platform_linux::gnome`). Nothing here runs the extension.
+//! (`faro_platform_linux::gnome`). Nothing here runs the extension: Node.js
+//! reads it for mistakes in the language, and runs one function of it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::process::{Command, Output};
 
 use faro_platform_linux::{gnome, layout, procfs};
 
-fn copy(name: &str, file: &str) -> String {
+fn installer(file: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../installers/linux/gnome-shell-extension")
-        .join(name)
+        .join("../../installers/linux")
         .join(file);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn copy(name: &str, file: &str) -> String {
+    installer(&format!("gnome-shell-extension/{name}/{file}"))
+}
+
+fn metadata(name: &str) -> serde_json::Value {
+    serde_json::from_str(&copy(name, "metadata.json")).expect("metadata.json is JSON")
+}
+
+/// The GNOME releases a copy says it runs on.
+fn releases(name: &str) -> BTreeSet<u32> {
+    let list = metadata(name)["shell-version"].clone();
+    let list = list.as_array().expect("a list of versions");
+    list.iter()
+        .map(|v| v.as_str().and_then(|v| v.parse().ok()).expect("a release"))
+        .collect()
+}
+
+/// Runs Node.js. `None`, and the test is skipped, where there is none; a
+/// failure in CI, where a test that silently checks nothing is worse.
+fn node(args: &[&std::ffi::OsStr]) -> Option<Output> {
+    match Command::new("node").args(args).output() {
+        Ok(out) => Some(out),
+        Err(e) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI is set, and node can't be run: {e}"
+            );
+            eprintln!("skipped: cannot run node ({e})");
+            None
+        }
+    }
+}
+
+/// A slip anywhere in the file breaks the extension on every GNOME desktop.
+#[test]
+fn both_files_are_javascript() {
+    let dir = tempfile::tempdir().unwrap();
+    // As GNOME loads them: a module, and a script.
+    for (name, to) in [("esm", "extension.mjs"), ("legacy", "extension.cjs")] {
+        let path = dir.path().join(to);
+        let text = copy(name, "extension.js");
+        for (text, fine) in [(format!("{text}\n}}\n"), false), (text, true)] {
+            std::fs::write(&path, text).unwrap();
+            let Some(out) = node(&["--check".as_ref(), path.as_os_str()]) else {
+                return;
+            };
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), fine, "{name}: {said}");
+        }
+    }
 }
 
 /// The part both copies share: from the first constant to the last class.
@@ -61,13 +115,69 @@ fn the_extension_uses_the_agent_s_names() {
             );
         }
         assert!(text.contains(&format!("'{}'", gnome::REFUSED)));
-        let metadata = copy(name, "metadata.json");
-        assert!(metadata.contains(&format!("\"uuid\": \"{}\"", layout::GNOME_EXTENSION_UUID)));
+        assert_eq!(metadata(name)["uuid"], layout::GNOME_EXTENSION_UUID);
     }
     // Each GNOME release is listed by one copy only.
-    assert!(copy("legacy", "metadata.json").contains("\"44\""));
-    assert!(!copy("legacy", "metadata.json").contains("\"45\""));
-    assert!(copy("esm", "metadata.json").contains("\"45\""));
+    let (esm, legacy) = (releases("esm"), releases("legacy"));
+    assert_eq!(legacy.iter().max(), Some(&44));
+    assert_eq!(esm.iter().min(), Some(&45));
+}
+
+/// The shell tells the agent the version it runs, out of `metadata.json`.
+#[test]
+fn both_copies_have_the_version_the_agent_was_built_with() {
+    for name in ["esm", "legacy"] {
+        assert_eq!(metadata(name)["version"], gnome::VERSION, "{name}");
+        // Without it a lock would leave the extension running.
+        assert_eq!(metadata(name)["session-modes"], serde_json::json!(["user"]));
+    }
+}
+
+/// Which GNOME each distribution has that `check-packages.sh` installs the
+/// packages on. Arch has the newest there is.
+const GNOME_OF: &[(&str, u32)] = &[
+    ("ubuntu:22.04", 42),
+    ("ubuntu:24.04", 46),
+    ("debian:12", 43),
+    ("fedora:44", 50),
+    ("fedora:45", 51),
+    ("archlinux:latest", 51),
+];
+
+/// Releases of [`GNOME_OF`] on which the extension can't run yet. There the
+/// app in front isn't known, and allies are told so.
+const KNOWN_GAPS: &[u32] = &[];
+
+/// GNOME turns off an extension that doesn't list its release, so the list
+/// must keep up with the distributions.
+#[test]
+fn the_distributions_gnome_releases_are_listed() {
+    let script = installer("check-packages.sh");
+    let mut images = BTreeSet::new();
+    for line in script.lines() {
+        let line = line.trim();
+        let words = match line.strip_prefix("for image in ") {
+            Some(list) => list.trim_end_matches("; do"),
+            None => match line.strip_prefix("run ") {
+                Some(one) => one.split_whitespace().next().unwrap_or(""),
+                None => continue,
+            },
+        };
+        images.extend(words.split_whitespace().filter(|w| w.contains(':')));
+    }
+    let known: BTreeSet<&str> = GNOME_OF.iter().map(|(image, _)| *image).collect();
+    assert_eq!(images, known, "which GNOME does a new distribution have?");
+    let listed: BTreeSet<u32> = releases("esm")
+        .union(&releases("legacy"))
+        .copied()
+        .collect();
+    for (image, release) in GNOME_OF {
+        assert_ne!(
+            listed.contains(release),
+            KNOWN_GAPS.contains(release),
+            "GNOME {release} of {image}: list it, or say that it is missing, not both"
+        );
+    }
 }
 
 /// What `/proc/<pid>/cgroup` can say, and whether a process there is an
@@ -132,7 +242,7 @@ fn only_the_groups_root_makes_are_the_agent_s() {
 }
 
 /// The extension's own `isAgentGroup`, run in Node.js on the same cases.
-/// Skipped without `node`; both copies' text is checked above either way.
+/// Both copies' text is checked above either way.
 #[test]
 fn the_extension_and_the_agent_agree_on_the_groups() {
     for name in ["esm", "legacy"] {
@@ -149,15 +259,8 @@ fn the_extension_and_the_agent_agree_on_the_groups() {
             &text[f..f_end],
             GROUPS.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
         );
-        let out = match std::process::Command::new("node")
-            .args(["-e", &script])
-            .output()
-        {
-            Ok(out) => out,
-            Err(e) => {
-                eprintln!("skipped: cannot run node ({e})");
-                return;
-            }
+        let Some(out) = node(&["-e".as_ref(), script.as_ref()]) else {
+            return;
         };
         assert!(
             out.status.success(),
