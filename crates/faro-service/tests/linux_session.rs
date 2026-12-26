@@ -178,7 +178,8 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     })
     .await;
     // It sees the screen again. Until it does, stopping it could lose
-    // GNOME's approval: the portal forgets it when a share is asked for and
+    // GNOME's approval, if the desktop takes longer to answer than a stopped
+    // agent waits: the portal forgets it when a share is asked for and
     // writes it down again when the share begins (docs/LINUX.md §19, "What
     // was run for logging out").
     let before = rig.captures();

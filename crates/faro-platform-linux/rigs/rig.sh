@@ -16,6 +16,7 @@
 # Needs (Ubuntu 24.04): util-linux dbus-daemon python3-gi python3-dbusmock
 # libglib2.0-bin; xvfb xauth openbox; kwin-wayland; gnome-shell
 # xdg-desktop-portal-gnome pipewire wireplumber at-spi2-core python3-pyatspi;
+# gjs, for GNOME's notifications (gnome-share.sh);
 # and zenity, for a window to look at (faro-service's tests/linux_session.rs
 # and the example in docs/DEVELOPMENT.md open one).
 #
