@@ -264,6 +264,7 @@ impl Board {
 
         self.facts.set(Moment {
             locked: judged.locked,
+            shield_up: judged.shield_up,
             asleep: inside.sleep.asleep(),
             wakes: inside.sleep.wakes(),
         });

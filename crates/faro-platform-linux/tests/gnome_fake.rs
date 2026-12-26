@@ -17,7 +17,7 @@ use faro_platform_linux::layout::{GNOME_EXTENSION_DIR, SHELL_INTERFACE};
 use faro_platform_linux::session::{self, LogindSessionState};
 
 const OFF_AFTER: Duration = Duration::from_millis(300);
-const REFUSED_AFTER: Duration = Duration::from_millis(1500);
+const SILENT_AFTER: Duration = Duration::from_millis(1500);
 
 /// The backend's settings, with short waits, believing this test program to
 /// be GNOME Shell (the stand-in runs in it).
@@ -26,7 +26,7 @@ fn options(bus: &Bus) -> Options {
         bus_address: Some(bus.lasting_address()),
         shell_programs: vec![std::env::current_exe().expect("this program")],
         off_after: OFF_AFTER,
-        refused_after: REFUSED_AFTER,
+        silent_after: SILENT_AFTER,
         look_again: Duration::from_millis(200),
         ..Options::default()
     }
@@ -181,7 +181,7 @@ fn a_shell_that_is_still_starting_is_asked_again() {
     }
 }
 
-/// Logind and the shell say that the screen is locked, as the agent hears it
+/// Logind and the shell say that the screen is locked, or the shell alone, as the agent hears it
 /// from [`LogindSessionState`].
 #[test]
 fn a_lock_is_not_the_extension_turned_off() {
@@ -234,6 +234,17 @@ fn a_lock_is_not_the_extension_turned_off() {
             settle();
             assert_eq!(tamper.poll(), []);
         }
+        // GNOME blanks the screen and doesn't lock it: logind hears nothing.
+        shell.lock();
+        wait_until("the window is forgotten", || title(&front).is_none());
+        wait_until("the blank is known", || !facts.now().in_use());
+        settle();
+        assert!(!facts.locked());
+        assert_eq!(tamper.poll(), [], "a blank screen is no tampering");
+        shell.unlock();
+        wait_until("the window is known again", || title(&front).is_some());
+        settle();
+        assert_eq!(tamper.poll(), []);
         // Turned off behind the lock: told once somebody is there.
         hint(true);
         shell.lock();
@@ -245,6 +256,43 @@ fn a_lock_is_not_the_extension_turned_off() {
         shell.unlock();
         assert_eq!(reported(&mut tamper), [revoked("gnome_shell_extension")]);
     }
+}
+
+/// The shell lists its extensions before it loads them, which can take a
+/// while: no state yet, "failed" without an error, or "never on".
+#[test]
+fn one_that_is_still_loading_is_not_off() {
+    for state in [None, Some(3.0), Some(6.0)] {
+        let Some(bus) = Bus::start() else { return };
+        let shell = FakeShell::start_as(&bus, false, |s| s.loading = Some(state));
+        shell.focus("zenity", "", "Shopping list", 0);
+        let (front, mut tamper) = backend(&bus);
+        wait_until("it is switched on", || shell.with(|s| s.enabled));
+        settle();
+        assert_eq!(tamper.poll(), [], "{state:?}");
+        shell.loaded();
+        wait_until("the window is known", || title(&front).is_some());
+        assert_eq!(tamper.poll(), []);
+        assert_eq!(shell.with(|s| s.enable_calls), 1);
+    }
+    // One that never gets there.
+    let Some(bus) = Bus::start() else { return };
+    let _shell = FakeShell::start_as(&bus, false, |s| s.loading = Some(None));
+    let (_front, mut tamper) = backend(&bus);
+    let unavailable = revoked("gnome_shell_extension_unavailable");
+    assert_eq!(reported(&mut tamper), [unavailable]);
+}
+
+#[test]
+fn one_that_cannot_be_switched_on_is_reported_in_the_end() {
+    let Some(bus) = Bus::start() else { return };
+    let shell = FakeShell::start_as(&bus, false, |s| s.no_switch = true);
+    let (_front, mut tamper) = backend(&bus);
+    settle();
+    assert_eq!(tamper.poll(), []);
+    let unavailable = revoked("gnome_shell_extension_unavailable");
+    assert_eq!(reported(&mut tamper), [unavailable]);
+    assert!(shell.with(|s| s.enable_calls) > 1, "tried again");
 }
 
 #[test]
@@ -448,7 +496,7 @@ fn an_agent_the_extension_refuses_asks_again_without_hurry() {
     shell.focus("zenity", "", "Shopping list", 0);
     shell.with(|s| s.refuses = true);
     let (front, mut tamper) = backend(&bus);
-    std::thread::sleep(REFUSED_AFTER / 2);
+    std::thread::sleep(SILENT_AFTER / 2);
     let asked = shell.with(|s| s.watch_calls);
     assert!((2..=5).contains(&asked), "asked {asked} times");
     assert_eq!(title(&front), None);

@@ -9,10 +9,15 @@ use tokio::sync::watch;
 use super::state::{real_clock, Clock};
 
 /// The session at one moment. It changes when the session is locked or
-/// unlocked, falls asleep or wakes.
+/// unlocked, its lock screen comes up or goes, it falls asleep or wakes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Moment {
+    /// What capture goes by: see [`crate::session`].
     pub locked: bool,
+    /// The desktop says that its lock screen (on X11, a screen saver) is up,
+    /// locked or not. GNOME also raises it when it blanks the screen without
+    /// locking. Not a reason to stop capturing.
+    pub shield_up: bool,
     /// logind has said the computer is about to sleep, and not yet that it
     /// is awake.
     pub asleep: bool,
@@ -22,16 +27,17 @@ pub struct Moment {
 }
 
 impl Moment {
-    /// Someone can be at the screen.
-    fn in_use(self) -> bool {
-        !self.locked && !self.asleep
+    /// Someone can be working at the screen: awake, not locked, and no lock
+    /// screen over the desktop.
+    pub fn in_use(self) -> bool {
+        !self.locked && !self.shield_up && !self.asleep
     }
 }
 
 struct Told {
     moment: Moment,
-    /// Awake and unlocked time up to `since`.
-    unlocked_ms: u64,
+    /// The time in use up to `since`.
+    in_use_ms: u64,
     since_ms: u64,
 }
 
@@ -41,13 +47,12 @@ struct Inner {
     changed: watch::Sender<Moment>,
 }
 
-/// Whether the session is locked or asleep, how long it has been neither,
-/// and a way to wait for that to change. Clones share one state; asking
+/// Whether the session is locked or asleep, how long it has been in use, and a
+/// way to wait for that to change. Clones share one state; asking
 /// costs nothing. Kept up to date by [`super::LogindSessionState`]'s own
 /// thread, so also while nobody asks the state itself.
 ///
-/// The default is a session about which nothing is known: never locked,
-/// never asleep.
+/// The default is a session about which nothing is known: always in use.
 #[derive(Clone)]
 pub struct SessionFacts(Arc<Inner>);
 
@@ -70,7 +75,7 @@ impl SessionFacts {
             clock,
             told: Mutex::new(Told {
                 moment: Moment::default(),
-                unlocked_ms: 0,
+                in_use_ms: 0,
                 since_ms,
             }),
             changed: watch::channel(Moment::default()).0,
@@ -94,17 +99,17 @@ impl SessionFacts {
         !self.now().asleep
     }
 
-    /// How long the session has been awake and unlocked since the agent
-    /// started. For a wait that only such time counts towards: remember
+    /// How long the session has been in use ([`Moment::in_use`]) since the
+    /// agent started. For a wait that only such time counts towards: remember
     /// this, and compare.
-    pub fn unlocked_time(&self) -> Duration {
+    pub fn time_in_use(&self) -> Duration {
         let told = self.lock();
         let running = if told.moment.in_use() {
             (self.0.clock)().monotonic_ms.saturating_sub(told.since_ms)
         } else {
             0
         };
-        Duration::from_millis(told.unlocked_ms.saturating_add(running))
+        Duration::from_millis(told.in_use_ms.saturating_add(running))
     }
 
     /// Wakes the holder at every change (`changed().await`), an unlock and a
@@ -121,7 +126,7 @@ impl SessionFacts {
         }
         let now = (self.0.clock)().monotonic_ms;
         if told.moment.in_use() {
-            told.unlocked_ms += now.saturating_sub(told.since_ms);
+            told.in_use_ms += now.saturating_sub(told.since_ms);
         }
         told.since_ms = now;
         told.moment = moment;
@@ -136,7 +141,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
-    fn only_awake_and_unlocked_time_counts() {
+    fn only_time_in_use_counts() {
         let ms = Arc::new(AtomicU64::new(5_000));
         let facts = SessionFacts::new({
             let ms = ms.clone();
@@ -147,9 +152,9 @@ mod tests {
         });
         let mut changes = facts.changes();
         let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
-        let unlocked = || facts.unlocked_time().as_millis();
+        let in_use = || facts.time_in_use().as_millis();
         pass(1_000);
-        assert_eq!(unlocked(), 1_000);
+        assert_eq!(in_use(), 1_000);
         let locked = Moment {
             locked: true,
             ..Moment::default()
@@ -160,7 +165,7 @@ mod tests {
         pass(60_000);
         facts.set(locked);
         assert!(!changes.has_changed().unwrap(), "nothing new");
-        assert_eq!(unlocked(), 1_000);
+        assert_eq!(in_use(), 1_000);
         assert!(facts.clone().locked());
         facts.set(Moment {
             asleep: true,
@@ -168,12 +173,20 @@ mod tests {
         });
         pass(7_000);
         assert!(!facts.awake());
-        assert_eq!(unlocked(), 1_000);
+        assert_eq!(in_use(), 1_000);
+        // Blank without a lock.
+        facts.set(Moment {
+            shield_up: true,
+            ..Moment::default()
+        });
+        pass(7_000);
+        assert!(!facts.locked());
+        assert_eq!(in_use(), 1_000);
         facts.set(Moment {
             wakes: 1,
             ..Moment::default()
         });
         pass(500);
-        assert_eq!(unlocked(), 1_500);
+        assert_eq!(in_use(), 1_500);
     }
 }

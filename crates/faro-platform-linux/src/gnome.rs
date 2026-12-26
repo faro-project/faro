@@ -36,14 +36,24 @@
 //! * **What is reported** ([`OffRule`]). Turned off, or not Faro's copy, for
 //!   [`OFF_AFTER`]: `permission_revoked` with [`PERMISSION`]. There and
 //!   unable to run (this GNOME isn't on its list, it failed, or it is older
-//!   than [`MIN_VERSION`]) for as long, or refusing the agent for
-//!   [`REFUSED_AFTER`]: the same signal with [`UNAVAILABLE`], which blames
-//!   nobody. Each once, until the extension answers again.
-//! * **A lock is not "off".** GNOME Shell switches extensions like this one
-//!   off while the screen is locked, and on again after. The time counts
-//!   only while the session is in use ([`SessionFacts`]), and starts again
-//!   after an unlock, unless the shell says outright that the extension is
+//!   than [`MIN_VERSION`]) for as long, or silent for [`SILENT_AFTER`]
+//!   (refusing the agent, not loaded yet, or impossible to switch on): the
+//!   same signal with [`UNAVAILABLE`], which blames nobody. Each once, until
+//!   the extension answers again.
+//! * **A lock or a blank screen is not "off".** GNOME Shell switches
+//!   extensions like this one off while its lock screen is up, and on again
+//!   after. It is up behind a lock, and also when GNOME blanks the screen
+//!   without locking it: automatic locking is off, or waits a while. The time
+//!   counts only while the session is in use ([`Moment::in_use`]), and starts
+//!   again after, unless the shell says outright that the extension is
 //!   switched off (`enabled`, which GNOME 42 lacks and 46 has).
+//! * **Slow to load is not "off".** The shell lists its extensions before it
+//!   loads any, and says of one it hasn't loaded only where it is
+//!   ([`Info::loading`]). At the first login on a new GNOME it asks
+//!   extensions.gnome.org for updates in between, which takes a minute
+//!   when nobody answers.
+//!
+//!   [`Moment::in_use`]: crate::session::Moment::in_use
 //! * **Not reported:** an extension the shell has never heard of (not
 //!   installed, or installed since the member logged in, which GNOME only
 //!   sees at the next login): the log says so. Nor a session bus that is
@@ -112,9 +122,9 @@ pub const UNAVAILABLE: &str = "gnome_shell_extension_unavailable";
 /// How long the extension must be off before it is reported: longer than
 /// the shell takes to load it at login.
 pub const OFF_AFTER: Duration = Duration::from_secs(10);
-/// How long it must refuse the agent: longer than it takes to put a new
-/// agent in its control group, however busy the computer.
-pub const REFUSED_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long it must be silent: longer than it takes to put a new agent in its
+/// control group, or to load an extension, however busy the computer.
+pub const SILENT_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// What the agent sees of the extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,12 +132,13 @@ pub enum Sight {
     /// It answers.
     On,
     /// It isn't there. `certain`: the shell says it is switched off, or runs
-    /// another in its place; a lock can't be the reason.
+    /// another in its place; a lock screen can't be the reason.
     Off { certain: bool },
     /// It can't run in this shell.
     CannotRun,
-    /// It is there and doesn't answer this agent.
-    Refused,
+    /// The shell has it, and it says nothing to this agent: it refuses, isn't
+    /// loaded yet, or can't be switched on.
+    Silent,
     /// Nobody can be asked, or the shell doesn't know it.
     Unknown,
 }
@@ -136,23 +147,23 @@ pub enum Sight {
 #[derive(Debug)]
 pub struct OffRule {
     off_after: Duration,
-    refused_after: Duration,
+    silent_after: Duration,
     /// Since when it has been so, on the caller's clock.
     off: Option<Duration>,
     cannot_run: Option<Duration>,
-    refused: Option<Duration>,
+    silent: Option<Duration>,
     told_off: bool,
     told_unavailable: bool,
 }
 
 impl OffRule {
-    pub fn new(off_after: Duration, refused_after: Duration) -> Self {
+    pub fn new(off_after: Duration, silent_after: Duration) -> Self {
         OffRule {
             off_after,
-            refused_after,
+            silent_after,
             off: None,
             cannot_run: None,
-            refused: None,
+            silent: None,
             told_off: false,
             told_unavailable: false,
         }
@@ -163,17 +174,17 @@ impl OffRule {
     pub fn look(&mut self, at: Duration, in_use: bool, sight: Sight) -> Option<TamperSignal> {
         let (since, after, told, permission) = match sight {
             Sight::On => {
-                *self = OffRule::new(self.off_after, self.refused_after);
+                *self = OffRule::new(self.off_after, self.silent_after);
                 return None;
             }
             Sight::Unknown => {
                 self.off = None;
                 self.cannot_run = None;
-                self.refused = None;
+                self.silent = None;
                 return None;
             }
-            // The lock's doing, for all anyone knows. A refusal goes on
-            // counting after it.
+            // The lock screen's doing, for all anyone knows. A silence goes
+            // on counting after it.
             Sight::Off { certain: false } if !in_use => {
                 self.off = None;
                 return None;
@@ -192,18 +203,26 @@ impl OffRule {
                 let told = &mut self.told_unavailable;
                 (&mut self.cannot_run, self.off_after, told, UNAVAILABLE)
             }
-            Sight::Refused => {
+            Sight::Silent => {
                 self.off = None;
                 self.cannot_run = None;
                 let told = &mut self.told_unavailable;
-                (&mut self.refused, self.refused_after, told, UNAVAILABLE)
+                (&mut self.silent, self.silent_after, told, UNAVAILABLE)
             }
         };
         let since = *since.get_or_insert(at);
-        if *told || at.saturating_sub(since) < after {
+        if at.saturating_sub(since) < after {
             return None;
         }
-        *told = true;
+        let told = std::mem::replace(told, true);
+        if sight != Sight::Silent {
+            // Longer than a lock screen takes to go: another state, and a
+            // silence after it is a new one.
+            self.silent = None;
+        }
+        if told {
+            return None;
+        }
         Some(TamperSignal::PermissionRevoked {
             permission: permission.into(),
             never_granted: false,
@@ -214,8 +233,11 @@ impl OffRule {
 /// What GNOME Shell says of the extension (`GetExtensionInfo`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Info {
-    /// 3: it failed. 4: it doesn't list this GNOME. (GNOME 42 to 51.)
+    /// 3: it failed. 4: it doesn't list this GNOME. 6: it was never on in
+    /// this session. (GNOME 42 to 51.) `None`: the shell hasn't got to it.
     pub state: Option<f64>,
+    /// What it failed with. Empty where nothing went wrong.
+    pub error: Option<String>,
     /// Whether it is switched on, which stays so behind a lock. GNOME 42
     /// doesn't say.
     pub enabled: Option<bool>,
@@ -237,12 +259,26 @@ pub enum Standing {
     /// It doesn't list this GNOME.
     OutOfDate,
     Failed,
+    /// The shell has yet to load it, or is at it.
+    Loading,
     SwitchedOff,
     /// Nothing against it.
     Fine,
 }
 
 impl Info {
+    /// Whether the shell has yet to load it. It gives no state before it
+    /// starts, and one of these while it does: "failed" with no error, or
+    /// "never on" of one that is switched on.
+    pub fn loading(&self) -> bool {
+        match self.state {
+            None => true,
+            Some(3.0) => self.error.as_deref() == Some(""),
+            Some(6.0) => self.enabled == Some(true),
+            _ => false,
+        }
+    }
+
     /// `dir`: where the package has the extension; `per_user`: take one of
     /// the member's own directories for it (development).
     pub fn standing(&self, dir: &Path, per_user: bool) -> Standing {
@@ -253,6 +289,8 @@ impl Info {
             Standing::OutOfDate
         } else if self.version.unwrap_or(0.0) < f64::from(MIN_VERSION) {
             Standing::TooOld
+        } else if self.loading() {
+            Standing::Loading
         } else if self.state == Some(3.0) {
             Standing::Failed
         } else if self.enabled == Some(false) {
@@ -301,10 +339,10 @@ mod backend {
         pub extension_dir: PathBuf,
         /// `extension_dir` may be one of the member's own (development).
         pub per_user: bool,
-        /// Whether the session is locked.
+        /// Whether the session is in use.
         pub facts: SessionFacts,
         pub off_after: Duration,
-        pub refused_after: Duration,
+        pub silent_after: Duration,
         /// How long the worker waits before it looks again when nothing
         /// tells it of a change.
         pub look_again: Duration,
@@ -322,7 +360,7 @@ mod backend {
                 per_user: false,
                 facts: SessionFacts::default(),
                 off_after: OFF_AFTER,
-                refused_after: REFUSED_AFTER,
+                silent_after: SILENT_AFTER,
                 look_again: Duration::from_secs(5),
                 starting: Duration::from_secs(60),
             }
@@ -383,7 +421,7 @@ mod backend {
         options: Options,
         mut stopped: watch::Receiver<bool>,
     ) {
-        let mut rule = OffRule::new(options.off_after, options.refused_after);
+        let mut rule = OffRule::new(options.off_after, options.silent_after);
         let mut switched_on = false;
         while !*stopped.borrow() {
             // Whatever is being waited for in there, a stop ends it.
@@ -626,14 +664,15 @@ mod backend {
             return None;
         }
         let number = |key: &str| map.get(key).and_then(|v| f64::try_from(v).ok());
+        let text = |key: &str| {
+            let text = <&str>::try_from(map.get(key)?).ok()?;
+            Some(text.to_owned())
+        };
         Some(Info {
             state: number("state"),
+            error: text("error"),
             enabled: map.get("enabled").and_then(|v| bool::try_from(v).ok()),
-            path: map
-                .get("path")
-                .and_then(|v| <&str>::try_from(v).ok())
-                .unwrap_or_default()
-                .to_owned(),
+            path: text("path").unwrap_or_default(),
             kind: number("type"),
             version: number("version"),
         })
@@ -684,9 +723,8 @@ mod backend {
     ) -> String {
         let tick = (options.off_after / 10).min(Duration::from_secs(1));
         loop {
-            let now = options.facts.now();
-            let in_use = !now.locked && !now.asleep;
-            let at = options.facts.unlocked_time();
+            let in_use = options.facts.now().in_use();
+            let at = options.facts.time_in_use();
             if seen.answered.take() {
                 rule.look(at, in_use, Sight::On);
             }
@@ -804,6 +842,9 @@ mod backend {
                 }
                 Note::Not(Standing::Failed) => {
                     "Faro's GNOME Shell extension failed; GNOME Shell's log says why"
+                }
+                Note::Not(Standing::Loading) => {
+                    "GNOME Shell knows Faro's extension and still hasn't loaded it; asking again"
                 }
                 Note::Not(Standing::SwitchedOff | Standing::Fine) => {
                     "Faro's GNOME Shell extension is off"
@@ -963,18 +1004,20 @@ mod backend {
                         tracing::debug!(%why, "cannot switch Faro's GNOME Shell extension on");
                     }
                 }
+                // The member did nothing. Nor does the agent know anything.
+                self.seen.set(Sight::Silent);
                 return Ok(again);
             }
             self.seen.set(match standing {
                 Standing::OutOfDate | Standing::TooOld | Standing::Failed => Sight::CannotRun,
+                Standing::Loading => Sight::Silent,
                 Standing::SwitchedOff | Standing::AnotherCopy => Sight::Off { certain: true },
                 Standing::Fine => Sight::Off { certain: false },
             });
-            // The shell says "failed" of one it is still loading, and
-            // "fine" of one a lock switched off.
             match standing {
+                // As behind the lock screen, and at every login.
                 Standing::Fine => {}
-                Standing::Failed if found.elapsed() < self.options.look_again => {}
+                Standing::Loading if found.elapsed() < self.options.starting => {}
                 _ => self.say(Note::Not(standing)),
             }
             Ok(again)
@@ -997,7 +1040,7 @@ mod backend {
                     tracing::debug!(%why, "GNOME Shell extension: not answering");
                 }
             }
-            self.seen.set(Sight::Refused);
+            self.seen.set(Sight::Silent);
             // Not asked again at once, which would keep the shell busy.
             Ok(Next::After(self.options.look_again))
         }
@@ -1108,7 +1151,7 @@ mod tests {
 
     impl Case {
         fn new() -> Case {
-            Case(OffRule::new(OFF_AFTER, REFUSED_AFTER))
+            Case(OffRule::new(OFF_AFTER, SILENT_AFTER))
         }
 
         fn at(&mut self, secs: u64, in_use: bool, sight: Sight) -> Option<String> {
@@ -1184,17 +1227,31 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_reported_after_minutes_through_locks() {
+    fn a_silence_is_reported_after_minutes_through_locks() {
         let mut rule = Case::new();
-        assert_eq!(rule.at(0, true, Sight::Refused), None);
-        assert_eq!(rule.at(200, true, Sight::Refused), None);
+        assert_eq!(rule.at(0, true, Sight::Silent), None);
+        assert_eq!(rule.at(200, true, Sight::Silent), None);
         assert_eq!(rule.at(200, false, OFF), None);
         assert_eq!(rule.at(201, true, OFF), None);
-        assert_eq!(rule.at(203, true, Sight::Refused), None);
+        assert_eq!(rule.at(203, true, Sight::Silent), None);
         assert_eq!(
-            rule.at(300, true, Sight::Refused).as_deref(),
+            rule.at(300, true, Sight::Silent).as_deref(),
             Some(UNAVAILABLE)
         );
+    }
+
+    #[test]
+    fn a_silence_after_another_state_is_a_new_one() {
+        for between in [SWITCHED_OFF, OFF, Sight::CannotRun] {
+            let mut rule = Case::new();
+            assert_eq!(rule.at(0, true, Sight::Silent), None);
+            assert_eq!(rule.at(1, true, between), None);
+            assert!(rule.at(400, true, between).is_some());
+            rule.0.told_unavailable = false;
+            assert_eq!(rule.at(401, true, Sight::Silent), None);
+            assert_eq!(rule.at(700, true, Sight::Silent), None);
+            assert!(rule.at(701, true, Sight::Silent).is_some());
+        }
     }
 
     #[test]
@@ -1216,6 +1273,7 @@ mod tests {
         let dir = Path::new(GNOME_EXTENSION_DIR);
         let on = Info {
             state: Some(1.0),
+            error: Some(String::new()),
             enabled: Some(true),
             path: GNOME_EXTENSION_DIR.into(),
             kind: Some(1.0),
@@ -1231,7 +1289,18 @@ mod tests {
         assert_eq!(stands(&|i| i.enabled = None), Standing::Fine);
         assert_eq!(stands(&|i| i.state = Some(2.0)), Standing::Fine);
         assert_eq!(stands(&|i| i.enabled = Some(false)), Standing::SwitchedOff);
-        assert_eq!(stands(&|i| i.state = Some(3.0)), Standing::Failed);
+        let failed = |error: Option<&str>| {
+            stands(&|i| (i.state, i.error) = (Some(3.0), error.map(Into::into)))
+        };
+        assert_eq!(failed(Some("SyntaxError")), Standing::Failed);
+        assert_eq!(failed(None), Standing::Failed);
+        // Listed, not loaded; being loaded; being switched on the first time.
+        assert_eq!(stands(&|i| i.state = None), Standing::Loading);
+        assert_eq!(failed(Some("")), Standing::Loading);
+        assert_eq!(stands(&|i| i.state = Some(6.0)), Standing::Loading);
+        let never_on = |enabled| stands(&|i| (i.state, i.enabled) = (Some(6.0), enabled));
+        assert_eq!(never_on(Some(false)), Standing::SwitchedOff);
+        assert_eq!(never_on(None), Standing::Fine);
         assert_eq!(stands(&|i| i.state = Some(4.0)), Standing::OutOfDate);
         assert_eq!(stands(&|i| i.version = None), Standing::TooOld);
         assert_eq!(stands(&|i| i.version = Some(900.0)), Standing::Fine);

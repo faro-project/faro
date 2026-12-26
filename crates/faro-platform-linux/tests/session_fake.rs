@@ -142,9 +142,9 @@ fn lock_idle_and_display_are_seen_and_reported_once() {
     assert_eq!(changes(&mut s, 1), vec![SessionChange::Locked]);
     assert!(s.is_locked() && facts.locked());
     assert!(told.has_changed().unwrap() && told.borrow_and_update().locked);
-    let before = facts.unlocked_time();
+    let before = facts.time_in_use();
     settle();
-    assert_eq!(facts.unlocked_time(), before, "a locked session's time");
+    assert_eq!(facts.time_in_use(), before, "a locked session's time");
 
     // The display goes off, as it does some time after a lock.
     shell.with(|s| s.power_save = 3);

@@ -18,6 +18,9 @@
 //!   When the hint says locked and the desktop says it isn't, the session is
 //!   not locked, and the log says so once. When nobody can be asked, the
 //!   hint is kept.
+//! * GNOME raises its lock screen, without a lock, also when it blanks the
+//!   screen of a session that doesn't lock by itself, or not yet. That is not
+//!   "locked", and capture goes on. It is known apart ([`Moment::shield_up`]).
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
 //!   is idle. On GNOME and KDE the hint is never used for idle time.
@@ -172,6 +175,8 @@ pub struct Readings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Judged {
     pub locked: bool,
+    /// The desktop says its lock screen is up, whatever logind says.
+    pub shield_up: bool,
     pub idle_secs: u64,
     pub idle_source: IdleSource,
     pub display_off: bool,
@@ -211,6 +216,7 @@ pub fn judge(read: &Readings, now_ms: u64, rules: Rules) -> Judged {
     };
     Judged {
         locked,
+        shield_up: word.lock == Some(true),
         idle_secs: idle_ms / 1000,
         idle_source,
         display_off: word.display_off || seen.display_off,
@@ -407,7 +413,8 @@ mod tests {
             assert!(!locked(true, Some(false), rules));
             assert!(locked(true, None, rules), "nobody to ask: the hint");
             // GNOME's shield can be up without a lock.
-            assert!(!locked(false, Some(true), rules));
+            let j = judge(&at(hints(false), says(Some(true)), 0), 0, rules);
+            assert!(!j.locked && j.shield_up);
             assert!(!locked(false, None, rules));
         }
         assert!(locked(false, Some(true), X11), "a locker of its own");

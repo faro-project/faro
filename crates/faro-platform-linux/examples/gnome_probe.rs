@@ -12,15 +12,15 @@
 //!   --interval SECS    seconds between rounds (default 2)
 //!   --titles           also print the window title in front
 //!   --shell PATH       the file GNOME Shell runs from (default /usr/bin/gnome-shell)
-//!   --refused-after SECS   report an extension that refuses this probe after
-//!                      this long (default 300)
+//!   --silent-after SECS    report an extension that refuses this probe, or
+//!                      isn't loaded, after this long (default 300)
 //!   --log              also print what the agent would log about it
 //!   --extension DIR    believe the copy of the extension that the shell loaded
 //!                      from DIR, also a directory of your own: a development
 //!                      copy (default: the installed one alone)
 //! ```
 //!
-//! A lock switches the extension off, which is not reported: the probe reads
+//! A lock, or a blank screen, switches the extension off, which is not reported: the probe reads
 //! the session `XDG_SESSION_ID` names, as the agent does.
 //!
 //! The extension answers only an agent the service started: a process that
@@ -90,10 +90,10 @@ mod probe {
                 }
                 "--titles" => titles = true,
                 "--shell" => options.shell_programs = vec![value("--shell")?.into()],
-                "--refused-after" => {
-                    let secs = value("--refused-after")?.parse();
-                    let secs = secs.map_err(|_| "--refused-after needs seconds".to_owned())?;
-                    options.refused_after = Duration::from_secs(secs);
+                "--silent-after" => {
+                    let secs = value("--silent-after")?.parse();
+                    let secs = secs.map_err(|_| "--silent-after needs seconds".to_owned())?;
+                    options.silent_after = Duration::from_secs(secs);
                 }
                 "--log" => tracing_subscriber::fmt()
                     .with_env_filter("faro_platform_linux=debug")

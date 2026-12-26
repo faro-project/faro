@@ -35,6 +35,10 @@ pub struct State {
     pub enabled_untold: bool,
     /// Why it can't run: 3 (it failed) or 4 (not for this GNOME).
     pub fault: Option<f64>,
+    /// The shell hasn't loaded it: what it gives for its state meanwhile.
+    pub loading: Option<Option<f64>>,
+    /// It answers `EnableExtension` with an error.
+    pub no_switch: bool,
     /// Where it was loaded from, and whether that is the system's (1) or the
     /// member's (2).
     pub loaded_from: (String, f64),
@@ -70,6 +74,13 @@ pub struct State {
     pub idle_calls: u32,
 }
 
+impl State {
+    /// Whether the extension runs once it is switched on.
+    fn runs(&self) -> bool {
+        self.known && self.fault.is_none() && self.loading.is_none() && !self.locked
+    }
+}
+
 type Shared = Arc<Mutex<State>>;
 
 struct Extensions {
@@ -100,8 +111,11 @@ impl Extensions {
         let (known, runs) = {
             let mut s = self.state().await?;
             s.enable_calls += 1;
+            if s.no_switch {
+                return Err(zbus::fdo::Error::Failed("no".into()));
+            }
             s.enabled = s.known;
-            (s.known, s.known && s.fault.is_none() && !s.locked)
+            (s.known, s.runs())
         };
         if runs {
             let _ = conn.request_name(gnome::BUS_NAME).await;
@@ -117,9 +131,18 @@ impl Extensions {
         let mut info = HashMap::new();
         if s.known {
             // 1: running. 2: not.
-            let state = if s.enabled && !s.locked { 1.0 } else { 2.0 };
+            let state = if s.runs() && s.enabled { 1.0 } else { 2.0 };
+            let state = s.loading.unwrap_or(Some(s.fault.unwrap_or(state)));
             info.insert("uuid".to_owned(), Value::from(uuid));
-            info.insert("state".to_owned(), s.fault.unwrap_or(state).into());
+            if let Some(state) = state {
+                info.insert("state".to_owned(), state.into());
+            }
+            let error = if s.fault == Some(3.0) {
+                "it failed"
+            } else {
+                ""
+            };
+            info.insert("error".to_owned(), error.into());
             info.insert("path".to_owned(), s.loaded_from.0.clone().into());
             info.insert("type".to_owned(), s.loaded_from.1.into());
             info.insert("version".to_owned(), s.version.into());
@@ -395,6 +418,14 @@ impl FakeShell {
     /// It goes, and the extension is back if it is switched on.
     pub fn unlock(&self) {
         self.with(|s| s.locked = false);
+        if self.with(|s| s.enabled) {
+            self.take_name();
+        }
+    }
+
+    /// It has loaded the extension, which runs if it is switched on.
+    pub fn loaded(&self) {
+        self.with(|s| s.loading = None);
         if self.with(|s| s.enabled) {
             self.take_name();
         }
