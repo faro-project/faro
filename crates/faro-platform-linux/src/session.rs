@@ -19,8 +19,13 @@
 //!   not locked, and the log says so once. When nobody can be asked, the
 //!   hint is kept.
 //! * GNOME raises its lock screen, without a lock, also when it blanks the
-//!   screen of a session that doesn't lock by itself, or not yet. That is not
-//!   "locked", and capture goes on. It is known apart ([`Moment::shield_up`]).
+//!   screen of a session that doesn't lock by itself, or not yet, and logind
+//!   hears nothing. That counts as locked: the lock screen covers the desktop
+//!   until the first key press, and GNOME ends the screen share under it and
+//!   allows none, so every capture would fail. The word is the shell's own,
+//!   not one that a program of the member's can put in its place. What bounds
+//!   it is what bounds every lock: the service stops believing one that is
+//!   never idle.
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
 //!   is idle. On GNOME and KDE the hint is never used for idle time.
@@ -157,7 +162,7 @@ pub struct Rules {
     pub stale_after: Duration,
     /// logind's hint may stand in for the idle time.
     pub idle_from_hint: bool,
-    /// The desktop's word is enough for a lock (X11).
+    /// The desktop's word is enough for a lock (GNOME, X11).
     pub lock_without_hint: bool,
 }
 
@@ -368,15 +373,18 @@ mod tests {
     use super::*;
     use SessionChange::*;
 
-    /// GNOME's, and KDE's.
     const GNOME: Rules = Rules {
         stale_after: STALE_AFTER,
         idle_from_hint: false,
+        lock_without_hint: true,
+    };
+    const KDE: Rules = Rules {
         lock_without_hint: false,
+        ..GNOME
     };
     const OTHER: Rules = Rules {
         idle_from_hint: true,
-        ..GNOME
+        ..KDE
     };
     const X11: Rules = Rules {
         lock_without_hint: true,
@@ -408,15 +416,18 @@ mod tests {
     #[test]
     fn a_lock_needs_the_hint_and_the_desktop_where_it_can_be_asked() {
         let locked = |hint, lock, rules| judge(&at(hints(hint), says(lock), 0), 0, rules).locked;
-        for rules in [GNOME, OTHER] {
+        for rules in [GNOME, KDE, OTHER] {
             assert!(locked(true, Some(true), rules));
             assert!(!locked(true, Some(false), rules));
             assert!(locked(true, None, rules), "nobody to ask: the hint");
-            // GNOME's shield can be up without a lock.
-            let j = judge(&at(hints(false), says(Some(true)), 0), 0, rules);
-            assert!(!j.locked && j.shield_up);
             assert!(!locked(false, None, rules));
         }
+        for rules in [KDE, OTHER] {
+            let j = judge(&at(hints(false), says(Some(true)), 0), 0, rules);
+            assert!(!j.locked && j.shield_up);
+        }
+        // GNOME's lock screen can be up without a lock, over a blank screen.
+        assert!(locked(false, Some(true), GNOME));
         assert!(locked(false, Some(true), X11), "a locker of its own");
         assert!(!locked(true, Some(false), X11));
         assert!(locked(true, None, X11));
@@ -494,11 +505,14 @@ mod tests {
         read.logind = Some((hints(true), 40_000));
         let j = judge(&read, 40_000, GNOME);
         assert_eq!((j.locked, j.idle_secs, j.display_off), (true, 0, false));
-        // logind hangs: no lock, but the desktop's idle time.
+        // logind hangs: no lock where it takes both, but the desktop's idle
+        // time.
         let mut read = at(hints(true), word, 10_000);
         read.desktop = Some((word, 40_000));
-        let j = judge(&read, 40_000, GNOME);
-        assert_eq!((j.locked, j.idle_secs, j.display_off), (false, 1, true));
+        for (rules, locked) in [(KDE, false), (GNOME, true)] {
+            let j = judge(&read, 40_000, rules);
+            assert_eq!((j.locked, j.idle_secs, j.display_off), (locked, 1, true));
+        }
     }
 
     /// The clocks after `awake` ms awake and `asleep` ms asleep.

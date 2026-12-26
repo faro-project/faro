@@ -234,12 +234,12 @@ fn a_lock_is_not_the_extension_turned_off() {
             settle();
             assert_eq!(tamper.poll(), []);
         }
-        // GNOME blanks the screen and doesn't lock it: logind hears nothing.
+        // GNOME blanks the screen and doesn't lock it: logind hears nothing,
+        // and the lock screen that covers it counts as a lock.
         shell.lock();
         wait_until("the window is forgotten", || title(&front).is_none());
-        wait_until("the blank is known", || !facts.now().in_use());
+        wait_until("the blank is known", || facts.locked());
         settle();
-        assert!(!facts.locked());
         assert_eq!(tamper.poll(), [], "a blank screen is no tampering");
         shell.unlock();
         wait_until("the window is known again", || title(&front).is_some());

@@ -14,9 +14,8 @@ use super::state::{real_clock, Clock, Side};
 pub struct Moment {
     /// What capture goes by: see [`crate::session`].
     pub locked: bool,
-    /// The desktop says that its lock screen (on X11, a screen saver) is up,
-    /// locked or not. GNOME also raises it when it blanks the screen without
-    /// locking. Not a reason to stop capturing.
+    /// The desktop says that its lock screen (on X11, a screen saver) is up.
+    /// On GNOME and X11 that counts as `locked` whatever logind says.
     pub shield_up: bool,
     /// logind has said the computer is about to sleep, and not yet that it
     /// is awake.

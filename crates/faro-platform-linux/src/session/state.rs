@@ -118,7 +118,7 @@ impl Options {
         Rules {
             stale_after: self.stale_after,
             idle_from_hint: !matches!(self.desktop, Desktop::Gnome(_) | Desktop::Kwin(_)),
-            lock_without_hint: matches!(self.desktop, Desktop::X11 { .. }),
+            lock_without_hint: matches!(self.desktop, Desktop::Gnome(_) | Desktop::X11 { .. }),
         }
     }
 }

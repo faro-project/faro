@@ -33,6 +33,20 @@ fn gnome() -> Desktop {
     Desktop::Gnome(me())
 }
 
+/// A KWin on `c`'s session bus with its lock screen up, for tests in which
+/// logind's word matters: on KDE a lock needs both.
+fn locked_kwin(c: &Computer) -> FakeSaver {
+    let name = "org.freedesktop.ScreenSaver";
+    let kwin = FakeSaver::start(
+        &c.session,
+        &["org.kde.KWin", name],
+        name,
+        "/org/freedesktop/ScreenSaver",
+    );
+    kwin.set(Some(true));
+    kwin
+}
+
 /// A bus each for the system and the session, and a stand-in logind with
 /// session `c1`.
 struct Computer {
@@ -167,6 +181,24 @@ fn lock_idle_and_display_are_seen_and_reported_once() {
     assert!(s.poll_changes().is_empty());
 }
 
+/// GNOME ends the screen share under its lock screen, locked or not. Were
+/// this no lock, the service would go on asking for captures, and count
+/// each one that fails.
+#[test]
+fn gnomes_lock_screen_over_a_blank_screen_is_a_lock() {
+    let Some(c) = Computer::start() else { return };
+    let shell = FakeShell::start(&c.session, false, false);
+    // A display that can't save power stays on.
+    shell.with(|s| s.power_save = -1);
+    let mut s = c.state(gnome());
+    read(&s);
+    shell.with(|s| s.locked = true);
+    assert_eq!(changes(&mut s, 1), vec![SessionChange::Locked]);
+    assert!(s.is_locked() && !s.display_asleep());
+    shell.with(|s| s.locked = false);
+    assert_eq!(changes(&mut s, 1), vec![SessionChange::Unlocked]);
+}
+
 #[test]
 fn a_session_that_was_locked_before_the_agent_started() {
     let Some(mut c) = Computer::start() else {
@@ -299,10 +331,9 @@ fn a_shell_that_is_not_the_systems_is_not_asked() {
 #[test]
 fn a_failed_read_is_no_unlock_and_is_forgotten_in_the_end() {
     let Some(c) = Computer::start() else { return };
-    let shell = FakeShell::start(&c.session, false, false);
-    shell.with(|s| s.locked = true);
+    let _kwin = locked_kwin(&c);
     c.hint(true);
-    let mut s = c.state(gnome());
+    let mut s = c.state(Desktop::Kwin(me()));
     assert_eq!(changes(&mut s, 1), vec![SessionChange::Locked]);
 
     for trouble in [
@@ -348,10 +379,11 @@ fn logind_and_the_shell_hang_apart() {
 
     // logind hangs: the shell is read all along.
     c.logind().silent(true);
-    wait_until("the lock is forgotten", || !s.is_locked());
+    std::thread::sleep(STALE * 2);
     assert!(s.idle_secs() >= 60 && s.display_asleep());
-    c.logind().silent(false);
-    wait_until("logind answers", || s.is_locked());
+    assert!(s.is_locked(), "on GNOME the shell's word is enough");
+    shell.with(|s| s.locked = false);
+    wait_until("the unlock is seen", || !s.is_locked());
 }
 
 #[test]
@@ -359,10 +391,9 @@ fn a_logind_that_goes_while_locked_and_comes_back() {
     let Some(mut c) = Computer::start() else {
         return;
     };
-    let shell = FakeShell::start(&c.session, false, false);
-    shell.with(|s| s.locked = true);
+    let _kwin = locked_kwin(&c);
     c.hint(true);
-    let mut s = c.state(gnome());
+    let mut s = c.state(Desktop::Kwin(me()));
     assert_eq!(changes(&mut s, 1), vec![SessionChange::Locked]);
     drop(c.logind.take());
     assert_eq!(changes(&mut s, 1), vec![SessionChange::Unlocked]);
