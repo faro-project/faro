@@ -34,19 +34,29 @@ fi
 
 desktop=$2
 bad=0
+# probe [ROUNDS SECONDS] says "id (name)" or "no app", by the last thing the
+# probe says of the front. A probe that fails, or says neither, is neither.
 probe() {
-    case $desktop in
-    xvfb) "$BUILT/examples/x11_probe" --repeat 2 --interval 1 | grep '^  in front' ;;
-    kwin) "$BUILT/examples/kde_probe" --front 3 ;;
-    gnome) "$R/in-group" scope "$BUILT/examples/gnome_probe" --repeat 3 --interval 1 ;;
-    esac 2>> "$R/log/probe.log" | tee -a "$R/log/probe.log" | tail -1 | grep -o '[^ ]* ([^)]*)' | head -1
+    local all last
+    all=$(case $desktop in
+        xvfb) "$BUILT/examples/x11_probe" --repeat "${1:-2}" --interval "${2:-1}" ;;
+        kwin) "$BUILT/examples/kde_probe" --front 3 ;;
+        gnome) "$R/in-group" scope "$BUILT/examples/gnome_probe" --repeat 3 --interval 1 ;;
+        esac 2>> "$R/log/probe.log") || { echo "the probe failed ($?)"; return; }
+    echo "$all" >> "$R/log/probe.log"
+    # Each probe's two sentences.
+    last=$(grep -E ': app |in front' <<< "$all" | tail -1)
+    case $last in
+    *"in front: nothing reported" | *": no app in front, or "*) echo "no app" ;;
+    *) grep -o '[^ ]* ([^)]*)' <<< "$last" | head -1 | grep . || echo "the probe said nothing of the front" ;;
+    esac
 }
-# is EXPECTED WHAT
+# is EXPECTED WHAT [ROUNDS SECONDS]
 is() {
     local said
-    said=$(probe)
-    if [ "$said" = "$1" ]; then echo "ok: $2: ${1:-no app}"
-    else echo "NOT OK: $2: ${said:-no app}, not ${1:-no app}"; bad=1; fi
+    said=$(probe "${@:3}")
+    if [ "$said" = "$1" ]; then echo "ok: $2: $1"
+    else echo "NOT OK: $2: $said, not $1"; bad=1; fi
 }
 # opens EXPECTED WHAT COMMAND...
 opens() {
@@ -106,14 +116,25 @@ kwin)
         exit $bad
     fi ;;
 gnome)
-    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/ScreenSaver \
-        --method org.gnome.ScreenSaver.SetActive true > /dev/null ;;
+    shield() {
+        gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/ScreenSaver \
+            --method org.gnome.ScreenSaver.SetActive "$1" > /dev/null
+    }
+    shield true ;;
 esac
 sleep 4
-is "" "behind the lock"
-if [ "$desktop" = xvfb ]; then
-    hint false
-    sleep 3
-    is "zenity (zenity)" "after it"
-fi
+is "no app" "behind the lock"
+case $desktop in
+xvfb)
+    # A service that doesn't believe the lock goes on asking for pictures.
+    is "zenity (zenity)" "behind a lock with captures going on" 4 5
+    hint false ;;
+kwin)
+    # loginctl unlock-session
+    gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1/session/c1 \
+        --method org.freedesktop.DBus.Mock.EmitSignal org.freedesktop.login1.Session Unlock "" "[]" > /dev/null ;;
+gnome) shield false ;;
+esac
+sleep 4
+is "zenity (zenity)" "after it"
 exit $bad

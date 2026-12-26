@@ -41,6 +41,7 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use faro_platform::{ForegroundInfo, ScreenCapture, SessionState, TamperSignals};
+    use faro_platform_linux::session::AskedCapture;
     use faro_platform_linux::x11::{Display, X11Capture, X11Foreground, X11Session, X11Tamper};
     use faro_platform_linux::SessionKind;
 
@@ -111,6 +112,9 @@ mod probe {
         }
         let logind = std::env::var("XDG_SESSION_ID").ok();
         let mut session = X11Session::new(display.clone(), logind.as_deref());
+        // As in the agent: captures that go on behind a lock mean that it is
+        // not believed.
+        let mut capture = AskedCapture::new(capture, session.facts());
         let foreground = X11Foreground::new(display).with_facts(session.facts());
         let mut tamper = X11Tamper::new(health);
 
@@ -126,7 +130,7 @@ mod probe {
                         "  capture: {} frame(s) in {:.1} ms, shared memory: {}",
                         frames.len(),
                         started.elapsed().as_secs_f64() * 1000.0,
-                        capture.used_shared_memory()
+                        capture.inner().used_shared_memory()
                     );
                     for f in &frames {
                         println!(
