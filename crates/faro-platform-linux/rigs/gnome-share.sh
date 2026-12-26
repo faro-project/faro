@@ -7,7 +7,7 @@
 #
 #   cargo build -p faro-agent --features dev
 #   cargo build -p faro-platform-linux --example standin_service
-#   sudo rigs/gnome-share.sh [CASE...]         about three minutes for all
+#   sudo rigs/gnome-share.sh [CASE...]         about eight minutes for all
 #
 # The cases are the functions below. What the programs printed is kept in
 # target/gnome-share/<case>/. BUILT names another folder than target/debug.
@@ -17,7 +17,7 @@
 # screen share and allow none (`inhibit_remote_access`). `lock` tells it.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-CASES="lock not_running unknown_token docked left_out"
+CASES="lock not_running unknown_token docked left_out plugged streams"
 
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "gnome-share.sh: needs root" >&2; exit 1; }
@@ -30,7 +30,7 @@ if [ "${1:-}" != --inside ]; then
         case $c in
         lock) lock=1 ;;
         not_running | unknown_token) ;;
-        docked | left_out) monitors="1280x720 1024x768" ;;
+        docked | left_out | plugged | streams) monitors="1280x720 1024x768" ;;
         *) echo "no case called $c" >&2; exit 2 ;;
         esac
         echo "== $c"
@@ -77,6 +77,40 @@ begin() {
     start $RUN 500
 }
 frames() { says "$standin" "frame " "$1" "$2"; }
+
+cancel_dialog() { act cancel 20 | grep -q "press Cancel" || bad "the dialog is cancelled"; }
+both() {
+    says "$standin" "frame 768x432" "$1" "$2: the first"
+    says "$standin" "frame 768x576" "$1" "$2: the second"
+}
+# use NUMBER...: only these monitors are in use, from left to right, as when
+# others are unplugged. GNOME knows them apart by serial number.
+use() { "$RIG_PYTHON" - "$@" << 'EOP' || bad "monitors $* are in use"
+import sys
+from gi.repository import Gio, GLib
+at = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig")
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+call = lambda method, args: bus.call_sync(*at, method, args, None, 0, 5000, None)
+serial, monitors, _, _ = call("GetCurrentState", None).unpack()
+monitors.sort()
+x, layout = 0, []
+for n in sys.argv[1:]:
+    (connector, *_), modes, _ = monitors[int(n)]
+    layout.append((x, 0, 1.0, 0, x == 0, [(connector, modes[0][0], {})]))
+    x += modes[0][1]
+call("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, layout, {})))
+EOP
+    echo "in use: monitors $*"
+}
+# Each monitor in one colour, another one every half second.
+paint() {
+    js "const {St, GLib} = imports.gi; let n = 0;
+        const all = Main.layoutManager.monitors.map(m => {
+            const w = new St.Widget({x: m.x, y: m.y, width: m.width, height: m.height});
+            Main.uiGroup.add_child(w); return w; });
+        const step = () => { n = (n + 1) % 50; all.forEach(w => w.style = 'background-color: rgb(' + (100 + 3 * n) + ', 0, 0)'); return true; };
+        step(); GLib.timeout_add(0, 500, step); 'painted'" | grep -q painted || bad "the monitors are painted"
+}
 
 mutter='global.backend.get_remote_access_controller()'
 
@@ -150,43 +184,131 @@ unknown_token)
     ok "reported once"
     ;;
 docked)
-    # One monitor in use, always at (0, 0); GNOME knows them apart by serial.
-    only() { "$RIG_PYTHON" - "$1" << 'EOP' || bad "monitor $1 alone is in use"
-import sys
-from gi.repository import Gio, GLib
-at = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig")
-bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-call = lambda method, args: bus.call_sync(*at, method, args, None, 0, 5000, None)
-serial, monitors, _, _ = call("GetCurrentState", None).unpack()
-(connector, *who), modes, _ = sorted(monitors)[int(sys.argv[1])]
-print("in use:", connector, *who)
-one = [(0, 0, 1.0, 0, True, [(connector, modes[0][0], {})])]
-call("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, one, {})))
-EOP
-    }
-    only 0
+    use 0
     begin
     answer share
     frames 10 "the first monitor is shared"
     mark
-    only 1
-    # GNOME leaves the share of a monitor that is gone open, without a picture.
-    # End it, as the next lock does.
-    js "$mutter.inhibit_remote_access(); $mutter.uninhibit_remote_access()" > /dev/null
-    says "$agent" "asking to share the screen again" 40 "another monitor in its place: GNOME refuses the token"
+    use 1
+    # GNOME leaves the share of a monitor that is gone open, with its last
+    # picture. The agent sees it at its next look, thirty seconds apart, and
+    # waits thirty more for the monitor to come back.
+    says "$agent" "asking to share the screen again" 80 "another monitor in its place: GNOME refuses the token"
     told "Faro can no longer see your screen"
     says "$standin" "the desktop changed and is asking again" 10 "the agent knows why, and captures that fail say so"
     sleep 15
     never "$standin" "tamper" "twenty-five seconds after the dialog: nothing is reported"
     answer share
-    frames 10 "approved: the screen is captured"
+    says "$standin" "frame 768x576" 10 "approved: the other monitor is captured"
     never "$standin" "tamper" "nothing is reported"
     ;;
 left_out)
     begin
     answer one
     frames 10 "one monitor of two is shared"
+    says "$standin" "tamper CaptureFailing" 20 "the other one is reported"
+    says "$agent" "share the screens left out, too" 50 "GNOME is asked for it"
     told "see all of your screens"
+    mark
+    frames 5 "the first share goes on"
+    never "$agent" "the screen share ended" "it was not ended"
+    # A lock while the dialog waits ends the first share, not the question.
+    js "$mutter.inhibit_remote_access()" > /dev/null
+    says "$agent" "the screen share ended" 5 "a lock ends it"
+    js "$mutter.uninhibit_remote_access()" > /dev/null
+    says "$agent" "the screen is shared" 20 "back: the first share is restored, by its own token"
+    never "$agent" "asking to share the screen again" "nobody was asked for it"
+    answer all
+    says "$agent" "the screen is shared anew" 10 "chosen as well: the second share takes over"
+    mark
+    frames 5 "a monitor is captured"
+    both 10 "both monitors are captured"
+    ;;
+plugged)
+    use 0
+    begin
+    answer share
+    frames 10 "the one monitor is shared"
+    mark
+    use 0 1
+    says "$agent" "share the screens left out, too" 80 "one is plugged in: GNOME is asked for it"
+    cancel_dialog
+    says "$agent" "still not shared" 10 "declined"
+    mark
+    frames 5 "the first share goes on"
+    never "$standin" "permission Denied" "the permission stays"
+    says "$agent" "share the screens left out, too" 100 "a minute later it is asked again"
+    answer all
+    both 10 "both monitors are captured"
+    grep -q token "$standin" || bad "the new token is kept"
+    use 0
+    sleep 35
+    mark
+    sleep 10
+    never "$standin" "frame 768x576" "unplugged: its last picture is not handed out"
+    frames 5 "the other one is captured"
+    never "$standin" "tamper" "nothing is reported"
+    no_dialog "no dialog"
+    use 0 1
+    says "$standin" "frame 768x576" 40 "plugged in again: captured, in the same share"
+    no_dialog "no dialog"
+    # The monitors change places. GNOME ends the share.
+    mark
+    use 1 0
+    says "$agent" "the screen is shared" 20 "they change places: the share is made again"
+    both 10 "both monitors are captured"
+    no_dialog "no dialog"
+    mark
+    use 0
+    sleep 35
+    js "$mutter.inhibit_remote_access(); $mutter.uninhibit_remote_access()" > /dev/null
+    says "$agent" "asking to share the screen again" 40 "unplugged, and then a lock: GNOME refuses the token"
+    answer share
+    frames 10 "approved: the monitor that is left is captured"
+    ;;
+streams)
+    begin
+    paint
+    answer all
+    both 10 "both monitors are shared"
+    changes() { # changes SECONDS WHAT: both pictures are others than now
+        mark; sleep "$1"
+        for size in 768x432 768x576; do
+            [ "$(since "$standin" | grep "frame $size" | sort -u | wc -l)" -gt 2 ] || bad "$2: $size"
+        done
+        ok "$2"
+    }
+    changes 10 "both pictures change"
+    # What a program of the member's may do, as `pw-metadata` and others do it.
+    links() { pw-link -l -I | awk '$2 == "|->" { print $1, from, $3; next } { from = $1 }'; }
+    read -r link from into <<< "$(links | head -1)"
+    read -r _ other _ <<< "$(links | tail -1)"
+    stream() { pw-cli info "$1" | sed -n 's/.*node.id = "\(.*\)"/\1/p'; }
+    pw-metadata "$(stream "$into")" target.node "$(stream "$other")" > /dev/null
+    sleep 2
+    [ "$(links | grep -c "$other")" = 1 ] || bad "asked to move a stream to the other monitor: it stays"
+    ok "asked to move a stream to the other monitor: it stays"
+    changes 10 "both pictures change"
+    mark
+    pw-link "$other" "$into"
+    says "$agent" "linked to something that isn't its monitor" 5 "linked to the other monitor by hand: the stream is ended"
+    says "$agent" "the screen is shared" 40 "the share is made again"
+    both 10 "both monitors are captured"
+    paused() { read -r _ from _ <<< "$(links | head -1)"; pw-cli c "$(stream "$from")" Pause '{}' > /dev/null; }
+    paused
+    sleep 14
+    changes 10 "one monitor's node was paused: its picture still changes"
+    for p in pipewire wireplumber xdg-desktop-portal; do
+        pid=$(pgrep -u "$USER" -f "^([^ ]*/)?$p\$" | head -1)
+        kill -STOP "$pid" || bad "$p is there to stop"
+        case $p in
+        pipewire) mark; says "$standin" "PipeWire does not answer" 10 "$p stopped: captures fail" ;;
+        *) changes 10 "$p stopped: the pictures go on" ;;
+        esac
+        kill -CONT "$pid"
+    done
+    sleep 5
+    changes 10 "all go on: the pictures too"
     ;;
 esac
 kill -TERM "$AGENT"; wait "$AGENT"
