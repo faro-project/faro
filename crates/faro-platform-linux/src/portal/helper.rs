@@ -43,7 +43,8 @@
 //! * **The agent waits for nothing it doesn't limit:** the helper has to
 //!   be at the point where a person may be asked within
 //!   [`SETUP_LIMIT`], and gone [`CLOSE_LIMIT`] after it is told to close,
-//!   or it is killed. Only the answer to the desktop's dialog has no
+//!   or it is killed; and an approval must become a share within half a
+//!   minute. Only the answer to the desktop's dialog has no
 //!   limit, as it is a person's.
 //!
 //! # What the member can do to it
@@ -86,7 +87,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use super::channel::{self, Channel, Packet};
-use super::client::Portal;
+use super::client::{Portal, Steps};
 use super::proto::Stream;
 use super::rules::PortalError;
 use super::wire::{News, Order};
@@ -98,9 +99,13 @@ pub const SUBCOMMAND: &str = "portal-share";
 /// The name the helper runs under, as the agent does.
 const NAME: &str = "faro-agent";
 
-/// How long the helper may take to call `Start`. Longer than the portal's
-/// own limits on the two requests before it.
-pub const SETUP_LIMIT: Duration = Duration::from_secs(75);
+/// How long the helper may take to call `Start`. Longer than its own limits
+/// on starting the portal and on the two requests before it.
+pub const SETUP_LIMIT: Duration = Duration::from_secs(105);
+
+/// How long it may take from the approval to the PipeWire connection.
+/// Longer than its own limit on the one call in between.
+const OPEN_LIMIT: Duration = Duration::from_secs(35);
 
 /// How long the helper may take to close the share when told to: the
 /// agent's exit waits for it (`faro-agent` waits 1.5 seconds in all).
@@ -138,8 +143,6 @@ impl Default for Helper {
 pub struct Share {
     /// The monitors shared, as the portal listed them.
     pub streams: Vec<Stream>,
-    /// The restore token for next time, if the desktop will remember.
-    pub token: Option<String>,
     /// The PipeWire connection the streams are read from. Taken by the
     /// reader.
     pub remote: Option<OwnedFd>,
@@ -151,7 +154,6 @@ impl std::fmt::Debug for Share {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Share")
             .field("streams", &self.streams)
-            .field("token", &self.token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -210,21 +212,14 @@ impl Helper {
         Running::start(&mut command, "the screen-share helper")
     }
 
-    /// Share every monitor. With `token` the desktop restores the earlier
-    /// grant without asking, if it still can; otherwise, or without one,
-    /// it shows its dialog and this waits for the person, for as long as
-    /// it takes. `unanswered` runs once when there has been no answer for
-    /// `nudge_after` since the desktop was asked (the dialog is showing).
+    /// Ask the desktop to share every monitor. With `token` it restores the
+    /// earlier grant without asking, if it still can; otherwise, or
+    /// without one, it shows its dialog. Returns when it has been asked:
+    /// [`Asked::answer`] waits for the answer.
     ///
     /// Must be called on a thread that lives as long as the share: the
     /// helper dies with it.
-    pub async fn share(
-        &self,
-        bus: Option<&str>,
-        token: Option<&str>,
-        nudge_after: Duration,
-        unanswered: impl FnOnce(),
-    ) -> Result<Share, PortalError> {
+    pub async fn ask(&self, bus: Option<&str>, token: Option<&str>) -> Result<Asked, PortalError> {
         let os = |e: std::io::Error| failed(format_args!("can't be started: {e}"));
         let (ours, theirs) = channel::pair().map_err(os)?;
         let channel = Channel::new(ours).map_err(os)?;
@@ -238,34 +233,54 @@ impl Helper {
         let _ = channel.send(&order.encode(), None);
 
         match tokio::time::timeout(self.setup_limit, news(&channel)).await {
-            Err(_) => return Err(failed("did not answer in time")),
-            Ok(Err(e)) => return Err(e),
-            Ok(Ok((News::Asking, _))) => {}
-            Ok(Ok((News::NotShared(e), _))) => return Err(e),
-            Ok(Ok(_)) => return Err(failed("spoke out of turn")),
+            Err(_) => Err(failed("did not answer in time")),
+            Ok(Err(e)) => Err(e),
+            Ok(Ok((News::Asking { portal }, _))) => Ok(Asked {
+                portal,
+                channel,
+                running,
+            }),
+            Ok(Ok((News::NotShared(e), _))) => Err(e),
+            Ok(Ok(_)) => Err(failed("spoke out of turn")),
         }
-        let answer = {
-            let answer = news(&channel);
-            tokio::pin!(answer);
-            tokio::select! {
-                a = &mut answer => a,
-                () = tokio::time::sleep(nudge_after) => {
-                    unanswered();
-                    answer.await
-                }
-            }
-        };
-        match answer? {
-            (News::Shared { streams, token }, Some(remote)) => {
+    }
+}
+
+/// The desktop has been asked. Dropping it kills the helper, and takes the
+/// dialog away.
+pub struct Asked {
+    /// The version of the portal's interface.
+    pub portal: u32,
+    channel: Channel,
+    running: Running,
+}
+
+impl Asked {
+    /// The desktop's answer: it shares the screen, and gives this token for
+    /// next time (`None`: it won't remember). While its dialog shows this
+    /// waits for a person, for as long as it takes. Dropping the future
+    /// loses nothing.
+    pub async fn answer(&self) -> Result<Option<String>, PortalError> {
+        match news(&self.channel).await? {
+            (News::Approved { token }, _) => Ok(token),
+            (News::NotShared(e), _) => Err(e),
+            _ => Err(failed("spoke out of turn")),
+        }
+    }
+
+    /// The open share, once [`Self::answer`] has said yes.
+    pub async fn open(self) -> Result<Share, PortalError> {
+        let opened = tokio::time::timeout(OPEN_LIMIT, news(&self.channel)).await;
+        match opened.map_err(|_| failed("did not open the share in time"))?? {
+            (News::Shared { streams }, Some(remote)) => {
                 if !channel::is_unix_socket(remote.as_fd(), libc::SOCK_STREAM) {
                     return Err(failed("gave something that is not a PipeWire connection"));
                 }
                 Ok(Share {
                     streams,
-                    token,
                     remote: Some(remote),
-                    channel,
-                    _running: running,
+                    channel: self.channel,
+                    _running: self.running,
                 })
             }
             (News::Shared { .. }, None) => Err(failed("gave no PipeWire connection")),
@@ -328,6 +343,20 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// Passes each step of a share on to the agent.
+struct Tell<'a>(&'a Channel);
+
+impl Steps for Tell<'_> {
+    // An agent that is gone is noticed by `serve`.
+    fn asking(&mut self, portal: u32) {
+        let _ = self.0.send(&News::Asking { portal }.encode(), None);
+    }
+
+    fn approved(&mut self, token: Option<String>) {
+        let _ = self.0.send(&News::Approved { token }.encode(), None);
+    }
+}
+
 /// One share, from the agent's order to its end. `None` when the agent
 /// went away or said what it can't mean.
 async fn serve(agent: &Channel) -> Option<()> {
@@ -339,11 +368,7 @@ async fn serve(agent: &Channel) -> Option<()> {
         |news: News, fd: Option<&OwnedFd>| agent.send(&news.encode(), fd.map(|fd| fd.as_fd())).ok();
     let share = async {
         let portal = Portal::connect(None).await?;
-        let share = portal
-            .share(token.as_deref(), || {
-                let _ = say(News::Asking, None);
-            })
-            .await?;
+        let share = portal.share(token.as_deref(), &mut Tell(agent)).await?;
         Ok::<_, PortalError>((portal, share))
     };
     let shared = tokio::select! {
@@ -359,7 +384,6 @@ async fn serve(agent: &Channel) -> Option<()> {
     };
     let news = News::Shared {
         streams: std::mem::take(&mut share.streams),
-        token: share.token.take(),
     };
     let told = say(news, share.remote.take().as_ref());
     let result = if told.is_none() {

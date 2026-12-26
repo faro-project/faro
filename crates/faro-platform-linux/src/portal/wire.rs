@@ -5,12 +5,18 @@
 //! ```text
 //! agent                                    helper
 //!   │ Share(restore token or none) ─────────▶│ CreateSession, SelectSources
-//!   │◀─────────────────────────────── Asking │ Start: a dialog may show
-//!   │◀─ Shared(streams, token) + descriptor ─│ or NotShared(why), and it ends
+//!   │◀─────────────── Asking(portal version) │ Start: a dialog may show
+//!   │◀────────────── Approved(token or none) │ OpenPipeWireRemote
+//!   │◀──────── Shared(streams) + descriptor ─│
+//!   │      or, at any time, NotShared(why), and it ends
 //!   │                   …                    │
 //!   │◀───────────────────────── Ended(why) ──│ and it ends
 //!   │ Close ────────────────────────────────▶│ closes the session, and ends
 //! ```
+//!
+//! `Approved` is a message of its own so that the approval outlives
+//! whatever goes wrong after it: the person has answered, and must not be
+//! asked again because PipeWire failed.
 //!
 //! One packet of the socket pair is one message: a byte that says which,
 //! then its fields, numbers little-endian, texts with their length first.
@@ -67,14 +73,15 @@ impl std::fmt::Display for End {
 #[derive(Clone, PartialEq, Eq)]
 pub enum News {
     /// `Start` is called: from here on a person may be looking at the
-    /// desktop's dialog.
-    Asking,
-    /// The screen is shared. The PipeWire connection comes with this
-    /// packet.
-    Shared {
-        streams: Vec<Stream>,
-        token: Option<String>,
-    },
+    /// desktop's dialog. `portal` is the version of the portal's
+    /// interface.
+    Asking { portal: u32 },
+    /// The desktop shares the screen: the person agreed, or the token was
+    /// good. `token` is the one for next time, if the desktop will
+    /// remember.
+    Approved { token: Option<String> },
+    /// The share is open. The PipeWire connection comes with this packet.
+    Shared { streams: Vec<Stream> },
     /// It is not. The last message.
     NotShared(PortalError),
     /// The share is over. The last message.
@@ -93,10 +100,9 @@ impl std::fmt::Debug for Order {
 impl std::fmt::Debug for News {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            News::Asking => f.write_str("Asking"),
-            News::Shared { streams, token } => {
-                write!(f, "Shared {{ {streams:?}, token: {} }}", token.is_some())
-            }
+            News::Asking { portal } => write!(f, "Asking {{ portal: {portal} }}"),
+            News::Approved { token } => write!(f, "Approved {{ token: {} }}", token.is_some()),
+            News::Shared { streams } => write!(f, "Shared {{ {streams:?} }}"),
             News::NotShared(e) => write!(f, "NotShared({e})"),
             News::Ended(e) => write!(f, "Ended({e})"),
         }
@@ -240,10 +246,18 @@ impl Order {
 impl News {
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         match self {
-            News::Asking => Writer::new(1).0,
-            News::Shared { streams, token } => {
-                let mut w = Writer::new(2);
+            News::Asking { portal } => {
+                let mut w = Writer::new(1);
+                w.0.extend_from_slice(&portal.to_le_bytes());
+                w.0
+            }
+            News::Approved { token } => {
+                let mut w = Writer::new(5);
                 w.token(token.as_deref());
+                w.0
+            }
+            News::Shared { streams } => {
+                let mut w = Writer::new(2);
                 // The agent reads no more than this many anyway.
                 let streams = &streams[..streams.len().min(MAX_STREAMS)];
                 w.0.push(streams.len() as u8);
@@ -282,9 +296,10 @@ impl News {
     pub fn decode(packet: &[u8]) -> Option<News> {
         let mut f = Fields(packet);
         let news = match f.byte()? {
-            1 => News::Asking,
+            1 => News::Asking {
+                portal: f.number()?,
+            },
             2 => {
-                let token = f.token()?;
                 let count = usize::from(f.byte()?);
                 if count > MAX_STREAMS {
                     return None;
@@ -303,7 +318,7 @@ impl News {
                         source_type: said.then_some(source_type),
                     });
                 }
-                News::Shared { streams, token }
+                News::Shared { streams }
             }
             3 => {
                 let kind = f.byte()?;
@@ -321,6 +336,7 @@ impl News {
                 2 => End::Portal,
                 _ => return None,
             }),
+            5 => News::Approved { token: f.token()? },
             _ => return None,
         };
         f.end(news)
@@ -342,11 +358,12 @@ mod tests {
 
     fn all_news() -> Vec<News> {
         vec![
-            News::Asking,
-            News::Shared {
-                streams: vec![],
-                token: None,
+            News::Asking { portal: 5 },
+            News::Approved { token: None },
+            News::Approved {
+                token: Some("b7e5".into()),
             },
+            News::Shared { streams: vec![] },
             News::Shared {
                 streams: vec![
                     stream(41),
@@ -357,7 +374,6 @@ mod tests {
                         source_type: None,
                     },
                 ],
-                token: Some("b7e5".into()),
             },
             News::NotShared(PortalError::NoBus("a".into())),
             News::NotShared(PortalError::NoPortal("b".into())),
@@ -388,14 +404,15 @@ mod tests {
     fn the_longest_message_fits_a_packet() {
         let longest = News::Shared {
             streams: (0..40).map(stream).collect(),
-            token: Some("t".repeat(MAX_TOKEN)),
         };
         let packet = longest.encode();
         assert!(packet.len() <= MAX_PACKET, "{}", packet.len());
-        let Some(News::Shared { streams, .. }) = News::decode(&packet) else {
+        let Some(News::Shared { streams }) = News::decode(&packet) else {
             panic!("not read");
         };
         assert_eq!(streams.len(), MAX_STREAMS);
+        let token = Some("t".repeat(MAX_TOKEN));
+        assert!(News::Approved { token }.encode().len() <= MAX_PACKET);
         let text = News::NotShared(PortalError::Failed("é".repeat(5000))).encode();
         assert!(text.len() <= MAX_PACKET);
         assert!(News::decode(&text).is_some());
@@ -420,11 +437,11 @@ mod tests {
     #[test]
     fn numbers_out_of_range_are_refused() {
         // More streams than are ever sent.
-        let mut packet = vec![2, 0, (MAX_STREAMS + 1) as u8];
+        let mut packet = vec![2, (MAX_STREAMS + 1) as u8];
         packet.resize(MAX_PACKET, 0);
         assert_eq!(News::decode(&packet), None);
         // A flag that is neither.
-        assert_eq!(News::decode(&[2, 7, 0]), None);
+        assert_eq!(News::decode(&[5, 7]), None);
         // A text longer than allowed, all of it there.
         let mut packet = vec![3, 4];
         packet.extend_from_slice(&(MAX_TEXT as u16 + 1).to_le_bytes());
@@ -447,7 +464,7 @@ mod tests {
                     let b = (x >> 24) as u8;
                     // Small numbers get further into a message.
                     if i < 4 {
-                        b % 5
+                        b % 6
                     } else {
                         b
                     }
@@ -475,16 +492,12 @@ mod tests {
 
     #[test]
     fn a_token_too_long_to_keep_is_none() {
-        let news = News::Shared {
-            streams: vec![stream(1)],
+        let news = News::Approved {
             token: Some("t".repeat(MAX_TOKEN + 1)),
         };
         assert_eq!(
             News::decode(&news.encode()),
-            Some(News::Shared {
-                streams: vec![stream(1)],
-                token: None
-            })
+            Some(News::Approved { token: None })
         );
     }
 
@@ -494,10 +507,7 @@ mod tests {
         let order = Order::Share {
             token: token.clone(),
         };
-        let news = News::Shared {
-            streams: vec![],
-            token,
-        };
+        let news = News::Approved { token };
         assert!(!format!("{order:?} {news:?}").contains("secret"));
     }
 }

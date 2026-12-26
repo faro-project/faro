@@ -4,10 +4,12 @@
 //!
 //! | What happened | Token | Permission | Reported | Then |
 //! |---|---|---|---|---|
-//! | Shared | the new one the desktop gave, or none | granted | | keep the share open |
+//! | Approved (by the person, or by the token) | the new one the desktop gave, or none, at once | granted | | open the share |
+//! | The share is open | as it is | granted | | keep it open |
 //! | Declined, or the dialog closed | forgotten | denied (`permission_revoked`, `screen_cast`, raised by the service) | | ask again later ([`ASK_AGAIN_AFTER`]) |
-//! | A token was held and the desktop still hasn't answered after [`TOKEN_LOST_AFTER`] | | | `wayland_token_lost`, once | keep waiting for the answer |
-//! | The portal failed, or isn't there | kept | as it was | | try again ([`RETRY_FIRST`] doubling to [`RETRY_MAX`]) |
+//! | A token was held and the desktop still hasn't answered after [`TOKEN_LOST_AFTER`] | | | `wayland_token_lost`, once; after a change of the desktop's only when it lasts ([`TOKEN_LOST_AFTER_CHANGE`]) | keep waiting for the answer |
+//! | The portal failed, or isn't there, or the share couldn't be opened | kept | as it was | | try again ([`RETRY_FIRST`] doubling to [`RETRY_MAX`]), sooner when a capture is due or the computer wakes |
+//! | The session is locked, or falls asleep | kept | as it was | | nothing until it is in use again, then at once |
 //! | A share ended (Stop in the desktop's indicator, the portal restarted) | kept | as it was | | restore at once; a share that keeps ending is restored more slowly |
 //!
 //! **Telling a lost token.** The portal doesn't say whether a restore
@@ -18,9 +20,24 @@
 //! [`TOKEN_LOST_AFTER`] is taken to be showing the dialog again, which is
 //! `wayland_token_lost` ("Screen access was lost and needs approving
 //! again"). A person who approves the dialog faster than that is not
-//! reported: access was not lost for any time that matters. Spike L1 (not
-//! run) says how often docking, a new monitor or a desktop update does
-//! this; if often, the rule becomes §6.5's ten minutes.
+//! reported: access was not lost for any time that matters.
+//!
+//! **When the desktop itself changed.** Docking, another monitor or an
+//! update may make the desktop refuse a token that nobody took back (how
+//! often is spike L1, which needs a person's desktop). So when the monitors
+//! or the desktop's versions differ from those of the last good share
+//! ([`super::setup`]), the member gets [`TOKEN_LOST_AFTER_CHANGE`] to
+//! approve again before anyone is told. A share revoked with nothing
+//! changed is reported at once, as before.
+//!
+//! **Only time in use counts** ([`crate::session::SessionFacts`]): nobody
+//! can answer a dialog behind a lock screen or while the computer sleeps.
+//!
+//! **Never behind a lock.** GNOME ends every share when its lock screen
+//! comes up. Asked for one then, even with a good token, the portal
+//! forgets the approval and shows its dialog behind the lock (run on GNOME
+//! 46, docs/LINUX.md §19). So nothing is asked for before the session is
+//! seen to be in use, by a look made after the last share ended.
 //!
 //! **Asking again after a decline.** Nothing but the dialog can grant the
 //! share, so a decline can't be final: the agent asks again after a
@@ -35,6 +52,16 @@ use faro_platform::{PermissionState, TamperSignal};
 /// A start with a token that has gone this long without an answer is
 /// showing the dialog again: the token was lost.
 pub const TOKEN_LOST_AFTER: Duration = Duration::from_secs(10);
+
+/// The same when the monitors, the portal or the desktop's shell are not
+/// those of the last good share.
+pub const TOKEN_LOST_AFTER_CHANGE: Duration = Duration::from_secs(10 * 60);
+
+/// How long after the end of a share the session is looked at, to know
+/// whether a lock ended it. GNOME ends the share as its lock screen begins
+/// to come down, and says that it is up about a third of a second later; the
+/// rest is for a busy computer. A look too early costs the approval.
+pub const LOCK_SHOWS_AFTER: Duration = Duration::from_secs(2);
 
 /// The share is closed and restored this often on purpose, between
 /// captures, because a grant revoked in the desktop's settings only shows
@@ -88,12 +115,15 @@ impl PortalError {
     }
 }
 
-/// How one try to share the screen ended.
+/// What came of a try to share the screen.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// The screen is shared. `token` is the restore token for next time,
-    /// if the desktop will remember.
-    Shared { token: Option<String> },
+    /// The person agreed, or the token was good. `token` is the restore
+    /// token for next time, if the desktop will remember. The share is not
+    /// open yet, and that can fail.
+    Approved { token: Option<String> },
+    /// The share is open.
+    Shared,
     /// The person declined, or closed the dialog.
     Declined,
     /// The portal answered with a failure, or stopped answering.
@@ -106,10 +136,11 @@ impl std::fmt::Debug for Answer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never the token.
         match self {
-            Answer::Shared { token } => f
-                .debug_struct("Shared")
+            Answer::Approved { token } => f
+                .debug_struct("Approved")
                 .field("token", &token.is_some())
                 .finish(),
+            Answer::Shared => f.write_str("Shared"),
             Answer::Declined => f.write_str("Declined"),
             Answer::Failed => f.write_str("Failed"),
             Answer::Unavailable => f.write_str("Unavailable"),
@@ -125,7 +156,7 @@ pub struct Effects {
     pub token: Option<Option<String>>,
     /// The permission state from now on.
     pub permission: PermissionState,
-    /// `None`: the share is open, hold it. `Some(d)`: try again after `d`.
+    /// `None`: go on with this share. `Some(d)`: try again after `d`.
     pub retry_after: Option<Duration>,
 }
 
@@ -137,8 +168,28 @@ pub struct Rules {
     failures: u32,
     /// The shares that ended in a row before settling.
     short_shares: u32,
-    /// `wayland_token_lost` was raised for the try under way.
+    /// How long the desktop's dialog has waited in earlier tries, since the
+    /// last answer.
+    waited_before: Duration,
+    /// `wayland_token_lost` was raised since the last answer.
     lost_reported: bool,
+}
+
+/// How long the dialog may wait, with a token held, before the token counts
+/// as lost ([`TOKEN_LOST_AFTER`], [`TOKEN_LOST_AFTER_CHANGE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostAfter {
+    pub unchanged: Duration,
+    pub changed: Duration,
+}
+
+impl Default for LostAfter {
+    fn default() -> Self {
+        LostAfter {
+            unchanged: TOKEN_LOST_AFTER,
+            changed: TOKEN_LOST_AFTER_CHANGE,
+        }
+    }
 }
 
 impl Default for Rules {
@@ -148,6 +199,7 @@ impl Default for Rules {
             declines: 0,
             failures: 0,
             short_shares: 0,
+            waited_before: Duration::ZERO,
             lost_reported: false,
         }
     }
@@ -170,27 +222,50 @@ impl Rules {
         self.permission
     }
 
-    /// A try starts.
-    pub fn asking(&mut self) {
-        self.lost_reported = false;
-    }
-
-    /// The try under way, made with a token (`had_token`), has had no
-    /// answer for [`TOKEN_LOST_AFTER`]. The signal to send, once per try.
-    pub fn unanswered(&mut self, had_token: bool) -> Option<TamperSignal> {
-        if !had_token || std::mem::replace(&mut self.lost_reported, true) {
+    /// The try under way, made with a token, has had no answer for `waited`
+    /// of time in use. `changed`: the desktop is not what it was at the last
+    /// good share. The signal to send, once until there is an answer: a
+    /// portal that restarts while its dialog shows begins no new wait.
+    pub fn unanswered(
+        &mut self,
+        waited: Duration,
+        changed: bool,
+        after: LostAfter,
+    ) -> Option<TamperSignal> {
+        let in_all = self.waited_before.saturating_add(waited);
+        let lost = waited >= after.unchanged && (!changed || in_all >= after.changed);
+        if !lost || std::mem::replace(&mut self.lost_reported, true) {
             return None;
         }
         Some(TamperSignal::WaylandTokenLost)
     }
 
+    /// A try made with a token ended without an answer from the person,
+    /// after `waited` of time in use.
+    pub fn gave_up(&mut self, waited: Duration) {
+        self.waited_before = self.waited_before.saturating_add(waited);
+    }
+
+    /// Nothing that went wrong before counts any more: the session is in
+    /// use again after a lock or a sleep, or a capture is due.
+    pub fn start_over(&mut self) {
+        self.failures = 0;
+        self.short_shares = 0;
+    }
+
+    /// The person, or the token, has answered.
+    fn settled(&mut self) {
+        self.waited_before = Duration::ZERO;
+        self.lost_reported = false;
+    }
+
     /// The try ended with `answer`.
     pub fn answered(&mut self, answer: &Answer) -> Effects {
         match answer {
-            Answer::Shared { token } => {
+            Answer::Approved { token } => {
+                self.settled();
                 self.permission = PermissionState::Granted;
                 self.declines = 0;
-                self.failures = 0;
                 Effects {
                     // Each restore makes a new token and uses up the old
                     // one; no new one means the desktop won't remember.
@@ -199,7 +274,16 @@ impl Rules {
                     retry_after: None,
                 }
             }
+            Answer::Shared => {
+                self.failures = 0;
+                Effects {
+                    token: None,
+                    permission: self.permission,
+                    retry_after: None,
+                }
+            }
             Answer::Declined => {
+                self.settled();
                 self.permission = PermissionState::Denied;
                 self.failures = 0;
                 let wait = ASK_AGAIN_AFTER[self.declines.min(ASK_AGAIN_AFTER.len() - 1)];
@@ -241,8 +325,8 @@ impl Rules {
 mod tests {
     use super::*;
 
-    fn shared(token: Option<&str>) -> Answer {
-        Answer::Shared {
+    fn approved(token: Option<&str>) -> Answer {
+        Answer::Approved {
             token: token.map(str::to_owned),
         }
     }
@@ -251,12 +335,13 @@ mod tests {
     fn a_share_is_granted_and_its_new_token_kept() {
         let mut r = Rules::new();
         assert_eq!(r.permission(), PermissionState::NotDetermined);
-        let e = r.answered(&shared(Some("t2")));
+        let e = r.answered(&approved(Some("t2")));
         assert_eq!(e.token, Some(Some("t2".into())));
         assert_eq!(e.permission, PermissionState::Granted);
         assert_eq!(e.retry_after, None);
+        assert_eq!(r.answered(&Answer::Shared).token, None, "it stays");
         // The desktop won't remember: the old token is not kept either.
-        let e = r.answered(&shared(None));
+        let e = r.answered(&approved(None));
         assert_eq!(e.token, Some(None));
         assert_eq!(e.permission, PermissionState::Granted);
     }
@@ -276,7 +361,7 @@ mod tests {
         assert_eq!(waits[4], ASK_AGAIN_AFTER[3]);
         assert_eq!(waits[5], ASK_AGAIN_AFTER[3]);
         // Granting starts the waits over.
-        r.answered(&shared(Some("t")));
+        r.answered(&approved(Some("t")));
         assert_eq!(r.permission(), PermissionState::Granted);
         assert_eq!(
             r.answered(&Answer::Declined).retry_after,
@@ -287,7 +372,7 @@ mod tests {
     #[test]
     fn a_failure_keeps_the_token_and_the_permission() {
         let mut r = Rules::new();
-        r.answered(&shared(Some("t")));
+        r.answered(&approved(Some("t")));
         let mut last = Duration::ZERO;
         for answer in [Answer::Failed, Answer::Unavailable, Answer::Failed] {
             let e = r.answered(&answer);
@@ -302,21 +387,54 @@ mod tests {
         }
         assert_eq!(r.answered(&Answer::Failed).retry_after, Some(RETRY_MAX));
         // A share starts the waits over.
-        r.answered(&shared(None));
+        r.answered(&approved(None));
+        assert_eq!(r.answered(&Answer::Failed).retry_after, Some(RETRY_MAX));
+        r.answered(&Answer::Shared);
+        assert_eq!(r.answered(&Answer::Failed).retry_after, Some(RETRY_FIRST));
+        // So does the end of a lock.
+        r.answered(&Answer::Failed);
+        r.start_over();
         assert_eq!(r.answered(&Answer::Failed).retry_after, Some(RETRY_FIRST));
     }
 
+    const S: Duration = Duration::from_secs(1);
+
     #[test]
-    fn a_lost_token_is_reported_once_for_each_try() {
+    fn a_lost_token_is_reported_once_until_there_is_an_answer() {
+        let after = LostAfter::default();
+        let lost = Some(TamperSignal::WaylandTokenLost);
         let mut r = Rules::new();
-        r.asking();
-        assert_eq!(r.unanswered(false), None, "no token, nothing was lost");
-        r.asking();
-        assert_eq!(r.unanswered(true), Some(TamperSignal::WaylandTokenLost));
-        assert_eq!(r.unanswered(true), None);
+        assert_eq!(r.unanswered(9 * S, false, after), None);
+        assert_eq!(r.unanswered(10 * S, false, after), lost);
+        assert_eq!(r.unanswered(11 * S, false, after), None);
+        // The portal went away with its dialog, and shows it again.
+        r.gave_up(20 * S);
+        r.answered(&Answer::Failed);
+        assert_eq!(r.unanswered(30 * S, false, after), None);
         r.answered(&Answer::Declined);
-        r.asking();
-        assert_eq!(r.unanswered(true), Some(TamperSignal::WaylandTokenLost));
+        assert_eq!(r.unanswered(10 * S, false, after), lost);
+    }
+
+    #[test]
+    fn after_a_change_of_the_desktop_s_a_lost_token_has_ten_minutes() {
+        let after = LostAfter::default();
+        let lost = Some(TamperSignal::WaylandTokenLost);
+        let mut r = Rules::new();
+        assert_eq!(r.unanswered(599 * S, true, after), None);
+        assert_eq!(r.unanswered(600 * S, true, after), lost);
+        assert_eq!(r.unanswered(700 * S, true, after), None);
+        // The waits of tries that nobody answered add up; but a restore
+        // that is only slow is never a lost token.
+        let mut r = Rules::new();
+        r.gave_up(400 * S);
+        r.gave_up(400 * S);
+        assert_eq!(r.unanswered(S, true, after), None);
+        assert_eq!(r.unanswered(10 * S, true, after), lost);
+        // An answer starts the count over.
+        let mut r = Rules::new();
+        r.gave_up(599 * S);
+        r.answered(&approved(Some("t")));
+        assert_eq!(r.unanswered(10 * S, true, after), None);
     }
 
     #[test]
@@ -336,7 +454,7 @@ mod tests {
 
     #[test]
     fn debug_never_prints_the_token() {
-        assert!(!format!("{:?}", shared(Some("secret"))).contains("secret"));
+        assert!(!format!("{:?}", approved(Some("secret"))).contains("secret"));
     }
 
     #[test]

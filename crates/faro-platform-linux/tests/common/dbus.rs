@@ -2,7 +2,8 @@
 //! portal on it.
 //!
 //! The bus is a `dbus-daemon` with a configuration of the test's own (no
-//! service files, so nothing on the computer is started by a call), in a
+//! service files of the computer's, so a call starts nothing but what the
+//! test says: [`Bus::start_with`]), in a
 //! temporary directory, stopped when the value is dropped. Without
 //! `dbus-daemon` installed the tests are skipped with a message, except in
 //! CI (`CI` set), where that is a failure.
@@ -12,6 +13,8 @@
 //! call, a `Response` signal for each request, restore tokens that work
 //! once, a "dialog" the test answers, a session that ends when the
 //! program that opened it leaves the bus.
+//!
+//! [`FakeNotifications`] is the desktop's notifications.
 //!
 //! The backend talks to it through its real helper process: the test
 //! program itself, started again ([`portal_helper`]).
@@ -39,7 +42,27 @@ pub struct Bus {
 impl Bus {
     /// `None` when `dbus-daemon` isn't installed and this isn't CI.
     pub fn start() -> Option<Bus> {
+        Self::start_with(&[])
+    }
+
+    /// The same, where a call to each of these names starts a program: this
+    /// one, to run the ignored test called so.
+    pub fn start_with(activatable: &[(&str, &str)]) -> Option<Bus> {
         let dir = tempfile::tempdir().expect("a temporary directory");
+        let me = std::env::current_exe().expect("this program");
+        std::fs::create_dir(dir.path().join("services")).expect("the services");
+        for (name, test) in activatable {
+            std::fs::write(
+                dir.path().join("services").join(format!("{name}.service")),
+                format!(
+                    // The daemon's own output is a pipe nobody reads any more.
+                    "[D-BUS Service]\nName={name}\n\
+                     Exec=/bin/sh -c \"exec '{}' --ignored --exact {test} >/dev/null 2>&1\"\n",
+                    me.display()
+                ),
+            )
+            .expect("a service file");
+        }
         let socket = dir.path().join("bus");
         std::fs::write(
             dir.path().join("bus.conf"),
@@ -49,6 +72,7 @@ impl Bus {
 <busconfig>
   <type>session</type>
   <listen>unix:path={}</listen>
+  <servicedir>{}</servicedir>
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
     <allow eavesdrop="true"/>
@@ -56,7 +80,8 @@ impl Bus {
   </policy>
 </busconfig>
 "#,
-                socket.display()
+                socket.display(),
+                dir.path().join("services").display()
             ),
         )
         .expect("the bus configuration");
@@ -123,6 +148,12 @@ impl Bus {
     }
 }
 
+impl AsRef<str> for Bus {
+    fn as_ref(&self) -> &str {
+        &self.address
+    }
+}
+
 impl Drop for Bus {
     fn drop(&mut self) {
         self.stop();
@@ -177,6 +208,10 @@ pub struct State {
     pub version: u32,
     pub monitors: Vec<Monitor>,
     pub dialog: Dialog,
+    /// `OpenPipeWireRemote` fails.
+    pub no_remote: bool,
+    /// `Start` with a token answers this much later.
+    pub slow_restore: Duration,
     /// The tokens that restore without a dialog. Each works once.
     pub valid_tokens: HashSet<String>,
     pub selected: Vec<Selected>,
@@ -384,6 +419,7 @@ impl ScreenCast {
     ) -> zbus::fdo::Result<OwnedObjectPath> {
         let request = request_of(&header, &options);
         let who = caller(&header);
+        let mut late = Duration::ZERO;
         let answer = {
             let mut state = self.state.lock().unwrap();
             state.last_start_request = Some(request.clone());
@@ -393,6 +429,7 @@ impl ScreenCast {
                 .and_then(|s| s.restore_token.clone());
             let restores = token.is_some_and(|t| state.valid_tokens.remove(&t));
             if restores {
+                late = state.slow_restore;
                 Some((0, share_results(&mut state)))
             } else {
                 // Whatever token there was is no good now.
@@ -415,6 +452,7 @@ impl ScreenCast {
             let conn = conn.clone();
             let path = request.clone();
             tokio::spawn(async move {
+                tokio::time::sleep(late).await;
                 respond(&conn, &who, &path, code, results).await;
             });
         }
@@ -427,6 +465,9 @@ impl ScreenCast {
         _session: OwnedObjectPath,
         _options: HashMap<String, OwnedValue>,
     ) -> zbus::fdo::Result<zbus::zvariant::OwnedFd> {
+        if self.state.lock().unwrap().no_remote {
+            return Err(zbus::fdo::Error::Failed("PipeWire isn't there".into()));
+        }
         // Something to hand over; the tests' reader doesn't use it.
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
         Ok(std::os::fd::OwnedFd::from(ours).into())
@@ -477,11 +518,13 @@ pub struct FakePortal {
 
 impl FakePortal {
     /// Own the portal's name on `bus`, sharing `monitors`.
-    pub fn start(bus: &Bus, monitors: &[Monitor]) -> FakePortal {
+    pub fn start(bus: impl AsRef<str>, monitors: &[Monitor]) -> FakePortal {
         let state: Shared = Arc::new(Mutex::new(State {
             version: 5,
             monitors: monitors.to_vec(),
             dialog: Dialog::Approve,
+            no_remote: false,
+            slow_restore: Duration::ZERO,
             valid_tokens: HashSet::new(),
             selected: Vec::new(),
             dialogs: 0,
@@ -502,7 +545,7 @@ impl FakePortal {
             .expect("a runtime");
         let conn = rt
             .block_on(async {
-                zbus::connection::Builder::address(bus.address.as_str())?
+                zbus::connection::Builder::address(bus.as_ref())?
                     .serve_at(
                         proto::OBJECT_PATH,
                         ScreenCast {
@@ -516,6 +559,24 @@ impl FakePortal {
             .expect("the stand-in portal");
         rt.block_on(forget_who_leaves(&conn, state.clone()));
         FakePortal { rt, conn, state }
+    }
+
+    /// Not a test's own portal, but one that its bus started
+    /// ([`Bus::start_with`]): share `monitors` until the bus goes away.
+    pub fn serve_the_bus_that_started_it(monitors: &[Monitor]) {
+        let Ok(address) = std::env::var("DBUS_STARTER_ADDRESS") else {
+            return;
+        };
+        let portal = FakePortal::start(&address, monitors);
+        let gone = async {
+            while let Ok(bus) = zbus::fdo::DBusProxy::new(&portal.conn).await {
+                if bus.get_id().await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        portal.rt.block_on(gone);
     }
 
     /// How many sessions are open.
@@ -566,6 +627,82 @@ impl FakePortal {
                 ))
                 .expect("emit Closed");
         }
+    }
+}
+
+/// The desktop's notifications.
+#[derive(Default)]
+pub struct Told {
+    /// The heading of each, in order, and which one it replaced.
+    pub shown: Vec<(String, u32)>,
+    pub closed: Vec<u32>,
+}
+
+struct Notifications(Arc<Mutex<Told>>);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Notifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        _app: String,
+        replaces: u32,
+        _icon: String,
+        heading: String,
+        _text: String,
+        _actions: Vec<String>,
+        _hints: HashMap<String, OwnedValue>,
+        _expires: i32,
+    ) -> u32 {
+        let mut told = self.0.lock().unwrap();
+        told.shown.push((heading, replaces));
+        told.shown.len() as u32
+    }
+
+    fn close_notification(&self, id: u32) {
+        self.0.lock().unwrap().closed.push(id);
+    }
+}
+
+pub struct FakeNotifications {
+    _rt: tokio::runtime::Runtime,
+    _conn: zbus::Connection,
+    told: Arc<Mutex<Told>>,
+}
+
+impl FakeNotifications {
+    pub fn start(bus: &Bus) -> FakeNotifications {
+        let told = Arc::new(Mutex::new(Told::default()));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let conn = rt
+            .block_on(async {
+                zbus::connection::Builder::address(bus.address.as_str())?
+                    .serve_at(
+                        "/org/freedesktop/Notifications",
+                        Notifications(told.clone()),
+                    )?
+                    .name("org.freedesktop.Notifications")?
+                    .build()
+                    .await
+            })
+            .expect("the notifications");
+        FakeNotifications {
+            _rt: rt,
+            _conn: conn,
+            told,
+        }
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&mut Told) -> R) -> R {
+        f(&mut self.told.lock().unwrap())
+    }
+
+    pub fn headings(&self) -> Vec<String> {
+        self.with(|t| t.shown.iter().map(|(h, _)| h.clone()).collect())
     }
 }
 

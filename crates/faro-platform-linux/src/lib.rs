@@ -115,7 +115,10 @@ impl LinuxPlatform {
                 return x11::agent_platform(x11::Display::new(None), session.as_deref());
             }
             Some(CaptureBackend::Portal) => {
+                let (session, facts) = session_state(kind, None);
                 let options = portal::Options {
+                    facts: facts.clone(),
+                    setup_file: agent_log::beside(portal::setup::FILE),
                     // GNOME says which monitors there are, so one left
                     // out of the share is noticed.
                     outputs: portal::Outputs::Mutter(
@@ -126,7 +129,6 @@ impl LinuxPlatform {
                 let (capture, tamper) = portal::agent_capture(tokens.clone(), options);
                 // The window in front: Faro's Shell extension, which a lock
                 // switches off.
-                let (session, facts) = session_state(kind, None);
                 let (front, extension_off) = gnome::agent_foreground(gnome::Options {
                     facts,
                     ..gnome::Options::default()
@@ -141,8 +143,14 @@ impl LinuxPlatform {
             Some(CaptureBackend::KwinScreenShot) => {
                 // Idle time and dark screens, from KWin itself.
                 let watch = wayland::Watch::start(wayland::Options::new());
+                let (session, facts) = session_state(kind, Some(watch.clone()));
                 let options = kde::Options {
-                    watch: Some(watch.clone()),
+                    watch: Some(watch),
+                    portal: Box::new(move || portal::Options {
+                        facts: facts.clone(),
+                        setup_file: agent_log::beside(portal::setup::FILE),
+                        ..portal::Options::default()
+                    }),
                     ..kde::Options::default()
                 };
                 let (capture, tamper) = kde::agent_capture(tokens.clone(), options);
@@ -152,7 +160,7 @@ impl LinuxPlatform {
                     foreground: Box::new(kde::front::agent_foreground(
                         kde::front::Options::default(),
                     )),
-                    session: session_state(kind, Some(watch)).0,
+                    session,
                     tamper: Box::new(tamper),
                 };
             }

@@ -3,6 +3,9 @@
 //! by the agent's helper process ([`super::helper`]), which the portal can
 //! look into, and not by the agent.
 //!
+//! The first call has the bus start the portal, which is not running until
+//! some program needs it. Then:
+//!
 //! ```text
 //! helper                                  xdg-desktop-portal
 //!   │ CreateSession ─────────────────────────▶│
@@ -39,7 +42,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use zbus::names::{BusName, InterfaceName, OwnedUniqueName};
+use zbus::names::{InterfaceName, OwnedUniqueName, WellKnownName};
 use zbus::zvariant::{Dict, ObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, MessageStream};
 
@@ -50,6 +53,16 @@ use super::wire::End;
 /// How long a call, or a request that needs no person, may take to
 /// answer.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How the helper hears of a share's steps while it is being made.
+pub trait Steps {
+    /// `Start` is about to be called: until then nobody has been asked
+    /// anything. `portal` is the version of the portal's interface.
+    fn asking(&mut self, portal: u32);
+    /// `Start` succeeded, and gave this token for next time (`None`: the
+    /// desktop won't remember). What comes after can still fail.
+    fn approved(&mut self, token: Option<String>);
+}
 
 fn failed(what: &str, e: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(format!("{what}: {e}"))
@@ -82,8 +95,6 @@ fn call_error(what: &str, e: zbus::Error) -> PortalError {
 pub struct Share {
     /// The monitors shared, as the portal listed them.
     pub streams: Vec<Stream>,
-    /// The restore token for next time, if the desktop will remember.
-    pub token: Option<String>,
     /// The PipeWire connection the streams are read from. Taken by the
     /// reader.
     pub remote: Option<OwnedFd>,
@@ -96,7 +107,6 @@ impl std::fmt::Debug for Share {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Share")
             .field("streams", &self.streams)
-            .field("token", &self.token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -201,15 +211,23 @@ impl Portal {
         proto::handle_token(self.pid, self.next.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// The bus connection that owns the portal's name now.
+    /// The bus connection that owns the portal's name, started if nobody
+    /// does yet: the portal is a service of the user's that runs from the
+    /// first call to it on, and asking who owns a name is no such call.
     async fn owner(&self) -> Result<OwnedUniqueName, PortalError> {
         let bus = zbus::fdo::DBusProxy::new(&self.conn)
             .await
             .map_err(|e| PortalError::NoBus(e.to_string()))?;
-        let name = BusName::try_from(proto::BUS_NAME).map_err(|e| failed("bus name", e))?;
-        bus.get_name_owner(name)
-            .await
-            .map_err(|e| PortalError::NoPortal(format!("nothing owns {}: {e}", proto::BUS_NAME)))
+        let name = WellKnownName::try_from(proto::BUS_NAME).map_err(|e| failed("bus name", e))?;
+        // The answer comes once it has its name. An error is not the end: a
+        // portal that was started by hand is there without a service file.
+        let started = bus.start_service_by_name(name.clone(), 0).await;
+        let owner = bus.get_name_owner(name.into()).await;
+        owner.map_err(|nobody| match started {
+            Err(zbus::fdo::Error::ServiceUnknown(why)) => PortalError::NoPortal(why),
+            Err(e) => failed("starting the portal", e),
+            Ok(_) => PortalError::NoPortal(format!("nothing owns {}: {nobody}", proto::BUS_NAME)),
+        })
     }
 
     async fn property(&self, name: &str) -> Result<OwnedValue, PortalError> {
@@ -346,12 +364,11 @@ impl Portal {
     /// Share every monitor. With `restore_token` the desktop restores the
     /// earlier grant without asking, if it still can; otherwise, or
     /// without one, it shows its dialog and this waits for the person, for
-    /// as long as it takes. `asking` runs just before `Start` is called:
-    /// until then nobody has been asked anything.
+    /// as long as it takes. `steps` hears how it goes.
     pub async fn share(
         &self,
         restore_token: Option<&str>,
-        asking: impl FnOnce(),
+        steps: &mut impl Steps,
     ) -> Result<Share, PortalError> {
         let owner = self.owner().await?;
         let version = self.number("version").await?;
@@ -396,11 +413,11 @@ impl Portal {
                 version,
                 cursors,
                 restore_token,
-                asking,
+                steps,
                 &mut owner_changed,
             )
             .await;
-        let (streams, token, remote) = match started {
+        let (streams, remote) = match started {
             Ok(s) => s,
             Err(e) => {
                 self.close_session(&session).await;
@@ -409,7 +426,6 @@ impl Portal {
         };
         Ok(Share {
             streams,
-            token,
             remote: Some(remote),
             session,
             closed,
@@ -425,9 +441,9 @@ impl Portal {
         version: u32,
         cursors: u32,
         restore_token: Option<&str>,
-        asking: impl FnOnce(),
+        steps: &mut impl Steps,
         owner_changed: &mut MessageStream,
-    ) -> Result<(Vec<Stream>, Option<String>, OwnedFd), PortalError> {
+    ) -> Result<(Vec<Stream>, OwnedFd), PortalError> {
         let token = self.token();
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("handle_token", Value::from(token.as_str()));
@@ -455,7 +471,7 @@ impl Portal {
         let token = self.token();
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("handle_token", Value::from(token.as_str()));
-        asking();
+        steps.asking(version);
         // No parent window: the agent has none.
         let results = self
             .request(
@@ -467,6 +483,8 @@ impl Portal {
                 owner_changed,
             )
             .await?;
+        // At once: the person has answered, whatever happens from here on.
+        steps.approved(string_in(&results, "restore_token").filter(|t| !t.is_empty()));
         let streams = results
             .get("streams")
             .map(|v| streams_from(v))
@@ -474,8 +492,6 @@ impl Portal {
         if streams.is_empty() {
             return Err(failed("Start", "the answer lists no streams"));
         }
-        let new_token = string_in(&results, "restore_token").filter(|t| !t.is_empty());
-
         let options: HashMap<&str, Value<'_>> = HashMap::new();
         let reply = self
             .conn
@@ -492,7 +508,7 @@ impl Portal {
             .body()
             .deserialize()
             .map_err(|e| failed("OpenPipeWireRemote", e))?;
-        Ok((streams, new_token, fd.into()))
+        Ok((streams, fd.into()))
     }
 
     /// A stream that yields when the portal's name changes hands.

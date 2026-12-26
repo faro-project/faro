@@ -15,16 +15,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::dbus::{portal_helper, wait_until, Bus, Dialog, FakePortal, Monitor, Stranger};
+use common::dbus::{
+    portal_helper, wait_until, Bus, Dialog, FakeNotifications, FakePortal, Monitor, Stranger,
+};
+use common::login1::{FakeLogind, Session};
 use common::shell::{FakeShell, Impostor, MUTTER_NAMES};
 use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
     TamperSignals, DISPLAY_FAIL_AFTER,
 };
 use faro_platform_linux::pixels::Scaled;
+use faro_platform_linux::portal::notice::Notice;
+use faro_platform_linux::portal::rules::LostAfter;
 use faro_platform_linux::portal::{
     agent_capture, proto, FrameReader, Options, Outputs, PortalCapture, PortalTamper,
 };
+use faro_platform_linux::session::{self, LogindSessionState};
 use zeroize::Zeroizing;
 
 const LEFT: Monitor = Monitor {
@@ -111,7 +117,10 @@ fn backend(bus: &Bus, held: Option<&str>, change: impl FnOnce(&mut Options)) -> 
                 }) as Box<dyn FrameReader>)
             }
         }),
-        token_lost_after: Duration::from_millis(300),
+        lost_after: LostAfter {
+            unchanged: Duration::from_millis(300),
+            ..LostAfter::default()
+        },
         ..Options::default()
     };
     change(&mut options);
@@ -718,14 +727,383 @@ fn the_backend_waits_for_the_service_s_token_before_asking() {
             ..Options::default()
         },
     );
-    // The service hasn't said yet: the portal is not asked.
-    std::thread::sleep(Duration::from_millis(500));
+    // The service hasn't said yet: the portal is not asked, however long
+    // that takes. There may be no service, or none that is enrolled.
+    std::thread::sleep(Duration::from_secs(17));
     assert_eq!(portal.with(|s| s.selected.len()), 0);
     tokens.service_said(Some("held".to_owned()));
     wait_until("the share is restored", || {
         capture.permission_state() == PermissionState::Granted
     });
     assert_eq!(portal.with(|s| s.dialogs), 0);
+}
+
+/// The desktop forgets the approval when it is asked with a token, and
+/// remembers it again with its answer.
+#[test]
+fn a_restore_under_way_is_let_finish_when_the_agent_stops() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| {
+        s.valid_tokens.insert("held".to_owned());
+        s.slow_restore = Duration::from_millis(500);
+    });
+    let b = backend(&bus, Some("held"), |o| o.lost_after = LostAfter::default());
+    wait_until("the desktop is asked", || portal.with(|s| s.shares) == 1);
+    let tokens = b.tokens.clone();
+    let started = Instant::now();
+    drop(b);
+    assert!(started.elapsed() < Duration::from_millis(1400));
+    assert_eq!(tokens.take_outgoing(), Some(Some("token-1".to_owned())));
+}
+
+#[test]
+fn a_share_that_cannot_be_opened_keeps_the_approval() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.no_remote = true);
+    let mut b = backend(&bus, None, |o| o.capture_retries_after = Duration::ZERO);
+    wait_until("the token is kept", || {
+        b.tokens.current() == Some(Some("token-1".to_owned()))
+    });
+    fails_with(&mut b, "OpenPipeWireRemote");
+    assert_eq!(b.capture.permission_state(), PermissionState::Granted);
+    // It is good for the next try: nobody is asked again.
+    portal.with(|s| {
+        s.no_remote = false;
+        s.dialog = Dialog::Wait;
+    });
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    assert_eq!(portal.with(|s| s.dialogs), 1);
+    assert!(b.tamper.poll().is_empty());
+}
+
+/// Without a token a restore on purpose would bring the dialog back every
+/// four hours.
+#[test]
+fn a_share_without_a_token_is_not_closed_on_purpose() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.version = 3);
+    let mut b = backend(&bus, None, |o| {
+        o.restore_check_every = Duration::from_millis(100);
+    });
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(portal.with(|s| (s.shares, s.dialogs, s.closed)), (1, 1, 0));
+}
+
+/// Not a test: the portal that a call starts.
+#[test]
+#[ignore = "the process of a portal that the bus starts"]
+fn activatable_portal() {
+    FakePortal::serve_the_bus_that_started_it(&[LEFT]);
+}
+
+#[test]
+fn a_portal_that_is_not_running_is_started() {
+    let services = [(proto::BUS_NAME, "activatable_portal")];
+    let Some(bus) = Bus::start_with(&services) else {
+        return;
+    };
+    let mut b = backend(&bus, None, |_| ());
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+}
+
+/// A capture that is due doesn't wait for the next try's turn.
+#[test]
+fn a_capture_brings_the_next_try_forward() {
+    let Some(bus) = Bus::start() else { return };
+    let mut b = backend(&bus, Some("held"), |o| {
+        o.capture_retries_after = Duration::from_millis(300);
+    });
+    // Three failures: the next try is twenty seconds away.
+    for _ in 0..3 {
+        fails_with(&mut b, "no screen-cast portal");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.valid_tokens.insert("held".to_owned()));
+    assert_eq!(reds(&b.frames()), vec![41]);
+}
+
+// ---- A session that is locked ----
+
+/// A GNOME session that can be locked, and what reads it.
+struct Desk {
+    rt: tokio::runtime::Runtime,
+    _system: Bus,
+    logind: FakeLogind,
+    shell: FakeShell,
+    state: LogindSessionState,
+}
+
+impl Desk {
+    fn start(bus: &Bus, locked: bool) -> Desk {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let system = Bus::start().expect("a system bus");
+        let logind = rt.block_on(async {
+            let l = FakeLogind::start(&system.address).await;
+            l.already(Session::new("c1", 1000, "member", "wayland").with("LockedHint", locked));
+            l
+        });
+        let shell = FakeShell::start_as(bus, false, |s| {
+            s.locked = locked;
+            s.monitors = vec![LEFT.position];
+            s.gnome_version = Some("46.0".into());
+        });
+        let me = vec![std::env::current_exe().expect("this program")];
+        let options = session::Options {
+            system_address: Some(system.address.clone()),
+            session_address: Some(bus.address.clone()),
+            ..session::Options::new(session::Desktop::Gnome(me))
+        };
+        let state = LogindSessionState::start("c1", options).expect("a session id");
+        Desk {
+            rt,
+            _system: system,
+            logind,
+            shell,
+            state,
+        }
+    }
+
+    fn set(&self, locked: bool) {
+        self.shell.with(|s| s.locked = locked);
+        let hint = [("LockedHint", locked.into())];
+        self.rt.block_on(self.logind.change("c1", &hint));
+    }
+
+    /// The backend in this session, which is read every two seconds, as the
+    /// agent does.
+    fn backend(&self, bus: &Bus, held: Option<&str>, change: impl FnOnce(&mut Options)) -> Backend {
+        backend(bus, held, |o| {
+            o.facts = self.state.facts();
+            with_outputs(o);
+            change(o);
+        })
+    }
+}
+
+#[test]
+fn a_lock_ends_the_share_and_an_unlock_restores_it() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let desk = Desk::start(&bus, false);
+    let mut b = desk.backend(&bus, None, |_| ());
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+
+    // As GNOME does it: the share ends first, and the lock shows a moment
+    // later. Asking behind the lock would cost the approval.
+    portal.with(|s| s.dialog = Dialog::Wait);
+    portal.stop_sharing();
+    std::thread::sleep(Duration::from_millis(400));
+    desk.set(true);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(portal.with(|s| s.selected.len()), 1, "nothing is asked");
+    // A capture asked for all the same fails at once.
+    let started = Instant::now();
+    assert!(b.capture.capture_all_displays().is_err());
+    assert!(started.elapsed() < Duration::from_millis(500));
+
+    desk.set(false);
+    wait_until("the unlock is seen", || !desk.state.facts().locked());
+    let unlocked = Instant::now();
+    // The first capture waits for the share.
+    assert_eq!(reds(&b.frames()), vec![41]);
+    assert!(unlocked.elapsed() < Duration::from_secs(1));
+    assert_eq!(portal.with(|s| s.dialogs), 1, "only the first time");
+    assert!(b.tamper.poll().is_empty());
+}
+
+#[test]
+fn an_agent_that_starts_behind_a_lock_waits_for_the_unlock() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| {
+        s.valid_tokens.insert("held".to_owned());
+        s.dialog = Dialog::Wait;
+    });
+    let desk = Desk::start(&bus, true);
+    let mut b = desk.backend(&bus, Some("held"), |_| ());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(portal.with(|s| s.selected.len()), 0);
+    desk.set(false);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    assert_eq!(portal.with(|s| s.dialogs), 0);
+    assert!(b.tamper.poll().is_empty());
+}
+
+#[test]
+fn a_share_is_not_closed_on_purpose_behind_a_lock() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let desk = Desk::start(&bus, false);
+    let mut b = desk.backend(&bus, None, |o| {
+        o.restore_check_every = Duration::from_secs(3);
+    });
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    // A desktop whose lock leaves the share open.
+    desk.set(true);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(portal.with(|s| (s.shares, s.closed)), (1, 0));
+    desk.set(false);
+    wait_until("it is restored on purpose", || {
+        portal.with(|s| (s.shares, s.closed)) == (2, 1)
+    });
+    assert_eq!(portal.with(|s| s.dialogs), 1);
+}
+
+/// Nobody can answer a dialog behind a lock.
+#[test]
+fn a_lost_token_is_not_counted_behind_a_lock() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let desk = Desk::start(&bus, false);
+    let mut b = desk.backend(&bus, Some("stale"), |o| {
+        o.lost_after.unchanged = Duration::from_secs(5);
+    });
+    portal.wait_for_dialog();
+    desk.set(true);
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(b.tamper.poll().is_empty());
+    desk.set(false);
+    let mut signals = Vec::new();
+    wait_until("the lost token is reported", || {
+        signals.extend(b.tamper.poll());
+        !signals.is_empty()
+    });
+    assert_eq!(signals, vec![TamperSignal::WaylandTokenLost]);
+}
+
+// ---- A desktop that changed ----
+
+fn soon(o: &mut Options) {
+    with_outputs(o);
+    o.lost_after = LostAfter {
+        unchanged: Duration::from_millis(300),
+        changed: Duration::from_secs(3),
+    };
+}
+
+/// How long until a stale token is reported, by an agent that starts with
+/// what an earlier one remembered in `file`.
+fn reported_after(bus: &Bus, portal: &FakePortal, file: &std::path::Path) -> Duration {
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let mut b = backend(bus, Some("stale"), |o| {
+        soon(o);
+        o.setup_file = Some(file.to_owned());
+    });
+    portal.wait_for_dialog();
+    let asked = Instant::now();
+    wait_until("the lost token is reported", || {
+        b.tamper.poll() == [TamperSignal::WaylandTokenLost]
+    });
+    let took = asked.elapsed();
+    drop(b);
+    portal.with(|s| s.dialog = Dialog::Approve);
+    took
+}
+
+#[test]
+fn a_token_refused_after_a_change_of_the_desktops_has_longer() {
+    let Some(bus) = Bus::start() else { return };
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let file = dir.path().join("screen-share.json");
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let shell = FakeShell::start_as(&bus, false, |s| {
+        s.monitors = vec![LEFT.position];
+        s.gnome_version = Some("46.0".into());
+    });
+    let long = Duration::from_secs(3);
+    // Nothing is known of an earlier share: no reason to wait.
+    assert!(reported_after(&bus, &portal, &file) < long);
+
+    let share = || {
+        let mut b = backend(&bus, None, |o| {
+            soon(o);
+            o.setup_file = Some(file.clone());
+        });
+        b.frames_soon();
+        wait_until("it is remembered", || file.exists());
+    };
+    share();
+    assert!(reported_after(&bus, &portal, &file) < long);
+    for change in [
+        &|| shell.with(|s| s.monitors.push(RIGHT.position)),
+        &|| shell.with(|s| s.gnome_version = Some("46.1".into())),
+        &|| portal.with(|s| s.version = 6),
+    ] as [&dyn Fn(); 3]
+    {
+        change();
+        assert!(reported_after(&bus, &portal, &file) >= long);
+        // Approved in time: nobody is told.
+        std::fs::remove_file(&file).expect("what was remembered");
+        share();
+        assert!(reported_after(&bus, &portal, &file) < long);
+    }
+}
+
+#[test]
+fn an_approval_within_the_time_is_not_reported() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let shell = FakeShell::start_as(&bus, false, |s| s.monitors = vec![LEFT.position]);
+    let mut b = backend(&bus, None, soon);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    // Docked: another monitor, and the desktop wants to be asked again.
+    shell.with(|s| s.monitors.push(RIGHT.position));
+    portal.with(|s| {
+        s.monitors.push(RIGHT);
+        s.valid_tokens.clear();
+        s.dialog = Dialog::Wait;
+    });
+    portal.stop_sharing();
+    portal.wait_for_dialog();
+    std::thread::sleep(Duration::from_millis(1500));
+    portal.answer(true);
+    assert_eq!(reds(&b.frames_soon()), vec![41, 42]);
+    std::thread::sleep(Duration::from_secs(3));
+    let signals = b.tamper.poll();
+    assert!(!signals.contains(&TamperSignal::WaylandTokenLost));
+}
+
+// ---- What the member is told ----
+
+#[test]
+fn the_member_is_told_what_the_dialog_is() {
+    let Some(bus) = Bus::start() else { return };
+    let desktop = FakeNotifications::start(&bus);
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    let shell = FakeShell::start_as(&bus, false, |s| s.monitors = vec![LEFT.position]);
+    portal.with(|s| s.dialog = Dialog::Wait);
+    let mut b = backend(&bus, None, soon);
+    portal.wait_for_dialog();
+    let (asking, _) = Notice::Asking.words();
+    assert_eq!(desktop.headings(), [asking], "before the dialog shows");
+    portal.answer(true);
+    assert_eq!(reds(&b.frames_soon()), vec![41]);
+    wait_until("it is taken away", || desktop.with(|t| t.closed == [1]));
+
+    // One screen of two is shared: said once, however often it is seen.
+    shell.with(|s| s.monitors.push(RIGHT.position));
+    let (left_out, _) = Notice::LeftOut.words();
+    wait_until("a monitor is left out", || {
+        desktop.headings() == [asking, left_out]
+    });
+    std::thread::sleep(LOOKED_AGAIN);
+
+    // The approval is lost.
+    portal.with(|s| s.valid_tokens.clear());
+    portal.stop_sharing();
+    let (again, _) = Notice::AskingAgain.words();
+    wait_until("the desktop asks again", || desktop.headings().len() == 3);
+    assert_eq!(desktop.with(|t| t.shown[2].clone()), (again.to_owned(), 2));
 }
 
 // ---- The helper process ----
@@ -840,11 +1218,11 @@ fn a_helper_that_says_nonsense_is_a_share_that_failed() {
         // to read it from; the dialog twice.
         ("printf '\\004\\001' >&0; exec sleep 60", "out of turn"),
         (
-            "printf '\\001' >&0; printf '\\002\\000\\000' >&0; exec sleep 60",
-            "no PipeWire connection",
+            "printf '\\001\\005\\000\\000\\000' >&0; printf '\\002\\000' >&0; exec sleep 60",
+            "out of turn",
         ),
         (
-            "printf '\\001' >&0; printf '\\001' >&0; exec sleep 60",
+            "printf '\\001\\005\\000\\000\\000' >&0; printf '\\001\\005\\000\\000\\000' >&0; exec sleep 60",
             "out of turn",
         ),
     ] {
@@ -854,6 +1232,12 @@ fn a_helper_that_says_nonsense_is_a_share_that_failed() {
         assert_eq!(b.capture.permission_state(), PermissionState::NotDetermined);
         assert_eq!(b.tokens.take_outgoing(), None, "{script}");
     }
+    // Approved, and then no share.
+    let script = "printf '\\001\\005\\000\\000\\000' >&0; printf '\\005\\001\\001\\000t' >&0; \
+                  printf '\\002\\000' >&0; exec sleep 60";
+    let mut b = backend(&bus, Some("kept"), |o| instead(o, script));
+    fails_with(&mut b, "no PipeWire connection");
+    assert_eq!(b.reading.opened.load(Ordering::SeqCst), 0);
 }
 
 #[test]

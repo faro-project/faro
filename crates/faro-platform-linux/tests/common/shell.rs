@@ -58,6 +58,8 @@ pub struct State {
     pub watchers: Vec<String>,
     /// app id, app name, title, pid of the window in front.
     pub focus: (String, String, String, u32),
+    /// GNOME's own version, if the shell says it.
+    pub gnome_version: Option<String>,
     /// Where each monitor is in the layout (Mutter's logical monitors).
     pub monitors: Vec<(i32, i32)>,
     /// Milliseconds without input.
@@ -151,6 +153,20 @@ impl Extensions {
             }
         }
         Ok(info)
+    }
+}
+
+/// The shell itself, of which only the version is asked.
+struct Shell {
+    state: Shared,
+}
+
+#[zbus::interface(name = "org.gnome.Shell")]
+impl Shell {
+    #[zbus(property)]
+    fn shell_version(&self) -> zbus::fdo::Result<String> {
+        let version = self.state.lock().unwrap().gnome_version.clone();
+        version.ok_or_else(|| zbus::fdo::Error::UnknownProperty("ShellVersion".into()))
     }
 }
 
@@ -342,6 +358,12 @@ impl FakeShell {
                 .serve_at(
                     gnome::SHELL_PATH,
                     Extensions {
+                        state: state.clone(),
+                    },
+                )?
+                .serve_at(
+                    gnome::SHELL_PATH,
+                    Shell {
                         state: state.clone(),
                     },
                 )?

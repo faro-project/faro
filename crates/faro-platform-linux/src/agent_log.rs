@@ -31,6 +31,12 @@ pub fn path() -> Option<PathBuf> {
     path_for(&exe, home, io::stderr().is_terminal())
 }
 
+/// Where the agent of this process keeps another file, `name`: beside its
+/// log, if it has one.
+pub fn beside(name: &str) -> Option<PathBuf> {
+    Some(path()?.with_file_name(name))
+}
+
 /// Open the log, making its directory if needed. A home that isn't there is
 /// not made.
 pub fn open(log: &Path) -> io::Result<RotatingFile> {

@@ -30,7 +30,9 @@
 //! * **L1.** Run it, share, run it again: no dialog the second time? Then
 //!   again after logging out and in, after a reboot, after docking or
 //!   plugging in a monitor, after a desktop update. A dialog that comes
-//!   back prints `tamper: [WaylandTokenLost]`.
+//!   back prints `tamper: [WaylandTokenLost]`. The probe doesn't know of
+//!   a lock: locking the screen while it runs loses GNOME's approval
+//!   (`rigs/gnome-share.sh` tries the agent, which waits).
 //! * **L4.** Leave it running (`--repeat 600 --interval 60`) and watch the
 //!   desktop's "screen is being shared" indicator and this process's CPU
 //!   and memory. Press Stop in the indicator: the share should come back

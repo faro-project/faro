@@ -603,6 +603,24 @@ mod backend {
                 .map_err(|e| NotAsked::Other(format!("GetCurrentState: {e}")))?;
             Ok(logical.into_iter().map(|m| (m.0, m.1)).collect())
         }
+
+        /// The version of the shell that [`Self::positions`] last asked, as
+        /// it gives it ("46.0"). `None` when it doesn't say.
+        pub(crate) async fn shell_version(&self) -> Option<String> {
+            let (conn, shell) = (self.conn.as_ref()?, self.shell.as_ref()?);
+            let answer = conn
+                .call_method(
+                    Some(shell.as_str()),
+                    SHELL_PATH,
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &(SHELL_NAME, "ShellVersion"),
+                )
+                .await
+                .ok()?;
+            let version: OwnedValue = answer.body().deserialize().ok()?;
+            String::try_from(version).ok()
+        }
     }
 
     /// Whether an error from a call to a connection's own address says that

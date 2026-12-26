@@ -29,6 +29,7 @@ use faro_ipc::{
 use faro_platform::{AgentPlatform, RestoreTokens, TamperSignal};
 use faro_platform_linux::gnome::{agent_foreground, Options as GnomeOptions};
 use faro_platform_linux::pipewire::Reader;
+use faro_platform_linux::portal::rules::LostAfter;
 use faro_platform_linux::portal::{agent_capture, FrameReader, Options};
 use faro_platform_linux::unavailable::NoSession;
 
@@ -141,7 +142,10 @@ async fn agent_and_service(bus: &Bus, pipewire: &Daemon, portal: &FakePortal, sh
                     Reader::open(fd, nodes).map(|r| Box::new(r) as Box<dyn FrameReader>)
                 }
             }),
-            token_lost_after: Duration::from_millis(300),
+            lost_after: LostAfter {
+                unchanged: Duration::from_millis(300),
+                ..LostAfter::default()
+            },
             ..Options::default()
         },
     );
