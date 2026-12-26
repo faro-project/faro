@@ -19,7 +19,8 @@
 //!   and once more when another one is in front by then. The agent asks for
 //!   the app and then for the title, and gets both from that reading.
 //! * **Behind a lock:** neither. `_NET_ACTIVE_WINDOW` goes on naming the
-//!   window under a screen locker.
+//!   window under a screen locker. A lock that the service doesn't believe
+//!   hides nothing ([`SessionFacts::hides_windows`]).
 //! * **The browser's address:** not read here. It comes through the
 //!   accessibility bus (LINUX.md §7.2), which isn't built, so a browser in
 //!   front has no address and blocking's layer 2 doesn't see it.
@@ -189,7 +190,8 @@ impl X11Foreground {
         }
     }
 
-    /// Tell nothing while the session of `facts` is locked.
+    /// Tell nothing behind a lock of the session of `facts`
+    /// ([`SessionFacts::hides_windows`]).
     pub fn with_facts(mut self, facts: SessionFacts) -> Self {
         self.facts = facts;
         self
@@ -202,7 +204,7 @@ impl X11Foreground {
     }
 
     fn focus(&self) -> Option<Focus> {
-        if self.facts.now().behind_lock() {
+        if self.facts.hides_windows() {
             return None;
         }
         self.display.with(|x| focus(x)).ok().flatten()
@@ -220,7 +222,7 @@ impl ForegroundInfo for X11Foreground {
 
     fn window_title(&self) -> Option<String> {
         match self.pair.take() {
-            Some(_) if self.facts.now().behind_lock() => None,
+            Some(_) if self.facts.hides_windows() => None,
             Some(kept) => kept,
             None => self.focus()?.window_title(),
         }

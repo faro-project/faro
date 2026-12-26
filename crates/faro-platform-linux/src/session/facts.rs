@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use faro_platform::{Frame, PermissionState, ScreenCapture};
 use tokio::sync::watch;
 
 use super::state::{real_clock, Clock, Side};
@@ -32,12 +33,29 @@ impl Moment {
         !self.behind_lock() && !self.asleep
     }
 
-    /// Nobody can see the desktop: it is locked, or its lock screen or
-    /// screen saver covers it. What is behind that isn't in use, so no app
-    /// and no title are told ([`crate::front`]).
+    /// Nobody can see the desktop, by what the session says of itself: it is
+    /// locked, or its lock screen or screen saver covers it. Whether that is
+    /// believed is another matter: [`SessionFacts::hides_windows`].
     pub fn behind_lock(self) -> bool {
         self.locked || self.shield_up
     }
+}
+
+/// Requests for a picture behind a lock that go on for this long are no
+/// request that crossed the news of the lock on its way: the agent sees a
+/// lock within [`super::POLL`] and tells the service at once.
+const NO_ACCIDENT_MS: u64 = 10_000;
+/// How long after the last such request the lock stays disbelieved: longer
+/// than the longest time between two (15 minutes, faro-core's
+/// `scheduler.rs`).
+const DISBELIEVED_MS: u64 = 16 * 60_000;
+
+/// When the service asked for pictures behind a lock: the first and the last
+/// request of a row in which none is [`DISBELIEVED_MS`] after the one before.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    first_ms: u64,
+    last_ms: u64,
 }
 
 struct Told {
@@ -45,6 +63,7 @@ struct Told {
     /// The time in use up to `since`.
     in_use_ms: u64,
     since_ms: u64,
+    asked: Option<Asked>,
 }
 
 /// How far the reading has come: for each side ([`Side`]), the last request
@@ -95,6 +114,7 @@ impl SessionFacts {
                 moment: Moment::default(),
                 in_use_ms: 0,
                 since_ms,
+                asked: None,
             }),
             changed: watch::channel(Moment::default()).0,
             asked: watch::channel(1).0,
@@ -118,6 +138,52 @@ impl SessionFacts {
 
     pub fn awake(&self) -> bool {
         !self.now().asleep
+    }
+
+    /// Whether the app in front and its title are to be kept back
+    /// ([`crate::front`]): behind a lock, or a lock screen or screen saver,
+    /// that the service believes.
+    ///
+    /// The session's own word for a lock can be false (LINUX.md §7.3), so
+    /// the service stops believing one while the computer is in use, and
+    /// asks for pictures again (`lock_claim.rs` in faro-service). A picture
+    /// is rated by the app and the title that come with it, so they must
+    /// come back with it. The agent isn't told in words that a lock is
+    /// disbelieved, but it need not be: the service asks for no pictures
+    /// behind a lock it believes. Only one or two requests can cross the
+    /// news of a lock on their way, and they don't count
+    /// ([`NO_ACCIDENT_MS`]). The row goes on over an unlock, because a false
+    /// lock can be let go and taken again every few seconds.
+    ///
+    /// What that costs: for up to [`DISBELIEVED_MS`] after the last request,
+    /// a real lock that follows a disbelieved one hides nothing either.
+    pub fn hides_windows(&self) -> bool {
+        let told = self.lock();
+        if !told.moment.behind_lock() {
+            return false;
+        }
+        let now = (self.0.clock)().monotonic_ms;
+        !told.asked.is_some_and(|a| {
+            a.last_ms - a.first_ms >= NO_ACCIDENT_MS
+                && now.saturating_sub(a.last_ms) < DISBELIEVED_MS
+        })
+    }
+
+    /// The service has asked for a picture ([`AskedCapture`]).
+    fn picture_asked(&self) {
+        let mut told = self.lock();
+        if !told.moment.behind_lock() {
+            return;
+        }
+        let now = (self.0.clock)().monotonic_ms;
+        let first_ms = told
+            .asked
+            .filter(|a| now.saturating_sub(a.last_ms) < DISBELIEVED_MS)
+            .map_or(now, |a| a.first_ms);
+        told.asked = Some(Asked {
+            first_ms,
+            last_ms: now.max(first_ms),
+        });
     }
 
     /// Whether anybody reads the session at all.
@@ -194,25 +260,121 @@ impl SessionFacts {
     }
 }
 
+/// A capture backend whose every use is noted in the session's facts, for
+/// [`SessionFacts::hides_windows`]: the agent captures only when the service
+/// asks. Each desktop's backend is wrapped in one
+/// ([`crate::LinuxPlatform::agent_platform`]).
+pub struct AskedCapture<C> {
+    capture: C,
+    facts: SessionFacts,
+}
+
+impl<C> AskedCapture<C> {
+    pub fn new(capture: C, facts: SessionFacts) -> Self {
+        AskedCapture { capture, facts }
+    }
+
+    /// The backend itself.
+    pub fn inner(&self) -> &C {
+        &self.capture
+    }
+}
+
+impl<C: ScreenCapture> ScreenCapture for AskedCapture<C> {
+    fn capture_all_displays(&mut self) -> faro_platform::Result<Vec<Frame>> {
+        // Before the attempt: one that fails was asked for all the same.
+        self.facts.picture_asked();
+        self.capture.capture_all_displays()
+    }
+
+    fn permission_state(&self) -> PermissionState {
+        self.capture.permission_state()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::Clocks;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    fn by_hand() -> (Arc<AtomicU64>, SessionFacts) {
+        let ms = Arc::new(AtomicU64::new(5_000));
+        let clock: Clock = {
+            let ms = ms.clone();
+            Arc::new(move || Clocks {
+                monotonic_ms: ms.load(Ordering::Relaxed),
+                boottime_ms: 0,
+            })
+        };
+        (ms, SessionFacts::new(clock, false))
+    }
+
+    /// What the service does with a lock it believes, and with one it
+    /// doesn't, decides whether the window behind it is told.
+    #[test]
+    fn a_lock_behind_which_pictures_are_asked_for_hides_nothing() {
+        const MINUTE: u64 = 60_000;
+        let locked = Moment {
+            locked: true,
+            ..Moment::default()
+        };
+        let blank = Moment {
+            shield_up: true,
+            ..Moment::default()
+        };
+        for lock in [locked, blank] {
+            let (ms, facts) = by_hand();
+            let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
+            // Pictures of an unlocked screen say nothing of a lock.
+            for _ in 0..5 {
+                facts.picture_asked();
+                pass(MINUTE);
+            }
+            assert!(!facts.hides_windows());
+            facts.set(lock);
+            assert!(facts.hides_windows());
+            // Two that crossed the news of the lock.
+            facts.picture_asked();
+            pass(3_000);
+            facts.picture_asked();
+            pass(2 * 60 * MINUTE);
+            assert!(facts.hides_windows());
+            // The service doesn't believe it, at its slowest.
+            facts.picture_asked();
+            assert!(facts.hides_windows(), "one alone, after hours");
+            for _ in 0..5 {
+                pass(15 * MINUTE);
+                facts.picture_asked();
+                assert!(!facts.hides_windows());
+            }
+            // It does again: no more requests.
+            pass(16 * MINUTE);
+            assert!(facts.hides_windows());
+        }
+    }
+
+    /// A script that takes the lock for a few seconds at a time.
+    #[test]
+    fn letting_go_of_a_disbelieved_lock_for_a_moment_changes_nothing() {
+        let (ms, facts) = by_hand();
+        let locked = Moment {
+            locked: true,
+            ..Moment::default()
+        };
+        for round in 0..100 {
+            facts.set(locked);
+            ms.fetch_add(4_000, Ordering::Relaxed);
+            facts.picture_asked();
+            assert_eq!(facts.hides_windows(), round < 2, "round {round}");
+            facts.set(Moment::default());
+            ms.fetch_add(1_000, Ordering::Relaxed);
+        }
+    }
+
     #[test]
     fn only_time_in_use_counts() {
-        let ms = Arc::new(AtomicU64::new(5_000));
-        let facts = SessionFacts::new(
-            {
-                let ms = ms.clone();
-                Arc::new(move || Clocks {
-                    monotonic_ms: ms.load(Ordering::Relaxed),
-                    boottime_ms: 0,
-                })
-            },
-            false,
-        );
+        let (ms, facts) = by_hand();
         let mut changes = facts.changes();
         let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
         let in_use = || facts.time_in_use().as_millis();

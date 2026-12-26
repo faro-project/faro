@@ -587,6 +587,13 @@ fn behind_a_lock_there_is_no_app() {
     assert_eq!(foreground.window_title(), None);
     lock.set(false);
     assert_eq!(foreground.window_title().as_deref(), Some("Diary"));
+    // A false one, once the service captures behind it.
+    lock.set(true);
+    lock.ask_for_a_picture();
+    assert_eq!(foreground.active_app(), None);
+    lock.is_not_believed();
+    assert!(foreground.active_app().is_some());
+    assert_eq!(foreground.window_title().as_deref(), Some("Diary"));
 }
 
 #[test]

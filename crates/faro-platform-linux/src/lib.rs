@@ -130,11 +130,11 @@ impl LinuxPlatform {
                 // The window in front: Faro's Shell extension, which a lock
                 // switches off.
                 let (front, extension_off) = gnome::agent_foreground(gnome::Options {
-                    facts,
+                    facts: facts.clone(),
                     ..gnome::Options::default()
                 });
                 return faro_platform::AgentPlatform {
-                    capture: Box::new(capture),
+                    capture: Box::new(session::AskedCapture::new(capture, facts)),
                     foreground: Box::new(front),
                     session,
                     tamper: Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
@@ -148,6 +148,7 @@ impl LinuxPlatform {
                     facts: facts.clone(),
                     ..kde::front::Options::default()
                 };
+                let asked = facts.clone();
                 let options = kde::Options {
                     watch: Some(watch),
                     portal: Box::new(move || portal::Options {
@@ -159,7 +160,7 @@ impl LinuxPlatform {
                 };
                 let (capture, tamper) = kde::agent_capture(tokens.clone(), options);
                 return faro_platform::AgentPlatform {
-                    capture: Box::new(capture),
+                    capture: Box::new(session::AskedCapture::new(capture, asked)),
                     // The same whether KWin or the portal captures.
                     foreground: Box::new(kde::front::agent_foreground(front)),
                     session,

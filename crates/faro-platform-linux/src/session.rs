@@ -26,6 +26,11 @@
 //!   not one that a program of the member's can put in its place. What bounds
 //!   it is what bounds every lock: the service stops believing one that is
 //!   never idle.
+//! * **The app in front and its title** are kept back behind a lock
+//!   ([`crate::front`]), but no longer than the service believes it: once it
+//!   asks for pictures behind the lock all the same, the window is told
+//!   again ([`SessionFacts::hides_windows`]). So a false lock hides both
+//!   within the same bound.
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
 //!   is idle. On GNOME and KDE the hint is never used for idle time.
@@ -78,7 +83,7 @@ mod facts;
 mod state;
 
 #[cfg(target_os = "linux")]
-pub use facts::{Moment, SessionFacts};
+pub use facts::{AskedCapture, Moment, SessionFacts};
 #[cfg(target_os = "linux")]
 pub use state::{Clock, Desktop, LogindSessionState, Observed, Options, ScreenSavers};
 

@@ -38,7 +38,9 @@
 //!
 //! While the session is locked, or its lock screen or screen saver is up,
 //! there is no app and no title, whatever the desktop goes on saying about
-//! the window behind it. The agent asks for the app and then for the title;
+//! the window behind it; except behind a lock that the service has stopped
+//! believing, because its pictures need them again
+//! (`SessionFacts::hides_windows`). The agent asks for the app and then for the title;
 //! both answers come from one window ([`Pair`]).
 
 use std::path::Path;
@@ -378,7 +380,7 @@ mod worker {
             let focus = self
                 .latest
                 .get()
-                .filter(|f| f.is_window() && !self.facts.now().behind_lock());
+                .filter(|f| f.is_window() && !self.facts.hides_windows());
             self.pair.keep(focus.as_ref().and_then(Focus::window_title));
             let focus = focus?;
             let program = (focus.pid != 0).then(|| Program::of(focus.pid)).flatten();
@@ -387,7 +389,7 @@ mod worker {
 
         fn window_title(&self) -> Option<String> {
             let kept = self.pair.take();
-            if self.facts.now().behind_lock() {
+            if self.facts.hides_windows() {
                 return None;
             }
             kept.unwrap_or_else(|| self.latest.get()?.window_title())

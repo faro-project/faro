@@ -46,6 +46,9 @@ pub use session::X11Session;
 
 use faro_platform::{DisplayHealth, TamperSignal, TamperSignals};
 
+#[cfg(target_os = "linux")]
+use crate::session::AskedCapture;
+
 /// The agent's own tamper signals on X11: a monitor that has failed to
 /// capture [`faro_platform::DISPLAY_FAIL_AFTER`] times in a row while
 /// another captured, reported once as `capture_failing`. Everything else
@@ -86,11 +89,19 @@ pub fn agent_platform(
     display: Display,
     logind_session: Option<&str>,
 ) -> faro_platform::AgentPlatform {
-    let health = DisplayHealth::default();
     let session = X11Session::new(display.clone(), logind_session);
+    agent_platform_with(display, session)
+}
+
+/// The same with a session read in another way (tests).
+#[cfg(target_os = "linux")]
+pub fn agent_platform_with(display: Display, session: X11Session) -> faro_platform::AgentPlatform {
+    let health = DisplayHealth::default();
+    let facts = session.facts();
+    let capture = X11Capture::new(display.clone()).with_health(health.clone());
     faro_platform::AgentPlatform {
-        capture: Box::new(X11Capture::new(display.clone()).with_health(health.clone())),
-        foreground: Box::new(X11Foreground::new(display).with_facts(session.facts())),
+        capture: Box::new(AskedCapture::new(capture, facts.clone())),
+        foreground: Box::new(X11Foreground::new(display).with_facts(facts)),
         session: Box::new(session),
         tamper: Box::new(X11Tamper::new(health)),
     }

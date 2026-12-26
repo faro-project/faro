@@ -2,9 +2,11 @@
 # Runs the service for real in a desktop session on this computer, without
 # touching it: tests/linux_session.rs, which says what is checked.
 #
-#   sudo crates/faro-service/tests/linux_session.sh [x11|kwin|gnome...]
+#   sudo crates/faro-service/tests/linux_session.sh [x11|kwin|gnome|false_lock...]
 #
-# (default: all three). Seven to ten minutes each, one after the other. It
+# (default: the three desktops). Seven to ten minutes each, one after the
+# other. false_lock is an X11 session whose member says that it is locked
+# while they work, and takes a quarter of an hour, or a little more. It
 # builds as whoever runs it, installs the programs in the throwaway copy of
 # the computer that crates/faro-platform-linux/rigs/sandbox.sh makes, and
 # needs what rigs/rig.sh needs. What everything printed is kept in
@@ -24,7 +26,7 @@ if [ "${1:-}" != --inside ]; then
     desktops=("$@")
     [ $# -gt 0 ] || desktops=(x11 kwin gnome)
     for d in "${desktops[@]}"; do
-        case $d in x11 | kwin | gnome) ;; *) echo "no desktop called $d" >&2; exit 2 ;; esac
+        case $d in x11 | kwin | gnome | false_lock) ;; *) echo "no desktop called $d" >&2; exit 2 ;; esac
     done
     # The test first: it builds faro-service again, among crates that have
     # their `dev` features on. The programs must not have them (an agent
@@ -53,7 +55,7 @@ fi
 cp "$RIGS"/*.py "$R/"
 install_programs "$3"
 case $2 in
-x11) install_x_server ;;
+x11 | false_lock) install_x_server ;;
 kwin) allow_capture ;;
 gnome) install_extension ;;
 esac

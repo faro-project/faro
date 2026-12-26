@@ -59,6 +59,8 @@ const SOON: Duration = Duration::from_secs(75);
 /// the shortest), and three times that when nobody has touched the
 /// keyboard for five minutes, as nobody does here.
 const NEXT_CAPTURE: Duration = Duration::from_secs(280);
+/// A lock that somebody works behind is believed for eleven minutes.
+const FALSE_LOCK: Duration = Duration::from_secs(13 * 60);
 /// An absence is reported after 90 s; the rest is for noticing it, sealing
 /// the event and uploading it.
 const ABSENT: Duration = Duration::from_secs(120);
@@ -92,6 +94,69 @@ async fn gnome() {
     the_service_watches_a_session(Desktop::Gnome).await;
 }
 
+/// One command of the member's makes logind say "locked" while they work.
+/// When the service stops believing it, the captures come back, and with
+/// them the app and the title of the window in front. It is believed for
+/// eleven minutes, so this isn't run unless it is asked for.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by tests/linux_session.sh"]
+async fn false_lock() {
+    let rig = Rig::here(Desktop::X11);
+    let _bus = rig.start_system_bus();
+    let address = format!("unix:path={SYSTEM_BUS}");
+    let logind = FakeLogind::start(&address).await;
+    let _systemd = Systemd::start(&address).await;
+    let w = World::new().await;
+    let _clock = keep_time(&w);
+    let (mut service, dev) = rig.enroll(&w).await;
+    let _session = rig.log_in(&logind).await;
+    let first = rig.agent_after(0, SOON).await;
+    let before = rig.captures();
+    until("captures rise", NEXT_CAPTURE, || rig.captures() > before).await;
+
+    step("someone goes on moving the mouse behind a lock that isn't one");
+    let hand = "import ctypes, itertools, time\n\
+                x, t = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')\n\
+                x.XOpenDisplay.restype = ctypes.c_void_p\n\
+                d = ctypes.c_void_p(x.XOpenDisplay(None))\n\
+                for step in itertools.cycle((1, -1)):\n    \
+                t.XTestFakeRelativeMotionEvent(d, step, 0, ctypes.c_ulong(0))\n    \
+                x.XFlush(d)\n    \
+                time.sleep(5)\n";
+    let python = rig.python.clone();
+    let mut hand = rig.as_the_user(&[&python, "-c", hand]);
+    let hint = |locked: bool| [("LockedHint", locked.into())];
+    logind.change(rig.session, &hint(true)).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let paused = rig.captures();
+    until("the lock is disbelieved", FALSE_LOCK, || {
+        rig.log().contains("a locked screen that is in use")
+    })
+    .await;
+    assert_eq!(rig.captures(), paused, "it was believed until then");
+
+    step("a window opened behind it is in the report");
+    let mut window = rig.as_the_user(&["zenity", "--info", "--title", "xxx films", "--text", "x"]);
+    // Two pictures tell the agent that the lock isn't believed; the third
+    // may be asked for in the same moment as the second is answered.
+    until("captures of the window", 4 * NEXT_CAPTURE, || {
+        window.assert_runs("zenity");
+        hand.assert_runs("the hand on the mouse");
+        rig.captures() >= paused + 4
+    })
+    .await;
+    window.stop();
+    service.stop();
+    logind.change(rig.session, &hint(false)).await;
+    let mut service = rig.start_service();
+    rig.agent_after(first, SOON).await;
+    let report = w.report(&dev, SOON).await;
+    assert!(report.counts.low >= 1, "the title: {:?}", report.counts);
+    let apps = report.top_apps.expect("shared");
+    assert!(apps.iter().any(|a| a.name == "zenity"), "{apps:?}");
+    service.stop();
+}
+
 async fn the_service_watches_a_session(desktop: Desktop) {
     let mut rig = Rig::here(desktop);
     let _bus = rig.start_system_bus();
@@ -101,28 +166,7 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     let w = World::new().await;
     let _clock = keep_time(&w);
 
-    step("the installed service waits; the computer is enrolled and approved");
-    std::fs::create_dir_all("/etc/faro").unwrap();
-    // As strict and as quick as the settings may be; and the apps, for the
-    // report to say which one the title was in.
-    let config = "[network]\nendorsement_poll_secs = 1\nupload_interval_secs = 1\n\
-                  heartbeat_secs = 60\n[member_settings]\ncapture_mean_secs = 30\n\
-                  urgency = { low = \"none\", medium = \"urgent\", high = \"urgent\" }\n\
-                  share_top_apps = true\n";
-    std::fs::write("/etc/faro/service.toml", config).unwrap();
-    install_a_domain_list();
-    let mut service = rig.start_service();
-    let code = w.t.enroll_code(&w.member_session).await;
-    let url = w.gate.url();
-    let said = run(Command::new(SERVICE)
-        .args(["enroll", "--instance", url.as_str(), "--code", &code])
-        .args(["--member-key", &w.member_key_id()])
-        .args(["--name", DEVICE_NAME, "--yes", "--no-wait"]));
-    assert!(said.contains("Enrolled as device"), "{said}");
-    let dev = w.adopt_device(tempfile::tempdir().unwrap(), PathBuf::from(STATE));
-    w.endorse(&dev).await;
-    until("the device is active", SOON, || rig.status().is_some()).await;
-
+    let (mut service, dev) = rig.enroll(&w).await;
     step("someone logs in; the service starts an agent in the session");
     let mut session = rig.log_in(&logind).await;
     if desktop == Desktop::Gnome {
@@ -314,6 +358,32 @@ impl Rig {
             dir: var("R").into(),
             python: var("RIG_PYTHON"),
         }
+    }
+
+    /// The service is started, and its computer enrolled and approved.
+    async fn enroll(&self, w: &World) -> (Running, Device) {
+        step("the installed service waits; the computer is enrolled and approved");
+        std::fs::create_dir_all("/etc/faro").unwrap();
+        // As strict and as quick as the settings may be; and the apps, for the
+        // report to say which one the title was in.
+        let config = "[network]\nendorsement_poll_secs = 1\nupload_interval_secs = 1\n\
+                  heartbeat_secs = 60\n[member_settings]\ncapture_mean_secs = 30\n\
+                  urgency = { low = \"none\", medium = \"urgent\", high = \"urgent\" }\n\
+                  share_top_apps = true\n";
+        std::fs::write("/etc/faro/service.toml", config).unwrap();
+        install_a_domain_list();
+        let service = self.start_service();
+        let code = w.t.enroll_code(&w.member_session).await;
+        let url = w.gate.url();
+        let said = run(Command::new(SERVICE)
+            .args(["enroll", "--instance", url.as_str(), "--code", &code])
+            .args(["--member-key", &w.member_key_id()])
+            .args(["--name", DEVICE_NAME, "--yes", "--no-wait"]));
+        assert!(said.contains("Enrolled as device"), "{said}");
+        let dev = w.adopt_device(tempfile::tempdir().unwrap(), PathBuf::from(STATE));
+        w.endorse(&dev).await;
+        until("the device is active", SOON, || self.status().is_some()).await;
+        (service, dev)
     }
 
     fn output(&self, name: &str) -> File {

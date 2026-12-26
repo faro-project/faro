@@ -12,13 +12,15 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use common::lock::Lock;
 use common::{app_window, fill, rgb24, set_active, Xvfb};
 use faro_agent::{Agent, AgentConfig, Backoff, ExitReason, ServiceTrust};
 use faro_ipc::{
     accept_agent, AgentMsg, AllowSameUser, CaptureReason, IpcServer, ServiceConnection, ServiceMsg,
     WirePermissionState, WirePixelFormat, HELLO_TIMEOUT,
 };
-use faro_platform_linux::x11::{self, Display};
+use faro_platform::AgentPlatform;
+use faro_platform_linux::x11::{self, Display, X11Session};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -38,18 +40,10 @@ async fn recv_until(conn: &mut Conn, mut want: impl FnMut(&AgentMsg) -> bool) ->
     }
 }
 
-#[tokio::test]
-async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
-    let Some(server) = Xvfb::start("1920x1080x24") else {
-        return;
-    };
-    let (conn, root) = server.connect();
-    // Top half one colour, bottom half another; and an app in front.
-    fill(&conn, root, (0, 0, 1920, 540), rgb24(250, 240, 230));
-    fill(&conn, root, (0, 540, 1920, 540), rgb24(20, 30, 40));
-    let window = app_window(&conn, root, b"notes\0Notes\0", Some("Shopping list"), None);
-    set_active(&conn, root, window);
+type Running = tokio::task::JoinHandle<Result<ExitReason, faro_agent::AgentError>>;
 
+/// The agent with `platform`, connected to a stand-in service.
+async fn start(platform: AgentPlatform) -> (Conn, tokio::sync::oneshot::Sender<()>, Running) {
     // A private directory for the socket, as `faro-ipc` insists.
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
@@ -65,7 +59,6 @@ async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
         initial: Duration::from_millis(20),
         max: Duration::from_millis(200),
     };
-    let platform = x11::agent_platform(Display::new(Some(server.display.clone())), None);
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let agent = tokio::spawn(Agent::new(cfg, platform).run(async move {
         let _ = stop_rx.await;
@@ -78,6 +71,71 @@ async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
     accept_agent(&mut service, HELLO_TIMEOUT)
         .await
         .expect("handshake");
+    (service, stop_tx, agent)
+}
+
+async fn next_foreground(service: &mut Conn) -> (Option<String>, Option<String>) {
+    let m = recv_until(service, |m| matches!(m, AgentMsg::Foreground { .. })).await;
+    let AgentMsg::Foreground { app, title } = m else {
+        unreachable!()
+    };
+    (app.and_then(|a| a.name), title)
+}
+
+/// Ask for a picture, and wait until it is there.
+async fn capture(service: &mut Conn) {
+    let ask = ServiceMsg::CaptureNow {
+        reason: CaptureReason::Scheduled,
+    };
+    service.send(&ask).await.expect("ask for a capture");
+    recv_until(service, |m| matches!(m, AgentMsg::Frames { .. })).await;
+}
+
+/// One command makes logind say "locked" while the member works. The service
+/// stops believing that in the end and asks for pictures again (its
+/// `lock_claim.rs`); the app and the title must come back with them.
+#[test]
+fn a_lock_the_service_does_not_believe_hides_no_app() {
+    let (Some(server), Some(lock)) = (Xvfb::start("800x600x24"), Lock::start()) else {
+        return;
+    };
+    let (conn, root) = server.connect();
+    let window = app_window(&conn, root, b"notes\0Notes\0", Some("Shopping list"), None);
+    set_active(&conn, root, window);
+    let display = Display::new(Some(server.display.clone()));
+    let session = X11Session::with(display.clone(), Some("c1"), lock.options());
+    let platform = x11::agent_platform_with(display, session);
+    let window = (Some("notes".into()), Some("Shopping list".into()));
+
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    rt.block_on(async {
+        let (mut service, stop, agent) = start(platform).await;
+        assert_eq!(next_foreground(&mut service).await, window);
+        tokio::task::block_in_place(|| lock.set(true));
+        assert_eq!(next_foreground(&mut service).await, (None, None));
+        capture(&mut service).await;
+        lock.pass(Duration::from_secs(10));
+        capture(&mut service).await;
+        assert_eq!(next_foreground(&mut service).await, window);
+        stop.send(()).expect("the agent is running");
+        agent.await.expect("no panic").expect("a clean exit");
+    });
+}
+
+#[tokio::test]
+async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
+    let Some(server) = Xvfb::start("1920x1080x24") else {
+        return;
+    };
+    let (conn, root) = server.connect();
+    // Top half one colour, bottom half another; and an app in front.
+    fill(&conn, root, (0, 0, 1920, 540), rgb24(250, 240, 230));
+    fill(&conn, root, (0, 540, 1920, 540), rgb24(20, 30, 40));
+    let window = app_window(&conn, root, b"notes\0Notes\0", Some("Shopping list"), None);
+    set_active(&conn, root, window);
+
+    let platform = x11::agent_platform(Display::new(Some(server.display.clone())), None);
+    let (mut service, stop_tx, agent) = start(platform).await;
 
     // X11 asks for no permission, and says so.
     let permission = recv_until(&mut service, |m| matches!(m, AgentMsg::Permission { .. })).await;
