@@ -443,7 +443,7 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 
 `sudo crates/faro-platform-linux/rigs/test.sh` checks these last three in a few seconds: that an X11 rig works beside an X server on `:0`; that a file written in each of those places, and a line added to `/etc/passwd`, are not there afterwards; that the rig has no network interface but the loopback; that a second rig is refused; and that a killed one leaves no process. It doesn't look for changes in the places that are not the rig's own (`/dev`, `/var/log`, other homes).
 
-`sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); about a minute each. Build first: `cargo build -p faro-platform-linux --examples`.
+`sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); one to two minutes each, as `ubuntu` unless `RIG_USER` says otherwise. Build first: `cargo build -p faro-platform-linux --examples`.
 
 To see what the agent sends to the service, by hand:
 
@@ -478,6 +478,7 @@ The user must be able to read what `cargo` built (a checkout in a home that othe
 ```sh
 sudo crates/faro-service/tests/linux_session.sh            # x11, kwin and gnome, seven to ten minutes each
 sudo crates/faro-service/tests/linux_session.sh gnome      # one of them
+sudo crates/faro-service/tests/linux_session.sh false_lock # X11, a member who works behind a false lock: 15 to 20 minutes
 ```
 
 It needs what the rigs need, and runs in `rigs/sandbox.sh`. Every program's output stays in `target/linux-session/<desktop>/`. A desktop that isn't done after 30 minutes is stopped, and fails.
@@ -490,7 +491,7 @@ sudo CARGO="sudo -H -u $USER $(command -v cargo)" crates/faro-service/tests/linu
 
 The logs, which the rig writes as root, are then handed to the owner of the build, so that a later `cargo clean` of yours can remove them.
 
-`cargo test` lists the three tests as ignored; run by themselves they refuse to start.
+`cargo test` lists these tests as ignored; run by themselves they refuse to start.
 
 **How the X server passes.** The service starts an agent only on the system's own `Xorg` for a session at a seat, never on an `Xvfb`, which a member could point it at ([LINUX.md §5.2](LINUX.md)). The rig installs a copy of Xvfb, as root's file, under the name `/usr/lib/faro-rig/Xorg`. Only root can do that, and root could replace the service itself, so nothing in the shipped programs has a switch for the test.
 
