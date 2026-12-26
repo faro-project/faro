@@ -41,21 +41,65 @@ impl Moment {
     }
 }
 
-/// Requests for a picture behind a lock that go on for this long are no
-/// request that crossed the news of the lock on its way: the agent sees a
-/// lock within [`super::POLL`] and tells the service at once.
+/// A request for a picture this long after the lock began, or after the first
+/// request behind it, didn't cross the news of the lock on its way: the agent
+/// sees a lock within [`super::POLL`] and tells the service at once.
 const NO_ACCIDENT_MS: u64 = 10_000;
 /// How long after the last such request the lock stays disbelieved: longer
 /// than the longest time between two (15 minutes, faro-core's
 /// `scheduler.rs`).
 const DISBELIEVED_MS: u64 = 16 * 60_000;
+/// So many hasty locks ([`Lock::hasty`]) in a row, each with a request that
+/// may have crossed its news, are no accident either.
+const HASTY_LOCKS: u32 = 3;
 
-/// When the service asked for pictures behind a lock: the first and the last
-/// request of a row in which none is [`DISBELIEVED_MS`] after the one before.
+/// The requests that crossed no news of a lock: the first and the last of a
+/// row in which none is [`DISBELIEVED_MS`] after the one before.
 #[derive(Debug, Clone, Copy)]
 struct Asked {
     first_ms: u64,
     last_ms: u64,
+}
+
+/// The lock the session is behind now.
+#[derive(Debug, Clone, Copy)]
+struct Lock {
+    since_ms: u64,
+    /// It began less than [`NO_ACCIDENT_MS`] after the one before was let go.
+    again_at_once: bool,
+    /// The first request behind it, if that may have crossed its news.
+    crossed_ms: Option<u64>,
+}
+
+impl Lock {
+    fn is_new(&self, now: u64) -> bool {
+        now.saturating_sub(self.since_ms) < NO_ACCIDENT_MS
+    }
+
+    /// Whether this lock, let go now, is of the kind a script makes to never
+    /// be asked for a picture late in a lock: let go, or taken again, within
+    /// [`NO_ACCIDENT_MS`].
+    fn hasty(&self, now: u64) -> bool {
+        self.again_at_once || self.is_new(now)
+    }
+}
+
+/// Hasty locks with a request behind them: how many in a row, and when the
+/// last request was.
+#[derive(Debug, Clone, Copy, Default)]
+struct Hasty {
+    locks: u32,
+    last_ms: u64,
+}
+
+impl Hasty {
+    fn in_row(&self, now: u64) -> u32 {
+        if now.saturating_sub(self.last_ms) < DISBELIEVED_MS {
+            self.locks
+        } else {
+            0
+        }
+    }
 }
 
 struct Told {
@@ -63,7 +107,11 @@ struct Told {
     /// The time in use up to `since`.
     in_use_ms: u64,
     since_ms: u64,
+    lock: Option<Lock>,
+    /// When the last lock was let go.
+    let_go_ms: Option<u64>,
     asked: Option<Asked>,
+    hasty: Hasty,
 }
 
 /// How far the reading has come: for each side ([`Side`]), the last request
@@ -114,7 +162,10 @@ impl SessionFacts {
                 moment: Moment::default(),
                 in_use_ms: 0,
                 since_ms,
+                lock: None,
+                let_go_ms: None,
                 asked: None,
+                hasty: Hasty::default(),
             }),
             changed: watch::channel(Moment::default()).0,
             asked: watch::channel(1).0,
@@ -150,36 +201,59 @@ impl SessionFacts {
     /// is rated by the app and the title that come with it, so they must
     /// come back with it. The agent isn't told in words that a lock is
     /// disbelieved, but it need not be: the service asks for no pictures
-    /// behind a lock it believes. Only one or two requests can cross the
-    /// news of a lock on their way, and they don't count
-    /// ([`NO_ACCIDENT_MS`]). The row goes on over an unlock, because a false
-    /// lock can be let go and taken again every few seconds.
+    /// behind a lock it believes. Two things tell the agent:
+    ///
+    /// * **Requests that go on behind a lock,** for [`NO_ACCIDENT_MS`] or
+    ///   more. A request can cross the news of a lock on its way, but only
+    ///   when the lock is new. One that did counts for nothing once its lock
+    ///   is let go, so ordinary locks don't add up, each with one. Later
+    ///   ones do, over an unlock too, because a false lock can be let go and
+    ///   taken again.
+    /// * **[`HASTY_LOCKS`] hasty locks in a row,** each with a request. A
+    ///   script that takes the lock for a few seconds at a time leaves no
+    ///   room for a late request. Someone who wakes a blank screen at once,
+    ///   a few times over, looks the same, so this tells the window only
+    ///   while a lock is new.
     ///
     /// What that costs: for up to [`DISBELIEVED_MS`] after the last request,
-    /// a real lock that follows a disbelieved one hides nothing either.
+    /// a real lock that follows one disbelieved for late requests hides
+    /// nothing, and one that follows hasty locks only hides after its first
+    /// [`NO_ACCIDENT_MS`].
     pub fn hides_windows(&self) -> bool {
         let told = self.lock();
-        if !told.moment.behind_lock() {
+        let Some(lock) = told.lock else {
             return false;
-        }
+        };
         let now = (self.0.clock)().monotonic_ms;
-        !told.asked.is_some_and(|a| {
+        let went_on = told.asked.is_some_and(|a| {
             a.last_ms - a.first_ms >= NO_ACCIDENT_MS
                 && now.saturating_sub(a.last_ms) < DISBELIEVED_MS
-        })
+        });
+        let this_one = u32::from(lock.crossed_ms.is_some());
+        let hasty = lock.is_new(now) && told.hasty.in_row(now) + this_one >= HASTY_LOCKS;
+        !(went_on || hasty)
     }
 
     /// The service has asked for a picture ([`AskedCapture`]).
     fn picture_asked(&self) {
         let mut told = self.lock();
-        if !told.moment.behind_lock() {
+        let Some(mut lock) = told.lock else {
+            return;
+        };
+        let now = (self.0.clock)().monotonic_ms;
+        if lock.is_new(now) {
+            lock.crossed_ms.get_or_insert(now);
+            told.lock = Some(lock);
             return;
         }
-        let now = (self.0.clock)().monotonic_ms;
         let first_ms = told
             .asked
             .filter(|a| now.saturating_sub(a.last_ms) < DISBELIEVED_MS)
-            .map_or(now, |a| a.first_ms);
+            .map(|a| a.first_ms)
+            .or(lock
+                .crossed_ms
+                .filter(|at| now.saturating_sub(*at) < DISBELIEVED_MS))
+            .unwrap_or(now);
         told.asked = Some(Asked {
             first_ms,
             last_ms: now.max(first_ms),
@@ -256,6 +330,28 @@ impl SessionFacts {
         }
         told.since_ms = now;
         told.moment = moment;
+        match (told.lock, moment.behind_lock()) {
+            (None, true) => {
+                told.lock = Some(Lock {
+                    since_ms: now,
+                    again_at_once: told
+                        .let_go_ms
+                        .is_some_and(|at| now.saturating_sub(at) < NO_ACCIDENT_MS),
+                    crossed_ms: None,
+                });
+            }
+            (Some(lock), false) => {
+                if let Some(at) = lock.crossed_ms.filter(|_| lock.hasty(now)) {
+                    told.hasty = Hasty {
+                        locks: told.hasty.in_row(at).saturating_add(1),
+                        last_ms: at,
+                    };
+                }
+                told.lock = None;
+                told.let_go_ms = Some(now);
+            }
+            _ => {}
+        }
         self.0.changed.send_replace(moment);
     }
 }
@@ -369,6 +465,80 @@ mod tests {
             assert_eq!(facts.hides_windows(), round < 2, "round {round}");
             facts.set(Moment::default());
             ms.fetch_add(1_000, Ordering::Relaxed);
+        }
+    }
+
+    /// Each lock may catch a request that was on its way. However many locks
+    /// there are, that says nothing against any of them.
+    #[test]
+    fn a_request_that_crosses_each_of_several_locks_adds_up_to_nothing() {
+        const MINUTE: u64 = 60_000;
+        let locked = Moment {
+            locked: true,
+            ..Moment::default()
+        };
+        let (ms, facts) = by_hand();
+        let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
+        for lock in 0..6 {
+            facts.set(locked);
+            assert!(facts.hides_windows(), "lock {lock}");
+            pass(1_500);
+            facts.picture_asked();
+            assert!(facts.hides_windows(), "lock {lock}");
+            pass(2 * MINUTE);
+            assert!(facts.hides_windows(), "lock {lock}");
+            facts.set(Moment::default());
+            assert!(!facts.hides_windows());
+            pass(5 * MINUTE);
+        }
+        facts.set(locked);
+        assert!(facts.hides_windows(), "no request at all");
+    }
+
+    /// Someone who wakes a blank screen at once, again and again, and then
+    /// goes away.
+    #[test]
+    fn after_several_short_locks_a_lasting_one_hides() {
+        let blank = Moment {
+            shield_up: true,
+            ..Moment::default()
+        };
+        let (ms, facts) = by_hand();
+        let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
+        for _ in 0..5 {
+            facts.set(blank);
+            pass(1_000);
+            facts.picture_asked();
+            pass(2_000);
+            facts.set(Moment::default());
+            pass(6 * 60_000);
+        }
+        facts.set(blank);
+        facts.picture_asked();
+        assert!(!facts.hides_windows(), "it may be another short one");
+        pass(NO_ACCIDENT_MS);
+        assert!(facts.hides_windows());
+    }
+
+    /// A script whose locks outlast the time in which a request may cross,
+    /// and which lets go for a second only.
+    #[test]
+    fn a_lock_taken_again_at_once_is_no_ordinary_one() {
+        let locked = Moment {
+            locked: true,
+            ..Moment::default()
+        };
+        let (ms, facts) = by_hand();
+        let pass = |d: u64| ms.fetch_add(d, Ordering::Relaxed);
+        for round in 0..50 {
+            facts.set(locked);
+            pass(2_000);
+            facts.picture_asked();
+            // The first of them was not taken again: it doesn't count.
+            assert_eq!(facts.hides_windows(), round < 3, "round {round}");
+            pass(NO_ACCIDENT_MS);
+            facts.set(Moment::default());
+            pass(1_000);
         }
     }
 

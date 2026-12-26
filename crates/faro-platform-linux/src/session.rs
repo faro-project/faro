@@ -27,10 +27,11 @@
 //!   it is what bounds every lock: the service stops believing one that is
 //!   never idle.
 //! * **The app in front and its title** are kept back behind a lock
-//!   ([`crate::front`]), but no longer than the service believes it: once it
-//!   asks for pictures behind the lock all the same, the window is told
-//!   again ([`SessionFacts::hides_windows`]). So a false lock hides both
-//!   within the same bound.
+//!   ([`crate::front`]), but not behind one the service doesn't believe: when
+//!   it goes on asking for pictures all the same, the window is told again
+//!   ([`SessionFacts::hides_windows`]). So a false lock hides both for a
+//!   little longer than it stops the captures: one or two pictures, or a few
+//!   when it is let go and taken again all the time.
 //! * An idle time that only `IdleHint` vouches for is 0 while the session is
 //!   locked, because the service believes a lock for as long as the session
 //!   is idle. On GNOME and KDE the hint is never used for idle time.
