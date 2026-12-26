@@ -8,9 +8,48 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::pw::{Daemon, Monitor, Picture, VideoFormat};
-use faro_platform_linux::pipewire::{Reader, STALLED_AFTER};
+use common::dbus::Bus;
+use common::pw::{Daemon, Monitor, Picture, Sends, VideoFormat};
+use faro_platform_linux::pipewire::{Reader, Watch, ANSWER_WAIT, FRESH_FOR, STALLED_AFTER};
 use faro_platform_linux::pixels::Scaled;
+
+/// The reader on `nodes`. It watches the links on a second connection to
+/// the same daemon, as in a session.
+fn open(daemon: &Daemon, nodes: &[u32], fresh_for: Duration) -> Reader {
+    let watch = Watch::On(daemon.connect());
+    Reader::open_with(daemon.connect(), nodes, watch, fresh_for).expect("open the reader")
+}
+
+fn grey(daemon: &Daemon, level: u8) -> Monitor {
+    Monitor::start(
+        daemon,
+        Picture::bgrx(64, 64),
+        Box::new(move |_, _| [level, level, level, 0]),
+    )
+}
+
+/// The level of a [`grey`] monitor's picture.
+fn level(frame: &Result<Scaled, String>) -> Result<u8, String> {
+    frame.as_ref().map(|f| at(f, 5, 5)[0]).map_err(Clone::clone)
+}
+
+/// Read until `good` accepts what the streams give.
+fn read_until(
+    reader: &Reader,
+    what: &str,
+    limit: Duration,
+    mut good: impl FnMut(&[Result<u8, String>]) -> bool,
+) {
+    let deadline = Instant::now() + limit;
+    loop {
+        let levels: Vec<_> = reader.frames().iter().map(level).collect();
+        if good(&levels) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {levels:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 /// The pixel at (x, y) of a frame.
 fn at(frame: &Scaled, x: u32, y: u32) -> [u8; 4] {
@@ -199,50 +238,239 @@ fn two_monitors_are_read_in_the_order_asked() {
 }
 
 #[test]
-fn a_monitor_that_goes_away_is_an_error_of_its_own_and_then_ends_the_reader() {
+fn a_monitor_that_goes_away_is_an_error_of_its_own_and_the_others_go_on() {
     let Some(daemon) = Daemon::start() else {
         return;
     };
-    let stays = Monitor::start(
-        &daemon,
-        Picture::bgrx(64, 64),
-        Box::new(|_, _| [1, 2, 3, 0]),
-    );
-    let goes = Monitor::start(
-        &daemon,
-        Picture::bgrx(64, 64),
-        Box::new(|_, _| [4, 5, 6, 0]),
-    );
-    let reader = Reader::open(daemon.connect(), &[stays.node, goes.node]).expect("open");
+    let (stays, goes) = (grey(&daemon, 10), grey(&daemon, 20));
+    let reader = open(&daemon, &[stays.node, goes.node], FRESH_FOR);
     frames_when(&reader, |_| true);
-    assert_eq!(reader.ended(), None);
+    assert_eq!(reader.stalled(), [false, false]);
     // The monitor's stream goes, as when the desktop's side of a share
     // dies without the portal saying the share ended.
     drop(goes);
-    let gone = Instant::now();
-    let deadline = gone + Duration::from_secs(10);
-    loop {
-        let frames = reader.frames();
-        assert!(frames[0].is_ok(), "the monitor that stays is still read");
-        if frames[1].is_err() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the gone monitor is still read");
-        std::thread::sleep(Duration::from_millis(50));
+    read_until(&reader, "gone", Duration::from_secs(10), |l| {
+        assert_eq!(l[0], Ok(10), "the monitor that stays is still read");
+        l[1].is_err()
+    });
+    let deadline = Instant::now() + STALLED_AFTER + Duration::from_secs(5);
+    while reader.stalled() != [false, true] {
+        assert!(Instant::now() < deadline, "it never counted as stalled");
+        std::thread::sleep(Duration::from_millis(100));
     }
-    // Not at once (a change of resolution also stops a stream for a
-    // moment), but before long the share has to be made again.
+    // It is no reason to end the other one, however long it lasts.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(level(&reader.frames()[0]), Ok(10));
     assert_eq!(reader.ended(), None);
-    let deadline = gone + STALLED_AFTER + Duration::from_secs(5);
+    // With the last one the reader ends.
+    drop(stays);
+    let deadline = Instant::now() + STALLED_AFTER + Duration::from_secs(5);
     while reader.ended().is_none() {
         assert!(Instant::now() < deadline, "the reader never gave up");
-        assert!(
-            reader.frames()[0].is_ok(),
-            "the other monitor is read meanwhile"
-        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_stream_that_streams_and_sends_nothing_counts_as_stalled() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let (good, dark) = (grey(&daemon, 10), grey(&daemon, 20));
+    dark.sends(Sends::Nothing);
+    let reader = open(&daemon, &[good.node, dark.node], FRESH_FOR);
+    let opened = Instant::now();
+    read_until(&reader, "a picture", Duration::from_secs(10), |l| {
+        l[0].is_ok()
+    });
+    assert_eq!(reader.stalled(), [false, false], "not at once");
+    while opened.elapsed() < STALLED_AFTER + Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(reader.stalled(), [false, true]);
+    assert_eq!(reader.ended(), None);
+    // A picture makes it a good one again.
+    dark.sends(Sends::Always);
+    read_until(&reader, "both", Duration::from_secs(5), |l| {
+        *l == [Ok(10), Ok(20)]
+    });
+    assert_eq!(reader.stalled(), [false, false]);
+}
+
+#[test]
+fn a_buffer_without_a_picture_does_not_replace_the_last_good_one() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let monitor = grey(&daemon, 10);
+    let reader = open(&daemon, &[monitor.node], Duration::from_secs(600));
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+    for bad in [Sends::Damaged, Sends::Empty] {
+        monitor.sends(bad);
+        std::thread::sleep(Duration::from_millis(500));
+        // The screen is still again.
+        monitor.sends(Sends::Nothing);
+        std::thread::sleep(STALLED_AFTER + Duration::from_secs(1));
+        assert_eq!(level(&reader.frames()[0]), Ok(10), "{bad:?}");
+        assert_eq!(reader.stalled(), [false]);
+        monitor.sends(Sends::Always);
         std::thread::sleep(Duration::from_millis(200));
     }
-    assert!(gone.elapsed() >= STALLED_AFTER - Duration::from_secs(1));
+    // Nothing else comes for a while: the screen changes, unseen.
+    monitor.sends(Sends::Damaged);
+    read_until(&reader, "a failure", STALLED_AFTER * 2, |l| l[0].is_err());
+    assert_eq!(reader.stalled(), [true]);
+    monitor.sends(Sends::Always);
+    read_until(&reader, "good again", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+    assert_eq!(reader.stalled(), [false]);
+}
+
+#[test]
+fn an_old_picture_is_sent_again_before_it_is_handed_out() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let (still, frozen) = (grey(&daemon, 10), grey(&daemon, 20));
+    let fresh_for = Duration::from_millis(500);
+    let reader = open(&daemon, &[still.node, frozen.node], fresh_for);
+    read_until(&reader, "both", Duration::from_secs(5), |l| {
+        *l == [Ok(10), Ok(20)]
+    });
+    // Two still screens: each answers when it is asked, and none fails.
+    still.sends(Sends::AtStart);
+    frozen.sends(Sends::AtStart);
+    for _ in 0..5 {
+        std::thread::sleep(fresh_for);
+        let levels: Vec<_> = reader.frames().iter().map(level).collect();
+        assert_eq!(levels, [Ok(10), Ok(20)]);
+    }
+    // One no longer answers. Its picture is not handed out any more.
+    frozen.sends(Sends::Nothing);
+    std::thread::sleep(fresh_for);
+    let levels: Vec<_> = reader.frames().iter().map(level).collect();
+    assert_eq!(levels[0], Ok(10));
+    assert!(levels[1].is_err(), "{levels:?}");
+    assert_eq!(reader.stalled(), [false, true]);
+    frozen.sends(Sends::Always);
+    read_until(&reader, "it is back", Duration::from_secs(5), |l| {
+        *l == [Ok(10), Ok(20)]
+    });
+    assert_eq!(reader.stalled(), [false, false]);
+}
+
+#[test]
+fn a_still_screen_of_a_compositor_that_sends_nothing_again_is_no_failure() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let monitor = grey(&daemon, 10);
+    let reader = open(&daemon, &[monitor.node], Duration::from_millis(500));
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+    monitor.sends(Sends::Nothing);
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(level(&reader.frames()[0]), Ok(10));
+    }
+    assert_eq!(reader.stalled(), [false]);
+}
+
+#[test]
+fn a_daemon_that_is_stopped_is_a_failed_capture() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let monitor = grey(&daemon, 10);
+    let reader = open(&daemon, &[monitor.node], FRESH_FOR);
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    daemon.signal(libc::SIGSTOP);
+    let asked = Instant::now();
+    let frame = reader.frames().remove(0);
+    let took = asked.elapsed();
+    daemon.signal(libc::SIGCONT);
+    assert!(level(&frame).is_err_and(|e| e.contains("does not answer")));
+    assert!(took < ANSWER_WAIT + Duration::from_secs(1), "{took:?}");
+    read_until(&reader, "good again", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+}
+
+#[test]
+fn a_stream_linked_to_something_else_is_ended() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let (left, right) = (grey(&daemon, 10), grey(&daemon, 20));
+    // A program links the left one to the right one's stream, before its own
+    // monitor is: that stream would show the left one.
+    let other = Monitor::start_unlinked(
+        &daemon,
+        Picture::bgrx(64, 64),
+        Box::new(|_, _| [30, 30, 30, 0]),
+    );
+    let reader = open(&daemon, &[right.node, other.node], FRESH_FOR);
+    left.link_to(other.reader());
+    read_until(
+        &reader,
+        "the right one alone",
+        Duration::from_secs(10),
+        |l| {
+            assert_ne!(l[1], Ok(10), "the left one passed for another");
+            l[0] == Ok(20)
+                && l[1]
+                    .as_ref()
+                    .is_err_and(|e| e.contains("isn't its monitor"))
+        },
+    );
+    assert_eq!(reader.stalled(), [false, true]);
+}
+
+/// With a real session manager, which moves a stream when any program of
+/// the member's asks it to.
+#[test]
+fn a_session_manager_does_not_move_a_stream_to_another_monitor() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let Some(bus) = Bus::start() else { return };
+    let Some(_manager) = daemon.session_manager(&bus.address) else {
+        return;
+    };
+    let unlinked = |level: u8| {
+        Monitor::start_unlinked(
+            &daemon,
+            Picture::bgrx(64, 64),
+            Box::new(move |_, _| [level, level, level, 0]),
+        )
+    };
+    let (left, right) = (unlinked(10), unlinked(20));
+    let reader = open(&daemon, &[left.node, right.node], FRESH_FOR);
+    read_until(&reader, "both", Duration::from_secs(20), |l| {
+        *l == [Ok(10), Ok(20)]
+    });
+    let (stream, to) = (left.reader().to_string(), right.node.to_string());
+    daemon.tool("pw-metadata", &[&stream, "target.node", &to]);
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        let levels: Vec<_> = reader.frames().iter().map(level).collect();
+        assert_eq!(levels, [Ok(10), Ok(20)]);
+    }
+    // Its monitor goes: it isn't given the other one either.
+    drop(left);
+    read_until(&reader, "gone", Duration::from_secs(10), |l| l[0].is_err());
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(reader.frames()[0].is_err());
+    }
+    assert_eq!(reader.stalled(), [true, false]);
 }
 
 #[test]

@@ -82,6 +82,50 @@ impl Daemon {
             .into()
     }
 
+    /// Send the daemon a signal, such as SIGSTOP.
+    pub fn signal(&self, signal: i32) {
+        let pid = i32::try_from(self.child.id()).expect("a pid");
+        // SAFETY: a signal to this value's own child, not waited for yet.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    }
+
+    fn at_this<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+        command
+            .env("XDG_RUNTIME_DIR", self.dir.path())
+            .env("HOME", self.dir.path())
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("PIPEWIRE_REMOTE")
+            .env_remove("PIPEWIRE_CONFIG_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+    }
+
+    /// Start a real WirePlumber on it, which ends without a session bus.
+    /// `None` when it isn't installed.
+    pub fn session_manager(&self, bus: &str) -> Option<SessionManager> {
+        let mut command = Command::new("wireplumber");
+        super::die_with_the_test(&mut command);
+        let command = self.at_this(&mut command);
+        match command.env("DBUS_SESSION_BUS_ADDRESS", bus).spawn() {
+            Ok(child) => Some(SessionManager(child)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipped: wireplumber is not installed (apt install wireplumber)");
+                None
+            }
+            Err(e) => panic!("cannot start wireplumber: {e}"),
+        }
+    }
+
+    /// Run one of PipeWire's own programs on it.
+    pub fn tool(&self, program: &str, args: &[&str]) {
+        let mut command = Command::new(program);
+        let done = self.at_this(command.args(args)).status();
+        assert!(done.is_ok_and(|s| s.success()), "{program} failed");
+    }
+
     /// Stop the daemon now, as when PipeWire crashes under a share.
     pub fn kill(&mut self) {
         let _ = self.child.kill();
@@ -93,6 +137,31 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// A WirePlumber, stopped when dropped.
+pub struct SessionManager(Child);
+
+impl Drop for SessionManager {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// When a [`Monitor`] sends, and what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sends {
+    /// A picture every 20 milliseconds: a screen that changes.
+    Always,
+    /// One each time the stream starts, as GNOME does for a still screen.
+    AtStart,
+    /// Nothing at all, while its stream goes on.
+    Nothing,
+    /// Every 20 milliseconds a buffer marked as damaged.
+    Damaged,
+    /// Every 20 milliseconds an empty one.
+    Empty,
 }
 
 /// The bytes of the pixel at (x, y), as they lie in the buffer. Formats
@@ -134,12 +203,39 @@ pub struct Monitor {
     /// The node to read, as a portal's `Start` names it.
     pub node: u32,
     paint: Arc<Mutex<Paint>>,
+    sends: Arc<Mutex<Sends>>,
+    linking: Arc<Mutex<Linking>>,
     quit: pw::channel::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Which streams a monitor is linked to.
+#[derive(Default)]
+struct Linking {
+    /// Not even those that ask for it: a session manager does that.
+    by_others: bool,
+    /// Those that asked for it, seen so far.
+    readers: Vec<u32>,
+    /// One that didn't ask for it.
+    also: Option<u32>,
+}
+
 impl Monitor {
     pub fn start(daemon: &Daemon, picture: Picture, paint: Paint) -> Monitor {
+        Self::start_linked(daemon, picture, paint, false)
+    }
+
+    /// One that somebody else links to its readers.
+    pub fn start_unlinked(daemon: &Daemon, picture: Picture, paint: Paint) -> Monitor {
+        Self::start_linked(daemon, picture, paint, true)
+    }
+
+    fn start_linked(daemon: &Daemon, picture: Picture, paint: Paint, by_others: bool) -> Monitor {
+        let sends = Arc::new(Mutex::new(Sends::Always));
+        let linking = Arc::new(Mutex::new(Linking {
+            by_others,
+            ..Linking::default()
+        }));
         let paint = Arc::new(Mutex::new(paint));
         let (quit, quit_rx) = pw::channel::channel::<()>();
         let (node_tx, node_rx) = mpsc::channel::<u32>();
@@ -148,7 +244,8 @@ impl Monitor {
             .name("test-monitor".into())
             .spawn({
                 let paint = paint.clone();
-                move || run(remote, picture, &paint, quit_rx, &node_tx)
+                let (sends, linking) = (sends.clone(), linking.clone());
+                move || run(remote, picture, &paint, (sends, linking), quit_rx, &node_tx)
             })
             .expect("a thread");
         let node = node_rx
@@ -157,9 +254,33 @@ impl Monitor {
         Monitor {
             node,
             paint,
+            sends,
+            linking,
             quit,
             thread: Some(thread),
         }
+    }
+
+    pub fn sends(&self, what: Sends) {
+        *self.sends.lock().unwrap() = what;
+    }
+
+    /// The node of the stream that asked for this monitor.
+    pub fn reader(&self) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(node) = self.linking.lock().unwrap().readers.last() {
+                return *node;
+            }
+            assert!(Instant::now() < deadline, "nobody reads this monitor");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Link it to a stream that didn't ask for it, as any program of the
+    /// member's can.
+    pub fn link_to(&self, node: u32) {
+        self.linking.lock().unwrap().also = Some(node);
     }
 
     /// Change what the screen shows from the next picture on.
@@ -283,6 +404,7 @@ fn run(
     remote: OwnedFd,
     picture: Picture,
     paint: &Arc<Mutex<Paint>>,
+    (sends, linking): (Arc<Mutex<Sends>>, Arc<Mutex<Linking>>),
     quit: pw::channel::Receiver<()>,
     node_tx: &mpsc::Sender<u32>,
 ) {
@@ -304,11 +426,20 @@ fn run(
     let buffers = buffers_pod(picture);
     let node_tx = node_tx.clone();
     let paint = paint.clone();
+    // The stream has started, and nothing was sent since.
+    let started = Rc::new(std::cell::Cell::new(false));
     let _listener = stream
         .add_local_listener_with_user_data(false)
-        .state_changed(move |stream, told, _old, new| {
-            if matches!(new, pw::stream::StreamState::Paused) && !std::mem::replace(told, true) {
-                let _ = node_tx.send(stream.node_id());
+        .state_changed({
+            let started = started.clone();
+            move |stream, told, _old, new| {
+                if matches!(new, pw::stream::StreamState::Streaming) {
+                    started.set(true);
+                }
+                if matches!(new, pw::stream::StreamState::Paused) && !std::mem::replace(told, true)
+                {
+                    let _ = node_tx.send(stream.node_id());
+                }
             }
         })
         .param_changed(move |stream, _, id, param| {
@@ -317,33 +448,47 @@ fn run(
                 stream.update_params(&mut [pod]).expect("buffer params");
             }
         })
-        .process(move |stream, _| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let stride = picture.stride();
-            let size = stride * picture.height as usize;
-            let data = &mut buffer.datas_mut()[0];
-            let Some(bytes) = data.data() else { return };
-            if bytes.len() < size {
-                return;
-            }
-            let paint = paint.lock().unwrap();
-            for y in 0..picture.height {
-                let row = &mut bytes[y as usize * stride..][..stride];
-                for x in 0..picture.width {
-                    let px = paint(x, y);
-                    let at = x as usize * picture.bytes_per_pixel;
-                    row[at..at + picture.bytes_per_pixel]
-                        .copy_from_slice(&px[..picture.bytes_per_pixel]);
+        .process({
+            let (sends, started) = (sends.clone(), started.clone());
+            move |stream, _| {
+                let Some(mut buffer) = stream.dequeue_buffer() else {
+                    return;
+                };
+                let stride = picture.stride();
+                let size = stride * picture.height as usize;
+                let data = &mut buffer.datas_mut()[0];
+                let Some(bytes) = data.data() else { return };
+                if bytes.len() < size {
+                    return;
                 }
-                // What a reader must not take for pixels.
-                row[picture.width as usize * picture.bytes_per_pixel..].fill(0xEE);
+                let paint = paint.lock().unwrap();
+                for y in 0..picture.height {
+                    let row = &mut bytes[y as usize * stride..][..stride];
+                    for x in 0..picture.width {
+                        let px = paint(x, y);
+                        let at = x as usize * picture.bytes_per_pixel;
+                        row[at..at + picture.bytes_per_pixel]
+                            .copy_from_slice(&px[..picture.bytes_per_pixel]);
+                    }
+                    // What a reader must not take for pixels.
+                    row[picture.width as usize * picture.bytes_per_pixel..].fill(0xEE);
+                }
+                let chunk = data.chunk_mut();
+                *chunk.offset_mut() = 0;
+                *chunk.size_mut() = size as u32;
+                *chunk.stride_mut() = stride as i32;
+                let mut flags = spa::buffer::ChunkFlags::empty();
+                match *sends.lock().unwrap() {
+                    Sends::Damaged => flags = spa::buffer::ChunkFlags::CORRUPTED,
+                    Sends::Empty => *chunk.size_mut() = 0,
+                    _ => {}
+                }
+                // SAFETY: `Chunk` is a transparent wrapper of it.
+                unsafe {
+                    (*std::ptr::from_mut(chunk).cast::<spa::sys::spa_chunk>()).flags = flags.bits()
+                };
+                started.set(false);
             }
-            let chunk = data.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.size_mut() = size as u32;
-            *chunk.stride_mut() = stride as i32;
         })
         .register()
         .expect("a listener");
@@ -419,12 +564,25 @@ fn run(
         move |_| {
             let me = stream.node_id();
             let mut l = linker.borrow_mut();
+            let (by_others, also) = {
+                let mut linking = linking.lock().unwrap();
+                linking.readers = l
+                    .targets
+                    .iter()
+                    .filter(|t| t.1 == me)
+                    .map(|t| t.0)
+                    .collect();
+                (linking.by_others, linking.also)
+            };
             let mine = l.ports.iter().find(|p| p.1 == me && p.2).map(|p| p.0);
             if let Some(out_port) = mine {
                 let todo: Vec<(u32, u32)> = l
                     .ports
                     .iter()
-                    .filter(|p| !p.2 && !l.linked.contains(&p.0) && l.targets.contains(&(p.1, me)))
+                    .filter(|p| {
+                        !p.2 && !l.linked.contains(&p.0)
+                            && (also == Some(p.1) || !by_others && l.targets.contains(&(p.1, me)))
+                    })
                     .map(|p| (p.0, p.1))
                     .collect();
                 for (in_port, in_node) in todo {
@@ -445,6 +603,14 @@ fn run(
                 }
             }
             drop(l);
+            let send = match *sends.lock().unwrap() {
+                Sends::Nothing => false,
+                Sends::AtStart => started.get(),
+                Sends::Always | Sends::Damaged | Sends::Empty => true,
+            };
+            if !send {
+                return;
+            }
             // SAFETY: the stream is alive (this closure holds it) and this
             // is its loop's thread. (The crate's own `trigger_process` is
             // behind a feature the agent's build leaves off.)

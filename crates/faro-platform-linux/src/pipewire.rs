@@ -26,12 +26,56 @@
 //!   failed capture of that display, never a black frame.
 //! * **Nothing leaves memory.** The buffer is the compositor's; the frame
 //!   made from it is wiped when dropped ([`crate::pixels::Scaled`]).
+//! * **Each stream fails for itself.** One that is closed, fails, or gives
+//!   no picture for [`STALLED_AFTER`] is an error of its own monitor, and
+//!   the others are read as before ([`Reader::stalled`]). The reader ends
+//!   when the connection is lost or no stream is left that works. The
+//!   portal can go on calling a session open after its streams are gone
+//!   (seen when GNOME's portal backend was restarted under a running
+//!   share), so [`crate::portal`] goes by this, and makes the share again
+//!   with the restore token.
+//! * **A picture is a picture.** A buffer the compositor marks as damaged,
+//!   or an empty one, goes straight back, and the last good one stays. When
+//!   only such ones come for [`STALLED_AFTER`], the monitor fails.
 //!
-//! * **A stream that stops is an ended share.** The portal can go on
-//!   calling a session open after its stream is gone (seen when GNOME's
-//!   portal backend was restarted under a running share). A stream that
-//!   has not been streaming for [`STALLED_AFTER`] ends the reader, so
-//!   [`crate::portal`] makes the share again with the restore token.
+//! # Only the monitor's own node
+//!
+//! Every program of the member's may tell the session manager to link a
+//! stream to something else (`pw-metadata <stream> target.object <other>`,
+//! run on GNOME 46 with WirePlumber 0.4.17: the stream of one monitor then
+//! showed another), and one whose node goes away may be linked to a webcam.
+//! So each stream says that it wants this node or none
+//! (`node.dont-reconnect`), which that WirePlumber follows.
+//!
+//! A program can also make the link itself. The agent therefore watches
+//! which links there are, and ends a stream for good that is linked to
+//! anything but the node the portal named. The portal's connection can't
+//! show it that (it lists the shared nodes and no links), so the reader
+//! makes a second one of its own to the same daemon ([`Watch`]). Without
+//! that one it only logs that it can't watch.
+//!
+//! # A frozen picture
+//!
+//! A still screen sends nothing, and its last picture is the screen. But a
+//! stream can also stop without saying so: one command from any program of
+//! the member's (`pw-cli c <node> Pause '{}'`) makes GNOME send no more for
+//! a monitor while its stream goes on streaming, and GNOME does the same by
+//! itself for a monitor that is unplugged (both seen on GNOME 46). So before
+//! a picture older than [`FRESH_FOR`] is handed out, the stream is paused
+//! and started again, on which the compositor sends the whole picture once
+//! more. That starts a paused one again, too. It is this stream alone, and
+//! the member sees nothing of it: the share stays open. If nothing comes
+//! within [`RENEW_WAIT`] the monitor has failed, unless this stream has
+//! never answered in that way: a compositor that doesn't do this must not
+//! have a still screen taken for a failure.
+//!
+//! Stopping PipeWire, WirePlumber or the portal (`SIGSTOP`) does not freeze
+//! the picture: the buffers go from the compositor to the agent without
+//! them. A stopped daemon does keep it quiet about a stream that was closed
+//! or linked elsewhere, so it has to answer within [`ANSWER_WAIT`] before
+//! each capture, or the capture fails.
+//!
+//! # The thread
 //!
 //! Every PipeWire object lives on one thread, which runs PipeWire's loop.
 //! A capture is a message to that thread and waits for its answer, at most
@@ -50,12 +94,11 @@
 //! second link into one of the agent's streams, next to the compositor's,
 //! is outside what `pw_stream` handles: in a test that made one by
 //! mistake, libpipewire crashed inside its own processing and the held
-//! buffer was read after it had been freed. Who can do that can also kill
-//! the agent, and both end the same way (the service starts the agent
-//! again and reports the gap), so it is not a new power. It is still a
-//! crash and not a clean error. Keeping the agent's node out of the
-//! session's graph for other clients is the portal's and the session
-//! manager's job, and is not checked here.
+//! buffer was read after it had been freed. The reader ends such a stream
+//! as soon as it sees the link, which was in time on GNOME 46, but nothing
+//! makes sure that it always is. Who can do that can also kill the agent,
+//! and both end the same way (the service starts the agent again and
+//! reports the gap), so it is not a new power.
 
 use crate::pixels::{downscale, PixelLayout, Scaled};
 
@@ -114,7 +157,9 @@ pub struct VideoFormat {
 pub const MAX_SIDE: u32 = 16_384;
 
 /// A frame at its final size from one buffer. `data` is the buffer's
-/// valid bytes and `stride` its row length (0 or less: rows are packed).
+/// valid bytes and `stride` its row length (0: rows are packed). A negative
+/// one, a picture stored bottom up, is refused: no compositor is known to
+/// send one, and read as anything else it would be a wrong picture.
 /// Refuses a buffer too small for the picture its format promises, so a
 /// short or mislabelled buffer is a failed capture and never read past.
 pub fn read_frame(
@@ -133,7 +178,8 @@ pub fn read_frame(
     }
     let packed_row = width as usize * packed.bytes_per_pixel();
     let row = match usize::try_from(stride) {
-        Ok(0) | Err(_) => packed_row,
+        Ok(0) => packed_row,
+        Err(_) => return Err("the buffer's rows are stored bottom up"),
         Ok(s) if s < packed_row => return Err("the buffer's rows are shorter than the picture"),
         Ok(s) => s,
     };
@@ -149,7 +195,10 @@ pub fn read_frame(
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{Reader, CAPTURE_WAIT, FIRST_FRAME_WAIT, STALLED_AFTER};
+pub use imp::{
+    Reader, Watch, ANSWER_WAIT, CAPTURE_WAIT, FIRST_FRAME_WAIT, FRESH_FOR, RENEW_WAIT,
+    STALLED_AFTER,
+};
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -160,9 +209,9 @@ mod imp {
     use pw::spa;
     use spa::param::video::VideoFormat as Spa;
     use std::cell::RefCell;
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
     use std::rc::Rc;
-    use std::sync::{mpsc, Arc, Mutex, PoisonError};
+    use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -191,7 +240,57 @@ mod imp {
         OFFERED.iter().find(|(f, _)| *f == format).map(|(_, p)| *p)
     }
 
+    /// Where the reader sees what its streams are linked to.
+    #[derive(Debug)]
+    pub enum Watch {
+        /// On a connection the agent makes itself, to the PipeWire of the
+        /// session.
+        Own,
+        /// On this one.
+        On(OwnedFd),
+    }
+
+    /// Who listens at the other end of a PipeWire connection: the
+    /// process that made the socket (PipeWire, or the member's systemd).
+    fn daemon_of(fd: BorrowedFd<'_>) -> Option<(i32, u32)> {
+        let mut who = std::mem::MaybeUninit::<libc::ucred>::zeroed();
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `who` and `len` describe a buffer of that size, and any
+        // bytes are a `ucred`.
+        unsafe {
+            let got = libc::getsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                who.as_mut_ptr().cast(),
+                &mut len,
+            );
+            let who = who.assume_init();
+            (got == 0).then_some((who.pid, who.uid))
+        }
+    }
+
+    /// The agent's own connection to the PipeWire that `other` listens for.
+    fn own_connection(other: Option<(i32, u32)>) -> Result<OwnedFd, String> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("no XDG_RUNTIME_DIR")?;
+        let socket = std::path::Path::new(&dir).join("pipewire-0");
+        let own: OwnedFd = std::os::unix::net::UnixStream::connect(socket)
+            .map_err(|e| format!("PipeWire's socket: {e}"))?
+            .into();
+        if other.is_none() || daemon_of(own.as_fd()) != other {
+            return Err("the desktop's PipeWire is not the one at the session's socket".into());
+        }
+        Ok(own)
+    }
+
     enum Command {
+        /// Ask the PipeWire daemon for a sign of life, and answer when it
+        /// has given one.
+        Alive(mpsc::Sender<()>),
+        /// Have the compositor send these streams' pictures again.
+        Renew(Vec<usize>),
+        /// Stop waiting for these: whatever they are at, they go on.
+        Resume,
         /// Answer with the newest picture of every stream, in order.
         Capture(mpsc::Sender<Vec<Result<Scaled, String>>>),
         Quit,
@@ -199,17 +298,69 @@ mod imp {
 
     /// One stream's state, on the PipeWire thread.
     struct Held {
+        /// Which of the reader's streams this is.
+        index: usize,
+        /// The node the portal named for this monitor.
+        node: u32,
         format: Option<VideoFormat>,
-        /// The newest buffer the compositor sent, kept out of its pool
-        /// until a newer one comes.
+        /// The newest usable buffer the compositor sent, kept out of its
+        /// pool until a newer one comes.
         buffer: *mut pw::sys::pw_buffer,
         /// Why the stream can't be read, when it can't.
         error: Option<String>,
+        /// Buffers without a picture have come since the last usable one:
+        /// when the first came, when the last, and what was wrong with it.
+        unusable: Option<(Instant, Instant, &'static str)>,
+        /// It is being paused to have its picture sent again
+        /// ([`Command::Renew`]).
+        renewing: bool,
+    }
+
+    /// A buffer's bytes and row length, or why there is no picture in it.
+    ///
+    /// # Safety
+    /// `buffer` is a buffer of a stream made with `MAP_BUFFERS`, which the
+    /// stream has handed out and not freed or got back for as long as the
+    /// bytes are used.
+    unsafe fn picture<'a>(
+        buffer: *mut pw::sys::pw_buffer,
+    ) -> Result<(&'a [u8], i32), &'static str> {
+        // SAFETY: the `spa_buffer`, its data array and chunk are valid for
+        // as long as the buffer, and with `MAP_BUFFERS` a memory buffer's
+        // `data` points at `maxsize` mapped bytes. The compositor doesn't
+        // write to a buffer the stream holds.
+        unsafe {
+            let spa_buf = (*buffer).buffer;
+            if spa_buf.is_null() || (*spa_buf).n_datas == 0 || (*spa_buf).datas.is_null() {
+                return Err("the buffer holds no data");
+            }
+            let d = &*(*spa_buf).datas;
+            if d.data.is_null() || d.chunk.is_null() {
+                return Err(
+                    "the compositor sent a buffer that isn't mapped memory (a GPU buffer?)",
+                );
+            }
+            let chunk = &*d.chunk;
+            if chunk.flags & spa::sys::SPA_CHUNK_FLAG_CORRUPTED as i32 != 0 {
+                return Err("the compositor marked the buffer as damaged");
+            }
+            let max = d.maxsize as usize;
+            let offset = chunk.offset as usize;
+            let size = chunk.size as usize;
+            if size == 0 {
+                return Err("the compositor sent an empty buffer");
+            }
+            if offset >= max || size > max - offset {
+                return Err("the buffer's chunk is outside the buffer");
+            }
+            let bytes = std::slice::from_raw_parts(d.data.cast::<u8>().add(offset), size);
+            Ok((bytes, chunk.stride))
+        }
     }
 
     impl Held {
         /// Give the kept buffer back.
-        fn release(&mut self, stream: &pw::stream::Stream) {
+        fn release(&mut self, stream: &pw::stream::Stream, status: &Status) {
             let b = std::mem::replace(&mut self.buffer, std::ptr::null_mut());
             if !b.is_null() {
                 // SAFETY: `b` came from this stream's `dequeue_raw_buffer`
@@ -217,6 +368,18 @@ mod imp {
                 // forgets it before the stream frees it.
                 unsafe { stream.queue_raw_buffer(b) };
             }
+            status.no_picture(self.index);
+        }
+
+        /// The stream is over: it gives no picture any more.
+        fn close(&mut self, why: String, status: &Status) {
+            // Its buffers go with it.
+            self.buffer = std::ptr::null_mut();
+            if self.error.is_none() || status.is_open(self.index) {
+                tracing::warn!(%why, "a screen stream is over");
+                self.error = Some(why);
+            }
+            status.closed(self.index);
         }
 
         /// The kept buffer as a frame at its final size.
@@ -225,66 +388,146 @@ mod imp {
                 return Err(e.clone());
             }
             let format = self.format.ok_or("the stream has no format yet")?;
+            if let Some((first, last, why)) = self.unusable {
+                // One that comes now and then doesn't make the picture
+                // before it wrong. When nothing else comes, the screen is
+                // changing and the picture isn't.
+                if self.buffer.is_null() || last.duration_since(first) >= STALLED_AFTER {
+                    return Err(why.into());
+                }
+            }
             if self.buffer.is_null() {
                 return Err("the stream has sent no picture yet".into());
             }
             // SAFETY: `self.buffer` is a buffer of this stream that it has
-            // not freed (see `release`). Its `spa_buffer`, data array and
-            // chunk are valid for as long, and with `MAP_BUFFERS` a memory
-            // buffer's `data` points at `maxsize` mapped bytes. The
-            // compositor doesn't write to a buffer the stream holds.
-            unsafe {
-                let spa_buf = (*self.buffer).buffer;
-                if spa_buf.is_null() || (*spa_buf).n_datas == 0 || (*spa_buf).datas.is_null() {
-                    return Err("the buffer holds no data".into());
-                }
-                let d = &*(*spa_buf).datas;
-                if d.data.is_null() || d.chunk.is_null() {
-                    return Err(
-                        "the compositor sent a buffer that isn't mapped memory (a GPU buffer?)"
-                            .into(),
-                    );
-                }
-                let chunk = &*d.chunk;
-                if chunk.flags & spa::sys::SPA_CHUNK_FLAG_CORRUPTED as i32 != 0 {
-                    return Err("the compositor marked the buffer as damaged".into());
-                }
-                let max = d.maxsize as usize;
-                let offset = chunk.offset as usize;
-                let size = chunk.size as usize;
-                if size == 0 || offset >= max || size > max - offset {
-                    return Err("the buffer's chunk is outside the buffer".into());
-                }
-                let bytes = std::slice::from_raw_parts(d.data.cast::<u8>().add(offset), size);
-                read_frame(bytes, chunk.stride, format, MAX_FRAME_SIDE).map_err(str::to_owned)
-            }
+            // not freed (see `release`), and stays so for this function:
+            // buffers are removed on this thread.
+            let (bytes, stride) = unsafe { picture(self.buffer) }?;
+            read_frame(bytes, stride, format, MAX_FRAME_SIDE).map_err(str::to_owned)
         }
     }
 
-    /// How long a stream may go without streaming (at the start, or after
-    /// its monitor's node went away) before the reader counts as ended.
-    /// A change of resolution pauses a stream for a moment; this is far
-    /// longer.
+    /// How long a stream may go without a picture (at the start, after its
+    /// monitor's node went away, after its format changed) before it counts
+    /// as stalled. A change of resolution costs it a moment; this is far
+    /// longer. A still screen's last picture is a picture.
     pub const STALLED_AFTER: Duration = Duration::from_secs(10);
 
-    /// What the reader's owner can see of the PipeWire thread.
+    /// How long the PipeWire daemon may take to answer before a capture.
+    pub const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+    /// A picture older than this is asked for again before it is handed
+    /// out: see the module's notes on a frozen picture.
+    pub const FRESH_FOR: Duration = Duration::from_secs(10);
+
+    /// How long the compositor may take to send a picture again.
+    pub const RENEW_WAIT: Duration = Duration::from_secs(2);
+
+    /// What the reader's owner can see of one stream.
+    #[derive(Debug, Clone, Copy)]
+    struct Seen {
+        /// The stream is over, or was linked to something else.
+        closed: bool,
+        /// It runs: the compositor may send at any time.
+        streaming: bool,
+        /// Since when there has been no usable picture.
+        none_since: Option<Instant>,
+        /// When the newest usable picture came.
+        came: Option<Instant>,
+        /// For long, buffers have come without a picture, and none with one.
+        damaged: bool,
+        /// It did not send its picture again when it was asked to, and
+        /// nothing has come since.
+        silent: bool,
+        /// It has done so before.
+        renews: bool,
+    }
+
+    impl Seen {
+        fn stalled(&self) -> bool {
+            self.closed
+                || self.silent
+                || self.damaged
+                || self
+                    .none_since
+                    .is_some_and(|since| since.elapsed() >= STALLED_AFTER)
+        }
+    }
+
     #[derive(Default)]
-    struct Status {
+    struct State {
         /// Why the reader can't go on, once it can't.
         ended: Option<String>,
         /// The PipeWire thread has stopped: nothing answers any more.
         stopped: bool,
-        /// For each stream, since when it has not been streaming.
-        idle_since: Vec<Option<Instant>>,
+        streams: Vec<Seen>,
+    }
+
+    /// What the reader's owner can see of the PipeWire thread.
+    #[derive(Clone)]
+    struct Status(Arc<Mutex<State>>);
+
+    impl Status {
+        fn new(streams: usize) -> Status {
+            let seen = Seen {
+                closed: false,
+                streaming: false,
+                none_since: Some(Instant::now()),
+                came: None,
+                damaged: false,
+                silent: false,
+                renews: false,
+            };
+            Status(Arc::new(Mutex::new(State {
+                streams: vec![seen; streams],
+                ..State::default()
+            })))
+        }
+
+        fn lock(&self) -> MutexGuard<'_, State> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn end(&self, why: String) {
+            let mut s = self.lock();
+            if s.ended.is_none() {
+                tracing::warn!(%why, "the screen's PipeWire streams ended");
+                s.ended = Some(why);
+            }
+        }
+
+        fn is_open(&self, index: usize) -> bool {
+            !self.lock().streams[index].closed
+        }
+
+        fn closed(&self, index: usize) {
+            self.lock().streams[index].closed = true;
+        }
+
+        fn no_picture(&self, index: usize) {
+            let seen = &mut self.lock().streams[index];
+            seen.none_since.get_or_insert_with(Instant::now);
+            seen.came = None;
+        }
+
+        fn picture(&self, index: usize) {
+            let seen = &mut self.lock().streams[index];
+            seen.none_since = None;
+            seen.damaged = false;
+            seen.silent = false;
+            seen.came = Some(Instant::now());
+        }
     }
 
     /// Open streams on a share's nodes. Dropping it closes them.
     pub struct Reader {
         commands: pw::channel::Sender<Command>,
-        status: Arc<Mutex<Status>>,
+        status: Status,
         thread: Option<JoinHandle<()>>,
         opened: Instant,
         streams: usize,
+        /// See [`FRESH_FOR`].
+        fresh_for: Duration,
     }
 
     impl std::fmt::Debug for Reader {
@@ -295,33 +538,42 @@ mod imp {
         }
     }
 
-    fn end(status: &Arc<Mutex<Status>>, why: String) {
-        let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
-        if s.ended.is_none() {
-            tracing::warn!(%why, "the screen's PipeWire streams ended");
-            s.ended = Some(why);
-        }
-    }
-
     impl Reader {
         /// Read `nodes` over the PipeWire connection `remote` (the
         /// portal's `OpenPipeWireRemote`). Returns once the streams are
         /// asked for; their first pictures come a moment later.
         pub fn open(remote: OwnedFd, nodes: &[u32]) -> Result<Reader, String> {
+            Self::open_with(remote, nodes, Watch::Own, FRESH_FOR)
+        }
+
+        /// [`Self::open`] with another connection to watch the links on,
+        /// and in place of [`FRESH_FOR`] another age, for tests.
+        pub fn open_with(
+            remote: OwnedFd,
+            nodes: &[u32],
+            watch: Watch,
+            fresh_for: Duration,
+        ) -> Result<Reader, String> {
             if nodes.is_empty() {
                 return Err("no streams to read".into());
             }
             let (commands, receiver) = pw::channel::channel::<Command>();
             let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
-            let status = Arc::new(Mutex::new(Status {
-                idle_since: vec![Some(Instant::now()); nodes.len()],
-                ..Status::default()
-            }));
+            let status = Status::new(nodes.len());
             let thread_status = status.clone();
             let nodes_owned = nodes.to_vec();
             let thread = std::thread::Builder::new()
                 .name("faro-pipewire".into())
-                .spawn(move || run(remote, nodes_owned, receiver, ready_tx, thread_status))
+                .spawn(move || {
+                    run(
+                        remote,
+                        nodes_owned,
+                        watch,
+                        receiver,
+                        ready_tx,
+                        thread_status,
+                    )
+                })
                 .map_err(|e| format!("cannot start the PipeWire thread: {e}"))?;
             match ready_rx.recv_timeout(CAPTURE_WAIT) {
                 Ok(Ok(())) => Ok(Reader {
@@ -330,6 +582,7 @@ mod imp {
                     thread: Some(thread),
                     opened: Instant::now(),
                     streams: nodes.len(),
+                    fresh_for,
                 }),
                 Ok(Err(e)) => {
                     let _ = thread.join();
@@ -343,39 +596,114 @@ mod imp {
             }
         }
 
-        /// Why the reader can't go on (the connection was lost, a stream
-        /// failed, or one has not been streaming for [`STALLED_AFTER`]:
-        /// its monitor's node is gone although nobody said the share
-        /// ended), once it can't. The share then has to be made again.
+        /// Why the reader can't go on, once it can't: the connection was
+        /// lost, or none of the streams works ([`Self::stalled`]). The
+        /// share then has to be made again.
         pub fn ended(&self) -> Option<String> {
-            let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
-            if status.ended.is_some() {
-                return status.ended.clone();
+            let state = self.status.lock();
+            if state.ended.is_some() {
+                return state.ended.clone();
             }
-            status
-                .idle_since
+            state
+                .streams
                 .iter()
-                .flatten()
-                .any(|since| since.elapsed() >= STALLED_AFTER)
-                .then(|| "a screen stream is not streaming".to_owned())
+                .all(Seen::stalled)
+                .then(|| "no screen stream gives a picture".to_owned())
         }
 
-        fn ask(&self) -> Result<Vec<Result<Scaled, String>>, String> {
+        /// For each stream, in the order of the nodes, whether it is over or
+        /// has given no picture for [`STALLED_AFTER`]. Its own captures
+        /// fail; the others go on. Only a new share can bring it back.
+        pub fn stalled(&self) -> Vec<bool> {
+            self.status
+                .lock()
+                .streams
+                .iter()
+                .map(Seen::stalled)
+                .collect()
+        }
+
+        fn send(&self, command: Command) -> Result<(), String> {
             {
-                let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
-                if status.stopped {
-                    return Err(status
+                let state = self.status.lock();
+                if state.stopped {
+                    return Err(state
                         .ended
                         .clone()
                         .unwrap_or_else(|| "the PipeWire thread has stopped".into()));
                 }
             }
-            let (tx, rx) = mpsc::channel();
             self.commands
-                .send(Command::Capture(tx))
-                .map_err(|_| "the PipeWire thread is gone".to_owned())?;
-            rx.recv_timeout(CAPTURE_WAIT)
-                .map_err(|_| "the PipeWire thread did not answer".to_owned())
+                .send(command)
+                .map_err(|_| "the PipeWire thread is gone".to_owned())
+        }
+
+        /// The daemon answers. One that is stopped tells nobody that a
+        /// stream was closed or linked to something else, so nothing that
+        /// is read meanwhile can be vouched for.
+        fn alive(&self) -> Result<(), String> {
+            let (tx, rx) = mpsc::channel();
+            self.send(Command::Alive(tx))?;
+            rx.recv_timeout(ANSWER_WAIT)
+                .map_err(|_| "PipeWire does not answer".to_owned())
+        }
+
+        /// Have old pictures sent again: afterwards each is new, or its
+        /// stream counts as silent.
+        fn renew(&self) -> Result<(), String> {
+            let asked = Instant::now();
+            let old: Vec<usize> = {
+                let state = self.status.lock();
+                let old = |s: &Seen| {
+                    !s.closed && s.came.is_some_and(|came| came.elapsed() >= self.fresh_for)
+                };
+                (0..self.streams)
+                    .filter(|&i| old(&state.streams[i]))
+                    .collect()
+            };
+            if old.is_empty() {
+                return Ok(());
+            }
+            self.send(Command::Renew(old.clone()))?;
+            let is_new = |s: &Seen| s.closed || s.came.is_none_or(|came| came >= asked);
+            while asked.elapsed() < RENEW_WAIT {
+                std::thread::sleep(Duration::from_millis(10));
+                let state = self.status.lock();
+                if state.stopped || old.iter().all(|&i| is_new(&state.streams[i])) {
+                    break;
+                }
+            }
+            self.send(Command::Resume)?;
+            let mut state = self.status.lock();
+            for i in old {
+                let seen = &mut state.streams[i];
+                if is_new(seen) {
+                    seen.renews = !seen.closed;
+                } else if seen.renews || !seen.streaming {
+                    seen.silent = true;
+                } else {
+                    // Whether this compositor does that at all isn't known.
+                    // A still screen must not count as a failure.
+                    tracing::debug!(stream = i, "a stream did not send its picture again");
+                }
+            }
+            Ok(())
+        }
+
+        fn ask(&self) -> Result<Vec<Result<Scaled, String>>, String> {
+            self.alive()?;
+            self.renew()?;
+            let (tx, rx) = mpsc::channel();
+            self.send(Command::Capture(tx))?;
+            let mut frames = rx
+                .recv_timeout(CAPTURE_WAIT)
+                .map_err(|_| "the PipeWire thread did not answer".to_owned())?;
+            for (frame, seen) in frames.iter_mut().zip(&self.status.lock().streams) {
+                if seen.silent && frame.is_ok() {
+                    *frame = Err("the compositor no longer sends this monitor's picture".into());
+                }
+            }
+            Ok(frames)
         }
 
         /// The newest picture of every stream, in the order of the nodes
@@ -532,29 +860,28 @@ mod imp {
     fn run(
         remote: OwnedFd,
         nodes: Vec<u32>,
+        watch: Watch,
         receiver: pw::channel::Receiver<Command>,
         ready: mpsc::Sender<Result<(), String>>,
-        status: Arc<Mutex<Status>>,
+        status: Status,
     ) {
         pw::init();
-        if let Err(e) = serve(remote, &nodes, receiver, &ready, &status) {
+        if let Err(e) = serve(remote, &nodes, watch, receiver, &ready, &status) {
             // Before `ready` was answered this is the open's error; after,
             // nobody is listening and the status says it.
             let _ = ready.send(Err(e.clone()));
-            end(&status, e);
+            status.end(e);
         }
-        status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stopped = true;
+        status.lock().stopped = true;
     }
 
     fn serve(
         remote: OwnedFd,
         nodes: &[u32],
+        watch: Watch,
         receiver: pw::channel::Receiver<Command>,
         ready: &mpsc::Sender<Result<(), String>>,
-        status: &Arc<Mutex<Status>>,
+        status: &Status,
     ) -> Result<(), String> {
         let err = |what: &str| {
             let what = what.to_owned();
@@ -563,29 +890,67 @@ mod imp {
         let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(err("PipeWire loop"))?;
         let context =
             pw::context::ContextRc::new(&mainloop, None).map_err(err("PipeWire context"))?;
+        let remote_peer = daemon_of(remote.as_fd());
+        let watch = |remote_peer| match watch {
+            Watch::Own => own_connection(remote_peer),
+            Watch::On(fd) => Ok(fd),
+        };
         let core = context
             .connect_fd_rc(remote, None)
             .map_err(err("connecting to the shared PipeWire"))?;
 
+        // The portal's connection is shown the monitors' nodes and nothing
+        // else, so what is linked to what is watched on another one.
+        let watch = match watch(remote_peer) {
+            Ok(fd) => {
+                let core = context.connect_fd_rc(fd, None);
+                Some(core.map_err(err("connecting to PipeWire"))?)
+            }
+            Err(why) => {
+                tracing::warn!(%why, "cannot watch what the screen's streams are linked to");
+                None
+            }
+        };
+
         // The connection itself failing ends every stream.
-        let _core_listener = core
-            .add_listener_local()
-            .error({
-                let status = status.clone();
-                let mainloop = mainloop.downgrade();
-                move |id, _seq, res, message| {
-                    if id == pw::core::PW_ID_CORE {
-                        end(
-                            &status,
-                            format!("the PipeWire connection failed ({res}): {message}"),
-                        );
-                        if let Some(l) = mainloop.upgrade() {
-                            l.quit();
+        let lost = |core: &pw::core::CoreRc| {
+            core.add_listener_local()
+                .error({
+                    let status = status.clone();
+                    let mainloop = mainloop.downgrade();
+                    move |id, _seq, res, message| {
+                        if id == pw::core::PW_ID_CORE {
+                            status
+                                .end(format!("the PipeWire connection failed ({res}): {message}"));
+                            if let Some(l) = mainloop.upgrade() {
+                                l.quit();
+                            }
                         }
                     }
-                }
-            })
-            .register();
+                })
+                .register()
+        };
+        let _lost = [Some(lost(&core)), watch.as_ref().map(lost)];
+
+        // Whoever waits for a sign of life, and the calls that ask for it:
+        // one on each connection.
+        let waiting: Rc<RefCell<Waiting>> = Rc::default();
+        let answered = |core: &pw::core::CoreRc, which: usize| {
+            core.add_listener_local()
+                .done({
+                    let waiting = waiting.clone();
+                    move |id, seq| {
+                        if id == pw::core::PW_ID_CORE {
+                            waiting.borrow_mut().answered(which, seq.seq());
+                        }
+                    }
+                })
+                .register()
+        };
+        let _answered = [
+            Some(answered(&core, 0)),
+            watch.as_ref().map(|w| answered(w, 1)),
+        ];
 
         // In order of preference: a compositor that can't do the low rate
         // (it offers one fixed rate, say) still gets a format to agree on.
@@ -593,126 +958,33 @@ mod imp {
         let request = buffer_request()?;
         let mut streams = Vec::with_capacity(nodes.len());
         let mut listeners = Vec::with_capacity(nodes.len());
-        let mut held = Vec::with_capacity(nodes.len());
         for (index, &node) in nodes.iter().enumerate() {
-            let state = Rc::new(RefCell::new(Held {
+            let held = Rc::new(RefCell::new(Held {
+                index,
+                node,
                 format: None,
                 buffer: std::ptr::null_mut(),
                 error: None,
+                unusable: None,
+                renewing: false,
             }));
-            let stream = pw::stream::StreamBox::new(
-                &core,
+            let stream = pw::stream::StreamRc::new(
+                core.clone(),
                 "faro-screen",
                 pw::properties::properties! {
                     *pw::keys::MEDIA_TYPE => "Video",
                     *pw::keys::MEDIA_CATEGORY => "Capture",
                     *pw::keys::MEDIA_ROLE => "Screen",
+                    // This monitor's node or nothing: the session manager
+                    // must not link the stream to another one, whether
+                    // somebody asks it to or the node goes away.
+                    "node.dont-reconnect" => "true",
+                    // The same for WirePlumber 0.5 (not tried).
+                    "node.dont-move" => "true",
                 },
             )
             .map_err(err("PipeWire stream"))?;
-            let listener = stream
-                .add_local_listener_with_user_data(state.clone())
-                .state_changed({
-                    let status = status.clone();
-                    move |stream, held, _old, new| {
-                        use pw::stream::StreamState as S;
-                        {
-                            let mut status = status.lock().unwrap_or_else(PoisonError::into_inner);
-                            if let Some(idle) = status.idle_since.get_mut(index) {
-                                match new {
-                                    S::Streaming => *idle = None,
-                                    _ => {
-                                        idle.get_or_insert_with(Instant::now);
-                                    }
-                                }
-                            }
-                        }
-                        match new {
-                            S::Error(e) => {
-                                let mut h = held.borrow_mut();
-                                // Its buffers are gone with it.
-                                h.buffer = std::ptr::null_mut();
-                                h.error = Some(format!("the stream failed: {e}"));
-                                end(&status, format!("a screen stream failed: {e}"));
-                            }
-                            S::Unconnected => {
-                                held.borrow_mut().buffer = std::ptr::null_mut();
-                                end(&status, "a screen stream was disconnected".into());
-                            }
-                            S::Paused => {
-                                // Not streaming: the kept picture may be
-                                // old by the time it streams again.
-                                held.borrow_mut().release(stream);
-                            }
-                            S::Connecting | S::Streaming => {}
-                        }
-                    }
-                })
-                .param_changed({
-                    let request = request.clone();
-                    move |stream, held, id, param| {
-                        if id != spa::param::ParamType::Format.as_raw() {
-                            return;
-                        }
-                        let mut h = held.borrow_mut();
-                        // Buffers of the old format are not this format's.
-                        h.release(stream);
-                        h.format = None;
-                        let Some(param) = param else { return };
-                        let mut info = spa::param::video::VideoInfoRaw::default();
-                        if info.parse(param).is_err() {
-                            h.error = Some("the stream's format can't be read".into());
-                            return;
-                        }
-                        let Some(packed) = packed_of(info.format()) else {
-                            h.error = Some(format!(
-                                "the stream's pixel format ({:?}) is not one Faro reads",
-                                info.format()
-                            ));
-                            return;
-                        };
-                        h.error = None;
-                        h.format = Some(VideoFormat {
-                            packed,
-                            width: info.size().width,
-                            height: info.size().height,
-                        });
-                        tracing::debug!(
-                            width = info.size().width,
-                            height = info.size().height,
-                            format = ?info.format(),
-                            "screen stream format"
-                        );
-                        if let Some(pod) = spa::pod::Pod::from_bytes(&request) {
-                            if let Err(e) = stream.update_params(&mut [pod]) {
-                                tracing::debug!(error = %e, "could not ask for memory buffers");
-                            }
-                        }
-                    }
-                })
-                .remove_buffer(|_stream, held, buffer| {
-                    // The stream is freeing it: it must not be given back.
-                    let mut h = held.borrow_mut();
-                    if h.buffer == buffer {
-                        h.buffer = std::ptr::null_mut();
-                    }
-                })
-                .process(|stream, held| {
-                    let mut h = held.borrow_mut();
-                    // Keep the newest; everything older goes back.
-                    loop {
-                        // SAFETY: called on the loop thread, from the
-                        // stream's own `process`.
-                        let next = unsafe { stream.dequeue_raw_buffer() };
-                        if next.is_null() {
-                            break;
-                        }
-                        h.release(stream);
-                        h.buffer = next;
-                    }
-                })
-                .register()
-                .map_err(err("PipeWire stream listener"))?;
+            let listener = listen(&stream, &held, status, &request)?;
             let mut pods = Vec::with_capacity(offers.len());
             for offer in &offers {
                 pods.push(spa::pod::Pod::from_bytes(offer).ok_or("the format offer is not a pod")?);
@@ -725,17 +997,69 @@ mod imp {
                     &mut pods,
                 )
                 .map_err(err("connecting a screen stream"))?;
-            streams.push(stream);
             listeners.push(listener);
-            held.push(state);
+            streams.push((stream, held));
         }
+        let streams = Rc::new(streams);
+
+        // What is linked to what.
+        let links: Rc<RefCell<Vec<Link>>> = Rc::default();
+        let seen_by = watch.as_ref().unwrap_or(&core);
+        let registry = seen_by
+            .get_registry_rc()
+            .map_err(err("PipeWire registry"))?;
+        let _registry_listener = registry
+            .add_listener_local()
+            .global({
+                let (links, streams, status) = (links.clone(), streams.clone(), status.clone());
+                move |global| {
+                    let Some(link) = Link::of(global) else { return };
+                    links.borrow_mut().push(link);
+                    only_the_named(&streams, &links.borrow(), &status);
+                }
+            })
+            .global_remove({
+                let (links, streams, status) = (links.clone(), streams.clone(), status.clone());
+                move |id| {
+                    links.borrow_mut().retain(|l| l.id != id);
+                    // A number is used again: what has it next is not the
+                    // monitor.
+                    for (stream, held) in streams.iter().filter(|s| s.1.borrow().node == id) {
+                        shut(stream, held, "the monitor's node is gone", &status);
+                    }
+                }
+            })
+            .register();
 
         let _receiver = receiver.attach(mainloop.loop_(), {
             let mainloop = mainloop.downgrade();
-            let held = held.clone();
+            let (streams, status) = (streams.clone(), status.clone());
             move |command| match command {
+                Command::Alive(reply) => {
+                    // An error is a lost connection, which is told above.
+                    let ask = |core: &pw::core::CoreRc| core.sync(0).ok().map(|s| s.seq());
+                    // Whoever waited before has given up.
+                    *waiting.borrow_mut() = Waiting {
+                        calls: [ask(&core), watch.as_ref().and_then(ask)],
+                        reply: Some(reply),
+                    };
+                }
+                Command::Renew(which) => {
+                    for (stream, held) in which.iter().filter_map(|&i| streams.get(i)) {
+                        held.borrow_mut().renewing = true;
+                        let _ = stream.set_active(false);
+                    }
+                }
+                Command::Resume => {
+                    for (stream, held) in streams.iter() {
+                        if std::mem::take(&mut held.borrow_mut().renewing) {
+                            let _ = stream.set_active(true);
+                        }
+                    }
+                }
                 Command::Capture(reply) => {
-                    let frames = held.iter().map(|h| h.borrow().frame()).collect();
+                    only_the_named(&streams, &links.borrow(), &status);
+                    let frames = streams.iter().map(|(_, h)| h.borrow().frame()).collect();
                     // If the asker gave up, the frames drop here, wiped.
                     let _ = reply.send(frames);
                 }
@@ -751,12 +1075,225 @@ mod imp {
         mainloop.run();
 
         // Give the kept buffers back before the streams go.
-        for (stream, held) in streams.iter().zip(&held) {
-            held.borrow_mut().release(stream);
+        for (stream, held) in streams.iter() {
+            held.borrow_mut().release(stream, status);
         }
         drop(listeners);
-        drop(streams);
         Ok(())
+    }
+
+    /// Whoever waits for the daemon's answer.
+    #[derive(Default)]
+    struct Waiting {
+        /// The call on each connection that is still to be answered.
+        calls: [Option<i32>; 2],
+        reply: Option<mpsc::Sender<()>>,
+    }
+
+    impl Waiting {
+        fn answered(&mut self, which: usize, seq: i32) {
+            if self.calls[which] == Some(seq) {
+                self.calls[which] = None;
+            }
+            if self.calls == [None; 2] {
+                if let Some(reply) = self.reply.take() {
+                    let _ = reply.send(());
+                }
+            }
+        }
+    }
+
+    /// A stream and what is known of it.
+    type Open = (pw::stream::StreamRc, Rc<RefCell<Held>>);
+
+    /// One link between two nodes.
+    #[derive(Debug, Clone, Copy)]
+    struct Link {
+        id: u32,
+        from: u32,
+        to: u32,
+    }
+
+    impl Link {
+        fn of(global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) -> Option<Link> {
+            if global.type_ != pw::types::ObjectType::Link {
+                return None;
+            }
+            let props = global.props?;
+            Some(Link {
+                id: global.id,
+                from: props.get("link.output.node")?.parse().ok()?,
+                to: props.get("link.input.node")?.parse().ok()?,
+            })
+        }
+    }
+
+    /// End a stream for good.
+    fn shut(
+        stream: &pw::stream::Stream,
+        held: &Rc<RefCell<Held>>,
+        why: &'static str,
+        status: &Status,
+    ) {
+        if !status.is_open(held.borrow().index) {
+            return;
+        }
+        {
+            let mut h = held.borrow_mut();
+            h.release(stream, status);
+            h.close(why.into(), status);
+        }
+        // Not borrowed: the stream says at once that it is unconnected.
+        let _ = stream.disconnect();
+    }
+
+    /// End every stream that something else than its own monitor's node is
+    /// linked to: what it shows is not that monitor.
+    fn only_the_named(streams: &[Open], links: &[Link], status: &Status) {
+        for (stream, held) in streams {
+            let me = stream.node_id();
+            let node = held.borrow().node;
+            if links.iter().any(|l| l.to == me && l.from != node) {
+                shut(
+                    stream,
+                    held,
+                    "the stream was linked to something that isn't its monitor",
+                    status,
+                );
+            }
+        }
+    }
+
+    /// Follow what happens to `stream`.
+    fn listen(
+        stream: &pw::stream::StreamRc,
+        held: &Rc<RefCell<Held>>,
+        status: &Status,
+        request: &[u8],
+    ) -> Result<pw::stream::StreamListener<Rc<RefCell<Held>>>, String> {
+        stream
+            .add_local_listener_with_user_data(held.clone())
+            .state_changed({
+                let status = status.clone();
+                move |stream, held, _old, new| {
+                    use pw::stream::StreamState as S;
+                    let streaming = matches!(new, S::Streaming);
+                    status.lock().streams[held.borrow().index].streaming = streaming;
+                    match new {
+                        S::Error(e) => {
+                            let why = format!("the stream failed: {e}");
+                            held.borrow_mut().close(why, &status);
+                        }
+                        S::Unconnected => {
+                            let why = "the stream was disconnected".into();
+                            held.borrow_mut().close(why, &status);
+                        }
+                        S::Paused => {
+                            let mut h = held.borrow_mut();
+                            if std::mem::take(&mut h.renewing) {
+                                // Paused on purpose; the picture stays until
+                                // the next comes.
+                                drop(h);
+                                let _ = stream.set_active(true);
+                            } else {
+                                // Not streaming: the kept picture may be
+                                // old by the time it streams again.
+                                h.release(stream, &status);
+                            }
+                        }
+                        S::Connecting | S::Streaming => {}
+                    }
+                }
+            })
+            .param_changed({
+                let (request, status) = (request.to_vec(), status.clone());
+                move |stream, held, id, param| {
+                    if id != spa::param::ParamType::Format.as_raw() {
+                        return;
+                    }
+                    let mut h = held.borrow_mut();
+                    // Buffers of the old format are not this format's.
+                    h.release(stream, &status);
+                    h.format = None;
+                    h.unusable = None;
+                    let Some(param) = param else { return };
+                    let mut info = spa::param::video::VideoInfoRaw::default();
+                    if info.parse(param).is_err() {
+                        h.error = Some("the stream's format can't be read".into());
+                        return;
+                    }
+                    let Some(packed) = packed_of(info.format()) else {
+                        h.error = Some(format!(
+                            "the stream's pixel format ({:?}) is not one Faro reads",
+                            info.format()
+                        ));
+                        return;
+                    };
+                    h.error = None;
+                    h.format = Some(VideoFormat {
+                        packed,
+                        width: info.size().width,
+                        height: info.size().height,
+                    });
+                    tracing::debug!(
+                        width = info.size().width,
+                        height = info.size().height,
+                        format = ?info.format(),
+                        "screen stream format"
+                    );
+                    if let Some(pod) = spa::pod::Pod::from_bytes(&request) {
+                        if let Err(e) = stream.update_params(&mut [pod]) {
+                            tracing::debug!(error = %e, "could not ask for memory buffers");
+                        }
+                    }
+                }
+            })
+            .remove_buffer({
+                let status = status.clone();
+                move |_stream, held, buffer| {
+                    // The stream is freeing it: it must not be given back.
+                    let mut h = held.borrow_mut();
+                    if h.buffer == buffer {
+                        h.buffer = std::ptr::null_mut();
+                        status.no_picture(h.index);
+                    }
+                }
+            })
+            .process({
+                let status = status.clone();
+                move |stream, held| {
+                    let mut h = held.borrow_mut();
+                    // Keep the newest that has a picture; everything else
+                    // goes back.
+                    loop {
+                        // SAFETY: called on the loop thread, from the
+                        // stream's own `process`.
+                        let next = unsafe { stream.dequeue_raw_buffer() };
+                        if next.is_null() {
+                            break;
+                        }
+                        // SAFETY: just handed out by the stream, and given
+                        // back below at the earliest.
+                        if let Err(why) = unsafe { picture(next) } {
+                            let now = Instant::now();
+                            let first = h.unusable.map_or(now, |(first, ..)| first);
+                            h.unusable = Some((first, now, why));
+                            if now.duration_since(first) >= STALLED_AFTER {
+                                status.lock().streams[h.index].damaged = true;
+                            }
+                            // SAFETY: as in `release`.
+                            unsafe { stream.queue_raw_buffer(next) };
+                            continue;
+                        }
+                        h.release(stream, &status);
+                        h.buffer = next;
+                        h.unusable = None;
+                        status.picture(h.index);
+                    }
+                }
+            })
+            .register()
+            .map_err(|e| format!("PipeWire stream listener: {e}"))
     }
 }
 
@@ -843,8 +1380,13 @@ mod tests {
         assert!(read_frame(&[0; 63], 16, f, 768).is_err(), "one byte short");
         assert!(read_frame(&[0; 64], 8, f, 768).is_err(), "rows too short");
         assert!(read_frame(&[0; 64], 32, f, 768).is_err(), "rows too long");
-        // A negative stride (a picture stored bottom up) reads as packed.
-        assert!(read_frame(&[0; 64], -16, f, 768).is_ok());
+        assert!(read_frame(&[0; 64], 0, f, 768).is_ok(), "packed");
+        // A picture stored bottom up is not read as one that isn't, with
+        // its padding taken for pixels.
+        assert!(read_frame(&[0; 64], -16, f, 768).is_err());
+        let narrow = format(Packed::Bgr, 5, 4);
+        assert!(read_frame(&[0; 64], -16, narrow, 768).is_err());
+        assert!(read_frame(&[0; 64], i32::MIN, f, 768).is_err());
         for bad in [
             format(Packed::Bgrx, 0, 4),
             format(Packed::Bgrx, 4, 0),

@@ -106,7 +106,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libpipewire-0.3-dev libclang-dev pipewire dbus-daemon
+            pkg-config libpipewire-0.3-dev libclang-dev pipewire wireplumber dbus-daemon
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
       # The macOS leak test prints its measurements (permission state, which
