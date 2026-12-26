@@ -3,11 +3,11 @@
 # ordinary user (docs/LINUX.md §6.5): what a lock does to it, a portal that
 # isn't running, a token the desktop doesn't know, a laptop docked with its lid
 # closed (another monitor in the place of the first), a monitor that is left
-# out, and what the member is told.
+# out, a screen on which nothing moves, and what the member is told.
 #
 #   cargo build -p faro-agent --features dev
 #   cargo build -p faro-platform-linux --example standin_service
-#   sudo rigs/gnome-share.sh [CASE...]         about ten minutes for all
+#   sudo rigs/gnome-share.sh [CASE...]         about twelve minutes for all
 #
 # The cases are the functions below. What the programs printed is kept in
 # target/gnome-share/<case>/. BUILT names another folder than target/debug.
@@ -17,7 +17,7 @@
 # screen share and allow none (`inhibit_remote_access`). `lock` tells it.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-CASES="lock not_running unknown_token docked left_out plugged streams"
+CASES="lock not_running unknown_token docked left_out plugged streams still"
 
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "gnome-share.sh: needs root" >&2; exit 1; }
@@ -30,7 +30,7 @@ if [ "${1:-}" != --inside ]; then
         case $c in
         lock) lock=1 ;;
         not_running | unknown_token) ;;
-        docked | left_out | plugged | streams) monitors="1280x720 1024x768" ;;
+        docked | left_out | plugged | streams | still) monitors="1280x720 1024x768" ;;
         *) echo "no case called $c" >&2; exit 2 ;;
         esac
         echo "== $c"
@@ -309,6 +309,21 @@ streams)
     done
     sleep 5
     changes 10 "all go on: the pictures too"
+    ;;
+still)
+    # Nothing moves: each picture is asked for again when it is ten seconds
+    # old, and no capture fails.
+    begin
+    answer all
+    both 10 "both monitors are shared"
+    says "$agent" "sends the picture of a still screen when asked" 60 "GNOME is found to send them again"
+    mark
+    sleep 60
+    [ "$(since "$standin" | grep -c "frame 768x432")" -ge 20 ] || bad "a minute of captures"
+    [ "$(since "$standin" | grep -c "frame 768x576")" -ge 20 ] || bad "a minute of captures"
+    ok "a minute of captures"
+    never "$standin" "fail" "none of them failed"
+    never "$agent" "screen stream" "no stream ended"
     ;;
 esac
 kill -TERM "$AGENT"; wait "$AGENT"

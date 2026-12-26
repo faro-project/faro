@@ -193,11 +193,14 @@ mod backend {
 
     impl Default for Options {
         fn default() -> Self {
+            use crate::pipewire::{Reader, Resends, Watch, FRESH_FOR};
+            // One compositor, whatever the share.
+            let resends = Resends::default();
             Options {
                 bus_address: None,
                 helper: Helper::default(),
-                reader: Box::new(|remote, nodes| {
-                    crate::pipewire::Reader::open(remote, nodes)
+                reader: Box::new(move |remote, nodes| {
+                    Reader::open_with(remote, nodes, Watch::Own, FRESH_FOR, resends.clone())
                         .map(|r| Box::new(r) as Box<dyn FrameReader>)
                 }),
                 facts: SessionFacts::default(),

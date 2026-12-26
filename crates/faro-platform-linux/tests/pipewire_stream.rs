@@ -10,14 +10,27 @@ use std::time::{Duration, Instant};
 
 use common::dbus::Bus;
 use common::pw::{Daemon, Monitor, Picture, Sends, VideoFormat};
-use faro_platform_linux::pipewire::{Reader, Watch, ANSWER_WAIT, FRESH_FOR, STALLED_AFTER};
+use faro_platform_linux::pipewire::{
+    Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, FRESH_FOR, RENEW_WAIT,
+    STALLED_AFTER,
+};
 use faro_platform_linux::pixels::Scaled;
 
 /// The reader on `nodes`. It watches the links on a second connection to
 /// the same daemon, as in a session.
 fn open(daemon: &Daemon, nodes: &[u32], fresh_for: Duration) -> Reader {
+    open_knowing(daemon, nodes, fresh_for, &Resends::default())
+}
+
+/// The same with what is known of the compositor.
+fn open_knowing(daemon: &Daemon, nodes: &[u32], fresh_for: Duration, known: &Resends) -> Reader {
     let watch = Watch::On(daemon.connect());
-    Reader::open_with(daemon.connect(), nodes, watch, fresh_for).expect("open the reader")
+    Reader::open_with(daemon.connect(), nodes, watch, fresh_for, known.clone())
+        .expect("open the reader")
+}
+
+fn levels(reader: &Reader) -> Vec<Result<u8, String>> {
+    reader.frames().iter().map(level).collect()
 }
 
 fn grey(daemon: &Daemon, level: u8) -> Monitor {
@@ -375,10 +388,43 @@ fn a_monitor_that_never_answered_is_measured_by_the_others() {
     });
     still.sends(Sends::AtStart);
     frozen.sends(Sends::Nothing);
+    // Not until the still one has shown that this compositor answers.
+    for _ in 1..ANSWERS_NEEDED {
+        std::thread::sleep(fresh_for);
+        assert_eq!(levels(&reader), [Ok(10), Ok(20)]);
+    }
     std::thread::sleep(fresh_for);
-    let levels: Vec<_> = reader.frames().iter().map(level).collect();
-    assert_eq!(levels[0], Ok(10));
-    assert!(levels[1].is_err(), "{levels:?}");
+    let seen = levels(&reader);
+    assert_eq!(seen[0], Ok(10));
+    assert!(seen[1].is_err(), "{seen:?}");
+}
+
+#[test]
+fn what_one_share_showed_of_the_compositor_the_next_one_knows() {
+    let Some(daemon) = Daemon::start() else {
+        return;
+    };
+    let fresh_for = Duration::from_millis(500);
+    let known = Resends::default();
+    let first = grey(&daemon, 10);
+    let reader = open_knowing(&daemon, &[first.node], fresh_for, &known);
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(10)]
+    });
+    first.sends(Sends::AtStart);
+    for _ in 0..ANSWERS_NEEDED {
+        std::thread::sleep(fresh_for);
+        assert_eq!(levels(&reader), [Ok(10)]);
+    }
+    drop(reader);
+    let second = grey(&daemon, 20);
+    let reader = open_knowing(&daemon, &[second.node], fresh_for, &known);
+    read_until(&reader, "a picture", Duration::from_secs(5), |l| {
+        *l == [Ok(20)]
+    });
+    second.sends(Sends::Nothing);
+    std::thread::sleep(fresh_for);
+    assert!(levels(&reader)[0].is_err());
 }
 
 #[test]
@@ -387,16 +433,37 @@ fn a_still_screen_of_a_compositor_that_sends_nothing_again_is_no_failure() {
         return;
     };
     let monitor = grey(&daemon, 10);
-    let reader = open(&daemon, &[monitor.node], Duration::from_millis(500));
+    let fresh_for = Duration::from_millis(500);
+    let reader = open(&daemon, &[monitor.node], fresh_for);
     read_until(&reader, "a picture", Duration::from_secs(5), |l| {
         *l == [Ok(10)]
     });
     monitor.sends(Sends::Nothing);
+    let still = || {
+        std::thread::sleep(fresh_for + Duration::from_millis(100));
+        assert_eq!(levels(&reader), [Ok(10)]);
+        assert_eq!(reader.stalled(), [false]);
+        assert_eq!(reader.ended(), None);
+    };
     for _ in 0..3 {
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(level(&reader.frames()[0]), Ok(10));
+        still();
     }
-    assert_eq!(reader.stalled(), [false]);
+    // The screen changes while a picture is waited for, by chance: just
+    // after the start once, later as often as it likes.
+    let late = AT_ONCE + (RENEW_WAIT - AT_ONCE) / 2;
+    for after in [Duration::from_millis(50), late, late, late, late] {
+        std::thread::sleep(fresh_for + Duration::from_millis(100));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(after);
+                monitor.sends(Sends::Always);
+                std::thread::sleep(Duration::from_millis(60));
+                monitor.sends(Sends::Nothing);
+            });
+            assert_eq!(levels(&reader), [Ok(10)]);
+        });
+        still();
+    }
 }
 
 #[test]

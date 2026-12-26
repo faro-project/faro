@@ -65,9 +65,20 @@
 //! and started again, on which the compositor sends the whole picture once
 //! more. That starts a paused one again, too. It is this stream alone, and
 //! the member sees nothing of it: the share stays open. If nothing comes
-//! within [`RENEW_WAIT`] the monitor has failed, unless this stream has
-//! never answered in that way: a compositor that doesn't do this must not
-//! have a still screen taken for a failure.
+//! within [`RENEW_WAIT`] the monitor has failed, but only once the
+//! compositor is known to answer in this way ([`Resends`]): one that doesn't
+//! must not have a still screen taken for a failure. A single new picture
+//! doesn't show it, because the screen may have changed just then. A stream
+//! has to answer at once, [`ANSWERS_NEEDED`] times in a row. Until then, the
+//! first few captures of a still screen after the agent has started, a
+//! picture that was frozen goes unnoticed, and with a compositor that never
+//! answers it always does.
+//!
+//! KWin 5.27 should answer too (read in its source, not run): it draws a
+//! screen anew when its stream starts. Each start also leaves one more
+//! handler behind in KWin, until the share is closed. They are cheap, and the
+//! share is made anew every few hours, so the pictures are asked for all the
+//! same.
 //!
 //! Stopping PipeWire, WirePlumber or the portal (`SIGSTOP`) does not freeze
 //! the picture: the buffers go from the compositor to the agent without
@@ -196,8 +207,8 @@ pub fn read_frame(
 
 #[cfg(target_os = "linux")]
 pub use imp::{
-    Reader, Watch, ANSWER_WAIT, CAPTURE_WAIT, FIRST_FRAME_WAIT, FRESH_FOR, RENEW_WAIT,
-    STALLED_AFTER,
+    Reader, Resends, Watch, ANSWERS_NEEDED, ANSWER_WAIT, AT_ONCE, CAPTURE_WAIT, FIRST_FRAME_WAIT,
+    FRESH_FOR, RENEW_WAIT, STALLED_AFTER,
 };
 
 #[cfg(target_os = "linux")]
@@ -211,6 +222,7 @@ mod imp {
     use std::cell::RefCell;
     use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -361,7 +373,7 @@ mod imp {
 
     impl Held {
         /// Give the kept buffer back.
-        fn release(&mut self, stream: &pw::stream::Stream, status: &Status) {
+        fn give_back(&mut self, stream: &pw::stream::Stream) {
             let b = std::mem::replace(&mut self.buffer, std::ptr::null_mut());
             if !b.is_null() {
                 // SAFETY: `b` came from this stream's `dequeue_raw_buffer`
@@ -369,6 +381,11 @@ mod imp {
                 // forgets it before the stream frees it.
                 unsafe { stream.queue_raw_buffer(b) };
             }
+        }
+
+        /// The kept picture is of no use any more.
+        fn release(&mut self, stream: &pw::stream::Stream, status: &Status) {
+            self.give_back(stream);
             status.no_picture(self.index);
         }
 
@@ -401,7 +418,7 @@ mod imp {
                 return Err("the stream has sent no picture yet".into());
             }
             // SAFETY: `self.buffer` is a buffer of this stream that it has
-            // not freed (see `release`), and stays so for this function:
+            // not freed (see `give_back`), and stays so for this function:
             // buffers are removed on this thread.
             let (bytes, stride) = unsafe { picture(self.buffer) }?;
             read_frame(bytes, stride, format, MAX_FRAME_SIDE).map_err(str::to_owned)
@@ -424,6 +441,25 @@ mod imp {
     /// How long the compositor may take to send a picture again.
     pub const RENEW_WAIT: Duration = Duration::from_secs(2);
 
+    /// A picture that comes this soon after its stream was started may be
+    /// the answer to that. GNOME 46 on the rig took 13
+    /// to 27 milliseconds.
+    pub const AT_ONCE: Duration = Duration::from_millis(250);
+
+    /// How often in a row a stream has to answer at once before its
+    /// compositor is taken for one that sends the picture again. Once can be
+    /// chance: a clock moves just then. Each time the picture had not changed
+    /// for [`FRESH_FOR`] before, and the captures come at random moments, so
+    /// a clock that moves every minute does it three times in a row about
+    /// once in ten million tries.
+    pub const ANSWERS_NEEDED: u32 = 3;
+
+    /// Whether the desktop's compositor is known to send a picture again when
+    /// its stream is started. All its streams and shares have the same one,
+    /// so what one reader learned the next one knows.
+    #[derive(Debug, Clone, Default)]
+    pub struct Resends(Arc<AtomicBool>);
+
     /// What the reader's owner can see of one stream.
     #[derive(Debug, Clone, Copy)]
     struct Seen {
@@ -440,11 +476,60 @@ mod imp {
         /// It did not send its picture again when it was asked to, and
         /// nothing has come since.
         silent: bool,
-        /// It has done so before.
-        renews: bool,
+        /// When it was started again for that, until the first picture
+        /// after it.
+        restarted: Option<Instant>,
+        /// How long after the start that picture came.
+        answered: Option<Duration>,
+        /// How often in a row it has answered like that at once.
+        answers: u32,
     }
 
     impl Seen {
+        const NEW: Seen = Seen {
+            closed: false,
+            streaming: false,
+            none_since: None,
+            came: None,
+            damaged: false,
+            silent: false,
+            restarted: None,
+            answered: None,
+            answers: 0,
+        };
+
+        fn picture(&mut self) {
+            self.none_since = None;
+            self.damaged = false;
+            self.silent = false;
+            self.came = Some(Instant::now());
+            if let Some(restarted) = self.restarted.take() {
+                self.answered = Some(restarted.elapsed());
+            }
+        }
+
+        fn no_picture(&mut self) {
+            self.none_since.get_or_insert_with(Instant::now);
+            self.came = None;
+            // The next one comes for another reason.
+            self.restarted = None;
+        }
+
+        /// It was asked for its picture, and the wait is over. Whether it
+        /// has now shown that it sends one when it is started, and not
+        /// because the screen happened to change ([`ANSWERS_NEEDED`]).
+        fn weigh(&mut self) -> bool {
+            match (self.answered.take(), self.restarted.take()) {
+                (Some(after), _) if after <= AT_ONCE => self.answers += 1,
+                // Late, or not at all.
+                (Some(_), _) | (None, Some(_)) => self.answers = 0,
+                // It was not started again, or its picture was dropped
+                // meanwhile: that says nothing.
+                (None, None) => {}
+            }
+            self.answers >= ANSWERS_NEEDED
+        }
+
         fn stalled(&self) -> bool {
             self.closed
                 || self.silent
@@ -471,13 +556,8 @@ mod imp {
     impl Status {
         fn new(streams: usize) -> Status {
             let seen = Seen {
-                closed: false,
-                streaming: false,
                 none_since: Some(Instant::now()),
-                came: None,
-                damaged: false,
-                silent: false,
-                renews: false,
+                ..Seen::NEW
             };
             Status(Arc::new(Mutex::new(State {
                 streams: vec![seen; streams],
@@ -506,17 +586,15 @@ mod imp {
         }
 
         fn no_picture(&self, index: usize) {
-            let seen = &mut self.lock().streams[index];
-            seen.none_since.get_or_insert_with(Instant::now);
-            seen.came = None;
+            self.lock().streams[index].no_picture();
         }
 
         fn picture(&self, index: usize) {
-            let seen = &mut self.lock().streams[index];
-            seen.none_since = None;
-            seen.damaged = false;
-            seen.silent = false;
-            seen.came = Some(Instant::now());
+            self.lock().streams[index].picture();
+        }
+
+        fn restarted(&self, index: usize) {
+            self.lock().streams[index].restarted = Some(Instant::now());
         }
     }
 
@@ -529,6 +607,7 @@ mod imp {
         streams: usize,
         /// See [`FRESH_FOR`].
         fresh_for: Duration,
+        resends: Resends,
     }
 
     impl std::fmt::Debug for Reader {
@@ -544,16 +623,18 @@ mod imp {
         /// portal's `OpenPipeWireRemote`). Returns once the streams are
         /// asked for; their first pictures come a moment later.
         pub fn open(remote: OwnedFd, nodes: &[u32]) -> Result<Reader, String> {
-            Self::open_with(remote, nodes, Watch::Own, FRESH_FOR)
+            Self::open_with(remote, nodes, Watch::Own, FRESH_FOR, Resends::default())
         }
 
-        /// [`Self::open`] with another connection to watch the links on,
-        /// and in place of [`FRESH_FOR`] another age, for tests.
+        /// [`Self::open`] with what earlier readers learned of the
+        /// compositor, and, for tests, another connection to watch the links
+        /// on and another age in place of [`FRESH_FOR`].
         pub fn open_with(
             remote: OwnedFd,
             nodes: &[u32],
             watch: Watch,
             fresh_for: Duration,
+            resends: Resends,
         ) -> Result<Reader, String> {
             if nodes.is_empty() {
                 return Err("no streams to read".into());
@@ -584,6 +665,7 @@ mod imp {
                     opened: Instant::now(),
                     streams: nodes.len(),
                     fresh_for,
+                    resends,
                 }),
                 Ok(Err(e)) => {
                     let _ = thread.join();
@@ -654,13 +736,18 @@ mod imp {
         fn renew(&self, wanted: &[bool]) -> Result<(), String> {
             let asked = Instant::now();
             let old: Vec<usize> = {
-                let state = self.status.lock();
+                let mut state = self.status.lock();
                 let old = |s: &Seen| {
                     !s.closed && s.came.is_some_and(|came| came.elapsed() >= self.fresh_for)
                 };
-                (0..self.streams)
+                let old: Vec<usize> = (0..self.streams)
                     .filter(|&i| wanted[i] && old(&state.streams[i]))
-                    .collect()
+                    .collect();
+                for &i in &old {
+                    let seen = &mut state.streams[i];
+                    (seen.restarted, seen.answered) = (None, None);
+                }
+                old
             };
             if old.is_empty() {
                 return Ok(());
@@ -678,10 +765,12 @@ mod imp {
             let mut state = self.status.lock();
             for &i in &old {
                 let seen = &mut state.streams[i];
-                seen.renews |= is_new(seen) && !seen.closed;
+                tracing::debug!(stream = i, after = ?seen.answered, "a stream was started again");
+                if seen.weigh() && !self.resends.0.swap(true, Ordering::Relaxed) {
+                    tracing::info!("the desktop sends the picture of a still screen when asked");
+                }
             }
-            // One compositor sends them all.
-            let known = state.streams.iter().any(|s| s.renews);
+            let known = self.resends.0.load(Ordering::Relaxed);
             for i in old {
                 let seen = &mut state.streams[i];
                 if is_new(seen) {
@@ -1218,6 +1307,7 @@ mod imp {
                             if std::mem::take(&mut h.renewing) {
                                 // Paused on purpose; the picture stays until
                                 // the next comes.
+                                status.restarted(h.index);
                                 drop(h);
                                 let _ = stream.set_active(true);
                             } else {
@@ -1306,11 +1396,11 @@ mod imp {
                             if now.duration_since(first) >= STALLED_AFTER {
                                 status.lock().streams[h.index].damaged = true;
                             }
-                            // SAFETY: as in `release`.
+                            // SAFETY: as in `give_back`.
                             unsafe { stream.queue_raw_buffer(next) };
                             continue;
                         }
-                        h.release(stream, &status);
+                        h.give_back(stream);
                         h.buffer = next;
                         h.unusable = None;
                         status.picture(h.index);
@@ -1319,6 +1409,51 @@ mod imp {
             })
             .register()
             .map_err(|e| format!("PipeWire stream listener: {e}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// One round: started again, unless `None`, and a picture this long
+        /// after.
+        fn round(seen: &mut Seen, after: Option<Duration>) -> bool {
+            (seen.restarted, seen.answered) = (Some(Instant::now()), after);
+            if after.is_some() {
+                seen.restarted = None;
+            }
+            seen.weigh()
+        }
+
+        #[test]
+        fn only_answers_at_once_and_in_a_row_show_that_pictures_are_sent_again() {
+            let mut seen = Seen::NEW;
+            for _ in 1..ANSWERS_NEEDED {
+                assert!(!round(&mut seen, Some(AT_ONCE)));
+            }
+            assert!(round(&mut seen, Some(AT_ONCE)));
+            for chance in [Some(AT_ONCE * 2), None] {
+                let mut seen = Seen::NEW;
+                for _ in 0..3 {
+                    for _ in 1..ANSWERS_NEEDED {
+                        assert!(!round(&mut seen, Some(AT_ONCE)));
+                    }
+                    assert!(!round(&mut seen, chance), "{chance:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_picture_that_was_dropped_is_no_answer() {
+            let mut seen = Seen::NEW;
+            for _ in 0..ANSWERS_NEEDED * 2 {
+                seen.restarted = Some(Instant::now());
+                seen.no_picture();
+                // What comes afterwards was not asked for.
+                seen.picture();
+                assert!(!seen.weigh());
+            }
+        }
     }
 }
 
