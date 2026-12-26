@@ -448,10 +448,8 @@ fn runs(pid: u32) -> bool {
     procfs::cmdline(pid).is_some_and(|c| !c.is_empty())
 }
 
-/// A killed agent is started again, and so is its helper; systemd that never
-/// answers keeps neither from happening; the agent goes with its session.
-/// Needs no root: it is here because this crate knows both sides. The Linux
-/// agent's id for Tor Browser is the one the default rule makes a finding of.
+/// The Linux agent's id for Tor Browser is the one the default rule makes a
+/// finding of. Needs no root: it is here because this crate knows both sides.
 #[test]
 fn tor_browser_on_linux_has_the_id_the_default_rule_knows() {
     let rules = faro_detect::context::ContextConfig::default().app_rules;
@@ -462,6 +460,8 @@ fn tor_browser_on_linux_has_the_id_the_default_rule_knows() {
     assert_eq!(rule.category, "anonymizing_browser");
 }
 
+/// A killed agent is started again, and so is its helper; systemd that never
+/// answers keeps neither from happening; the agent goes with its session.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_kept_running_while_systemd_hangs() {
     let Some(rig) = Rig::new().await else { return };
