@@ -191,6 +191,27 @@ impl Setup {
             .await;
     }
 
+    /// The only one logged in logs out.
+    async fn log_out(&self, session: &str, account: &str) {
+        self.disconnected(session, account, true);
+        self.sessions(&[]);
+        self.dev
+            .wait("nobody logged in", |st| st.sessions == 0 && st.agents == 0)
+            .await;
+    }
+
+    /// `account` logs in, the only one, in a session that is new.
+    async fn log_in(&self, session: &str, account: &str) {
+        self.sessions(&[(session, account, true)]);
+        self.connected(session, account);
+        self.target(Some((session, account)));
+        self.dev
+            .wait("capturing from the new login", |st| {
+                st.capture_account.as_deref() == Some(account)
+            })
+            .await;
+    }
+
     async fn capture(&self) {
         let n = self.dev.status().captures;
         self.dev
@@ -233,6 +254,26 @@ async fn setup_with(
     setup_permission(classifier, domains, permission).await
 }
 
+/// A capture side, what sends its events, and what makes it return.
+fn scripted(
+    permission: &'static str,
+    fails: Fails,
+) -> (
+    Box<Scripted>,
+    mpsc::UnboundedSender<SourceEvent>,
+    oneshot::Sender<()>,
+) {
+    let (tx, events) = mpsc::unbounded_channel();
+    let (end_tx, end) = oneshot::channel();
+    let source = Scripted {
+        permission,
+        events,
+        end,
+        fails,
+    };
+    (Box::new(source), tx, end_tx)
+}
+
 async fn setup_permission(
     classifier: Box<dyn faro_detect::Classifier>,
     domains: Option<faro_detect::DomainCategorizer>,
@@ -241,18 +282,9 @@ async fn setup_permission(
     let w = World::new().await;
     let mut dev = w.enroll_device().await;
     dev.domains = domains;
-    let (tx, events) = mpsc::unbounded_channel();
-    let (end_tx, end) = oneshot::channel();
     let fails = Fails::default();
-    dev.start_with(
-        classifier,
-        Box::new(Scripted {
-            permission,
-            events,
-            end,
-            fails: fails.clone(),
-        }),
-    );
+    let (source, tx, end) = scripted(permission, fails.clone());
+    dev.start_with(classifier, source);
     dev.wait("awaiting endorsement", |s| {
         s.phase == Phase::AwaitingEndorsement
     })
@@ -266,7 +298,7 @@ async fn setup_permission(
         w,
         dev,
         tx,
-        end: Some(end_tx),
+        end: Some(end),
         fails,
     };
     s.sessions(&[(ALEX, "alex", true)]);
@@ -1037,6 +1069,61 @@ async fn a_capture_or_two_in_between_give_no_more_time() {
     let a_few = s.dev.status().captures + 3;
     advance(&s.dev, 60 * MINUTE, |st| st.captures >= a_few).await;
     let st = asking_again(&s, ASKING_MAX_MS + 5 * MINUTE).await;
+    assert_eq!(st.tamper_events, 1, "{st:?}");
+    s.dev.shutdown().await;
+}
+
+/// The ten minutes are the account's: logging out and in again gives no
+/// others, and neither does logging in as somebody else in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_login_gives_no_more_time() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+
+    s.log_out(ALEX, "alex").await;
+    s.log_in(BEA, "bea").await;
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, 0, "bea's own ten minutes: {st:?}");
+
+    s.log_out(BEA, "bea").await;
+    s.log_in("uid:501#2", "alex").await;
+    let st = advance(&s.dev, ASKING_MAX_MS, |st| st.tamper_events > 0).await;
+    assert_eq!(st.tamper_events, 1, "{st:?}");
+
+    // Captures that work give the time back, also over two logins.
+    *s.fails.lock().unwrap() = None;
+    for (old, new) in [("uid:501#2", "uid:501#3"), ("uid:501#3", "uid:501#4")] {
+        s.log_out(old, "alex").await;
+        s.log_in(new, "alex").await;
+        let enough = s.dev.status().captures + 6;
+        let st = advance(&s.dev, 60 * MINUTE, |st| st.captures >= enough).await;
+        assert!(st.captures >= enough, "{st:?}");
+    }
+    let before = s.dev.status().tamper_events;
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, before, "{st:?}");
+    s.dev.shutdown().await;
+}
+
+/// Nor does restarting the computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_of_the_service_gives_no_more_time() {
+    let mut s = setup_screen_cast().await;
+    s.offline();
+    let st = asking_again(&s, ASKING_MAX_MS - MINUTE).await;
+    assert_eq!(st.tamper_events, 0, "{st:?}");
+
+    s.dev.shutdown().await;
+    let (source, tx, end) = scripted(faro_service::screen_cast::PERMISSION, s.fails.clone());
+    s.dev.start_with(quiet_classifier(), source);
+    (s.tx, s.end) = (tx, Some(end));
+    s.dev
+        .wait("running again", |st| st.phase == Phase::Running)
+        .await;
+    s.log_in(ALEX, "alex").await;
+    let st = advance(&s.dev, ASKING_MAX_MS, |st| st.tamper_events > 0).await;
     assert_eq!(st.tamper_events, 1, "{st:?}");
     s.dev.shutdown().await;
 }

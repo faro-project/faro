@@ -253,10 +253,15 @@ pub const CAPTURE_OUTCOME_WINDOW: usize = 10;
 /// ([`faro_platform::screen_cast::ASKING_AFTER_CHANGE`], docs/LINUX.md
 /// §6.5): awake time in which nothing pauses capture. The agent says so for
 /// as long and then reports `wayland_token_lost`; this is the service's own
-/// limit on its word. Only [`CAPTURE_OUTCOME_WINDOW`] captures that worked,
-/// with no failure between them, give the time back, so a desktop changed
-/// again and again gives no more.
+/// limit on its word. It is the account's, over all its logins and over
+/// restarts of the service ([`Asked`]): a new agent begins its own count
+/// again, this one goes on. Only [`CAPTURE_OUTCOME_WINDOW`] captures that
+/// worked, with no failure between them, give the time back, so a desktop
+/// changed again and again gives no more.
 pub const ASKING_MAX_MS: u64 = 600_000;
+/// The time counted towards [`ASKING_MAX_MS`] is written down each time it
+/// has grown by this much: what a restart of the service can lose of it.
+const ASKING_SAVE_MS: u64 = 15_000;
 /// Awake time the session at the screen may go without a capture attempt,
 /// while its agent is connected and nothing pauses capture, before the
 /// service raises `capture_failing` (§3.7): the longest regular interval
@@ -376,6 +381,10 @@ struct SeenPermissions {
     /// (`restored`), across restarts too.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     screen_off_accounts: BTreeSet<String>,
+    /// How much of [`ASKING_MAX_MS`] each account has used, within
+    /// [`ASKING_SAVE_MS`]; none for one that has all of it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    asked_ms: BTreeMap<String, u64>,
 }
 
 impl SeenPermissions {
@@ -401,9 +410,15 @@ struct CaptureHealth {
     /// The last capture failed because the desktop is asking again after a
     /// change ([`ASKING_MAX_MS`]).
     asking: bool,
-    /// How long that has lasted, since captures last worked for a while.
-    asking_ms: u64,
-    /// Captures that worked since the last failure, those apart included.
+}
+
+/// How long the desktop has asked one account again after a change, since
+/// its captures last worked for a while. Kept apart from [`CaptureHealth`],
+/// which ends with the session: the member can log out and in as they like.
+#[derive(Debug, Default)]
+struct Asked {
+    ms: u64,
+    /// The account's captures that worked since its last failure.
     worked_in_row: usize,
 }
 
@@ -645,6 +660,8 @@ pub struct Core {
     supervisor: Supervisor,
     /// Each capture target's attempts, by session id.
     capture_health: BTreeMap<String, CaptureHealth>,
+    /// By account; none for one that has all of [`ASKING_MAX_MS`].
+    asked: BTreeMap<String, Asked>,
     capture_failure_threshold: u32,
     /// [`CoreParts::capture_permission`].
     capture_permission: &'static str,
@@ -753,6 +770,17 @@ impl Core {
                 }
             }
         };
+        let asked = seen_permissions
+            .asked_ms
+            .iter()
+            .map(|(account, &ms)| {
+                let asked = Asked {
+                    ms,
+                    ..Asked::default()
+                };
+                (account.clone(), asked)
+            })
+            .collect();
         let notices = match p.state_dir.read_json::<Notices>(NOTICES_FILE) {
             Ok(v) => v.unwrap_or_default(),
             Err(e) => {
@@ -798,6 +826,7 @@ impl Core {
             guard: ClockGuard::default(),
             supervisor: p.supervisor,
             capture_health: BTreeMap::new(),
+            asked,
             capture_failure_threshold: p.capture_failure_threshold,
             capture_permission: p.capture_permission,
             screen_permission: None,
@@ -2309,16 +2338,33 @@ impl Core {
         h.asking = false;
         if failed {
             h.failures_in_row = h.failures_in_row.saturating_add(1);
-            h.worked_in_row = 0;
         } else {
             h.failures_in_row = 0;
-            h.worked_in_row = h.worked_in_row.saturating_add(1);
-            if h.worked_in_row >= CAPTURE_OUTCOME_WINDOW {
-                h.asking_ms = 0;
-            }
         }
         let n = h.outcomes.iter().filter(|f| **f).count();
+        self.note_asked_outcome(failed);
         u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// The account whose [`Asked`] the current attempt counts towards.
+    fn asked_key(&self) -> String {
+        self.target_account().unwrap_or_default()
+    }
+
+    /// Give the account its [`ASKING_MAX_MS`] back once enough captures in
+    /// a row have worked.
+    fn note_asked_outcome(&mut self, failed: bool) {
+        let account = self.asked_key();
+        let Some(a) = self.asked.get_mut(&account) else {
+            return;
+        };
+        a.worked_in_row = if failed { 0 } else { a.worked_in_row + 1 };
+        if a.worked_in_row >= CAPTURE_OUTCOME_WINDOW {
+            self.asked.remove(&account);
+            if self.seen_permissions.asked_ms.remove(&account).is_some() {
+                self.persist_permissions();
+            }
+        }
     }
 
     /// `awake_ms` went by. While the desktop asks the member again after a
@@ -2328,9 +2374,22 @@ impl Core {
         if self.capture_paused() {
             return;
         }
-        let key = self.health_key();
-        if let Some(h) = self.capture_health.get_mut(&key).filter(|h| h.asking) {
-            h.asking_ms = h.asking_ms.saturating_add(awake_ms);
+        if !self
+            .capture_health
+            .get(&self.health_key())
+            .is_some_and(|h| h.asking)
+        {
+            return;
+        }
+        let account = self.asked_key();
+        let a = self.asked.entry(account.clone()).or_default();
+        a.ms = a.ms.saturating_add(awake_ms).min(ASKING_MAX_MS);
+        let ms = a.ms;
+        let saved = self.seen_permissions.asked_ms.get(&account).copied();
+        let grown = ms.saturating_sub(saved.unwrap_or(0));
+        if grown >= ASKING_SAVE_MS || (ms == ASKING_MAX_MS && grown > 0) {
+            self.seen_permissions.asked_ms.insert(account, ms);
+            self.persist_permissions();
         }
     }
 
@@ -2340,9 +2399,10 @@ impl Core {
         if !reason.contains(faro_platform::screen_cast::ASKING_AFTER_CHANGE) {
             return false;
         }
+        self.note_asked_outcome(true);
+        let used = self.asked.get(&self.asked_key()).map_or(0, |a| a.ms);
         let h = self.health();
-        h.worked_in_row = 0;
-        h.asking = h.asking_ms < ASKING_MAX_MS;
+        h.asking = used < ASKING_MAX_MS;
         h.asking
     }
 
