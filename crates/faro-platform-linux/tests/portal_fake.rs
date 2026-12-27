@@ -715,6 +715,21 @@ fn a_monitor_that_gives_nothing_is_reported_and_the_others_still_captured() {
     ));
 }
 
+/// The share ends and the member approves another one, of `monitors`. `seen`
+/// are those that give a picture.
+fn share_again(portal: &FakePortal, b: &mut Backend, monitors: &[Monitor], seen: &[u8]) {
+    portal.with(|s| {
+        s.monitors = monitors.to_vec();
+        s.valid_tokens.clear();
+    });
+    let before = b.reading.opened.load(Ordering::SeqCst);
+    portal.stop_sharing();
+    wait_until("another share", || {
+        b.reading.opened.load(Ordering::SeqCst) > before
+    });
+    assert_eq!(reds(&b.frames_soon()), seen);
+}
+
 /// Where the desktop doesn't say which monitors there are (KDE), one that was
 /// reported and is in no stream of the next share may still be there.
 #[test]
@@ -726,25 +741,36 @@ fn a_reported_monitor_left_out_of_the_next_share_is_not_back() {
     b.reading.dark.lock().unwrap().push(42);
     assert!(captures_until_failing(&mut b));
 
-    let share_again = |b: &mut Backend, monitors: &[Monitor], seen: &[u8]| {
-        portal.with(|s| {
-            s.monitors = monitors.to_vec();
-            s.valid_tokens.clear();
-        });
-        let before = b.reading.opened.load(Ordering::SeqCst);
-        portal.stop_sharing();
-        wait_until("another share", || {
-            b.reading.opened.load(Ordering::SeqCst) > before
-        });
-        assert_eq!(reds(&b.frames_soon()), seen);
-    };
     b.reading.dark.lock().unwrap().clear();
-    share_again(&mut b, &[LEFT], &[41]);
+    share_again(&portal, &mut b, &[LEFT], &[41]);
     assert_eq!(restored(&mut b), []);
     assert!(!captures_until_failing(&mut b), "nor said again");
     assert_eq!(restored(&mut b), []);
 
-    share_again(&mut b, &[LEFT, RIGHT], &[41, 42]);
+    share_again(&portal, &mut b, &[LEFT, RIGHT], &[41, 42]);
+    assert_eq!(restored(&mut b), [monitor_back()]);
+}
+
+/// Without places a stream has only its number in the answer, and in the next
+/// share that number can be another monitor's. That one's picture is not the
+/// reported one's.
+#[test]
+fn another_monitor_with_the_number_of_the_reported_one_does_not_end_the_report() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT, RIGHT]);
+    portal.with(|s| s.no_positions = true);
+    let mut b = backend(&bus, None, |_| ());
+    b.wait_for(PermissionState::Granted);
+    b.reading.dark.lock().unwrap().push(41);
+    assert!(captures_until_failing(&mut b));
+
+    // Left out, and then there in another order, still without a picture.
+    share_again(&portal, &mut b, &[RIGHT], &[42]);
+    assert_eq!(restored(&mut b), []);
+    share_again(&portal, &mut b, &[RIGHT, LEFT], &[42]);
+    assert_eq!(restored(&mut b), []);
+    b.reading.dark.lock().unwrap().clear();
+    assert_eq!(reds(&b.frames()), [42, 41]);
     assert_eq!(restored(&mut b), [monitor_back()]);
 }
 

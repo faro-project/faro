@@ -17,7 +17,8 @@
 //! It also says when that is over: when every display it reported gives
 //! frames again or is gone ([`DisplayHealth::take_restored`]). Where the
 //! platform can't tell which displays there are, none counts as gone
-//! ([`Round::partial`]). A new agent
+//! ([`Round::partial`]), and where it knows them only by their order, one
+//! can't be taken for another ([`Round::by_order`]). A new agent
 //! doesn't know what the one before it reported, so the first time it sees
 //! that nothing is wrong it says so too. The service passes that on only
 //! where allies were told of one.
@@ -44,6 +45,9 @@ struct HealthState {
     spoke: bool,
     /// Every reported display is back, and that hasn't been said yet.
     back: bool,
+    /// The most displays a round has had since one of them was reported, or
+    /// is about to be; else those of the last round. See [`Round::by_order`].
+    most: usize,
 }
 
 /// One round of captures in which at least one display captured.
@@ -60,6 +64,13 @@ pub struct Round<'a> {
     /// say that all is well, and a display in none of the lists may still be
     /// there: what was known of it stands, as if it were in `unasked`.
     pub partial: bool,
+    /// The ids are only the displays' places in some list, which can be
+    /// another one in a later round: display 1 may then be what display 2
+    /// was. So the picture of one says nothing about a reported one. What
+    /// was reported is over, all of it at once, when every display of a
+    /// round gives a frame; if the round is `partial`, only when there are
+    /// at least as many as there were at any time since the report.
+    pub by_order: bool,
 }
 
 /// Shared between a platform's capture (writer) and its tamper source
@@ -86,6 +97,7 @@ impl DisplayHealth {
             failed,
             unasked,
             partial,
+            by_order,
         } = round;
         if ok.is_empty() {
             // Nothing captured at all: that is an error the caller already
@@ -96,11 +108,19 @@ impl DisplayHealth {
         let named = |id: &u32| ok.contains(id) || failed.contains(id) || unasked.contains(id);
         let gone = |id: &u32| !partial && !named(id);
         let was_reported = !st.reported.is_empty();
+        let off = was_reported || st.failing.values().any(|n| *n >= DISPLAY_FAIL_AFTER);
+        let asked = ok.len() + failed.len() + unasked.len();
+        st.most = if off { st.most.max(asked) } else { asked };
         st.failing.retain(|id, _| !gone(id));
-        st.reported.retain(|id| !gone(id));
         for id in ok {
             st.failing.remove(id);
-            st.reported.remove(id);
+        }
+        if by_order {
+            if ok.len() == asked && (!partial || asked >= st.most) {
+                st.reported.clear();
+            }
+        } else {
+            st.reported.retain(|id| !gone(id) && !ok.contains(id));
         }
         for id in failed {
             let n = st.failing.entry(*id).or_insert(0);
@@ -297,6 +317,60 @@ mod tests {
             h.record_round(over);
             assert_eq!(h.take_restored().len(), 1, "{over:?}");
         }
+    }
+
+    #[test]
+    fn displays_known_by_their_order_are_back_only_all_together() {
+        let round = |ok, failed, partial| Round {
+            ok,
+            failed,
+            partial,
+            by_order: true,
+            ..Round::default()
+        };
+        let reported = || {
+            let h = DisplayHealth::default();
+            for _ in 0..DISPLAY_FAIL_AFTER {
+                h.record_round(round(&[2], &[1], true));
+            }
+            assert_eq!(h.take_signals().len(), 1);
+            h
+        };
+        let back = |h: &DisplayHealth, r| {
+            h.record_round(r);
+            h.take_restored().len()
+        };
+        let h = reported();
+        // The other one, now first; then both, in the other order.
+        assert_eq!(back(&h, round(&[1], &[], true)), 0);
+        assert_eq!(back(&h, round(&[1], &[2], true)), 0);
+        assert_eq!(back(&h, round(&[1, 2], &[], true)), 1);
+        // A third came meanwhile: two are no longer all of them.
+        let h = reported();
+        assert_eq!(back(&h, round(&[1, 2], &[3], true)), 0);
+        assert_eq!(back(&h, round(&[1, 2], &[], true)), 0);
+        assert_eq!(back(&h, round(&[1, 2, 3], &[], true)), 1);
+        // How many there were before the report doesn't count.
+        let h = DisplayHealth::default();
+        h.record_round(round(&[1, 2, 3], &[], true));
+        for _ in 0..DISPLAY_FAIL_AFTER {
+            h.record_round(round(&[2], &[1], true));
+        }
+        assert_eq!(h.take_signals().len(), 1);
+        assert_eq!(back(&h, round(&[1, 2], &[], true)), 1);
+        // The other one alone in the round before the report is taken: that
+        // there were two is not forgotten.
+        let h = DisplayHealth::default();
+        for _ in 0..DISPLAY_FAIL_AFTER {
+            h.record_round(round(&[1], &[2], true));
+        }
+        h.record_round(round(&[1], &[], true));
+        assert_eq!(h.take_signals().len(), 1);
+        assert_eq!(back(&h, round(&[1], &[], true)), 0);
+        // Where the round knows of all there are, fewer will do.
+        let h = reported();
+        assert_eq!(back(&h, round(&[1], &[7], false)), 0);
+        assert_eq!(back(&h, round(&[1], &[], false)), 1);
     }
 
     #[test]

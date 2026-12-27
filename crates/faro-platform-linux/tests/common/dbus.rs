@@ -207,6 +207,9 @@ pub struct Selected {
 pub struct State {
     pub version: u32,
     pub monitors: Vec<Monitor>,
+    /// The streams come without the monitors' places, as KDE's portal
+    /// seems to give them.
+    pub no_positions: bool,
     pub dialog: Dialog,
     /// `OpenPipeWireRemote` fails.
     pub no_remote: bool,
@@ -303,7 +306,9 @@ fn share_results(state: &mut State) -> HashMap<&'static str, Value<'static>> {
     let mut streams = Array::new(&signature);
     for m in &state.monitors {
         let mut props: HashMap<&str, Value<'_>> = HashMap::new();
-        props.insert("position", Value::from(m.position));
+        if !state.no_positions {
+            props.insert("position", Value::from(m.position));
+        }
         props.insert("size", Value::from(m.size));
         props.insert("source_type", Value::from(proto::SOURCE_MONITOR));
         let entry = StructureBuilder::new()
@@ -532,6 +537,7 @@ impl FakePortal {
         let state: Shared = Arc::new(Mutex::new(State {
             version: 5,
             monitors: monitors.to_vec(),
+            no_positions: false,
             dialog: Dialog::Approve,
             no_remote: false,
             slow_remote: Duration::ZERO,

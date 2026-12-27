@@ -106,8 +106,9 @@ impl Stream {
 
     /// The display id of this stream's frames, the same at every restore
     /// while the monitor stays where it is: from its position, or from
-    /// its place in the answer (`index`) when the portal gives none.
-    /// Never 0.
+    /// its place in the answer (`index`) when the portal gives none. That
+    /// one holds for one share only: at the next it can be another
+    /// monitor's ([`faro_platform::Round::by_order`]). Never 0.
     pub fn display_id(&self, index: usize) -> u32 {
         match self.position {
             Some(position) => position_id(position),

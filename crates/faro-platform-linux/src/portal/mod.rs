@@ -60,7 +60,12 @@
 //! * On KDE nothing says which monitors the session has, so a monitor
 //!   left out of the dialog, or unplugged, is not noticed there. One that
 //!   was reported for giving nothing counts as back only when it gives a
-//!   picture ([`faro_platform::Round::partial`]).
+//!   picture ([`faro_platform::Round::partial`]). And if the portal doesn't
+//!   say where the monitors are, as KDE's seems not to, one can't be told
+//!   from another at the next share: then it takes a picture of every
+//!   monitor shared, and of as many as there were
+//!   ([`faro_platform::Round::by_order`]). One swapped for another between
+//!   two shares passes for it.
 //! * Faro's own window explaining the dialog before it shows (task T16a):
 //!   a desktop notification stands in for it (`notice`).
 //! * The check of who owns the portal's name (§5.4, task T18).
@@ -482,6 +487,7 @@ mod backend {
                 failed: &failed,
                 unasked: &[],
                 partial: !state.monitors_known,
+                by_order: open.shown.iter().any(|s| s.position.is_none()),
             });
             Ok(frames)
         }

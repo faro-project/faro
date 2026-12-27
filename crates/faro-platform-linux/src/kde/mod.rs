@@ -290,6 +290,7 @@ mod backend {
                 failed: &failed,
                 unasked: &dark,
                 partial: false,
+                by_order: false,
             });
             match first_error {
                 Some(e) if frames.is_empty() => Err(e),
