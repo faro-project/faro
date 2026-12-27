@@ -81,7 +81,7 @@ use faro_ipc::CaptureReason;
 use faro_platform::{Frame, PermissionState, SessionChange};
 use faro_proto::api::DeviceState;
 use faro_proto::body::{BrowserContext, EventBody, FlagBody, Rating, TamperSignal};
-use faro_proto::report::ActivityState;
+use faro_proto::report::{ActivityState, DesktopSession};
 use faro_proto::Urgency;
 use rand::rngs::StdRng;
 use serde::{Deserialize, Serialize};
@@ -707,6 +707,8 @@ pub struct Core {
     activity: ActivityState,
     /// The account recorded with `activity` on the timeline.
     activity_account: Option<String>,
+    /// The kind of that account's session, where it is known.
+    activity_session: Option<DesktopSession>,
     /// Where report days start: the member's time zone once the instance
     /// names it, else the config file's UTC offset.
     days: ReportDays,
@@ -876,6 +878,7 @@ impl Core {
             journal,
             activity: ActivityState::Off,
             activity_account: None,
+            activity_session: None,
             days,
             guard: ClockGuard::default(),
             supervisor: p.supervisor,
@@ -1761,8 +1764,12 @@ impl Core {
     fn reopen_activity(&mut self) {
         if self.activity_account.is_some() {
             let start = self.journal.start_ms();
-            self.journal
-                .state(start, self.activity, self.activity_account.clone());
+            self.journal.state(
+                start,
+                self.activity,
+                self.activity_account.clone(),
+                self.activity_session.clone(),
+            );
         }
     }
 
@@ -1841,13 +1848,34 @@ impl Core {
                 .or_else(|| self.active_session().and_then(|s| label(&s.account))),
             ActivityState::Asleep | ActivityState::Paused | ActivityState::Off => None,
         };
-        if state != self.activity || account != self.activity_account {
-            self.journal
-                .state(self.clock.wall_ms(), state, account.clone());
+        let session = account.as_ref().and_then(|_| self.kind_at_screen());
+        if state != self.activity
+            || account != self.activity_account
+            || session != self.activity_session
+        {
+            self.journal.state(
+                self.clock.wall_ms(),
+                state,
+                account.clone(),
+                session.clone(),
+            );
             self.activity = state;
             self.activity_account = account;
+            self.activity_session = session;
             self.save_timeline();
         }
+    }
+
+    /// The kind of the session captures go to, else of the one at the
+    /// screen: the one whose account [`Self::set_activity`] names. What the
+    /// source listed, never what an agent said.
+    fn kind_at_screen(&self) -> Option<DesktopSession> {
+        let listed = self.sessions.as_ref()?;
+        let session = match &self.target {
+            Some(t) => listed.iter().find(|s| s.id == t.session),
+            None => self.active_session(),
+        };
+        session.and_then(|s| s.kind.clone())
     }
 
     // ---- sessions -----------------------------------------------------
@@ -2047,6 +2075,7 @@ impl Core {
         let entry = |id: &str, account: &str, at_screen: bool| SessionReport {
             session: id.to_owned(),
             account: account.to_owned(),
+            kind: None,
             at_screen,
             agent_connected: self.agents.contains_key(id),
             agent_version: self.agent_versions.get(id).cloned(),
@@ -2056,7 +2085,10 @@ impl Core {
         let listed = self.sessions.as_deref().unwrap_or_default();
         let mut out: Vec<SessionReport> = listed
             .iter()
-            .map(|s| entry(&s.id, &s.account, s.active))
+            .map(|s| SessionReport {
+                kind: s.kind.clone(),
+                ..entry(&s.id, &s.account, s.active)
+            })
             .collect();
         for (id, account) in &self.agents {
             if !listed.iter().any(|s| &s.id == id) {
@@ -3091,6 +3123,10 @@ impl Core {
                 if !self.capturing() && !self.someone_active() {
                     // Nobody to monitor (the login window).
                     self.set_activity(ActivityState::Off);
+                } else if self.capturing() {
+                    // The kind of a session can be known, or change, later
+                    // than that it is there.
+                    self.set_activity(self.activity);
                 }
                 self.update_session_status();
             }

@@ -65,6 +65,7 @@ impl Logins {
             account: account.into(),
             active,
             obscured: false,
+            kind: None,
             place: Place::Anywhere,
         });
     }

@@ -1,6 +1,8 @@
 //! Daily (or weekly) reports, built **on the device** (§6) and uploaded encrypted.
 
-use crate::body::{AppInfo, BlockedHost, BlurredThumbnail, Rating, Reason, TamperSignal};
+use crate::body::{
+    desktop_label, AppInfo, BlockedHost, BlurredThumbnail, Rating, Reason, TamperSignal,
+};
 use crate::encoding::{Canonical, Hash32, Signature};
 use crate::event::EncryptedItem;
 use crate::ids::{DeviceId, InstanceId, UserId};
@@ -28,6 +30,49 @@ pub enum ActivityState {
     Unmonitored,
 }
 
+/// Which kind of desktop session was at the screen (docs/LINUX.md §8.4):
+/// what can be seen of it, and how sure that is, depends on it (an X11
+/// session can't tell who draws on its screen).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DesktopSession {
+    /// The display protocol: `x11` or `wayland`. A string, so that a reader
+    /// shows one it doesn't know.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The desktop: `gnome`, `kde`, `sway`, or the name another one gives
+    /// itself ([`desktop_label`]). Left out when it isn't known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desktop: String,
+}
+
+impl DesktopSession {
+    /// `desktop` is made fit to be carried ([`desktop_label`]); `kind` is one
+    /// of the two known ones.
+    pub fn new(kind: &'static str, desktop: &str) -> DesktopSession {
+        DesktopSession {
+            kind: kind.to_owned(),
+            desktop: desktop_label(desktop),
+        }
+    }
+}
+
+/// `GNOME on Wayland`, `X11`: the words the web app uses too.
+impl std::fmt::Display for DesktopSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let desktop = match self.desktop.as_str() {
+            "gnome" => "GNOME",
+            "kde" => "KDE",
+            other => other,
+        };
+        match self.kind.as_str() {
+            "x11" => f.write_str("X11"),
+            "wayland" if desktop.is_empty() => f.write_str("Wayland"),
+            "wayland" => write!(f, "{desktop} on Wayland"),
+            other => f.write_str(other),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineSpan {
     pub start_ms: i64,
@@ -38,6 +83,11 @@ pub struct TimelineSpan {
     /// at the login window) or when the source does not know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Linux: the kind of that account's desktop session, as the service
+    /// has it from the operating system and not from the agent. `None`
+    /// elsewhere, where there is one kind, and in older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<DesktopSession>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +321,43 @@ pub struct ReportUpload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_span_without_a_session_is_as_it_was() {
+        let old = r#"{"start_ms":1,"end_ms":2,"state":"active","account":"alex"}"#;
+        let span: TimelineSpan = serde_json::from_str(old).unwrap();
+        assert_eq!(span.session, None);
+        assert_eq!(serde_json::to_string(&span).unwrap(), old);
+        let gnome = TimelineSpan {
+            session: Some(DesktopSession::new("wayland", "gnome")),
+            ..span.clone()
+        };
+        let json = serde_json::to_string(&gnome).unwrap();
+        assert!(
+            json.ends_with(r#""session":{"type":"wayland","desktop":"gnome"}}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<TimelineSpan>(&json).unwrap(), gnome);
+        let unknown = DesktopSession::new("x11", "\n");
+        assert_eq!(
+            serde_json::to_string(&unknown).unwrap(),
+            r#"{"type":"x11"}"#
+        );
+    }
+
+    #[test]
+    fn a_session_in_words() {
+        for (kind, desktop, words) in [
+            ("wayland", "gnome", "GNOME on Wayland"),
+            ("wayland", "kde", "KDE on Wayland"),
+            ("wayland", "sway", "sway on Wayland"),
+            ("wayland", "Hypr\u{202e}land", "Hyprland on Wayland"),
+            ("wayland", "", "Wayland"),
+            ("x11", "XFCE", "X11"),
+        ] {
+            assert_eq!(DesktopSession::new(kind, desktop).to_string(), words);
+        }
+    }
 
     #[test]
     fn a_report_header_seq_that_would_sign_as_none_is_refused() {

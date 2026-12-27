@@ -366,6 +366,9 @@ impl StatusView {
         }
         for (i, s) in r.sessions.iter().enumerate() {
             let mut parts = Vec::new();
+            if let Some(kind) = &s.kind {
+                parts.push(kind.to_string());
+            }
             if s.at_screen {
                 parts.push("at the screen".to_owned());
             }
@@ -617,6 +620,7 @@ mod tests {
                 SessionReport {
                     session: "uid:501".into(),
                     account: "alex".into(),
+                    kind: None,
                     at_screen: true,
                     agent_connected: true,
                     agent_version: Some("0.1.0-beta.1".into()),
@@ -689,6 +693,21 @@ mod tests {
         }
         assert!(!t.contains("Warnings"), "{t}");
         assert!(!t.contains("Thresholds"), "{t}");
+    }
+
+    #[test]
+    fn a_linux_session_says_its_kind() {
+        use faro_proto::report::DesktopSession;
+        let mut r = report();
+        r.sessions[0].kind = Some(DesktopSession::new("wayland", "gnome"));
+        r.sessions[1].kind = Some(DesktopSession::new("x11", "XFCE"));
+        let t = view(r, true).text(100_000);
+        for want in [
+            "Agents:       alex: GNOME on Wayland, at the screen, agent connected",
+            "              guest: X11, no agent connected, unmonitored",
+        ] {
+            assert!(t.contains(want), "missing {want:?} in\n{t}");
+        }
     }
 
     #[test]

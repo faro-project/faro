@@ -1156,6 +1156,7 @@ impl Run {
                 account: s.account.clone(),
                 active: s.active,
                 agent: self.agents.contains_key(&s.id) && !s.obscured,
+                kind: s.kind.clone(),
             })
             .collect()
     }
@@ -2390,6 +2391,7 @@ mod tests {
                 active,
                 place: Place::Anywhere,
                 obscured: false,
+                kind: None,
             });
         }
         /// As on Linux, where each session has a place.
@@ -2728,6 +2730,7 @@ mod tests {
             active: false,
             place: Place::Anywhere,
             obscured: false,
+            kind: None,
         });
         let mut h = Harness::start(&logins, Duration::from_secs(30)).await;
         let mut impostor = IpcClient::connect(&h.sock).await.unwrap();

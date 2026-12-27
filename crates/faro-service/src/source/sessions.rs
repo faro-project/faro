@@ -26,6 +26,7 @@
 //!   own user, so its list is that one session.
 
 use faro_ipc::AccountId;
+use faro_proto::report::DesktopSession;
 use std::sync::Arc;
 
 /// One interactive session that should have an agent: without one it is
@@ -49,6 +50,10 @@ pub struct SessionEntry {
     /// (`logind::Search::CutShort`). An agent there may be on another
     /// desktop than the one in use, so it doesn't count as monitoring it.
     pub obscured: bool,
+    /// Linux: the kind of session (type and desktop), as logind and the
+    /// compositor that runs there have it, for the report (LINUX.md §8.4).
+    /// Never what the agent says. `None` elsewhere.
+    pub kind: Option<DesktopSession>,
 }
 
 impl SessionEntry {
@@ -132,6 +137,7 @@ pub fn own_session() -> SessionEntry {
         active: true,
         place: Place::Anywhere,
         obscured: false,
+        kind: None,
     }
 }
 
@@ -168,6 +174,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
             active: s.active(),
             place: Place::Anywhere,
             obscured: false,
+            kind: None,
         });
     }
     Some(out)
@@ -189,6 +196,10 @@ pub fn own_session() -> SessionEntry {
         active: true,
         place: Place::Anywhere,
         obscured: false,
+        #[cfg(target_os = "linux")]
+        kind: crate::linux::own_session_kind(),
+        #[cfg(not(target_os = "linux"))]
+        kind: None,
     }
 }
 
@@ -215,6 +226,7 @@ fn os_sessions() -> Option<Vec<SessionEntry>> {
                     active: s.active,
                     place: Place::Anywhere,
                     obscured: false,
+                    kind: None,
                 })
             })
             .collect(),
@@ -252,6 +264,7 @@ fn entries(all: &[faro_platform_linux::logind::LogindSession]) -> Vec<SessionEnt
                 active: s.active && place != Place::NoSeat,
                 place,
                 obscured: s.search == faro_platform_linux::logind::Search::CutShort,
+                kind: crate::linux::session_kind(&s),
             }
         })
         .collect()
@@ -287,6 +300,7 @@ mod tests {
             uid: 1000,
             user: format!("user-{id}"),
             kind: "wayland".into(),
+            desktop: "GNOME".into(),
             class: "user".into(),
             state: if active { "active" } else { "online" }.into(),
             active,
@@ -303,6 +317,7 @@ mod tests {
             session("6", "", true, false),
         ])
         .into_iter()
+        .inspect(|s| assert_eq!(s.kind, Some(DesktopSession::new("wayland", "gnome"))))
         .map(|s| (s.id, s.account, s.active, s.place))
         .collect();
         let want = [
@@ -354,6 +369,7 @@ mod tests {
                 active: true,
                 place: Place::MainSeat,
                 obscured: false,
+                kind: Some(DesktopSession::new("x11", "")),
             }]
         );
     }

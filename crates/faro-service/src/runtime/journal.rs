@@ -18,7 +18,7 @@
 
 use faro_core::{ReportBuilder, ReportError, ReportOptions};
 use faro_proto::body::{AppInfo, FlagBody, Rating, TamperSignal};
-use faro_proto::report::{ActivityState, DailyReport};
+use faro_proto::report::{ActivityState, DailyReport, DesktopSession};
 use faro_proto::DeviceId;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,7 @@ enum Op {
         ts: i64,
         state: ActivityState,
         account: Option<String>,
+        session: Option<DesktopSession>,
     },
     Signal {
         seq: Option<u64>,
@@ -64,8 +65,8 @@ enum Op {
 pub const MAX_SAVED_STATES: usize = 2_000;
 
 /// A journal's period and activity timeline, as saved in the state
-/// directory (`runtime::core`, `state::TIMELINE_FILE`): states and account
-/// labels only, which the sealed report carries anyway. Nothing from the
+/// directory (`runtime::core`, `state::TIMELINE_FILE`): states, account
+/// labels and kinds of session only, which the sealed report carries anyway. Nothing from the
 /// screen, no title, URL or domain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTimeline {
@@ -82,6 +83,8 @@ pub struct SavedState {
     pub state: ActivityState,
     #[serde(default)]
     pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<DesktopSession>,
 }
 
 /// Where report days start: midnight in the member's time zone, as their
@@ -177,6 +180,7 @@ impl ReportJournal {
                 ts: start_ms,
                 state,
                 account: None,
+                session: None,
             }],
             dropped: 0,
             opts,
@@ -207,10 +211,10 @@ impl ReportJournal {
         let mut j = Self::new(saved.start_ms, saved.end_ms, ActivityState::Off, opts);
         let mut last = saved.start_ms;
         for st in &saved.states {
-            j.state(st.ts, st.state, st.account.clone());
+            j.state(st.ts, st.state, st.account.clone(), st.session.clone());
             last = last.max(st.ts);
         }
-        j.state(off_from.max(last), ActivityState::Off, None);
+        j.state(off_from.max(last), ActivityState::Off, None, None);
         j
     }
 
@@ -220,10 +224,16 @@ impl ReportJournal {
             .ops
             .iter()
             .filter_map(|o| match o {
-                Op::State { ts, state, account } => Some(SavedState {
+                Op::State {
+                    ts,
+                    state,
+                    account,
+                    session,
+                } => Some(SavedState {
                     ts: *ts,
                     state: *state,
                     account: account.clone(),
+                    session: session.clone(),
                 }),
                 _ => None,
             })
@@ -282,9 +292,20 @@ impl ReportJournal {
     }
 
     /// From `ts` on, the device was in `state`, with `account` at the
-    /// screen (if any).
-    pub fn state(&mut self, ts: i64, state: ActivityState, account: Option<String>) {
-        self.push_important(Op::State { ts, state, account });
+    /// screen (if any) in a session of this kind (where that is known).
+    pub fn state(
+        &mut self,
+        ts: i64,
+        state: ActivityState,
+        account: Option<String>,
+        session: Option<DesktopSession>,
+    ) {
+        self.push_important(Op::State {
+            ts,
+            state,
+            account,
+            session,
+        });
     }
 
     /// A tamper or context signal; `seq` is the event that carried it, if
@@ -369,8 +390,13 @@ impl ReportJournal {
                 Op::Flag { seq, ts, flag } => {
                     b.record_flag(*seq, *ts, flag);
                 }
-                Op::State { ts, state, account } => {
-                    b.record_account_state(*ts, *state, account.clone())
+                Op::State {
+                    ts,
+                    state,
+                    account,
+                    session,
+                } => {
+                    b.record_session_state(*ts, *state, account.clone(), session.clone());
                 }
                 Op::Signal {
                     seq,
@@ -473,7 +499,7 @@ mod tests {
         let mut j = ReportJournal::new(0, 1000, ActivityState::Active, opts(false));
         j.capture(10, Rating::Clean);
         j.capture(20, Rating::Low);
-        j.state(30, ActivityState::Locked, None);
+        j.state(30, ActivityState::Locked, None, None);
         let flag = FlagBody {
             rating: Rating::High,
             reasons: vec![Reason {
@@ -517,8 +543,14 @@ mod tests {
         let mut j = ReportJournal::new(0, 10_000, ActivityState::Active, opts(true));
         j.capture(10, Rating::Clean);
         j.domain("example.org");
-        j.state(1_000, ActivityState::Unmonitored, Some("alex".into()));
-        j.state(3_000, ActivityState::Active, Some("alex".into()));
+        let gnome = Some(DesktopSession::new("wayland", "gnome"));
+        j.state(1_000, ActivityState::Unmonitored, Some("alex".into()), None);
+        j.state(
+            3_000,
+            ActivityState::Active,
+            Some("alex".into()),
+            gnome.clone(),
+        );
         let saved = j.saved_timeline(4_000);
         let json = serde_json::to_string(&saved).unwrap();
         assert!(
@@ -527,6 +559,12 @@ mod tests {
         );
         let back: SavedTimeline = serde_json::from_str(&json).unwrap();
         assert_eq!(back, saved);
+        assert_eq!(back.states.last().unwrap().session, gnome);
+        // A file an earlier version left behind is read as before.
+        let old = json.replace(r#","session":{"type":"wayland","desktop":"gnome"}"#, "");
+        assert_ne!(old, json);
+        let old: SavedTimeline = serde_json::from_str(&old).unwrap();
+        assert_eq!(old.states.len(), saved.states.len());
         let r = ReportJournal::recovered(&back, 4_000, opts(true))
             .build(10_000, &dev, "L")
             .unwrap();
@@ -536,6 +574,8 @@ mod tests {
             .iter()
             .map(|s| (s.start_ms, s.end_ms, s.state))
             .collect();
+        assert_eq!(r.timeline[2].session, gnome);
+        assert_eq!(r.timeline[3].session, None);
         assert_eq!(
             spans,
             [

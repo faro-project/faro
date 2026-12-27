@@ -16,9 +16,9 @@ use faro_crypto::{open_item, seal_item, verify_item, CryptoError, EncryptionKeyp
 use faro_proto::body::{AppInfo, BlockedHost, FlagBody, Rating, TamperSignal};
 use faro_proto::keys::ManifestRef;
 use faro_proto::report::{
-    ActivityState, BlockScreenDay, BlockedDay, CountedItem, DailyReport, FlaggedMoment,
-    HealthSummary, IosReport, LooseningRecord, ProtectionSpan, RatingCounts, ReportHeader,
-    ReportUpload, ShieldDay, TamperRecord, TimelineSpan,
+    ActivityState, BlockScreenDay, BlockedDay, CountedItem, DailyReport, DesktopSession,
+    FlaggedMoment, HealthSummary, IosReport, LooseningRecord, ProtectionSpan, RatingCounts,
+    ReportHeader, ReportUpload, ShieldDay, TamperRecord, TimelineSpan,
 };
 use faro_proto::{DeviceId, EncryptedItem, Hash32, InstanceId, SignPublicKey, UserId};
 use std::collections::{BTreeMap, HashMap};
@@ -68,8 +68,11 @@ pub struct ReportOptions {
     pub share_top_apps: bool,
 }
 
-/// One recorded state change: `(ts, record index, state, account)`.
-type Transition = (i64, u64, ActivityState, Option<String>);
+/// One recorded state change: `(ts, record index, state, who)`.
+type Transition = (i64, u64, ActivityState, AtScreen);
+
+/// Whose session is at the screen, and of what kind.
+type AtScreen = (Option<String>, Option<DesktopSession>);
 
 /// Accumulates one period's observations. See module docs.
 #[derive(Debug, Clone)]
@@ -215,11 +218,25 @@ impl ReportBuilder {
         state: ActivityState,
         account: Option<String>,
     ) {
+        self.record_session_state(ts_ms, state, account, None);
+    }
+
+    /// Like [`record_account_state`](Self::record_account_state), with the
+    /// kind of the account's session where there is more than one (Linux).
+    /// Another kind starts a new span too.
+    pub fn record_session_state(
+        &mut self,
+        ts_ms: i64,
+        state: ActivityState,
+        account: Option<String>,
+        session: Option<DesktopSession>,
+    ) {
         if ts_ms >= self.end_ms {
             return;
         }
         let ord = self.transitions.len() as u64;
-        self.transitions.push((ts_ms, ord, state, account));
+        self.transitions
+            .push((ts_ms, ord, state, (account, session)));
     }
 
     /// Record an active tamper signal (also sent as an urgent event).
@@ -609,15 +626,17 @@ fn top_n(m: HashMap<String, u32>) -> Vec<CountedItem> {
 
 /// Turn point transitions into spans covering `[start, end)` exactly:
 /// sorted, non-overlapping, contiguous, no empty spans, adjacent spans differ
-/// in state or account.
+/// in state, account or kind of session.
 fn build_timeline(start: i64, end: i64, transitions: &[Transition]) -> Vec<TimelineSpan> {
     let mut t: Vec<&Transition> = transitions.iter().collect();
     t.sort_by_key(|(ts, ord, _, _)| (*ts, *ord));
-    let (mut cur_state, mut cur_account) = t
+    let (mut cur_state, mut cur_who) = t
         .iter()
         .rev()
         .find(|(ts, _, _, _)| *ts <= start)
-        .map_or((ActivityState::Off, None), |(_, _, s, a)| (*s, a.clone()));
+        .map_or((ActivityState::Off, (None, None)), |(_, _, s, who)| {
+            (*s, who.clone())
+        });
     let mut cur_start = start;
     let mut out = Vec::new();
     let mut i = 0;
@@ -628,26 +647,30 @@ fn build_timeline(start: i64, end: i64, transitions: &[Transition]) -> Vec<Timel
         while j + 1 < t.len() && t[j + 1].0 == ts {
             j += 1;
         }
-        let (state, account) = (t[j].2, &t[j].3);
+        let (state, who) = (t[j].2, &t[j].3);
         i = j + 1;
-        if ts <= start || ts >= end || (state == cur_state && *account == cur_account) {
+        if ts <= start || ts >= end || (state == cur_state && *who == cur_who) {
             continue;
         }
+        let (account, session) = cur_who;
         out.push(TimelineSpan {
             start_ms: cur_start,
             end_ms: ts,
             state: cur_state,
-            account: cur_account,
+            account,
+            session,
         });
         cur_start = ts;
         cur_state = state;
-        cur_account = account.clone();
+        cur_who = who.clone();
     }
+    let (account, session) = cur_who;
     out.push(TimelineSpan {
         start_ms: cur_start,
         end_ms: end,
         state: cur_state,
-        account: cur_account,
+        account,
+        session,
     });
     out
 }
@@ -896,7 +919,30 @@ mod tests {
                 end_ms: T0 + DAY,
                 state: ActivityState::Off,
                 account: None,
+                session: None,
             }]
+        );
+    }
+
+    #[test]
+    fn another_kind_of_session_is_a_span_of_its_own() {
+        let mut b = builder(ReportOptions::default());
+        let alex = || Some("alex".to_owned());
+        let gnome = || Some(DesktopSession::new("wayland", "gnome"));
+        let x11 = || Some(DesktopSession::new("x11", ""));
+        let active = ActivityState::Active;
+        b.record_session_state(T0, active, alex(), gnome());
+        b.record_session_state(T0 + 1000, active, alex(), gnome());
+        b.record_session_state(T0 + 2000, active, alex(), x11());
+        b.record_account_state(T0 + 3000, active, alex());
+        let spans: Vec<_> = b
+            .timeline()
+            .into_iter()
+            .map(|s| (s.start_ms - T0, s.end_ms - T0, s.session))
+            .collect();
+        assert_eq!(
+            spans,
+            [(0, 2000, gnome()), (2000, 3000, x11()), (3000, DAY, None)]
         );
     }
 

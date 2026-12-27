@@ -34,9 +34,7 @@ mod e2e_support;
 mod login1;
 
 use e2e_support::*;
-use faro_proto::api::FeedItem;
 use faro_proto::body::{EventBody, TamperSignal};
-use faro_proto::report::{DailyReport, ReportUpload};
 use faro_proto::EventKind;
 use futures_util::StreamExt as _;
 use login1::{FakeLogind, Session};
@@ -973,37 +971,6 @@ impl World {
                 return;
             }
             assert!(now.is_empty() && start.elapsed() < wait, "{now:?}");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    }
-
-    /// The first report of `dev`, as the ally opens it.
-    async fn report(&self, dev: &Device, wait: Duration) -> DailyReport {
-        let start = Instant::now();
-        loop {
-            let page = self.t.feed(&self.member, &self.ally.session).await;
-            let page: faro_server::api::feed::FeedResponse =
-                serde_json::from_value(page.body).unwrap();
-            for e in page.items {
-                if let FeedItem::Report {
-                    blob_id,
-                    header,
-                    sig,
-                    ..
-                } = e.item
-                {
-                    let blob = self.blob(&self.ally.session, &blob_id).await;
-                    let upload = ReportUpload {
-                        header: *header.expect("a report's header"),
-                        sig: sig.expect("its signature"),
-                        body: serde_json::from_slice(&blob.raw).unwrap(),
-                    };
-                    let key = faro_service::state::load_device_key(&dev.dir).unwrap();
-                    let (me, keys) = (&self.ally.id, &self.ally.keys.enc);
-                    return faro_core::open_report(&upload, &key.public(), me, keys).unwrap();
-                }
-            }
-            assert!(start.elapsed() < wait, "no report");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }

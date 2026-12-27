@@ -32,8 +32,8 @@ use faro_proto::keys::{
     MAX_ALLY_NAME_BYTES, MAX_MANIFEST_ALLIES,
 };
 use faro_proto::report::{
-    ActivityState, BlockScreenDay, CountedItem, DailyReport, FlaggedMoment, HealthSummary,
-    RatingCounts, ReportHeader, ReportUpload, TamperRecord, TimelineSpan,
+    ActivityState, BlockScreenDay, CountedItem, DailyReport, DesktopSession, FlaggedMoment,
+    HealthSummary, RatingCounts, ReportHeader, ReportUpload, TamperRecord, TimelineSpan,
 };
 use faro_proto::roster::{
     genesis_prev_hash, EpochRotation, GroupRole, RosterChange, RosterEntry, RosterSnapshot,
@@ -768,12 +768,14 @@ fn daily_report() -> DailyReport {
                 end_ms: T0 + 1000,
                 state: ActivityState::Active,
                 account: Some("alex".into()),
+                session: Some(DesktopSession::new("wayland", "gnome")),
             },
             TimelineSpan {
                 start_ms: T0 + 1000,
                 end_ms: T0 + 2000,
                 state: ActivityState::Unmonitored,
                 account: None,
+                session: None,
             },
         ],
         counts: RatingCounts {

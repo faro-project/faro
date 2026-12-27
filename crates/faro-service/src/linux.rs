@@ -6,8 +6,10 @@
 
 use crate::screen_cast::Desktop;
 use faro_ipc::PeerInfo;
-use faro_platform_linux::logind::Watcher;
+use faro_platform_linux::logind::{LogindSession, Watcher};
+use faro_platform_linux::session_display::desktop_of_logind;
 use faro_platform_linux::{SessionKind, SessionType};
+use faro_proto::report::DesktopSession;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use tokio::sync::watch;
@@ -37,13 +39,45 @@ pub fn session_changes() -> watch::Receiver<u64> {
 // ---- the agents the service started ----------------------------------------
 
 /// One agent the launcher started and still holds as its child.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launched {
     pub uid: u32,
     pub pid: u32,
-    /// The desktop it was started for, whose portal's token it is given.
-    /// `None` on X11, which needs none.
-    pub desktop: Option<Desktop>,
+    /// The kind of session it was started for: what decides how it
+    /// captures, and which desktop's token it is given
+    /// ([`portal_desktop`]).
+    pub kind: Option<SessionKind>,
+}
+
+/// The kind of a session, for the report and the status (LINUX.md §8.4).
+/// What its agent was started for, which the service made up its mind about
+/// from logind and the compositor on the session's display (the account's
+/// own systemd manager is asked for the desktop's name only when neither
+/// names one). Without an agent, logind's word.
+pub fn session_kind(s: &LogindSession) -> Option<DesktopSession> {
+    let launched = presence().launched.get(&s.id).and_then(|a| a.kind.clone());
+    let kind = match launched {
+        Some(k) => k,
+        None => SessionKind {
+            kind: SessionType::parse(&s.kind)?,
+            desktop: desktop_of_logind(&s.desktop)
+                .unwrap_or_else(|| faro_platform_linux::Desktop::parse(&s.desktop)),
+        },
+    };
+    Some(carried(&kind))
+}
+
+/// The kind of the session a development service runs in itself.
+pub fn own_session_kind() -> Option<DesktopSession> {
+    SessionKind::from_env().as_ref().map(carried)
+}
+
+fn carried(kind: &SessionKind) -> DesktopSession {
+    let desktop = match &kind.desktop {
+        faro_platform_linux::Desktop::Other(name) => name,
+        known => known.label(),
+    };
+    DesktopSession::new(kind.kind.as_str(), desktop)
 }
 
 /// The desktop of a session of this kind, as the token store tells them
@@ -62,8 +96,8 @@ pub fn portal_desktop(kind: Option<SessionKind>) -> Option<Desktop> {
 /// itself.
 pub fn desktop_of(session: &str) -> Option<Desktop> {
     let id = faro_platform_linux::logind::parse_service_id(session);
-    match id.and_then(|id| presence().launched.get(id).copied()) {
-        Some(agent) => agent.desktop,
+    match id.and_then(|id| presence().launched.get(id).cloned()) {
+        Some(agent) => portal_desktop(agent.kind),
         None => portal_desktop(SessionKind::from_env()),
     }
 }
@@ -194,7 +228,7 @@ mod tests {
             Launched {
                 uid: 1000,
                 pid: 4242,
-                desktop: Some(Desktop::Kde),
+                kind: SessionKind::from_vars(Some("wayland"), Some("KDE")),
             },
         );
         assert!(session_pid_allowed("logind:t7", Some(4242)));
@@ -210,6 +244,36 @@ mod tests {
         assert!(session_pid_allowed("logind:t7", Some(4242)));
         forget_launched("t7", 4242);
         assert!(!session_pid_allowed("logind:t7", Some(4242)));
+    }
+
+    #[test]
+    fn the_kind_of_a_session_is_logind_s_or_what_its_agent_was_started_for() {
+        let mut s = LogindSession {
+            id: "t11".into(),
+            kind: "wayland".into(),
+            desktop: "ubuntu".into(),
+            ..LogindSession::default()
+        };
+        let says = |s: &LogindSession| session_kind(s).map(|k| k.to_string());
+        assert_eq!(says(&s).as_deref(), Some("GNOME on Wayland"));
+        s.desktop = "Hypr\u{1b}land".into();
+        assert_eq!(says(&s).as_deref(), Some("Hyprland on Wayland"));
+        s.desktop = String::new();
+        assert_eq!(says(&s).as_deref(), Some("Wayland"));
+        // A desktop from a text console, which logind has no name for: the
+        // compositor that was found there.
+        let agent = |desktop| Launched {
+            uid: 1000,
+            pid: 77,
+            kind: SessionKind::from_vars(Some("wayland"), Some(desktop)),
+        };
+        set_launched("t11", agent("sway"));
+        assert_eq!(says(&s).as_deref(), Some("sway on Wayland"));
+        forget_launched("t11", 77);
+        s.kind = "x11".into();
+        assert_eq!(says(&s).as_deref(), Some("X11"));
+        s.kind = "tty".into();
+        assert_eq!(says(&s), None);
     }
 
     #[test]
@@ -237,7 +301,7 @@ mod tests {
             Launched {
                 uid: 1000,
                 pid: 51,
-                desktop: None,
+                kind: None,
             },
         );
         assert_eq!(desktop_of("logind:t9"), None);

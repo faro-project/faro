@@ -150,6 +150,7 @@ impl Setup {
                     account: (*account).to_owned(),
                     active: *active,
                     agent: true,
+                    kind: None,
                 })
                 .collect(),
         ));
@@ -1485,6 +1486,76 @@ async fn a_capture_ends_an_unsupported_desktop() {
     s.dev.shutdown().await;
 }
 
+/// The ally reads in the report which kind of session each stretch of the day
+/// was in, as the service has it, and the status says it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_report_names_the_kind_of_each_session() {
+    use faro_proto::report::DesktopSession;
+    let mut s = setup().await;
+    let gnome = || Some(DesktopSession::new("wayland", "gnome"));
+    let hypr = || Some(DesktopSession::new("wayland", "Hypr\u{202e}land"));
+    let x11 = || Some(DesktopSession::new("x11", "XFCE"));
+    let session = |id: &str, account: &str, active, kind| SessionStatus {
+        id: id.to_owned(),
+        account: account.to_owned(),
+        active,
+        agent: true,
+        kind,
+    };
+    // Each for a second at least. The kind can be known later than the
+    // session, and change with a new login of the same account.
+    let sessions = [
+        (vec![session(ALEX, "alex", true, None)], None),
+        (vec![session(ALEX, "alex", true, gnome())], Some(ALEX)),
+        (vec![session(ALEX, "alex", true, gnome())], Some(ALEX)),
+        (vec![session(ALEX, "alex", true, hypr())], Some(ALEX)),
+        (
+            vec![
+                session(ALEX, "alex", false, hypr()),
+                session(BEA, "bea", true, x11()),
+            ],
+            Some(BEA),
+        ),
+    ];
+    for (list, target) in sessions {
+        s.send(SourceEvent::Sessions(list));
+        if target == Some(BEA) {
+            s.connected(BEA, "bea");
+            s.target(Some((BEA, "bea")));
+        }
+        settle().await;
+        s.dev.clock.advance(1_000);
+        settle().await;
+    }
+    let st = s.dev.status();
+    let kinds: Vec<_> = st.session_list.iter().map(|s| s.kind.clone()).collect();
+    assert_eq!(kinds, [hypr(), x11()]);
+
+    assert!(s.dev.handle().close_report().await);
+    let report = s.w.report(&s.dev, Duration::from_secs(20)).await;
+    let mut told: Vec<_> = report
+        .timeline
+        .iter()
+        .filter_map(|t| Some((t.account.clone()?, t.session.clone())))
+        .collect();
+    told.dedup();
+    let of = |account: &str, kind| (account.to_owned(), kind);
+    assert_eq!(
+        told,
+        [
+            of("alex", None),
+            of("alex", gnome()),
+            of("alex", hypr()),
+            of("bea", x11())
+        ]
+    );
+    assert_eq!(
+        told[2].1.as_ref().unwrap().to_string(),
+        "Hyprland on Wayland"
+    );
+    s.dev.shutdown().await;
+}
+
 /// A lost share is made up for by a session that needs none and is captured.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_capture_that_needs_no_share_ends_a_lost_one() {
@@ -1567,6 +1638,7 @@ async fn every_pause_ends_and_absence_is_counted_during_it() {
         account: "alex".into(),
         active: true,
         agent: false,
+        kind: None,
     }]));
     let st = advance(&s.dev, AGENT_ABSENT_MS * 2, |st| st.agent_missing).await;
     assert!(st.agent_missing, "{st:?}");

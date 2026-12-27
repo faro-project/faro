@@ -55,6 +55,7 @@ pub use in_process::InProcessFrameSource;
 use faro_ipc::{CaptureReason, StatusReport, WireReachOutOutcome};
 use faro_platform::{Frame, PermissionState, SessionChange};
 use faro_proto::body::{AppInfo, BrowserContext, TamperSignal};
+use faro_proto::report::DesktopSession;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -103,6 +104,8 @@ pub struct SessionStatus {
     /// Its agent is connected, and is known to see the session that is in
     /// use (`SessionEntry::obscured`).
     pub agent: bool,
+    /// What kind of session it is, where there is more than one (Linux).
+    pub kind: Option<DesktopSession>,
 }
 
 /// The agent captures go to.

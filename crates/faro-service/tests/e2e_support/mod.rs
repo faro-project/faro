@@ -49,6 +49,7 @@ use faro_proto::api::FeedItem;
 use faro_proto::api::SignedRecipientManifest;
 use faro_proto::body::EventBody;
 use faro_proto::keys::{DeviceEndorsement, ManifestRef};
+use faro_proto::report::{DailyReport, ReportUpload};
 use faro_proto::{body_aad, DeviceId, EncryptedItem, EventKind, SignPublicKey, Urgency, UserId};
 use faro_server::api::feed::FeedResponse;
 use faro_server::AppState;
@@ -63,7 +64,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinHandle};
@@ -560,6 +561,37 @@ impl World {
     }
 
     /// The ciphertext of event `seq`, fetched as `session` (must succeed).
+    /// The first report of `dev`, as the ally opens it.
+    #[allow(dead_code)] // Not every test that shares this looks at one.
+    pub async fn report(&self, dev: &Device, wait: Duration) -> DailyReport {
+        let start = Instant::now();
+        loop {
+            let page = self.t.feed(&self.member, &self.ally.session).await;
+            let page: FeedResponse = serde_json::from_value(page.body).unwrap();
+            for e in page.items {
+                if let FeedItem::Report {
+                    blob_id,
+                    header,
+                    sig,
+                    ..
+                } = e.item
+                {
+                    let blob = self.blob(&self.ally.session, &blob_id).await;
+                    let upload = ReportUpload {
+                        header: *header.expect("a report's header"),
+                        sig: sig.expect("its signature"),
+                        body: serde_json::from_slice(&blob.raw).unwrap(),
+                    };
+                    let key = state::load_device_key(&dev.dir).unwrap();
+                    let (me, keys) = (&self.ally.id, &self.ally.keys.enc);
+                    return faro_core::open_report(&upload, &key.public(), me, keys).unwrap();
+                }
+            }
+            assert!(start.elapsed() < wait, "no report");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     pub async fn event_item(&self, session: &str, dev: &Device, seq: u64) -> EncryptedItem {
         let ev = self.feed_event(session, dev, seq).await;
         let blob = ev.blob_id.expect("event has a body");

@@ -55,7 +55,7 @@
 //! the next service run replaces it.
 
 use crate::backoff::Backoff;
-use crate::linux::{forget_launched, portal_desktop, set_launched, set_replaced, Launched};
+use crate::linux::{forget_launched, set_launched, set_replaced, Launched};
 use faro_platform_linux::agent_env::{agent_environment, AgentSession};
 use faro_platform_linux::display_server::DisplayServer;
 use faro_platform_linux::launch::{self, AgentCommand};
@@ -534,10 +534,7 @@ impl Keeper {
             tracing::warn!(session = %s.id, refused = %r, "left a variable out of the agent's environment");
         }
         let var = |name: &str| env.vars.get(name).map(String::as_str);
-        let desktop = portal_desktop(SessionKind::from_vars(
-            var("XDG_SESSION_TYPE"),
-            var("XDG_CURRENT_DESKTOP"),
-        ));
+        let kind = SessionKind::from_vars(var("XDG_SESSION_TYPE"), var("XDG_CURRENT_DESKTOP"));
         let command = AgentCommand {
             program: launcher.program.clone(),
             args: vec![
@@ -562,7 +559,7 @@ impl Keeper {
                 Launched {
                     uid: s.uid,
                     pid: agent.pid,
-                    desktop,
+                    kind,
                 },
             );
             Ok::<_, std::io::Error>((

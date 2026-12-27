@@ -26,6 +26,7 @@
 
 use faro_proto::api::DeviceState;
 use faro_proto::body::FilterOffCause;
+use faro_proto::report::DesktopSession;
 use serde::{Deserialize, Serialize};
 
 use crate::messages::WirePermissionState;
@@ -133,6 +134,9 @@ pub struct SessionReport {
     pub session: String,
     /// The account's short name (empty if unknown).
     pub account: String,
+    /// What kind of session it is, where there is more than one (Linux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DesktopSession>,
     /// The session is the one at the screen.
     pub at_screen: bool,
     /// Its agent is connected.
@@ -684,6 +688,7 @@ mod tests {
             sessions: vec![SessionReport {
                 session: "uid:501".into(),
                 account: "alex".into(),
+                kind: Some(DesktopSession::new("wayland", "kde")),
                 at_screen: true,
                 agent_connected: true,
                 agent_version: Some("0.1.0-beta.1".into()),

@@ -354,7 +354,7 @@ impl Rig {
     async fn agent(&self, id: &str, not: u32) -> (u32, BTreeMap<String, String>) {
         let mut found = None;
         eventually(&format!("an agent in session {id}"), || {
-            let Some(a) = launched().get(id).copied().filter(|a| a.pid != not) else {
+            let Some(a) = launched().get(id).cloned().filter(|a| a.pid != not) else {
                 return false;
             };
             assert_eq!(a.uid, self.user.uid);
