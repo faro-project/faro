@@ -3268,7 +3268,18 @@ impl Core {
                 self.status.update(|s| s.permissions = reported);
                 if let Some(now) = accessibility {
                     let was = self.accessibility.replace(now);
-                    if was == Some(true) && !now {
+                    // On Linux the agent switches it on when it starts. One
+                    // that says "off" first couldn't, or is a new agent (or
+                    // this a new service) after it was switched off: said
+                    // unless allies know. Elsewhere the member may never have
+                    // given the permission, which is no event.
+                    let could_not = cfg!(target_os = "linux")
+                        && was.is_none()
+                        && (self.seen_permissions.conditions)
+                            .get(account.as_deref().unwrap_or_default())
+                            .and_then(|c| c.get("accessibility"))
+                            != Some(&false);
+                    if !now && (was == Some(true) || could_not) {
                         self.signal_for(permission_off("accessibility"), account)
                             .await;
                     } else if now {

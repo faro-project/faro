@@ -53,6 +53,7 @@ use faro_platform::zipw;
 use faro_platform::zipw::civil;
 
 use crate::config::Config;
+use crate::status_view::{ACCESSIBILITY, ACCESSIBILITY_WORDS, SCREEN_PERMISSION};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -373,7 +374,11 @@ pub fn collect(config: &Config, sources: &Sources, now_ms: i64) -> Report {
             if cfg!(not(windows)) {
                 files.push(ReportFile::text(
                     "permissions.txt",
-                    "Screen Recording and Accessibility, as the agent reported them",
+                    if cfg!(target_os = "linux") {
+                        "Screen sharing and accessibility, as the agent reported them"
+                    } else {
+                        "Screen Recording and Accessibility, as the agent reported them"
+                    },
                     &permissions(v),
                     &r,
                 ));
@@ -543,14 +548,21 @@ fn permissions(v: &crate::status_view::StatusView) -> String {
     let Some(r) = &v.service else {
         return "No status from the service yet, so no permissions reported.\n".to_owned();
     };
-    let p = &r.permissions;
+    permission_lines(&r.permissions)
+}
+
+fn permission_lines(p: &faro_ipc::status::PermissionsReport) -> String {
+    let (on, off) = ACCESSIBILITY_WORDS;
+    let width = SCREEN_PERMISSION.len().max(ACCESSIBILITY.len()) + 2;
+    let (screen, access) = (format!("{SCREEN_PERMISSION}:"), format!("{ACCESSIBILITY}:"));
     format!(
-        "Account:          {}\nScreen Recording: {}\nAccessibility:    {}\n",
+        "{:width$}{}\n{screen:width$}{}\n{access:width$}{}\n",
+        "Account:",
         p.account.as_deref().unwrap_or("(none reported)"),
         p.screen_recording
             .map_or("not reported".to_owned(), |s| format!("{s:?}")),
         p.accessibility
-            .map_or("not reported", |a| if a { "granted" } else { "denied" }),
+            .map_or("not reported", |a| if a { on } else { off }),
     )
 }
 

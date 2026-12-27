@@ -523,3 +523,22 @@ fn a_linked_folder_is_not_listed_through_the_link() {
     assert!(!linked.contains("private-name.txt"), "{out}");
     assert!(real.contains("private-name.txt"), "{out}");
 }
+
+#[test]
+fn permissions_have_the_systems_own_names() {
+    let text = permission_lines(&faro_ipc::status::PermissionsReport {
+        account: Some("alex".into()),
+        screen_recording: Some(faro_ipc::WirePermissionState::NotRequired),
+        accessibility: Some(false),
+    });
+    let want = if cfg!(target_os = "linux") {
+        "Account:                           alex\n\
+         Screen sharing:                    NotRequired\n\
+         Browser addresses (accessibility): off\n"
+    } else {
+        "Account:          alex\n\
+         Screen Recording: NotRequired\n\
+         Accessibility:    denied\n"
+    };
+    assert_eq!(text, want);
+}

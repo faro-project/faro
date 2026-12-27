@@ -456,8 +456,22 @@ const UNSUPPORTED_DESKTOP_FIX =
 const DESKTOP_WITHOUT_SHARING_FIX =
 	"Faro can usually see this desktop. On that computer the desktop's screen sharing isn't installed or was switched off.";
 
+/** Linux: accessibility is off, so no browser's address is read. The agent
+ * switches it on when it starts, and browsers look at it when they start. */
+export const ACCESSIBILITY_FIX =
+	'Faro turns accessibility on when it starts: log out and in again, and then start the browser again.';
+
+/** Linux: a browser that gives no address, or was started too early. */
+export const BROWSER_FIX =
+	"Quitting the browser and starting it again can help. Some browsers can't be read at all.";
+
 /** What the member can do about `s`, for the signals that have such a thing. */
 function fixFor(s: TamperSignal, platform?: Platform): string | undefined {
+	if (platform === 'linux') {
+		if (s.signal === 'permission_revoked' && s.permission === 'accessibility')
+			return ACCESSIBILITY_FIX;
+		if (s.signal === 'browser_without_extension') return BROWSER_FIX;
+	}
 	switch (s.signal) {
 		case 'permission_revoked':
 			if (s.permission === 'screen_recording') return SCREEN_RECORDING_FIX;
@@ -570,7 +584,7 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 			return `KDE's permission for Faro to see the screen is off on ${device}`;
 		// What reads the browser's address there (docs/LINUX.md §8.2).
 		if (b.signal.permission === 'accessibility' && platform === 'linux')
-			return `Faro can no longer read the browser's address on ${device}`;
+			return `Faro can't read the browser's address on ${device}`;
 		if (b.signal.permission === 'device_admin')
 			return `Faro's uninstall protection is being turned off on ${device}`;
 	}
@@ -642,7 +656,7 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 				return "KDE's permission for Faro to see the screen was taken away in this account, so Faro has to ask to share the screen.";
 			// Linux: what a browser says of its own window (docs/LINUX.md §7.2).
 			if (s.permission === 'accessibility' && platform === 'linux')
-				return "Accessibility was turned off on this computer, so Faro can no longer read the browser's address.";
+				return "Accessibility is off on this computer, so Faro can't read the browser's address.";
 			if (s.permission === 'device_admin')
 				return "Someone asked to turn off Faro's uninstall protection, so the app can now be removed from the phone.";
 			return `A permission Faro needs was turned off (${s.permission.replaceAll('_', ' ')}).`;
@@ -669,7 +683,10 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 				? `A window of “${s.app}” was hidden from Faro's screen captures, so Faro couldn't see what it showed.`
 				: `“${s.app}” kept a window out of Faro's screen captures, so Faro couldn't see what it showed.`;
 		case 'browser_without_extension':
-			return `${s.browser} was used without the Faro extension.`;
+			// Linux has no extension: the address comes from accessibility there.
+			return platform === 'linux'
+				? `Faro can't read the address in ${s.browser} on this computer, so it doesn't know which websites were open there.`
+				: `${s.browser} was used without the Faro extension.`;
 		case 'vpn_active':
 			return 'A VPN was on.';
 		case 'virtual_machine':

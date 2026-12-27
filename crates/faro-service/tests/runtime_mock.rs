@@ -549,7 +549,12 @@ async fn full_lifecycle_against_mock_instance() {
     let text = view.text(clock.wall_ms());
     assert!(text.contains("Service:      running since"), "{text}");
     assert!(text.contains("Capture:      active"), "{text}");
-    assert!(text.contains("Screen Recording granted"), "{text}");
+    let permission = if cfg!(target_os = "linux") {
+        "Screen sharing granted"
+    } else {
+        "Screen Recording granted"
+    };
+    assert!(text.contains(permission), "{text}");
 
     // ---- tamper vs context ------------------------------------------------
     script.with(|s| {

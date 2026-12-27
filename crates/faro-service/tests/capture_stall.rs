@@ -186,6 +186,20 @@ impl Setup {
             .await;
     }
 
+    /// The same with what it says of the session's accessibility.
+    #[cfg(target_os = "linux")]
+    async fn accessibility(&self, on: Option<bool>) {
+        self.send(SourceEvent::Permission {
+            screen: PermissionState::NotRequired,
+            accessibility: on,
+        });
+        self.dev
+            .wait("the accessibility in the status", |st| {
+                st.permissions.accessibility == on
+            })
+            .await;
+    }
+
     /// A new agent is captured from (a login, a restart): what the last
     /// one said is forgotten.
     async fn new_agent(&self) {
@@ -1339,6 +1353,38 @@ async fn back_on_is_said_only_of_what_was_reported() {
     told.push(on_of(monitor_off(), "alex"));
     assert_eq!(off_and_on(&s.w, &s.dev).await, told);
     assert!(!told.contains(&on_of(extension(), "alex")));
+    s.dev.shutdown().await;
+}
+
+/// The agent switches the session's accessibility on when it starts, so on
+/// Linux one that says "off" first says something: once, whatever is
+/// restarted, until it is on again.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accessibility_that_stays_off_is_reported_once_on_linux() {
+    let mut s = setup_screen_cast().await;
+    let off = || permission_off("accessibility");
+    // Not known yet: nothing to say.
+    s.accessibility(None).await;
+    s.accessibility(Some(false)).await;
+    s.dev
+        .wait("it is reported", |st| st.tamper_events == 1)
+        .await;
+    let mut told = vec![off_of(off(), "alex")];
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    // The next agent couldn't switch it on either.
+    s.new_agent().await;
+    advance(&s.dev, 400_000, |_| false).await;
+    s.accessibility(Some(false)).await;
+    settle().await;
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    // And the one after that could.
+    s.new_agent().await;
+    s.accessibility(Some(true)).await;
+    settle().await;
+    advance(&s.dev, 61_000, |_| false).await;
+    told.push(on_of(off(), "alex"));
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
     s.dev.shutdown().await;
 }
 

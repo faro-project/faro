@@ -217,6 +217,24 @@ fn artifact(a: &ArtifactReport) -> String {
 
 const PAD: &str = "              ";
 
+/// What the two permissions are called here, and the second one's values: on
+/// Linux it isn't given to Faro, but switched on for the whole session.
+pub(crate) const SCREEN_PERMISSION: &str = if cfg!(target_os = "linux") {
+    "Screen sharing"
+} else {
+    "Screen Recording"
+};
+pub(crate) const ACCESSIBILITY: &str = if cfg!(target_os = "linux") {
+    "Browser addresses (accessibility)"
+} else {
+    "Accessibility"
+};
+pub(crate) const ACCESSIBILITY_WORDS: (&str, &str) = if cfg!(target_os = "linux") {
+    ("on", "off")
+} else {
+    ("granted", "denied")
+};
+
 impl StatusView {
     /// The plain-text output, made at `now_ms`.
     pub fn text(&self, now_ms: i64) -> String {
@@ -396,12 +414,12 @@ impl StatusView {
         } else {
             let acc = match p.accessibility {
                 None => "unknown",
-                Some(true) => "granted",
-                Some(false) => "denied",
+                Some(true) => ACCESSIBILITY_WORDS.0,
+                Some(false) => ACCESSIBILITY_WORDS.1,
             };
             let _ = writeln!(
                 o,
-                "Permissions:  Screen Recording {}, Accessibility {} (for {})",
+                "Permissions:  {SCREEN_PERMISSION} {}, {ACCESSIBILITY} {} (for {})",
                 permission(p.screen_recording),
                 acc,
                 p.account.as_deref().map_or("?", account)
@@ -683,7 +701,11 @@ mod tests {
             "Failures:     2 in a row; last 1 min ago: permission denied: screen_recording",
             "Agents:       alex: at the screen, agent connected (0.1.0-beta.1), capture target",
             "              guest: no agent connected, unmonitored (allies were told)",
-            "Permissions:  Screen Recording denied, Accessibility granted (for alex)",
+            if cfg!(target_os = "linux") {
+                "Permissions:  Screen sharing denied, Browser addresses (accessibility) on (for alex)"
+            } else {
+                "Permissions:  Screen Recording denied, Accessibility granted (for alex)"
+            },
             "Image model:  opennsfw 1.0.0+int8 (packaged)",
             "Domain list:  none: no domain list installed",
             "Updates:      on, channel stable; last check 1 min ago: up to date",

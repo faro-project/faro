@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+	ACCESSIBILITY_FIX,
 	accountSessions,
+	BROWSER_FIX,
 	bodyTitle,
 	describeBody,
 	describeSession,
@@ -151,9 +153,11 @@ test("accessibility on Linux is what reads the browser's address", () => {
 	const off = tamper({ signal: 'permission_revoked', permission: 'accessibility' });
 	assert.equal(
 		bodyTitle(off, LAPTOP, 'linux'),
-		"Faro can no longer read the browser's address on Laptop-X"
+		"Faro can't read the browser's address on Laptop-X"
 	);
-	assert.match(describeBody(off, LAPTOP, 0, 'linux')[0], /no longer read the browser's address/);
+	const [said, fix] = describeBody(off, LAPTOP, 0, 'linux');
+	assert.match(said, /^Accessibility is off .* can't read the browser's address/);
+	assert.equal(fix, ACCESSIBILITY_FIX);
 	assert.equal(bodyTitle(off, LAPTOP, 'macos'), undefined);
 	assert.match(describeBody(off, LAPTOP, 0, 'macos')[0], /A permission Faro needs/);
 	const back: EventBody = {
@@ -166,6 +170,16 @@ test("accessibility on Linux is what reads the browser's address", () => {
 		"Laptop-X: Faro can read the browser's address again"
 	);
 	assert.equal(bodyTitle(back, LAPTOP, 'macos'), 'Laptop-X: Accessibility is back on');
+});
+
+test("a browser that can't be read is not one without an extension on Linux", () => {
+	const unread: TamperSignal = { signal: 'browser_without_extension', browser: 'Opera' };
+	assert.match(
+		describeTamper(unread, 'linux'),
+		/^Faro can't read the address in Opera on this computer/
+	);
+	assert.match(describeTamper(unread, 'windows'), /without the Faro extension/);
+	assert.equal(describeBody(tamper(unread), LAPTOP, 0, 'linux')[1], BROWSER_FIX);
 });
 
 test("a signal the page doesn't know still says something", () => {
