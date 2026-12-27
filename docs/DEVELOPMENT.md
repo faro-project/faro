@@ -473,11 +473,14 @@ The user must be able to read what `cargo` built (a checkout in a home that othe
 - another program of the account's, and a copy of the agent with the same arguments and environment, are refused on the agent's socket;
 - a killed agent is replaced; a stopped service leaves no agent; one that starts again shares GNOME's screen with no dialog, and a killed service's agent is replaced; none of these is reported as tamper;
 - an agent that can't be started is reported to the ally as `unmonitored_user_session` after 90 seconds;
+- the ally's report and `faro-service status` name the kind of session ("GNOME on Wayland");
+- on GNOME, Faro's extension is switched off and on, and off again to be on at the next login: the ally is told of each, and of nothing else. On X11 the same with one monitor more than is captured (`xrandr --setmonitor`), which then goes away;
 - logging out ends the agent, and nothing is reported for two minutes after. This is done twice, with a login in between that shares GNOME's screen with no dialog. The first time logind drops the session and the desktop ends at the same moment; the second time the desktop is gone 15 seconds before logind says so. Each time the test sees that the X server or compositor, the portal, PipeWire and the session bus have really ended.
 
 ```sh
-sudo crates/faro-service/tests/linux_session.sh            # x11, kwin and gnome, seven to ten minutes each
+sudo crates/faro-service/tests/linux_session.sh            # x11, kwin, gnome and hyprland, up to fifteen minutes each
 sudo crates/faro-service/tests/linux_session.sh gnome      # one of them
+sudo crates/faro-service/tests/linux_session.sh hyprland   # a desktop Faro can't capture, then an X11 one
 sudo crates/faro-service/tests/linux_session.sh false_lock # X11, a member who works behind a false lock: 15 to 20 minutes
 ```
 
@@ -492,6 +495,8 @@ sudo CARGO="sudo -H -u $USER $(command -v cargo)" crates/faro-service/tests/linu
 The logs, which the rig writes as root, are then handed to the owner of the build, so that a later `cargo clean` of yours can remove them.
 
 `cargo test` lists these tests as ignored; run by themselves they refuse to start.
+
+**The desktop that can't be captured** is Weston, which the stand-in for logind calls Hyprland. The ally must get one `unsupported_desktop` and nothing for the captures that go on failing. Then the account logs in to an X11 desktop, which ends it, and the report names both.
 
 **How the X server passes.** The service starts an agent only on the system's own `Xorg` for a session at a seat, never on an `Xvfb`, which a member could point it at ([LINUX.md §5.2](LINUX.md)). The rig installs a copy of Xvfb, as root's file, under the name `/usr/lib/faro-rig/Xorg`. Only root can do that, and root could replace the service itself, so nothing in the shipped programs has a switch for the test.
 

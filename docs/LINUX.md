@@ -358,7 +358,8 @@ There is no browser extension (decided, out of scope). Without one, the only gen
 | Missed check-in | Instance | Unchanged |
 | `unmonitored_user_session` | Service | A graphical logind session (§9: by logind's word, or because a display server runs in it) with no connected agent for 90 s, counted as today. Root's desktop always is one: it gets no agent. So is a session with too much open to be searched, whether or not an agent is connected (§9). Also sent once, for the user `unknown`, when logind's list could not be read for five minutes: nobody can then say whether someone logged in |
 | `agent_killed_repeatedly` | Service | The launcher's pidfds (§5.2) |
-| `capture_failing` | Service, and the agent's per-display check | As today. Also a monitor the portal stream doesn't cover (§6.6) |
+| `capture_failing` | Service, and the agent's per-display check | As today. The agent's is for one monitor (`one_display`), also one the portal's share doesn't cover (§6.6): allies can tell it from the whole screen |
+| `unsupported_desktop` | Agent | A desktop Faro has no way to capture (§8.3) |
 | `permission_revoked` | Agent | `screen_cast` (portal declined), `gnome_shell_extension` (turned off), `gnome_shell_extension_unavailable` (can't run, §7.1), `accessibility` (§7.2). New permission strings, not new variants: no wire change, new words in the web app |
 | `wayland_token_lost` | Agent | The portal refused the restore token after a grant (§6.5). Its first producer |
 | `window_hidden_from_capture` | Not produced | No Linux desktop is known to let an app keep a window out of a screen capture (L18). If KDE has one, it joins |
@@ -372,29 +373,55 @@ There is no browser extension (decided, out of scope). Without one, the only gen
 
 The agent may send only the signals an agent observes; `integrity_failure` and the rest stay the service's (`source/agent_tamper.rs`), unchanged.
 
+**Back on** (PROTOCOL.md §3.7). What the agent reported ends when the agent sees it end, and allies are told (`AgentMsg::Restored`):
+
+| Reported | Over when |
+|---|---|
+| `gnome_shell_extension`, `gnome_shell_extension_unavailable` | The extension answers the agent again. A lock, which switches it off and on, is neither |
+| `capture_failing` for one monitor | Every monitor that was reported gives a picture again, or is no longer there. A screen of KDE's that is off is neither. While GNOME can't say which monitors there are, a new agent says nothing |
+| `wayland_token_lost` | A share is open again; the approval alone isn't enough. Or a capture works in a session that needs no share (KDE through KWin, X11) |
+| `unsupported_desktop` | A capture works for the account, in whatever session. The service sees that itself |
+
+- **Over agents and restarts.** A new agent can't know what the one before it reported, so it says once of each what it finds in order. The service remembers, for each account, what allies were told is off, and passes on only the end of that. So an extension that is on again at the next login clears its alert, and an agent can't make up a "back on" for something nobody was told of. It can still say that something reported is over when it isn't, like anything else it says (§16).
+- **The last word is true.** Within a minute the same report again is left out as a repeat. So "back on" waits until the report is a minute old, and is dropped when it goes off again meanwhile. Something that comes and goes makes at most one of each in a minute.
+- **Not known:** an extension that was reported off stays so for allies when the member moves to KDE or X11 for good: no agent there sees it.
+
 ### 8.2 What allies see, for the new uses
 
 | What happened | Reported as | Ally sees (web app wording, after decryption) |
 |---|---|---|
 | The member declined to share the screen | `permission_revoked`, `screen_cast` | "Screen sharing for Faro was declined on Laptop-X, so it can't see the screen" |
-| The restore was refused and the dialog came back, and wasn't answered in time (§6.5) | `wayland_token_lost` | As today: "Screen access was lost and needs approving again" |
-| Faro's GNOME Shell extension was turned off | `permission_revoked`, `gnome_shell_extension` | "Faro's GNOME Shell extension was turned off on Laptop-X, so Faro can't see which app is in front or block websites there" |
+| The restore was refused and the dialog came back, and wasn't answered in time (§6.5) | `wayland_token_lost` | "Faro lost its access to the screen on Laptop-X", that it needs approving again, and how |
+| One monitor can't be seen, the others can | `capture_failing`, `one_display` | "Faro can't see one of the monitors on Laptop-X" |
+| A desktop Faro can't capture | `unsupported_desktop` | "Faro can't see the screen in this kind of desktop session on Laptop-X", with its name, and which desktops it can see |
+| Faro's GNOME Shell extension was turned off | `permission_revoked`, `gnome_shell_extension` | "Faro's GNOME Shell extension is off on Laptop-X", that Faro can't see which app is in front there, and how the member turns it on |
 | The extension is there and can't run: it doesn't list this GNOME, failed, is too old, or for five minutes refuses the agent or isn't loaded (§7.1) | `permission_revoked`, `gnome_shell_extension_unavailable` | "Faro's GNOME Shell extension can't run on Laptop-X", and that Faro can't see which app is in front. Nobody is said to have turned it off |
 | Accessibility turned off | `permission_revoked`, `accessibility` | "Faro can no longer read the browser's address on Laptop-X" |
 | The agent, or a helper process of it, was being debugged | `integrity_failure`, `agent (being debugged)` or `agent helper (being debugged)` | As today: "A part of Faro was changed or damaged" |
 | A session service isn't the system's program (§5.4) | `integrity_failure`, `screen sharing service (not the system's)` | The same |
 
-### 8.3 New signals Linux needs: wire changes (need sign-off)
+### 8.3 The one new signal
 
-Only one, and it is optional:
+**W1, `TamperSignal::UnsupportedDesktop { desktop: String }`** (`unsupported_desktop`; urgent, tamper-class; built 2026-12-27). A graphical session in which the agent can't capture at all, and says so by name:
 
-- **W1. `TamperSignal::UnsupportedDesktop { desktop: String }`** (urgent, tamper-class, agent-observable). A graphical session in which the agent can't capture at all: an unknown compositor, a portal without `ScreenCast`, wlroots before its phase. `desktop` is logind's `Desktop` value, cut to 64 bytes. Allies would see "Faro can't see the screen in this kind of desktop session (*Hyprland*) on Laptop-X". It appends to `faro-proto`'s enum and to the IPC's positional mirror, and the web app gains its words. **Without it,** the same session ends in `capture_failing` after the usual failures, which is just as urgent and says less. That is the fallback if W1 isn't signed off.
+- **A Wayland desktop Faro has no backend for** (Hyprland, or one without a name): the agent says it when it starts.
+- **A desktop whose portal has no screen cast to offer** (`portal/rules.rs`): the portal answers and leaves the screen cast out, as `xdg-desktop-portal` does where no backend for it is installed or it was switched off in `portals.conf`. Said after a minute of use and three tries, since a login may still be under way. A portal that isn't there at all is not that: it stays `capture_failing`, for a member can keep it from starting.
 
-No other variant is added: the rest reuse `permission_revoked`'s free `permission` string and `integrity_failure`'s `component`, which the web app words.
+Never in a session with a backend, nor in one whose backend isn't built yet (sway until phase D: `capture_failing`).
+
+- **Once for each agent,** and then the captures that fail in that session say nothing more: one cause, one signal. It goes by the session, so another one of the same account reports as before, and a capture that works in it makes failures count again.
+- **`desktop`** is the name the service gave the agent (§8.4), `gnome` or `kde` for those two. The service cuts it to 64 bytes and takes out control characters and those that reorder text.
+- **What it costs a member who lies:** logind's `Desktop` can be set by a member in some setups. A desktop called GNOME that isn't one fails its captures, and one called something else gets this signal, which is as urgent. An agent that claims it to hide failing captures has told allies that nothing is seen.
+
+No other variant was added: the rest reuse `permission_revoked`'s free `permission` string and `integrity_failure`'s `component`, which the web app words.
 
 ### 8.4 Which kind of session
 
-The `boot` event body already carries `os`. Decided: the agent's `Hello` gains the session's type and desktop (`wayland`/`gnome`), the service puts them in the report's per-account timeline label, and the web app shows "GNOME on Wayland" or "X11" next to the account. That is an IPC change and a report body field (additive, read only by the web app); listed in §15.
+Each span of the report's timeline names the kind of the account's session (`TimelineSpan::session`: type and desktop), and the web app shows "GNOME on Wayland", "KDE on Wayland" or "X11" beside the account. `faro-service status` says it too. On X11 only the type is shown: the desktop makes no difference to what Faro sees there.
+
+**The service says it, not the agent** (decided 2026-12-27; before, the agent's `Hello` was to carry it). The service has it already, it doesn't rest on the agent's word, and `Hello` stays as it is. The type is logind's, or that of the display server found in the session (§9). The desktop is what the agent there was started for (`session_display::choose_desktop`: logind's word, then the compositor that runs on the session's display, and the account's own systemd manager only where neither names one), and without an agent logind's word. So on a desktop started from a text console the name comes with the agent, a few seconds after the session. A name Faro doesn't know is cleaned like W1's.
+
+It follows the session list, so a new kind starts a new span, and it is saved with the timeline that survives a crash.
 
 ### 8.5 `BootClock`
 
@@ -578,23 +605,24 @@ Identifiers follow the project's reverse-DNS rule: `org.faro-project.*` for the 
 
 ## 15. Server, protocol, IPC and web app changes
 
-**Wire changes (need sign-off), listed on their own:**
+**Wire changes,** all inside encrypted bodies and additive, so `PROTOCOL_VERSION` stays (PROTOCOL.md §3.3, §3.7):
 
-- **W1.** `TamperSignal::UnsupportedDesktop { desktop }` (§8.3). Optional.
+- **W1.** `TamperSignal::UnsupportedDesktop { desktop }` (§8.3), signed off as P13.
+- `one_display` on `capture_failing` and on `restored`: one monitor and not the whole screen (§8.1). Mac and Windows computers send it too.
+- `session` on a report's timeline span: the type and desktop (§8.4).
 
 **Not wire changes, but conventions others rely on:**
 
 - Update targets with the platforms `linux-deb`, `linux-rpm` and `linux-pacman` (§12.1). The mirror prefetches by platform already; nothing changes there.
 - New `permission` strings (`screen_cast`, `gnome_shell_extension`, `gnome_shell_extension_unavailable`) and `integrity_failure` components (§8.2), which the web app words.
-- A session type and desktop in the report's account label (§8.4): an additive field in the report body, read only by the web app.
 
 **IPC (agent and service ship together, append-only variants):**
 
 - `AgentMsg::ScreenCastToken` and `ServiceMsg::ScreenCastToken` (the restore token, §6.5).
 - `ServiceMsg::LockBelieved` (whether the service believes that the session is locked, §7.1). The service sends it to every Linux agent that it captures from, and an agent that doesn't know it loses its connection. So the package and the updater must replace a running agent together with the service.
-- The session's type and desktop in `Hello` (§8.4).
+- `AgentMsg::Restored` (a condition that ended, §8.1), and at the end of the signals an agent can send `DisplayCaptureFailing` (one monitor) and `UnsupportedDesktop`. A service that doesn't know them drops the connection of an agent that sends one, which then connects again: another reason to replace both together.
 
-**Web app:** the Linux device card ("Laptop-X, Linux"), the words in §8.2, and W1's words if it is signed off. The computers page links the three packages (STATUS.md lists "Installer link in the web app" as planned for every platform).
+**Web app:** the Linux device card ("Laptop-X, Linux"), the words in §8.2, and the kind of session in the daily report (§8.4). A signal the page doesn't know is named as such. The computers page links the three packages (STATUS.md lists "Installer link in the web app" as planned for every platform).
 
 **Server:** nothing. `Platform::Linux` is accepted already.
 
@@ -730,7 +758,7 @@ Each is sized for one agent in one session. Task numbers are names, not an order
 | T17 | The block screen: X11 window, layer-shell surface (KDE, wlroots), the GNOME extension's surface; in Faro's look, with Go back and **Reach out to my allies…**, as on a Mac and Windows | T14b, T15, L6, L7 | `crates/faro-platform-linux/src/block_screen.rs` | Opus |
 | T18 | Linux tamper and context producers: §8.1's context signals, the session-service checks of §5.4 (name owners, the service reading their environment) | T4, T14b | `crates/faro-platform-linux/src/tamper.rs`, `crates/faro-service/src/source/` | Opus |
 | T25 | Web app: the Linux device card, the words of §8.2, W1's if signed off, the package links | T18 | `web/src/lib/feed/describe.ts`, `web/src/routes/computers/` | Sonnet |
-| T26 | W1 `UnsupportedDesktop`, if signed off: proto, IPC mirror, `agent_tamper` | Sign-off of W1 | `crates/faro-proto/src/body.rs`, `crates/faro-ipc/src/messages.rs`, `crates/faro-service/src/source/agent_tamper.rs` | Opus |
+| T26 | W1 `UnsupportedDesktop`: proto, IPC mirror, `agent_tamper` | Sign-off of W1 | `crates/faro-proto/src/body.rs`, `crates/faro-ipc/src/messages.rs`, `crates/faro-service/src/source/agent_tamper.rs` | Opus |
 | T27 | Guides: a Linux section in MEMBER-GUIDE.md (install, the portal dialog, logging out once on GNOME, the standard account), ALLY-GUIDE.md's Linux wording, DEVELOPMENT.md's Linux sections, STATUS.md and BETA.md updates by their owners | T21, T25 | `docs/` | Haiku |
 
 **Phase D:** T28, the wlroots backend (capture, foreground, idle, layer-shell), after L17: `crates/faro-platform-linux/src/wlroots/`, Opus.
@@ -752,7 +780,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 | T10 | Done (2026-12-25), run on a headless GNOME Shell 46 and KWin 5.27 and with two X11 screen savers; not on a desktop, nor through a real sleep | `session.rs`, `session/`: `LockedHint` confirmed by the desktop, idle time and its source, Mutter's `PowerSaveMode`, `PrepareForSleep` and the two clocks (§7.3); `SessionFacts`, a handle for other parts of the agent to know when the session is locked, asleep or in use. Tests: `tests/session_fake.rs` (stand-ins for logind, GNOME Shell, KWin and screen savers, and the agent's real loop), `tests/x11_dpms.rs` (a stand-in X server that can switch its display off). KDE's idle time and dark screens: `wayland/` (`conn.rs`, a connection to a compositor that is checked, kept and made again, which the wlroots backend can use; `idle.rs` and `displays.rs`, the rules; `watcher.rs`, what is asked of KWin; `plasma.xml`, Faro's own description of KDE's interfaces). Tests: `tests/wayland_fake.rs`, with a stand-in compositor (`tests/common/wayland.rs`) |
 | T11a | Done (2026-12-22) as far as it could be run: against a stand-in portal and, as an ordinary user, a headless GNOME Shell 46; not on a desktop | `portal/`: `helper.rs` (the process that talks to the portal for the agent, `faro-agent portal-share`: §6.5), `wire.rs` and `channel.rs` (what the two say to each other, over a socket pair), `proto.rs` (names, request and session paths, the streams of a share), `rules.rs` (§6.5: when a token is lost, a decline, asking again, restoring on purpose), `client.rs` (the conversation, in the helper: `CreateSession`, `SelectSources` with persist mode 2 and the restore token, `Start`, `OpenPipeWireRemote`; answers taken only from the portal's owner), `mod.rs` (the backend the agent uses: one share held open, the token to and from the service, `permission_revoked` and `wayland_token_lost`, a monitor that keeps failing). Wired into `LinuxPlatform::agent_platform` for GNOME on Wayland, and as the fallback for KDE on Wayland (T13). Tests: `tests/portal_fake.rs`, `tests/portal_agent.rs`. A monitor the share leaves out counts as a display that fails (§6.6), on GNOME only: the layout is asked of Mutter's `DisplayConfig` over D-Bus when a share is made and every 30 seconds, not read from the agent's own Wayland connection as §6.6 says, so nothing new is linked. **Not in it:** Faro's own window before the dialog (T16a), asking the portal again when a monitor is added (§6.6: it is reported, the dialog is not brought back), the same check on KDE, the portal's name-owner check of §5.4 (T18), the app in front on KDE (since built, T13) |
 | T11b | Done (2026-12-22), run against a private PipeWire and GNOME Shell 46's screen cast, PipeWire 1.0.5 only | `pipewire.rs`: one stream per monitor held open, at most one frame a second asked for, memory buffers only, the newest buffer read on demand straight into a frame at its final size (`pixels.rs`, shared with X11), a stream that stops streaming ends the share so it is made again. Tests: `tests/pipewire_stream.rs`. A compositor that offers only GPU buffers is a failed capture, not tried. Builds need `libpipewire-0.3-dev` and libclang |
-| T12 | Half done (2026-12-22) | Done: `ScreenCastToken` both ways (`faro-ipc`, protocol version unchanged), kept per account and desktop by the service in `accounts/<uid>/screencast.json` (`faro-service/src/screen_cast.rs`, `source/ipc.rs`), carried by the agent (`faro_platform::RestoreTokens`, `faro-agent/src/run.rs`); a declined share is reported as `permission_revoked` with `screen_cast`. Not done: the session type and desktop in `Hello` and the report label |
+| T12 | Done (2026-12-22, 2026-12-27) | Done: `ScreenCastToken` both ways (`faro-ipc`, protocol version unchanged), kept per account and desktop by the service in `accounts/<uid>/screencast.json` (`faro-service/src/screen_cast.rs`, `source/ipc.rs`), carried by the agent (`faro_platform::RestoreTokens`, `faro-agent/src/run.rs`); a declined share is reported as `permission_revoked` with `screen_cast`. The session's type and desktop in the report, from the service and not in `Hello` (§8.4, 2026-12-27) |
 | T16a, T16b | Not done | GTK 4 needs its C libraries to build; the tray crate considered (`ksni`) is under a licence `deny.toml` doesn't allow |
 | T19 | Done | `update/linux_pkg.rs` (`LinuxInstaller`, the policy for `FARO_LINUX_PACKAGE_KEY`), `pkgfile.rs` (the envelope, the version inside each format), `install_cmd.rs` (the tool's command line, `systemd-run`, which format is installed, a busy database), `update/mod.rs` (the platform `linux-deb`, `linux-rpm` or `linux-pacman`), `version_floor.rs` |
 | T20 | Partly done | `installers/linux/build-packages.sh`, `nfpm.yaml.in`, `fetch-onnxruntime.sh` (pins from ort-sys's `dist.txt`), the `seal-package` example, `release/build-layout.sh` accepting the envelopes, `third-party.sh linux`. Not done: the release workflow job. Never run |
@@ -762,8 +790,9 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 | T24 | Partly done | The `test (linux)` job runs the X11 tests on Xvfb, and the portal and PipeWire tests on a private `dbus-daemon` and a private `pipewire` (the job installs `libpipewire-0.3-dev`, `libclang-dev`, `pipewire` and `dbus-daemon`). The headless GNOME Shell and KWin (`crates/faro-platform-linux/rigs`) and the service in a session on them (`crates/faro-service/tests/linux_session.sh`) run by hand only. The network-namespace and package jobs are not added |
 | T13 | Done (2026-12-22) as far as it could be run: on a headless KWin 5.27.11, not on a desktop | `kde/`: `proto.rs` (KWin's names, its list of screens, its pictures checked against what it said), `rules.rs` (which process is KWin; when the portal takes over and when KWin is tried again), `client.rs` (the calls, with time limits), `helper.rs` (the short-lived process that makes the call KWin checks, `faro-agent kwin-capture`), `mod.rs` (the capture backend the agent uses), `front.js` (the KWin script) and `front.rs` (loading it, hearing it, loading it again; the app in front and its title, §7.1). Wired into `LinuxPlatform::agent_platform` for KDE on Wayland, the app in front also when the portal captures. What it shares with GNOME's app in front is `front.rs`, one level up. An agent on Linux that stops now waits up to 1.5 seconds for its desktop to be told (`faro-agent/src/platform.rs`): before, the process was gone before the script was unloaded. `installers/linux/org.faro-project.Faro.desktop`, in the package's list of files (no package has been built); it is hidden from the app grid and opens no links yet. Tests: `tests/kde_fake.rs`, `tests/kde_front.rs`. **Not in it:** a signal for a program that pretends to be KWin (T18) or that keeps unloading the script (§7.1), the browser window's place on the screen for the block screen (BLOCKING.md §10a), Plasma 5.24 and 6 |
 | T14a | Partly done (2026-12-22): the focus part, run on GNOME Shell 46, 50 and 51 | `installers/linux/gnome-shell-extension/`: `esm/` for GNOME 45 and later, `legacy/` for 42 to 44 (the same code under other imports; **never run**). It tells the agent which window is in front and when that changes, and answers only an agent the service started, by the caller's control group, so window titles don't become readable by every program on the session bus (§7.1; run as an ordinary user with the agent hidden on 2026-12-23, in groups made by hand). Not done: the top-bar menu, the block screen surface, and installing it: the packages don't carry it yet, and one directory holds one copy, so something has to choose the copy for the computer's GNOME |
-| T14b | Partly done (2026-12-22), run against a stand-in shell and a headless GNOME Shell 46, 50 and 51 | `gnome.rs`: the extension's name is believed only while the connection that holds `org.gnome.Shell` holds it and that process runs `/usr/bin/gnome-shell`; it must have been loaded from the package's directory; `EnableExtension` once, when the shell first knows it; the app in front (named by the file its process runs) and its title; `permission_revoked` with `gnome_shell_extension` once it has been off for ten seconds of a session in use, and with `gnome_shell_extension_unavailable` when it can't run, or for five minutes refuses the agent or isn't loaded (2026-12-26). Not reported: one the shell has never seen, and a session bus, or a shell on it, that is gone, as at a logout. The service takes that signal from an agent (`agent_tamper.rs`). Wired into `LinuxPlatform::agent_platform` for GNOME on Wayland. Tests: `tests/gnome_fake.rs`, `tests/gnome_extension.rs`, and the app in front in `tests/portal_agent.rs`. Not done: "back on" (the agent has no message for it), telling the member to log out and in anywhere but in the log, the menu client, a held name that isn't the shell's as a tamper signal (T18), the `sessions.toml` table of §5.4 (the shell's path is built in) |
-| T25 | Started | The words for a declined or stopped screen share and for the GNOME Shell extension turned off or unable to run (`web/src/lib/feed/describe.ts`, `now.ts`, `linux.test.ts`). Not done: the Linux device card, the package links |
+| T14b | Partly done (2026-12-22), run against a stand-in shell and a headless GNOME Shell 46, 50 and 51 | `gnome.rs`: the extension's name is believed only while the connection that holds `org.gnome.Shell` holds it and that process runs `/usr/bin/gnome-shell`; it must have been loaded from the package's directory; `EnableExtension` once, when the shell first knows it; the app in front (named by the file its process runs) and its title; `permission_revoked` with `gnome_shell_extension` once it has been off for ten seconds of a session in use, and with `gnome_shell_extension_unavailable` when it can't run, or for five minutes refuses the agent or isn't loaded (2026-12-26). Not reported: one the shell has never seen, and a session bus, or a shell on it, that is gone, as at a logout. The service takes that signal from an agent (`agent_tamper.rs`). Wired into `LinuxPlatform::agent_platform` for GNOME on Wayland. Tests: `tests/gnome_fake.rs`, `tests/gnome_extension.rs`, and the app in front in `tests/portal_agent.rs`. "Back on" since 2026-12-27 (§8.1). Not done: telling the member to log out and in anywhere but in the log, the menu client, a held name that isn't the shell's as a tamper signal (T18), the `sessions.toml` table of §5.4 (the shell's path is built in) |
+| T25 | Started | The words for a declined or stopped screen share and for the GNOME Shell extension turned off or unable to run (`web/src/lib/feed/describe.ts`, `now.ts`, `linux.test.ts`); since 2026-12-27 all of §8.2 and W1's, what the member can do, "back on" for each, and the kind of session in the report. Not done: the Linux device card, the package links |
+| T26 | Done (2026-12-27) | W1: `faro-proto`, the IPC mirror, `agent_tamper.rs`, `unavailable.rs`, `portal/rules.rs`, and one signal for one cause in `runtime/core.rs`. No Hyprland or other compositor of its kind was run: Weston stood in for one, under its name at logind (below) |
 | Rest of wave 2, T28 | Not done | After their spikes |
 
 **What was run for T9 (2026-12-22),** on a Linux computer with no desktop: the tests above against Xvfb (a 24-bit and a 16-bit screen, two monitors defined through RandR, a server that stops and is replaced, the app in front and its title, idle time ended by a key press); by hand with `x11_probe`, Xorg with its dummy driver and two real RandR outputs, side by side (two frames) and mirrored (one); and the release build of `faro-agent` started with the environment the service would give it, against a stand-in for the service, which got the screen as one 768 by 432 frame. With `XDG_SESSION_TYPE=wayland` and the same `DISPLAY`, the agent reported a failed capture and read nothing from the X display. Pointed at Xwayland (23.2, under headless Weston) as if it were an X11 session, the capture was refused, saying the display is Xwayland. **Not run:** anything on a real desktop (L14): a compositing window manager, monitors at different scales, NVIDIA's driver; a display switched off, since neither Xvfb nor the dummy driver can do DPMS; a locked screen (logind's hint needs a desktop); and the agent started by the service itself, which needs root and systemd.
@@ -1030,6 +1059,16 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 
 **Not run for any of these:** a real lock screen on a real seat, where the shell makes the call itself, and so how long after it the lock shows on a slow computer; a lock with a password; sleep and wake; a dock, a real monitor or a real update, so whether an update refuses a token; the ten minutes at their full length; KDE's portal; other versions of GNOME or of the portal.
 
+**What was run for "back on", one monitor of several, and a desktop Faro can't capture (2026-12-27),** on the same computer, with everything in the session as an ordinary account (uid 1000):
+
+- **The installed service, the real agent and a stand-in for the relay,** `crates/faro-service/tests/linux_session.sh`, each of the four once in its final form and all passed. X11 (`Xvfb`, two monitors defined through RandR): one monitor can't be captured and is reported as one display, then can be again and that is said. GNOME: the extension is turned off, on, off, and is back on at the next login, each said once. KWin: as before. New is `hyprland`: a session whose desktop is called Hyprland, on a headless Weston that offers no way to capture, is named to the allies, counted in the report, and written in `faro-service status`. In each of them the report has the session's type and desktop. The new one failed in its first run, because the test looked at the status before the service had counted; it waits for that now.
+- **The real agent on GNOME,** `rigs/gnome-share.sh` with `unknown_token` and `left_out`: a token GNOME doesn't know is over once the member approves again, and a monitor that was left out is over once both are captured.
+- **The real extension on GNOME,** `rigs/gnome-extension.sh` with `lock` and `switched`. `switched` failed once and passed the three times after it: the first time, the extension that had just been turned on again owned its name on the bus, but answered twice, five seconds apart, that it has no method `Watch`. Turned off and on sixty times more, it answered each time. The cause isn't known; the extension wasn't changed.
+- **The real portal without a screen cast:** `xdg-desktop-portal` 1.18.4 with no backend that has one, asked by the agent's own helper as `nobody`. It answers "invalid arguments" and not "unknown interface", which the agent first took for a failure of another kind.
+- **Tests:** the agent's loop, the backends against stand-ins for GNOME, the portal and KWin, X11 on Xvfb, and the service's core, as root and as `nobody`.
+
+**Not run for this:** Hyprland, Sway or any other desktop that Faro doesn't support, whose name the test only borrows; a real logind, which is where the kind of session comes from (the test has its own stand-in); a KDE monitor that is lost and comes back, except against the stand-in KWin; a monitor that is really unplugged; Mac and Windows, whose code was only type-checked.
+
 **Assumptions in place of spikes** (each is a comment in the code where it matters):
 
 - **L4** (`launch.rs`, `portal/helper.rs`): the helper of an agent started by root with `setresuid` into `faro-agent-<session>.scope` in the user's slice is accepted by the portal, as one started by hand is.
@@ -1090,7 +1129,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 - **P10.** The restore token is kept by the service, per account (and, since 2026-12-26, per desktop; §6.5), and `wayland_token_lost` and `permission_revoked` (`screen_cast`) are used as §6.5 says.
 - **P11.** One build in an `ubuntu:22.04` container, packaged three ways with nFPM; `x86_64` first (§13.3).
 - **P12.** A package removal that can't deliver the goodbye fails, unless `FARO_UNINSTALL_FORCE=1` is set, as `faro-uninstall` refuses on a Mac without `--force` (§13.4).
-- **P13 (wire change).** W1, `TamperSignal::UnsupportedDesktop { desktop }`, or else rely on `capture_failing` (§8.3).
+- **P13 (wire change).** W1, `TamperSignal::UnsupportedDesktop { desktop }` (§8.3). Built 2026-12-27.
 - **P14.** DNS and the encrypted-DNS firewall as in BLOCKING.md §10a (NetworkManager's global DNS when it runs, systemd-resolved otherwise, `resolv.conf` last; an nftables table owned by the service).
 
 ### Open
