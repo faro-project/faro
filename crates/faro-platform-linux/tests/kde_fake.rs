@@ -713,3 +713,41 @@ fn a_slow_search_of_the_members_files_still_counts() {
         tamper.poll().contains(&permission())
     });
 }
+
+/// What such a search found is about the refusal it was begun for: after KWin
+/// gave pictures again, a later refusal has reasons of its own.
+#[test]
+fn a_late_answer_about_an_earlier_refusal_is_dropped() {
+    let Some(bus) = Bus::start() else { return };
+    let _portal = portal(&bus);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.with(|s| s.allowed = false);
+    let dir = tempfile::tempdir().expect("a directory");
+    let files = desktop_files(dir.path());
+    let own = dir.path().join("own/faro.desktop");
+    std::fs::write(&own, "").unwrap();
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.files = files;
+        o.search_limit = Duration::ZERO;
+        o.kwin_again_every = Duration::from_millis(300);
+    });
+    // One refusal begins the search, and none asks for its answer.
+    wait_until("the portal takes over", || {
+        let _ = c.capture_all_displays();
+        c.uses_portal()
+    });
+    kwin.with(|s| s.allowed = true);
+    wait_until("KWin gives pictures again", || {
+        let _ = c.capture_all_displays();
+        !c.uses_portal()
+    });
+    std::fs::remove_file(&own).unwrap();
+    tamper.poll();
+    kwin.with(|s| s.allowed = false);
+    for _ in 0..5 {
+        let _ = c.capture_all_displays();
+        std::thread::sleep(Duration::from_millis(320));
+    }
+    assert!(c.uses_portal());
+    assert!(!tamper.poll().contains(&permission()));
+}

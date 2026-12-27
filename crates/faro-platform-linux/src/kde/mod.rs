@@ -267,8 +267,15 @@ mod backend {
         portal: Option<PortalCapture>,
         /// When KWin was last tried while the portal is in use.
         kwin_tried: Instant,
-        /// A search for the member's desktop files that is still going on.
-        search: Option<mpsc::Receiver<Option<allowed::InTheWay>>>,
+        search: Option<Search>,
+    }
+
+    /// A search of the member's desktop files that is still going on.
+    struct Search {
+        answer: mpsc::Receiver<Option<allowed::InTheWay>>,
+        /// KWin has given a picture since it began, so that its answer is
+        /// about a refusal that is over.
+        over: bool,
     }
 
     /// The backend's tamper signals (module docs).
@@ -507,13 +514,23 @@ mod backend {
         /// [`allowed::Files::in_the_way`], on a thread of its own: the files
         /// are the member's, and may lie where reading them never ends. A
         /// search that takes longer goes on, and its answer is taken the next
-        /// time KWin refuses. So there is never more than one.
+        /// time KWin refuses, unless KWin gave a picture in between: then
+        /// another begins when that one has ended. So there is never more than
+        /// one.
         fn in_the_way(
             &mut self,
             limit: Duration,
         ) -> Result<Option<allowed::InTheWay>, mpsc::RecvTimeoutError> {
+            use mpsc::RecvTimeoutError::Timeout;
+            let end = Instant::now() + limit;
+            if let Some(old) = self.search.take_if(|s| s.over) {
+                if old.answer.recv_timeout(limit) == Err(Timeout) {
+                    self.search = Some(old);
+                    return Err(Timeout);
+                }
+            }
             let search = self.search.take().unwrap_or_else(|| {
-                let (found, search) = mpsc::channel();
+                let (found, answer) = mpsc::channel();
                 let files = self.options.files.clone();
                 let run = move || {
                     let _ = found.send(files.in_the_way());
@@ -522,10 +539,13 @@ mod backend {
                 let _ = std::thread::Builder::new()
                     .name("faro-kwin-files".into())
                     .spawn(run);
-                search
+                Search {
+                    answer,
+                    over: false,
+                }
             });
-            let answer = search.recv_timeout(limit);
-            if answer == Err(mpsc::RecvTimeoutError::Timeout) {
+            let answer = search.answer.recv_timeout(until(end, limit));
+            if answer == Err(Timeout) {
                 self.search = Some(search);
             }
             answer
@@ -555,6 +575,9 @@ mod backend {
 
         fn kwin_gave(&mut self) {
             self.fallback.captured();
+            if let Some(search) = &mut self.search {
+                search.over = true;
+            }
             lock(&self.noted).permission.given();
         }
     }
