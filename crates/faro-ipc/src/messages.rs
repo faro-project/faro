@@ -698,6 +698,11 @@ mod compat {
         WindowHiddenFromCapture {
             app: String,
         },
+        /// `CaptureFailing` with `one_display`. A variant of its own, since
+        /// a field can't be added to one here.
+        DisplayCaptureFailing {
+            consecutive_failures: u32,
+        },
     }
 
     /// The iPhone-only signals have no wire form: an agent never sends them.
@@ -723,7 +728,14 @@ mod compat {
                 T::WaylandTokenLost => W::WaylandTokenLost,
                 T::CaptureFailing {
                     consecutive_failures,
+                    one_display: false,
                 } => W::CaptureFailing {
+                    consecutive_failures,
+                },
+                T::CaptureFailing {
+                    consecutive_failures,
+                    one_display: true,
+                } => W::DisplayCaptureFailing {
                     consecutive_failures,
                 },
                 T::BrowserWithoutExtension { browser } => W::BrowserWithoutExtension { browser },
@@ -772,6 +784,13 @@ mod compat {
                     consecutive_failures,
                 } => T::CaptureFailing {
                     consecutive_failures,
+                    one_display: false,
+                },
+                W::DisplayCaptureFailing {
+                    consecutive_failures,
+                } => T::CaptureFailing {
+                    consecutive_failures,
+                    one_display: true,
                 },
                 W::BrowserWithoutExtension { browser } => T::BrowserWithoutExtension { browser },
                 W::VpnActive => T::VpnActive,
@@ -956,6 +975,15 @@ mod tests {
             postcard::to_allocvec(&ServiceMsg::LockBelieved { believed: true }).unwrap(),
             vec![11, 1]
         );
+        // The signals inside `Tamper`: the whole screen as it always was,
+        // and one monitor as the first appended one.
+        for (one_display, index) in [(false, 5), (true, 12)] {
+            let failing = AgentMsg::Tamper(TamperSignal::CaptureFailing {
+                consecutive_failures: 3,
+                one_display,
+            });
+            assert_eq!(postcard::to_allocvec(&failing).unwrap(), vec![7, index, 3]);
+        }
     }
 
     #[test]

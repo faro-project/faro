@@ -471,11 +471,7 @@ mod backend {
     impl TamperSignals for PortalTamper {
         fn poll(&mut self) -> Vec<TamperSignal> {
             let mut signals = std::mem::take(&mut self.shared.lock().signals);
-            signals.extend(self.health.take_edges().into_iter().map(|(_, n)| {
-                TamperSignal::CaptureFailing {
-                    consecutive_failures: n,
-                }
-            }));
+            signals.extend(self.health.take_signals());
             signals
         }
     }

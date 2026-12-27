@@ -7,7 +7,7 @@
 //! | Running in a VM | `sysctl kern.hv_vmm_present` | `VirtualMachine` (context) |
 //! | VPN tunnel up | `getifaddrs` | `VpnActive` (context) |
 //! | A large window hidden from capture | `CGWindowListCopyWindowInfo` | `WindowHiddenFromCapture { app }` (urgent), see [`crate::hidden_windows`] |
-//! | One display fails every capture while the others work | [`DisplayHealth`], written by [`crate::MacScreenCapture`] | `CaptureFailing { consecutive_failures }` (urgent) |
+//! | One display fails every capture while the others work | [`DisplayHealth`], written by [`crate::MacScreenCapture`] | `CaptureFailing { consecutive_failures, one_display: true }` (urgent) |
 //!
 //! Every signal is **edge-triggered**: it is reported once when the
 //! condition starts, not on every poll, and re-arms when the condition ends.
@@ -252,13 +252,7 @@ impl MacTamper {
     /// A display that never captures while the others do (one monitor
     /// failing every time) would otherwise go unnoticed.
     fn display_signals(&self) -> Vec<TamperSignal> {
-        self.displays
-            .take_edges()
-            .into_iter()
-            .map(|(_, n)| TamperSignal::CaptureFailing {
-                consecutive_failures: n,
-            })
-            .collect()
+        self.displays.take_signals()
     }
 }
 
@@ -379,7 +373,8 @@ mod tests {
         assert_eq!(
             t.display_signals(),
             vec![TamperSignal::CaptureFailing {
-                consecutive_failures: faro_platform::DISPLAY_FAIL_AFTER
+                consecutive_failures: faro_platform::DISPLAY_FAIL_AFTER,
+                one_display: true,
             }]
         );
         health.record(&[1], &[2]);

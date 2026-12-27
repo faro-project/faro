@@ -786,7 +786,7 @@ async fn an_agent_that_holds_its_captures_is_capture_failing() {
     assert!(held_secs.is_some_and(|s| (20..=25).contains(&s)), "{st:?}");
     let signals = tamper_signals(&w, &dev).await;
     assert!(
-        matches!(signals.as_slice(), [TamperSignal::CaptureFailing { consecutive_failures }] if *consecutive_failures >= 5),
+        matches!(signals.as_slice(), [TamperSignal::CaptureFailing { consecutive_failures, one_display: false }] if *consecutive_failures >= 5),
         "{signals:?}"
     );
     held.abort();

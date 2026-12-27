@@ -91,13 +91,15 @@ mod tests {
         for i in 0..MAX_PENDING {
             p.push(Signal::Tamper(TamperSignal::CaptureFailing {
                 consecutive_failures: i as u32,
+                one_display: false,
             }));
         }
         p.push(Signal::Tamper(TamperSignal::VpnActive));
         assert_eq!(
             p.front(),
             Some(&Signal::Tamper(TamperSignal::CaptureFailing {
-                consecutive_failures: 1
+                consecutive_failures: 1,
+                one_display: false,
             }))
         );
     }

@@ -449,6 +449,7 @@ mod tests {
             TamperSignal::WaylandTokenLost,
             TamperSignal::CaptureFailing {
                 consecutive_failures: 5,
+                one_display: false,
             },
         ];
         for s in &tamper {

@@ -983,6 +983,7 @@ pub fn back_on(signal: &str, permission: Option<&str>) -> EventBody {
     EventBody::Restored {
         signal: signal.into(),
         permission: permission.map(Into::into),
+        one_display: false,
         account: None,
     }
 }

@@ -766,11 +766,7 @@ impl TamperSignals for WinTamper {
         out.extend(self.hidden.observe(&Reading::Hidden(apps)));
         // A display that never captures while the others do (one monitor
         // failing both DXGI and GDI) would otherwise go unnoticed.
-        out.extend(self.displays.take_edges().into_iter().map(|(_, n)| {
-            TamperSignal::CaptureFailing {
-                consecutive_failures: n,
-            }
-        }));
+        out.extend(self.displays.take_signals());
         out
     }
 }

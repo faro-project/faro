@@ -171,7 +171,8 @@ fn a_screen_that_fails_is_reported_and_never_black() {
     assert_eq!(
         tamper.poll(),
         vec![TamperSignal::CaptureFailing {
-            consecutive_failures: DISPLAY_FAIL_AFTER
+            consecutive_failures: DISPLAY_FAIL_AFTER,
+            one_display: true,
         }]
     );
     // It works again, and then a third screen is plugged in.

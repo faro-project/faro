@@ -558,6 +558,7 @@ async fn other_capture_failures_are_capture_failing() {
         tamper_signals(&w, &dev).await,
         vec![TamperSignal::CaptureFailing {
             consecutive_failures: u32::try_from(failure_threshold()).unwrap(),
+            one_display: false,
         }]
     );
     dev.shutdown().await;

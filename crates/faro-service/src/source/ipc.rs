@@ -2757,6 +2757,7 @@ mod tests {
             },
             TamperSignal::CaptureFailing {
                 consecutive_failures: 5,
+                one_display: false,
             },
             TamperSignal::UnmonitoredUserSession {
                 user: "someone-else".into(),
@@ -2799,6 +2800,7 @@ mod tests {
         // The Windows agent's per-display check sends `capture_failing`.
         let capture_failing = TamperSignal::CaptureFailing {
             consecutive_failures: 5,
+            one_display: false,
         };
         assert_eq!(
             tampers[..2],

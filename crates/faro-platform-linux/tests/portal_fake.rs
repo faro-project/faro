@@ -651,7 +651,8 @@ fn a_monitor_that_gives_nothing_is_reported_and_the_others_still_captured() {
             assert_eq!(
                 signals,
                 vec![TamperSignal::CaptureFailing {
-                    consecutive_failures: DISPLAY_FAIL_AFTER
+                    consecutive_failures: DISPLAY_FAIL_AFTER,
+                    one_display: true,
                 }]
             );
         }

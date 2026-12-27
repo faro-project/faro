@@ -428,6 +428,7 @@ async fn a_connected_agent_nothing_captures_from_is_tamper() {
             signal:
                 TamperSignal::CaptureFailing {
                     consecutive_failures,
+                    one_display: false,
                 },
             account,
         } => {
@@ -1369,6 +1370,7 @@ async fn only_a_declined_screen_share_is_a_revocation() {
     let restored = EventBody::Restored {
         signal: "permission_revoked".into(),
         permission: Some("screen_cast".into()),
+        one_display: false,
         account,
     };
     assert_eq!(off_and_on(&s.w, &s.dev).await, [revoked, restored]);

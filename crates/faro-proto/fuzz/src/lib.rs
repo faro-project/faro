@@ -662,6 +662,17 @@ fn bodies() -> Vec<EventBody> {
         EventBody::tamper(TamperSignal::WindowHiddenFromCapture {
             app: "Viewer".into(),
         }),
+        EventBody::tamper(TamperSignal::CaptureFailing {
+            consecutive_failures: 3,
+            one_display: true,
+        }),
+        EventBody::restored(
+            &TamperSignal::CaptureFailing {
+                consecutive_failures: 0,
+                one_display: true,
+            },
+            Some("alex".into()),
+        ),
         EventBody::tamper(TamperSignal::VpnActive),
         EventBody::SettingsChange {
             changes: vec![SettingChange {

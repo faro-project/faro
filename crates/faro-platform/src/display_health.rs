@@ -8,15 +8,18 @@
 //! would count every capture as a success. So the platform's capture
 //! records each partial round here, and its tamper source reports a
 //! display that has failed [`DISPLAY_FAIL_AFTER`] captures in a row as
-//! `capture_failing`.
+//! `capture_failing` for one display, which allies can tell from the whole
+//! screen being lost.
 //!
 //! Capture and tamper are separate objects in an `AgentPlatform`, so the
 //! platform creates one [`DisplayHealth`] and hands a clone to each.
 //!
-//! The macOS and Windows platforms both use this.
+//! The macOS, Windows and Linux platforms all use this.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+
+use faro_proto::body::TamperSignal;
 
 /// Consecutive captures a display may fail, while others succeed, before
 /// it is reported as failing.
@@ -75,6 +78,18 @@ impl DisplayHealth {
         }
         out
     }
+
+    /// [`Self::take_edges`] as the signals an agent sends: `capture_failing`
+    /// for one display. Which one is not said (PROTOCOL.md §3.3).
+    pub fn take_signals(&self) -> Vec<TamperSignal> {
+        self.take_edges()
+            .into_iter()
+            .map(|(_, consecutive_failures)| TamperSignal::CaptureFailing {
+                consecutive_failures,
+                one_display: true,
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +140,12 @@ mod tests {
         for _ in 0..DISPLAY_FAIL_AFTER {
             capture.record(&[1], &[7]);
         }
-        assert_eq!(tamper.take_edges(), vec![(7, DISPLAY_FAIL_AFTER)]);
+        assert_eq!(
+            tamper.take_signals(),
+            vec![TamperSignal::CaptureFailing {
+                consecutive_failures: DISPLAY_FAIL_AFTER,
+                one_display: true,
+            }]
+        );
     }
 }

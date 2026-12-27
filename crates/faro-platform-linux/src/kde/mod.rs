@@ -376,14 +376,7 @@ mod backend {
 
     impl TamperSignals for KdeTamper {
         fn poll(&mut self) -> Vec<TamperSignal> {
-            let mut signals: Vec<TamperSignal> = self
-                .health
-                .take_edges()
-                .into_iter()
-                .map(|(_, n)| TamperSignal::CaptureFailing {
-                    consecutive_failures: n,
-                })
-                .collect();
+            let mut signals = self.health.take_signals();
             if let Some(portal) = lock(&self.portal_signals).as_mut() {
                 signals.extend(portal.poll());
             }

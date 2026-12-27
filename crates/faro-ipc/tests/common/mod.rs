@@ -41,6 +41,11 @@ pub fn all_tamper_signals() -> Vec<TamperSignal> {
         TamperSignal::WaylandTokenLost,
         TamperSignal::CaptureFailing {
             consecutive_failures: u32::MAX,
+            one_display: false,
+        },
+        TamperSignal::CaptureFailing {
+            consecutive_failures: 3,
+            one_display: true,
         },
         TamperSignal::BrowserWithoutExtension {
             browser: "firefox".into(),
@@ -397,8 +402,11 @@ pub fn arb_tamper() -> impl Strategy<Value = TamperSignal> {
             }
         }),
         Just(TamperSignal::WaylandTokenLost),
-        any::<u32>().prop_map(|consecutive_failures| TamperSignal::CaptureFailing {
-            consecutive_failures
+        (any::<u32>(), any::<bool>()).prop_map(|(consecutive_failures, one_display)| {
+            TamperSignal::CaptureFailing {
+                consecutive_failures,
+                one_display,
+            }
         }),
         text().prop_map(|browser| TamperSignal::BrowserWithoutExtension { browser }),
         Just(TamperSignal::VpnActive),

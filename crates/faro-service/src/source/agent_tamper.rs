@@ -203,6 +203,7 @@ mod tests {
             TamperSignal::WaylandTokenLost,
             TamperSignal::CaptureFailing {
                 consecutive_failures: 5,
+                one_display: false,
             },
         ] {
             assert_eq!(from_agent(s.clone()), Some(s));

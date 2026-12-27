@@ -275,8 +275,14 @@ pub enum TamperSignal {
         mono_delta_ms: i64,
     },
     WaylandTokenLost,
+    /// Captures keep failing: of the whole screen, or, with `one_display`,
+    /// of one monitor while the others are captured (§3.7). Which monitor
+    /// is not said: its id means nothing to a reader. Bodies without the
+    /// field read as `false`.
     CaptureFailing {
         consecutive_failures: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        one_display: bool,
     },
     /// An interactive session of the OS account `user` has had no connected
     /// agent for 90 s (§3.1, §3.7). Every account on the computer is
@@ -537,6 +543,10 @@ pub enum EventBody {
         /// For `permission_revoked`: which permission is back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission: Option<String>,
+        /// For `capture_failing`: it was one monitor that couldn't be seen,
+        /// not the whole screen, as on the `tamper` body.
+        #[serde(default, skip_serializing_if = "is_false")]
+        one_display: bool,
         /// The OS account it concerns, as on the `tamper` body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
@@ -568,6 +578,13 @@ impl EventBody {
                 TamperSignal::PermissionRevoked { permission, .. } => Some(permission.clone()),
                 _ => None,
             },
+            one_display: matches!(
+                signal,
+                TamperSignal::CaptureFailing {
+                    one_display: true,
+                    ..
+                }
+            ),
             account,
         }
     }
@@ -738,6 +755,7 @@ mod tests {
             TamperSignal::WaylandTokenLost,
             TamperSignal::CaptureFailing {
                 consecutive_failures: 1,
+                one_display: true,
             },
             TamperSignal::UnmonitoredUserSession { user: "x".into() },
             TamperSignal::WindowHiddenFromCapture { app: "x".into() },
@@ -798,6 +816,36 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&EventBody::Resumed).unwrap(),
             r#"{"type":"resumed"}"#
+        );
+    }
+
+    #[test]
+    fn one_display_is_optional_on_the_wire() {
+        // As it was before the field existed, for the whole screen.
+        let old = r#"{"signal":"capture_failing","consecutive_failures":5}"#;
+        let whole = TamperSignal::CaptureFailing {
+            consecutive_failures: 5,
+            one_display: false,
+        };
+        assert_eq!(serde_json::from_str::<TamperSignal>(old).unwrap(), whole);
+        assert_eq!(serde_json::to_string(&whole).unwrap(), old);
+        let old = r#"{"type":"restored","signal":"capture_failing"}"#;
+        let back = EventBody::restored(&whole, None);
+        assert_eq!(serde_json::from_str::<EventBody>(old).unwrap(), back);
+        assert_eq!(serde_json::to_string(&back).unwrap(), old);
+
+        let one = TamperSignal::CaptureFailing {
+            consecutive_failures: 3,
+            one_display: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&one).unwrap(),
+            r#"{"signal":"capture_failing","consecutive_failures":3,"one_display":true}"#
+        );
+        let back = serde_json::to_string(&EventBody::restored(&one, Some("a".into()))).unwrap();
+        assert_eq!(
+            back,
+            r#"{"type":"restored","signal":"capture_failing","one_display":true,"account":"a"}"#
         );
     }
 

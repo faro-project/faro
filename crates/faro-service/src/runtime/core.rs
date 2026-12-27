@@ -119,9 +119,10 @@ struct SentTamper {
 }
 
 /// What makes two tamper signals one report within [`SIGNAL_DEDUPE_MS`]:
-/// the variant and the account, and for the two variants whose detail comes
-/// from a short fixed list, the permission (and `never_granted`) or the
-/// component. Agents may only name permissions the IPC source allows, and
+/// the variant and the account, and for the variants whose detail comes
+/// from a short fixed list, the permission (and `never_granted`), the
+/// component, or whether captures fail for one monitor or for the whole
+/// screen. Agents may only name permissions the IPC source allows, and
 /// never send `integrity_failure`. Free text and counters are left out, so
 /// changing them does not defeat the dedupe.
 type SignalKey = (
@@ -137,6 +138,7 @@ fn signal_key(sig: &TamperSignal, account: &Option<String>) -> SignalKey {
             never_granted,
         } => Some(format!("{permission}/{never_granted}")),
         TamperSignal::IntegrityFailure { component } => Some(component.clone()),
+        TamperSignal::CaptureFailing { one_display, .. } => Some(format!("one:{one_display}")),
         _ => None,
     };
     (std::mem::discriminant(sig), detail, account.clone())
@@ -2343,6 +2345,7 @@ impl Core {
         self.signal_latched(
             TamperSignal::CaptureFailing {
                 consecutive_failures: missed,
+                one_display: false,
             },
             label(&account),
             vec![Latch::Stall],
@@ -2496,6 +2499,7 @@ impl Core {
                 }
                 (false, _) => TamperSignal::CaptureFailing {
                     consecutive_failures: in_row.max(in_window),
+                    one_display: false,
                 },
             };
             self.signal_latched(sig, account, latches).await;
@@ -2819,6 +2823,7 @@ impl Core {
                     self.restored(
                         &TamperSignal::CaptureFailing {
                             consecutive_failures: 0,
+                            one_display: false,
                         },
                         account,
                     )
