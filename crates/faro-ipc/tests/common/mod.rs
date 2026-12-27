@@ -59,6 +59,9 @@ pub fn all_tamper_signals() -> Vec<TamperSignal> {
         TamperSignal::WindowHiddenFromCapture {
             app: "Viewer".into(),
         },
+        TamperSignal::UnsupportedDesktop {
+            desktop: "Hyprland".into(),
+        },
     ]
 }
 
@@ -417,6 +420,7 @@ pub fn arb_tamper() -> impl Strategy<Value = TamperSignal> {
         Just(TamperSignal::RemoteDesktop),
         text().prop_map(|user| TamperSignal::UnmonitoredUserSession { user }),
         text().prop_map(|app| TamperSignal::WindowHiddenFromCapture { app }),
+        text().prop_map(|desktop| TamperSignal::UnsupportedDesktop { desktop }),
     ]
 }
 

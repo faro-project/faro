@@ -144,10 +144,10 @@ fn signal_key(sig: &TamperSignal, account: &Option<String>) -> SignalKey {
     (std::mem::discriminant(sig), detail, account.clone())
 }
 
-/// The conditions only an agent sees begin and end, under the names they
+/// The conditions that begin when an agent says so, under the names they
 /// are remembered by for an account ([`SeenPermissions::conditions`]) from
 /// when they are reported until they are over.
-const AGENT_CONDITIONS: [(&str, fn() -> TamperSignal); 5] = [
+const AGENT_CONDITIONS: [(&str, fn() -> TamperSignal); 6] = [
     ("accessibility", || permission_off("accessibility")),
     ("gnome_shell_extension", || {
         permission_off("gnome_shell_extension")
@@ -160,7 +160,14 @@ const AGENT_CONDITIONS: [(&str, fn() -> TamperSignal); 5] = [
         one_display: true,
     }),
     ("wayland_token_lost", || TamperSignal::WaylandTokenLost),
+    // Over once anything can be captured for the account: the service sees
+    // that itself.
+    (UNSUPPORTED_DESKTOP, || TamperSignal::UnsupportedDesktop {
+        desktop: String::new(),
+    }),
 ];
+
+const UNSUPPORTED_DESKTOP: &str = "unsupported_desktop";
 
 fn permission_off(permission: &str) -> TamperSignal {
     TamperSignal::PermissionRevoked {
@@ -453,6 +460,10 @@ struct CaptureHealth {
     /// The last capture failed because the desktop is asking again after a
     /// change ([`ASKING_MAX_MS`]).
     asking: bool,
+    /// The agent said that Faro has no way to see this session's screen
+    /// (`unsupported_desktop`). Until a capture works, those that fail say
+    /// nothing more.
+    unsupported: bool,
 }
 
 /// How long the desktop has asked one account again after a change, since
@@ -2574,7 +2585,8 @@ impl Core {
     /// [`CAPTURE_OUTCOME_WINDOW`] attempts failed.
     async fn capture_failed(&mut self, reason: &str) {
         tracing::warn!(%reason, "capture failed");
-        if self.may_be_asking(reason) {
+        // One cause, one signal: allies know why nothing is seen here.
+        if self.health().unsupported || self.may_be_asking(reason) {
             self.failure_apart(reason);
             return;
         }
@@ -2922,8 +2934,11 @@ impl Core {
             return;
         };
         if !continuation && !origin.peer {
+            self.health().unsupported = false;
+            let account = self.target_account();
+            self.condition_over(UNSUPPORTED_DESKTOP, account.as_deref())
+                .await;
             if self.screen_permission == Some(PermissionState::NotRequired) {
-                let account = self.target_account();
                 self.capture_permission_back(account.clone()).await;
                 // Nor is a share needed that was lost in another session.
                 self.condition_over("wayland_token_lost", account.as_deref())
@@ -3221,8 +3236,16 @@ impl Core {
                     }
                 }
             }
-            SourceEvent::Tamper { signal, account } => {
+            SourceEvent::Tamper {
+                signal,
+                account,
+                session,
+            } => {
                 let account = account.as_deref().and_then(label);
+                if matches!(signal, TamperSignal::UnsupportedDesktop { .. }) {
+                    let session = session.unwrap_or_else(|| self.health_key());
+                    self.capture_health.entry(session).or_default().unsupported = true;
+                }
                 self.signal_for(signal, account).await
             }
             SourceEvent::Restored { signal, account } => {

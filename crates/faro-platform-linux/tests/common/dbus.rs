@@ -573,6 +573,16 @@ impl FakePortal {
         FakePortal { rt, conn, state }
     }
 
+    /// A portal on a desktop that has no backend for the screen cast: it has
+    /// the name, and not the interface.
+    pub fn start_without_screen_cast(bus: impl AsRef<str>) -> FakePortal {
+        let portal = FakePortal::start(bus, &[]);
+        let server = portal.conn.object_server();
+        let removed = server.remove::<ScreenCast, _>(proto::OBJECT_PATH);
+        assert!(portal.rt.block_on(removed).expect("the stand-in portal"));
+        portal
+    }
+
     /// Not a test's own portal, but one that its bus started
     /// ([`Bus::start_with`]): share `monitors` until the bus goes away.
     pub fn serve_the_bus_that_started_it(monitors: &[Monitor]) {

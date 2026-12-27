@@ -745,6 +745,47 @@ fn a_portal_that_fails_or_is_missing_is_not_a_denied_permission() {
     assert!(b.tamper.poll().is_empty());
 }
 
+/// The portal is there and this desktop has no screen cast: said once, by
+/// name, when it lasts. A portal that isn't there is not that.
+#[test]
+fn a_desktop_without_a_screen_cast_is_named_once() {
+    let Some(bus) = Bus::start() else { return };
+    let quick = |o: &mut Options| {
+        o.desktop = "gnome".into();
+        o.no_screen_cast_after = Duration::from_millis(200);
+        o.capture_retries_after = Duration::from_millis(20);
+    };
+    let mut b = backend(&bus, None, quick);
+    let try_for_a_while = |b: &mut Backend| {
+        for _ in 0..60 {
+            let _ = b.capture.capture_all_displays();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        b.tamper.poll()
+    };
+    assert_eq!(try_for_a_while(&mut b), [], "there is no portal at all");
+    drop(b);
+
+    let portal = FakePortal::start_without_screen_cast(&bus);
+    let mut b = backend(&bus, Some("kept"), quick);
+    wait_until("the capture says so", || {
+        matches!(
+            b.capture.capture_all_displays(),
+            Err(PlatformError::Unavailable(why)) if why.contains("has no screen cast")
+        )
+    });
+    assert_eq!(
+        try_for_a_while(&mut b),
+        [TamperSignal::UnsupportedDesktop {
+            desktop: "gnome".into()
+        }]
+    );
+    assert_eq!(try_for_a_while(&mut b), [], "said once");
+    assert_eq!(b.capture.permission_state(), PermissionState::NotDetermined);
+    assert_eq!(b.tokens.take_outgoing(), None, "the token is kept");
+    drop(portal);
+}
+
 #[test]
 fn an_old_portal_shares_without_a_token() {
     let Some(bus) = Bus::start() else { return };

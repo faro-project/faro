@@ -1261,7 +1261,11 @@ impl Setup {
     fn says(&self, signal: TamperSignal, off: bool, account: &str) {
         let account = Some(account.to_owned());
         self.send(if off {
-            SourceEvent::Tamper { signal, account }
+            SourceEvent::Tamper {
+                signal,
+                account,
+                session: None,
+            }
         } else {
             SourceEvent::Restored { signal, account }
         });
@@ -1405,6 +1409,79 @@ async fn a_condition_outlives_the_agent_and_the_service() {
     s.says(extension(), false, "alex");
     settle().await;
     assert_eq!(off_and_on(&s.w, &s.dev).await.len(), 4);
+    s.dev.shutdown().await;
+}
+
+/// A desktop Faro can't capture: allies are told that, once, and not also
+/// that captures fail there. Another session says what it always did, and a
+/// capture that works ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unsupported_desktop_is_one_signal() {
+    let mut s = setup_screen_cast().await;
+    const HYPR: &str = "logind:7";
+    const GNOME: &str = "logind:8";
+    let unsupported = || TamperSignal::UnsupportedDesktop {
+        desktop: "Hyprland".into(),
+    };
+    s.log_out(ALEX, "alex").await;
+    *s.fails.lock().unwrap() = Some("wayland/Hyprland: no capture".into());
+    // Bea works on another desktop meanwhile; her session isn't at the screen.
+    s.sessions(&[(HYPR, "alex", true), (GNOME, "bea", false)]);
+    s.connected(HYPR, "alex");
+    s.connected(GNOME, "bea");
+    s.send(SourceEvent::Tamper {
+        signal: unsupported(),
+        account: Some("alex".into()),
+        session: Some(HYPR.into()),
+    });
+    s.target(Some((HYPR, "alex")));
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
+    let told = [off_of(unsupported(), "alex")];
+    assert_eq!(off_and_on(&s.w, &s.dev).await, told);
+    s.offline();
+    const HOUR: u64 = 60 * MINUTE;
+    let before = s.dev.status().capture_failures;
+    let st = advance(&s.dev, HOUR, |st| st.capture_failures > before + 12).await;
+    assert!(st.capture_failures > before + 12, "{st:?}");
+    assert_eq!(st.tamper_events, 1, "one cause, one signal");
+
+    // The other session's failures count as ever.
+    s.sessions(&[(HYPR, "alex", false), (GNOME, "bea", true)]);
+    s.target(Some((GNOME, "bea")));
+    let st = advance(&s.dev, HOUR, |st| st.tamper_events > 1).await;
+    assert_eq!(st.tamper_events, 2, "bea's failures: {st:?}");
+
+    // Hers work again, which says nothing of alex's.
+    *s.fails.lock().unwrap() = None;
+    let n = s.dev.status().captures;
+    advance(&s.dev, HOUR, |st| st.captures > n + 1).await;
+    // Alex's desktop can be captured after all, and then it fails.
+    s.sessions(&[(HYPR, "alex", true), (GNOME, "bea", false)]);
+    s.target(Some((HYPR, "alex")));
+    let n = s.dev.status().captures;
+    advance(&s.dev, HOUR, |st| st.captures > n + 12).await;
+    *s.fails.lock().unwrap() = Some("broken".into());
+    let st = advance(&s.dev, HOUR, |st| st.tamper_events > 2).await;
+    assert_eq!(st.tamper_events, 3, "alex's failures: {st:?}");
+    s.dev.shutdown().await;
+}
+
+/// A login to a desktop that can be captured ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_ends_an_unsupported_desktop() {
+    let mut s = setup_screen_cast().await;
+    let unsupported = || TamperSignal::UnsupportedDesktop {
+        desktop: "Hyprland".into(),
+    };
+    s.says(unsupported(), true, "alex");
+    s.dev.wait("told", |st| st.tamper_events == 1).await;
+    advance(&s.dev, 61_000, |_| false).await;
+    s.capture().await;
+    settle().await;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        [off_of(unsupported(), "alex"), on_of(unsupported(), "alex")]
+    );
     s.dev.shutdown().await;
 }
 

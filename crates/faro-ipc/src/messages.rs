@@ -712,6 +712,9 @@ mod compat {
         DisplayCaptureFailing {
             consecutive_failures: u32,
         },
+        UnsupportedDesktop {
+            desktop: String,
+        },
     }
 
     /// The iPhone-only signals have no wire form: an agent never sends them.
@@ -753,6 +756,7 @@ mod compat {
                 T::RemoteDesktop => W::RemoteDesktop,
                 T::UnmonitoredUserSession { user } => W::UnmonitoredUserSession { user },
                 T::WindowHiddenFromCapture { app } => W::WindowHiddenFromCapture { app },
+                T::UnsupportedDesktop { desktop } => W::UnsupportedDesktop { desktop },
                 T::ScreenTimeRevoked
                 | T::FilterOff { .. }
                 | T::SettingsCleared
@@ -807,6 +811,7 @@ mod compat {
                 W::RemoteDesktop => T::RemoteDesktop,
                 W::UnmonitoredUserSession { user } => T::UnmonitoredUserSession { user },
                 W::WindowHiddenFromCapture { app } => T::WindowHiddenFromCapture { app },
+                W::UnsupportedDesktop { desktop } => T::UnsupportedDesktop { desktop },
             }
         }
     }
@@ -993,6 +998,13 @@ mod tests {
             });
             assert_eq!(postcard::to_allocvec(&failing).unwrap(), vec![7, index, 3]);
         }
+        let unsupported = AgentMsg::Tamper(TamperSignal::UnsupportedDesktop {
+            desktop: "ab".into(),
+        });
+        assert_eq!(
+            postcard::to_allocvec(&unsupported).unwrap(),
+            vec![7, 13, 2, b'a', b'b']
+        );
         assert_eq!(
             postcard::to_allocvec(&AgentMsg::Restored(TamperSignal::WaylandTokenLost)).unwrap(),
             vec![15, 4]

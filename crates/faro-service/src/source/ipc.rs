@@ -1050,6 +1050,7 @@ impl Run {
                 user: "unknown".to_owned(),
             },
             account: None,
+            session: None,
         })
         .await
     }
@@ -1142,6 +1143,7 @@ impl Run {
             let _ = self.events.try_send(SourceEvent::Tamper {
                 signal: faro_proto::body::TamperSignal::UnmonitoredUserSession { user },
                 account,
+                session: None,
             });
         }
     }
@@ -2237,6 +2239,7 @@ fn handle_msg(a: &mut Agent, msg: AgentMsg, window: Duration, target: bool) -> H
         AgentMsg::Tamper(t) => match a.tamper.admit(t, Instant::now()) {
             Some(signal) => Handled::Forward(SourceEvent::Tamper {
                 signal,
+                session: Some(a.session.clone()),
                 account: Some(a.account.clone()).filter(|s| !s.is_empty()),
             }),
             None => Handled::Nothing,
@@ -3103,6 +3106,7 @@ mod tests {
                 SourceEvent::Tamper {
                     signal: faro_proto::body::TamperSignal::UnmonitoredUserSession { user },
                     account: None,
+                    ..
                 } => assert_eq!(user, "unknown"),
                 e => panic!("{e:?}"),
             }

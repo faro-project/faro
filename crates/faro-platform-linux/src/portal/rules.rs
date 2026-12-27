@@ -8,6 +8,7 @@
 //! | The share is open | as it is | granted | | keep it open |
 //! | Declined, or the dialog closed | forgotten | denied (`permission_revoked`, `screen_cast`, raised by the service) | | ask again later ([`ASK_AGAIN_AFTER`]) |
 //! | A token was held and the desktop still hasn't answered after [`TOKEN_LOST_AFTER`] | | | `wayland_token_lost`, once; after a change of the desktop's only when it lasts ([`TOKEN_LOST_AFTER_CHANGE`]) | keep waiting for the answer |
+//! | The portal is there and has no screen cast to offer, for [`NO_SCREEN_CAST_AFTER`] and [`NO_SCREEN_CAST_TRIES`] tries | kept | as it was | `unsupported_desktop`, once | try again, as below |
 //! | The portal failed, or isn't there, or the share couldn't be opened | kept | as it was | | try again ([`RETRY_FIRST`] doubling to [`RETRY_MAX`]), sooner when a capture is due or the computer wakes |
 //! | The session is locked (or GNOME's lock screen is up without a lock), or falls asleep | kept | as it was | | nothing until it is in use again, then at once |
 //! | One monitor's stream gives nothing, the others do | as it is | granted | `capture_failing`, for that monitor | make the share again, seldom ([`MEND_AFTER`]) |
@@ -163,15 +164,27 @@ pub const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 /// (the person pressed Stop) and is restored at once.
 pub const SHARE_SETTLED_AFTER: Duration = Duration::from_secs(30);
 
+/// How long, in time in use, the portal must have had no screen cast before
+/// that is what is wrong with this desktop, and not a login still under way:
+/// longer than it takes to start, and shorter than the captures that fail
+/// take to be reported.
+pub const NO_SCREEN_CAST_AFTER: Duration = Duration::from_secs(60);
+/// And how often it must have been asked.
+pub const NO_SCREEN_CAST_TRIES: u32 = 3;
+
 /// Why the screen isn't shared.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PortalError {
     /// The session bus can't be reached.
     #[error("no session bus: {0}")]
     NoBus(String),
-    /// Nothing owns the portal's name, or it has no screen cast.
+    /// Nothing owns the portal's name.
     #[error("no screen-cast portal: {0}")]
     NoPortal(String),
+    /// The portal is there, and can't share a monitor: this desktop has no
+    /// backend for it, or it was switched off.
+    #[error("the desktop's portal has no screen cast: {0}")]
+    NoScreenCast(String),
     /// The person declined the desktop's dialog, or closed it.
     #[error("sharing the screen was declined")]
     Declined,
@@ -184,7 +197,9 @@ impl PortalError {
     /// The error as the rules see it.
     pub fn answer(&self) -> Answer {
         match self {
-            PortalError::NoBus(_) | PortalError::NoPortal(_) => Answer::Unavailable,
+            PortalError::NoBus(_) | PortalError::NoPortal(_) | PortalError::NoScreenCast(_) => {
+                Answer::Unavailable
+            }
             PortalError::Declined => Answer::Declined,
             PortalError::Failed(_) => Answer::Failed,
         }
@@ -253,6 +268,11 @@ pub struct Rules {
     lost: bool,
     /// A share has been open.
     shared: bool,
+    /// Since when, in time in use, and how often in a row, the portal has
+    /// had no screen cast.
+    no_screen_cast: Option<(Duration, u32)>,
+    /// That was reported.
+    unsupported_reported: bool,
 }
 
 /// How long the dialog may wait, with a token held, before the token counts
@@ -283,6 +303,8 @@ impl Default for Rules {
             lost_reported: false,
             lost: false,
             shared: false,
+            no_screen_cast: None,
+            unsupported_reported: false,
         }
     }
 }
@@ -330,6 +352,21 @@ impl Rules {
     pub fn found_again(&mut self) -> Option<TamperSignal> {
         let first = !std::mem::replace(&mut self.shared, true);
         (std::mem::take(&mut self.lost) || first).then_some(TamperSignal::WaylandTokenLost)
+    }
+
+    /// A try ended, at `at` on the clock of time in use, because the portal
+    /// has no screen cast (`missing`) or for any other reason. Whether to
+    /// report this desktop as one that can't be captured: once.
+    pub fn no_screen_cast(&mut self, missing: bool, at: Duration, after: Duration) -> bool {
+        if !missing {
+            self.no_screen_cast = None;
+            return false;
+        }
+        let (since, tries) = self.no_screen_cast.get_or_insert((at, 0));
+        *tries = tries.saturating_add(1);
+        *tries >= NO_SCREEN_CAST_TRIES
+            && at.saturating_sub(*since) >= after
+            && !std::mem::replace(&mut self.unsupported_reported, true)
     }
 
     /// Whether the person still has time to answer before anyone is told
@@ -423,6 +460,31 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portal_without_a_screen_cast_is_reported_once_it_lasts() {
+        let after = NO_SCREEN_CAST_AFTER;
+        let s = Duration::from_secs;
+        // The tries as they are spaced: 5, 10, 20 and 40 seconds apart.
+        let mut rules = Rules::new();
+        let told: Vec<bool> = [0, 5, 15, 35, 75, 155]
+            .map(|at| rules.no_screen_cast(true, s(at), after))
+            .to_vec();
+        assert_eq!(told, [false, false, false, false, true, false]);
+        // A portal that was still starting, or that fails in another way.
+        let mut rules = Rules::new();
+        assert!(!rules.no_screen_cast(true, s(0), after));
+        assert!(!rules.no_screen_cast(true, s(50), after));
+        assert!(!rules.no_screen_cast(false, s(70), after));
+        assert!(!rules.no_screen_cast(true, s(80), after));
+        assert!(!rules.no_screen_cast(true, s(139), after));
+        assert!(rules.no_screen_cast(true, s(140), after));
+        // Two tries far apart are no proof.
+        let mut rules = Rules::new();
+        assert!(!rules.no_screen_cast(true, s(0), after));
+        assert!(!rules.no_screen_cast(true, s(900), after));
+        assert!(rules.no_screen_cast(true, s(901), after));
+    }
 
     #[test]
     fn a_try_that_came_to_nothing_is_made_again_later_and_later() {

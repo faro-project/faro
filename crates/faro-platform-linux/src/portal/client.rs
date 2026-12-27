@@ -70,21 +70,29 @@ fn failed(what: &str, e: impl std::fmt::Display) -> PortalError {
 
 /// A D-Bus error from a call to the portal: a name nobody owns or an
 /// interface that isn't there means no portal; anything else is a failure.
+/// What `xdg-desktop-portal` (run: 1.18.4) answers when asked about an
+/// interface it doesn't have.
+const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
+
 fn call_error(what: &str, e: zbus::Error) -> PortalError {
-    if let zbus::Error::MethodError(name, _, _) = &e {
-        let name = name.as_str();
-        if [
-            ".ServiceUnknown",
-            ".NameHasNoOwner",
+    // `zbus` keeps the bus's own errors apart from all others.
+    let name = match &e {
+        zbus::Error::MethodError(name, _, _) => Some(name.as_str().to_owned()),
+        zbus::Error::FDO(e) => Some(zbus::DBusError::name(&**e).as_str().to_owned()),
+        _ => None,
+    };
+    if let Some(name) = name {
+        let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
+        if is(&[".ServiceUnknown", ".NameHasNoOwner"]) {
+            return PortalError::NoPortal(format!("{what}: {name}"));
+        }
+        if is(&[
             ".UnknownInterface",
             ".UnknownMethod",
             ".UnknownObject",
             ".UnknownProperty",
-        ]
-        .iter()
-        .any(|end| name.ends_with(end))
-        {
-            return PortalError::NoPortal(format!("{what}: {name}"));
+        ]) {
+            return PortalError::NoScreenCast(format!("{what}: {name}"));
         }
     }
     failed(what, e)
@@ -371,10 +379,17 @@ impl Portal {
         steps: &mut impl Steps,
     ) -> Result<Share, PortalError> {
         let owner = self.owner().await?;
-        let version = self.number("version").await?;
+        // xdg-desktop-portal leaves out what this desktop has no backend for,
+        // and GLib answers a question about it with "invalid arguments".
+        let version = self.number("version").await.map_err(|e| match e {
+            PortalError::Failed(why) if why.contains(INVALID_ARGS) => {
+                PortalError::NoScreenCast(why)
+            }
+            e => e,
+        })?;
         let sources = self.number("AvailableSourceTypes").await?;
         if sources & proto::SOURCE_MONITOR == 0 {
-            return Err(PortalError::NoPortal(
+            return Err(PortalError::NoScreenCast(
                 "the desktop doesn't share whole monitors".into(),
             ));
         }

@@ -109,6 +109,8 @@ impl LinuxPlatform {
     /// * Each backend that this build doesn't have yet is
     ///   [`unavailable`]: capture fails saying why, and the service
     ///   reports `capture_failing` as for any session it can't see.
+    /// * On a desktop that Faro has no way to capture it is the same, but
+    ///   the agent says so itself (`unsupported_desktop`), once.
     pub fn agent_platform(
         kind: Option<&SessionKind>,
         tokens: &faro_platform::RestoreTokens,
@@ -126,6 +128,7 @@ impl LinuxPlatform {
                 facts.believed_as(belief.clone());
                 let options = portal::Options {
                     facts: facts.clone(),
+                    desktop: Desktop::Gnome.label().to_owned(),
                     setup_file: agent_log::beside(portal::setup::FILE),
                     // GNOME says which monitors there are, so one left
                     // out of the share is noticed.
@@ -161,6 +164,7 @@ impl LinuxPlatform {
                     watch: Some(watch),
                     portal: Box::new(move || portal::Options {
                         facts: facts.clone(),
+                        desktop: Desktop::Kde.label().to_owned(),
                         setup_file: agent_log::beside(portal::setup::FILE),
                         ..portal::Options::default()
                     }),
@@ -192,7 +196,12 @@ impl LinuxPlatform {
             capture: Box::new(unavailable::NoCapture::new(why)),
             foreground: Box::new(unavailable::NoForeground),
             session: session_state(kind, None).0,
-            tamper: Box::new(unavailable::NoTamper),
+            tamper: match kind {
+                Some(k) if k.capture_backend() == CaptureBackend::Unsupported => {
+                    Box::new(unavailable::UnsupportedTamper::new(k.desktop.label()))
+                }
+                _ => Box::new(unavailable::NoTamper),
+            },
         }
     }
 }
@@ -273,5 +282,29 @@ mod tests {
         assert!(err.to_string().contains("Hyprland"), "{err}");
         let mut none = LinuxPlatform::agent_platform(None, &tokens, &belief);
         assert!(none.capture.capture_all_displays().is_err());
+        assert_eq!(none.tamper.poll(), []);
+    }
+
+    /// Said once, and only of a desktop with no way to be captured: not of
+    /// sway, which has one that isn't built.
+    #[test]
+    fn a_desktop_without_any_backend_is_named_once() {
+        let tokens = faro_platform::RestoreTokens::new();
+        let belief = faro_platform::LockBelief::default();
+        for (desktop, named) in [
+            ("Hyprland", Some("Hyprland")),
+            ("", Some("unknown")),
+            ("sway", None),
+        ] {
+            let k = SessionKind::from_vars(Some("wayland"), Some(desktop));
+            let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief);
+            let want: Vec<_> = named
+                .map(|d| faro_platform::TamperSignal::UnsupportedDesktop { desktop: d.into() })
+                .into_iter()
+                .collect();
+            assert_eq!(p.tamper.poll(), want, "{desktop:?}");
+            assert_eq!(p.tamper.poll(), []);
+            assert_eq!(p.tamper.poll_restored(), []);
+        }
     }
 }

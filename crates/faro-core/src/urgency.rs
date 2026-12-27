@@ -451,6 +451,10 @@ mod tests {
                 consecutive_failures: 5,
                 one_display: false,
             },
+            // Nothing shown there is seen (LINUX.md §8.3).
+            TamperSignal::UnsupportedDesktop {
+                desktop: "Hyprland".into(),
+            },
         ];
         for s in &tamper {
             assert_eq!(route_signal(s), SignalRoute::TamperEvent, "{s:?}");

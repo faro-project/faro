@@ -183,11 +183,13 @@ pub enum SourceEvent {
         accessibility: Option<bool>,
     },
     /// A tamper or context signal from an agent, with its session's account
-    /// (`None` if unknown). From an IPC agent, only the signals
+    /// (`None` if unknown) and the session, for a signal about the session
+    /// itself (`None` if the source has only one). From an IPC agent, only the signals
     /// [`agent_tamper`] lets through, with their text bounded.
     Tamper {
         signal: TamperSignal,
         account: Option<String>,
+        session: Option<String>,
     },
     /// The condition of `signal`, reported earlier, has ended (Android's
     /// web filter on again): a `restored` event (PROTOCOL.md §3.7). Of the
@@ -260,10 +262,15 @@ impl fmt::Debug for SourceEvent {
                 .field("screen", screen)
                 .field("accessibility", accessibility)
                 .finish(),
-            SourceEvent::Tamper { signal, account } => f
+            SourceEvent::Tamper {
+                signal,
+                account,
+                session,
+            } => f
                 .debug_struct("Tamper")
                 .field("signal", signal)
                 .field("account", account)
+                .field("session", session)
                 .finish(),
             SourceEvent::Restored { signal, account } => f
                 .debug_struct("Restored")

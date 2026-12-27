@@ -95,7 +95,7 @@ impl ManifestAlly {
 /// isolates and marks, `U+FEFF`, interlinear annotations). An explicit list,
 /// not a Unicode property, so every implementation removes exactly the same
 /// characters whatever its Unicode version.
-fn stripped_from_names(c: char) -> bool {
+pub(crate) fn stripped_from_names(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{8}' | '\u{e}'..='\u{1f}' | '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}'
         | '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'

@@ -10,8 +10,8 @@
 //!   `accessibility`, the macOS agent; `gnome_shell_extension` and
 //!   `gnome_shell_extension_unavailable`, the Linux agent), a display that keeps failing to
 //!   capture (`capture_failing`, the macOS and Windows agents' check), a
-//!   window hidden from capture, the Wayland portal token lost, and the
-//!   context signals. The ones only the service can know are refused:
+//!   window hidden from capture, the Wayland portal token lost, a desktop
+//!   whose screen Faro can't see (Linux), and the context signals. The ones only the service can know are refused:
 //!   `agent_killed_repeatedly` (the supervisor), `integrity_failure`,
 //!   `clock_manipulation`, and `unmonitored_user_session` (whose free-text
 //!   name could blame another account). A refusal is logged at debug, and
@@ -19,8 +19,8 @@
 //!   `integrity_failure` ([`REFUSED_COMPONENT`]), since an agent that
 //!   sends one is not the agent the service ships, or not behaving as it.
 //! * **Fields.** Free text is stripped of control characters and cut to
-//!   [`faro_ipc::limits::MAX_TAMPER_TEXT_BYTES`]; `never_granted` is the
-//!   service's to decide.
+//!   [`faro_ipc::limits::MAX_TAMPER_TEXT_BYTES`], a desktop's name to 64
+//!   bytes ([`desktop_label`]); `never_granted` is the service's to decide.
 //! * **Rate.** At most [`BURST`] signals, refilled at one per [`REFILL`]. A
 //!   real agent reports edges, a handful an hour. Beyond that signals are
 //!   dropped, with one warning per connection.
@@ -36,7 +36,7 @@
 //! The core then dedupes on the variant and account, not the text.
 
 use faro_ipc::limits::tamper_text;
-use faro_proto::body::TamperSignal;
+use faro_proto::body::{desktop_label, TamperSignal};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -79,6 +79,11 @@ pub fn from_agent(sig: TamperSignal) -> Option<TamperSignal> {
         },
         T::BrowserWithoutExtension { browser } => T::BrowserWithoutExtension {
             browser: tamper_text(&browser),
+        },
+        T::UnsupportedDesktop { desktop } => T::UnsupportedDesktop {
+            desktop: Some(desktop_label(&desktop))
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| "unknown".to_owned()),
         },
         s @ (T::CaptureFailing { .. }
         | T::WaylandTokenLost
@@ -287,6 +292,14 @@ mod tests {
         };
         assert!(app.starts_with("Viewer"));
         assert_eq!(app.len(), MAX_TAMPER_TEXT_BYTES);
+        for (sent, taken) in [
+            ("Hypr\nland\u{202E}".to_owned(), "Hyprland".to_owned()),
+            ("d".repeat(10_000), "d".repeat(64)),
+            ("\u{7}".to_owned(), "unknown".to_owned()),
+        ] {
+            let desktop = |desktop| TamperSignal::UnsupportedDesktop { desktop };
+            assert_eq!(from_agent(desktop(sent)), Some(desktop(taken)));
+        }
     }
 
     #[test]
@@ -316,6 +329,10 @@ mod tests {
             failing(false),
             TamperSignal::VpnActive,
             TamperSignal::WindowHiddenFromCapture { app: "a".into() },
+            // The service sees captures work.
+            TamperSignal::UnsupportedDesktop {
+                desktop: "a".into(),
+            },
         ]) {
             assert_eq!(g.admit_restored(s.clone(), now), None, "{s:?}");
         }

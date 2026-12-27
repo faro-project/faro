@@ -722,6 +722,9 @@ fn bodies() -> Vec<EventBody> {
             None,
         ),
         EventBody::tamper(TamperSignal::HostsOverride),
+        EventBody::tamper(TamperSignal::UnsupportedDesktop {
+            desktop: "Hyprland".into(),
+        }),
         EventBody::AgentRestarted { count_last_hour: 3 },
         EventBody::Paused {
             reason: Some("meeting".into()),

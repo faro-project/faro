@@ -270,6 +270,7 @@ fn diff(seen: &mut Seen, obs: Observed) -> Vec<SourceEvent> {
     out.extend(obs.tamper.into_iter().map(|signal| SourceEvent::Tamper {
         signal,
         account: None,
+        session: None,
     }));
     out.extend(
         obs.restored

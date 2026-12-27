@@ -52,7 +52,8 @@
 //! | A monitor's stream gives nothing while another does | the others; the share is made again at once, and then seldom ([`rules::MEND_AFTER`]) | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
 //! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME) | the others, while a second share is asked for beside the first | `capture_failing`, the same way |
 //! | A shared monitor is unplugged (GNOME) | the others | |
-//! | No portal, or it fails | fails saying why | the service's `capture_stalled` when it lasts |
+//! | The portal has no screen cast (the desktop has no backend for it, or it was switched off) | fails saying so | `unsupported_desktop`, once, after [`rules::NO_SCREEN_CAST_AFTER`]; the captures that fail say nothing more |
+//! | No portal, or it fails | fails saying why | the service's `capture_failing` when it lasts |
 //!
 //! **What this does not do yet.**
 //!
@@ -111,7 +112,8 @@ mod backend {
     use super::proto::{Compared, Output, Shown};
     use super::rules::{
         Answer, LostAfter, PortalError, Rules, Tries, ASK_AGAIN_AFTER, LOCK_SHOWS_AFTER,
-        MENDED_AFTER, MEND_AFTER, NEW_MONITOR_AFTER, RESTORE_CHECK_EVERY, RETRY_FIRST,
+        MENDED_AFTER, MEND_AFTER, NEW_MONITOR_AFTER, NO_SCREEN_CAST_AFTER, RESTORE_CHECK_EVERY,
+        RETRY_FIRST,
     };
     use super::setup::Setup;
     use super::{proto, PERMISSION};
@@ -159,6 +161,10 @@ mod backend {
         /// Whether the session is locked or asleep. The default knows
         /// nothing, and is always in use.
         pub facts: SessionFacts,
+        /// The desktop's name, for when it has no screen cast.
+        pub desktop: String,
+        /// See [`NO_SCREEN_CAST_AFTER`].
+        pub no_screen_cast_after: Duration,
         /// How long the dialog may wait before a held token counts as lost.
         pub lost_after: LostAfter,
         /// See [`LOCK_SHOWS_AFTER`].
@@ -206,6 +212,8 @@ mod backend {
                         .map(|r| Box::new(r) as Box<dyn FrameReader>)
                 }),
                 facts: SessionFacts::default(),
+                desktop: "unknown".into(),
+                no_screen_cast_after: NO_SCREEN_CAST_AFTER,
                 lost_after: LostAfter::default(),
                 lock_shows_after: LOCK_SHOWS_AFTER,
                 setup_file: None,
@@ -880,10 +888,23 @@ mod backend {
             } else {
                 tracing::warn!(error = %e, "the screen is not shared");
             }
+            let unsupported = self.rules.no_screen_cast(
+                matches!(e, PortalError::NoScreenCast(_)),
+                self.options.facts.time_in_use(),
+                self.options.no_screen_cast_after,
+            );
+            if unsupported {
+                tracing::warn!("this desktop has no way to share the screen; reported");
+            }
             self.shared.update(|s| {
                 s.permission = effects.permission;
                 s.restoring = false;
                 s.why = e.to_string();
+                if unsupported {
+                    s.signals.push(TamperSignal::UnsupportedDesktop {
+                        desktop: self.options.desktop.clone(),
+                    });
+                }
             });
             let wait = effects.retry_after.unwrap_or(Duration::ZERO);
             if declined {

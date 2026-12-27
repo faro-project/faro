@@ -248,6 +248,31 @@ pub fn account_label(name: &str) -> String {
     cut.trim_end().to_owned()
 }
 
+/// Longest name of a desktop carried in a signal or report, in UTF-8 bytes.
+pub const MAX_DESKTOP_LABEL: usize = 64;
+
+/// The name of a desktop session's desktop as it is carried ("gnome",
+/// "Hyprland"): it is whatever the login program or the member's own setup
+/// says, and allies read it, so control characters and those that reorder or
+/// hide text are removed (the list in PROTOCOL.md §5.1), and it is trimmed
+/// and cut to [`MAX_DESKTOP_LABEL`] bytes on a character boundary. Empty when
+/// nothing is left. It travels only inside encrypted bodies.
+pub fn desktop_label(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !crate::keys::stripped_from_names(*c))
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    let mut end = out.len().min(MAX_DESKTOP_LABEL);
+    while !out.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.truncate(end);
+    out.truncate(out.trim_end().len());
+    out
+}
+
 /// Tamper signals (§3.7). Context-only signals are listed here too
 /// ([`TamperSignal::is_context_only`]); they go to the daily report instead
 /// of becoming `tamper` events.
@@ -320,6 +345,14 @@ pub enum TamperSignal {
     /// (docs/BLOCKING.md §11). Active tamper, so a `tamper` event. It names
     /// no site.
     FilterBypassed,
+    /// Linux: Faro has no way to see the screen in this kind of desktop
+    /// session (docs/LINUX.md §8.3). `desktop` is its name as the session
+    /// gives it ([`desktop_label`]), `unknown` when it gives none. Active
+    /// tamper, since nothing shown there is seen, and raised in place of
+    /// `capture_failing`, once for each agent.
+    UnsupportedDesktop {
+        desktop: String,
+    },
     // Context-only (reported in the daily report, never paged):
     BrowserWithoutExtension {
         browser: String,
@@ -402,6 +435,7 @@ impl TamperSignal {
             TamperSignal::FilterOff { .. } => "filter_off",
             TamperSignal::SettingsCleared => "settings_cleared",
             TamperSignal::FilterBypassed => "filter_bypassed",
+            TamperSignal::UnsupportedDesktop { .. } => "unsupported_desktop",
             TamperSignal::BrowserWithoutExtension { .. } => "browser_without_extension",
             TamperSignal::VpnActive => "vpn_active",
             TamperSignal::VirtualMachine => "virtual_machine",
@@ -765,6 +799,9 @@ mod tests {
             },
             TamperSignal::SettingsCleared,
             TamperSignal::FilterBypassed,
+            TamperSignal::UnsupportedDesktop {
+                desktop: "x".into(),
+            },
             TamperSignal::BrowserWithoutExtension {
                 browser: "x".into(),
             },
@@ -782,6 +819,35 @@ mod tests {
             let v = serde_json::to_value(&s).unwrap();
             assert_eq!(v["signal"], s.name(), "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_desktops_name_is_plain_and_short() {
+        assert_eq!(desktop_label("Hyprland"), "Hyprland");
+        assert_eq!(
+            desktop_label("  my\nown\u{1b}[31m\u{202E}desktop\t"),
+            "myown[31mdesktop"
+        );
+        assert_eq!(desktop_label("\u{200e}\n "), "");
+        // 64 bytes, and never half a character.
+        assert_eq!(desktop_label(&"d".repeat(1000)).len(), MAX_DESKTOP_LABEL);
+        assert_eq!(desktop_label(&"\u{20ac}".repeat(40)), "\u{20ac}".repeat(21));
+        assert_eq!(
+            desktop_label(&format!("{} b", "a".repeat(63))),
+            "a".repeat(63)
+        );
+    }
+
+    #[test]
+    fn an_unsupported_desktop_is_active_tamper() {
+        let s = TamperSignal::UnsupportedDesktop {
+            desktop: "Hyprland".into(),
+        };
+        assert!(!s.is_context_only());
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"signal":"unsupported_desktop","desktop":"Hyprland"}"#
+        );
     }
 
     #[test]

@@ -277,6 +277,7 @@ impl News {
                     PortalError::NoPortal(t) => (2, t.as_str()),
                     PortalError::Declined => (3, ""),
                     PortalError::Failed(t) => (4, t.as_str()),
+                    PortalError::NoScreenCast(t) => (5, t.as_str()),
                 };
                 w.0.push(kind);
                 w.text(&plain(text));
@@ -328,6 +329,7 @@ impl News {
                     2 => PortalError::NoPortal(text),
                     3 => PortalError::Declined,
                     4 => PortalError::Failed(text),
+                    5 => PortalError::NoScreenCast(text),
                     _ => return None,
                 })
             }
@@ -377,6 +379,7 @@ mod tests {
             },
             News::NotShared(PortalError::NoBus("a".into())),
             News::NotShared(PortalError::NoPortal("b".into())),
+            News::NotShared(PortalError::NoScreenCast("d".into())),
             News::NotShared(PortalError::Declined),
             News::NotShared(PortalError::Failed("c".into())),
             News::Ended(End::Desktop),
