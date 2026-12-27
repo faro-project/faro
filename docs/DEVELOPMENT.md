@@ -447,7 +447,7 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 
 `sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); one to two minutes each, as `ubuntu` unless `RIG_USER` says otherwise. Build first: `cargo build -p faro-platform-linux --examples`.
 
-`sudo … rigs/rig.sh xvfb|kwin|gnome bash /tmp/faro-rig/atspi.sh` runs a real browser and prints what Faro reads of its address, through new tabs, typing and accessibility being switched off; the head of `rigs/atspi.sh` has the whole command. `rigs/like-flatpak.sh`, in front of the browser's command, starts it with the process namespace, the `xdg-dbus-proxy` and the control group that Flatpak would give it.
+`sudo … rigs/rig.sh xvfb|kwin|gnome bash /tmp/faro-rig/atspi.sh` runs a real browser and prints what Faro reads of its address, through new tabs, an address typed and left (on `xvfb` with a keyboard) and accessibility being switched off; the head of `rigs/atspi.sh` has the whole command. `rigs/like-flatpak.sh`, in front of the browser's command, starts it with the process namespace, the `xdg-dbus-proxy` and the control group that Flatpak would give it.
 
 On a desktop, `cargo run -p faro-platform-linux --example atspi_probe` does the same for the browser in front ([LINUX.md §7.2](LINUX.md)): whether an address was found, where, and in how many milliseconds. It switches the session's accessibility on, as the agent does, and prints which site it is only with `--sites`. Start the browser after it. On GNOME's Wayland session it needs Faro's extension, as `gnome_probe` does.
 
