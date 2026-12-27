@@ -652,6 +652,7 @@ fn desktop_files(dir: &Path) -> Files {
         desktop_file: at("faro.desktop"),
         program: at("agent"),
         members: vec![at("own")],
+        home: dir.into(),
     }
 }
 

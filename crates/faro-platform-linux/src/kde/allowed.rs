@@ -16,9 +16,17 @@
 //! **Which one stands in its way** isn't judged by what it says. There are
 //! many ways to word a file that KDE reads as "not this program" (`NotShowIn`,
 //! a list with the wrong separator, a second `[Desktop Entry]`), and more with
-//! each version of KDE. KWin has refused by then, so any file of the member's
-//! that takes the place of Faro's, or starts the agent, and is not a plain
-//! copy of the package's, counts.
+//! each version of KDE. KWin has refused by then, so what counts is any file
+//! of the member's that isn't a plain copy of the package's and
+//!
+//! * takes the place of Faro's, or
+//! * mentions the agent's program anywhere, whatever stands around it, or
+//!   starts it by a link, or by a name with a variable in it, which only KDE
+//!   can fill in, or
+//! * is too large to be read ([`MAX_BYTES`]).
+//!
+//! However many files there are, and however deep they lie, all are looked at.
+//! A folder that takes long costs the captures nothing (`kde/mod.rs`).
 //!
 //! # Not seen
 //!
@@ -27,12 +35,16 @@
 //!   `/usr/share` out of the latter. The service gives the agent neither
 //!   variable (`crate::agent_env`), and KWin's own can't be read.
 //! * The member's own menu files (`~/.config/menus`), which can leave Faro's
-//!   entry, with every other, out of what KDE knows. Seen with KWin 5.27.
-//! * A line that names the agent in a way only KDE understands (`\x2f` for a
-//!   slash), in a file of another name.
+//!   entry, with every other, out of what KDE knows, or add entries from any
+//!   other folder. The first was seen with KWin 5.27.
+//! * A file that was changed or removed after KDE read it, for as long as KDE
+//!   doesn't look again.
+//! * A link to the agent whose path is given from another folder than `/` or
+//!   the member's own.
 //!
 //! KWin's refusal is then only logged, and the desktop asks for the screen.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use super::proto::{RESTRICTED_KEY, SHOT_INTERFACE};
@@ -41,11 +53,8 @@ use crate::layout::{AGENT_PROGRAM, DESKTOP_FILE};
 /// The `permission` of the `permission_revoked` signal.
 pub const PERMISSION: &str = "kwin_screenshot";
 
-/// The most of a desktop file read, the most of them, and how deep one may
-/// lie, as in [`crate::xdg::apps`].
-const MAX_BYTES: u64 = 256 * 1024;
-const MAX_FILES: usize = 10_000;
-const MAX_DEPTH: usize = 3;
+/// The largest desktop file read. An ordinary one has a few thousand bytes.
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Which files are looked at. The default is what the agent uses; tests use
 /// others.
@@ -57,6 +66,9 @@ pub struct Files {
     pub program: PathBuf,
     /// Where the member's own desktop files are.
     pub members: Vec<PathBuf>,
+    /// The member's folder, where KWin is started: a program's name that
+    /// isn't a whole path counts from there.
+    pub home: PathBuf,
 }
 
 impl Default for Files {
@@ -65,6 +77,7 @@ impl Default for Files {
             desktop_file: DESKTOP_FILE.into(),
             program: AGENT_PROGRAM.into(),
             members: members_dirs(|name| std::env::var_os(name).map(PathBuf::from)),
+            home: std::env::var_os("HOME").unwrap_or("/".into()).into(),
         }
     }
 }
@@ -78,7 +91,12 @@ fn members_dirs(var: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
     let data = var("XDG_DATA_HOME").filter(|d| d.is_absolute());
     let mut dirs = Vec::new();
     for data in data.into_iter().chain(own) {
-        for at in ["applications", "flatpak/exports/share/applications"] {
+        for at in [
+            "applications",
+            "flatpak/exports/share/applications",
+            // Plasma 5's, for services: one may say that it is a program.
+            "kservices5",
+        ] {
             let dir = data.join(at);
             if !dirs.contains(&dir) {
                 dirs.push(dir);
@@ -93,21 +111,20 @@ fn members_dirs(var: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
 pub enum InTheWay {
     /// A file of the same name, which replaces the package's.
     SameName,
-    /// Another one that starts the agent.
+    /// Another one that is about the agent, or can't be read for its size.
     AnotherEntry,
 }
 
-/// What a desktop file says that matters to KWin.
+/// What the package's desktop file says that matters to KWin. Only for that
+/// one, which is written plainly: the member's are judged by [`is_about`].
 #[derive(Debug, Default)]
 struct Entry {
-    /// More than one when `Exec` is there again, or for a language.
     programs: Vec<PathBuf>,
     allows: bool,
     deleted: bool,
 }
 
 impl Entry {
-    /// `[Desktop Entry]` may come in several pieces, which KDE puts together.
     fn parse(text: &str) -> Entry {
         let mut entry = Entry::default();
         let mut main = false;
@@ -118,36 +135,79 @@ impl Entry {
             let Some((key, value)) = line.split_once('=').filter(|_| main) else {
                 continue;
             };
-            let (key, value) = (key.trim_end(), value.trim());
-            match key {
+            let value = value.trim();
+            match key.trim_end() {
                 "Hidden" => entry.deleted = value == "true",
                 // KDE's lists have commas, not the semicolons of the others.
                 RESTRICTED_KEY => {
                     entry.allows = value.split(',').any(|i| i.trim() == SHOT_INTERFACE);
                 }
-                _ if key.split('[').next() == Some("Exec") => {
-                    entry.programs.push(first_word(value).into());
-                }
+                "Exec" => entry.programs.push(first_word(value).into()),
                 _ => {}
             }
         }
         entry
     }
 
-    /// Whether it starts `program`, by whatever links.
-    fn starts(&self, program: &Path) -> bool {
-        self.programs.iter().any(|p| {
-            p == program
-                || matches!((p.canonicalize(), program.canonicalize()), (Ok(a), Ok(b)) if a == b)
-        })
-    }
-
     fn lets(&self, program: &Path) -> bool {
-        self.allows && !self.deleted && self.starts(program)
+        self.allows && !self.deleted && self.programs.iter().any(|p| same_file(p, program))
     }
 }
 
-/// What a desktop file holds, as far as it is read.
+/// Whether both lead to one file, by whatever links.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether a file of the member's with `text` has to do with `program`. No
+/// heading, language or `Hidden` is looked at: KDE and Faro could take them
+/// differently. A mention is the name of the program's file, as its folder
+/// can be written in many ways.
+fn is_about(text: &str, program: &Path, home: &Path) -> bool {
+    let Some(name) = program.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    text.split('\n').map(unescape).any(|line| {
+        if line.replace('"', "").contains(name) {
+            return true;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        if key.split('[').next().map(str::trim) != Some("Exec") {
+            return false;
+        }
+        let word = first_word(value.trim_start());
+        // A word that is a whole path takes the place of `home`.
+        word.contains('$') || (!word.is_empty() && same_file(&home.join(word), program))
+    })
+}
+
+/// A line of a desktop file with KDE's `\s`, `\x2f` and so on replaced.
+fn unescape(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once('\\') {
+        out.push_str(before);
+        let mut chars = after.chars();
+        match chars.next() {
+            Some('s' | 't' | 'n' | 'r') => out.push(' '),
+            Some('x') => {
+                let code = after.get(1..3).and_then(|h| u8::from_str_radix(h, 16).ok());
+                if let Some(code) = code {
+                    out.push(code.into());
+                    chars = after[3..].chars();
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+        rest = chars.as_str();
+    }
+    out + rest
+}
+
+/// What a desktop file holds: more than [`MAX_BYTES`] when it is too large.
 fn read(file: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
     // Not a pipe, on which a read would wait.
@@ -156,7 +216,7 @@ fn read(file: &Path) -> Option<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     std::fs::File::open(file)
-        .and_then(|f| f.take(MAX_BYTES).read_to_end(&mut bytes))
+        .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .ok()?;
     Some(bytes)
 }
@@ -182,83 +242,53 @@ impl Files {
         if !Entry::parse(&String::from_utf8_lossy(&packaged)).lets(&self.program) {
             return None;
         }
-        let mut search = Search {
-            name: self.desktop_file.file_name()?.to_str()?,
-            packaged: &packaged,
-            program: &self.program,
-            left: MAX_FILES,
-        };
-        // One of the same name in any of them says more than another entry.
-        let mut found = None;
-        for dir in &self.members {
-            match search.dir(dir, "", MAX_DEPTH) {
-                Some(InTheWay::SameName) => return Some(InTheWay::SameName),
-                other => found = found.or(other),
-            }
-        }
-        found
-    }
-}
-
-struct Search<'a> {
-    /// Of the package's file, and what it holds.
-    name: &'a str,
-    packaged: &'a [u8],
-    program: &'a Path,
-    /// How many more files are looked at.
-    left: usize,
-}
-
-impl Search<'_> {
-    /// `before`: what the directory puts before the names in it. KDE takes
-    /// `org/app.desktop` for `org-app.desktop`.
-    fn dir(&mut self, dir: &Path, before: &str, depth: usize) -> Option<InTheWay> {
+        let name = self.desktop_file.file_name()?.to_str()?;
+        let is_a_copy = |bytes: &Option<Vec<u8>>| bytes.as_ref() == Some(&packaged);
         // The plain place first, however many others there are.
-        if before.is_empty() {
-            let own = dir.join(self.name);
+        for dir in &self.members {
+            let own = dir.join(name);
             // One that can't be read takes its place, too.
-            if std::fs::symlink_metadata(&own).is_ok() && !self.is_a_copy(read(&own)) {
+            if std::fs::symlink_metadata(&own).is_ok() && !is_a_copy(&read(&own)) {
                 return Some(InTheWay::SameName);
             }
         }
+        // One of the same name in any of them says more than another entry.
         let mut found = None;
-        for file in std::fs::read_dir(dir).ok()?.flatten() {
-            if self.left == 0 {
-                break;
-            }
-            self.left -= 1;
-            let (path, name) = (file.path(), file.file_name());
-            let name = format!("{before}{}", name.to_string_lossy());
-            let this = if path.is_dir() {
-                (depth > 1)
-                    .then(|| self.dir(&path, &format!("{name}-"), depth - 1))
-                    .flatten()
-            } else {
-                self.file(&path, &name)
-            };
-            match this {
-                Some(InTheWay::SameName) => return this,
-                other => found = found.or(other),
+        // Each with what it puts before the names in it: KDE takes
+        // `org/app.desktop` for `org-app.desktop`.
+        let mut dirs: VecDeque<_> = self
+            .members
+            .iter()
+            .map(|d| (d.clone(), String::new()))
+            .collect();
+        while let Some((dir, before)) = dirs.pop_front() {
+            for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let this = format!("{before}{}", file.file_name().to_string_lossy());
+                // KDE follows no link to a folder, so this ends.
+                if file.file_type().is_ok_and(|t| t.is_dir()) {
+                    dirs.push_back((file.path(), format!("{this}-")));
+                    continue;
+                }
+                let same_name = this == name;
+                if !this.ends_with(".desktop") || (found.is_some() && !same_name) {
+                    continue;
+                }
+                let bytes = read(&file.path());
+                if is_a_copy(&bytes) {
+                    continue;
+                }
+                if same_name {
+                    return Some(InTheWay::SameName);
+                }
+                if bytes.is_some_and(|b| {
+                    b.len() as u64 > MAX_BYTES
+                        || is_about(&String::from_utf8_lossy(&b), &self.program, &self.home)
+                }) {
+                    found = Some(InTheWay::AnotherEntry);
+                }
             }
         }
         found
-    }
-
-    fn file(&self, path: &Path, name: &str) -> Option<InTheWay> {
-        if name == self.name {
-            return (!self.is_a_copy(read(path))).then_some(InTheWay::SameName);
-        }
-        if !name.ends_with(".desktop") {
-            return None;
-        }
-        let bytes = read(path)?;
-        let entry = Entry::parse(&String::from_utf8_lossy(&bytes));
-        (!entry.deleted && entry.starts(self.program) && !self.is_a_copy(Some(bytes)))
-            .then_some(InTheWay::AnotherEntry)
-    }
-
-    fn is_a_copy(&self, bytes: Option<Vec<u8>>) -> bool {
-        bytes.is_some_and(|b| b == self.packaged)
     }
 }
 
@@ -281,11 +311,12 @@ mod tests {
             for d in ["system", "own/kde"] {
                 std::fs::create_dir_all(at(d)).unwrap();
             }
-            std::fs::write(at("agent"), "").unwrap();
+            std::fs::write(at("agent-of-faro"), "").unwrap();
             let files = Files {
                 desktop_file: at("system/faro.desktop"),
-                program: at("agent"),
+                program: at("agent-of-faro"),
                 members: vec![at("missing"), at("own")],
+                home: dir.path().into(),
             };
             let home = Home { dir, files };
             home.write("system/faro.desktop", LETS);
@@ -347,6 +378,7 @@ mod tests {
     fn a_second_entry_for_the_agent_is_found() {
         let home = Home::new();
         home.write("own/other.desktop", &LETS.replace("PROGRAM", "/bin/true"));
+        home.write("own/broken.desktop", "[Desktop Entry]\nExec=\n=\nExec\n\\");
         home.write("own/notes.txt", "[Desktop Entry]\nExec=PROGRAM\n");
         home.write("own/lets.desktop", LETS);
         assert_eq!(home.files.in_the_way(), None);
@@ -356,25 +388,56 @@ mod tests {
             "[Desktop Entry]\nExec=/bin/true\n[X]\n[Desktop Entry]\nExec=PROGRAM\n",
             "[Desktop Entry]\nExec=/bin/true\nExec[de]=PROGRAM\n",
             &LETS.replace("ScreenShot2", "ScreenShot2;x"),
+            // KDE 5.27 reads each of these as an entry for the agent. Here
+            // no reading of Faro's own is asked for (rigs/kde-capture.sh).
+            "[Desktop Entry]x\nExec=PROGRAM\n",
+            "[Desktop Entry]\nHidden=true\nHidden[C]=false\nExec=PROGRAM\n",
+            &format!("[Desktop Entry]\n#{}\nExec=PROGRAM\n", "x".repeat(300_000)),
+            r"[Desktop Entry]
+              E\x78ec=\s/usr/lib\x2ffaro/\x61gent-of-faro",
+            "[Desktop Entry]\nExec[$e]=/usr/lib/faro/age${NOPE}nt\n",
+            "[Desktop Entry]\nExec=../../../../usr/lib/faro/agent-of-faro\n",
         ] {
             home.write("own/kde/x.desktop", text);
             let found = home.files.in_the_way();
             assert_eq!(found, Some(InTheWay::AnotherEntry), "{text}");
         }
-        home.write(
-            "own/kde/x.desktop",
-            "[Desktop Entry]\nHidden=true\nExec=PROGRAM\n",
-        );
-        assert_eq!(home.files.in_the_way(), None);
-        home.write("own/kde/x.desktop", "[X]\nExec=PROGRAM\n");
-        assert_eq!(home.files.in_the_way(), None);
         home.remove("own/kde/x.desktop");
+        // However deep, and however many others there are.
+        let deep = "own/a/b/c/d/e/f/g";
+        std::fs::create_dir_all(home.dir.path().join(deep)).unwrap();
+        for n in 0..10_500 {
+            home.write(&format!("own/a/{n}.txt"), "");
+        }
+        assert_eq!(home.files.in_the_way(), None);
+        home.write(
+            &format!("{deep}/x.desktop"),
+            "[Desktop Entry]\nExec=PROGRAM\n",
+        );
+        assert_eq!(home.files.in_the_way(), Some(InTheWay::AnotherEntry));
+        home.remove(&format!("{deep}/x.desktop"));
+        // Too large to be read.
+        let huge = std::fs::File::create(home.dir.path().join("own/x.desktop")).unwrap();
+        huge.set_len(MAX_BYTES).unwrap();
+        assert_eq!(home.files.in_the_way(), None);
+        huge.set_len(1 << 40).unwrap();
+        assert_eq!(home.files.in_the_way(), Some(InTheWay::AnotherEntry));
+        home.remove("own/x.desktop");
+        // A link to a folder is not followed, as KDE follows none.
+        let own = home.dir.path().join("own");
+        std::os::unix::fs::symlink(&own, own.join("again")).unwrap();
+        assert_eq!(home.files.in_the_way(), None);
         // Through a link.
         let link = home.dir.path().join("link");
         std::os::unix::fs::symlink(&home.files.program, &link).unwrap();
-        let text = format!("[Desktop Entry]\nExec={}\n", link.display());
-        home.write("own/x.desktop", &text);
-        assert_eq!(home.files.in_the_way(), Some(InTheWay::AnotherEntry));
+        for program in [link.to_str().unwrap(), "link"] {
+            home.write(
+                "own/x.desktop",
+                &format!("[Desktop Entry]\nExec={program}\n"),
+            );
+            let found = home.files.in_the_way();
+            assert_eq!(found, Some(InTheWay::AnotherEntry), "{program}");
+        }
         // The package's own file is gone or says something else: not theirs.
         home.write("system/faro.desktop", "[Desktop Entry]\nExec=PROGRAM\n");
         assert_eq!(home.files.in_the_way(), None);
@@ -392,8 +455,10 @@ mod tests {
         let want = [
             "/data/applications",
             "/data/flatpak/exports/share/applications",
+            "/data/kservices5",
             "/home/a/.local/share/applications",
             "/home/a/.local/share/flatpak/exports/share/applications",
+            "/home/a/.local/share/kservices5",
         ];
         assert_eq!(dirs, want.map(PathBuf::from));
         assert_eq!(members_dirs(|_| None), Vec::<PathBuf>::new());

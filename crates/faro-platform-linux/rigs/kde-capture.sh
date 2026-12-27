@@ -95,23 +95,48 @@ shadowed)
 reworded)
     # Files of the member's that look as if they let the program see the
     # screen, or don't look like it is about it, and KDE reads as a refusal.
-    own=$HOME/.local/share/applications
+    data=$HOME/.local/share
+    own=$data/applications
     faro=org.faro-project.Faro.desktop
     packaged=/usr/share/applications/$faro
     key=X-KDE-DBUS-Restricted-Interfaces
     mine='[Desktop Entry]\nType=Application\nName=Mine\nExec='
-    for how in copy NotShowIn separator "second group" subdirectory quotes; do
-        rm -rf "$own" && mkdir -p "$own/org.faro"
-        case $how in
-        copy) cp "$packaged" "$own/$faro" ;;
-        NotShowIn) { cat "$packaged"; echo "NotShowIn=KDE;"; } > "$own/$faro" ;;
-        separator) sed "s/^$key=.*/&;x/" "$packaged" > "$own/$faro" ;;
-        "second group") { cat "$packaged"; printf '[X]\na=b\n[Desktop Entry]\n%s=none\n' $key; } > "$own/$faro" ;;
-        subdirectory) printf "$mine/bin/true\n" > "$own/org.faro/project.Faro.desktop" ;;
-        quotes) printf "$mine\"$R\"/own/kde_probe\n" > "$own/aaa.desktop" ;;
-        esac
-        kbuildsycoca5 > /dev/null 2>&1
-        "$probe" --repeat 4 --interval 1 --kwin-again 1 > "$R/out" 2>&1
+    # Of two entries for one program KWin takes either. So there are twenty
+    # beside the package's, and other ones until KWin takes one of them.
+    beside() {
+        for n in $(seq 20); do
+            f=$own/$1-$n.desktop
+            case $how in
+            quotes) printf "$mine\"$R\"/own/kde_probe\n" ;;
+            heading) printf "[Desktop Entry]x\nName=Mine\nExec=$probe\n" ;;
+            undeleted) printf "$mine$probe\nHidden=true\nHidden[C]=false\n" ;;
+            large) printf '[Desktop Entry]\nName=Mine\n#'; head -c 300000 /dev/zero | tr '\0' x; printf "\nExec=$probe\n" ;;
+            deep) mkdir -p "$own/a/b/c/d/e" && f=$own/a/b/c/d/e/$1-$n.desktop; printf "$mine$probe\n" ;;
+            escaped) printf "$mine"; printf '%s\n' "${probe//e/\\x65}" ;;
+            variable) printf "[Desktop Entry]\nName=Mine\nExec[\$e]=${probe/probe/pr\$\{NOPE\}obe}\n" ;;
+            service) f=$data/kservices5/$1-$n.desktop; printf "[Desktop Entry]\nType=Service\nServiceTypes=Application\nName=$1-$n\nExec=$probe\n" ;;
+            esac > "$R/entry"
+            mv "$R/entry" "$f"
+        done
+    }
+    for how in copy NotShowIn separator "second group" subdirectory \
+        quotes heading undeleted large deep escaped variable service; do
+        for try in 1 2 3 4 5; do
+            rm -rf "$own" "$data/kservices5" && mkdir -p "$own/org.faro" "$data/kservices5"
+            case $how in
+            copy) cp "$packaged" "$own/$faro" ;;
+            NotShowIn) { cat "$packaged"; echo "NotShowIn=KDE;"; } > "$own/$faro" ;;
+            separator) sed "s/^$key=.*/&;x/" "$packaged" > "$own/$faro" ;;
+            "second group") { cat "$packaged"; printf '[X]\na=b\n[Desktop Entry]\n%s=none\n' $key; } > "$own/$faro" ;;
+            subdirectory) printf "$mine/bin/true\n" > "$own/org.faro/project.Faro.desktop" ;;
+            *) beside $try ;;
+            esac
+            kbuildsycoca5 > /dev/null 2>&1
+            "$probe" --repeat 4 --interval 1 --kwin-again 1 > "$R/out" 2>&1
+            grep -q "it refuses this program" "$R/out" && break
+            case $how in copy | NotShowIn | separator | "second group" | subdirectory) break ;; esac
+            echo "$how: KWin took the package's entry, once more"
+        done
         if [ "$how" = copy ]; then
             has "a copy of the package's file takes nothing away" "2 frame(s) from KWin"
             hasnt "and is not reported" "tamper:"
