@@ -5,7 +5,13 @@ usage: browser_act.py serve PORT           web pages: each one's title is its ho
        browser_act.py type TEXT            click in the address field and write there,
                                            if it takes that
        browser_act.py leave                put the focus in the page
+       browser_act.py field                print what the address field holds, and
+                                           whether it has the focus
+       browser_act.py keys NAME|TEXT...    press keys on the X display: new-tab, or
+                                           the letters of a text
+       browser_act.py click X Y            click there on the X display
 Exits 3 if there is no such tab or field."""
+import ctypes
 import http.server
 import sys
 import time
@@ -78,6 +84,39 @@ def wait_for(wanted):
     sys.exit(3)
 
 
+class Input:
+    """A person's keyboard and mouse, by X's test extension. Only programs on
+    X get what it does (on Wayland: those on Xwayland)."""
+
+    def __init__(self):
+        self.x = ctypes.CDLL("libX11.so.6")
+        self.test = ctypes.CDLL("libXtst.so.6")
+        self.x.XOpenDisplay.restype = ctypes.c_void_p
+        display = self.x.XOpenDisplay(None)
+        if not display:
+            print("browser_act: there is no X display")
+            sys.exit(3)
+        self.display = ctypes.c_void_p(display)
+
+    def send(self, event, *args):
+        event(self.display, *args, ctypes.c_ulong(0))
+        self.x.XSync(self.display, 0)
+        time.sleep(0.02)
+
+    def press(self, *symbols):
+        code = lambda s: self.x.XKeysymToKeycode(self.display, ctypes.c_ulong(s)) & 0xFF
+        codes = [code(s) for s in symbols]
+        for c in codes:
+            self.send(self.test.XTestFakeKeyEvent, c, 1)
+        for c in reversed(codes):
+            self.send(self.test.XTestFakeKeyEvent, c, 0)
+
+    def click(self, x, y):
+        self.send(self.test.XTestFakeMotionEvent, -1, x, y)
+        for down in (1, 0):
+            self.send(self.test.XTestFakeButtonEvent, 1, down)
+
+
 def main():
     what, *rest = sys.argv[1:]
     if what == "serve":
@@ -101,6 +140,23 @@ def main():
     elif what == "leave":
         page = wait_for(lambda n: n.getRole() == PAGE)
         print("browser_act: focus", page.queryComponent().grabFocus())
+    elif what == "field":
+        field = wait_for(is_address_field)
+        text = field.queryText().getText(0, -1)
+        focus = 12 in field.getState().getStates()
+        print("browser_act: the field holds", repr(text), "with" if focus else "without", "the focus")
+    elif what == "keys":
+        control = 0xFFE3
+        keys = Input()
+        for word in rest:
+            if word == "new-tab":
+                keys.press(control, ord("t"))
+                time.sleep(2)
+            else:
+                for letter in word:
+                    keys.press(ord(letter))
+    elif what == "click":
+        Input().click(int(rest[0]), int(rest[1]))
 
 
 main()
