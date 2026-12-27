@@ -431,19 +431,31 @@ mod tests {
     }
 
     #[test]
-    fn a_real_lock_on_a_full_account_is_believed_within_a_minute() {
-        let mut a = Agent::default();
-        a.lock(true);
-        a.live(60 * MINUTE, true);
-        a.lock(false);
-        a.live(MINUTE, true);
-        a.lock(true);
-        assert!(!a.claim.believed(THRESHOLD));
-        a.live(MINUTE, false);
-        assert!(a.claim.believed(THRESHOLD));
-        // And not once someone works behind it.
-        a.live(MINUTE, true);
-        assert!(!a.claim.believed(THRESHOLD));
+    fn a_real_lock_on_a_full_account_is_believed_with_the_next_report_that_counts() {
+        // Wherever in the lock the minute's report falls.
+        let mut longest = 0;
+        for phase in 0..60 {
+            let mut a = Agent::default();
+            a.lock(true);
+            a.live(60 * MINUTE, true);
+            a.lock(false);
+            a.live(MINUTE + phase * 1_000, true);
+            a.lock(true);
+            assert!(!a.claim.believed(THRESHOLD));
+            let mut took = 0;
+            while !a.claim.believed(THRESHOLD) {
+                a.live(1_000, false);
+                took += 1_000;
+                assert!(took < 5 * MINUTE, "{phase}: not believed");
+            }
+            longest = longest.max(took);
+            // And not once someone works behind it.
+            a.live(MINUTE, true);
+            assert!(!a.claim.believed(THRESHOLD));
+        }
+        // One in the first 15 seconds proves nothing, and the next comes a
+        // minute later (docs/LINUX.md §7.1).
+        assert_eq!(longest, MINUTE + LAG_MS - 1_000);
     }
 
     /// After too many locks that weren't, only real idle time makes the next

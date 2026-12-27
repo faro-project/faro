@@ -89,6 +89,19 @@ async fn next_foreground(service: &mut Conn) -> (Option<String>, Option<String>)
     (app.and_then(|a| a.name), title)
 }
 
+/// Wait until the agent says that nothing is in front. A look that was under
+/// way when that became so may still have read the app before it, and the
+/// title after: the agent tells that first, and then looks again.
+async fn hidden(service: &mut Conn) {
+    recv_until(service, |m| {
+        let AgentMsg::Foreground { app, title } = m else {
+            return false;
+        };
+        app.is_none() && title.is_none()
+    })
+    .await;
+}
+
 /// Ask for a picture. What the agent said of the front window before it,
 /// last of all.
 async fn named_with_a_picture(service: &mut Conn) -> Option<(Option<String>, Option<String>)> {
@@ -131,7 +144,7 @@ fn a_lock_the_service_does_not_believe_hides_no_app() {
         let (mut service, stop, agent) = start(platform, belief).await;
         assert_eq!(next_foreground(&mut service).await, window);
         tokio::task::block_in_place(|| lock.set(true));
-        assert_eq!(next_foreground(&mut service).await, (None, None));
+        hidden(&mut service).await;
         // A picture asked for as the news of the lock was on its way.
         assert_eq!(named_with_a_picture(&mut service).await, None);
         let not_believed = ServiceMsg::LockBelieved { believed: false };
@@ -145,7 +158,7 @@ fn a_lock_the_service_does_not_believe_hides_no_app() {
         // It is believed again.
         let believed = ServiceMsg::LockBelieved { believed: true };
         service.send(&believed).await.expect("say so");
-        assert_eq!(next_foreground(&mut service).await, (None, None));
+        hidden(&mut service).await;
         stop.send(()).expect("the agent is running");
         agent.await.expect("no panic").expect("a clean exit");
     });

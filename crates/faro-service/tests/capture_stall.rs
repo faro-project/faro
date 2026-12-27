@@ -759,6 +759,48 @@ async fn a_false_lock_is_not_renewed_by_switching_sessions() {
     s.capture().await;
 }
 
+/// An agent takes every lock for one that is believed until it is told
+/// otherwise. So one that starts again in the same session, behind a lock
+/// that isn't, is told so again, and before it is asked for a picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_that_starts_again_is_told_again_of_a_false_lock() {
+    let s = setup().await;
+    s.offline();
+    // As above, the clock may outrun what the core counts: up to an hour.
+    for _ in 0..60 {
+        session_state(&s, 0, true);
+        settle().await;
+        advance(&s.dev, 60_000, |_| s.believed(ALEX) == Some(false)).await;
+        if s.believed(ALEX) == Some(false) {
+            break;
+        }
+    }
+    s.wait_believed(ALEX, false).await;
+
+    // Whether or not the source says in between that there is no target.
+    for says_none in [true, false] {
+        s.disconnected(ALEX, "alex", false);
+        if says_none {
+            s.target(None);
+        }
+        s.dev
+            .wait("no target", |st| st.capture_account.is_none())
+            .await;
+        s.wait_believed(ALEX, true).await;
+        s.asked.lock().unwrap().clear();
+        s.connected(ALEX, "alex");
+        s.target(Some((ALEX, "alex")));
+        session_state(&s, 0, true);
+        s.wait_believed(ALEX, false).await;
+        s.capture().await;
+        let asked = s.asked.lock().unwrap();
+        assert!(
+            matches!(asked[0], SourceCommand::LockBelieved { .. }),
+            "{asked:?}"
+        );
+    }
+}
+
 /// #192: the awake time a sleep claim is believed for is spent across
 /// claims; only the machine really sleeping restores it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
