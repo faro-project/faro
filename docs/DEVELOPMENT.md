@@ -447,6 +447,12 @@ The scripts' own comments have the settings, the packages they need (Ubuntu 24.0
 
 `sudo crates/faro-platform-linux/rigs/app-names.sh [xvfb|kwin|gnome]` opens a few programs in each desktop and checks what Faro calls them, and that it names nothing behind a lock ([LINUX.md §7.1](LINUX.md)); one to two minutes each, as `ubuntu` unless `RIG_USER` says otherwise. Build first: `cargo build -p faro-platform-linux --examples`.
 
+`sudo … rigs/rig.sh xvfb|kwin|gnome bash /tmp/faro-rig/atspi.sh` runs a real browser and prints what Faro reads of its address, through new tabs, typing and accessibility being switched off; the head of `rigs/atspi.sh` has the whole command. `rigs/like-flatpak.sh`, in front of the browser's command, starts it with the process namespace, the `xdg-dbus-proxy` and the control group that Flatpak would give it.
+
+On a desktop, `cargo run -p faro-platform-linux --example atspi_probe` does the same for the browser in front ([LINUX.md §7.2](LINUX.md)): whether an address was found, where, and in how many milliseconds. It switches the session's accessibility on, as the agent does, and prints which site it is only with `--sites`. Start the browser after it. On GNOME's Wayland session it needs Faro's extension, as `gnome_probe` does.
+
+`tests/atspi_fake.rs` needs `dbus-daemon`; `tests/atspi_chromium.rs` also Xvfb, `at-spi2-core` and a Chrome or Chromium, which `FARO_TEST_CHROMIUM` can name. Without them it is skipped, except in CI.
+
 To see what the agent sends to the service, by hand:
 
 ```sh
@@ -477,6 +483,7 @@ The user must be able to read what `cargo` built (a checkout in a home that othe
 - an agent that can't be started is reported to the ally as `unmonitored_user_session` after 90 seconds;
 - the ally's report and `faro-service status` name the kind of session ("GNOME on Wayland");
 - on GNOME, Faro's extension is switched off and on, and off again to be on at the next login: the ally is told of each, and of nothing else. On X11 the same with one monitor more than is captured (`xrandr --setmonitor`), which then goes away;
+- on X11, KWin and GNOME, where there is a Chromium (`FARO_TEST_CHROMIUM`, or one of the usual places), it opens a page on a site of the test's domain list, and the ally decrypts the flag: medium, with the app, the title and the reduced address;
 - logging out ends the agent, and nothing is reported for two minutes after. This is done twice, with a login in between that shares GNOME's screen with no dialog. The first time logind drops the session and the desktop ends at the same moment; the second time the desktop is gone 15 seconds before logind says so. Each time the test sees that the X server or compositor, the portal, PipeWire and the session bus have really ended.
 
 ```sh
@@ -775,7 +782,7 @@ Layer 1 (BLOCKING.md §8) is `crates/faro-service/src/runtime/dns`: an OS-indepe
 | top level | `schema`, the service's version and pid, when it started, when the report was made, the `phase`, `log_file`, the log it writes (`pkg_layout::SERVICE_LOG` for the packaged service, `null` when it logs to stderr), and the enrolled instance's `instance_name` and `instance_url` |
 | `sessions` | each interactive session: account, at the screen, agent connected and its version, capture target, unmonitored (an `unmonitored_user_session` was raised) |
 | `capture` | `state` (`active`, `idle`, `locked`, `asleep`, `paused`, `login_window`, `no_agent`, `not_started`, `stopped`), the target's account, the last attempt and success, failures in a row and the last failure's reason (`permission denied: screen_recording`), and with `paused`, when the member's pause ends (`paused_until_ms`) |
-| `permissions` | Screen Recording and Accessibility, as the capture target's agent last reported them, and for which account |
+| `permissions` | Screen Recording and Accessibility, as the capture target's agent last reported them, and for which account. On Linux they are called "Screen sharing" and "Browser addresses (accessibility)", the second on or off for the session |
 | `detection` | the image model and the domain list in use, each `packaged` or `update_channel`, or why there is none (`image model (missing)`, `no domain list installed`), and `thresholds`: `default`, `lowered` (with the values) or `ignored`, what the service did with `[dev_thresholds]` at start. `status` prints its `Thresholds:` line from the config file as it is now, and `--json` has that as the top-level `thresholds` |
 | `updates` | whether updates are on (or why not), the channel the instance named, the last check's time and result |
 | `health` | the last heartbeat state, counters since start, the newest event written and acknowledged, recipient and identity warnings, the last error, when the instance last answered a heartbeat (`last_contact_ms`), since when it can't be reached (`unreachable_since_ms`: a network error or a 5xx; any other answer clears it), and how far the computer's clock is off the instance's (`clock_skew_ms`, computer minus instance), set at each heartbeat only beyond `ClockGuard`'s 10 minutes ([A wrong clock](#a-wrong-clock)); `status` lists it under Warnings |
@@ -835,7 +842,7 @@ The person is told once the clock is off by more than `ClockGuard`'s threshold (
 |---|---|
 | `README.txt` | what the report is, when it was made, what was taken out |
 | `status.txt`, `status.json` | `faro-service status` and `status --json` ([The service status](#the-service-status)) |
-| `permissions.txt` | Screen Recording and Accessibility, as the capture target's agent last reported them |
+| `permissions.txt` | Screen Recording and Accessibility (on Linux: screen sharing and browser addresses), as the capture target's agent last reported them |
 | `system.txt` | the versions of this `faro-service`, the running service, each connected agent and `Faro Agent.app`; `sw_vers`; the hardware model, architecture, processor, memory, Rosetta and boot time (`sysctl`); `df -h / /Library` |
 | `launchd.txt` | `launchctl print` of `system/org.faro-project.service`, `system/org.faro-project.update` and `gui/<uid>/org.faro-project.agent`, cut to the job's state (`state`, `pid`, `runs`, `last exit code`, …, `LAUNCHD_KEYS`; never its environment), and whether any Faro job is disabled (`launchctl print-disabled`) |
 | `package.txt` | `pkgutil --pkg-info org.faro-project.pkg` (the receipt), `codesign -dv` of `faro-service` and `Faro Agent.app`, and the two launchd plists |
