@@ -101,6 +101,10 @@ reworded)
     packaged=/usr/share/applications/$faro
     key=X-KDE-DBUS-Restricted-Interfaces
     mine='[Desktop Entry]\nType=Application\nName=Mine\nExec='
+    # Links to the program, whose names say nothing of it.
+    links=$HOME/links
+    mkdir -p "$links"
+    for name in plain 'q"y' $'t\ty' é; do ln -s "$probe" "$links/$name"; done
     # Of two entries for one program KWin takes either. So there are twenty
     # beside the package's, and other ones until KWin takes one of them.
     beside() {
@@ -114,13 +118,22 @@ reworded)
             deep) mkdir -p "$own/a/b/c/d/e" && f=$own/a/b/c/d/e/$1-$n.desktop; printf "$mine$probe\n" ;;
             escaped) printf "$mine"; printf '%s\n' "${probe//e/\\x65}" ;;
             variable) printf "[Desktop Entry]\nName=Mine\nExec[\$e]=${probe/probe/pr\$\{NOPE\}obe}\n" ;;
+            # A link, in a line that is easily read otherwise than KDE does.
+            "empty word") printf "$mine\"\" $links/plain\n" ;;
+            "three quotes") printf "$mine$links/q\"\"\"y\n" ;;
+            tab) printf "$mine"; printf '"%s/t\\ty"\n' "$links" ;;
+            bytes) printf "$mine"; printf '%s/\\xc3\\xa9\n' "$links" ;;
+            "carriage return") printf "$mine$links/pl\rain\n" ;;
+            # KWin runs in / here.
+            relative) printf "$mine${links#/}/plain\n" ;;
             service) f=$data/kservices5/$1-$n.desktop; printf "[Desktop Entry]\nType=Service\nServiceTypes=Application\nName=$1-$n\nExec=$probe\n" ;;
             esac > "$R/entry"
             mv "$R/entry" "$f"
         done
     }
     for how in copy NotShowIn separator "second group" subdirectory \
-        quotes heading undeleted large deep escaped variable service; do
+        quotes heading undeleted large deep escaped variable service \
+        "empty word" "three quotes" tab bytes "carriage return" relative; do
         for try in 1 2 3 4 5; do
             rm -rf "$own" "$data/kservices5" && mkdir -p "$own/org.faro" "$data/kservices5"
             case $how in
