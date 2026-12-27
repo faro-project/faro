@@ -14,9 +14,10 @@
 //! * no app was known for more than [`UNKNOWN`] because the script didn't
 //!   run, with KWin there and answering all the while,
 //!
-//! and that it is over after ten minutes without either. A KWin that leaves
-//! the bus or doesn't answer isn't the script's doing: it starts the count
-//! of unknown time again.
+//! and that it is over once the script has run for ten minutes without either.
+//! A KWin that leaves the bus or doesn't answer isn't the script's doing: it
+//! starts the count of unknown time again. Nor is it the end of anything:
+//! while no script speaks, nothing is said to be back.
 //!
 //! # Windows kept out of captures
 //!
@@ -84,21 +85,22 @@ pub struct ScriptRule {
     unknown: VecDeque<(Duration, Duration)>,
     /// Since when it doesn't run now.
     since: Option<Duration>,
-    /// Since when there was nothing to complain about.
-    quiet_since: Duration,
+    /// Since when the script has run undisturbed. `None`: it doesn't, or
+    /// KWin isn't there to run it.
+    quiet_since: Option<Duration>,
     /// What was said last. An agent that starts also says `BackOn` once, for
     /// what an earlier one said.
     said: Option<Said>,
 }
 
 impl ScriptRule {
-    pub fn new(limits: Limits, now: Duration) -> ScriptRule {
+    pub fn new(limits: Limits) -> ScriptRule {
         ScriptRule {
             limits,
             endings: VecDeque::new(),
             unknown: VecDeque::new(),
             since: None,
-            quiet_since: now,
+            quiet_since: None,
             said: None,
         }
     }
@@ -113,15 +115,16 @@ impl ScriptRule {
         if let Some(since) = self.since.take() {
             if now > since {
                 self.unknown.push_back((since, now));
-                self.quiet_since = now;
+                self.quiet_since = None;
             }
         }
+        self.quiet_since.get_or_insert(now);
     }
 
     /// The script fell silent, and KWin answers.
     pub fn silent(&mut self, now: Duration) {
         self.endings.push_back(now);
-        self.quiet_since = now;
+        self.quiet_since = None;
         self.starts(now);
     }
 
@@ -129,6 +132,7 @@ impl ScriptRule {
     pub fn no_kwin(&mut self) {
         self.since = None;
         self.unknown.clear();
+        self.quiet_since = None;
     }
 
     /// What there is to say at `now`.
@@ -144,12 +148,13 @@ impl ScriptRule {
             .map(|(a, b)| b.saturating_sub(a.max(from)))
             .sum();
         let off = self.endings.len() >= self.limits.endings || unknown > self.limits.unknown;
-        if self.since.is_some_and(|since| since < now) {
-            self.quiet_since = now;
-        }
+        let quiet = self
+            .quiet_since
+            .filter(|_| self.since.is_none())
+            .is_some_and(|since| now.saturating_sub(since) >= self.limits.window);
         let say = if off {
             Said::Off
-        } else if now.saturating_sub(self.quiet_since) >= self.limits.window {
+        } else if quiet {
             Said::BackOn
         } else {
             return None;
@@ -281,7 +286,7 @@ mod backend {
         pub(crate) fn new(limits: Limits, facts: SessionFacts) -> Tamper {
             Tamper {
                 state: Arc::new(Mutex::new(State {
-                    rule: ScriptRule::new(limits, facts.time_in_use()),
+                    rule: ScriptRule::new(limits),
                     kwin: Version::default(),
                     hidden: None,
                 })),
@@ -456,7 +461,7 @@ mod tests {
     }
 
     fn rule() -> ScriptRule {
-        ScriptRule::new(Limits::default(), s(0))
+        ScriptRule::new(Limits::default())
     }
 
     #[test]
@@ -519,6 +524,50 @@ mod tests {
             assert_eq!(r.look(s(n * 100 + 99)), None, "{n}");
             r.no_kwin();
         }
+    }
+
+    #[test]
+    fn nothing_is_back_on_while_no_script_runs() {
+        let mut r = rule();
+        r.starts(s(0));
+        r.speaks(s(1));
+        for at in [60, 120, 180] {
+            r.silent(s(at));
+            r.speaks(s(at + 1));
+        }
+        assert_eq!(r.look(s(181)), Some(Said::Off));
+        // KWin goes, isn't believed, or doesn't answer, for hours.
+        for at in (190..10_000).step_by(60) {
+            r.no_kwin();
+            assert_eq!(r.look(s(at)), None, "{at}");
+        }
+        // One comes, and the ten minutes start when its script speaks.
+        r.starts(s(10_000));
+        assert_eq!(r.look(s(10_000)), None);
+        r.speaks(s(10_001));
+        assert_eq!(r.look(s(10_600)), None);
+        assert_eq!(r.look(s(10_601)), Some(Said::BackOn));
+    }
+
+    #[test]
+    fn a_new_agent_without_a_kwin_says_nothing() {
+        let mut r = rule();
+        for at in (0..10_000).step_by(60) {
+            r.no_kwin();
+            assert_eq!(r.look(s(at)), None, "{at}");
+        }
+    }
+
+    /// Stopped and running again behind a lock, where the time stands still.
+    #[test]
+    fn a_lock_does_not_start_the_ten_minutes_again() {
+        let mut r = rule();
+        r.starts(s(0));
+        r.speaks(s(1));
+        r.starts(s(500));
+        assert_eq!(r.look(s(500)), None);
+        r.speaks(s(500));
+        assert_eq!(r.look(s(601)), Some(Said::BackOn));
     }
 
     #[test]

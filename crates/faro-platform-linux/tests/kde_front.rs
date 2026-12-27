@@ -435,6 +435,40 @@ fn a_script_that_never_runs_is_reported_but_not_a_kwin_that_is_gone() {
     });
 }
 
+/// Off, and then KWin goes: nobody knows of a script that runs again.
+#[test]
+fn a_script_is_not_back_while_there_is_no_kwin() {
+    let Some(bus) = Bus::start() else { return };
+    let kwin = FakeKwin::start(&bus, Vec::new());
+    kwin.front("kate", "org.kde.kate", "Diary", "");
+    kwin.with(|s| s.mute = true);
+    let mut b = backend(&bus, |o| {
+        o.first_word = Duration::from_millis(100);
+        o.limits = LIMITS;
+    });
+    wait_until("a script that says nothing is reported", || {
+        b.tamper.poll() == [script_off()]
+    });
+    drop(kwin);
+    let gone = std::time::Instant::now();
+    while gone.elapsed() < LIMITS.window + Duration::from_secs(2) {
+        assert_eq!(b.tamper.poll(), []);
+        assert_eq!(b.tamper.poll_restored(), []);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let kwin = FakeKwin::start(&bus, Vec::new());
+    kwin.front("kate", "org.kde.kate", "Diary", "");
+    b.wait_for("Diary");
+    assert_eq!(b.tamper.poll_restored(), []);
+    let mut back = Vec::new();
+    wait_until("it is back", || {
+        assert_eq!(b.tamper.poll(), []);
+        back = b.tamper.poll_restored();
+        !back.is_empty()
+    });
+    assert_eq!(back, [script_off()]);
+}
+
 /// Behind a lock nobody needs the app, and nothing of it counts.
 #[test]
 fn a_script_that_stops_behind_a_lock_is_not_reported() {
