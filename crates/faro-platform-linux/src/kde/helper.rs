@@ -49,6 +49,7 @@ use super::client;
 use super::proto::{self, KwinError, Screen, MAX_ANSWER};
 use crate::child::Running;
 use crate::pixels::Scaled;
+use crate::procfs::without_deleted;
 
 /// The hidden subcommand of `faro-agent` that is the helper.
 pub const SUBCOMMAND: &str = "kwin-capture";
@@ -71,11 +72,24 @@ pub struct Helper {
     pub bus_address: Option<String>,
 }
 
+/// This program, as the kernel names it.
+const THIS_PROGRAM: &str = "/proc/self/exe";
+
+/// The file to start in place of [`THIS_PROGRAM`], which `link` says is at a
+/// name: that name, when the file there is another one now (`NAME (deleted)`).
+/// An update replaces the agent's file while the agent runs. A helper started
+/// from the old file would be `NAME (deleted)` for KWin as well, which no
+/// desktop file names.
+fn after_an_update(link: &str) -> Option<PathBuf> {
+    let name = without_deleted(link);
+    (name.len() < link.len()).then(|| name.into())
+}
+
 impl Default for Helper {
     /// This program again: KWin must find the file its desktop file names.
     fn default() -> Self {
         Helper {
-            program: "/proc/self/exe".into(),
+            program: THIS_PROGRAM.into(),
             args: vec![SUBCOMMAND.into()],
             bus_address: None,
         }
@@ -83,6 +97,20 @@ impl Default for Helper {
 }
 
 impl Helper {
+    /// The file to run. An error when this program's is gone: the package was
+    /// removed, or is being replaced this moment. That is a failed capture,
+    /// and no reason to ask the member for the screen.
+    fn file(&self) -> std::io::Result<PathBuf> {
+        if self.program.as_os_str() != THIS_PROGRAM {
+            return Ok(self.program.clone());
+        }
+        let link = std::fs::read_link(THIS_PROGRAM)?;
+        match link.to_str().and_then(after_an_update) {
+            Some(new) => std::fs::metadata(&new).map(|_| new),
+            None => Ok(self.program.clone()),
+        }
+    }
+
     fn start(
         &self,
         kwin: &str,
@@ -92,7 +120,7 @@ impl Helper {
         pixels: &OwnedFd,
     ) -> std::io::Result<Running> {
         let keep = [answer.as_raw_fd(), pixels.as_raw_fd()];
-        let mut command = Command::new(&self.program);
+        let mut command = Command::new(self.file()?);
         command
             .args(&self.args)
             .env(KWIN, kwin)
@@ -208,6 +236,7 @@ pub fn run() -> ExitCode {
         name,
         position,
         size,
+        also: Vec::new(),
     };
     let (Some(answer), Some(pixels)) = (inherited(ANSWER_FD), inherited(PIXELS_FD)) else {
         return ExitCode::FAILURE;
@@ -233,5 +262,25 @@ pub fn run() -> ExitCode {
     match std::fs::File::from(answer).write_all(line.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_updated_program_is_started_from_its_new_file() {
+        let agent = "/usr/lib/faro/faro-agent";
+        assert_eq!(after_an_update(agent), None);
+        assert_eq!(
+            after_an_update(&format!("{agent} (deleted)")),
+            Some(agent.into())
+        );
+        // The file as it is: nothing of it is looked up twice.
+        assert_eq!(
+            Helper::default().file().unwrap(),
+            PathBuf::from(THIS_PROGRAM)
+        );
     }
 }

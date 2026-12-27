@@ -136,6 +136,9 @@ pub fn position_id((x, y): (i32, i32)) -> u32 {
 pub struct Output {
     /// Where it is, as in [`Stream::position`].
     pub position: (i32, i32),
+    /// Its size there; `None` where the portal always says where a stream is
+    /// (GNOME), and nobody needs it.
+    pub size: Option<(i32, i32)>,
     /// Which monitors show it: a number for each one's maker, model and
     /// serial number.
     pub monitors: Vec<u64>,
@@ -146,6 +149,8 @@ pub struct Output {
 pub struct Shown {
     /// Where the portal said it is.
     pub position: Option<(i32, i32)>,
+    /// What the portal said of its size.
+    pub size: Option<(i32, i32)>,
     /// The monitors that were there when the share was opened; `None` when
     /// that isn't known.
     pub monitors: Option<Vec<u64>>,
@@ -159,6 +164,7 @@ impl Shown {
             .iter()
             .map(|s| Shown {
                 position: s.position,
+                size: s.size,
                 monitors: at(s.position).map(|o| o.monitors.clone()),
             })
             .collect()
@@ -184,8 +190,10 @@ pub struct Compared {
 /// number (some have none) are told apart by where they were. A stream
 /// whose monitor was never known is taken for whatever is at its place.
 ///
-/// A portal that gives no positions can only be counted: more outputs than
-/// streams leaves the surplus unshared, without saying which.
+/// A portal that gives no positions, as KDE's before Plasma 6, is compared by
+/// the sizes ([`left_out_by_size`]). Where those aren't known either the
+/// streams can only be counted: more outputs than streams leaves the surplus
+/// unshared, without saying which. Then no stream counts as gone.
 pub fn compare(outputs: &[Output], shown: &[Shown]) -> Compared {
     let mut distinct: Vec<&Output> = Vec::new();
     for o in outputs {
@@ -194,13 +202,13 @@ pub fn compare(outputs: &[Output], shown: &[Shown]) -> Compared {
         }
     }
     if shown.iter().any(|s| s.position.is_none()) {
+        let left_out = match distinct.iter().map(|o| o.size).collect::<Option<Vec<_>>>() {
+            Some(sizes) => left_out_by_size(&distinct, &sizes, shown),
+            None => distinct.split_off(shown.len().min(distinct.len())),
+        };
         return Compared {
             gone: vec![false; shown.len()],
-            left_out: distinct
-                .iter()
-                .skip(shown.len())
-                .map(|o| position_id(o.position))
-                .collect(),
+            left_out: left_out.iter().map(|o| position_id(o.position)).collect(),
         };
     }
     let mut gone = vec![true; shown.len()];
@@ -236,6 +244,50 @@ pub fn compare(outputs: &[Output], shown: &[Shown]) -> Compared {
     Compared { gone, left_out }
 }
 
+/// The outputs that no stream shows, when a stream may come without its place.
+///
+/// Of KDE's portal (from the source of 5.27.11 and 6.7.5): before Plasma 6 it
+/// gives each stream's size only. There, and in Plasma 6 for these two alone,
+/// one entry of its dialog is the whole desktop as one stream, and in Plasma 6
+/// another is a part of it that the person draws. All call themselves
+/// monitors. So a stream with no place shows every output when it is as large
+/// as all of them together, else one output of its size, else (a part) none:
+/// a monitor of which only a corner is shared is left out.
+///
+/// Of several outputs of one size it can't tell which is missing, only that
+/// one is.
+fn left_out_by_size<'a>(
+    outputs: &[&'a Output],
+    sizes: &[(i32, i32)],
+    shown: &[Shown],
+) -> Vec<&'a Output> {
+    let edge = |of: &dyn Fn(&Output, (i32, i32)) -> i32, far: bool| {
+        let edges = outputs.iter().zip(sizes).map(|(o, s)| of(o, *s));
+        if far { edges.max() } else { edges.min() }.unwrap_or(0)
+    };
+    let whole = (
+        edge(&|o, s| o.position.0.saturating_add(s.0), true)
+            .saturating_sub(edge(&|o, _| o.position.0, false)),
+        edge(&|o, s| o.position.1.saturating_add(s.1), true)
+            .saturating_sub(edge(&|o, _| o.position.1, false)),
+    );
+    let mut taken: Vec<bool> = outputs
+        .iter()
+        .map(|o| shown.iter().any(|s| s.position == Some(o.position)))
+        .collect();
+    for s in shown.iter().filter(|s| s.position.is_none()) {
+        if s.size == Some(whole) {
+            return Vec::new();
+        }
+        let free = (0..taken.len()).find(|i| !taken[*i] && s.size.is_none_or(|w| w == sizes[*i]));
+        if let Some(i) = free {
+            taken[i] = true;
+        }
+    }
+    let left = outputs.iter().zip(&taken).filter(|(_, taken)| !**taken);
+    left.map(|(o, _)| *o).collect()
+}
+
 /// The streams of an answer the agent reads: the monitors, at most
 /// [`MAX_STREAMS`], each node once.
 pub fn usable(streams: &[Stream]) -> Vec<Stream> {
@@ -269,8 +321,63 @@ mod tests {
     fn output(position: (i32, i32), monitor: u64) -> Output {
         Output {
             position,
+            size: None,
             monitors: vec![monitor],
         }
+    }
+
+    #[test]
+    fn without_places_the_sizes_say_what_is_left_out() {
+        let screen = |x, w, h| Output {
+            size: Some((w, h)),
+            ..output((x, 0), x as u64)
+        };
+        let of = |sizes: &[(i32, i32)]| -> Vec<Stream> {
+            let sized = |(i, s): (usize, &(i32, i32))| Stream {
+                size: Some(*s),
+                ..stream(i as u32, None)
+            };
+            sizes.iter().enumerate().map(sized).collect()
+        };
+        let outputs = [
+            screen(0, 1600, 900),
+            screen(1600, 1280, 1024),
+            screen(2880, 1280, 1024),
+        ];
+        let left = |streams: &[Stream]| {
+            let c = compare(&outputs, &Shown::of(streams, Some(&outputs)));
+            assert!(!c.gone.contains(&true));
+            c.left_out
+        };
+        let id = |i: usize| position_id(outputs[i].position);
+        let (a, b) = ((1600, 900), (1280, 1024));
+        assert_eq!(left(&of(&[a, b, b])), Vec::<u32>::new());
+        // The one that is missing, not the last.
+        assert_eq!(left(&of(&[b, b])), [id(0)]);
+        // One of two alike.
+        assert_eq!(left(&of(&[a, b])), [id(2)]);
+        // The whole desktop as one stream.
+        assert_eq!(left(&of(&[(4160, 1024)])), Vec::<u32>::new());
+        // A corner of it, as many as there are screens.
+        assert_eq!(left(&of(&[a, b, (300, 200)])), [id(2)]);
+        // Plasma 6: places for the monitors, none for a part.
+        let mut mixed = of(&[b, (300, 200)]);
+        mixed[0].position = Some((2880, 0));
+        assert_eq!(left(&mixed), [id(0), id(1)]);
+        // A stream that says nothing of itself counts for one.
+        let mut unsaid = of(&[a, b, b]);
+        unsaid[2].size = None;
+        assert_eq!(left(&unsaid), Vec::<u32>::new());
+        // One screen, and no screens.
+        let one = &outputs[..1];
+        assert_eq!(
+            compare(one, &Shown::of(&of(&[a]), None)).left_out,
+            Vec::<u32>::new()
+        );
+        assert_eq!(
+            compare(&[], &Shown::of(&of(&[a]), None)).left_out,
+            Vec::<u32>::new()
+        );
     }
 
     #[test]
@@ -289,6 +396,7 @@ mod tests {
         // Mirrored monitors are one output, and one stream is all of it.
         let mirrored = Output {
             position: (0, 0),
+            size: None,
             monitors: vec![7, 8],
         };
         let one = now(std::slice::from_ref(&mirrored), &[left]);

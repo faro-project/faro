@@ -17,6 +17,7 @@ use faro_platform::{
     Frame, PermissionState, PlatformError, RestoreTokens, ScreenCapture, TamperSignal,
     TamperSignals, DISPLAY_FAIL_AFTER,
 };
+use faro_platform_linux::kde::allowed::Files;
 use faro_platform_linux::kde::helper::Helper;
 use faro_platform_linux::kde::proto::{self, Image};
 use faro_platform_linux::kde::{agent_capture, KdeCapture, KdeTamper, Options};
@@ -108,15 +109,35 @@ fn two_screens() -> Vec<FakeScreen> {
     ]
 }
 
+const LEFT: Monitor = Monitor {
+    node: 40,
+    position: (0, 0),
+    size: (1600, 900),
+};
+const RIGHT: Monitor = Monitor {
+    node: 41,
+    position: (1600, 0),
+    size: (1280, 1024),
+};
+
 fn portal(bus: &Bus) -> FakePortal {
-    FakePortal::start(
-        bus,
-        &[Monitor {
-            node: 40,
-            position: (0, 0),
-            size: (1600, 900),
-        }],
-    )
+    FakePortal::start(bus, &[LEFT])
+}
+
+const FAILING: TamperSignal = TamperSignal::CaptureFailing {
+    consecutive_failures: DISPLAY_FAIL_AFTER,
+    one_display: true,
+};
+const MONITOR_BACK: TamperSignal = TamperSignal::CaptureFailing {
+    consecutive_failures: 0,
+    one_display: true,
+};
+
+fn permission() -> TamperSignal {
+    TamperSignal::PermissionRevoked {
+        permission: "kwin_screenshot".into(),
+        never_granted: false,
+    }
 }
 
 fn frames(c: &mut KdeCapture) -> Vec<Frame> {
@@ -168,24 +189,14 @@ fn a_screen_that_fails_is_reported_and_never_black() {
         assert_eq!(got.len(), 1);
         assert_eq!(pixel(&got[0], 100, 200), [200, 30, 10, 255]);
     }
-    assert_eq!(
-        tamper.poll(),
-        vec![TamperSignal::CaptureFailing {
-            consecutive_failures: DISPLAY_FAIL_AFTER,
-            one_display: true,
-        }]
-    );
+    assert_eq!(tamper.poll(), [FAILING]);
+    // KWin lets the agent see the screen, whatever was said before it came.
+    assert_eq!(tamper.poll_restored(), [permission()]);
     assert_eq!(tamper.poll_restored(), []);
     // It works again, and then a third screen is plugged in.
     kwin.behave(1, Behaviour::Paint);
     assert_eq!(frames(&mut c).len(), 2);
-    assert_eq!(
-        tamper.poll_restored(),
-        [TamperSignal::CaptureFailing {
-            consecutive_failures: 0,
-            one_display: true,
-        }]
-    );
+    assert_eq!(tamper.poll_restored(), [MONITOR_BACK]);
     kwin.with(|s| {
         s.screens
             .push(FakeScreen::new("DP-2", (2880, 0), (800, 600), RED))
@@ -242,7 +253,7 @@ fn a_kwin_that_says_nothing_does_not_hang_a_capture() {
     let kwin = FakeKwin::start(&bus, two_screens());
     let (mut c, mut tamper) = backend(&bus, |o| {
         o.picture_limit = Duration::from_millis(1500);
-        o.round_limit = Duration::from_millis(2500);
+        o.capture_limit = Duration::from_millis(2500);
     });
     for silence in [Behaviour::Silent, Behaviour::Stall] {
         kwin.behave(0, silence);
@@ -251,9 +262,9 @@ fn a_kwin_that_says_nothing_does_not_hang_a_capture() {
         let e = c.capture_all_displays().unwrap_err();
         assert!(matches!(e, PlatformError::Os(_)), "{silence:?}: {e}");
         assert!(e.to_string().contains("in time"), "{silence:?}: {e}");
-        // The round's limit, not both pictures' added up.
+        // One picture's limit: both are asked for at once.
         let took = started.elapsed();
-        assert!(took < Duration::from_millis(2900), "{silence:?}: {took:?}");
+        assert!(took < Duration::from_millis(2400), "{silence:?}: {took:?}");
     }
     // One silent screen doesn't cost the other its picture.
     kwin.behave(1, Behaviour::Paint);
@@ -273,7 +284,7 @@ fn a_still_screen_is_captured_after_a_lock() {
     let kwin = FakeKwin::start(&bus, two_screens());
     let (mut c, mut tamper) = backend(&bus, |o| {
         o.picture_limit = Duration::from_secs(3);
-        o.round_limit = Duration::from_secs(7);
+        o.capture_limit = Duration::from_secs(7);
     });
     // Drawn as usual: nothing more is asked for.
     assert_eq!(frames(&mut c).len(), 2);
@@ -308,7 +319,7 @@ fn a_refusal_brings_in_the_portal_and_kwin_takes_over_again() {
         Err(PlatformError::Unavailable(e)) => assert!(e.contains("refuses"), "{e}"),
         other => panic!("{other:?}"),
     }
-    assert_eq!(kwin.with(|s| s.callers.len()), 2);
+    assert_eq!(kwin.with(|s| s.callers.len()), 2 * 2, "each screen, twice");
     assert!(!c.uses_portal());
     assert_eq!(portal.with(|s| s.shares), 0);
     // The second goes through the portal.
@@ -423,4 +434,251 @@ fn a_helper_that_does_nothing_is_a_failed_capture() {
         );
         assert!(!c.uses_portal());
     }
+}
+
+/// Every monitor unplugged, or switched off and gone from its connector: no
+/// fault of KWin's, so nobody is asked to share a screen.
+#[test]
+fn no_screen_at_all_never_brings_in_the_portal() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = portal(&bus);
+    let kwin = FakeKwin::start(&bus, vec![]);
+    let (mut c, mut tamper) = backend(&bus, |_| ());
+    for _ in 0..4 {
+        match c.capture_all_displays() {
+            Err(PlatformError::Os(e)) => assert!(e.contains("no screen is in use"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(!c.uses_portal());
+    assert_eq!(portal.with(|s| s.shares), 0);
+    kwin.with(|s| s.screens = two_screens());
+    assert_eq!(frames(&mut c).len(), 2);
+    assert!(tamper.poll().is_empty());
+}
+
+#[test]
+fn a_headset_that_is_listed_is_neither_captured_nor_failing() {
+    let Some(bus) = Bus::start() else { return };
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.behave(1, Behaviour::Headset);
+    let (mut c, mut tamper) = backend(&bus, |_| ());
+    for _ in 0..DISPLAY_FAIL_AFTER + 1 {
+        let got = frames(&mut c);
+        assert_eq!(got.len(), 1);
+        assert_eq!(pixel(&got[0], 100, 200), [200, 30, 10, 255]);
+    }
+    // Asked twice each time: it might just have gone.
+    assert_eq!(kwin.with(|s| s.callers.len()), 3 * 4);
+    assert!(tamper.poll().is_empty());
+    assert!(!c.uses_portal());
+}
+
+/// Plasma 6 captures only one of the screens that show the same.
+#[test]
+fn a_mirrored_screen_is_captured_by_the_name_that_works() {
+    let Some(bus) = Bus::start() else { return };
+    let kwin = FakeKwin::start(
+        &bus,
+        vec![
+            FakeScreen::new("HDMI-A-1", (0, 0), (1600, 900), BLUE),
+            FakeScreen::new("eDP-1", (0, 0), (1600, 900), RED),
+        ],
+    );
+    kwin.behave(0, Behaviour::Headset);
+    let (mut c, mut tamper) = backend(&bus, |_| ());
+    let got = frames(&mut c);
+    assert_eq!(got.len(), 1);
+    assert_eq!(pixel(&got[0], 100, 200), [200, 30, 10, 255]);
+    assert!(tamper.poll().is_empty());
+}
+
+/// The service waits fifteen seconds for all of a capture, so what is slow in
+/// it can't be added up.
+#[test]
+fn one_limit_holds_for_the_whole_capture() {
+    let Some(bus) = Bus::start() else { return };
+    let mut screens = two_screens();
+    for i in 0..3 {
+        let place = (2880 + 640 * i, 0);
+        screens.push(FakeScreen::new(&format!("DP-{i}"), place, (640, 480), RED));
+    }
+    let kwin = FakeKwin::start(&bus, screens);
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.picture_limit = Duration::from_millis(1500);
+        o.capture_limit = Duration::from_millis(2500);
+    });
+    // Four of five say nothing. The last is asked as soon as the first.
+    for i in 0..4 {
+        kwin.behave(i, Behaviour::Silent);
+    }
+    for _ in 0..DISPLAY_FAIL_AFTER {
+        let started = Instant::now();
+        assert_eq!(frames(&mut c).len(), 1);
+        assert!(started.elapsed() < Duration::from_millis(2500));
+    }
+    assert_eq!(tamper.poll().len(), 4);
+    // With no time left, no screen has been asked, and none has failed.
+    for i in 0..4 {
+        kwin.behave(i, Behaviour::Paint);
+    }
+    let (mut c, mut tamper) = backend(&bus, |o| o.capture_limit = Duration::ZERO);
+    for _ in 0..DISPLAY_FAIL_AFTER {
+        assert!(c.capture_all_displays().is_err());
+    }
+    assert!(tamper.poll().is_empty());
+    assert!(!c.uses_portal());
+}
+
+/// A KWin that says nothing while the share works takes no capture away.
+#[test]
+fn the_share_is_read_before_kwin_is_tried() {
+    let Some(bus) = Bus::start() else { return };
+    let _portal = portal(&bus);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.with(|s| s.allowed = false);
+    let (mut c, _tamper) = backend(&bus, |o| {
+        o.kwin_again_every = Duration::ZERO;
+        o.try_limit = Duration::from_millis(500);
+    });
+    assert!(c.capture_all_displays().is_err());
+    wait_until("the portal captures", || {
+        c.capture_all_displays().is_ok_and(|f| came_from_portal(&f))
+    });
+    kwin.with(|s| s.allowed = true);
+    kwin.behave(0, Behaviour::Silent);
+    kwin.behave(1, Behaviour::Silent);
+    let started = Instant::now();
+    assert!(came_from_portal(&frames(&mut c)));
+    assert!(started.elapsed() < Duration::from_millis(1500));
+}
+
+/// What the portal gives when KWin refuses, compared with KWin's own list.
+#[test]
+fn a_monitor_left_out_of_the_share_is_reported() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = portal(&bus);
+    // As KDE's portal is before Plasma 6.
+    portal.with(|s| s.no_positions = true);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.with(|s| s.allowed = false);
+    let address: Arc<str> = bus.address.as_str().into();
+    let me = std::env::current_exe().expect("this program");
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.portal = Box::new(move || portal::Options {
+            bus_address: Some(address.to_string()),
+            helper: portal_helper(),
+            reader: Box::new(|_, nodes| {
+                Ok(Box::new(PlainReader(nodes.len())) as Box<dyn FrameReader>)
+            }),
+            outputs: portal::Outputs::Kwin(vec![me.clone()]),
+            outputs_check_every: Duration::from_millis(100),
+            new_monitor_after: Duration::from_secs(600),
+            ..portal::Options::default()
+        });
+    });
+    assert!(c.capture_all_displays().is_err());
+    wait_until("the portal captures", || {
+        c.capture_all_displays().is_ok_and(|f| came_from_portal(&f))
+    });
+    for _ in 0..DISPLAY_FAIL_AFTER {
+        assert!(came_from_portal(&frames(&mut c)));
+    }
+    let reported = tamper.poll();
+    assert!(
+        matches!(
+            reported[..],
+            [TamperSignal::CaptureFailing {
+                one_display: true,
+                ..
+            }]
+        ),
+        "{reported:?}"
+    );
+    assert!(!tamper.poll_restored().contains(&MONITOR_BACK));
+    // It is unplugged: nothing is left out any more.
+    kwin.with(|s| s.screens.pop());
+    wait_until("the monitor's report is over", || {
+        assert!(came_from_portal(&frames(&mut c)));
+        tamper.poll_restored().contains(&MONITOR_BACK)
+    });
+    // KWin's list can't be had: nothing is said of it.
+    kwin.with(|s| s.support = Some("KWin Support Information:\n".into()));
+    for _ in 0..DISPLAY_FAIL_AFTER + 1 {
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(came_from_portal(&frames(&mut c)));
+    }
+    assert_eq!(tamper.poll(), []);
+}
+
+/// A share that shows less is over for allies when KWin takes over again.
+#[test]
+fn a_report_of_the_shares_ends_when_kwin_captures_all() {
+    let Some(bus) = Bus::start() else { return };
+    let _portal = FakePortal::start(&bus, &[LEFT, RIGHT]);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.kwin_again_every = Duration::from_millis(300);
+    });
+    assert_eq!(frames(&mut c).len(), 2);
+    assert_eq!(tamper.poll_restored(), [MONITOR_BACK, permission()]);
+    kwin.with(|s| s.allowed = false);
+    assert!(c.capture_all_displays().is_err());
+    wait_until("the portal captures", || c.capture_all_displays().is_ok());
+    kwin.with(|s| s.allowed = true);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(frames(&mut c).len(), 2);
+    assert!(!c.uses_portal());
+    tamper.poll_restored();
+    assert_eq!(frames(&mut c).len(), 2);
+    assert_eq!(tamper.poll_restored(), [MONITOR_BACK]);
+}
+
+/// The member's own desktop file stands in the way of Faro's.
+#[test]
+fn a_permission_the_member_took_away_is_reported() {
+    let Some(bus) = Bus::start() else { return };
+    let _portal = portal(&bus);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.with(|s| s.allowed = false);
+    let dir = tempfile::tempdir().expect("a directory");
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("own")).unwrap();
+    std::fs::write(at("agent"), "").unwrap();
+    let text = format!(
+        "[Desktop Entry]\nExec={}\n{}={}\n",
+        at("agent").display(),
+        proto::RESTRICTED_KEY,
+        proto::SHOT_INTERFACE
+    );
+    std::fs::write(at("faro.desktop"), &text).unwrap();
+    let files = Files {
+        desktop_file: at("faro.desktop"),
+        program: at("agent"),
+        members: vec![at("own")],
+    };
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.files = files;
+        o.kwin_again_every = Duration::ZERO;
+    });
+    // Refused, for no reason of the member's: as just after an install.
+    for _ in 0..3 {
+        let _ = c.capture_all_displays();
+    }
+    assert!(c.uses_portal());
+    assert_eq!(tamper.poll(), []);
+    std::fs::write(at("own/faro.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
+    let _ = c.capture_all_displays();
+    assert_eq!(tamper.poll(), [permission()]);
+    // Once, and not over when the file goes: KWin has to give a picture.
+    let _ = c.capture_all_displays();
+    std::fs::remove_file(at("own/faro.desktop")).unwrap();
+    let _ = c.capture_all_displays();
+    assert_eq!(tamper.poll(), []);
+    assert!(!tamper.poll_restored().contains(&permission()));
+    kwin.with(|s| s.allowed = true);
+    assert_eq!(frames(&mut c).len(), 2);
+    assert_eq!(tamper.poll_restored(), [permission()]);
+    assert_eq!(frames(&mut c).len(), 2);
+    assert_eq!(tamper.poll(), []);
 }

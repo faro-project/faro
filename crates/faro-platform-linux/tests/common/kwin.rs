@@ -46,6 +46,9 @@ pub enum Behaviour {
     Claim(Image),
     /// The error KWin gives when a screen goes away meanwhile.
     Cancel,
+    /// Listed, and no such screen when a picture of it is asked for: a
+    /// headset for virtual reality.
+    Headset,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +230,9 @@ impl ScreenShot2 {
             Behaviour::Claim(i) => image = i,
             Behaviour::Cancel => {
                 return Err(ShotError::Cancelled("Screenshot got cancelled".into()))
+            }
+            Behaviour::Headset => {
+                return Err(ShotError::InvalidScreen("Invalid screen requested".into()))
             }
         }
         std::thread::spawn(move || {

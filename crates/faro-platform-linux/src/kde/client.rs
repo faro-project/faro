@@ -87,11 +87,20 @@ pub async fn find_process(
         .get_name_owner(name)
         .await
         .map_err(|_| KwinError::Unusable("KWin isn't on the session bus".into()))?;
-    let pid = bus
-        .get_connection_unix_process_id(BusName::from(owner.clone()))
-        .await
-        .map_err(|e| KwinError::Failed(format!("KWin's process: {e}")))?;
-    if !is_program(&process(pid), programs) {
+    let its_pid = async || {
+        bus.get_connection_unix_process_id(BusName::from(owner.clone()))
+            .await
+            .map_err(|e| KwinError::Failed(format!("KWin's process: {e}")))
+    };
+    let pid = its_pid().await?;
+    let started = crate::procfs::start_time(pid);
+    let is_kwin = is_program(&process(pid), programs);
+    // The number may have gone to another process since the bus gave it. It
+    // hasn't when the connection is still there and the process no newer.
+    if its_pid().await? != pid || started.is_none() || crate::procfs::start_time(pid) != started {
+        return Err(KwinError::Failed("KWin's process ended".into()));
+    }
+    if !is_kwin {
         return Err(KwinError::Unusable(NOT_KWIN.into()));
     }
     Ok((owner, pid))
@@ -104,8 +113,8 @@ pub fn started_by(kwin: u32, parent: u32, wrappers: &[PathBuf]) -> bool {
         && is_program(&process(parent), wrappers)
 }
 
-/// The session's screens, from KWin's description of itself.
-pub async fn screens(conn: &zbus::Connection, kwin: &str) -> Result<Vec<Screen>, KwinError> {
+/// KWin's description of itself.
+pub async fn support(conn: &zbus::Connection, kwin: &str) -> Result<String, KwinError> {
     let reply = conn
         .call_method(
             Some(kwin),
@@ -116,12 +125,14 @@ pub async fn screens(conn: &zbus::Connection, kwin: &str) -> Result<Vec<Screen>,
         )
         .await
         .map_err(|e| error("supportInformation", &e))?;
-    let body = reply.body();
-    let text: &str = body
-        .deserialize()
-        .map_err(|e| KwinError::Unusable(format!("supportInformation: {e}")))?;
+    let text = reply.body().deserialize();
+    text.map_err(|e| KwinError::Unusable(format!("supportInformation: {e}")))
+}
+
+/// The session's screens, from KWin's description of itself.
+pub async fn screens(conn: &zbus::Connection, kwin: &str) -> Result<Vec<Screen>, KwinError> {
     // A list Faro can't read stays unreadable: another version of KWin.
-    proto::screens(text).map_err(|e| KwinError::Unusable(e.into()))
+    proto::screens(&support(conn, kwin).await?).map_err(|e| KwinError::Unusable(e.into()))
 }
 
 fn number(results: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, KwinError> {

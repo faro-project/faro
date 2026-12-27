@@ -34,6 +34,8 @@
 //!   --repeat N         rounds (default 3)
 //!   --interval SECS    seconds between rounds (default 2)
 //!   --bus ADDRESS      a session bus other than the session's own
+//!   --kwin-again SECS  how often KWin is tried while the portal is in use
+//!                      (default: ten minutes, as the agent does)
 //!   --front SECS       capture nothing; for this long, print the app in
 //!                      front each time it changes, and the length of its
 //!                      window's title
@@ -85,7 +87,7 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use faro_platform::{ForegroundInfo, Frame, RestoreTokens, ScreenCapture, TamperSignals};
-    use faro_platform_linux::kde::{agent_capture, front, Options};
+    use faro_platform_linux::kde::{agent_capture, front, Options, KWIN_PROGRAMS};
     use faro_platform_linux::session::{self, LogindSessionState};
     use faro_platform_linux::{integrity, portal, SessionKind};
 
@@ -95,6 +97,7 @@ mod probe {
         bus: Option<String>,
         front: Option<Duration>,
         titles: bool,
+        kwin_again: Option<Duration>,
     }
 
     fn parse_args() -> Result<Args, String> {
@@ -104,6 +107,7 @@ mod probe {
             bus: None,
             front: None,
             titles: false,
+            kwin_again: None,
         };
         let seconds = |text: String, name: &str| {
             text.parse::<f64>()
@@ -123,6 +127,9 @@ mod probe {
                 "--interval" => a.interval = seconds(value("--interval")?, "--interval")?,
                 "--front" => a.front = Some(seconds(value("--front")?, "--front")?),
                 "--titles" => a.titles = true,
+                "--kwin-again" => {
+                    a.kwin_again = Some(seconds(value("--kwin-again")?, "--kwin-again")?)
+                }
                 "--bus" => a.bus = Some(value("--bus")?),
                 other => return Err(format!("unknown option {other}")),
             }
@@ -143,6 +150,18 @@ mod probe {
         }
         let total = total.max(1);
         (100.0 * lit as f64 / total as f64, sum.map(|s| s / total))
+    }
+
+    /// What the agent would report, and what is over.
+    fn say_tamper(tamper: &mut dyn TamperSignals) {
+        for (what, signals) in [
+            ("tamper", tamper.poll()),
+            ("restored", tamper.poll_restored()),
+        ] {
+            if !signals.is_empty() {
+                println!("  {what}: {signals:?}");
+            }
+        }
     }
 
     /// What the agent would say is in front, each time it changes.
@@ -199,9 +218,15 @@ mod probe {
         let mut options = Options::default();
         options.helper.bus_address.clone_from(&args.bus);
         options.bus_address.clone_from(&args.bus);
+        // The desktop file this probe needs names the probe.
+        options.files.program = std::env::current_exe().map_err(|e| e.to_string())?;
+        if let Some(every) = args.kwin_again {
+            options.kwin_again_every = every;
+        }
         let bus = args.bus.clone();
         options.portal = Box::new(move || portal::Options {
             bus_address: bus.clone(),
+            outputs: portal::Outputs::Kwin(KWIN_PROGRAMS.iter().map(Into::into).collect()),
             ..portal::Options::default()
         });
         let tokens = RestoreTokens::new();
@@ -241,10 +266,7 @@ mod probe {
                 Err(e) => println!("  capture FAILED after {took:.1} ms (asking {from}): {e}"),
             }
             println!("  permission: {:?}", capture.permission_state());
-            let signals = tamper.poll();
-            if !signals.is_empty() {
-                println!("  tamper: {signals:?}");
-            }
+            say_tamper(&mut tamper);
         }
         Ok(())
     }

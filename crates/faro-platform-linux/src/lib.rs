@@ -166,6 +166,9 @@ impl LinuxPlatform {
                         facts: facts.clone(),
                         desktop: Desktop::Kde.label().to_owned(),
                         setup_file: agent_log::beside(portal::setup::FILE),
+                        outputs: portal::Outputs::Kwin(
+                            kde::KWIN_PROGRAMS.iter().map(Into::into).collect(),
+                        ),
                         ..portal::Options::default()
                     }),
                     ..kde::Options::default()

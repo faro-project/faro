@@ -35,7 +35,7 @@ zbus.workspace = true
 # The version in the GNOME Shell extension's metadata.json.
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # The X11 backend (LINUX.md §6.1, §7): the X protocol in Rust, with no C
 # library to link, so the agent needs no libxcb at build or run time.
 # MIT-SHM for capture, RandR for the monitors, the screen saver extension

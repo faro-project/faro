@@ -341,7 +341,8 @@ impl Info {
 pub use backend::{agent_foreground, GnomeForeground, GnomeTamper, Options};
 #[cfg(target_os = "linux")]
 pub(crate) use backend::{
-    bus_answers, no_such_connection, shell, Layout, Monitors, DISPLAY_CONFIG, DISPLAY_CONFIG_PATH,
+    bus_answers, hash_of, no_such_connection, shell, Layout, Monitors, DISPLAY_CONFIG,
+    DISPLAY_CONFIG_PATH,
 };
 
 #[cfg(target_os = "linux")]
@@ -563,12 +564,15 @@ mod backend {
     /// its place. A number that stays the same from one version of Faro to
     /// the next, and names no hardware in the file it is kept in.
     fn identity((_, vendor, product, serial): &MonitorSpec) -> u64 {
+        hash_of([vendor, product, serial])
+    }
+
+    /// FNV-1a of some words.
+    pub(crate) fn hash_of<const N: usize>(words: [&String; N]) -> u64 {
         let of = |hash: u64, byte: u8| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        [vendor, product, serial]
-            .into_iter()
-            .fold(0xcbf2_9ce4_8422_2325, |hash, part| {
-                of(part.bytes().fold(hash, of), 0)
-            })
+        words.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, part| {
+            of(part.bytes().fold(hash, of), 0)
+        })
     }
 
     /// Asks the system's own GNOME Shell where the session's monitors are,
@@ -680,6 +684,7 @@ mod backend {
                     .iter()
                     .map(|m| Output {
                         position: (m.0, m.1),
+                        size: None,
                         monitors: m.5.iter().map(identity).collect(),
                     })
                     .collect(),

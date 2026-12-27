@@ -83,10 +83,12 @@ impl Displays {
             .collect()
     }
 
-    /// There are screens, and every one is off. One that can't be switched
-    /// off is on: someone may be looking at it.
+    /// Nobody can see the desktop: every screen is off, or there is none (all
+    /// are unplugged, or a monitor that was switched off has left its
+    /// connector). A screen that can't be switched off is on: someone may be
+    /// looking at it.
     pub fn all_dark(&self) -> bool {
-        !self.0.is_empty() && self.0.values().all(|d| d.dark)
+        self.0.values().all(|d| d.dark)
     }
 }
 
@@ -97,7 +99,7 @@ mod tests {
     #[test]
     fn dark_is_when_every_screen_is_off() {
         let mut d = Displays::default();
-        assert!(!d.all_dark(), "no screens");
+        assert!(d.all_dark(), "no screens");
         for (id, name) in [(7, "eDP-1"), (9, "HDMI-A-1")] {
             d.added(id);
             d.named(id, name.into());
@@ -120,6 +122,7 @@ mod tests {
         assert!(!d.all_dark());
         d.removed(11);
         assert!(d.all_dark());
+        assert_eq!(d.dark().len(), 2);
         d.mode(7, 77);
         d.done(7);
         assert!(!d.all_dark());

@@ -37,24 +37,38 @@ fn first_user_namespace(uid_map: &str) -> bool {
     uid_map.split_whitespace().eq(["0", "0", "4294967295"])
 }
 
-/// Whether `process` runs one of `programs` (LINUX.md §5.4).
+/// `cap_sys_nice` and `cap_sys_resource`: the capabilities distributions put
+/// on `kwin_wayland`. Ubuntu 24.04 (KWin 5.27) has the second, Ubuntu 26.10
+/// (6.7) the first.
+const KWIN_CAPABILITIES: u64 = 1 << 23 | 1 << 24;
+
+/// Whether `process` runs one of `programs` (LINUX.md §5.4), as well as an
+/// ordinary user can tell.
 ///
 /// The file it runs decides, where the agent can see it. With KWin it
-/// usually can't: distributions give `kwin_wayland` a file capability
-/// (`cap_sys_resource` on Ubuntu 24.04), and the kernel shows an ordinary
-/// user nothing of a process that gained one, not even which file it
-/// runs. But then the capability itself says who it is. Only root can put
-/// one on a file, so a process of an ordinary user that holds one, in the
-/// computer's own user namespace, runs a file root chose; and its name is
-/// the program's. A program the member wrote and named `kwin_wayland`
-/// either shows its file or holds no capability.
+/// usually can't: `kwin_wayland` has a file capability
+/// ([`KWIN_CAPABILITIES`]), and the kernel shows an ordinary user nothing of
+/// a process that gained one, not even which file it runs. Then the
+/// capability has to speak for it. Only root can put one on a file, so a
+/// process of an ordinary user that holds one, in the computer's own user
+/// namespace, runs a file root chose. A program the member wrote and named
+/// `kwin_wayland` either shows its file or holds no capability.
+///
+/// **What this doesn't prove.** The name is not evidence: a program is called
+/// what the link it was started through is called. So another program of the
+/// system's that has these capabilities and no others passes when it is
+/// started through a link named `kwin_wayland`; a program with any other
+/// capability (`ping`, `dumpcap`) doesn't. Nor does it prove who talks: a
+/// member can take the name on the bus, hand the connection to a child and
+/// turn the process that made it into the real KWin. The service, which may
+/// read every process, has to be the one that is sure (§5.4).
 pub fn is_program(process: &Process, programs: &[PathBuf]) -> bool {
     if let Some(exe) = &process.exe {
         return programs.contains(exe);
     }
     process.exe_hidden
         && programs.iter().any(|p| comm_is(&process.comm, p))
-        && permitted(&process.status).is_some_and(|c| c != 0)
+        && permitted(&process.status).is_some_and(|c| c != 0 && c & !KWIN_CAPABILITIES == 0)
         && first_user_namespace(&process.uid_map)
 }
 
@@ -141,8 +155,18 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_file_needs_a_capability_only_root_can_give() {
+    fn a_hidden_file_needs_the_capabilities_kwin_is_given() {
         assert!(is_program(&kwin(), &programs()));
+        let holding = |caps: &str| Process {
+            status: kwin().status.replace("0000000001000000", caps),
+            ..kwin()
+        };
+        // Ubuntu 26.10's, and both.
+        assert!(is_program(&holding("0000000000800000"), &programs()));
+        assert!(is_program(&holding("0000000001800000"), &programs()));
+        // `ping` or `gst-ptp-helper` through a link called `kwin_wayland`.
+        assert!(!is_program(&holding("0000000000002000"), &programs()));
+        assert!(!is_program(&holding("0000000000801400"), &programs()));
         // A program that hides itself holds none.
         let hiding = Process {
             status: kwin()

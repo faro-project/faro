@@ -50,22 +50,22 @@
 //! | The dialog is back although a token was held | fails until answered | `wayland_token_lost`, once; where the desktop changed since the last good share, only after ten minutes ([`rules`]), in which the captures say that it did and the service doesn't count them |
 //! | Locked or asleep | the service asks for none; one asked for fails | |
 //! | A monitor's stream gives nothing while another does | the others; the share is made again at once, and then seldom ([`rules::MEND_AFTER`]) | `capture_failing` after [`faro_platform::DISPLAY_FAIL_AFTER`] rounds |
-//! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME) | the others, while a second share is asked for beside the first | `capture_failing`, the same way |
-//! | A shared monitor is unplugged (GNOME) | the others | |
+//! | A monitor of the session is in no stream (left out of the dialog, or plugged in since), where the desktop says which monitors there are ([`Outputs`]: GNOME, KDE) | the others, while a second share is asked for beside the first | `capture_failing`, the same way |
+//! | A shared monitor is unplugged (GNOME, KDE) | the others | |
 //! | The portal has no screen cast (the desktop has no backend for it, or it was switched off) | fails saying so | `unsupported_desktop`, once, after [`rules::NO_SCREEN_CAST_AFTER`]; the captures that fail say nothing more |
 //! | No portal, or it fails | fails saying why | the service's `capture_failing` when it lasts |
 //!
 //! **What this does not do yet.**
 //!
-//! * On KDE nothing says which monitors the session has, so a monitor
-//!   left out of the dialog, or unplugged, is not noticed there. One that
-//!   was reported for giving nothing counts as back only when it gives a
-//!   picture ([`faro_platform::Round::partial`]). And if the portal doesn't
-//!   say where the monitors are, as KDE's seems not to, one can't be told
-//!   from another at the next share: then it takes a picture of every
-//!   monitor shared, and of as many as there were
-//!   ([`faro_platform::Round::by_order`]). One swapped for another between
-//!   two shares passes for it.
+//! * KDE's portal doesn't always say where a shared monitor is: 5.27 never
+//!   does, and 6.7 not for a stream of the whole workspace or of a part the
+//!   member drew (read in its sources). A monitor left out is then told by
+//!   the streams' sizes, so one of two monitors of the same size is said to
+//!   be missing without saying which. One monitor can't be told from another
+//!   at the next share: one that was reported is back when there is a
+//!   picture of every monitor shared, and of as many as there were
+//!   ([`faro_platform::Round::by_order`]). One swapped for another of its
+//!   size between two shares passes for it.
 //! * Faro's own window explaining the dialog before it shows (task T16a):
 //!   a desktop notification stands in for it (`notice`).
 //! * The check of who owns the portal's name (§5.4, task T18).
@@ -124,7 +124,7 @@ mod backend {
     };
     use super::setup::Setup;
     use super::{proto, PERMISSION};
-    use crate::gnome::{Layout, Monitors};
+    use crate::gnome::{self, Layout};
     use crate::pixels::Scaled;
     use crate::session::{Moment, SessionFacts};
 
@@ -204,6 +204,32 @@ mod backend {
         /// GNOME: Mutter's `DisplayConfig`, from a process that runs one
         /// of these files.
         Mutter(Vec<std::path::PathBuf>),
+        /// KDE: the screens KWin lists, from a process that runs one of these
+        /// files.
+        Kwin(Vec<std::path::PathBuf>),
+    }
+
+    /// Whom to ask for them.
+    enum Monitors {
+        Mutter(gnome::Monitors),
+        Kwin(crate::kde::outputs::Screens),
+    }
+
+    impl Monitors {
+        async fn layout(&mut self) -> Result<Layout, String> {
+            match self {
+                Monitors::Mutter(shell) => shell.layout().await,
+                Monitors::Kwin(kwin) => kwin.layout().await,
+            }
+        }
+
+        /// The version of the shell, where a new one may forget the share.
+        async fn shell_version(&self) -> Option<String> {
+            match self {
+                Monitors::Mutter(shell) => shell.shell_version().await,
+                Monitors::Kwin(_) => None,
+            }
+        }
     }
 
     impl Default for Options {
@@ -423,14 +449,16 @@ mod backend {
         .ok()
     }
 
-    impl ScreenCapture for PortalCapture {
-        fn capture_all_displays(&mut self) -> Result<Vec<Frame>, PlatformError> {
+    impl PortalCapture {
+        /// [`ScreenCapture::capture_all_displays`], waiting no longer than
+        /// `limit` for a share that is on its way.
+        pub fn capture_within(&mut self, limit: Duration) -> Result<Vec<Frame>, PlatformError> {
             let mut state = self.shared.lock();
             if state.open.is_none() && std::mem::take(&mut state.retry_on_capture) {
                 state.restoring = true;
                 self.shared.wanted.send_modify(|n| *n += 1);
             }
-            let deadline = Instant::now() + RESTORE_WAIT;
+            let deadline = Instant::now() + limit.min(RESTORE_WAIT);
             // Behind a lock there is nothing to wait for.
             while state.open.is_none() && state.restoring && self.facts.now().in_use() {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -490,6 +518,12 @@ mod backend {
                 by_order: open.shown.iter().any(|s| s.position.is_none()),
             });
             Ok(frames)
+        }
+    }
+
+    impl ScreenCapture for PortalCapture {
+        fn capture_all_displays(&mut self) -> Result<Vec<Frame>, PlatformError> {
+            self.capture_within(RESTORE_WAIT)
         }
 
         fn permission_state(&self) -> PermissionState {
@@ -628,10 +662,16 @@ mod backend {
             Known {
                 monitors: match &options.outputs {
                     Outputs::NotChecked => None,
-                    Outputs::Mutter(shell_programs) => Some(Monitors::new(
+                    Outputs::Mutter(programs) => Some(Monitors::Mutter(gnome::Monitors::new(
                         options.bus_address.clone(),
-                        shell_programs.clone(),
-                    )),
+                        programs.clone(),
+                    ))),
+                    Outputs::Kwin(programs) => {
+                        Some(Monitors::Kwin(crate::kde::outputs::Screens::new(
+                            options.bus_address.clone(),
+                            programs.clone(),
+                        )))
+                    }
                 },
                 last: None,
                 shell: None,

@@ -208,7 +208,7 @@ pub struct State {
     pub version: u32,
     pub monitors: Vec<Monitor>,
     /// The streams come without the monitors' places, as KDE's portal
-    /// seems to give them.
+    /// gives them on Plasma 5.
     pub no_positions: bool,
     pub dialog: Dialog,
     /// `OpenPipeWireRemote` fails.

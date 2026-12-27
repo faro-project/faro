@@ -32,7 +32,7 @@ pub const MAX_SIDE: u32 = 16_384;
 pub const MAX_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 
 /// One of the session's screens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Screen {
     /// What KWin calls it, and `CaptureScreen` takes.
     pub name: String,
@@ -40,6 +40,9 @@ pub struct Screen {
     pub position: (i32, i32),
     /// Its size there.
     pub size: (i32, i32),
+    /// Other names for the same picture: screens that mirror it. Of those
+    /// KWin 6 captures only one, and its list doesn't say which.
+    pub also: Vec<String>,
 }
 
 /// A few pixels somewhere on `screen`, as x, y, width and height: another
@@ -59,14 +62,15 @@ pub fn spot(screen: &Screen, seed: u64) -> (i32, i32, u32, u32) {
     )
 }
 
-/// `1280,0,1920x1080`: x, y, width and height, as KWin writes them.
+/// `1280,0,1920x1080`: x, y, width and height, as KWin writes them. Both
+/// sides are 0 for a screen that KWin 6 doesn't use for the desktop.
 fn geometry(text: &str) -> Option<((i32, i32), (i32, i32))> {
     let mut parts = text.trim().splitn(3, ',');
     let x = parts.next()?.trim().parse().ok()?;
     let y = parts.next()?.trim().parse().ok()?;
     let (w, h) = parts.next()?.split_once('x')?;
     let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
-    (w > 0 && h > 0).then_some(((x, y), (w, h)))
+    ((w > 0 && h > 0) || (w, h) == (0, 0)).then_some(((x, y), (w, h)))
 }
 
 /// The enabled screens in KWin's `supportInformation` text, which is the
@@ -90,6 +94,15 @@ fn geometry(text: &str) -> Option<((i32, i32), (i32, i32))> {
 /// usable name or position: a list with a screen missing would leave that
 /// screen out of every capture without a word. Screens that show the same
 /// part of the desktop (mirrored) are one entry.
+///
+/// Empty when no screen is enabled: every monitor is unplugged, or one that
+/// was switched off has dropped off its connector. That is no fault of
+/// KWin's, and nothing the portal could help with.
+///
+/// A headset for virtual reality is listed like a screen, although KWin
+/// shows none of the desktop on it. KWin 6 gives it no size, and it is left
+/// out here; KWin 5 gives it one, and refuses to capture it
+/// ([`KwinError::NoSuchScreen`]).
 pub fn screens(support: &str) -> Result<Vec<Screen>, &'static str> {
     #[derive(Default)]
     struct Entry<'a> {
@@ -147,7 +160,12 @@ pub fn screens(support: &str) -> Result<Vec<Screen>, &'static str> {
             .geometry
             .and_then(geometry)
             .ok_or("KWin gives a screen no usable position")?;
-        if out.iter().any(|s| s.position == position && s.size == size) {
+        if size == (0, 0) {
+            continue;
+        }
+        let same = |s: &&mut Screen| s.position == position && s.size == size;
+        if let Some(shown) = out.iter_mut().find(same) {
+            shown.also.push(name.to_owned());
             continue;
         }
         if out.len() == MAX_SCREENS {
@@ -157,10 +175,8 @@ pub fn screens(support: &str) -> Result<Vec<Screen>, &'static str> {
             name: name.to_owned(),
             position,
             size,
+            also: Vec::new(),
         });
-    }
-    if out.is_empty() {
-        return Err("KWin lists no enabled screen");
     }
     Ok(out)
 }
@@ -253,15 +269,31 @@ impl Image {
 /// Why KWin gave no picture.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KwinError {
-    /// It won't, for as long as things stay as they are: it refuses this
-    /// program, it isn't there, or it has no such interface. What the
-    /// fallback is for ([`super::rules::Fallback`]).
+    /// It won't, for as long as things stay as they are: it isn't there, or
+    /// it has no such interface. What the fallback is for
+    /// ([`super::rules::Fallback`]).
     #[error("KWin can't be asked for the screen: {0}")]
     Unusable(String),
+    /// The same, because it doesn't let this program: no desktop file it
+    /// goes by names it.
+    #[error("KWin can't be asked for the screen: it refuses this program")]
+    Refused,
+    /// It has no screen of that name. The screen has just gone, or is one
+    /// KWin lists and never captures.
+    #[error("KWin gave no picture: it has no such screen")]
+    NoSuchScreen,
     /// This time it didn't: no answer in time, or a picture that can't be
     /// read. A failed capture.
     #[error("KWin gave no picture: {0}")]
     Failed(String),
+}
+
+impl KwinError {
+    /// KWin can't be asked at all: a round that ends so counts towards the
+    /// fallback.
+    pub fn turned_down(&self) -> bool {
+        matches!(self, KwinError::Unusable(_) | KwinError::Refused)
+    }
 }
 
 /// What an error KWin (or the bus, for it) answers a call with means.
@@ -269,7 +301,10 @@ pub fn call_error(what: &str, name: &str) -> KwinError {
     let ends = |all: &[&str]| all.iter().any(|end| name.ends_with(end));
     // `NoAuthorized` is how KWin spells it.
     if ends(&[".NoAuthorized", ".NotAuthorized", ".AccessDenied"]) {
-        return KwinError::Unusable("it refuses this program".into());
+        return KwinError::Refused;
+    }
+    if ends(&[".InvalidScreen"]) {
+        return KwinError::NoSuchScreen;
     }
     if ends(&[
         ".ServiceUnknown",
@@ -297,6 +332,8 @@ pub fn encode_answer(answer: &Result<Image, KwinError>) -> String {
     match answer {
         Ok(i) => format!("image {} {} {} {}\n", i.width, i.height, i.stride, i.format),
         Err(KwinError::Unusable(why)) => format!("unusable {}\n", words(why)),
+        Err(KwinError::Refused) => "refused -\n".into(),
+        Err(KwinError::NoSuchScreen) => "no-screen -\n".into(),
         Err(KwinError::Failed(why)) => format!("failed {}\n", words(why)),
     }
 }
@@ -324,6 +361,8 @@ pub fn decode_answer(line: &str) -> Result<Image, KwinError> {
             })
         }
         "unusable" => Err(KwinError::Unusable(rest.to_owned())),
+        "refused" => Err(KwinError::Refused),
+        "no-screen" => Err(KwinError::NoSuchScreen),
         "failed" => Err(KwinError::Failed(rest.to_owned())),
         _ => Err(bad()),
     }
@@ -352,12 +391,14 @@ mod tests {
                 Screen {
                     name: "Virtual-0".into(),
                     position: (0, 0),
-                    size: (1280, 720)
+                    size: (1280, 720),
+                    also: vec![],
                 },
                 Screen {
                     name: "Virtual-1".into(),
                     position: (-1280, 56),
-                    size: (1280, 1024)
+                    size: (1280, 1024),
+                    also: vec![],
                 },
             ]
         );
@@ -371,9 +412,9 @@ mod tests {
             ((5, 5), (3, 1)),
         ] {
             let screen = Screen {
-                name: String::new(),
                 position,
                 size,
+                ..Screen::default()
             };
             for seed in [0, 1, 1_273_000, u64::MAX] {
                 let (x, y, w, h) = spot(&screen, seed);
@@ -397,11 +438,8 @@ mod tests {
         assert!(with("-1280,56,1280x1024", "-1280,56").is_err());
         assert!(with("-1280,56,1280x1024", "-1280,56,0x1024").is_err());
         assert!(with("Enabled: 1\nGeometry: 0,0", "Geometry: 0,0").is_err());
-        // Every screen switched off.
-        assert!(with("Enabled: 1", "Enabled: 0").is_err());
         assert!(screens("").is_err());
         assert!(screens("Screens").is_err());
-        assert!(screens("Screens\n=======\n").is_err());
         let many: String = (0..=MAX_SCREENS)
             .map(|i| format!("Screen {i}:\n---\nName: V-{i}\nEnabled: 1\nGeometry: {i},0,9x9\n"))
             .collect();
@@ -409,9 +447,28 @@ mod tests {
     }
 
     #[test]
+    fn no_screen_in_use_is_an_empty_list() {
+        // Every monitor switched off or unplugged.
+        let off = SUPPORT.replace("Enabled: 1", "Enabled: 0");
+        assert_eq!(screens(&off), Ok(vec![]));
+        assert_eq!(
+            screens("Screens\n=======\nNumber of Screens: 0\n"),
+            Ok(vec![])
+        );
+        // A headset beside a monitor, as KWin 6 writes it.
+        let headset = SUPPORT.replace("-1280,56,1280x1024", "0,0,0x0");
+        let got = screens(&headset).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "Virtual-0");
+        assert_eq!(got[0].also, Vec::<String>::new());
+    }
+
+    #[test]
     fn mirrored_screens_are_one() {
         let same = SUPPORT.replace("-1280,56,1280x1024", "0,0,1280x720");
-        assert_eq!(screens(&same).unwrap().len(), 1);
+        let one = screens(&same).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].also, ["Virtual-1"]);
         // The same corner but another size shows something else.
         let other = SUPPORT.replace("-1280,56,1280x1024", "0,0,1920x1080");
         let got = screens(&other).unwrap();
@@ -487,8 +544,16 @@ mod tests {
 
     #[test]
     fn a_refusal_is_told_from_a_failure() {
-        let unusable = |n| matches!(call_error("CaptureScreen", n), KwinError::Unusable(_));
+        let unusable = |n| call_error("CaptureScreen", n).turned_down();
         assert!(unusable("org.kde.KWin.ScreenShot2.Error.NoAuthorized"));
+        assert_eq!(
+            call_error("", "org.kde.KWin.ScreenShot2.Error.NoAuthorized"),
+            KwinError::Refused
+        );
+        assert_eq!(
+            call_error("", "org.kde.KWin.ScreenShot2.Error.InvalidScreen"),
+            KwinError::NoSuchScreen
+        );
         assert!(unusable("org.freedesktop.DBus.Error.ServiceUnknown"));
         assert!(unusable("org.freedesktop.DBus.Error.UnknownObject"));
         assert!(!unusable("org.kde.KWin.ScreenShot2.Error.InvalidScreen"));
@@ -500,7 +565,9 @@ mod tests {
     fn the_helpers_answer_survives_the_trip() {
         for a in [
             Ok(image(1280, 720, 5120, 5)),
-            Err(KwinError::Unusable("it refuses this program".into())),
+            Err(KwinError::Unusable("it isn't there".into())),
+            Err(KwinError::Refused),
+            Err(KwinError::NoSuchScreen),
             Err(KwinError::Failed("no answer".into())),
         ] {
             let line = encode_answer(&a);
