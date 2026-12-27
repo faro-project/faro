@@ -67,8 +67,8 @@
 //! **What the agent reports.** Each failed round is a failed capture. A
 //! screen that fails [`faro_platform::DISPLAY_FAIL_AFTER`] times in a row
 //! while another is captured is `capture_failing`, as in the other
-//! backends. A KWin that refuses because of a desktop file in the member's
-//! own folder is `permission_revoked` for `kwin_screenshot` ([`allowed`]),
+//! backends. A KWin that refuses because of a desktop file or a link in the
+//! member's own folder is `permission_revoked` for `kwin_screenshot` ([`allowed`]),
 //! over when KWin gives a picture. The script's half: [`script`]. On the
 //! fallback, also what the portal backend reports, which KWin tells what
 //! monitors there are.
@@ -270,8 +270,12 @@ mod backend {
         search: Option<Search>,
     }
 
+    /// How long after its limit a search may still be reading its last file.
+    const SEARCH_ENDS_IN: Duration = Duration::from_secs(5);
+
     /// A search of the member's desktop files that is still going on.
     struct Search {
+        began: Instant,
         answer: mpsc::Receiver<Option<allowed::InTheWay>>,
         /// KWin has given a picture since it began, so that its answer is
         /// about a refusal that is over.
@@ -501,7 +505,7 @@ mod backend {
         fn refused(&mut self, deadline: Instant) {
             match self.in_the_way(until(deadline, self.options.search_limit)) {
                 Ok(Some(how)) => {
-                    tracing::warn!(?how, "KWin refuses Faro the screen, for a desktop file in this account's own folder takes the place of Faro's");
+                    tracing::warn!(?how, "KWin refuses Faro the screen: a desktop file or a link in this account's own folder takes the place of Faro's, or there is too much to look through");
                     lock(&self.noted).permission.taken_away();
                 }
                 Ok(None) => tracing::warn!("KWin refuses Faro the screen"),
@@ -516,17 +520,22 @@ mod backend {
         /// search that takes longer goes on, and its answer is taken the next
         /// time KWin refuses, unless KWin gave a picture in between: then
         /// another begins when that one has ended. So there is never more than
-        /// one.
+        /// one. It ends by itself after [`allowed::Files::limit`]. One that is
+        /// not back by then waits for a folder that doesn't answer, which
+        /// counts like one that can't be looked through.
         fn in_the_way(
             &mut self,
             limit: Duration,
         ) -> Result<Option<allowed::InTheWay>, mpsc::RecvTimeoutError> {
             use mpsc::RecvTimeoutError::Timeout;
             let end = Instant::now() + limit;
+            let hangs = |s: &Search| s.began.elapsed() > self.options.files.limit + SEARCH_ENDS_IN;
+            let endless = Ok(Some(allowed::InTheWay::Endless));
             if let Some(old) = self.search.take_if(|s| s.over) {
                 if old.answer.recv_timeout(limit) == Err(Timeout) {
+                    let hangs = hangs(&old);
                     self.search = Some(old);
-                    return Err(Timeout);
+                    return if hangs { endless } else { Err(Timeout) };
                 }
             }
             let search = self.search.take().unwrap_or_else(|| {
@@ -540,13 +549,16 @@ mod backend {
                     .name("faro-kwin-files".into())
                     .spawn(run);
                 Search {
+                    began: Instant::now(),
                     answer,
                     over: false,
                 }
             });
             let answer = search.answer.recv_timeout(until(end, limit));
             if answer == Err(Timeout) {
+                let hangs = hangs(&search);
                 self.search = Some(search);
+                return if hangs { endless } else { answer };
             }
             answer
         }
@@ -653,6 +665,38 @@ mod backend {
                 restored.extend(portal.poll_restored());
             }
             restored
+        }
+    }
+
+    #[cfg(test)]
+    mod search_tests {
+        use super::*;
+
+        /// A folder of the member's that never answers, such as a FUSE file
+        /// system whose program stopped, is no way to keep the refusal quiet.
+        #[test]
+        fn a_search_that_never_ends_counts() {
+            let options = Options::default();
+            let limit = options.files.limit;
+            let (mut capture, _tamper) = agent_capture(RestoreTokens::new(), options);
+            for over in [false, true] {
+                let mut ask = |age: Duration| {
+                    let (_found, answer) = mpsc::channel();
+                    capture.search = Some(Search {
+                        began: Instant::now().checked_sub(age).unwrap(),
+                        answer,
+                        over,
+                    });
+                    let answer = capture.in_the_way(Duration::ZERO);
+                    // It is still the only one.
+                    assert!(capture.search.is_some());
+                    answer
+                };
+                let soon = ask(Duration::ZERO);
+                assert_eq!(soon, Err(mpsc::RecvTimeoutError::Timeout));
+                let late = ask(limit + Duration::from_secs(6));
+                assert_eq!(late, Ok(Some(allowed::InTheWay::Endless)));
+            }
         }
     }
 }
