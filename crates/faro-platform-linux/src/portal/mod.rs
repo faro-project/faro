@@ -58,7 +58,9 @@
 //! **What this does not do yet.**
 //!
 //! * On KDE nothing says which monitors the session has, so a monitor
-//!   left out of the dialog, or unplugged, is not noticed there.
+//!   left out of the dialog, or unplugged, is not noticed there. One that
+//!   was reported for giving nothing counts as back only when it gives a
+//!   picture ([`faro_platform::Round::partial`]).
 //! * Faro's own window explaining the dialog before it shows (task T16a):
 //!   a desktop notification stands in for it (`notice`).
 //! * The check of who owns the portal's name (§5.4, task T18).

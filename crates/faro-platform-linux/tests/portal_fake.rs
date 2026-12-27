@@ -715,6 +715,39 @@ fn a_monitor_that_gives_nothing_is_reported_and_the_others_still_captured() {
     ));
 }
 
+/// Where the desktop doesn't say which monitors there are (KDE), one that was
+/// reported and is in no stream of the next share may still be there.
+#[test]
+fn a_reported_monitor_left_out_of_the_next_share_is_not_back() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT, RIGHT]);
+    let mut b = backend(&bus, None, |_| ());
+    b.wait_for(PermissionState::Granted);
+    b.reading.dark.lock().unwrap().push(42);
+    assert!(captures_until_failing(&mut b));
+
+    let share_again = |b: &mut Backend, monitors: &[Monitor], seen: &[u8]| {
+        portal.with(|s| {
+            s.monitors = monitors.to_vec();
+            s.valid_tokens.clear();
+        });
+        let before = b.reading.opened.load(Ordering::SeqCst);
+        portal.stop_sharing();
+        wait_until("another share", || {
+            b.reading.opened.load(Ordering::SeqCst) > before
+        });
+        assert_eq!(reds(&b.frames_soon()), seen);
+    };
+    b.reading.dark.lock().unwrap().clear();
+    share_again(&mut b, &[LEFT], &[41]);
+    assert_eq!(restored(&mut b), []);
+    assert!(!captures_until_failing(&mut b), "nor said again");
+    assert_eq!(restored(&mut b), []);
+
+    share_again(&mut b, &[LEFT, RIGHT], &[41, 42]);
+    assert_eq!(restored(&mut b), [monitor_back()]);
+}
+
 #[test]
 fn a_portal_that_fails_or_is_missing_is_not_a_denied_permission() {
     let Some(bus) = Bus::start() else { return };

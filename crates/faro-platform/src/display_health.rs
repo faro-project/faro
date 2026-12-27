@@ -15,7 +15,9 @@
 //! platform creates one [`DisplayHealth`] and hands a clone to each.
 //!
 //! It also says when that is over: when every display it reported gives
-//! frames again or is gone ([`DisplayHealth::take_restored`]). A new agent
+//! frames again or is gone ([`DisplayHealth::take_restored`]). Where the
+//! platform can't tell which displays there are, none counts as gone
+//! ([`Round::partial`]). A new agent
 //! doesn't know what the one before it reported, so the first time it sees
 //! that nothing is wrong it says so too. The service passes that on only
 //! where allies were told of one.
@@ -54,8 +56,9 @@ pub struct Round<'a> {
     /// Displays that are there and weren't asked (switched off): what was
     /// known of them stands.
     pub unasked: &'a [u32],
-    /// There may be displays that this round knows nothing of, so it can't
-    /// say that all is well.
+    /// There may be displays that this round knows nothing of. So it can't
+    /// say that all is well, and a display in none of the lists may still be
+    /// there: what was known of it stands, as if it were in `unasked`.
     pub partial: bool,
 }
 
@@ -90,7 +93,8 @@ impl DisplayHealth {
             return;
         }
         let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let gone = |id: &u32| !ok.contains(id) && !failed.contains(id) && !unasked.contains(id);
+        let named = |id: &u32| ok.contains(id) || failed.contains(id) || unasked.contains(id);
+        let gone = |id: &u32| !partial && !named(id);
         let was_reported = !st.reported.is_empty();
         st.failing.retain(|id, _| !gone(id));
         st.reported.retain(|id| !gone(id));
@@ -266,6 +270,33 @@ mod tests {
         assert_eq!((h.take_signals(), h.take_restored()), (vec![], vec![]));
         assert_eq!(told(&h, 5, &[1], &[2]), (0, 0), "still the same report");
         assert_eq!(told(&h, 1, &[1, 2], &[]), (0, 1));
+    }
+
+    #[test]
+    fn a_display_the_round_may_not_know_of_is_neither_gone_nor_back() {
+        let partial = |ok, failed| Round {
+            ok,
+            failed,
+            partial: true,
+            ..Round::default()
+        };
+        let known = Round {
+            ok: &[1],
+            ..Round::default()
+        };
+        // It is over when the display gives a frame, or when all displays
+        // are known and it isn't one of them.
+        for over in [partial(&[1, 2], &[]), known] {
+            let h = DisplayHealth::default();
+            for _ in 0..DISPLAY_FAIL_AFTER {
+                h.record_round(partial(&[1], &[2]));
+            }
+            assert_eq!(h.take_signals().len(), 1);
+            h.record_round(partial(&[1], &[]));
+            assert_eq!((h.take_signals(), h.take_restored()), (vec![], vec![]));
+            h.record_round(over);
+            assert_eq!(h.take_restored().len(), 1, "{over:?}");
+        }
     }
 
     #[test]
