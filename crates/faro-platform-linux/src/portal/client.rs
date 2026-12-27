@@ -68,12 +68,13 @@ fn failed(what: &str, e: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(format!("{what}: {e}"))
 }
 
-/// A D-Bus error from a call to the portal: a name nobody owns or an
-/// interface that isn't there means no portal; anything else is a failure.
 /// What `xdg-desktop-portal` (run: 1.18.4) answers when asked about an
 /// interface it doesn't have.
 const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
+/// A D-Bus error from a call to the portal: a name nobody owns is no portal,
+/// an interface or member that isn't there is no screen cast, and anything
+/// else is a failure.
 fn call_error(what: &str, e: zbus::Error) -> PortalError {
     // `zbus` keeps the bus's own errors apart from all others.
     let name = match &e {

@@ -378,13 +378,14 @@ The agent may send only the signals an agent observes; `integrity_failure` and t
 | Reported | Over when |
 |---|---|
 | `gnome_shell_extension`, `gnome_shell_extension_unavailable` | The extension answers the agent again. A lock, which switches it off and on, is neither |
-| `capture_failing` for one monitor | Every monitor that was reported gives a picture again, or is no longer there. A screen of KDE's that is off is neither. While GNOME can't say which monitors there are, a new agent says nothing |
+| `capture_failing` for one monitor | Every monitor that was reported gives a picture again, or is no longer there. A screen of KDE's that is off is neither. Where nothing says which monitors there are (KDE's portal always, GNOME until its shell has answered), only a picture counts, since a monitor that a new share leaves out may still be there; and a new agent says nothing |
 | `wayland_token_lost` | A share is open again; the approval alone isn't enough. Or a capture works in a session that needs no share (KDE through KWin, X11) |
 | `unsupported_desktop` | A capture works for the account, in whatever session. The service sees that itself |
 
 - **Over agents and restarts.** A new agent can't know what the one before it reported, so it says once of each what it finds in order. The service remembers, for each account, what allies were told is off, and passes on only the end of that. So an extension that is on again at the next login clears its alert, and an agent can't make up a "back on" for something nobody was told of. It can still say that something reported is over when it isn't, like anything else it says (§16).
 - **The last word is true.** Within a minute the same report again is left out as a repeat. So "back on" waits until the report is a minute old, and is dropped when it goes off again meanwhile. Something that comes and goes makes at most one of each in a minute.
-- **Not known:** an extension that was reported off stays so for allies when the member moves to KDE or X11 for good: no agent there sees it.
+- **Not known:** an extension that was reported off stays so for allies when the member moves to KDE or X11 for good: no agent there sees it. On KDE's portal a monitor that was reported stays so when it is unplugged, or when it has another place on the desktop at the next share (it is known by its place), or when the agent starts again before it is seen.
+- **Can be lost:** the end counts against the same limit as the signals (ten at once, then one every six seconds; `agent_tamper.rs`). One beyond it is dropped, and allies go on reading "off" until an agent starts anew and finds it in order.
 
 ### 8.2 What allies see, for the new uses
 
@@ -405,9 +406,9 @@ The agent may send only the signals an agent observes; `integrity_failure` and t
 **W1, `TamperSignal::UnsupportedDesktop { desktop: String }`** (`unsupported_desktop`; urgent, tamper-class; built 2026-12-27). A graphical session in which the agent can't capture at all, and says so by name:
 
 - **A Wayland desktop Faro has no backend for** (Hyprland, or one without a name): the agent says it when it starts.
-- **A desktop whose portal has no screen cast to offer** (`portal/rules.rs`): the portal answers and leaves the screen cast out, as `xdg-desktop-portal` does where no backend for it is installed or it was switched off in `portals.conf`. Said after a minute of use and three tries, since a login may still be under way. A portal that isn't there at all is not that: it stays `capture_failing`, for a member can keep it from starting.
+- **A desktop whose portal has no screen cast to offer** (`portal/rules.rs`): the portal answers and leaves the screen cast out, as `xdg-desktop-portal` does where no backend for it is installed or it was switched off in `portals.conf`. Said after a minute of use and three tries with no share in between, since a login or a restart of the portal may be under way. A portal that isn't there at all is not that: it stays `capture_failing`, for a member can keep it from starting.
 
-Never in a session with a backend, nor in one whose backend isn't built yet (sway until phase D: `capture_failing`).
+Never in a session where Faro's way to capture works, nor in one whose backend isn't built yet (sway until phase D: `capture_failing`).
 
 - **Once for each agent,** and then the captures that fail in that session say nothing more: one cause, one signal. It goes by the session, so another one of the same account reports as before, and a capture that works in it makes failures count again.
 - **`desktop`** is the name the service gave the agent (§8.4), `gnome` or `kde` for those two. The service cuts it to 64 bytes and takes out control characters and those that reorder text.
@@ -1066,6 +1067,7 @@ Built ahead of the spikes, on the owner's word, on a Windows computer: the Linux
 - **The real extension on GNOME,** `rigs/gnome-extension.sh` with `lock` and `switched`. `switched` failed once and passed the three times after it: the first time, the extension that had just been turned on again owned its name on the bus, but answered twice, five seconds apart, that it has no method `Watch`. Turned off and on sixty times more, it answered each time. The cause isn't known; the extension wasn't changed.
 - **The real portal without a screen cast:** `xdg-desktop-portal` 1.18.4 with no backend that has one, asked by the agent's own helper as `nobody`. It answers "invalid arguments" and not "unknown interface", which the agent first took for a failure of another kind.
 - **Tests:** the agent's loop, the backends against stand-ins for GNOME, the portal and KWin, X11 on Xvfb, and the service's core, as root and as `nobody`.
+- **After a check of it (2026-12-27),** two faults were seen against the stand-in portal and repaired. A portal without a screen cast for a moment at login, and again hours later, was taken for a desktop that can't be captured, although the share had worked in between: the count now starts over when a share opens. And where the desktop doesn't say which monitors there are, as on KDE's portal, a monitor that had been reported was said to be back when the next share left it out: now only its picture ends it. The new tests failed before and pass now, twelve times by themselves and eight times with the rest of `portal_fake.rs` as `nobody`. `rigs/gnome-share.sh` passed again with `unknown_token`, `left_out` and `plugged`; `linux_session.sh` was not run again. No real portal was seen to lose its screen cast for a moment, and KDE's portal was not run. The check ran `switched` six times more, and it passed each time; why it failed once is still not known.
 
 **Not run for this:** Hyprland, Sway or any other desktop that Faro doesn't support, whose name the test only borrows; a real logind, which is where the kind of session comes from (the test has its own stand-in); a KDE monitor that is lost and comes back, except against the stand-in KWin; a monitor that is really unplugged; Mac and Windows, whose code was only type-checked.
 
