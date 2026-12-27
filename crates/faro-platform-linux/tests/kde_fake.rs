@@ -353,7 +353,8 @@ fn a_refusal_that_passes_is_asked_again_at_once() {
     let (mut c, _tamper) = backend(&bus, |o| o.ask_again_after = Duration::from_secs(2));
     std::thread::scope(|s| {
         s.spawn(|| {
-            wait_until("the first refusal", || kwin.with(|s| !s.callers.is_empty()));
+            // Both screens are asked for at once.
+            wait_until("the first refusals", || kwin.with(|s| s.callers.len()) >= 2);
             kwin.with(|s| s.allowed = true);
         });
         assert_eq!(frames(&mut c).len(), 2);
