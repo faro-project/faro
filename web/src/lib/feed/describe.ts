@@ -446,7 +446,7 @@ export const KDE_SCRIPT_FIX =
 
 /** What the member does when a desktop file or a link of their own took KDE's permission from Faro. */
 export const KDE_SCREENSHOT_FIX =
-	'To fix it, the member deletes the desktop file for Faro in their own folder on that computer (usually in ~/.local/share/applications), or any link to Faro there, then logs out and in. Until then Faro asks to share the screen instead.';
+	'To fix it, the member deletes the desktop file for Faro in their own folder on that computer (usually in ~/.local/share/applications), or any link to Faro there, then logs out and in. If there is neither, a file or folder there may be too large for Faro to look through. Until then Faro asks to share the screen instead.';
 
 /** What the member does about a Linux desktop Faro can't see. */
 const UNSUPPORTED_DESKTOP_FIX =
