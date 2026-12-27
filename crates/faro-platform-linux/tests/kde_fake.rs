@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -635,15 +636,9 @@ fn a_report_of_the_shares_ends_when_kwin_captures_all() {
     assert_eq!(tamper.poll_restored(), [MONITOR_BACK]);
 }
 
-/// The member's own desktop file stands in the way of Faro's.
-#[test]
-fn a_permission_the_member_took_away_is_reported() {
-    let Some(bus) = Bus::start() else { return };
-    let _portal = portal(&bus);
-    let kwin = FakeKwin::start(&bus, two_screens());
-    kwin.with(|s| s.allowed = false);
-    let dir = tempfile::tempdir().expect("a directory");
-    let at = |name: &str| dir.path().join(name);
+/// A package's desktop file in `dir`, and a folder of the member's.
+fn desktop_files(dir: &Path) -> Files {
+    let at = |name: &str| dir.join(name);
     std::fs::create_dir_all(at("own")).unwrap();
     std::fs::write(at("agent"), "").unwrap();
     let text = format!(
@@ -653,11 +648,23 @@ fn a_permission_the_member_took_away_is_reported() {
         proto::SHOT_INTERFACE
     );
     std::fs::write(at("faro.desktop"), &text).unwrap();
-    let files = Files {
+    Files {
         desktop_file: at("faro.desktop"),
         program: at("agent"),
         members: vec![at("own")],
-    };
+    }
+}
+
+/// The member's own desktop file stands in the way of Faro's.
+#[test]
+fn a_permission_the_member_took_away_is_reported() {
+    let Some(bus) = Bus::start() else { return };
+    let _portal = portal(&bus);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.with(|s| s.allowed = false);
+    let dir = tempfile::tempdir().expect("a directory");
+    let at = |name: &str| dir.path().join(name);
+    let files = desktop_files(dir.path());
     let (mut c, mut tamper) = backend(&bus, |o| {
         o.files = files;
         o.kwin_again_every = Duration::ZERO;
@@ -682,4 +689,26 @@ fn a_permission_the_member_took_away_is_reported() {
     assert_eq!(tamper.poll_restored(), [permission()]);
     assert_eq!(frames(&mut c).len(), 2);
     assert_eq!(tamper.poll(), []);
+}
+
+/// Where the member's folder takes long to read, the captures don't wait,
+/// and what is found late is said at the next refusal.
+#[test]
+fn a_slow_search_of_the_members_files_still_counts() {
+    let Some(bus) = Bus::start() else { return };
+    let _portal = portal(&bus);
+    let kwin = FakeKwin::start(&bus, two_screens());
+    kwin.with(|s| s.allowed = false);
+    let dir = tempfile::tempdir().expect("a directory");
+    let files = desktop_files(dir.path());
+    std::fs::write(dir.path().join("own/faro.desktop"), "").unwrap();
+    let (mut c, mut tamper) = backend(&bus, |o| {
+        o.files = files;
+        o.search_limit = Duration::ZERO;
+        o.kwin_again_every = Duration::ZERO;
+    });
+    wait_until("the permission is reported", || {
+        let _ = c.capture_all_displays();
+        tamper.poll().contains(&permission())
+    });
 }

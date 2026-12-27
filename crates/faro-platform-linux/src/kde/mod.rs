@@ -74,8 +74,10 @@
 //! monitors there are.
 //!
 //! **After an update** the agent's program file is another one until the
-//! agent is started again. The helper is then the new file, as long as it is
-//! the system's; the agent never falls back because of it (see `helper`).
+//! agent is started again. The helper is then whatever file is at the old
+//! one's path now, where only root can put one once Faro is installed
+//! (`/usr/lib/faro`). That there is one is all that is checked. The agent
+//! never falls back because of it (see `helper`).
 //!
 //! **Limits.** The pictures have a time limit, as has the whole capture,
 //! below the service's own; the bytes
@@ -130,7 +132,7 @@ pub const KWIN_WRAPPERS: &[&str] = &["/usr/bin/kwin_wayland_wrapper"];
 mod backend {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
     use faro_platform::{
@@ -174,6 +176,8 @@ mod backend {
         pub watch: Option<Watch>,
         /// Which desktop files decide whether KWin lets the agent.
         pub files: allowed::Files,
+        /// How long a capture waits for them to be looked through.
+        pub search_limit: Duration,
         /// Set while captures come from the portal's share, for
         /// [`super::front::Options::shared`].
         pub shared: Arc<AtomicBool>,
@@ -193,6 +197,7 @@ mod backend {
                 portal: Box::new(portal::Options::default),
                 watch: None,
                 files: allowed::Files::default(),
+                search_limit: Duration::from_secs(2),
                 shared: Arc::default(),
             }
         }
@@ -262,6 +267,8 @@ mod backend {
         portal: Option<PortalCapture>,
         /// When KWin was last tried while the portal is in use.
         kwin_tried: Instant,
+        /// A search for the member's desktop files that is still going on.
+        search: Option<mpsc::Receiver<Option<allowed::InTheWay>>>,
     }
 
     /// The backend's tamper signals (module docs).
@@ -283,6 +290,7 @@ mod backend {
                 fallback: Fallback::default(),
                 portal: None,
                 kwin_tried: Instant::now(),
+                search: None,
             },
             KdeTamper { noted },
         )
@@ -483,14 +491,44 @@ mod backend {
 
         /// KWin has refused this program for good, as far as can be told. Say
         /// so where it is the member's doing.
-        fn refused(&self) {
-            match self.options.files.in_the_way() {
-                Some(how) => {
+        fn refused(&mut self, deadline: Instant) {
+            match self.in_the_way(until(deadline, self.options.search_limit)) {
+                Ok(Some(how)) => {
                     tracing::warn!(?how, "KWin refuses Faro the screen, for a desktop file in this account's own folder takes the place of Faro's");
                     lock(&self.noted).permission.taken_away();
                 }
-                None => tracing::warn!("KWin refuses Faro the screen"),
+                Ok(None) => tracing::warn!("KWin refuses Faro the screen"),
+                Err(_) => tracing::warn!(
+                    "KWin refuses Faro the screen; this account's own desktop files can't be read in time"
+                ),
             }
+        }
+
+        /// [`allowed::Files::in_the_way`], on a thread of its own: the files
+        /// are the member's, and may lie where reading them never ends. A
+        /// search that takes longer goes on, and its answer is taken the next
+        /// time KWin refuses. So there is never more than one.
+        fn in_the_way(
+            &mut self,
+            limit: Duration,
+        ) -> Result<Option<allowed::InTheWay>, mpsc::RecvTimeoutError> {
+            let search = self.search.take().unwrap_or_else(|| {
+                let (found, search) = mpsc::channel();
+                let files = self.options.files.clone();
+                let run = move || {
+                    let _ = found.send(files.in_the_way());
+                };
+                // Without a thread nobody answers, which is the error below.
+                let _ = std::thread::Builder::new()
+                    .name("faro-kwin-files".into())
+                    .spawn(run);
+                search
+            });
+            let answer = search.recv_timeout(limit);
+            if answer == Err(mpsc::RecvTimeoutError::Timeout) {
+                self.search = Some(search);
+            }
+            answer
         }
 
         fn use_portal(&mut self, why: &KwinError) {
@@ -535,7 +573,7 @@ mod backend {
                             return Err(PlatformError::Unavailable(e.to_string()));
                         }
                         if e == KwinError::Refused {
-                            self.refused();
+                            self.refused(deadline);
                         }
                         self.use_portal(&e);
                     }
@@ -550,14 +588,14 @@ mod backend {
             let shared = portal.capture_within(until(deadline, Duration::MAX));
             if self.kwin_tried.elapsed() >= self.options.kwin_again_every {
                 self.kwin_tried = Instant::now();
-                let deadline = deadline.min(Instant::now() + self.options.try_limit);
-                match self.ask_kwin(false, deadline) {
+                let soon = deadline.min(Instant::now() + self.options.try_limit);
+                match self.ask_kwin(false, soon) {
                     Ok(frames) => {
                         self.leave_portal();
                         self.kwin_gave();
                         return Ok(frames);
                     }
-                    Err(KwinError::Refused) => self.refused(),
+                    Err(KwinError::Refused) => self.refused(deadline),
                     Err(e) => tracing::debug!(why = %e, "KWin still gives no picture"),
                 }
             }
