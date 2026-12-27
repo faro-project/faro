@@ -2,12 +2,14 @@
 	// A decrypted daily report (ARCHITECTURE.md §6): activity timeline,
 	// counts by rating, flagged moments with their blurred thumbnails, and a
 	// health summary. Built on the device; the server never saw any of it.
-	import type { ActivityState, DailyReport } from '../types.ts';
+	import type { ActivityState, DailyReport, Platform } from '../types.ts';
 	import { dateTime, date, time } from '../format.ts';
 	import {
+		accountSessions,
 		categoryCounts,
 		categoryName,
 		describeReason,
+		describeSession,
 		describeTamper,
 		hostsByCategory,
 		IOS_LIMITS_NOTICE,
@@ -16,7 +18,7 @@
 	import { thumbnailUrl } from './feed.ts';
 	import Icon from '../ui/Icon.svelte';
 
-	let { report }: { report: DailyReport } = $props();
+	let { report, platform }: { report: DailyReport; platform?: Platform } = $props();
 
 	const STATE: Record<ActivityState, string> = {
 		active: 'In use',
@@ -33,6 +35,16 @@
 		report.counts.clean + report.counts.low + report.counts.medium + report.counts.high
 	);
 	let shownStates = $derived([...new Set(report.timeline.map((t) => t.state))]);
+
+	/** Linux: what kind of session each account was in. */
+	let sessions = $derived(accountSessions(report));
+
+	/** Whose span it is, and in what kind of session. */
+	function whose(t: DailyReport['timeline'][number]): string {
+		const parts = [t.account, t.account && t.session ? describeSession(t.session) : undefined];
+		const said = parts.filter(Boolean).join(', ');
+		return said ? ` (${said})` : '';
+	}
 
 	function momentText(f: DailyReport['flagged'][number]): string {
 		const parts = [f.reasons.map(describeReason).join('; ')];
@@ -76,9 +88,7 @@
 						class="span st-{t.state}"
 						style:left="{((t.start_ms - report.period_start_ms) / span) * 100}%"
 						style:width="{Math.max(0.3, ((t.end_ms - t.start_ms) / span) * 100)}%"
-						title="{STATE[t.state]}: {time(t.start_ms)}–{time(t.end_ms)}{t.account
-							? ` (${t.account})`
-							: ''}"
+						title="{STATE[t.state]}: {time(t.start_ms)}–{time(t.end_ms)}{whose(t)}"
 					></span>
 				{/each}
 			</div>
@@ -90,6 +100,13 @@
 					<li><span class="swatch st-{s}" aria-hidden="true"></span>{STATE[s]}</li>
 				{/each}
 			</ul>
+			{#if sessions.length}
+				<ul class="legend small" aria-label="Kind of desktop session">
+					{#each sessions as s (s.account)}
+						<li>{s.account}: {s.kinds.join(', ')}</li>
+					{/each}
+				</ul>
+			{/if}
 		{/if}
 	{/if}
 
@@ -247,12 +264,13 @@
 			{#each report.health.tamper as t, i (i)}
 				<li class="bad">
 					<Icon name="alert" /> <span class="t">{time(t.ts_ms)}</span>: {describeTamper(
-						t.signal
+						t.signal,
+						platform
 					)}{accountNote(t)}
 				</li>
 			{/each}
 			{#each report.health.context as t, i (i)}
-				<li><span class="t">{time(t.ts_ms)}</span>: {describeTamper(t.signal)}</li>
+				<li><span class="t">{time(t.ts_ms)}</span>: {describeTamper(t.signal, platform)}</li>
 			{/each}
 			{#if report.health.agent_restarts}<li>
 					Faro restarted {report.health.agent_restarts === 1

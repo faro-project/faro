@@ -7,6 +7,7 @@
 import type {
 	BlockedHost,
 	DailyReport,
+	DesktopSession,
 	EventBody,
 	EventKind,
 	FilterOffCause,
@@ -419,6 +420,86 @@ const RETENTION_NAME: Record<string, string> = {
 export const SCREEN_RECORDING_FIX =
 	'To fix it, the member opens System Settings → Privacy & Security → Screen & System Audio Recording on that computer and turns on Faro Agent. If it is already on (after Faro was reinstalled, for example), they remove it with the − button and add it again.';
 
+/**
+ * What the member does when a Wayland desktop no longer shares its screen with
+ * Faro: declined, stopped, or forgotten (docs/LINUX.md §6.5). The desktop asks,
+ * and Faro has it ask again by itself.
+ */
+export const SCREEN_SHARE_FIX =
+	'To fix it, the member answers yes when that computer asks whether to share the screen: they choose every screen and let the desktop remember it. Faro has it ask again after a while, and at the next login.';
+
+/** The same for one monitor there: the dialog lets them be chosen one by one. */
+export const ONE_MONITOR_FIX =
+	'If that computer asks whether to share the screen, the member chooses every screen.';
+
+/** What the member does when Faro's GNOME Shell extension was turned off. */
+export const GNOME_EXTENSION_FIX =
+	'To fix it, the member opens the Extensions app on that computer and turns on Faro.';
+
+/** And when it can't run: nobody turned it off. */
+export const GNOME_EXTENSION_UNAVAILABLE_FIX =
+	'Updating Faro, or logging out and in on that computer, may bring it back.';
+
+/** What the member does about a Linux desktop Faro can't see. */
+const UNSUPPORTED_DESKTOP_FIX =
+	'To fix it, the member logs in to a desktop that Faro can see: GNOME, KDE, or any session on X11.';
+
+/** The same where Faro can see that desktop, on other computers. */
+const DESKTOP_WITHOUT_SHARING_FIX =
+	"Faro can usually see this desktop. On that computer the desktop's screen sharing isn't installed or was switched off.";
+
+/** What the member can do about `s`, for the signals that have such a thing. */
+function fixFor(s: TamperSignal, platform?: Platform): string | undefined {
+	switch (s.signal) {
+		case 'permission_revoked':
+			if (s.permission === 'screen_recording') return SCREEN_RECORDING_FIX;
+			if (s.permission === 'screen_cast') return SCREEN_SHARE_FIX;
+			if (s.permission === 'gnome_shell_extension') return GNOME_EXTENSION_FIX;
+			if (s.permission === 'gnome_shell_extension_unavailable')
+				return GNOME_EXTENSION_UNAVAILABLE_FIX;
+			return undefined;
+		case 'wayland_token_lost':
+			return SCREEN_SHARE_FIX;
+		case 'capture_failing':
+			return s.one_display && platform === 'linux' ? ONE_MONITOR_FIX : undefined;
+		case 'unsupported_desktop':
+			return s.desktop === 'gnome' || s.desktop === 'kde'
+				? DESKTOP_WITHOUT_SHARING_FIX
+				: UNSUPPORTED_DESKTOP_FIX;
+	}
+	return undefined;
+}
+
+/** A Linux desktop's name for people; undefined when the computer has none. */
+function desktopName(desktop: string | undefined): string | undefined {
+	if (desktop === 'gnome') return 'GNOME';
+	if (desktop === 'kde') return 'KDE';
+	return desktop && desktop !== 'unknown' ? desktop : undefined;
+}
+
+/**
+ * The kind of a Linux desktop session: "GNOME on Wayland", "X11"
+ * (docs/LINUX.md §8.4). On X11 the desktop makes no difference to what Faro
+ * sees.
+ */
+export function describeSession(s: DesktopSession): string {
+	if (s.type === 'x11') return 'X11';
+	if (s.type !== 'wayland') return s.type;
+	const desktop = desktopName(s.desktop);
+	return desktop ? `${desktop} on Wayland` : 'Wayland';
+}
+
+/** The accounts of a report's timeline and the kinds of session each was in. */
+export function accountSessions(r: DailyReport): { account: string; kinds: string[] }[] {
+	const out = new Map<string, Set<string>>();
+	for (const t of r.timeline) {
+		if (!t.account || !t.session) continue;
+		const kinds = out.get(t.account) ?? new Set();
+		out.set(t.account, kinds.add(describeSession(t.session)));
+	}
+	return [...out].map(([account, kinds]) => ({ account, kinds: [...kinds] }));
+}
+
 /** Why an app might hide a window, so allies can judge a hidden-window alert. */
 export const HIDDEN_WINDOW_CONTEXT =
 	'Screenshots and screen recordings show whatever is behind such a window. Some apps do this on purpose, such as password managers, video players with copy protection and screen-sharing tools, but any app can, so it is also a way to get around Faro. The member was told on the computer too.';
@@ -442,8 +523,13 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 			return `Faro's Screen Time settings were changed on ${device}`;
 		if (s.signal === 'filter_bypassed')
 			return `A blocked site was opened on ${device} without going through Faro's web filter`;
+		if (s.signal === 'wayland_token_lost') return `Faro lost its access to the screen on ${device}`;
+		if (s.signal === 'unsupported_desktop')
+			return `Faro can't see the screen in this kind of desktop session on ${device}`;
+		if (s.signal === 'capture_failing' && s.one_display)
+			return `Faro can't see one of the monitors on ${device}`;
 	}
-	if (b.type === 'restored') return restoredTitle(b, device);
+	if (b.type === 'restored') return restoredTitle(b, device, platform);
 	if (b.type === 'blocked_summary') return `Websites were blocked on ${device}`;
 	if (b.type === 'shield_summary') return `Blocked apps were opened on ${device}`;
 	if (b.type === 'block_screen_summary') return `Blocked sites were opened on ${device}`;
@@ -465,6 +551,9 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 			return `Faro's GNOME Shell extension is off on ${device}`;
 		if (b.signal.permission === 'gnome_shell_extension_unavailable')
 			return `Faro's GNOME Shell extension can't run on ${device}`;
+		// What reads the browser's address there (docs/LINUX.md §8.2).
+		if (b.signal.permission === 'accessibility' && platform === 'linux')
+			return `Faro can no longer read the browser's address on ${device}`;
 		if (b.signal.permission === 'device_admin')
 			return `Faro's uninstall protection is being turned off on ${device}`;
 	}
@@ -472,9 +561,18 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 }
 
 /** What a `restored` body says is back, as a title. */
-function restoredTitle(b: Extract<EventBody, { type: 'restored' }>, device: string): string {
+function restoredTitle(
+	b: Extract<EventBody, { type: 'restored' }>,
+	device: string,
+	platform?: Platform
+): string {
 	if (b.signal === 'filter_off') return `${device}: Faro's web filter is back on`;
-	if (b.signal === 'capture_failing') return `${device}: Faro can see the screen again`;
+	if (b.signal === 'capture_failing')
+		return b.one_display
+			? `${device}: Faro can see every monitor again`
+			: `${device}: Faro can see the screen again`;
+	if (b.signal === 'wayland_token_lost' || b.signal === 'unsupported_desktop')
+		return `${device}: Faro can see the screen again`;
 	if (b.signal === 'screen_time_revoked') return `${device}: Screen Time protection is back on`;
 	if (b.signal === 'permission_revoked') {
 		if (b.permission === 'screen_recording') return `${device}: Screen Recording is back on`;
@@ -484,13 +582,16 @@ function restoredTitle(b: Extract<EventBody, { type: 'restored' }>, device: stri
 			return `${device}: Faro's GNOME Shell extension is back on`;
 		if (b.permission === 'gnome_shell_extension_unavailable')
 			return `${device}: Faro's GNOME Shell extension is running again`;
+		if (b.permission === 'accessibility' && platform === 'linux')
+			return `${device}: Faro can read the browser's address again`;
 		if (b.permission === 'accessibility') return `${device}: Accessibility is back on`;
 		if (b.permission === 'device_admin') return `${device}: Faro's uninstall protection is back on`;
 	}
 	return `${device}: monitoring resumed`;
 }
 
-export function describeTamper(s: TamperSignal): string {
+/** A tamper or context signal in a sentence. `platform` is the device's. */
+export function describeTamper(s: TamperSignal, platform?: Platform): string {
 	switch (s.signal) {
 		case 'permission_revoked':
 			if (screenRecordingOff(s))
@@ -510,11 +611,14 @@ export function describeTamper(s: TamperSignal): string {
 					: "Sharing the screen with Faro was declined or stopped, so it can't see the screen.";
 			// Linux on GNOME's Wayland session (docs/LINUX.md §7.1, §8.2).
 			if (s.permission === 'gnome_shell_extension')
-				return "Faro's GNOME Shell extension was turned off, so Faro can't see which app is in front or block websites there.";
+				return "Faro's GNOME Shell extension was turned off, so Faro can't see which app is in front there.";
 			// Nobody turned it off: it is out of date for the computer's GNOME,
 			// failed, or can't tell that it is Faro asking.
 			if (s.permission === 'gnome_shell_extension_unavailable')
 				return "Faro's GNOME Shell extension can't run on this computer, so Faro can't see which app is in front.";
+			// Linux: what a browser says of its own window (docs/LINUX.md §7.2).
+			if (s.permission === 'accessibility' && platform === 'linux')
+				return "Accessibility was turned off on this computer, so Faro can no longer read the browser's address.";
 			if (s.permission === 'device_admin')
 				return "Someone asked to turn off Faro's uninstall protection, so the app can now be removed from the phone.";
 			return `A permission Faro needs was turned off (${s.permission.replaceAll('_', ' ')}).`;
@@ -527,7 +631,13 @@ export function describeTamper(s: TamperSignal): string {
 		case 'wayland_token_lost':
 			return 'Screen access was lost and needs approving again.';
 		case 'capture_failing':
+			if (s.one_display)
+				return `Faro couldn't see one of the monitors ${s.consecutive_failures} times in a row. It saw the others.`;
 			return `Faro couldn't see the screen ${s.consecutive_failures} times in a row.`;
+		case 'unsupported_desktop': {
+			const desktop = desktopName(s.desktop);
+			return `This kind of desktop session${desktop ? ` (${desktop})` : ''} gives Faro no way to see the screen, so nothing shown there is checked.`;
+		}
 		case 'unmonitored_user_session':
 			return `Someone used the account “${s.user}” while Faro wasn't running in it.`;
 		case 'window_hidden_from_capture':
@@ -560,7 +670,16 @@ export function describeTamper(s: TamperSignal): string {
 			return "A blocked site was opened without going through Faro's web filter. Something got around it, such as a browser's own secure DNS, an address the computer remembered or a proxy.";
 		case 'hosts_override':
 			return "The computer's hosts file had an entry for a blocked site, which can take it around Faro's web filter.";
+		default:
+			// A device can be newer than this page. Say so, rather than nothing.
+			return `Faro reported something this page doesn't know yet (${unknownName(s)}). Reloading the page or updating the app may explain it.`;
 	}
+}
+
+/** The name of a signal the page has no words for. */
+function unknownName(s: never): string {
+	const name = (s as { signal?: unknown }).signal;
+	return typeof name === 'string' ? name.replaceAll('_', ' ') : 'no name';
 }
 
 const FILTER_OFF_CAUSE: Record<FilterOffCause, string> = {
@@ -662,13 +781,15 @@ export function describeBody(
 			if (b.account) out.push(`In the account “${b.account}”.`);
 			return out;
 		}
-		case 'tamper':
+		case 'tamper': {
+			const fix = fixFor(b.signal, platform);
 			return [
-				describeTamper(b.signal),
+				describeTamper(b.signal, platform),
 				...(b.account ? [`In the account “${b.account}”.`] : []),
-				...(screenRecordingOff(b.signal) ? [SCREEN_RECORDING_FIX] : []),
+				...(fix ? [fix] : []),
 				...(b.signal.signal === 'window_hidden_from_capture' ? [HIDDEN_WINDOW_CONTEXT] : [])
 			];
+		}
 		case 'settings_change': {
 			const words = (tense: Tense) =>
 				b.changes.map((c) => wordsFor(c, device, tense) ?? settingChange(c));

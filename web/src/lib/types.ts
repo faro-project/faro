@@ -502,6 +502,15 @@ export interface KeyTransferBody {
 
 // ---- Devices -------------------------------------------------------------
 
+/**
+ * The kind of a Linux desktop session (docs/LINUX.md §8.4), as the service on
+ * that computer has it. `type` is `x11` or `wayland` today.
+ */
+export interface DesktopSession {
+	type: string;
+	desktop?: string;
+}
+
 export type Platform = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 
 /** `GET /v1/me/devices` row. */
@@ -794,7 +803,11 @@ export type TamperSignal =
 	| { signal: 'integrity_failure'; component: string }
 	| { signal: 'clock_manipulation'; wall_delta_ms: number; mono_delta_ms: number }
 	| { signal: 'wayland_token_lost' }
-	| { signal: 'capture_failing'; consecutive_failures: number }
+	// `one_display`: one monitor, while the others are seen. Left out for the
+	// whole screen.
+	| { signal: 'capture_failing'; consecutive_failures: number; one_display?: boolean }
+	// Linux: a desktop whose screen Faro has no way to see (docs/LINUX.md §8.3).
+	| { signal: 'unsupported_desktop'; desktop: string }
 	| { signal: 'unmonitored_user_session'; user: string }
 	| { signal: 'window_hidden_from_capture'; app: string }
 	| { signal: 'browser_without_extension'; browser: string }
@@ -900,6 +913,8 @@ export type EventBody =
 			type: 'restored';
 			signal: string;
 			permission?: string;
+			// For `capture_failing`: it was one monitor, not the whole screen.
+			one_display?: boolean;
 			account?: string;
 	  }
 	| {
@@ -967,7 +982,13 @@ export interface DailyReport {
 	period_end_ms: number;
 	first_seq: number | null;
 	last_seq: number | null;
-	timeline: { start_ms: number; end_ms: number; state: ActivityState; account?: string }[];
+	timeline: {
+		start_ms: number;
+		end_ms: number;
+		state: ActivityState;
+		account?: string;
+		session?: DesktopSession;
+	}[];
 	counts: { clean: number; low: number; medium: number; high: number };
 	flagged: {
 		seq: number;

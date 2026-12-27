@@ -3,8 +3,16 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bodyTitle, describeBody, describeTamper } from './describe.ts';
-import type { EventBody } from '../types.ts';
+import {
+	accountSessions,
+	bodyTitle,
+	describeBody,
+	describeSession,
+	describeTamper,
+	GNOME_EXTENSION_FIX,
+	SCREEN_SHARE_FIX
+} from './describe.ts';
+import type { DailyReport, EventBody, TamperSignal } from '../types.ts';
 
 const LAPTOP = 'Laptop-X';
 
@@ -23,6 +31,9 @@ test('a declined screen share says Faro cannot see the screen', () => {
 		never_granted: true
 	});
 	assert.match(describeBody(never)[0], /hasn't been allowed on this computer/);
+	// What the member can do about it.
+	assert.deepEqual(describeBody(off).slice(1), [SCREEN_SHARE_FIX]);
+	assert.match(SCREEN_SHARE_FIX, /choose every screen/);
 });
 
 test('screen sharing coming back has its own title', () => {
@@ -37,7 +48,11 @@ test('screen sharing coming back has its own title', () => {
 test("the GNOME Shell extension turned off says what Faro can't do", () => {
 	const off = tamper({ signal: 'permission_revoked', permission: 'gnome_shell_extension' });
 	assert.equal(bodyTitle(off, LAPTOP), "Faro's GNOME Shell extension is off on Laptop-X");
-	assert.match(describeBody(off)[0], /can't see which app is in front or block websites there/);
+	const [said, fix] = describeBody(off);
+	assert.match(said, /can't see which app is in front there\.$/);
+	// Faro doesn't block websites on Linux yet, with or without it.
+	assert.doesNotMatch(said, /block/);
+	assert.equal(fix, GNOME_EXTENSION_FIX);
 	const back: EventBody = {
 		type: 'restored',
 		signal: 'permission_revoked',
@@ -61,4 +76,95 @@ test('a lost restore token says the screen needs approving again', () => {
 		describeTamper({ signal: 'wayland_token_lost' }),
 		'Screen access was lost and needs approving again.'
 	);
+	const lost = tamper({ signal: 'wayland_token_lost' });
+	assert.equal(bodyTitle(lost, LAPTOP), 'Faro lost its access to the screen on Laptop-X');
+	assert.deepEqual(describeBody(lost).slice(1), [SCREEN_SHARE_FIX]);
+	const back: EventBody = { type: 'restored', signal: 'wayland_token_lost' };
+	assert.equal(bodyTitle(back, LAPTOP), 'Laptop-X: Faro can see the screen again');
+});
+
+test('one monitor is not the whole screen', () => {
+	const one = tamper({ signal: 'capture_failing', consecutive_failures: 3, one_display: true });
+	assert.equal(bodyTitle(one, LAPTOP), "Faro can't see one of the monitors on Laptop-X");
+	assert.deepEqual(describeBody(one, LAPTOP, 0, 'windows'), [
+		"Faro couldn't see one of the monitors 3 times in a row. It saw the others."
+	]);
+	// On Linux a desktop can be asked to share it.
+	assert.match(describeBody(one, LAPTOP, 0, 'linux')[1], /chooses every screen/);
+	const back: EventBody = { type: 'restored', signal: 'capture_failing', one_display: true };
+	assert.equal(bodyTitle(back, LAPTOP), 'Laptop-X: Faro can see every monitor again');
+	// What older devices send still means the screen.
+	const whole = tamper({ signal: 'capture_failing', consecutive_failures: 5 });
+	assert.equal(describeBody(whole)[0], "Faro couldn't see the screen 5 times in a row.");
+});
+
+test("a desktop Faro can't see is named", () => {
+	const on = (desktop: string) => tamper({ signal: 'unsupported_desktop', desktop });
+	assert.equal(
+		bodyTitle(on('Hyprland'), LAPTOP),
+		"Faro can't see the screen in this kind of desktop session on Laptop-X"
+	);
+	const [said, fix] = describeBody(on('Hyprland'));
+	assert.match(said, /^This kind of desktop session \(Hyprland\) gives Faro no way/);
+	assert.match(fix, /GNOME, KDE, or any session on X11/);
+	assert.match(describeBody(on('unknown'))[0], /^This kind of desktop session gives Faro/);
+	// GNOME without its screen sharing: logging in to GNOME is no help.
+	const [gnome, sharing] = describeBody(on('gnome'));
+	assert.match(gnome, /\(GNOME\)/);
+	assert.match(sharing, /isn't installed or was switched off/);
+	const back: EventBody = { type: 'restored', signal: 'unsupported_desktop' };
+	assert.equal(bodyTitle(back, LAPTOP), 'Laptop-X: Faro can see the screen again');
+});
+
+test("accessibility on Linux is what reads the browser's address", () => {
+	const off = tamper({ signal: 'permission_revoked', permission: 'accessibility' });
+	assert.equal(
+		bodyTitle(off, LAPTOP, 'linux'),
+		"Faro can no longer read the browser's address on Laptop-X"
+	);
+	assert.match(describeBody(off, LAPTOP, 0, 'linux')[0], /no longer read the browser's address/);
+	assert.equal(bodyTitle(off, LAPTOP, 'macos'), undefined);
+	assert.match(describeBody(off, LAPTOP, 0, 'macos')[0], /A permission Faro needs/);
+	const back: EventBody = {
+		type: 'restored',
+		signal: 'permission_revoked',
+		permission: 'accessibility'
+	};
+	assert.equal(
+		bodyTitle(back, LAPTOP, 'linux'),
+		"Laptop-X: Faro can read the browser's address again"
+	);
+	assert.equal(bodyTitle(back, LAPTOP, 'macos'), 'Laptop-X: Accessibility is back on');
+});
+
+test("a signal the page doesn't know still says something", () => {
+	const later = { signal: 'made_up_later', detail: 'x' } as unknown as TamperSignal;
+	assert.match(describeTamper(later), /doesn't know yet \(made up later\)/);
+	assert.match(describeBody(tamper(later))[0], /made up later/);
+	assert.match(describeTamper({} as unknown as TamperSignal), /\(no name\)/);
+});
+
+test('the kind of session is named beside the account', () => {
+	const wayland = (desktop?: string) => describeSession({ type: 'wayland', desktop });
+	assert.equal(wayland('gnome'), 'GNOME on Wayland');
+	assert.equal(wayland('kde'), 'KDE on Wayland');
+	assert.equal(wayland('Hyprland'), 'Hyprland on Wayland');
+	assert.equal(wayland(), 'Wayland');
+	assert.equal(describeSession({ type: 'x11', desktop: 'gnome' }), 'X11');
+	assert.equal(describeSession({ type: 'later' }), 'later');
+	const span = { start_ms: 0, end_ms: 1, state: 'active' as const };
+	const gnome = { type: 'wayland', desktop: 'gnome' };
+	const timeline = [
+		{ ...span, state: 'off' as const },
+		{ ...span, account: 'alex', session: gnome },
+		{ ...span, account: 'alex', state: 'locked' as const, session: gnome },
+		{ ...span, account: 'sam', session: { type: 'x11' } },
+		{ ...span, account: 'alex', session: { type: 'x11' } },
+		// A report from before, or of a Mac.
+		{ ...span, account: 'kim' }
+	];
+	assert.deepEqual(accountSessions({ timeline } as unknown as DailyReport), [
+		{ account: 'alex', kinds: ['GNOME on Wayland', 'X11'] },
+		{ account: 'sam', kinds: ['X11'] }
+	]);
 });

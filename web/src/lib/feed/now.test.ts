@@ -274,6 +274,124 @@ test('a missed check-in alert and its back-online alert', () => {
 	assert.deepEqual(currentState(a, facts), { state: 'on', since: T0 + H });
 });
 
+/** Off, on, off again and gone quiet, for each thing Linux says is off. */
+test('what a Linux agent says is off and back', () => {
+	const now = T0 + 4 * H;
+	const cases: { off: EventBody; on: EventBody; sees?: string; thing?: string }[] = [
+		{
+			off: { type: 'tamper', signal: { signal: 'wayland_token_lost' }, account: 'alex' },
+			on: { type: 'restored', signal: 'wayland_token_lost', account: 'alex' },
+			sees: 'the screen'
+		},
+		{
+			off: {
+				type: 'tamper',
+				signal: { signal: 'capture_failing', consecutive_failures: 3, one_display: true },
+				account: 'alex'
+			},
+			on: { type: 'restored', signal: 'capture_failing', one_display: true, account: 'alex' },
+			sees: 'every monitor'
+		},
+		{
+			off: {
+				type: 'tamper',
+				signal: { signal: 'unsupported_desktop', desktop: 'Hyprland' },
+				account: 'alex'
+			},
+			on: { type: 'restored', signal: 'unsupported_desktop', account: 'alex' },
+			sees: 'the screen'
+		},
+		{
+			off: {
+				type: 'tamper',
+				signal: { signal: 'permission_revoked', permission: 'gnome_shell_extension' },
+				account: 'alex'
+			},
+			on: {
+				type: 'restored',
+				signal: 'permission_revoked',
+				permission: 'gnome_shell_extension',
+				account: 'alex'
+			},
+			thing: "Faro's GNOME Shell extension"
+		}
+	];
+	for (const c of cases) {
+		const offE = event(10, T0);
+		const onE = event(11, T0 + H, 'resumed');
+		const againE = event(12, T0 + 2 * H);
+		const bodies = new Map<FeedEntry, OpenedItem>([
+			[offE, { kind: 'event', body: c.off }],
+			[onE, { kind: 'event', body: c.on }],
+			[againE, { kind: 'event', body: c.off }]
+		]);
+		const silent: FeedEntry = {
+			type: 'alert',
+			member_id: 'usr_m',
+			device_id: 'dev_1',
+			alert_id: 'a1',
+			kind: 'missed_checkin',
+			urgency: 'urgent',
+			ts_ms: T0 + 3 * H,
+			detail: 'last_state=active;since_ms=1',
+			received_at_ms: T0 + 3 * H
+		};
+		const a = offAlertOf(offE, c.off)!;
+		assert.equal(a.aspect.account, 'alex');
+		const text = (entries: FeedEntry[]) => {
+			const facts = factsOf('dev_1', entries, (e) => bodies.get(e));
+			return nowText(currentState(a, facts), a.aspect, 'Laptop-X', now);
+		};
+		const start = (words: string) => new RegExp(`^${words} today at \\d`);
+		const [off, on, again, quiet] = [
+			[offE],
+			[offE, onE],
+			[offE, onE, againE],
+			[offE, onE, silent]
+		].map(text);
+		assert.deepEqual([off.tone, on.tone, again.tone, quiet.tone], ['warn', 'good', 'warn', 'warn']);
+		assert.match(again.text, /then (failed|off) again .* See the later alert\.$/);
+		assert.match(quiet.text, /but Laptop-X stopped checking in/);
+		assert.match(text([offE, silent]).text, /^Not known: Laptop-X stopped checking in/);
+		if (c.sees) {
+			assert.equal(off.text, `Laptop-X hasn't said that Faro can see ${c.sees} again.`);
+			assert.match(on.text, start(`Faro has seen ${c.sees} since`));
+			assert.match(again.text, start(`Faro saw ${c.sees} again`));
+			assert.match(quiet.text, start(`Faro could see ${c.sees} again`));
+		} else {
+			assert.equal(off.text, `Laptop-X hasn't said ${c.thing} is back on.`);
+			assert.match(on.text, start(`${c.thing} has been back on since`));
+		}
+	}
+});
+
+test('a monitor and the whole screen are two things', () => {
+	const failing = (one_display?: boolean): EventBody => ({
+		type: 'tamper',
+		signal: { signal: 'capture_failing', consecutive_failures: 5, one_display }
+	});
+	const seen = (one_display?: boolean): EventBody => ({
+		type: 'restored',
+		signal: 'capture_failing',
+		one_display
+	});
+	for (const [off, on] of [
+		[true, false],
+		[false, true]
+	]) {
+		const offE = event(10, T0);
+		const onE = event(11, T0 + H, 'resumed');
+		const bodies = new Map<FeedEntry, OpenedItem>([
+			[offE, { kind: 'event', body: failing(off || undefined) }],
+			[onE, { kind: 'event', body: seen(on || undefined) }]
+		]);
+		const a = offAlertOf(offE, failing(off || undefined))!;
+		assert.equal(a.aspect.key, off ? 'capture:display' : 'capture');
+		const facts = factsOf('dev_1', [offE, onE], (e) => bodies.get(e));
+		assert.deepEqual(currentState(a, facts), { state: 'not_reported' });
+	}
+});
+
 test('other alerts get no "now"', () => {
 	assert.equal(
 		offAlertOf(event(1, T0), {

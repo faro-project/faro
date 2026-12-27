@@ -17,7 +17,10 @@ import { whenText } from './describe.ts';
 
 /** One thing that can be off, on one device (and in one OS account). */
 export interface Aspect {
-	/** `permission:<name>`, `capture`, `filter`, `screen_time` or `checkin`. */
+	/**
+	 * `permission:<name>`, `capture` (the whole screen), `capture:display` (one
+	 * monitor), `screen_share`, `desktop`, `filter`, `screen_time` or `checkin`.
+	 */
 	key: string;
 	account?: string;
 }
@@ -30,13 +33,25 @@ export function offAspect(b: EventBody): Aspect | undefined {
 		case 'permission_revoked':
 			return withAccount(`permission:${s.permission}`, b.account);
 		case 'capture_failing':
-			return withAccount('capture', b.account);
+			return withAccount(captureKey(s.one_display), b.account);
+		case 'wayland_token_lost':
+			return withAccount('screen_share', b.account);
+		case 'unsupported_desktop':
+			return withAccount('desktop', b.account);
 		case 'filter_off':
 			return { key: 'filter' };
 		case 'screen_time_revoked':
 			return { key: 'screen_time' };
 	}
 	return undefined;
+}
+
+/**
+ * One monitor and the whole screen are two things: the screen seen again says
+ * nothing of a monitor that is still missing, nor the other way round.
+ */
+function captureKey(oneDisplay: boolean | undefined): string {
+	return oneDisplay ? 'capture:display' : 'capture';
 }
 
 /** What a decrypted `restored` body says is back. */
@@ -46,7 +61,11 @@ export function onAspect(b: EventBody): Aspect | undefined {
 		case 'permission_revoked':
 			return b.permission ? withAccount(`permission:${b.permission}`, b.account) : undefined;
 		case 'capture_failing':
-			return withAccount('capture', b.account);
+			return withAccount(captureKey(b.one_display), b.account);
+		case 'wayland_token_lost':
+			return withAccount('screen_share', b.account);
+		case 'unsupported_desktop':
+			return withAccount('desktop', b.account);
 		case 'filter_off':
 			return { key: 'filter' };
 		case 'screen_time_revoked':
@@ -238,6 +257,14 @@ export function offAlertOf(e: FeedEntry, body: EventBody | undefined): OffAlert 
 	return aspect ? { at: e.ts_ms, seq: e.seq, aspect } : undefined;
 }
 
+/** For what is about seeing: what Faro sees again. */
+const SEES: Record<string, string> = {
+	capture: 'the screen',
+	'capture:display': 'every monitor',
+	screen_share: 'the screen',
+	desktop: 'the screen'
+};
+
 /** What is back, in words: the start of "… has been back on since". */
 function thing(a: Aspect): string {
 	if (a.key === 'filter') return "Faro's web filter";
@@ -265,22 +292,23 @@ export function nowText(
 	now = Date.now()
 ): { text: string; tone: 'good' | 'warn' } {
 	const at = (ms: number) => whenText(ms, now);
+	const sees = SEES[a.key];
 	const quiet = (ms: number) =>
 		`${device} stopped checking in ${at(ms)}, so how it is now isn't known.`;
 	switch (n.state) {
 		case 'on': {
 			if (n.silentSince !== undefined) {
 				const was =
-					a.key === 'capture'
-						? `Faro could see the screen again ${at(n.since)}`
+					sees !== undefined
+						? `Faro could see ${sees} again ${at(n.since)}`
 						: a.key === 'checkin'
 							? `${device} checked in again ${at(n.since)}`
 							: `${thing(a)} was back on ${at(n.since)}`;
 				return { text: `${was}, but ${quiet(n.silentSince)}`, tone: 'warn' };
 			}
 			const text =
-				a.key === 'capture'
-					? `Faro has seen the screen since ${at(n.since)}.`
+				sees !== undefined
+					? `Faro has seen ${sees} since ${at(n.since)}.`
 					: a.key === 'checkin'
 						? `${device} has been checking in again since ${at(n.since)}.`
 						: `${thing(a)} has been back on since ${at(n.since)}.`;
@@ -288,8 +316,8 @@ export function nowText(
 		}
 		case 'off_again': {
 			const text =
-				a.key === 'capture'
-					? `Faro saw the screen again ${at(n.onAt)}, then failed again ${at(n.offAt)}.`
+				sees !== undefined
+					? `Faro saw ${sees} again ${at(n.onAt)}, then failed again ${at(n.offAt)}.`
 					: a.key === 'checkin'
 						? `${device} checked in again ${at(n.onAt)}, then stopped again ${at(n.offAt)}.`
 						: `${thing(a)} was back on ${at(n.onAt)}, then off again ${at(n.offAt)}.`;
@@ -300,8 +328,8 @@ export function nowText(
 				text:
 					a.key === 'checkin'
 						? `${device} hasn't checked in since.`
-						: a.key === 'capture'
-							? `${device} hasn't said that Faro can see the screen again.`
+						: sees !== undefined
+							? `${device} hasn't said that Faro can see ${sees} again.`
 							: `${device} hasn't said ${thing(a) === 'It' ? 'it' : thing(a)} is back on.`,
 				tone: 'warn'
 			};

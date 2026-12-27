@@ -493,7 +493,10 @@
 							>
 								{expanded[r.key] ? 'Hide the report' : 'Show the report'}
 							</button>
-							{#if expanded[r.key]}<ReportView report={o.report} />{/if}
+							{#if expanded[r.key]}<ReportView
+									report={o.report}
+									platform={f.platform(e.device_id)}
+								/>{/if}
 						{/if}
 					{/if}
 					{#snippet failed()}
