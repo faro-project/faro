@@ -520,9 +520,10 @@ mod backend {
         /// search that takes longer goes on, and its answer is taken the next
         /// time KWin refuses, unless KWin gave a picture in between: then
         /// another begins when that one has ended. So there is never more than
-        /// one. It ends by itself after [`allowed::Files::limit`]. One that is
-        /// not back by then waits for a folder that doesn't answer, which
-        /// counts like one that can't be looked through.
+        /// one. It ends by itself after [`allowed::Files::limit`], also in a
+        /// folder without an end. One that is not back a little after that
+        /// waits for a folder or file that doesn't answer, or not fast
+        /// enough, which counts like one that can't be looked through.
         fn in_the_way(
             &mut self,
             limit: Duration,

@@ -48,8 +48,10 @@
 //! However many files there are, and however deep they lie, all are looked at,
 //! KDE's own folders before Flatpak's. A folder that takes long costs the
 //! captures nothing (`kde/mod.rs`). A member could make the search endless,
-//! though, so it has an end ([`Files::limit`]): **what can't be looked through
-//! in a minute counts**, as a file that is too large does.
+//! though, or have it fill the memory with a folder that goes on for ever. So
+//! it stops after a minute ([`Files::limit`]), and it leaves a folder when too
+//! many others in it are still to be looked at ([`MAX_WAITING`]): **what can't
+//! be looked through counts**, as a file that is too large does.
 //!
 //! # What can be blamed wrongly
 //!
@@ -61,7 +63,8 @@
 //! program has a `$`, an open quote or bytes that aren't UTF-8 in it, or a
 //! file over 16 MiB. A link such as `~/vim` counts also where KWin runs in
 //! another folder, and so does a folder that takes more than a minute for no
-//! fault of the member's, on a disk or a server that hangs.
+//! fault of the member's, on a disk or a server that hangs, or one with tens of
+//! thousands of folders in it.
 //!
 //! # Not seen
 //!
@@ -86,6 +89,7 @@
 //!
 //! KWin's refusal is then only logged, and the desktop asks for the screen.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -98,6 +102,10 @@ pub const PERMISSION: &str = "kwin_screenshot";
 
 /// The largest desktop file read. An ordinary one has a few thousand bytes.
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How much the folders that are still to be looked at may take, in bytes, for
+/// each folder the search begins with: tens of thousands of them.
+const MAX_WAITING: usize = 16 * 1024 * 1024;
 
 /// Where the system's desktop files are: the directories every KDE session
 /// looks in, and those of Flatpak and Snap. `kservices5` is Plasma
@@ -126,9 +134,10 @@ pub struct Files {
     /// The member's folder, where a session starts KWin: a program's name
     /// that isn't a whole path counts from there, or from `/`.
     pub home: PathBuf,
-    /// How long the search may take. It then ends, and what couldn't be looked
-    /// through counts ([`InTheWay::Endless`]). An ordinary folder takes a small
-    /// part of a second.
+    /// How long the search may take. It then stops at the next file, folder or
+    /// line, and what couldn't be looked through counts
+    /// ([`InTheWay::Endless`]). An ordinary folder takes a small part of a
+    /// second.
     pub limit: Duration,
 }
 
@@ -180,7 +189,8 @@ pub enum InTheWay {
     /// A link to the agent by a name that an entry of the system's has for its
     /// program.
     Link,
-    /// There is too much to look through, or a folder that doesn't answer.
+    /// There is too much to look through, or a folder or file that doesn't
+    /// answer.
     Endless,
 }
 
@@ -241,6 +251,8 @@ struct Search<'a> {
     real: Option<PathBuf>,
     home: &'a Path,
     until: Instant,
+    /// A folder was left because of [`MAX_WAITING`].
+    left_out: Cell<bool>,
 }
 
 impl<'a> Search<'a> {
@@ -250,6 +262,18 @@ impl<'a> Search<'a> {
             real: files.program.canonicalize().ok(),
             home: &files.home,
             until: Instant::now() + files.limit,
+            left_out: Cell::new(false),
+        }
+    }
+
+    /// The desktop files in `dir` and the folders below it, until the time is
+    /// over.
+    fn entries(&self, dir: &Path) -> Entries<'_> {
+        Entries {
+            search: self,
+            now: None,
+            dirs: [(dir.to_owned(), String::new())].into(),
+            waiting: 0,
         }
     }
 
@@ -283,10 +307,8 @@ impl<'a> Search<'a> {
                 })
             })
         };
-        let mut entries = system.iter().flat_map(|dir| Entries::of(dir));
-        entries.any(|(_, file)| {
-            !self.is_over() && read(&file).is_some_and(|b| b.split(|b| *b == b'\n').any(named))
-        })
+        let mut entries = system.iter().flat_map(|dir| self.entries(dir));
+        entries.any(|(_, file)| read(&file).is_some_and(|b| b.split(|b| *b == b'\n').any(named)))
     }
 
     /// Whether a file of the member's with `text` has to do with the agent. No
@@ -345,29 +367,32 @@ fn words(line: &[u8]) -> Option<Vec<Word>> {
 }
 
 /// The desktop files in a directory and those below it, each with the name KDE
-/// gives it: `org-app.desktop` for `org/app.desktop`.
-struct Entries {
+/// gives it: `org-app.desktop` for `org/app.desktop`. A folder can go on for
+/// ever, and may never have such a file in it, so the time and the memory are
+/// looked at for everything in it, not only for what is given out.
+struct Entries<'a> {
+    search: &'a Search<'a>,
     now: Option<(std::fs::ReadDir, String)>,
     /// Each with what it puts before the names in it.
     dirs: VecDeque<(PathBuf, String)>,
+    /// What `dirs` takes, in bytes.
+    waiting: usize,
 }
 
-impl Entries {
-    fn of(dir: &Path) -> Entries {
-        Entries {
-            now: None,
-            dirs: [(dir.to_owned(), String::new())].into(),
-        }
-    }
+/// What a folder in [`Entries::dirs`] takes.
+fn size((dir, before): &(PathBuf, String)) -> usize {
+    size_of::<(PathBuf, String)>() + dir.as_os_str().len() + before.len()
 }
 
-impl Iterator for Entries {
+impl Iterator for Entries<'_> {
     type Item = (String, PathBuf);
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
+        while !self.search.is_over() {
             let Some((files, before)) = &mut self.now else {
-                let (dir, before) = self.dirs.pop_front()?;
+                let next = self.dirs.pop_front()?;
+                self.waiting = self.waiting.saturating_sub(size(&next));
+                let (dir, before) = next;
                 self.now = std::fs::read_dir(dir).ok().map(|files| (files, before));
                 continue;
             };
@@ -377,13 +402,22 @@ impl Iterator for Entries {
             };
             let Ok(file) = file else { continue };
             let name = format!("{before}{}", file.file_name().to_string_lossy());
-            // KDE follows no link to a folder, so this ends.
+            // KDE follows no link to a folder, so no folder comes twice.
             if file.file_type().is_ok_and(|t| t.is_dir()) {
-                self.dirs.push_back((file.path(), format!("{name}-")));
+                let dir = (file.path(), format!("{name}-"));
+                self.waiting += size(&dir);
+                if self.waiting > MAX_WAITING {
+                    self.search.left_out.set(true);
+                    self.now = None;
+                    self.dirs = VecDeque::new();
+                    return None;
+                }
+                self.dirs.push_back(dir);
             } else if name.ends_with(".desktop") {
                 return Some((name, file.path()));
             }
         }
+        None
     }
 }
 
@@ -571,10 +605,7 @@ impl Files {
         let search = Search::new(self);
         // One of the same name in any of them says more than another entry.
         let mut found = search.has_a_link(&self.system).then_some(InTheWay::Link);
-        for (this, file) in self.members.iter().flat_map(|dir| Entries::of(dir)) {
-            if search.is_over() {
-                break;
-            }
+        for (this, file) in self.members.iter().flat_map(|dir| search.entries(dir)) {
             let same_name = this == name;
             if found.is_some() && !same_name {
                 continue;
@@ -590,7 +621,8 @@ impl Files {
                 found = Some(InTheWay::AnotherEntry);
             }
         }
-        found.or(search.is_over().then_some(InTheWay::Endless))
+        let endless = search.is_over() || search.left_out.get();
+        found.or(endless.then_some(InTheWay::Endless))
     }
 }
 
@@ -952,6 +984,68 @@ mod tests {
         // One of the same name is looked for first.
         home.write("own/faro.desktop", "");
         assert_eq!(home.files.in_the_way(), Some(InTheWay::SameName));
+    }
+
+    /// Every step of the search looks at the time: a folder that never ends
+    /// need not have a desktop file in it, nor a file more than one line that
+    /// matters.
+    #[test]
+    fn each_step_of_a_search_ends_with_the_time() {
+        let home = Home::new();
+        home.write("system/office.desktop", "Exec=office\n");
+        home.link("office");
+        home.write("own/a.desktop", "");
+        home.write("own/b.desktop", "");
+        let own = home.dir.path().join("own");
+        let mut search = Search::new(&home.files);
+        assert!(search.is_about(b"agent-of-faro"));
+        assert!(search.has_a_link(&home.files.system));
+        assert_eq!(search.entries(&own).count(), 2);
+        search.until = Instant::now();
+        assert!(!search.is_about(b"agent-of-faro"));
+        assert!(!search.has_a_link(&home.files.system));
+        assert_eq!(search.entries(&own).count(), 0);
+
+        // Also in the middle of a folder that gives nothing out.
+        let many = home.dir.path().join("many");
+        for n in 0..5_000 {
+            std::fs::create_dir_all(many.join(n.to_string())).unwrap();
+        }
+        search.until = Instant::now() + Duration::from_millis(1);
+        let mut entries = search.entries(&many);
+        assert_eq!(entries.next(), None);
+        assert!(entries.now.is_some() || !entries.dirs.is_empty());
+    }
+
+    /// Folders are remembered until it is their turn, which a folder without
+    /// an end would fill the memory with, long before the time is over.
+    #[test]
+    fn a_search_remembers_only_so_many_folders() {
+        let home = Home::new();
+        // Long names, so that a few thousand are enough.
+        let mut deep = home.dir.path().join("own/kde");
+        while deep.as_os_str().len() < 3_500 {
+            deep.push("d".repeat(240));
+        }
+        let make = |numbers: std::ops::Range<usize>| {
+            for n in numbers {
+                std::fs::create_dir_all(deep.join(format!("{n:0>240}"))).unwrap();
+            }
+        };
+        make(0..1_000);
+        assert_eq!(home.files.in_the_way(), None);
+        make(1_000..3_000);
+        assert_eq!(home.files.in_the_way(), Some(InTheWay::Endless));
+        // What was found says more.
+        home.link("kcmshell5");
+        assert_eq!(home.files.in_the_way(), Some(InTheWay::Link));
+        // The member's other folders are still looked at.
+        home.remove("kcmshell5");
+        std::fs::create_dir(home.dir.path().join("own2")).unwrap();
+        home.write("own2/x.desktop", "Exec=PROGRAM\n");
+        let mut files = home.files.clone();
+        files.members.push(home.dir.path().join("own2"));
+        assert_eq!(files.in_the_way(), Some(InTheWay::AnotherEntry));
     }
 
     #[test]
