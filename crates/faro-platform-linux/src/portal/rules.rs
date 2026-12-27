@@ -8,7 +8,7 @@
 //! | The share is open | as it is | granted | | keep it open |
 //! | Declined, or the dialog closed | forgotten | denied (`permission_revoked`, `screen_cast`, raised by the service) | | ask again later ([`ASK_AGAIN_AFTER`]) |
 //! | A token was held and the desktop still hasn't answered after [`TOKEN_LOST_AFTER`] | | | `wayland_token_lost`, once; after a change of the desktop's only when it lasts ([`TOKEN_LOST_AFTER_CHANGE`]) | keep waiting for the answer |
-//! | The portal is there and has no screen cast to offer, for [`NO_SCREEN_CAST_AFTER`] and [`NO_SCREEN_CAST_TRIES`] tries | kept | as it was | `unsupported_desktop`, once | try again, as below |
+//! | The portal is there and has no screen cast to offer, for [`NO_SCREEN_CAST_AFTER`] and [`NO_SCREEN_CAST_TRIES`] tries since a share was last open | kept | as it was | `unsupported_desktop`, once | try again, as below |
 //! | The portal failed, or isn't there, or the share couldn't be opened | kept | as it was | | try again ([`RETRY_FIRST`] doubling to [`RETRY_MAX`]), sooner when a capture is due or the computer wakes |
 //! | The session is locked (or GNOME's lock screen is up without a lock), or falls asleep | kept | as it was | | nothing until it is in use again, then at once |
 //! | One monitor's stream gives nothing, the others do | as it is | granted | `capture_failing`, for that monitor | make the share again, seldom ([`MEND_AFTER`]) |
@@ -269,7 +269,7 @@ pub struct Rules {
     /// A share has been open.
     shared: bool,
     /// Since when, in time in use, and how often in a row, the portal has
-    /// had no screen cast.
+    /// had no screen cast. A share that opens and any other failure end it.
     no_screen_cast: Option<(Duration, u32)>,
     /// That was reported.
     unsupported_reported: bool,
@@ -412,6 +412,9 @@ impl Rules {
             }
             Answer::Shared => {
                 self.failures = 0;
+                // There was a screen cast: one that goes missing later is
+                // counted from then on.
+                self.no_screen_cast = None;
                 Effects {
                     token: None,
                     permission: self.permission,
@@ -479,6 +482,16 @@ mod tests {
         assert!(!rules.no_screen_cast(true, s(80), after));
         assert!(!rules.no_screen_cast(true, s(139), after));
         assert!(rules.no_screen_cast(true, s(140), after));
+        // A share that worked in between, for however long.
+        let mut rules = Rules::new();
+        assert!(!rules.no_screen_cast(true, s(0), after));
+        assert!(!rules.no_screen_cast(true, s(5), after));
+        rules.answered(&approved(None));
+        rules.answered(&Answer::Shared);
+        assert!(!rules.no_screen_cast(true, s(9000), after));
+        assert!(!rules.no_screen_cast(true, s(9005), after));
+        assert!(!rules.no_screen_cast(true, s(9015), after));
+        assert!(rules.no_screen_cast(true, s(9060), after));
         // Two tries far apart are no proof.
         let mut rules = Rules::new();
         assert!(!rules.no_screen_cast(true, s(0), after));

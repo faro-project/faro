@@ -583,6 +583,20 @@ impl FakePortal {
         portal
     }
 
+    /// Give the portal its screen cast, or take it away: the portal stays.
+    pub fn screen_cast(&self, on: bool) {
+        let server = self.conn.object_server();
+        let changed = if on {
+            let state = self.state.clone();
+            self.rt
+                .block_on(server.at(proto::OBJECT_PATH, ScreenCast { state }))
+        } else {
+            self.rt
+                .block_on(server.remove::<ScreenCast, _>(proto::OBJECT_PATH))
+        };
+        assert!(changed.expect("the portal's object"), "it was so already");
+    }
+
     /// Not a test's own portal, but one that its bus started
     /// ([`Bus::start_with`]): share `monitors` until the bus goes away.
     pub fn serve_the_bus_that_started_it(monitors: &[Monitor]) {

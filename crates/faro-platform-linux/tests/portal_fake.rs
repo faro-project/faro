@@ -819,6 +819,57 @@ fn a_desktop_without_a_screen_cast_is_named_once() {
     drop(portal);
 }
 
+/// A screen cast that is missing for a moment at login and again much later
+/// is missing for two moments: a share that worked in between starts the
+/// count over.
+#[test]
+fn a_screen_cast_missing_now_and_then_is_not_an_unsupported_desktop() {
+    let Some(bus) = Bus::start() else { return };
+    let portal = FakePortal::start(&bus, &[LEFT]);
+    portal.screen_cast(false);
+    portal.with(|s| s.valid_tokens.insert("kept".into()));
+    let lasting = Duration::from_secs(3);
+    let mut b = backend(&bus, Some("kept"), |o| {
+        o.desktop = "gnome".into();
+        o.no_screen_cast_after = lasting;
+        o.capture_retries_after = Duration::from_millis(20);
+    });
+    // What is reported in the first `long` that it is missing.
+    let missing_for = |b: &mut Backend, long: Duration| {
+        fails_with(b, "has no screen cast");
+        let since = Instant::now();
+        while since.elapsed() < long {
+            let _ = b.capture.capture_all_displays();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        b.tamper.poll()
+    };
+    assert_eq!(missing_for(&mut b, lasting / 6), []);
+
+    portal.screen_cast(true);
+    b.frames_soon();
+    std::thread::sleep(lasting);
+    b.frames();
+    assert_eq!(b.tamper.poll(), []);
+
+    portal.screen_cast(false);
+    portal.stop_sharing();
+    assert_eq!(missing_for(&mut b, lasting / 3), []);
+    // One that stays away is reported, also after a share that worked.
+    let mut told = Vec::new();
+    wait_until("it is reported", || {
+        let _ = b.capture.capture_all_displays();
+        told.extend(b.tamper.poll());
+        !told.is_empty()
+    });
+    assert_eq!(
+        told,
+        [TamperSignal::UnsupportedDesktop {
+            desktop: "gnome".into()
+        }]
+    );
+}
+
 #[test]
 fn an_old_portal_shares_without_a_token() {
     let Some(bus) = Bus::start() else { return };
