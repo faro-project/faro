@@ -296,7 +296,7 @@ impl Desk {
     pub fn read_from(&self, facts: SessionFacts) {
         self.addresses.start(Options {
             bus_address: Some(self.session.lasting_address()),
-            launcher: Launcher::Any,
+            launcher: Launcher::Which(|_| true),
             check_every: Duration::from_millis(20),
             ..Options::new(facts)
         });

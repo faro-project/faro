@@ -158,8 +158,9 @@ mod imp {
     pub enum Launcher {
         /// One of the system's ([`crate::procfs::runs_system_file`]).
         System,
-        /// Any (tests, whose stand-in is the test itself).
-        Any,
+        /// One whose process this says yes to (tests, whose stand-in is the
+        /// test itself).
+        Which(fn(u32) -> bool),
     }
 
     #[derive(Debug, Clone)]

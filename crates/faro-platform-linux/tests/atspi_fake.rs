@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use common::atspi::{front, Desk, Node, COMBO_BOX, DOCUMENT_WEB, FOCUSED, HIDDEN, PANEL};
@@ -311,6 +312,25 @@ fn a_bus_that_is_not_the_systems_is_not_believed() {
     assert_eq!(addresses.switched_on(), None);
     assert_eq!(addresses.read(&front("firefox", me())), NOTHING);
     assert_eq!(desk.switch.lock().unwrap().sets, 0);
+}
+
+/// The first question about the launcher's process fails, or its file was
+/// being replaced: the next one counts.
+#[test]
+fn a_launcher_that_is_not_believed_at_first_is_asked_about_again() {
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let Some(desk) = Desk::start() else { return };
+    let addresses = Addresses::default();
+    addresses.start(Options {
+        bus_address: Some(desk.session.address.clone()),
+        launcher: Launcher::Which(|_| ASKED.fetch_add(1, Ordering::SeqCst) > 0),
+        check_every: Duration::from_millis(20),
+        ..Options::new(SessionFacts::default())
+    });
+    wait_until("it is believed", || addresses.switched_on() == Some(true));
+    // And not asked about any more.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(ASKED.load(Ordering::SeqCst), 2);
 }
 
 /// Before it is started, and on a session bus without the service.

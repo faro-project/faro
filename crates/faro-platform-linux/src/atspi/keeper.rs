@@ -35,7 +35,7 @@ pub(super) async fn keep(
         address,
         is_on,
         switch: Switch::default(),
-        launcher: None,
+        believed: None,
         said: None,
     };
     loop {
@@ -56,8 +56,8 @@ struct Keeper<'a> {
     address: &'a watch::Sender<Option<String>>,
     is_on: &'a watch::Sender<Option<bool>>,
     switch: Switch,
-    /// The launcher's connection, and whether it is believed.
-    launcher: Option<(String, bool)>,
+    /// The connection of the launcher that is believed.
+    believed: Option<String>,
     /// The last line in the log, so that it is written once.
     said: Option<&'static str>,
 }
@@ -65,7 +65,7 @@ struct Keeper<'a> {
 impl Keeper<'_> {
     /// Nothing is known.
     fn nothing(&mut self) {
-        self.launcher = None;
+        self.believed = None;
         self.address.send_replace(None);
         self.is_on.send_replace(None);
     }
@@ -124,27 +124,32 @@ impl Keeper<'_> {
             );
             return Ok(());
         };
-        if self.launcher.as_ref().is_none_or(|(o, _)| *o != owner) {
-            let believed = match self.options.launcher {
-                Launcher::Any => true,
-                Launcher::System => {
-                    let name = owner.as_str().try_into().map_err(|_| "a bad name")?;
-                    bus.get_connection_unix_process_id(name)
-                        .await
-                        .is_ok_and(crate::procfs::runs_system_file)
-                }
-            };
+        if self.believed.as_ref() != Some(&owner) {
+            // Another launcher, or one that isn't believed: that one is asked
+            // about at every look, since a look can fail, and a launcher that
+            // an update replaced on the disk is in order again after the next.
             self.nothing();
-            self.launcher = Some((owner.clone(), believed));
+            let believe = match self.options.launcher {
+                Launcher::System => crate::procfs::runs_system_file,
+                Launcher::Which(believe) => believe,
+            };
+            let name = owner.as_str().try_into().map_err(|_| "a bad name")?;
+            if bus
+                .get_connection_unix_process_id(name)
+                .await
+                .is_ok_and(believe)
+            {
+                self.believed = Some(owner.clone());
+            }
         }
-        if !self.launcher.as_ref().is_some_and(|(_, b)| *b) {
+        if self.believed.is_none() {
             self.say(
                 "org.a11y.Bus is held by a program that is not the system's, so the websites in \
                  browsers aren't known",
             );
             return Ok(());
         }
-        if let Some(mut on) = is_enabled(conn, &owner).await {
+        let is_on = if let Some(mut on) = is_enabled(conn, &owner).await {
             if self.switch.saw(&owner, on) {
                 tracing::info!("switching the session's accessibility on");
                 if let Err(e) = enable(conn, &owner).await {
@@ -153,13 +158,10 @@ impl Keeper<'_> {
                 on = is_enabled(conn, &owner).await.unwrap_or(false);
                 self.switch.saw(&owner, on);
             }
-            let was = self.is_on.send_replace(self.switch.is_on());
-            if was != self.switch.is_on() {
-                tracing::info!(on = ?self.switch.is_on(), "the session's accessibility");
-            }
+            self.switch.is_on()
         } else {
-            self.is_on.send_replace(None);
-        }
+            None
+        };
         // Each time: a new daemon, after the old one died, has another.
         if let Some(a) = ask_address(conn, &owner).await {
             self.said = None;
@@ -168,6 +170,11 @@ impl Keeper<'_> {
                 *was = Some(a);
                 is_new
             });
+        }
+        // After the address: who hears that it is on can read at once.
+        let was = self.is_on.send_replace(is_on);
+        if was != is_on && is_on.is_some() {
+            tracing::info!(on = ?is_on, "the session's accessibility");
         }
         Ok(())
     }
