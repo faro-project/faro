@@ -275,6 +275,8 @@ function thing(a: Aspect): string {
 	if (p === 'screen_cast') return 'Screen sharing';
 	if (p === 'gnome_shell_extension' || p === 'gnome_shell_extension_unavailable')
 		return "Faro's GNOME Shell extension";
+	if (p === 'kwin_script') return "Faro's script in KDE";
+	if (p === 'kwin_screenshot') return "KDE's permission for Faro to see the screen";
 	if (p === 'accessibility') return 'Accessibility';
 	if (p === 'device_admin') return "Faro's uninstall protection";
 	return p ? `The permission (${p.replaceAll('_', ' ')})` : 'It';

@@ -7,8 +7,9 @@
 //!
 //! * **Allowlist.** Only the signals an agent observes in its own session
 //!   are taken ([`from_agent`]): a permission revoked (`screen_recording` or
-//!   `accessibility`, the macOS agent; `gnome_shell_extension` and
-//!   `gnome_shell_extension_unavailable`, the Linux agent), a display that keeps failing to
+//!   `accessibility`, the macOS agent; `gnome_shell_extension`,
+//!   `gnome_shell_extension_unavailable`, `kwin_script` and
+//!   `kwin_screenshot`, the Linux agent), a display that keeps failing to
 //!   capture (`capture_failing`, the macOS and Windows agents' check), a
 //!   window hidden from capture, the Wayland portal token lost, a desktop
 //!   whose screen Faro can't see (Linux), and the context signals. The ones only the service can know are refused:
@@ -27,8 +28,8 @@
 //!
 //! **A condition that ended** ([`TamperGate::admit_restored`]) comes under
 //! the same budget, and only for what an agent itself can see come back
-//! ([`restored_from_agent`]): GNOME's extension, macOS's Accessibility
-//! permission, one monitor, a lost screen share. Whether that was ever
+//! ([`restored_from_agent`]): GNOME's extension, Faro's script in KWin and
+//! KWin's permission to see the screen, macOS's Accessibility permission, one monitor, a lost screen share. Whether that was ever
 //! reported for the account is the core's to know: an agent says it also of
 //! what the agent before it may have reported, and the core passes on only
 //! what allies were told of.
@@ -50,7 +51,9 @@ pub const REFUSED_COMPONENT: &str = "session agent: sent a signal only the servi
 
 /// Permission names an agent may report revoked. The two about the GNOME Shell
 /// extension are the Linux agent's: it was turned off, or it can't run
-/// (LINUX.md §7.1). A declined screen share
+/// (LINUX.md §7.1). So are the two about KDE: Faro's script in KWin is stopped
+/// again and again or doesn't run (§7.1), and a desktop file of the member's
+/// takes KWin's leave to see the screen away (§6.3). A declined screen share
 /// (`screen_cast`) is the service's own conclusion from a failed capture,
 /// never taken from an agent.
 const AGENT_PERMISSIONS: &[&str] = &[
@@ -58,6 +61,8 @@ const AGENT_PERMISSIONS: &[&str] = &[
     "accessibility",
     "gnome_shell_extension",
     "gnome_shell_extension_unavailable",
+    "kwin_script",
+    "kwin_screenshot",
 ];
 
 /// `sig` as the service takes it from an agent, or `None` if an agent may
@@ -267,8 +272,13 @@ mod tests {
             }),
             "never_granted is the service's to decide"
         );
-        // The Linux agent's, on GNOME.
-        for permission in ["gnome_shell_extension", "gnome_shell_extension_unavailable"] {
+        // The Linux agent's, on GNOME and on KDE.
+        for permission in [
+            "gnome_shell_extension",
+            "gnome_shell_extension_unavailable",
+            "kwin_script",
+            "kwin_screenshot",
+        ] {
             let revoked = TamperSignal::PermissionRevoked {
                 permission: permission.into(),
                 never_granted: false,
@@ -315,6 +325,8 @@ mod tests {
         for s in [
             permission("gnome_shell_extension"),
             permission("gnome_shell_extension_unavailable"),
+            permission("kwin_script"),
+            permission("kwin_screenshot"),
             permission("accessibility"),
             failing(true),
             TamperSignal::WaylandTokenLost,

@@ -314,7 +314,24 @@ test('what a Linux agent says is off and back', () => {
 				account: 'alex'
 			},
 			thing: "Faro's GNOME Shell extension"
-		}
+		},
+		...[
+			['kwin_script', "Faro's script in KDE"],
+			['kwin_screenshot', "KDE's permission for Faro to see the screen"]
+		].map(([permission, thing]) => ({
+			off: {
+				type: 'tamper' as const,
+				signal: { signal: 'permission_revoked' as const, permission },
+				account: 'alex'
+			},
+			on: {
+				type: 'restored' as const,
+				signal: 'permission_revoked' as const,
+				permission,
+				account: 'alex'
+			},
+			thing
+		}))
 	];
 	for (const c of cases) {
 		const offE = event(10, T0);

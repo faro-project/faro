@@ -1306,6 +1306,8 @@ async fn back_on_is_said_only_of_what_was_reported() {
     for signal in [
         extension(),
         permission_off("gnome_shell_extension_unavailable"),
+        permission_off("kwin_script"),
+        permission_off("kwin_screenshot"),
         permission_off("accessibility"),
         monitor_off(),
         TamperSignal::WaylandTokenLost,
@@ -1374,6 +1376,37 @@ async fn what_comes_and_goes_ends_with_the_truth() {
         .wait("off once more", |st| st.tamper_events == 3)
         .await;
     assert_eq!(off_and_on(&s.w, &s.dev).await, [off(), off(), on(), off()]);
+    s.dev.shutdown().await;
+}
+
+/// What a member can take away on KDE is told, and that it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_taken_away_on_kde_is_told_and_ended() {
+    let mut s = setup_screen_cast().await;
+    let both = [
+        permission_off("kwin_script"),
+        permission_off("kwin_screenshot"),
+    ];
+    for signal in both.clone() {
+        s.says(signal, true, "alex");
+    }
+    s.dev.wait("both", |st| st.tamper_events == 2).await;
+    settle().await;
+    advance(&s.dev, 61_000, |_| false).await;
+    for signal in both.clone() {
+        s.says(signal, false, "alex");
+    }
+    settle().await;
+    let [script, screenshot] = both;
+    assert_eq!(
+        off_and_on(&s.w, &s.dev).await,
+        [
+            off_of(script.clone(), "alex"),
+            off_of(screenshot.clone(), "alex"),
+            on_of(script, "alex"),
+            on_of(screenshot, "alex"),
+        ]
+    );
     s.dev.shutdown().await;
 }
 

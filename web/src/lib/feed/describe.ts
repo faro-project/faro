@@ -440,6 +440,14 @@ export const GNOME_EXTENSION_FIX =
 export const GNOME_EXTENSION_UNAVAILABLE_FIX =
 	'Updating Faro, or logging out and in on that computer, may bring it back.';
 
+/** What helps when Faro's script in KDE keeps being stopped. */
+export const KDE_SCRIPT_FIX =
+	'Faro starts it again each time. If it stays off, logging out and in on that computer may bring it back.';
+
+/** What the member does when a desktop file of their own took KDE's permission from Faro. */
+export const KDE_SCREENSHOT_FIX =
+	'To fix it, the member deletes the desktop file for Faro in their own folder on that computer (in ~/.local/share/applications), then logs out and in. Until then Faro asks to share the screen instead.';
+
 /** What the member does about a Linux desktop Faro can't see. */
 const UNSUPPORTED_DESKTOP_FIX =
 	'To fix it, the member logs in to a desktop that Faro can see: GNOME, KDE, or any session on X11.';
@@ -457,6 +465,8 @@ function fixFor(s: TamperSignal, platform?: Platform): string | undefined {
 			if (s.permission === 'gnome_shell_extension') return GNOME_EXTENSION_FIX;
 			if (s.permission === 'gnome_shell_extension_unavailable')
 				return GNOME_EXTENSION_UNAVAILABLE_FIX;
+			if (s.permission === 'kwin_script') return KDE_SCRIPT_FIX;
+			if (s.permission === 'kwin_screenshot') return KDE_SCREENSHOT_FIX;
 			return undefined;
 		case 'wayland_token_lost':
 			return SCREEN_SHARE_FIX;
@@ -503,6 +513,10 @@ export function accountSessions(r: DailyReport): { account: string; kinds: strin
 /** Why an app might hide a window, so allies can judge a hidden-window alert. */
 export const HIDDEN_WINDOW_CONTEXT =
 	'Screenshots and screen recordings show whatever is behind such a window. Some apps do this on purpose, such as password managers, video players with copy protection and screen-sharing tools, but any app can, so it is also a way to get around Faro. The member was told on the computer too.';
+
+/** On KDE it takes no app: the window menu and a window rule do it (docs/LINUX.md §8.1). */
+export const HIDDEN_WINDOW_CONTEXT_KDE =
+	"KDE lets anyone at the computer hide a window from screenshots and screen recordings, from the window's own menu. They then show whatever is behind it. Some people do this for private things such as a password manager, but it is also a way to get around Faro.";
 
 function screenRecordingOff(s: TamperSignal): boolean {
 	return s.signal === 'permission_revoked' && s.permission === 'screen_recording';
@@ -551,6 +565,9 @@ export function bodyTitle(b: EventBody, device: string, platform?: Platform): st
 			return `Faro's GNOME Shell extension is off on ${device}`;
 		if (b.signal.permission === 'gnome_shell_extension_unavailable')
 			return `Faro's GNOME Shell extension can't run on ${device}`;
+		if (b.signal.permission === 'kwin_script') return `Faro's script in KDE is off on ${device}`;
+		if (b.signal.permission === 'kwin_screenshot')
+			return `KDE's permission for Faro to see the screen is off on ${device}`;
 		// What reads the browser's address there (docs/LINUX.md §8.2).
 		if (b.signal.permission === 'accessibility' && platform === 'linux')
 			return `Faro can no longer read the browser's address on ${device}`;
@@ -582,6 +599,8 @@ function restoredTitle(
 			return `${device}: Faro's GNOME Shell extension is back on`;
 		if (b.permission === 'gnome_shell_extension_unavailable')
 			return `${device}: Faro's GNOME Shell extension is running again`;
+		if (b.permission === 'kwin_script') return `${device}: Faro's script in KDE is back on`;
+		if (b.permission === 'kwin_screenshot') return `${device}: KDE lets Faro see the screen again`;
 		if (b.permission === 'accessibility' && platform === 'linux')
 			return `${device}: Faro can read the browser's address again`;
 		if (b.permission === 'accessibility') return `${device}: Accessibility is back on`;
@@ -616,6 +635,11 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 			// failed, or can't tell that it is Faro asking.
 			if (s.permission === 'gnome_shell_extension_unavailable')
 				return "Faro's GNOME Shell extension can't run on this computer, so Faro can't see which app is in front.";
+			// Linux on KDE's Wayland session (docs/LINUX.md §6.3, §7.1).
+			if (s.permission === 'kwin_script')
+				return "Faro's script in KDE keeps being stopped or doesn't run, so Faro can't always see which app is in front there.";
+			if (s.permission === 'kwin_screenshot')
+				return "KDE's permission for Faro to see the screen was taken away in this account, so Faro has to ask to share the screen.";
 			// Linux: what a browser says of its own window (docs/LINUX.md §7.2).
 			if (s.permission === 'accessibility' && platform === 'linux')
 				return "Accessibility was turned off on this computer, so Faro can no longer read the browser's address.";
@@ -641,7 +665,9 @@ export function describeTamper(s: TamperSignal, platform?: Platform): string {
 		case 'unmonitored_user_session':
 			return `Someone used the account “${s.user}” while Faro wasn't running in it.`;
 		case 'window_hidden_from_capture':
-			return `“${s.app}” kept a window out of Faro's screen captures, so Faro couldn't see what it showed.`;
+			return platform === 'linux'
+				? `A window of “${s.app}” was hidden from Faro's screen captures, so Faro couldn't see what it showed.`
+				: `“${s.app}” kept a window out of Faro's screen captures, so Faro couldn't see what it showed.`;
 		case 'browser_without_extension':
 			return `${s.browser} was used without the Faro extension.`;
 		case 'vpn_active':
@@ -787,7 +813,9 @@ export function describeBody(
 				describeTamper(b.signal, platform),
 				...(b.account ? [`In the account “${b.account}”.`] : []),
 				...(fix ? [fix] : []),
-				...(b.signal.signal === 'window_hidden_from_capture' ? [HIDDEN_WINDOW_CONTEXT] : [])
+				...(b.signal.signal === 'window_hidden_from_capture'
+					? [platform === 'linux' ? HIDDEN_WINDOW_CONTEXT_KDE : HIDDEN_WINDOW_CONTEXT]
+					: [])
 			];
 		}
 		case 'settings_change': {

@@ -147,7 +147,7 @@ fn signal_key(sig: &TamperSignal, account: &Option<String>) -> SignalKey {
 /// The conditions that begin when an agent says so, under the names they
 /// are remembered by for an account ([`SeenPermissions::conditions`]) from
 /// when they are reported until they are over.
-const AGENT_CONDITIONS: [Condition; 6] = [
+const AGENT_CONDITIONS: [Condition; 8] = [
     ("accessibility", || permission_off("accessibility")),
     ("gnome_shell_extension", || {
         permission_off("gnome_shell_extension")
@@ -155,6 +155,8 @@ const AGENT_CONDITIONS: [Condition; 6] = [
     ("gnome_shell_extension_unavailable", || {
         permission_off("gnome_shell_extension_unavailable")
     }),
+    ("kwin_script", || permission_off("kwin_script")),
+    ("kwin_screenshot", || permission_off("kwin_screenshot")),
     ("one_display", || TamperSignal::CaptureFailing {
         consecutive_failures: 0,
         one_display: true,

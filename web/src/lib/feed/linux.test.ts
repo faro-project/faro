@@ -10,6 +10,9 @@ import {
 	describeSession,
 	describeTamper,
 	GNOME_EXTENSION_FIX,
+	HIDDEN_WINDOW_CONTEXT_KDE,
+	KDE_SCREENSHOT_FIX,
+	KDE_SCRIPT_FIX,
 	SCREEN_SHARE_FIX
 } from './describe.ts';
 import type { DailyReport, EventBody, TamperSignal } from '../types.ts';
@@ -69,6 +72,34 @@ test("the GNOME Shell extension that can't run blames nobody", () => {
 	assert.doesNotMatch(describeBody(off)[0], /turned off/);
 	const back: EventBody = { type: 'restored', signal: 'permission_revoked', permission };
 	assert.equal(bodyTitle(back, LAPTOP), "Laptop-X: Faro's GNOME Shell extension is running again");
+});
+
+test('what a member can take away on KDE is worded as such', () => {
+	const words = (permission: string) => {
+		const off = tamper({ signal: 'permission_revoked', permission });
+		const back: EventBody = { type: 'restored', signal: 'permission_revoked', permission };
+		return [bodyTitle(off, LAPTOP), ...describeBody(off), bodyTitle(back, LAPTOP)];
+	};
+	assert.deepEqual(words('kwin_script'), [
+		"Faro's script in KDE is off on Laptop-X",
+		"Faro's script in KDE keeps being stopped or doesn't run, so Faro can't always see which app is in front there.",
+		KDE_SCRIPT_FIX,
+		"Laptop-X: Faro's script in KDE is back on"
+	]);
+	assert.deepEqual(words('kwin_screenshot'), [
+		"KDE's permission for Faro to see the screen is off on Laptop-X",
+		"KDE's permission for Faro to see the screen was taken away in this account, so Faro has to ask to share the screen.",
+		KDE_SCREENSHOT_FIX,
+		'Laptop-X: KDE lets Faro see the screen again'
+	]);
+});
+
+test('a window hidden on KDE may be the doing of anyone at the computer', () => {
+	const hidden = tamper({ signal: 'window_hidden_from_capture', app: 'Viewer' });
+	assert.deepEqual(describeBody(hidden, LAPTOP, 0, 'linux'), [
+		"A window of “Viewer” was hidden from Faro's screen captures, so Faro couldn't see what it showed.",
+		HIDDEN_WINDOW_CONTEXT_KDE
+	]);
 });
 
 test('a lost restore token says the screen needs approving again', () => {
