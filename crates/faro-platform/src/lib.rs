@@ -12,6 +12,7 @@
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod apple_boot_clock;
 pub mod block_screen;
+pub mod browser_hold;
 pub mod browser_url;
 pub mod corelog;
 pub mod display_health;
