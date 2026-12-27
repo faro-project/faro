@@ -22,8 +22,9 @@
 //!
 //! A window whose title has one of Faro's words is rated `low`, which is
 //! no event of its own: an ally learns of it from the day's report, where
-//! this looks. A flag, with the title in it, needs an address or the image
-//! model (neither is here).
+//! this looks. A flag, with the title in it, comes from a browser's address:
+//! a real Chromium ([`chromium`]) opens a page of this test's on a site that
+//! is on the test's domain list. The image model isn't here.
 
 #![cfg(target_os = "linux")]
 
@@ -343,6 +344,11 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     assert!(rig.status_names_it());
     assert_eq!(w.tampers(&dev).await, [], "stopping is no tamper");
 
+    match chromium() {
+        Some(browser) => a_listed_site_is_flagged(&rig, &w, &dev, &browser).await,
+        None => eprintln!("no Chromium here: the browser's address isn't tried"),
+    }
+
     step("the service is killed; the next one replaces the agent it left");
     signal(service.pid(), libc::SIGKILL);
     service.0.wait().unwrap();
@@ -410,6 +416,85 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     // The agent that saw it, or one started in the meantime.
     rig.assert_ended_quietly(sixth, &w, &dev, &told).await;
     service.stop();
+}
+
+/// The title of the page [`a_listed_site_is_flagged`] opens. None of its words
+/// is one that Faro rates.
+const PAGE_TITLE: &str = "An evening page";
+
+/// A Chromium: `FARO_TEST_CHROMIUM`, or one of the usual places.
+fn chromium() -> Option<PathBuf> {
+    let playwright = std::fs::read_dir("/opt/pw-browsers").into_iter().flatten();
+    let playwright = playwright.flatten();
+    let named = std::env::var_os("FARO_TEST_CHROMIUM").map(PathBuf::from);
+    let usual = ["/usr/bin/google-chrome", "/usr/bin/chromium"].map(PathBuf::from);
+    let mut all = (named.into_iter())
+        .chain(usual)
+        .chain(playwright.map(|e| e.path().join("chrome-linux64/chrome")));
+    all.find(|p| p.is_file())
+}
+
+/// The agent reads the address of a browser through the accessibility bus,
+/// the service finds the site on its list, and the ally reads the flag, with
+/// the app, the title and the address, reduced.
+async fn a_listed_site_is_flagged(rig: &Rig, w: &World, dev: &Device, browser: &Path) {
+    step("a browser shows a site on the domain list; the ally reads which");
+    // Port 80 of this copy of the computer, which has a network of its own.
+    let listener = std::net::TcpListener::bind("127.0.0.1:80").unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        for mut s in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = s.read(&mut [0; 4096]);
+                let page = format!("<!DOCTYPE html><title>{PAGE_TITLE}</title><p>Hello");
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{page}",
+                    page.len()
+                );
+            });
+        }
+    });
+    let profile = format!("--user-data-dir={}", rig.dir.join("browser").display());
+    let mut running = rig.as_the_user(&[
+        browser.to_str().unwrap(),
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--no-proxy-server",
+        "--password-store=basic",
+        "--host-resolver-rules=MAP * 127.0.0.1",
+        &profile,
+        "http://adult.test/private?q=secret",
+    ]);
+    let start = Instant::now();
+    let flag = loop {
+        let found = w.bodies(dev).await.into_iter().find_map(|b| match b {
+            EventBody::Flag(f) => Some(f),
+            _ => None,
+        });
+        if let Some(f) = found {
+            break f;
+        }
+        running.assert_runs("the browser");
+        assert!(start.elapsed() < 2 * NEXT_CAPTURE, "no flag");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    assert_eq!(
+        flag.rating,
+        faro_proto::body::Rating::Medium,
+        "{:?}",
+        flag.reasons
+    );
+    let app = flag.app.expect("the app");
+    assert!(app.id.contains("chrom"), "{app:?}");
+    let title = flag.window_title.expect("the title");
+    assert!(title.starts_with(PAGE_TITLE), "{title:?}");
+    let url = flag.browser.expect("the browser").url;
+    assert_eq!(url.as_deref(), Some("http://adult.test/"));
+    assert_eq!(flag.account.as_deref(), Some(rig.user.as_str()));
+    eprintln!("flagged after {} s", start.elapsed().as_secs());
+    running.stop();
 }
 
 /// More monitors than are ever captured (`x11::monitors::MAX_MONITORS`), of
