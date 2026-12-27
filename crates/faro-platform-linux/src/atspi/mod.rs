@@ -55,6 +55,14 @@
 //! for its address and its states, and **never entered**, so neither its text
 //! nor a field in it that poses as an address field is ever seen. An address
 //! field that has the focus is skipped: it holds what the member is typing.
+//! Without the focus it can still hold what was typed and left there, so its
+//! text counts only where no page gave an address of its own. A new tab, a
+//! settings page and an extension's page do give one, and then there is no
+//! web address. What was seen in the field beside such a page is remembered,
+//! so that it isn't taken for the page's when the page doesn't answer the
+//! next time (`rules::LeftText`). What remains: a text typed and left within
+//! the same half second or so in which the browser stops answering for its
+//! page, but not for the field.
 //! The address is reduced to `scheme://host/`
 //! ([`faro_platform::browser_url`]) in the function that receives it, and is
 //! never logged. Private windows can't be told from others (`incognito` is
@@ -154,7 +162,7 @@ mod imp {
     const MARGIN: Duration = Duration::from_millis(30);
 
     /// Which program is believed to be the accessibility bus's launcher.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy)]
     pub enum Launcher {
         /// One of the system's ([`crate::procfs::runs_system_file`]).
         System,

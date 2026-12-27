@@ -142,7 +142,7 @@ fn settle(
 
 /// Whether two reduced URLs name the same site but for a leading `www.`,
 /// which Safari's address field leaves out.
-fn same_site(a: &str, b: &str) -> bool {
+pub fn same_site(a: &str, b: &str) -> bool {
     fn site(url: &str) -> Option<&str> {
         let host = url.split_once("://")?.1.trim_end_matches('/');
         Some(host.strip_prefix("www.").unwrap_or(host))

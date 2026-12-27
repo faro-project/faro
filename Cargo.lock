@@ -1605,6 +1605,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

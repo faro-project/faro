@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use faro_platform::browser_url::{reduce_address_text, reduce_url};
+use faro_platform::browser_url::reduce_address_text;
 use futures_util::future::{join, join3, join_all};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -15,7 +15,7 @@ use zbus::export::serde::Serialize;
 use zbus::zvariant::{DynamicType, OwnedObjectPath};
 
 use super::browsers::Engine;
-use super::rules::{self, front_window, state, Found, Node, Read, States, Window};
+use super::rules::{self, front_window, state, Found, LeftText, Node, Read, States, Window};
 use super::sandbox::{is_part_of, is_the_browser, Process};
 use super::Front;
 
@@ -62,6 +62,7 @@ pub(super) struct Reader {
     /// The process behind each connection seen there. The bus gives a
     /// connection's own name (`:1.7`) to nobody else later.
     pids: HashMap<String, u32>,
+    left: LeftText,
 }
 
 impl Reader {
@@ -70,6 +71,7 @@ impl Reader {
             address,
             conn: None,
             pids: HashMap::new(),
+            left: LeftText::default(),
         }
     }
 
@@ -175,9 +177,9 @@ impl Reader {
             // (module docs).
             let _ = bus.attributes(&window).await;
         }
-        self.walk(bus, window, front.browser.engine, &browser)
-            .await
-            .into()
+        let mut found = self.walk(bus, window, front.browser.engine, &browser).await;
+        self.left.sort_out(browser.pid, &mut found);
+        found.into()
     }
 
     async fn learn_pids(&mut self, bus: &Bus<'_>, programs: &[Place]) {
@@ -230,7 +232,9 @@ impl Reader {
             {
                 let Some(url) = url else { continue };
                 found.readable |= rules::is_browsers_own(&url);
-                found.page = found.page.take().or_else(|| reduce_url(&url));
+                let web = rules::web_address(&url);
+                found.other_page |= web.is_none() && !url.is_empty();
+                found.page = found.page.take().or(web);
             }
             if found.page.is_some() {
                 break;
@@ -242,7 +246,6 @@ impl Reader {
             for ((place, enter, _), field) in fields.into_iter().zip(seen) {
                 match field {
                     Some(Field::Address(text)) => {
-                        found.field = true;
                         found.readable = true;
                         found.address = found.address.take().or(text);
                     }
@@ -254,11 +257,9 @@ impl Reader {
                     _ => {}
                 }
             }
-            // What doesn't answer is the page. Once the address field has
-            // been seen there is nothing else to wait for.
-            if found.stalled && (found.field || found.address.is_some()) {
-                break;
-            }
+            // Also when the address field was seen and something else didn't
+            // answer: only the page can say that the text there is not its
+            // address.
             let children = bus
                 .level(inside.iter().map(|p| bus.children(p)), &mut found)
                 .await;

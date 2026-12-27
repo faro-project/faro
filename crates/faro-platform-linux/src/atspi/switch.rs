@@ -200,6 +200,20 @@ mod tests {
         assert_eq!(u.take(), [said]);
     }
 
+    /// Hung, or started so that it answers nobody.
+    #[test]
+    fn a_browser_that_never_answers_is_named_too() {
+        let silent = super::super::rules::Read::SILENT.readable;
+        let (mut u, mut t) = (Unread::default(), Instant::now());
+        look(&mut u, "A", silent, &mut t, 200);
+        // It was only busy.
+        look(&mut u, "A", Some(true), &mut t, 0);
+        look(&mut u, "A", silent, &mut t, 280);
+        assert_eq!(u.take(), []);
+        look(&mut u, "A", silent, &mut t, 20);
+        assert_eq!(u.take().len(), 1);
+    }
+
     #[test]
     fn only_use_without_an_address_counts() {
         let (mut u, mut t) = (Unread::default(), Instant::now());

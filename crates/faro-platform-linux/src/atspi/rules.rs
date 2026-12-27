@@ -1,7 +1,8 @@
 //! What a node of a browser's window is, and which window is in front. Pure:
 //! `reader.rs` asks the bus.
 
-use faro_platform::browser_hold::Reading;
+use faro_platform::browser_hold::{same_site, Reading};
+use faro_platform::browser_url::reduce_url;
 
 use super::browsers::Engine;
 
@@ -135,6 +136,18 @@ pub fn is_browsers_own(url: &str) -> bool {
     !scheme.is_empty() && !scheme.eq_ignore_ascii_case("chrome-extension")
 }
 
+/// The web page that a page's own address names, reduced. Firefox's reader
+/// view is a page of the browser's own, with the address of the page it shows
+/// in its own.
+pub fn web_address(url: &str) -> Option<String> {
+    let reader = || {
+        let query = url.strip_prefix("about:reader?")?;
+        let (_, shown) = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "url")?;
+        reduce_url(&shown)
+    };
+    reduce_url(url).or_else(reader)
+}
+
 /// A window of the browser's, as it describes itself.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Window {
@@ -182,15 +195,38 @@ pub fn front_window(windows: &[Window], title: &str) -> Option<usize> {
 pub struct Found {
     /// The first web page's address, reduced.
     pub page: Option<String>,
+    /// A page that shows gave an address, and it is no web page's: a new
+    /// tab, a settings page, an extension's.
+    pub other_page: bool,
     /// The address field's text, reduced, unless it has the focus.
     pub address: Option<String>,
     /// The address field was seen, with or without the focus, or a page of
     /// the browser's own: this browser can be read.
     pub readable: bool,
-    /// The address field was seen.
-    pub field: bool,
     /// Something didn't answer in time.
     pub stalled: bool,
+}
+
+/// The text that stood in the address field beside a page that gave another
+/// address, and whose process it was: typed there and never opened. The page
+/// may not answer the next time, and the text must not stand in for it then.
+/// Sensitive.
+#[derive(Default)]
+pub struct LeftText(Option<(u32, String)>);
+
+impl LeftText {
+    /// Takes the field's text out of what was `found` in the browser with
+    /// process `pid`, unless it can be the page's address: only where no page
+    /// gave one, and not when it was left there before.
+    pub fn sort_out(&mut self, pid: u32, found: &mut Found) {
+        if found.page.is_some() || found.other_page {
+            let is_pages = |text: &str| found.page.as_ref().is_some_and(|p| same_site(p, text));
+            let text = found.address.take();
+            self.0 = text.filter(|t| !is_pages(t)).map(|t| (pid, t));
+        } else if let Some((of, left)) = &self.0 {
+            found.address.take_if(|text| *of == pid && text == left);
+        }
+    }
 }
 
 /// What one read says of the browser in front.
@@ -198,8 +234,10 @@ pub struct Found {
 pub struct Read {
     pub reading: Reading,
     /// Whether Faro can read this browser: `Some(false)` when nothing that
-    /// shows addresses was found, `None` when it didn't answer or there was
-    /// no telling.
+    /// shows addresses was found, also because the browser didn't answer (one
+    /// that never does can't be read either, and one good read starts the
+    /// count of `switch::Unread` anew); `None` when there was no telling
+    /// which window is in front.
     pub readable: Option<bool>,
 }
 
@@ -315,6 +353,60 @@ mod tests {
         assert!(!is_browsers_own(""));
     }
 
+    #[test]
+    fn firefoxs_reader_view_names_its_page() {
+        let web = |url| web_address(url);
+        let example = Some("https://example.com/".to_owned());
+        assert_eq!(web("https://example.com/a?b#c"), example);
+        assert_eq!(
+            web("about:reader?url=https%3A%2F%2Fexample.com%2Fa"),
+            example
+        );
+        assert_eq!(
+            web("about:reader?x=1&url=https%3A%2F%2Fexample.com%2Fa"),
+            example
+        );
+        for none in [
+            "about:reader",
+            "about:reader?url=about%3Aconfig",
+            "about:newtab?url=https%3A%2F%2Fexample.com%2F",
+            "chrome://newtab/",
+            "",
+        ] {
+            assert_eq!(web(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_text_left_in_the_field_is_no_address() {
+        const TYPED: &str = "https://typed.example/";
+        let mut left = LeftText::default();
+        let mut sorted = |pid, page: Option<&str>, other_page, address: &str| {
+            let mut found = Found {
+                page: page.map(str::to_owned),
+                other_page,
+                address: Some(address.to_owned()),
+                ..Found::default()
+            };
+            left.sort_out(pid, &mut found);
+            found.address.is_some()
+        };
+        // Nothing says otherwise.
+        assert!(sorted(7, None, false, TYPED));
+        // Left beside a new tab, and then the page doesn't answer.
+        assert!(!sorted(7, None, true, TYPED));
+        assert!(!sorted(7, None, false, TYPED));
+        assert!(!sorted(7, None, false, TYPED), "still");
+        assert!(sorted(7, None, false, "https://other.example/"));
+        assert!(sorted(8, None, false, TYPED), "another browser");
+        // Beside a web page.
+        sorted(7, Some("http://www.example.com/"), false, TYPED);
+        assert!(!sorted(7, None, false, TYPED));
+        // It is the page's: the field may hide the scheme.
+        sorted(7, Some("http://typed.example/"), false, TYPED);
+        assert!(sorted(7, None, false, TYPED));
+    }
+
     fn window(title: &str, more: &[u32]) -> Window {
         Window {
             role: role::FRAME,
@@ -361,8 +453,8 @@ mod tests {
                 page: page.map(str::to_owned),
                 address: address.map(str::to_owned),
                 readable,
-                field: false,
                 stalled,
+                ..Found::default()
             })
         };
         let both = read(Some("p"), Some("a"), true, true);

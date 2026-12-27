@@ -86,7 +86,8 @@ fn a_page_is_never_entered() {
 #[test]
 fn the_address_field_is_read_unless_it_has_the_focus() {
     let Some(desk) = Desk::started() else { return };
-    let page = || Node::page("DocURL", "about:blank");
+    // A page that gives no address.
+    let page = || Node::page("DocURL", "");
     let field = Node::firefox_field("example.org/private?q=1");
     desk.show(vec![firefox(field.clone(), vec![page()])]);
     let read = desk.addresses.read(&front("firefox", me()));
@@ -111,6 +112,73 @@ fn the_address_field_is_read_unless_it_has_the_focus() {
         }],
     )]);
     assert_eq!(desk.addresses.read(&front("chrome", me())), NOTHING);
+}
+
+/// Typed into the field of a new tab, and left there.
+#[test]
+fn a_text_left_in_the_address_field_is_not_the_page() {
+    let Some(desk) = Desk::started() else { return };
+    let left = "typed.example";
+    for (program, key, url) in [
+        ("firefox", "DocURL", "about:newtab"),
+        ("firefox", "DocURL", "about:blank"),
+        ("chrome", "URI", "chrome://newtab/"),
+        // A new tab that an extension provides.
+        ("chrome", "URI", "chrome-extension://abc/tab.html"),
+    ] {
+        let page = Node::page(key, url);
+        desk.show(vec![match program {
+            "firefox" => firefox(Node::firefox_field(left), vec![page]),
+            _ => Node::window("A title", vec![Node::chromium_field(left), page]),
+        }]);
+        assert_eq!(desk.addresses.read(&front(program, me())), NOTHING, "{url}");
+        let looked = desk.addresses.looked().expect("a look");
+        assert_eq!(looked.readable, Some(true), "{url}");
+    }
+    // The browser is slow for a moment, somewhere above the page: the walk
+    // still goes on to it.
+    let slow = Node::new(PANEL, vec![]).slow(Duration::from_secs(2));
+    let mut window = firefox(
+        Node::firefox_field(left),
+        vec![Node::page("DocURL", "about:newtab")],
+    );
+    window.children[1].children.push(slow);
+    let deeper = window.children.pop().unwrap();
+    window.children.push(Node::new(PANEL, vec![deeper]));
+    desk.show(vec![window]);
+    let read = desk.addresses.read(&front("firefox", me()));
+    assert_eq!(read, (None, Source::NoAnswer));
+    // The page itself doesn't answer. What was left in the field before is
+    // known for what it is; another text is the page that is loading.
+    let hung = || Node::page("DocURL", "").slow(Duration::from_secs(2));
+    desk.show(vec![firefox(Node::firefox_field(left), vec![hung()])]);
+    let read = desk.addresses.read(&front("firefox", me()));
+    assert_eq!(read, (None, Source::NoAnswer));
+    desk.show(vec![firefox(
+        Node::firefox_field("opened.example"),
+        vec![hung()],
+    )]);
+    let read = desk.addresses.read(&front("firefox", me()));
+    assert_eq!(read, is("https://opened.example/", Source::Address));
+    // And once it was opened, it is the page.
+    let opened = Node::page("DocURL", "https://typed.example/");
+    desk.show(vec![firefox(Node::firefox_field(left), vec![opened])]);
+    let read = desk.addresses.read(&front("firefox", me()));
+    assert_eq!(read, is("https://typed.example/", Source::Page));
+}
+
+/// Firefox's reader view: a page of the browser's own that names the one it
+/// shows.
+#[test]
+fn a_page_in_firefoxs_reader_view_counts() {
+    let Some(desk) = Desk::started() else { return };
+    let url = "about:reader?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc";
+    desk.show(vec![firefox(
+        Node::firefox_field("typed.example"),
+        vec![Node::page("DocURL", url)],
+    )]);
+    let read = desk.addresses.read(&front("firefox", me()));
+    assert_eq!(read, is("https://example.com/", Source::Page));
 }
 
 #[test]

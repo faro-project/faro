@@ -16,13 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use faro_platform::browser_hold::Source;
 use faro_platform::ForegroundInfo as _;
 use faro_platform_linux::atspi::{Addresses, Options, BUDGET};
 use faro_platform_linux::session::SessionFacts;
 use faro_platform_linux::x11::{Display, X11Foreground};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, InputFocus, MapState, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    AtomEnum, ConnectionExt as _, InputFocus, MapState, Window, BUTTON_PRESS_EVENT,
+    BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -187,6 +189,27 @@ fn type_byte(conn: &RustConnection, c: u8) {
     }
 }
 
+/// Click near the bottom left corner of `window`: in the page, beside what a
+/// new tab has in its middle.
+fn click_in_page(conn: &RustConnection, root: Window, window: Window) {
+    let size = conn.get_geometry(window).unwrap().reply().unwrap();
+    let to = conn
+        .translate_coordinates(window, root, 40, size.height as i16 - 40)
+        .unwrap()
+        .reply()
+        .unwrap();
+    for (kind, detail) in [
+        (MOTION_NOTIFY_EVENT, 0),
+        (BUTTON_PRESS_EVENT, 1),
+        (BUTTON_RELEASE_EVENT, 1),
+    ] {
+        conn.xtest_fake_input(kind, detail, 0, root, to.dst_x, to.dst_y, 0)
+            .unwrap();
+        conn.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 #[test]
 fn a_real_chromium_shows_its_address() {
     let (Some(launcher), Some(chromium)) = (
@@ -325,11 +348,27 @@ fn a_real_chromium_shows_its_address() {
     for c in typed.bytes() {
         type_byte(&conn, c);
     }
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
-        shows(None);
+    let mut stays_none = |secs| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(secs) {
+            shows(None);
+            let looked = addresses.looked().expect("a look");
+            assert_eq!(looked.source, Source::Nothing);
+            assert_eq!(looked.readable, Some(true));
+        }
+    };
+    stays_none(2);
+    // Nor is one that was typed and left there. The Return key shows that the
+    // field has lost the focus: it opens nothing.
+    click_in_page(&conn, root, window);
+    stays_none(2);
+    press(&conn, &[RETURN]);
+    stays_none(2);
+    // Typed again, and opened.
+    press(&conn, &[CONTROL, u32::from(b'l')]);
+    for c in typed.bytes() {
+        type_byte(&conn, c);
     }
-    // It was typed: the Return key goes there.
     press(&conn, &[RETURN]);
     shows(Some("typed.example"));
 

@@ -26,6 +26,8 @@ ruzstd = "0.9.1"
 
 # A captured image at its final size is wiped when dropped (`x11::pixels`).
 zeroize.workspace = true
+# The address in that of Firefox's reader view (`atspi::rules`).
+url = "2.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
