@@ -64,7 +64,8 @@
 #   kwin_act.py key|off|on|screens|video   what a person or a program does
 #                 to KWin (see its head)
 #   in-group scope|service|outside COMMAND...   runs it in the control group
-#                 of the session's agent, of the service, or in none
+#                 of the session's agent, of the service, or in none; and in
+#                 an app's of that name: in-group app-flatpak-ID-NUMBER.scope
 #   lib-agent.sh  to source: start, act, finish: the real agent (a `dev`
 #                 build) against a stand-in service
 #
@@ -125,7 +126,9 @@ chmod 755 "$R/in-group"
 mkfifo "$R/groups" "$R/groups.done"
 while :; do
     while read -r pid name; do
-        case $name in scope) to=$scope ;; service) to=$service ;; *) to=$CG ;; esac
+        case $name in scope) to=$scope ;; service) to=$service ;;
+            app-*) to=$slice/user@$RIG_UID.service/app.slice/$name; mkdir -p "$to" ;;
+            *) to=$CG ;; esac
         echo "$pid" > "$to/cgroup.procs"
         echo done > "$R/groups.done"
     done < "$R/groups"

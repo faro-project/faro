@@ -13,6 +13,7 @@
 //! | GNOME on Wayland (and KDE's fallback) | [`portal`]: the screen-cast portal with a restore token, a share held open, the talking done by a helper process; [`pipewire`]: the newest picture of each monitor from it | agent |
 //! | The app in front on GNOME's Wayland session | [`gnome`]: Faro's GNOME Shell extension, believed only from the shell's own connection and the installed copy; switched on once, reported when off or unable to run | agent |
 //! | What every desktop shares for the app in front | [`front`]: from the desktop's words to an app and a title, the same on each, and neither behind a lock; [`xdg::apps`]: the names in the computer's desktop files | agent |
+//! | The browser's address, on every desktop | [`atspi`]: the accessibility bus, switched on once; only the connection of the browser in front counts; the page is never entered; `scheme://host/` is all that is kept | agent |
 //! | Idle time and dark screens on KDE | [`wayland`]: the agent's own connection to KWin | agent |
 //! | Image bytes to a frame's pixels | [`pixels`]: any packed RGB layout, read once, at the frame's final size | agent |
 //! | What can't be done in a session | [`unavailable`]: capture that fails saying why | agent |
@@ -49,6 +50,7 @@
 pub mod agent_env;
 #[cfg(target_os = "linux")]
 pub mod agent_log;
+pub mod atspi;
 pub mod boot_clock;
 #[cfg(target_os = "linux")]
 mod child;
@@ -92,17 +94,21 @@ impl LinuxPlatform {
     /// service gave it (`None`: the agent was started outside a graphical
     /// session, or by something other than the service).
     ///
+    /// `belief` is the service's word for whether it believes the session's
+    /// locks, which the agent's loop passes on in the same way as the
+    /// tokens (`Agent::with_lock_belief`): the app in front is kept back only
+    /// behind a lock it believes.
+    ///
+    /// `addresses` reads the address of the browser in front, on every
+    /// desktop with a backend. It is started here; the agent asks the same
+    /// handle whether the session's accessibility is on.
+    ///
     /// * An X11 session gets the [`x11`] backend, on the display in
     ///   `DISPLAY`.
     /// * GNOME on Wayland gets the screen-cast [`portal`] backend.
     ///   `tokens` is where the restore token arrives from the service and
     ///   new ones leave: the agent's loop must be given the same handle
     ///   (`Agent::with_screen_cast_tokens`).
-    ///
-    /// `belief` is the service's word for whether it believes the session's
-    /// locks, which the agent's loop passes on in the same way
-    /// (`Agent::with_lock_belief`): the app in front is kept back only
-    /// behind a lock it believes.
     /// * KDE on Wayland gets the [`kde`] backend: KWin's own capture, and
     ///   the portal (with the same `tokens`) when KWin can't be asked
     ///   (LINUX.md §6.3); the app in front from a KWin script.
@@ -115,17 +121,24 @@ impl LinuxPlatform {
         kind: Option<&SessionKind>,
         tokens: &faro_platform::RestoreTokens,
         belief: &faro_platform::LockBelief,
+        addresses: &atspi::Addresses,
     ) -> faro_platform::AgentPlatform {
+        // The signals of the backend, and the browsers that can't be read.
+        #[cfg(target_os = "linux")]
+        let with_unreadable = |backend: BothTamper| {
+            Box::new(BothTamper(Box::new(backend), Box::new(addresses.tamper())))
+        };
         #[cfg(target_os = "linux")]
         match kind.map(SessionKind::capture_backend) {
             Some(CaptureBackend::X11) => {
                 let session = std::env::var("XDG_SESSION_ID").ok();
                 let display = x11::Display::new(None);
-                return x11::agent_platform(display, session.as_deref(), belief.clone());
+                return x11::agent_platform(display, session.as_deref(), belief.clone(), addresses);
             }
             Some(CaptureBackend::Portal) => {
                 let (session, facts) = session_state(kind, None);
                 facts.believed_as(belief.clone());
+                addresses.start(atspi::Options::new(facts.clone()));
                 let options = portal::Options {
                     facts: facts.clone(),
                     desktop: Desktop::Gnome.label().to_owned(),
@@ -146,9 +159,9 @@ impl LinuxPlatform {
                 });
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
-                    foreground: Box::new(front),
+                    foreground: Box::new(front.with_addresses(addresses.clone())),
                     session,
-                    tamper: Box::new(BothTamper(Box::new(tamper), Box::new(extension_off))),
+                    tamper: with_unreadable(BothTamper(Box::new(tamper), Box::new(extension_off))),
                 };
             }
             Some(CaptureBackend::KwinScreenShot) => {
@@ -156,6 +169,7 @@ impl LinuxPlatform {
                 let watch = wayland::Watch::start(wayland::Options::new());
                 let (session, facts) = session_state(kind, Some(watch.clone()));
                 facts.believed_as(belief.clone());
+                addresses.start(atspi::Options::new(facts.clone()));
                 let shared = std::sync::Arc::default();
                 let front = kde::front::Options {
                     facts: facts.clone(),
@@ -181,15 +195,15 @@ impl LinuxPlatform {
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
                     // The same whether KWin or the portal captures.
-                    foreground: Box::new(foreground),
+                    foreground: Box::new(foreground.with_addresses(addresses.clone())),
                     session,
-                    tamper: Box::new(BothTamper(Box::new(tamper), Box::new(script_off))),
+                    tamper: with_unreadable(BothTamper(Box::new(tamper), Box::new(script_off))),
                 };
             }
             _ => {}
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (tokens, belief);
+        let _ = (tokens, belief, addresses);
         let why = match kind {
             None => "no graphical session type was given to the agent".to_owned(),
             Some(k) => match k.capture_backend() {
@@ -284,10 +298,11 @@ mod tests {
         let k = SessionKind::from_vars(Some("wayland"), Some("Hyprland"));
         let tokens = faro_platform::RestoreTokens::new();
         let belief = faro_platform::LockBelief::default();
-        let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief);
+        let addresses = atspi::Addresses::default();
+        let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief, &addresses);
         let err = p.capture.capture_all_displays().unwrap_err();
         assert!(err.to_string().contains("Hyprland"), "{err}");
-        let mut none = LinuxPlatform::agent_platform(None, &tokens, &belief);
+        let mut none = LinuxPlatform::agent_platform(None, &tokens, &belief, &addresses);
         assert!(none.capture.capture_all_displays().is_err());
         assert_eq!(none.tamper.poll(), []);
     }
@@ -298,13 +313,14 @@ mod tests {
     fn a_desktop_without_any_backend_is_named_once() {
         let tokens = faro_platform::RestoreTokens::new();
         let belief = faro_platform::LockBelief::default();
+        let addresses = atspi::Addresses::default();
         for (desktop, named) in [
             ("Hyprland", Some("Hyprland")),
             ("", Some("unknown")),
             ("sway", None),
         ] {
             let k = SessionKind::from_vars(Some("wayland"), Some(desktop));
-            let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief);
+            let mut p = LinuxPlatform::agent_platform(k.as_ref(), &tokens, &belief, &addresses);
             let want: Vec<_> = named
                 .map(|d| faro_platform::TamperSignal::UnsupportedDesktop { desktop: d.into() })
                 .into_iter()

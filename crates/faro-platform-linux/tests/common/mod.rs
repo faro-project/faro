@@ -11,6 +11,7 @@
 
 #![allow(dead_code)] // each test file uses its own part
 
+pub mod atspi;
 pub mod dbus;
 pub mod kwin;
 pub mod lock;

@@ -69,9 +69,10 @@
 //!   `faro-agent open-url "<link>"`. The service is a LocalSystem service
 //!   on a named pipe; enrollment is approved by an elevated
 //!   `faro-service approve-enroll` helper (UAC).
-//! * **Linux**: no platform layer yet (ARCHITECTURE.md §3.3 puts it in
-//!   Phase 2). The binary refuses to start there rather than pretend. The
-//!   run loop itself is transport-generic and compiles on any Unix.
+//! * **Linux**: `faro_platform_linux::LinuxPlatform::agent_platform()`,
+//!   by the kind of session. The `Permission` message also carries whether
+//!   the session's accessibility is on, which is how browsers' addresses
+//!   are read (`faro_platform_linux::atspi`). No window yet (LINUX.md §19).
 //!
 //! ## Synthetic mode
 //!

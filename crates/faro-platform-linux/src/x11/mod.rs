@@ -13,8 +13,10 @@
 //! (layouts, rectangles, property bytes), compiled and tested on every OS;
 //! the rest needs an X server and is tested on Xvfb (`tests/x11_xvfb.rs`).
 //!
-//! **Not here:** the browser's address (the accessibility bus, LINUX.md
-//! §7.2), the block screen and Go back (§2), and the status icon (§10.2).
+//! The browser's address comes from the accessibility bus, as on every
+//! desktop ([`crate::atspi`]).
+//!
+//! **Not here:** the block screen and Go back (§2), and the status icon (§10.2).
 //! Capture, classification, reports and tamper signals don't need them;
 //! website blocking's layer 2 does.
 //!
@@ -44,6 +46,8 @@ pub use foreground::X11Foreground;
 #[cfg(target_os = "linux")]
 pub use session::X11Session;
 
+#[cfg(target_os = "linux")]
+use crate::atspi::Addresses;
 #[cfg(target_os = "linux")]
 use faro_platform::LockBelief;
 use faro_platform::{DisplayHealth, TamperSignal, TamperSignals};
@@ -79,7 +83,8 @@ impl TamperSignals for X11Tamper {
 
 /// Everything the agent needs in an X11 session, on `display`.
 /// `logind_session` is the agent's logind session id, for the lock state;
-/// `belief` is the service's word for whether it believes that.
+/// `belief` is the service's word for whether it believes that. `addresses`
+/// reads the browsers' addresses, and is started here.
 ///
 /// Nothing is opened here: the connection is made at the first capture or
 /// observation, on the thread that makes it, and a display that isn't
@@ -89,23 +94,36 @@ pub fn agent_platform(
     display: Display,
     logind_session: Option<&str>,
     belief: LockBelief,
+    addresses: &Addresses,
 ) -> faro_platform::AgentPlatform {
     let session = X11Session::new(display.clone(), logind_session);
     session.facts().believed_as(belief);
-    agent_platform_with(display, session)
+    addresses.start(crate::atspi::Options::new(session.facts()));
+    agent_platform_with(display, session, addresses)
 }
 
 /// The same with a session read in another way (tests).
 #[cfg(target_os = "linux")]
-pub fn agent_platform_with(display: Display, session: X11Session) -> faro_platform::AgentPlatform {
+pub fn agent_platform_with(
+    display: Display,
+    session: X11Session,
+    addresses: &Addresses,
+) -> faro_platform::AgentPlatform {
     let health = DisplayHealth::default();
     let facts = session.facts();
     let capture = X11Capture::new(display.clone()).with_health(health.clone());
     faro_platform::AgentPlatform {
         capture: Box::new(capture),
-        foreground: Box::new(X11Foreground::new(display).with_facts(facts)),
+        foreground: Box::new(
+            X11Foreground::new(display)
+                .with_facts(facts)
+                .with_addresses(addresses.clone()),
+        ),
         session: Box::new(session),
-        tamper: Box::new(X11Tamper::new(health)),
+        tamper: Box::new(crate::BothTamper(
+            Box::new(X11Tamper::new(health)),
+            Box::new(addresses.tamper()),
+        )),
     }
 }
 

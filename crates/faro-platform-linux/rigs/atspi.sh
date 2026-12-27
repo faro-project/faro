@@ -1,0 +1,51 @@
+#!/bin/bash
+# Run by rig.sh, on any of its desktops: a real browser, and what
+# examples/atspi_probe.rs reads of it through the accessibility bus (spike
+# L9), hidden as the agent is and as an ordinary user. It opens a page,
+# another in a new tab, goes back to the first, types in the address field
+# of an empty tab, leaves it, and then switches the session's accessibility
+# off.
+#
+#   cargo build -p faro-platform-linux --example atspi_probe
+#   sudo RIG_FILES="$PWD/crates/faro-platform-linux/rigs/atspi.sh $PWD/crates/faro-platform-linux/rigs/browser_act.py" \
+#     RIG_PASS="PROBE BROWSER" PROBE=$PWD/target/debug/examples/atspi_probe \
+#     BROWSER="/opt/google/chrome/chrome --no-first-run --no-proxy-server --user-data-dir=/tmp/faro-rig/p" \
+#     crates/faro-platform-linux/rigs/rig.sh xvfb bash /tmp/faro-rig/atspi.sh
+#
+# (gnome: also RIG_SETUP=install_extension. kwin: KDE_XWAYLAND=1 for a
+# browser on X.) BROWSER is a shell command that takes an address, and that
+# opens another tab when run again. NEW_TAB: that command, where it is
+# another. SKIP: words of the steps to leave out (tab type off). START: how
+# many seconds the browser needs to start; LENGTH: how long to look.
+cd "$R" || exit 1
+act() { echo "== $*"; "$RIG_PYTHON" "$R/browser_act.py" "$@" 2>&1 | grep -v 'dbind\|^$'; }
+skips() { case " ${SKIP:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+"$RIG_PYTHON" "$R/browser_act.py" serve 8080 &
+SERVER=$!
+"$R/in-group" scope "$PROBE" --for "${LENGTH:-45}" --sites &
+LOOKS=$!
+sleep 2
+echo "== the first page"
+bash -c "exec $BROWSER http://one.localhost:8080/private?q=1" > "$R/log/browser.log" 2>&1 &
+FIRST=$!
+sleep "${START:-10}"
+echo "== another in a new tab"
+bash -c "exec ${NEW_TAB:-$BROWSER} http://two.localhost:8080/" > "$R/log/tab.log" 2>&1 &
+sleep 5
+skips tab || { act tab one.localhost; sleep 4; }
+skips type || {
+    echo "== an empty tab"
+    bash -c "exec ${NEW_TAB:-$BROWSER} about:blank" >> "$R/log/tab.log" 2>&1 &
+    sleep 4
+    act type typed.example; sleep 3
+    act leave; sleep 3
+}
+if ! skips off; then
+    echo "== accessibility off"
+    gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<false>'
+fi
+wait "$LOOKS"
+echo "the browser used $(ps -o cputimes= --ppid "$FIRST" -p "$FIRST" | awk '{s+=$1} END {print s}') s of CPU time"
+kill "$FIRST" "$SERVER"
+wait 2> /dev/null

@@ -66,8 +66,10 @@ scripts:
 # The dependencies of LINUX.md §13.3, in each distribution's names. The
 # GTK 4 and PipeWire libraries are for the agent's windows and the portal
 # capture (tasks T16a and T11b). X11 needs no library: the agent speaks
-# the X protocol itself (LINUX.md §6.1). nf_tables is the kernel's and
-# needs no package.
+# the X protocol itself (LINUX.md §6.1). at-spi2-core has the accessibility
+# bus, through which the agent reads browsers' addresses (§7.2): the name was
+# looked up on Ubuntu alone, and Fedora's and Arch's are unconfirmed.
+# nf_tables is the kernel's and needs no package.
 overrides:
   deb:
     depends:
@@ -75,18 +77,21 @@ overrides:
       - polkitd | policykit-1
       - libgtk-4-1
       - libpipewire-0.3-0t64 | libpipewire-0.3-0
+      - at-spi2-core
   rpm:
     depends:
       - systemd
       - polkit
       - gtk4
       - pipewire-libs
+      - at-spi2-core
   archlinux:
     depends:
       - systemd
       - polkit
       - gtk4
       - libpipewire
+      - at-spi2-core
 
 archlinux:
   packager: "The Faro project <faro@faro-project.org>"

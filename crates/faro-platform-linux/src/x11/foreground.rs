@@ -21,21 +21,21 @@
 //! * **Behind a lock:** neither. `_NET_ACTIVE_WINDOW` goes on naming the
 //!   window under a screen locker. A lock that the service doesn't believe
 //!   hides nothing ([`SessionFacts::hides_windows`]).
-//! * **The browser's address:** not read here. It comes through the
-//!   accessibility bus (LINUX.md §7.2), which isn't built, so a browser in
-//!   front has no address and blocking's layer 2 doesn't see it.
+//! * **The browser's address:** through the accessibility bus
+//!   ([`crate::atspi`]), for the process that owns the window.
 //!
 //! Any X client can set these properties on any window, and
 //! `_NET_ACTIVE_WINDOW` on the root window (LINUX.md §5.4).
 
-use faro_platform::{AppInfo, ForegroundInfo};
+use faro_platform::{AppInfo, BrowserContext, ForegroundInfo};
 use x11rb::errors::ReplyError;
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 
 use super::conn::{Display, XConn, XError};
 use super::props::{self, WmClass};
-use crate::front::{Focus, Pair, Program};
+use crate::atspi::Addresses;
+use crate::front::{browser_context, Focus, Pair, Program};
 use crate::session::SessionFacts;
 use crate::xdg::apps::DesktopFiles;
 
@@ -48,6 +48,7 @@ pub struct X11Foreground {
     display: Display,
     facts: SessionFacts,
     desktop_files: DesktopFiles,
+    addresses: Addresses,
     pair: Pair,
 }
 
@@ -186,6 +187,7 @@ impl X11Foreground {
             display,
             facts: SessionFacts::default(),
             desktop_files: DesktopFiles::default(),
+            addresses: Addresses::default(),
             pair: Pair::default(),
         }
     }
@@ -200,6 +202,12 @@ impl X11Foreground {
     /// Take the apps' names from other desktop files (tests).
     pub fn with_desktop_files(mut self, files: DesktopFiles) -> Self {
         self.desktop_files = files;
+        self
+    }
+
+    /// Read browsers' addresses with `addresses`; without it there are none.
+    pub fn with_addresses(mut self, addresses: Addresses) -> Self {
+        self.addresses = addresses;
         self
     }
 
@@ -226,5 +234,13 @@ impl ForegroundInfo for X11Foreground {
             Some(kept) => kept,
             None => self.focus()?.window_title(),
         }
+    }
+    fn browser(&self) -> Option<BrowserContext> {
+        browser_context(
+            self.focus(),
+            &self.facts,
+            &self.desktop_files.apps(),
+            &self.addresses,
+        )
     }
 }

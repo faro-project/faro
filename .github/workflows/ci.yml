@@ -93,12 +93,15 @@ jobs:
       # The X11 backend's tests each start a private Xvfb
       # (crates/faro-platform-linux/tests/). The runner image has one; in
       # CI those tests fail without it instead of skipping. One runs Xfce's
-      # window manager, for a composited screen.
+      # window manager, for a composited screen. One reads the address of a
+      # real browser (atspi_chromium.rs): the image's Google Chrome, with
+      # at-spi2-core's accessibility bus.
       - name: Xvfb and a window manager for the X11 tests
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xfwm4 dbus-daemon
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xfwm4 dbus-daemon at-spi2-core
       # The Linux agent links libpipewire, whose Rust bindings are made at
       # build time with libclang (crates/faro-platform-linux). Its
       # screen-cast tests each start a private `dbus-daemon` and a private

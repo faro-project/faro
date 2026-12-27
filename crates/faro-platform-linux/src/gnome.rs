@@ -84,7 +84,7 @@
 //!   logged, not reported (§8.3, task T18).
 //! * The table of system programs the package is to carry
 //!   (`sessions.toml`, §5.4) isn't read: [`SHELL_PROGRAMS`] is built in.
-//! * The browser's address (§7.2) and the block screen.
+//! * The block screen. (The browser's address is [`crate::atspi`]'s.)
 //! * Which versions of GNOME Shell it was run on: docs/LINUX.md §19.
 
 use std::path::Path;

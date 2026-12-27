@@ -20,6 +20,8 @@ use faro_ipc::{
     WirePermissionState, WirePixelFormat, HELLO_TIMEOUT,
 };
 use faro_platform::{AgentPlatform, LockBelief};
+use faro_platform_linux::atspi::{self, Addresses};
+use faro_platform_linux::session::SessionFacts;
 use faro_platform_linux::x11::{self, Display, X11Session};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -136,7 +138,7 @@ fn a_lock_the_service_does_not_believe_hides_no_app() {
     let session = X11Session::with(display.clone(), Some("c1"), lock.options());
     let belief = LockBelief::default();
     session.facts().believed_as(belief.clone());
-    let platform = x11::agent_platform_with(display, session);
+    let platform = x11::agent_platform_with(display, session, &Addresses::default());
     let window = (Some("notes".into()), Some("Shopping list".into()));
 
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
@@ -178,7 +180,14 @@ async fn the_service_gets_the_x11_screen_and_the_app_in_front() {
 
     let belief = LockBelief::default();
     let display = Display::new(Some(server.display.clone()));
-    let platform = x11::agent_platform(display, None, belief.clone());
+    // Started already, on a bus that isn't there: the test must not switch
+    // on the accessibility of whoever runs it.
+    let addresses = Addresses::default();
+    addresses.start(atspi::Options {
+        bus_address: Some("unix:path=/nonexistent/bus".to_owned()),
+        ..atspi::Options::new(SessionFacts::default())
+    });
+    let platform = x11::agent_platform(display, None, belief.clone(), &addresses);
     let (mut service, stop_tx, agent) = start(platform, belief).await;
 
     // X11 asks for no permission, and says so.

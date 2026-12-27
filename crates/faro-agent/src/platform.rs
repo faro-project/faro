@@ -28,10 +28,12 @@ use tokio::sync::oneshot;
 use crate::frames::capture_to_wire;
 use crate::identity::mono_ms;
 
-/// Reports whether the session has granted the Accessibility permission
-/// (macOS; used for window titles). Platforms without such a permission
-/// pass no probe and report `accessibility: None`.
-pub type AccessibilityProbe = Box<dyn Fn() -> bool + Send>;
+/// Reports whether the agent may use the desktop's accessibility: on macOS
+/// the permission of that name (window titles, browser addresses), on Linux
+/// whether the session's accessibility bus is switched on (browser
+/// addresses). `None` while that can't be told. Platforms without such a
+/// thing pass no probe and report `accessibility: None`.
+pub type AccessibilityProbe = Box<dyn Fn() -> Option<bool> + Send>;
 
 /// One sample of everything the agent reports besides frames.
 pub struct Observation {
@@ -228,7 +230,7 @@ fn serve(
     accessibility: Option<AccessibilityProbe>,
     rx: mpsc::Receiver<Request>,
 ) {
-    let accessibility = || accessibility.as_ref().map(|probe| probe());
+    let accessibility = || accessibility.as_ref().and_then(|probe| probe());
     while let Ok(req) = rx.recv() {
         match req {
             Request::Capture(reply) => {
@@ -318,7 +320,7 @@ mod tests {
                 incognito: false,
             });
         });
-        let w = PlatformWorker::spawn(script.platform(), Some(Box::new(|| true))).unwrap();
+        let w = PlatformWorker::spawn(script.platform(), Some(Box::new(|| Some(true)))).unwrap();
         let out = w.capture().unwrap().await.unwrap();
         let cap = out.result.unwrap();
         assert_eq!(cap.frames.len(), 2);

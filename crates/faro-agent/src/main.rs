@@ -824,7 +824,7 @@ fn select_platform(args: &RunArgs) -> Result<Platform, String> {
 #[cfg(target_os = "macos")]
 fn native_platform() -> Result<Platform, String> {
     let probe: faro_agent::AccessibilityProbe =
-        Box::new(faro_platform_macos::accessibility_trusted);
+        Box::new(|| Some(faro_platform_macos::accessibility_trusted()));
     Ok((
         faro_platform_macos::MacPlatform::agent_platform(),
         Some(probe),
@@ -848,12 +848,17 @@ fn native_platform() -> Result<Platform, String> {
         Some(k) => tracing::info!(session_kind = %k, "graphical session"),
         None => tracing::warn!("no graphical session type in the environment"),
     }
+    let addresses = faro_platform_linux::atspi::Addresses::default();
     let platform = faro_platform_linux::LinuxPlatform::agent_platform(
         kind.as_ref(),
         screen_cast_tokens(),
         lock_belief(),
+        &addresses,
     );
-    Ok((platform, None))
+    // The same reader that the platform was given: it is what switches the
+    // session's accessibility on, and sees when it is switched off.
+    let probe: faro_agent::AccessibilityProbe = Box::new(move || addresses.switched_on());
+    Ok((platform, Some(probe)))
 }
 
 /// Linux: whether the service believes that the session is locked, as it

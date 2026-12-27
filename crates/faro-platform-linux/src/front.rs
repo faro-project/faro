@@ -40,13 +40,15 @@
 //! there is no app and no title, whatever the desktop goes on saying about
 //! the window behind it; except behind a lock that the service has stopped
 //! believing, because its pictures need them again
-//! (`SessionFacts::hides_windows`). The agent asks for the app and then for the title;
+//! (`SessionFacts::hides_windows`). The same goes for a browser's address
+//! ([`crate::atspi`]). The agent asks for the app and then for the title;
 //! both answers come from one window ([`Pair`]).
 
 use std::path::Path;
 
 use faro_platform::AppInfo;
 
+use crate::atspi::{Browser, Front};
 use crate::x11::props::{clean, exe_name, MAX_APP_CHARS, MAX_TITLE_CHARS};
 use crate::xdg::apps::Apps;
 
@@ -232,6 +234,50 @@ impl Focus {
     }
 }
 
+/// The browser whose window this is, for [`crate::atspi`]. `None` when it
+/// isn't one whose address is read, and for Tor Browser, which has a finding
+/// of its own.
+pub fn browser(focus: &Focus, program: Option<&Program>, apps: &Apps) -> Option<Front> {
+    let app = focus.app(program, apps)?;
+    if focus.pid == 0 || app.id == TOR_BROWSER {
+        return None;
+    }
+    let words = [focus.app_id.as_str(), focus.also.as_str()];
+    let browser = Browser::of(program.map(|p| p.name.as_str()), &words)?;
+    Some(Front {
+        pid: focus.pid,
+        browser,
+        title: focus.title.clone(),
+        // The desktop file's name, but not a mere app id.
+        name: (apps.find(&words))
+            .map(|e| clean(&e.name, MAX_APP_CHARS))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| browser.name.to_owned()),
+    })
+}
+
+/// What the browser in front shows ([`faro_platform::ForegroundInfo`]), and
+/// nothing behind a lock, also one that comes up while it is asked.
+#[cfg(target_os = "linux")]
+pub(crate) fn browser_context(
+    focus: Option<Focus>,
+    facts: &crate::session::SessionFacts,
+    apps: &Apps,
+    addresses: &crate::atspi::Addresses,
+) -> Option<faro_platform::BrowserContext> {
+    let focus = focus.filter(|f| f.pid != 0 && !facts.hides_windows())?;
+    let front = browser(&focus, Program::of(focus.pid).as_ref(), apps)?;
+    let url = addresses
+        .read(&front)
+        .0
+        .filter(|_| !facts.hides_windows())?;
+    Some(faro_platform::BrowserContext {
+        url: Some(url),
+        title: None,
+        incognito: false,
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub use worker::FrontWindow;
 #[cfg(target_os = "linux")]
@@ -242,12 +288,13 @@ mod worker {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
-    use faro_platform::{AppInfo, ForegroundInfo};
+    use faro_platform::{AppInfo, BrowserContext, ForegroundInfo};
     use tokio::sync::watch;
     use zbus::names::{BusName, OwnedUniqueName};
     use zbus::MatchRule;
 
     use super::{Focus, Program};
+    use crate::atspi::Addresses;
     use crate::session::SessionFacts;
     use crate::xdg::apps::DesktopFiles;
 
@@ -349,6 +396,7 @@ mod worker {
         latest: Latest,
         facts: SessionFacts,
         desktop_files: DesktopFiles,
+        addresses: Addresses,
         pair: Pair,
         _worker: Arc<Worker>,
     }
@@ -364,9 +412,17 @@ mod worker {
                 latest,
                 facts,
                 desktop_files,
+                addresses: Addresses::default(),
                 pair: Pair::default(),
                 _worker: worker,
             }
+        }
+
+        /// Read browsers' addresses with `addresses`; without it there are
+        /// none.
+        pub fn with_addresses(mut self, addresses: Addresses) -> FrontWindow {
+            self.addresses = addresses;
+            self
         }
 
         /// The process of the window in front, for the probes.
@@ -393,6 +449,15 @@ mod worker {
                 return None;
             }
             kept.unwrap_or_else(|| self.latest.get()?.window_title())
+        }
+
+        fn browser(&self) -> Option<BrowserContext> {
+            super::browser_context(
+                self.latest.get(),
+                &self.facts,
+                &self.desktop_files.apps(),
+                &self.addresses,
+            )
         }
     }
 
@@ -730,6 +795,33 @@ mod tests {
         assert_eq!(id("Tor Browser", "/usr/bin/gedit"), "gedit");
         assert_eq!(id("firefox", "/usr/lib/firefox/firefox"), "firefox");
         assert_eq!(id("firefox", "/home/sam/Browser/firefox"), "firefox");
+    }
+
+    #[test]
+    fn a_browser_is_told_from_tor_browser_and_the_rest() {
+        let found = |word: &str, path: &str, pid| {
+            let program = at(path);
+            let focus = focus(word, "", "a title", pid);
+            browser(&focus, program.as_ref(), &installed()).map(|f| (f.browser.engine, f.name))
+        };
+        let firefox = |name: &str| Some((crate::atspi::Engine::Firefox, name.to_owned()));
+        assert_eq!(
+            found("firefox", "/snap/firefox/1/usr/lib/firefox/firefox", 1),
+            firefox("Firefox Web Browser")
+        );
+        // Without a desktop file.
+        assert_eq!(
+            found("", "/usr/lib/firefox-esr/firefox-esr", 1),
+            firefox("Firefox")
+        );
+        // A process that can't be read: by its word.
+        assert_eq!(found("firefox", "", 1), firefox("Firefox Web Browser"));
+        // Nobody's window: there is no connection to match.
+        assert_eq!(found("firefox", "/usr/bin/firefox", 0), None);
+        let tor = "/home/sam/tor-browser/Browser/firefox.real";
+        assert_eq!(found("firefox", tor, 1), None);
+        assert_eq!(found("Tor Browser", "/x/firefox", 1), None);
+        assert_eq!(found("org.kde.kate", "/usr/bin/kate", 1), None);
     }
 
     #[test]
