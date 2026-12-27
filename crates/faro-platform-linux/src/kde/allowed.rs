@@ -21,12 +21,35 @@
 //!
 //! * takes the place of Faro's, or
 //! * mentions the agent's program anywhere, whatever stands around it, or
-//!   starts it by a link, or by a name with a variable in it, which only KDE
-//!   can fill in, or
+//! * starts it by a link, or
+//! * names a program that only KDE can work out: with a `$`, a quote that is
+//!   never closed, or bytes that aren't UTF-8, or
 //! * is too large to be read ([`MAX_BYTES`]).
+//!
+//! **"Starts it by a link"** means that the first word of an `Exec` line leads
+//! to the agent. Faro reads that word as KDE and KWin do, by the sources and
+//! compared with the libraries themselves (docs/LINUX.md §19): kconfig
+//! replaces the escapes (`\s`, `\x2f`), then Qt's `QProcess::splitCommand`
+//! splits the line, and KWin follows the first word to a file. Versions of KDE
+//! differ in what they make of a line, and a file counts when one of them would
+//! be led to the agent. KWin looks at nothing else: not at `TryExec`, not in
+//! `PATH`, and not at what `env` or `sh -c` would start, so a link there takes
+//! nothing away and doesn't count. One case has no `Exec`: Plasma 5 gives an
+//! entry for a settings module a program such as `kcmshell5`, and when the
+//! member's folder has a link to the agent by such a name, every file counts.
 //!
 //! However many files there are, and however deep they lie, all are looked at.
 //! A folder that takes long costs the captures nothing (`kde/mod.rs`).
+//!
+//! # What can be blamed wrongly
+//!
+//! The report says that KWin refuses, which is true. Which file is the reason
+//! is a guess: when KWin refuses for another one (it hasn't read a new file
+//! yet, or one of those below), any file that counts is taken for it. That can
+//! be a harmless changed copy of Faro's, one that only mentions the agent, and
+//! also one that **has nothing to do with it**: an entry of the member's whose
+//! program has a `$`, an open quote or bytes that aren't UTF-8 in it, a file
+//! over 16 MiB, or any at all beside a link such as `~/kcmshell5`.
 //!
 //! # Not seen
 //!
@@ -38,9 +61,13 @@
 //!   entry, with every other, out of what KDE knows, or add entries from any
 //!   other folder. The first was seen with KWin 5.27.
 //! * A file that was changed or removed after KDE read it, for as long as KDE
-//!   doesn't look again.
-//! * A link to the agent whose path is given from another folder than `/` or
-//!   the member's own.
+//!   doesn't look again; and a link that was changed or removed between KWin's
+//!   look at it and Faro's.
+//! * A link that leads KWin elsewhere than Faro: a path that isn't whole, when
+//!   KWin was started in another folder than `/` or the member's own, and one
+//!   through `/proc/self`, which is another place for each program.
+//! * What a version of KDE makes of a line that is none of those compared or
+//!   read: kconfig 5.115, 6.12, 6.29 and 6.30, Qt 5.15 and 6.11.
 //!
 //! KWin's refusal is then only logged, and the desktop asks for the screen.
 
@@ -66,8 +93,8 @@ pub struct Files {
     pub program: PathBuf,
     /// Where the member's own desktop files are.
     pub members: Vec<PathBuf>,
-    /// The member's folder, where KWin is started: a program's name that
-    /// isn't a whole path counts from there.
+    /// The member's folder, where a session starts KWin: a program's name
+    /// that isn't a whole path counts from there, or from `/`.
     pub home: PathBuf,
 }
 
@@ -142,7 +169,9 @@ impl Entry {
                 RESTRICTED_KEY => {
                     entry.allows = value.split(',').any(|i| i.trim() == SHOT_INTERFACE);
                 }
-                "Exec" => entry.programs.push(first_word(value).into()),
+                "Exec" => entry
+                    .programs
+                    .push(first_word(value.as_bytes()).text.into()),
                 _ => {}
             }
         }
@@ -159,52 +188,150 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
+/// The programs Plasma 5 gives an entry for a settings module that names
+/// none (kservice's `kservice.cpp`), without a folder.
+const MODULES: [&str; 3] = ["kcmshell5", "kinfocenter", "systemsettings5"];
+
 /// Whether a file of the member's with `text` has to do with `program`. No
 /// heading, language or `Hidden` is looked at: KDE and Faro could take them
 /// differently. A mention is the name of the program's file, as its folder
 /// can be written in many ways.
-fn is_about(text: &str, program: &Path, home: &Path) -> bool {
-    let Some(name) = program.file_name().and_then(|n| n.to_str()) else {
+fn is_about(text: &[u8], program: &Path, home: &Path) -> bool {
+    let Some(name) = program.file_name() else {
         return false;
     };
-    text.split('\n').map(unescape).any(|line| {
-        if line.replace('"', "").contains(name) {
-            return true;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            return false;
-        };
-        if key.split('[').next().map(str::trim) != Some("Exec") {
-            return false;
-        }
-        let word = first_word(value.trim_start());
-        // A word that is a whole path takes the place of `home`.
-        word.contains('$') || (!word.is_empty() && same_file(&home.join(word), program))
+    let is = |line: &[u8]| line_is_about(line, name.as_encoded_bytes(), program, home);
+    text.split(|b| *b == b'\n').any(|line| {
+        is(line)
+            // KDE 5 leaves out every carriage return, KDE 6 only the last.
+            || (line.contains(&b'\r') && is(&without(line, b'\r')))
+            // KDE 6 takes each part of a very long line for a line.
+            || PARTS.iter().any(|n| line.len() > *n && line.chunks(*n).any(is))
     })
 }
 
-/// A line of a desktop file with KDE's `\s`, `\x2f` and so on replaced.
-fn unescape(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some((before, after)) = rest.split_once('\\') {
-        out.push_str(before);
-        let mut chars = after.chars();
-        match chars.next() {
-            Some('s' | 't' | 'n' | 'r') => out.push(' '),
-            Some('x') => {
-                let code = after.get(1..3).and_then(|h| u8::from_str_radix(h, 16).ok());
-                if let Some(code) = code {
-                    out.push(code.into());
-                    chars = after[3..].chars();
+/// After how many bytes KDE 6 cuts a line: the 1.5 MiB of kconfig's
+/// `kconfigini.cpp`, or one less, by the version of Qt.
+const PARTS: [usize; 2] = [1_572_863, 1_572_864];
+
+/// [`is_about`] for one line, read in each way KDE has.
+fn line_is_about(line: &[u8], name: &[u8], program: &Path, home: &Path) -> bool {
+    let mentions = |text: &[u8]| {
+        let text = without(text, b'"');
+        text.windows(name.len()).any(|w| w == name)
+    };
+    let Some(equals) = line.iter().position(|b| *b == b'=') else {
+        return readings(line).iter().any(|r| mentions(r));
+    };
+    let (key, value) = (&line[..equals], readings(&line[equals + 1..]));
+    if value.iter().chain(&readings(key)).any(|r| mentions(r)) {
+        return true;
+    }
+    is_exec(key)
+        && value.iter().any(|value| {
+            let word = first_word(value);
+            let from = |folder: &Path| same_file(&folder.join(&word.text), program);
+            // A word that is a whole path takes the place of the folder.
+            !word.text.is_empty() && (word.unclear() || from(home) || from(Path::new("/")))
+        })
+}
+
+/// Whether KDE takes `key` for `Exec`, in some language or with an option
+/// (`Exec[de]`, `Exec[$e]`). KDE replaces the escapes of a key twice, up to
+/// some version 6.
+fn is_exec(key: &[u8]) -> bool {
+    let key = key.split(|b| *b == b'[').next().unwrap_or_default();
+    let once = unescape(trim(key), false);
+    let twice = unescape(trim(&once), false);
+    [once, twice].iter().any(|k| as_text(trim(k)) == b"Exec")
+}
+
+/// What is left of `bytes` when KDE makes a text of them: without a byte
+/// order mark at the start, and, in KDE 6, only as far as a NUL. KDE 5 keeps
+/// the NUL, and then finds no file.
+fn as_text(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    bytes.split(|b| *b == 0).next().unwrap_or_default()
+}
+
+fn without(bytes: &[u8], unwanted: u8) -> Vec<u8> {
+    bytes.iter().copied().filter(|b| *b != unwanted).collect()
+}
+
+/// Without the white space KDE 6 takes away at both ends. KDE 5 leaves `\v`
+/// and `\f`, which matters only to a value: [`readings`].
+fn trim(mut bytes: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t'..=b'\r', rest @ ..] = bytes {
+        bytes = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'..=b'\r'] = bytes {
+        bytes = rest;
+    }
+    bytes
+}
+
+/// What the versions of KDE make of a value: kconfig 5.115, kconfig 6.12, and
+/// kconfig 6.29, which gives up at an escape it doesn't know.
+fn readings(raw: &[u8]) -> Vec<Vec<u8>> {
+    let trimmed = trim(raw);
+    if !trimmed.contains(&b'\\') {
+        return vec![trimmed.to_vec()];
+    }
+    let mut readings = vec![unescape(trimmed, false), unescape(trimmed, true)];
+    // KDE 5 leaves a `\v` or `\f` at the end, and takes it with the `\`.
+    if trimmed.ends_with(b"\\") {
+        readings.push(unescape(raw.trim_ascii_start(), false));
+    }
+    readings
+}
+
+/// A key or value with KDE's escapes replaced, as `printableToString` of
+/// kconfig does it. `\,` and `\;` stay as they are, `\x` takes two digits and
+/// is an `x` without them, and of any other the `\` stays and the character
+/// goes. With `gives_up`, what follows such a one stays as it was written,
+/// from the place on up to which the text has been replaced.
+fn unescape(raw: &[u8], gives_up: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut rest = raw;
+    while let [first, after @ ..] = rest {
+        rest = after;
+        if *first != b'\\' {
+            out.push(*first);
+            continue;
+        }
+        let [escape, after @ ..] = rest else {
+            break;
+        };
+        rest = after;
+        match escape {
+            b's' => out.push(b' '),
+            b't' => out.push(b'\t'),
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b'\\' => out.push(b'\\'),
+            b',' | b';' => out.extend([b'\\', *escape]),
+            b'x' => {
+                let [high, low, after @ ..] = rest else {
+                    out.push(b'x');
+                    break;
+                };
+                rest = after;
+                let digit = |b: u8| char::from(b).to_digit(16);
+                out.push(match (digit(*high), digit(*low)) {
+                    (Some(high), Some(low)) => (high * 16 + low) as u8,
+                    _ => b'x',
+                });
+            }
+            _ => {
+                out.push(b'\\');
+                if gives_up {
+                    out.extend(&raw[out.len()..]);
+                    break;
                 }
             }
-            Some(other) => out.push(other),
-            None => {}
         }
-        rest = chars.as_str();
     }
-    out + rest
+    out
 }
 
 /// What a desktop file holds: more than [`MAX_BYTES`] when it is too large.
@@ -221,16 +348,50 @@ fn read(file: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The program of an `Exec` line, any part of which may be in quotes.
-fn first_word(exec: &str) -> String {
+/// The first word of an `Exec` value, which is all KWin looks at.
+struct Word {
+    text: String,
+    /// A quote that was opened and never closed.
+    open: bool,
+}
+
+impl Word {
+    /// Whether Faro can't tell which file it names: there is a variable in
+    /// it, which only KDE can fill in, a quote that has no end, or bytes that
+    /// are no text, for which KDE puts a character of its own.
+    fn unclear(&self) -> bool {
+        self.open || self.text.contains(['$', char::REPLACEMENT_CHARACTER])
+    }
+}
+
+/// Splits as KWin does, by Qt's `QProcess::splitCommand`: words are parted by
+/// white space outside quotes, an empty one is none, and three quotes in a
+/// row are a quote that belongs to the word. Nothing else has a meaning: no
+/// `%f`, no `~`, no `PATH`, and what `env` or `sh -c` would start isn't
+/// looked at.
+fn first_word(value: &[u8]) -> Word {
+    let mut text = String::new();
     let mut quoted = false;
-    exec.chars()
-        .take_while(|c| {
-            quoted ^= *c == '"';
-            quoted || !c.is_whitespace()
-        })
-        .filter(|c| *c != '"')
-        .collect()
+    let mut quotes = 0;
+    for c in String::from_utf8_lossy(as_text(value)).chars() {
+        if c == '"' {
+            quotes += 1;
+            if quotes == 3 {
+                quotes = 0;
+                text.push(c);
+            }
+            continue;
+        }
+        quoted ^= quotes == 1;
+        quotes = 0;
+        if quoted || !c.is_whitespace() {
+            text.push(c);
+        } else if !text.is_empty() {
+            return Word { text, open: false };
+        }
+    }
+    let open = quoted ^ (quotes == 1);
+    Word { text, open }
 }
 
 impl Files {
@@ -252,6 +413,9 @@ impl Files {
                 return Some(InTheWay::SameName);
             }
         }
+        let module = MODULES
+            .iter()
+            .any(|m| same_file(&self.home.join(m), &self.program));
         // One of the same name in any of them says more than another entry.
         let mut found = None;
         // Each with what it puts before the names in it: KDE takes
@@ -281,8 +445,7 @@ impl Files {
                     return Some(InTheWay::SameName);
                 }
                 if bytes.is_some_and(|b| {
-                    b.len() as u64 > MAX_BYTES
-                        || is_about(&String::from_utf8_lossy(&b), &self.program, &self.home)
+                    b.len() as u64 > MAX_BYTES || module || is_about(&b, &self.program, &self.home)
                 }) {
                     found = Some(InTheWay::AnotherEntry);
                 }
@@ -443,6 +606,146 @@ mod tests {
         assert_eq!(home.files.in_the_way(), None);
         home.remove("system/faro.desktop");
         assert_eq!(home.files.in_the_way(), None);
+    }
+
+    /// KDE's libraries gave each of these to KWin as a link to the agent, or
+    /// as something Faro can't follow (docs/LINUX.md §19).
+    #[test]
+    fn a_link_is_found_however_the_line_is_written() {
+        let home = Home::new();
+        let at = home.dir.path().to_str().unwrap().to_owned();
+        for name in [
+            "plain", "q\"y", "t\ty", "é", "b\\y", "b\\,y", "b\\qy", "s y", "p%f", "~",
+        ] {
+            let link = home.dir.path().join(name);
+            std::os::unix::fs::symlink(&home.files.program, link).unwrap();
+        }
+        let found = |line: &[u8]| {
+            // `@` is the folder of the links.
+            let mut text = b"[Desktop Entry]\nType=Application\n".to_vec();
+            for byte in line {
+                match byte {
+                    b'@' => text.extend(at.as_bytes()),
+                    byte => text.push(*byte),
+                }
+            }
+            text.push(b'\n');
+            std::fs::write(home.dir.path().join("own/x.desktop"), text).unwrap();
+            home.files.in_the_way() == Some(InTheWay::AnotherEntry)
+        };
+        let shown = |line: &[u8]| String::from_utf8_lossy(&line[..line.len().min(80)]).into_owned();
+        // KDE cuts a longer line into parts of this length, and takes each
+        // for a line (kconfig 6.29 with Qt 6.11).
+        let long = |more: usize| [&vec![b'#'; 1_572_863 + more][..], b"Exec=@/plain"].concat();
+        let lines: &[&[u8]] = &[
+            // The four that were missed.
+            b"Exec=\"\" @/plain",
+            b"Exec=@/q\"\"\"y",
+            b"Exec=\"@/t\\ty\"",
+            b"Exec=@/\\xc3\\xa9",
+            // Quotes.
+            b"Exec=\"@/s y\" -v",
+            b"Exec=@/\"s y\" -v",
+            b"Exec=\"\" \"\"@/pl\"\"ain",
+            // Escapes, also ones that KDE doesn't know.
+            b"Exec=\"@/s\\sy\"",
+            b"Exec=\\s\\t\\n\\r@/plain\\n-v",
+            b"Exec=@/b\\\\y",
+            b"Exec=@/b\\,y",
+            b"Exec=@/b\\zy",
+            b"Exec=@/b\\\\qy",
+            b"Exec=@/plain\\",
+            b"Exec=@/plain \\q\\x",
+            // What stands around it.
+            b"  Exec  =  @/plain \t ",
+            b"Exec=@/plain\r",
+            b"\x0cExec\x0b=\x0b@/plain",
+            b"Exec=@/plain\\\x0c",
+            "Exec=\u{a0}@/plain\u{3000}-v".as_bytes(),
+            "Exec=\u{feff}@/plain".as_bytes(),
+            "Exec= \x0c\u{feff}@/plain".as_bytes(),
+            "\u{feff}Exec=@/plain".as_bytes(),
+            // A carriage return: KDE 5 leaves out every one, KDE 6 the last.
+            b"Exec=@/pl\rain",
+            b"Exec=@/plain\r-v",
+            // Plasma 6 reads as far as a NUL.
+            b"Exec=@/plain\0junk",
+            b"Exec=@/plain\\x00junk",
+            b"Exec\0junk=@/plain",
+            // The key.
+            b"E\\x78ec=@/plain",
+            b"E\\x5cx78ec=@/plain",
+            b"Exec\\=@/plain",
+            b"Exec[de]=@/plain",
+            b"Exec[$i]=@/plain",
+            b"Exec[de][$ie]=@/plain",
+            b"Exec=/bin/true\n[Desktop Action a]\nExec=@/plain",
+            // The rest of the line is not the program.
+            b"Exec=@/plain %u",
+            b"Exec=@/p%f",
+            // From the member's own folder: KDE has no other meaning for `~`.
+            b"Exec=plain",
+            b"Exec=./plain",
+            // Or from `/`.
+            b"Exec=.@/plain",
+            b"Exec=~",
+            // What Faro can't follow.
+            b"Exec=$HOME/bin/plain",
+            b"Exec[$e]=$NOPE /bin/true",
+            b"Exec[$e]=\\x24NOPE/bin/true",
+            b"Exec=$(which plain)",
+            b"Exec=\"/bin/true -v",
+            b"Exec=/bin/\xff",
+            b"Exec=/bin/\\xff",
+            &long(0),
+            &long(1),
+            &[&b"Exec=@/plain "[..], &vec![b'x'; 3_000_000]].concat(),
+        ];
+        let missed: Vec<_> = lines
+            .iter()
+            .filter(|l| !found(l))
+            .map(|l| shown(l))
+            .collect();
+        assert_eq!(missed, Vec::<String>::new());
+        // KWin finds no link in these, and Faro blames none of them.
+        let lines: &[&[u8]] = &[
+            b"Exec=",
+            b"Exec=\"\"",
+            b"Exec=\"",
+            b"Exec=/bin/true @/plain",
+            b"Exec=/bin/true $HOME \"@/plain",
+            b"Exec=env @/plain",
+            b"Exec=sh -c \"@/plain\"",
+            b"Exec=/bin/true\nTryExec=@/plain",
+            b"Exec=/bin/true\nPath=@\nName=plain",
+            b"Exec=@/plain%f",
+            b"Exec=@/plainx",
+            b"Exec=@/pl\\x6",
+            b"Exec=@/s y -v",
+            b"NoExec=@/plain",
+            b"Exec",
+            b"=@/plain",
+            "Exec=/bin/é".as_bytes(),
+            &long(2),
+        ];
+        let blamed: Vec<_> = lines
+            .iter()
+            .filter(|l| found(l))
+            .map(|l| shown(l))
+            .collect();
+        assert_eq!(blamed, Vec::<String>::new());
+    }
+
+    /// Plasma 5 gives an entry for a settings module without an `Exec` one of
+    /// its own.
+    #[test]
+    fn a_link_under_the_name_kde_gives_a_module() {
+        let home = Home::new();
+        home.write("own/x.desktop", "[Desktop Entry]\nServiceTypes=KCModule\n");
+        assert_eq!(home.files.in_the_way(), None);
+        let link = home.dir.path().join("kcmshell5");
+        std::os::unix::fs::symlink(&home.files.program, link).unwrap();
+        assert_eq!(home.files.in_the_way(), Some(InTheWay::AnotherEntry));
     }
 
     #[test]
