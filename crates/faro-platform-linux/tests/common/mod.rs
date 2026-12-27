@@ -142,9 +142,21 @@ impl Xvfb {
         self.terminate();
     }
 
-    fn terminate(&mut self) {
+    /// Stop answering, as a server the member sent `SIGSTOP`.
+    #[allow(dead_code)]
+    pub fn pause(&self) {
+        self.signal(libc::SIGSTOP);
+    }
+
+    fn signal(&self, signal: libc::c_int) {
         // SAFETY: the pid is this value's own child, not yet waited for.
-        unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+        unsafe { libc::kill(self.child.id() as libc::pid_t, signal) };
+    }
+
+    fn terminate(&mut self) {
+        self.signal(libc::SIGTERM);
+        // It may be paused.
+        self.signal(libc::SIGCONT);
         for _ in 0..200 {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 return;

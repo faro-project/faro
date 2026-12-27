@@ -375,8 +375,9 @@ async fn the_service_watches_a_session(desktop: Desktop) {
     match desktop {
         Desktop::X11 => a_monitor_is_lost_and_back(&rig, &w, &dev, &mut told).await,
         Desktop::Gnome => the_extension_is_off_and_on(&rig, &w, &dev, &mut told).await,
-        // KWin's virtual screens can't be taken away.
-        Desktop::Kwin | Desktop::Hyprland => {}
+        // KWin's virtual screens can't be taken away; its script can.
+        Desktop::Kwin => the_script_is_kept_from_running(&rig, &w, &dev, &mut told).await,
+        Desktop::Hyprland => {}
     }
 
     step("they log out; the agent stops, and nobody is alarmed");
@@ -454,6 +455,36 @@ async fn the_extension_is_off_and_on(rig: &Rig, w: &World, dev: &Device, told: &
     step("and off again");
     rig.extension("DisableExtension");
     told.push(off);
+    w.until_told(dev, told, SOON).await;
+}
+
+/// Unloaded each time it runs. That it is over is said only after ten quiet
+/// minutes, which nobody waits for here.
+async fn the_script_is_kept_from_running(
+    rig: &Rig,
+    w: &World,
+    dev: &Device,
+    told: &mut Vec<String>,
+) {
+    let script = |method: &str| {
+        let method = format!("org.kde.kwin.Scripting.{method}");
+        let call = "gdbus call --session --dest org.kde.KWin --object-path /Scripting --method";
+        let mut all: Vec<&str> = call.split(' ').collect();
+        all.extend([method.as_str(), "faro-window-in-front"]);
+        let done = rig.as_the_user(&all).0.wait().unwrap();
+        assert!(done.success(), "{method}: see user.log");
+    };
+    step("the member has KWin unload Faro's script, and it is loaded again");
+    for _ in 0..3 {
+        script("unloadScript");
+        // Longer than it takes to miss the script and load it again.
+        tokio::time::sleep(Duration::from_secs(12)).await;
+    }
+    step("after the third time the allies hear of it");
+    told.push(format!(
+        "off: permission_revoked kwin_script ({})",
+        rig.user
+    ));
     w.until_told(dev, told, SOON).await;
 }
 

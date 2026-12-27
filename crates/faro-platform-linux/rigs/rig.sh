@@ -53,7 +53,7 @@
 #                   module of plasma-workspace: KDE_QML names a folder with it.
 #                   With that alone (Ubuntu's 5.27, without the rest of
 #                   Plasma) the dialog opens and can't be answered
-#   KDE_XWAYLAND    1: Xwayland too (5.27 crashes with it here)
+#   KDE_XWAYLAND    1: Xwayland too (without a graphics card, as here, with -shm: it crashes else)
 #
 # In the session, besides what session.sh says, in $R:
 #   act.py share|cancel|none|one|all [SECONDS]   answers GNOME's Share

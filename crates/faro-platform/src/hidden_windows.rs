@@ -2,7 +2,8 @@
 //! platforms (ARCHITECTURE.md §3.7, `window_hidden_from_capture`).
 //!
 //! An app can keep a window out of every capture (`NSWindow.sharingType =
-//! .none` on macOS, `SetWindowDisplayAffinity` on Windows). Captures, Faro's
+//! .none` on macOS, `SetWindowDisplayAffinity` on Windows). On KDE the person
+//! at the computer can do it to any window, from its menu. Captures, Faro's
 //! included, then show whatever is behind it, so a viewer that did this
 //! would be rated clean while showing anything. Each OS crate reads its own
 //! window list and looks up who signed each owner; what counts, and when a
@@ -25,8 +26,8 @@
 //!   ([`Reading::Unreliable`], macOS without Screen Recording) is believed
 //!   once every reading has been unreliable for [`TRUST_UNRELIABLE_AFTER`].
 //!
-//! Sizes are in the OS's window coordinates: points on macOS, the agent's
-//! pixels on Windows.
+//! Sizes are in the OS's window coordinates: points on macOS and KDE, the
+//! agent's pixels on Windows.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

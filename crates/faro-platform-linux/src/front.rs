@@ -594,7 +594,7 @@ mod tests {
                 id: c.app.0.into(),
                 name: Some(c.app.1.into()),
             };
-            let kde = crate::kde::front::focus(c.kde.0.into(), c.kde.1, String::new(), "");
+            let kde = crate::kde::front::focus(c.kde.0.into(), c.kde.1, String::new(), 0);
             for (on, focus) in [
                 ("GNOME", focus(c.gnome.0, c.gnome.1, "", 0)),
                 ("KDE", kde),

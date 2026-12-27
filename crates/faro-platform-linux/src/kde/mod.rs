@@ -12,6 +12,8 @@
 //! | The process that makes the call KWin checks | `helper` |
 //! | Rounds, displays, the fallback | this module |
 //! | The app in front, from a script KWin runs | [`front`] |
+//! | That script kept from running; windows kept out of captures | [`script`] |
+//! | Which process an X11 window belongs to | `xowner` |
 //!
 //! **One picture for each screen, when a capture is due.** Nothing is
 //! shown to the member, nothing is held open, and there is no token. The
@@ -67,7 +69,7 @@
 //! while another is captured is `capture_failing`, as in the other
 //! backends. A KWin that refuses because of a desktop file in the member's
 //! own folder is `permission_revoked` for `kwin_screenshot` ([`allowed`]),
-//! over when KWin gives a picture. On the
+//! over when KWin gives a picture. The script's half: [`script`]. On the
 //! fallback, also what the portal backend reports, which KWin tells what
 //! monitors there are.
 //!
@@ -95,13 +97,15 @@
 //!   then fails after the time limit. The lock is the service's to know.
 //!   What was asked for then waits in KWin past the unlock; `client` makes
 //!   KWin draw the screen when a picture is late, which clears that.
-//! * Run on KWin 5.27.11 only, headless, without the rest of Plasma
-//!   (docs/LINUX.md §19). Never on Plasma 5.24 or 6.
+//! * Pictures have come from KWin 5.27.11 only, headless, without the rest
+//!   of Plasma (docs/LINUX.md §19). KWin 6.7.5 was run without a graphics
+//!   card, where it has no `ScreenShot2`; Plasma 5.24 never.
 
 pub mod allowed;
 pub mod front;
 pub mod proto;
 pub mod rules;
+pub mod script;
 
 #[cfg(target_os = "linux")]
 pub mod client;
@@ -109,6 +113,8 @@ pub mod client;
 pub mod helper;
 #[cfg(target_os = "linux")]
 pub(crate) mod outputs;
+#[cfg(target_os = "linux")]
+mod xowner;
 
 #[cfg(target_os = "linux")]
 pub use backend::{agent_capture, KdeCapture, KdeTamper, Options};
@@ -123,6 +129,7 @@ pub const KWIN_WRAPPERS: &[&str] = &["/usr/bin/kwin_wayland_wrapper"];
 #[cfg(target_os = "linux")]
 mod backend {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -167,6 +174,9 @@ mod backend {
         pub watch: Option<Watch>,
         /// Which desktop files decide whether KWin lets the agent.
         pub files: allowed::Files,
+        /// Set while captures come from the portal's share, for
+        /// [`super::front::Options::shared`].
+        pub shared: Arc<AtomicBool>,
     }
 
     impl Default for Options {
@@ -183,6 +193,7 @@ mod backend {
                 portal: Box::new(portal::Options::default),
                 watch: None,
                 files: allowed::Files::default(),
+                shared: Arc::default(),
             }
         }
     }
@@ -487,6 +498,7 @@ mod backend {
             let (capture, tamper) =
                 portal::agent_capture(self.tokens.clone(), (self.options.portal)());
             self.portal = Some(capture);
+            self.options.shared.store(true, Ordering::Relaxed);
             lock(&self.noted).portal = Some(tamper);
             self.kwin_tried = Instant::now();
         }
@@ -495,6 +507,7 @@ mod backend {
             tracing::info!("KWin gives the screen again; the screen share is closed");
             // The share closes when both halves are gone.
             self.portal = None;
+            self.options.shared.store(false, Ordering::Relaxed);
             let mut noted = lock(&self.noted);
             noted.health = DisplayHealth::default();
             let tamper = noted.portal.take();

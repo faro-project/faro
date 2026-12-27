@@ -38,7 +38,9 @@
 //!                      (default: ten minutes, as the agent does)
 //!   --front SECS       capture nothing; for this long, print the app in
 //!                      front each time it changes, and the length of its
-//!                      window's title
+//!                      window's title, and what the agent would report
+//!   --look-back SECS   with --front: what a KWin script that is kept from
+//!                      running is judged by, in place of ten minutes
 //!   --titles           with --front: print the title itself
 //! ```
 //!
@@ -87,6 +89,7 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use faro_platform::{ForegroundInfo, Frame, RestoreTokens, ScreenCapture, TamperSignals};
+    use faro_platform_linux::kde::script::Limits;
     use faro_platform_linux::kde::{agent_capture, front, Options, KWIN_PROGRAMS};
     use faro_platform_linux::session::{self, LogindSessionState};
     use faro_platform_linux::{integrity, portal, SessionKind};
@@ -98,6 +101,7 @@ mod probe {
         front: Option<Duration>,
         titles: bool,
         kwin_again: Option<Duration>,
+        look_back: Option<Duration>,
     }
 
     fn parse_args() -> Result<Args, String> {
@@ -108,6 +112,7 @@ mod probe {
             front: None,
             titles: false,
             kwin_again: None,
+            look_back: None,
         };
         let seconds = |text: String, name: &str| {
             text.parse::<f64>()
@@ -130,6 +135,7 @@ mod probe {
                 "--kwin-again" => {
                     a.kwin_again = Some(seconds(value("--kwin-again")?, "--kwin-again")?)
                 }
+                "--look-back" => a.look_back = Some(seconds(value("--look-back")?, "--look-back")?),
                 "--bus" => a.bus = Some(value("--bus")?),
                 other => return Err(format!("unknown option {other}")),
             }
@@ -170,13 +176,21 @@ mod probe {
         let session = std::env::var("XDG_SESSION_ID").ok().and_then(|id| {
             LogindSessionState::start(&id, session::Options::new(session::Desktop::kwin()))
         });
-        let window = front::agent_foreground(front::Options {
+        let (window, mut tamper) = front::agent_foreground(front::Options {
             bus_address: args.bus.clone(),
             facts: session.as_ref().map(|s| s.facts()).unwrap_or_default(),
+            limits: args
+                .look_back
+                .map_or_else(Limits::default, |window| Limits {
+                    window,
+                    unknown: window / 5,
+                    ..Limits::default()
+                }),
             ..front::Options::default()
         });
         let started = Instant::now();
         let mut last = None;
+        let mut polled = started;
         while started.elapsed() < how_long {
             let now = (window.active_app(), window.window_title(), window.pid());
             if last.as_ref() != Some(&now) {
@@ -196,6 +210,11 @@ mod probe {
                     println!("           title: {}", title.as_deref().unwrap_or("(none)"));
                 }
                 last = Some(now);
+            }
+            // As often as the agent does.
+            if polled.elapsed() >= Duration::from_secs(2) {
+                polled = Instant::now();
+                say_tamper(&mut tamper);
             }
             std::thread::sleep(Duration::from_millis(50));
         }

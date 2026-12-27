@@ -156,8 +156,10 @@ impl LinuxPlatform {
                 let watch = wayland::Watch::start(wayland::Options::new());
                 let (session, facts) = session_state(kind, Some(watch.clone()));
                 facts.believed_as(belief.clone());
+                let shared = std::sync::Arc::default();
                 let front = kde::front::Options {
                     facts: facts.clone(),
+                    shared: std::sync::Arc::clone(&shared),
                     ..kde::front::Options::default()
                 };
                 let options = kde::Options {
@@ -171,15 +173,17 @@ impl LinuxPlatform {
                         ),
                         ..portal::Options::default()
                     }),
+                    shared,
                     ..kde::Options::default()
                 };
+                let (foreground, script_off) = kde::front::agent_foreground(front);
                 let (capture, tamper) = kde::agent_capture(tokens.clone(), options);
                 return faro_platform::AgentPlatform {
                     capture: Box::new(capture),
                     // The same whether KWin or the portal captures.
-                    foreground: Box::new(kde::front::agent_foreground(front)),
+                    foreground: Box::new(foreground),
                     session,
-                    tamper: Box::new(tamper),
+                    tamper: Box::new(BothTamper(Box::new(tamper), Box::new(script_off))),
                 };
             }
             _ => {}

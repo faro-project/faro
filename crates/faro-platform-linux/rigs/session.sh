@@ -81,7 +81,17 @@ xvfb)
 kwin)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
     export KDE_FULL_SESSION=true KDE_SESSION_VERSION=5 XDG_MENU_PREFIX=kf5-
-    [ "${KDE_XWAYLAND:-0}" = 1 ] && KWIN_ARGS="$KWIN_ARGS --xwayland"
+    if [ "${KDE_XWAYLAND:-0}" = 1 ]; then
+        KWIN_ARGS="$KWIN_ARGS --xwayland"
+        # KWin starts what it finds under this name. Xwayland 23.2 asks KWin
+        # for its graphics card and crashes when there is none.
+        if [ ! -e /dev/dri ]; then
+            mkdir -p "$R/xwayland"
+            printf '#!/bin/sh\nexec /usr/bin/Xwayland "$@" -shm\n' > "$R/xwayland/Xwayland"
+            chmod 755 "$R/xwayland/Xwayland"
+            KWIN_ENV="${KWIN_ENV:-} PATH=$R/xwayland:$PATH"
+        fi
+    fi
     [ "${KDE_LOCK:-0}" = 1 ] || KWIN_ARGS="$KWIN_ARGS --no-lockscreen"
     backend=--virtual
     if [ "${KDE_NESTED:-0}" = 1 ]; then

@@ -114,6 +114,12 @@ pub struct State {
     pub mute: bool,
     /// The window in front: class, desktop file, title, process.
     pub front: [String; 4],
+    /// What the script says of its being an X11 window.
+    pub x11: String,
+    /// The windows kept out of captures, as the script lists them; `None`: a
+    /// KWin that can't.
+    pub hidden: Option<String>,
+    pub version: String,
     /// Calls to an agent that it refused, or that reached none.
     pub refused: u32,
 }
@@ -146,8 +152,9 @@ impl Kwin {
             return text.clone();
         }
         let mut text = format!(
-            "KWin Support Information:\n\nScreens\n=======\nActive screen follows mouse:  yes\n\
+            "KWin Support Information:\n\nVersion\n=======\nKWin version: {}\n\nScreens\n=======\nActive screen follows mouse:  yes\n\
              Number of Screens: {}\n\n",
+            s.version,
             s.screens.len()
         );
         for (i, m) in s.screens.iter().enumerate() {
@@ -299,27 +306,48 @@ fn say(state: &Shared, conn: &zbus::Connection) {
         if s.mute {
             return;
         }
-        let front = s.front.clone();
+        let (front, x11, hidden) = (s.front.clone(), s.x11.clone(), s.hidden.clone());
         s.scripts
             .iter_mut()
             .filter(|f| f.running)
             .filter_map(|f| {
                 let (agent, load) = f.calls.clone()?;
                 f.told += 1;
-                Some((agent, load, f.told.to_string(), front.clone()))
+                Some((
+                    agent,
+                    load,
+                    f.told.to_string(),
+                    front.clone(),
+                    x11.clone(),
+                    hidden.clone(),
+                ))
             })
             .collect()
     };
-    for (agent, load, number, [class, desktop, title, pid]) in calls {
+    for (agent, load, number, [class, desktop, title, pid], x11, hidden) in calls {
         let (state, conn) = (state.clone(), conn.clone());
         tokio::spawn(async move {
+            if let Some(list) = hidden {
+                let answer = conn
+                    .call_method(
+                        Some(agent.as_str()),
+                        front::AGENT_PATH,
+                        Some(front::AGENT_INTERFACE),
+                        "WindowsHidden",
+                        &(&load, &number, list),
+                    )
+                    .await;
+                if answer.is_err() {
+                    state.lock().unwrap().refused += 1;
+                }
+            }
             let answer = conn
                 .call_method(
                     Some(agent.as_str()),
                     front::AGENT_PATH,
                     Some(front::AGENT_INTERFACE),
                     "WindowInFront",
-                    &(load, number, class, desktop, title, pid),
+                    &(load, number, class, desktop, title, pid, x11),
                 )
                 .await;
             if answer.is_err() {
@@ -495,6 +523,9 @@ impl FakeKwin {
             name_taken: 0,
             mute: false,
             front: Default::default(),
+            x11: String::new(),
+            hidden: None,
+            version: "5.27.11".into(),
             refused: 0,
         }));
         let rt = tokio::runtime::Builder::new_multi_thread()

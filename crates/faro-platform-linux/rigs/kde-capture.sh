@@ -7,10 +7,11 @@
 #   cargo build -p faro-platform-linux --examples
 #   sudo rigs/kde-capture.sh [PART...]       (default: every part)
 #
-# Needs, besides rig.sh's: libkf5service-bin (kbuildsycoca5) and libcap2-bin.
+# Needs, besides rig.sh's: libkf5service-bin (kbuildsycoca5), libcap2-bin,
+# xwayland, xterm, x11-utils and zenity.
 set -u
 RIGS=$(cd "$(dirname "$0")" && pwd)
-PARTS=(screens replaced shadowed impostor)
+PARTS=(screens replaced shadowed impostor unloaded xwayland)
 if [ "${1:-}" != --inside ]; then
     [ "$(id -u)" = 0 ] || { echo "kde-capture.sh: needs root" >&2; exit 1; }
     probe=$(realpath -e "${BUILT:-$RIGS/../../../target/debug}/examples/kde_probe") || exit 1
@@ -30,6 +31,7 @@ for c in net_raw sys_nice; do
 done' \
         RIG_FILES="$RIGS/kde-capture.sh $probe ${RIG_FILES:-}" \
         KWIN_ARGS="--width 1280 --height 720 --output-count $([ "$part" = screens ] && echo 4 || echo 2)" \
+        KDE_XWAYLAND=$([ "$part" = xwayland ] && echo 1) \
         RIG_LOG=$RIGS/../../../target/kde-capture/$part \
             "$RIGS/rig.sh" kwin bash /tmp/faro-rig/kde-capture.sh --inside "$part" || failed+=("$part")
     done
@@ -117,6 +119,42 @@ GLib.MainLoop().run()' > "$R/log/impostor.log" 2>&1 & pid=$!
         esac
         kill $pid; wait $pid 2> /dev/null
     done
+    ;;
+unloaded)
+    # A program of the member's unloads Faro's script every second.
+    zenity --info --title Window --text x > /dev/null 2>&1 & window=$!
+    "$probe" --front 100 --look-back 40 > "$R/out" 2>&1 & pid=$!
+    wait_for "app zenity"
+    script() { gdbus call --session -d org.kde.KWin -o /Scripting -m "org.kde.kwin.Scripting.$1" faro-window-in-front; }
+    unload() { script unloadScript; }
+    unload > /dev/null
+    sleep 14
+    hasnt "a script unloaded once is no news" "tamper:"
+    [ "$(script isScriptLoaded)" = "(true,)" ] && ok "and it is loaded again" || { no "and it is loaded again"; cat "$R/out"; }
+    for _ in $(seq 24); do unload > /dev/null; sleep 1; done
+    wait_for "tamper:.*kwin_script" 5 && ok "one unloaded again and again is reported" || { no "one unloaded again and again is reported"; cat "$R/out"; }
+    wait_for "restored:.*kwin_script" 60 && ok "and that it is back" || { no "and that it is back"; cat "$R/out"; }
+    [ "$(grep -c "tamper:" "$R/out")" = 1 ] && ok "once" || no "once"
+    tail -1 "$R/out"
+    kill $window; wait $pid
+    ;;
+xwayland)
+    # An X11 window that says it is another program's.
+    sleep 200 & other=$!
+    for _ in $(seq 100); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.1; done
+    export DISPLAY=:0
+    dbus-monitor --session "interface='org.faro_project.KWinScript1'" > "$R/said" 2> /dev/null & monitor=$!
+    xterm -T liar -e sleep 200 2> /dev/null & window=$!
+    for _ in $(seq 100); do id=$(xprop -root _NET_ACTIVE_WINDOW | grep -o '0x[0-9a-f]*'); [ -n "$id" ] && [ "$id" != 0x0 ] && break; sleep 0.1; done
+    xprop -id "$id" -f _NET_WM_PID 32c -set _NET_WM_PID $other
+    "$probe" --front 5 > "$R/out" 2>&1
+    has "an X11 window's program is the X server's word" "app xterm (.*), process $window,"
+    hasnt "and never another" "process $other,"
+    # What KWin's script itself was told.
+    if grep -q "string \"$other\"" "$R/said"; then ok "though KWin believes the window ($(kwin_wayland --version))"
+    elif grep -q "string \"$window\"" "$R/said"; then ok "and KWin knows it too ($(kwin_wayland --version))"
+    else no "KWin tells a process"; fi
+    kill $window $monitor $other
     ;;
 *) no "no such part: $2" ;;
 esac

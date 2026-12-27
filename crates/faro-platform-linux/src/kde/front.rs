@@ -1,6 +1,7 @@
 //! The app in front on KDE's Wayland session (docs/LINUX.md §7.1, task
 //! T13): a small script the agent has KWin run, which tells the agent the
-//! active window's class, desktop file name, title and process.
+//! active window's class, desktop file name, title and process, and which
+//! windows KWin keeps out of screen captures.
 //!
 //! * **The script** is `front.js`, part of the agent's own program. KWin
 //!   loads a script from a file only (`org.kde.kwin.Scripting`), so the
@@ -24,6 +25,15 @@
 //!   restarted KWin, a script the member unloaded, another one under its
 //!   name, and one left by an agent that was killed (which goes quiet by
 //!   itself after a few unanswered calls).
+//! * **A script that is kept from running** is reported, and so are windows
+//!   kept out of captures: [`super::script`], in the tamper half
+//!   ([`ScriptTamper`]) that comes with the backend.
+//! * **The process of an X11 window** is the X server's word, never the
+//!   window's own (`_NET_WM_PID`), which could name any program. KWin 5
+//!   gives the script the window's number, and the agent asks Xwayland for
+//!   its process (`xowner`); from 6.4 on KWin asks Xwayland itself. Where
+//!   neither can be had (6.0 to 6.3, a stopped Xwayland) the process isn't
+//!   known, and the app is named by its desktop file.
 //! * **The app** is named as on X11 and GNOME ([`crate::front`]), from its
 //!   process, its desktop file's name and its class. None is told while the
 //!   session is locked.
@@ -37,14 +47,13 @@
 //!   agent can't tell two scripts apart. It is the same on every desktop
 //!   whose session belongs to the member (§5.4), and why the script's file
 //!   needs no more protection than it has.
-//! * **A program that unloads the script again and again** keeps the app
-//!   unknown most of the time, and only the agent's log says so.
-//! * For a window under Xwayland the process is the one the window names.
-//! * Plasma 6 renamed what the script uses. It asks which names there are,
-//!   but has only run on KWin 5.27.11, headless (docs/LINUX.md §19).
+//! * It has run on KWin 5.27.11 and 6.7.5, headless (docs/LINUX.md §19),
+//!   never on a person's Plasma, nor on the versions between.
 
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+pub use super::script::ScriptTamper;
 pub use crate::front::Focus;
 use crate::x11::props::desktop_id;
 
@@ -85,8 +94,9 @@ pub fn script_paths(id: i32) -> [String; 2] {
     [format!("/Scripting/Script{id}"), format!("/{id}")]
 }
 
-/// What the script said, as the window in front.
-pub fn focus(class: String, desktop_file: &str, title: String, pid: &str) -> Focus {
+/// What the script said, as the window in front, which is process `pid`'s (0:
+/// not known).
+pub fn focus(class: String, desktop_file: &str, title: String, pid: u32) -> Focus {
     // Some apps give their desktop file's path.
     let desktop = desktop_id(desktop_file);
     Focus {
@@ -99,7 +109,7 @@ pub fn focus(class: String, desktop_file: &str, title: String, pid: &str) -> Foc
         // KWin has no name of its own for the app.
         app_name: String::new(),
         title,
-        pid: pid.parse().unwrap_or(0),
+        pid,
     }
 }
 
@@ -111,6 +121,7 @@ mod backend {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use futures_util::StreamExt;
@@ -120,6 +131,8 @@ mod backend {
 
     use super::*;
     use crate::front::{name_changes, pause, FrontWindow, Latest, Worker};
+    use crate::kde::script::{hidden_windows, Limits, Process, Tamper, Version};
+    use crate::kde::xowner::Owners;
     use crate::kde::{client, proto, KWIN_PROGRAMS};
     use crate::session::SessionFacts;
     use crate::xdg::apps::DesktopFiles;
@@ -146,6 +159,14 @@ mod backend {
         pub facts: SessionFacts,
         /// Where an app's name comes from.
         pub desktop_files: DesktopFiles,
+        /// The X server that knows the X11 windows' processes; `None`:
+        /// `$DISPLAY`.
+        pub display: Option<String>,
+        /// When a script that doesn't run is reported.
+        pub limits: Limits,
+        /// Set while captures come from a screen share
+        /// ([`super::super::Options::shared`]).
+        pub shared: Arc<AtomicBool>,
     }
 
     impl Default for Options {
@@ -159,6 +180,9 @@ mod backend {
                 again_after: Duration::from_secs(1),
                 facts: SessionFacts::default(),
                 desktop_files: DesktopFiles::default(),
+                display: None,
+                limits: Limits::default(),
+                shared: Arc::default(),
             }
         }
     }
@@ -171,15 +195,20 @@ mod backend {
     const LAST_CALL_TIMEOUT: Duration = Duration::from_secs(1);
 
     /// Start following the window in front. The worker stops, and the
-    /// script is unloaded, when the value is dropped.
-    pub fn agent_foreground(options: Options) -> FrontWindow {
+    /// script is unloaded, when both halves are dropped.
+    pub fn agent_foreground(options: Options) -> (FrontWindow, ScriptTamper) {
         let latest = Latest::default();
         let (facts, desktop_files) = (options.facts.clone(), options.desktop_files.clone());
+        let tamper = Tamper::new(options.limits, facts.clone());
+        let (shared, silence) = (options.shared.clone(), options.silence);
         let worker = Worker::start("faro-kwin-front", {
-            let latest = latest.clone();
-            move |stopped| work(latest, options, stopped)
+            let (latest, tamper) = (latest.clone(), tamper.clone());
+            move |stopped| work(latest, tamper, options, stopped)
         });
-        FrontWindow::new(latest, facts, desktop_files, worker)
+        (
+            FrontWindow::new(latest, facts, desktop_files.clone(), worker.clone()),
+            ScriptTamper::new(tamper, desktop_files, shared, silence, worker),
+        )
     }
 
     /// Whose word is taken.
@@ -190,6 +219,8 @@ mod backend {
         /// The number of the last call taken: calls are handled side by
         /// side, and an older one must not replace a newer.
         last: u64,
+        /// The same for the hidden windows, which are another kind of call.
+        last_hidden: u64,
     }
 
     /// The object the script calls, and the one place that says what is in
@@ -199,6 +230,8 @@ mod backend {
         believed: Arc<Mutex<Option<Believed>>>,
         latest: Latest,
         heard: Arc<watch::Sender<()>>,
+        tamper: Tamper,
+        owners: Owners,
     }
 
     impl Listener {
@@ -211,6 +244,7 @@ mod backend {
                 kwin: kwin.to_owned(),
                 load: load.to_string(),
                 last: 0,
+                last_hidden: 0,
             });
         }
 
@@ -219,26 +253,50 @@ mod backend {
             let mut believed = self.lock();
             *believed = None;
             self.latest.set(None);
+            self.tamper.hidden(None);
         }
 
-        fn hear(&self, sender: Option<&str>, load: &str, number: &str, focus: Focus) -> bool {
+        /// The number of a call from `sender`, when it is the script's.
+        fn number(&self, sender: Option<&str>, load: &str, number: &str) -> Option<u64> {
+            let believed = self.lock();
+            let b = believed.as_ref()?;
+            (sender == Some(b.kwin.as_str()) && load == b.load)
+                .then(|| number.parse().ok())
+                .flatten()
+        }
+
+        /// Take what call `number` of `load` said, unless a newer one was
+        /// taken or that load is over by now. `last`: which calls it is one
+        /// of.
+        fn take(
+            &self,
+            load: &str,
+            number: u64,
+            last: impl Fn(&mut Believed) -> &mut u64,
+            take: impl FnOnce(),
+        ) {
             let mut believed = self.lock();
-            let Some(b) = believed.as_mut() else {
-                return false;
+            let Some(b) = believed.as_mut().filter(|b| b.load == load) else {
+                return;
             };
-            if sender != Some(b.kwin.as_str()) || load != b.load {
-                return false;
-            }
-            let Ok(number) = number.parse::<u64>() else {
-                return false;
-            };
-            if number > b.last {
-                b.last = number;
-                self.latest.set(Some(focus));
+            if number > *last(b) {
+                *last(b) = number;
+                take();
                 self.heard.send_replace(());
             }
-            true
         }
+
+        async fn pid(&self, process: Process) -> u32 {
+            match process {
+                Process::Known(pid) => pid,
+                Process::OfWindow(window) => self.owners.of(window).await.unwrap_or(0),
+            }
+        }
+    }
+
+    fn not_the_script(sender: Option<&str>) -> zbus::fdo::Error {
+        tracing::debug!(sender, "a call for KWin's script that is not from it");
+        zbus::fdo::Error::AccessDenied("only Faro's own KWin script is heard".into())
     }
 
     #[zbus::interface(name = "org.faro_project.KWinScript1")]
@@ -252,17 +310,47 @@ mod backend {
             desktop_file: String,
             title: String,
             pid: String,
+            x11: String,
             #[zbus(header)] header: Header<'_>,
         ) -> zbus::fdo::Result<()> {
             let sender = header.sender().map(|s| s.as_str());
-            let focus = focus(class, &desktop_file, title, &pid);
-            if self.hear(sender, &load, &number, focus) {
-                return Ok(());
+            let number = self
+                .number(sender, &load, &number)
+                .ok_or_else(|| not_the_script(sender))?;
+            let process = Process::told(&pid, &x11, self.tamper.version());
+            let focus = focus(class, &desktop_file, title, self.pid(process).await);
+            self.take(
+                &load,
+                number,
+                |b| &mut b.last,
+                || self.latest.set(Some(focus)),
+            );
+            Ok(())
+        }
+
+        async fn windows_hidden(
+            &self,
+            load: String,
+            number: String,
+            list: String,
+            #[zbus(header)] header: Header<'_>,
+        ) -> zbus::fdo::Result<()> {
+            let sender = header.sender().map(|s| s.as_str());
+            let number = self
+                .number(sender, &load, &number)
+                .ok_or_else(|| not_the_script(sender))?;
+            let mut windows = Vec::new();
+            for window in hidden_windows(&list, self.tamper.version()) {
+                let pid = self.pid(window.process).await;
+                windows.push((window, pid));
             }
-            tracing::debug!(sender, "a call for KWin's script that is not from it");
-            Err(zbus::fdo::Error::AccessDenied(
-                "only Faro's own KWin script is heard".into(),
-            ))
+            self.take(
+                &load,
+                number,
+                |b| &mut b.last_hidden,
+                || self.tamper.hidden(Some(windows)),
+            );
+            Ok(())
         }
     }
 
@@ -424,12 +512,27 @@ mod backend {
         false
     }
 
-    async fn work(latest: Latest, options: Options, mut stopped: watch::Receiver<bool>) {
+    async fn work(
+        latest: Latest,
+        tamper: Tamper,
+        options: Options,
+        mut stopped: watch::Receiver<bool>,
+    ) {
+        let owners = Owners::new(options.display.clone());
         while !*stopped.borrow() {
-            if let Err(why) = follow(&latest, &options, &mut stopped).await {
+            let (heard, words) = watch::channel(());
+            let listener = Listener {
+                believed: Arc::default(),
+                latest: latest.clone(),
+                heard: Arc::new(heard),
+                tamper: tamper.clone(),
+                owners: owners.clone(),
+            };
+            if let Err(why) = follow(&listener, words, &options, &mut stopped).await {
                 tracing::debug!(%why, "the app in front: not following");
             }
-            latest.set(None);
+            listener.forget();
+            tamper.no_kwin();
             if pause(&mut stopped, BUS_AGAIN).await {
                 break;
             }
@@ -447,7 +550,8 @@ mod backend {
 
     /// One connection to the session bus, for as long as it lasts.
     async fn follow(
-        latest: &Latest,
+        listener: &Listener,
+        mut heard: watch::Receiver<()>,
         options: &Options,
         stopped: &mut watch::Receiver<bool>,
     ) -> Result<(), String> {
@@ -458,12 +562,6 @@ mod backend {
             MessageStream::for_match_rule(name_changes(proto::BUS_NAME)?, &conn, Some(8))
                 .await
                 .map_err(|e| format!("subscribing: {e}"))?;
-        let (heard_tx, mut heard) = watch::channel(());
-        let listener = Listener {
-            believed: Arc::default(),
-            latest: latest.clone(),
-            heard: Arc::new(heard_tx),
-        };
         conn.object_server()
             .at(AGENT_PATH, listener.clone())
             .await
@@ -479,6 +577,7 @@ mod backend {
                 Ok(k) => k,
                 Err(why) => {
                     tracing::debug!(%why, "the app in front: no KWin to ask");
+                    listener.tamper.no_kwin();
                     tokio::select! {
                         alive = left(&mut changes, "") => {
                             if !alive {
@@ -498,12 +597,20 @@ mod backend {
             load += 1;
             heard.mark_unchanged();
             listener.believe(&kwin, load);
+            listener.tamper.starts();
             let end = tokio::select! {
                 end = async {
+                    let support = client::support(&conn, kwin.as_str());
+                    let version = match tokio::time::timeout(CALL_TIMEOUT, support).await {
+                        Ok(Ok(text)) => Version::of(&text),
+                        _ => Version::default(),
+                    };
+                    listener.tamper.kwin(version);
                     if let Err(why) = speak(&scripting, options, load, &mut heard).await {
                         return End::NotStarted(why);
                     }
                     wait = options.again_after;
+                    listener.tamper.speaks();
                     tracing::info!("following the window in front through a KWin script");
                     while word(&mut heard, options.silence).await {}
                     End::Silent
@@ -517,6 +624,14 @@ mod backend {
             if !matches!(end, End::KwinLeft | End::BusGone) {
                 let unloaded = tokio::time::timeout(LAST_CALL_TIMEOUT, scripting.unload()).await;
                 tracing::debug!(?unloaded, "unloading the KWin script");
+                match (&end, unloaded) {
+                    (End::Silent, Ok(Ok(_))) => listener.tamper.silent(),
+                    (_, Ok(Ok(_))) => {}
+                    // It isn't the script that is kept from running.
+                    _ => listener.tamper.no_kwin(),
+                }
+            } else {
+                listener.tamper.no_kwin();
             }
             match end {
                 End::Stopped => return Ok(()),
@@ -568,24 +683,20 @@ mod tests {
 
     #[test]
     fn the_window_s_words_become_an_app() {
-        let f = |class: &str, desktop: &str, pid: &str| {
+        let f = |class: &str, desktop: &str, pid| {
             focus(class.into(), desktop, "a private title".into(), pid)
         };
-        let kate = f("kate", "org.kde.kate", "812");
+        let kate = f("kate", "org.kde.kate", 812);
         assert_eq!(kate.pid, 812);
         assert_eq!(
             (kate.app_id.as_str(), kate.also.as_str()),
             ("org.kde.kate", "kate")
         );
-        assert_eq!(f("xterm", "", "").app_id, "xterm");
-        let path = f("app", "/usr/share/applications/org.example.App.desktop", "");
+        assert_eq!(f("xterm", "", 0).app_id, "xterm");
+        let path = f("app", "/usr/share/applications/org.example.App.desktop", 0);
         assert_eq!(path.app_id, "org.example.App");
-        // No number, no process.
-        for pid in ["", "-1", "many", "99999999999"] {
-            assert_eq!(f("x", "", pid).pid, 0, "{pid}");
-        }
         assert!(!format!("{kate:?}").contains("private"));
         // Nothing in front.
-        assert!(!focus(String::new(), "", String::new(), "").is_window());
+        assert!(!focus(String::new(), "", String::new(), 0).is_window());
     }
 }

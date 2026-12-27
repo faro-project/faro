@@ -94,7 +94,7 @@ fn active_window(x: &XConn) -> Result<Option<Window>, XError> {
 }
 
 /// The process that owns `window`, as the server knows it.
-fn owner_pid(x: &XConn, window: Window) -> Result<Option<u32>, XError> {
+pub(crate) fn owner_pid(x: &XConn, window: Window) -> Result<Option<u32>, XError> {
     if !x.client_pids {
         return Ok(None);
     }

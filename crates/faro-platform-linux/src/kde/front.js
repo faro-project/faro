@@ -1,6 +1,8 @@
 // Faro's KWin script: tells the member's own Faro agent which window is in
-// front (docs/LINUX.md §7.1). It reads the active window's class, desktop
-// file name, title and process, and nothing else, and changes nothing.
+// front (docs/LINUX.md §7.1), and which windows KWin keeps out of screen
+// captures (§8.1). Of the active window it reads the class, desktop file
+// name, title and process; of a hidden one the same without the title, and
+// its size. It reads nothing else, and changes nothing.
 //
 // The agent fills in the two names below, has KWin load this, and removes
 // it when the agent stops (kde/front.rs). It runs inside KWin.
@@ -16,8 +18,10 @@
     // The agent keeps 1024 characters.
     var MAX_TEXT = 2048;
 
-    // Plasma 6 renamed "client" to "window". Written from its
-    // documentation and never run there.
+    // Windows told as hidden at one time.
+    var MAX_HIDDEN = 64;
+
+    // Plasma 6 renamed "client" to "window".
     var plasma6 = workspace.windowActivated !== undefined;
     var activated = plasma6 ? workspace.windowActivated : workspace.clientActivated;
 
@@ -25,6 +29,8 @@
     var told = 0;
     var unanswered = 0;
     var beat = new QTimer();
+    // This KWin can keep a window out of captures (Plasma 6.6 and later).
+    var canHide = false;
 
     function active() {
         return (plasma6 ? workspace.activeWindow : workspace.activeClient) || null;
@@ -32,6 +38,16 @@
 
     function text(value) {
         return value === undefined || value === null ? "" : String(value).slice(0, MAX_TEXT);
+    }
+
+    // Whether the window is an X11 client's, whose process KWin before 6.4
+    // knows only by the client's own word: its number where KWin tells it
+    // (Plasma 5), else "x11". Empty for a Wayland client's.
+    function x11(w) {
+        if (w.windowId) {
+            return String(w.windowId);
+        }
+        return /^KWin::X11/.test(String(w)) ? "x11" : "";
     }
 
     // Every value goes as text: a number's D-Bus type would depend on how
@@ -45,7 +61,58 @@
             w ? text(w.desktopFileName) : "",
             w ? text(w.caption) : "",
             w ? text(w.pid) : "",
+            w ? x11(w) : "",
             answered);
+    }
+
+    function has(list, one) {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] === one) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether the window could be seen now, were nothing in front of it.
+    // Panels, notifications and the desktop's own parts don't count.
+    function shows(w) {
+        if (w.specialWindow || w.minimized || w.hidden || w.deleted) {
+            return false;
+        }
+        // Plasma 6.7 has a current desktop for each screen.
+        var desktop = workspace.currentDesktopForScreen && w.output
+            ? workspace.currentDesktopForScreen(w.output) : workspace.currentDesktop;
+        var activities = w.activities || [];
+        return (w.onAllDesktops || has(w.desktops || [], desktop)) &&
+            (activities.length === 0 || has(activities, workspace.currentActivity));
+    }
+
+    // The windows KWin keeps out of captures, one to a line; told with every
+    // beat, also when there are none, by a KWin that can.
+    function tellHidden() {
+        if (!plasma6) {
+            return;
+        }
+        var all = workspace.windowList();
+        var lines = [];
+        for (var i = 0; i < all.length; i++) {
+            var w = all[i];
+            if (w.excludeFromCapture === undefined) {
+                continue;
+            }
+            canHide = true;
+            if (w.excludeFromCapture && lines.length < MAX_HIDDEN && shows(w)) {
+                lines.push([w.resourceClass, w.desktopFileName, w.pid, x11(w),
+                    Math.round(w.frameGeometry.width), Math.round(w.frameGeometry.height)
+                ].map(function (v) { return text(v).replace(/[\t\n\r]/g, " "); }).join("\t"));
+            }
+        }
+        if (canHide) {
+            told += 1;
+            callDBus(AGENT, "@PATH@", "@INTERFACE@", "WindowsHidden",
+                LOAD, String(told), lines.join("\n"));
+        }
     }
 
     function changed() {
@@ -97,9 +164,11 @@
         }
         unanswered += 1;
         tell(function () { unanswered = 0; });
+        tellHidden();
     });
 
     activated.connect(watch);
     watch();
+    tellHidden();
     beat.start();
 })();
